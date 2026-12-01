@@ -629,7 +629,7 @@ pub struct CacheWindows {
     pub blocks: u32,
 }
 
-/// A row of `model.provider`, keyed by `name`.
+/// A row of `model.provider`, keyed by `name` and the place that wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
     pub name: String,
@@ -673,7 +673,7 @@ pub struct Scored {
     pub date: String,
 }
 
-/// A row of `model.model`, keyed by `id`.
+/// A row of `model.model`, keyed by `id` and the place that wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
     /// `family/name` or `family/name@revision`.
@@ -692,7 +692,7 @@ pub struct Model {
     pub retires_at: Option<Moment>,
 }
 
-/// A row of `model.offer`, keyed by `name`.
+/// A row of `model.offer`, keyed by `name` and the place that wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub name: String,
@@ -706,7 +706,7 @@ pub struct Offer {
     pub paid: PaidBy,
 }
 
-/// A row of `model.season`, keyed by `name`: for each role an ordered list of offers.
+/// A row of `model.season`, keyed by `name` and the place that wrote it: for each role an ordered list of offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Season {
     pub name: String,
@@ -758,8 +758,9 @@ pub struct Cooldown {
     pub probe_since: Option<Moment>,
 }
 
-/// A row of `model.here`, keyed by its filler: what that filler serves on the machine the report ran on. (The key
-/// gains the machine when a body is told which machine it runs on: request MR-1.)
+/// A row of `model.here`, keyed by its filler and the place of the report: what that filler serves on the machine
+/// the report ran on; a reader takes the latest. (The key gains the machine when a body is told which machine it
+/// runs on: request MR-1.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Here {
     pub filler: Name,

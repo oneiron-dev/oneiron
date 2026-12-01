@@ -1,18 +1,18 @@
 # The model routing pack: notes of the first build
 
 ## The three numbers (measured on the builders' machine, under load 32 to 38 on 30 threads)
-- Lines of Rust: 2,427 of code (the spine 1,911; the nine pure modules as signatures 516) and 766 of tests. The old code
+- Lines of Rust: 2,443 of code (the spine 1,927; the nine pure modules as signatures 516) and 814 of tests. The old code
   this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.73, 0.77, 0.79 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 24 now (10 of the
-  crate, 14 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
+- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 26 now (10 of the
+  crate, 16 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
 
 ## The state of this branch: the pure rules are signatures
 Nine modules (`cooldown`, `call_deadline`, `cache_warmth`, `model_pack`, `quote`, `token_ratio`, `cache_usage`,
 `role_binding`, `model_facts`) hold types and signatures; their bodies are `todo!()` and are ported beside the spine
-by two other builders, whose branches are merged into this one. At this branch's tip the 14 tests through the base
+by two other builders, whose branches are merged into this one. At this branch's tip the 16 tests through the base
 host stop in those `todo!()` (`test_change.py`, run when there were 21 tests: 8 passed, 13 failed). With bodies in place
-all 24 tests pass (run in the working tree with throwaway bodies that are in no commit, to prove the spine against the Gate).
+all 26 tests pass (run in the working tree with throwaway bodies that are in no commit, to prove the spine against the Gate).
 "PASSES WITH THE RULES" below means exactly that, and no more: the merge must show it again.
 
 ## The gate, sentence by sentence
@@ -39,7 +39,7 @@ What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `o
 | A role bound to offers | 1,118 + 313 | `role_binding.rs` (signatures) | group B |
 | Role bindings, season, model facts | 1,526 + 650 | `model_facts.rs`, `model_pack.rs` (signatures) | groups B and A |
 | The form of the port (`llm/protocol.rs`, `error.rs`, `backend.rs`; the tag slot of `extraction/types.rs`) | 1,450 + 249 | `forms.rs`: 768, rows and verb forms included | DONE for the parts, the stream events, the failure classes (with where each old error falls), the two operations, and the rules of the old request: a parameter that would choose the route is refused, a parameter named in `own_server_only` reaches no third party, a provider's finish reason never reads as the engine's. The tag slot's request and answer travel as JSON text in one text part each. Not carried: the canonical hash of a request (ids are the Gate's) and the served stamps in the provider's raw usage (`ServedBy` says who served) |
-| An offer and the reachable sets (`offer.rs`, `router.rs`, `discovered.rs`) | 855 | `body/catalogue.rs` | PART: "on this machine" is derived (a provider with no host, and the filler's report), never typed; the old files were not compared line by line |
+| An offer and the reachable sets (`offer.rs`, `router.rs`, `discovered.rs`) | 855 | `body/catalogue.rs` | PART: "on this machine" is derived (a provider with no host, and the filler's report), never typed (`gate::an_offer_whose_provider_has_no_host_is_passed_over_until_...`); the old files were not compared line by line |
 | Cooldown and health | 1,532 | `cooldown.rs` (signatures) | group A; the rows are written by `body/attempt.rs` |
 | One deadline for a call | 516 | `call_deadline.rs` (signatures) | group A |
 | Who served, on the receipt | 226 | `forms::ServedBy`, in the answer | PART: on the receipt it is G114 |
@@ -69,10 +69,11 @@ answer holds the model's words.
 - `model.retire.notify` counts the notices that are due and tells nobody: MR-2.
 - The pack does not fill `memory.index.embedder`: MR-3. `model.embed` is there for callers.
 - `model.choose` asks the role `choose` through `model.generate`; the core's typed decision is G9. No test.
-- Rows that are one a machine (`model.cooldown`, `model.here`) are keyed without the machine: MR-1. A cooldown row is
-  keyed by its offer and the place of the act that wrote it: an act replaces and deletes the row of its own place
-  alone, and a reader takes the longest of the rows at its place, above it and inside it. No test proves this across
-  two places yet.
+- Rows that are one a machine (`model.cooldown`, `model.here`) are keyed without the machine: MR-1.
+- Every row of the pack is keyed by its name and the place of the act that wrote it: an act puts and deletes the row
+  of its own place alone. A reader takes the nearest place's row for the catalogue, the longest rest of an offer among
+  the rows at its place, above it and inside it, and a filler's latest report. Two worlds therefore meet a provider's
+  limit each for itself (`gate::an_offers_rest_is_one_row_for_each_place_...`).
 - A catalogue for the whole vault: MR-4. A row counts for a call at the row's place or inside it.
 - A person's own list of models is set by that person alone (the core's rule for a value at a person's place).
 - The two attempt verbs and their twins stand until G21 and G196 (`// CHOICE[two-verbs]`); video has no kind of call

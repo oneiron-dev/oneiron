@@ -31,6 +31,9 @@ fn a_member_calls_generate_for_a_role_bound_to_two_offers_of_two_fillers_the_fir
     assert_eq!(answered.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::RateLimited))]);
     assert_eq!(answered.parts, match serves(0, core_pack_api::rows::scope::Moment(0)) { SlotAnswer::Served { parts, .. } => parts, _ => unreachable!() });
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "each filler was handed one request");
+    // Who served is named with no route: the answer holds no host and no path of a provider.
+    let bytes = postcard::to_allocvec(&answered).expect("plain data");
+    assert!(!bytes.windows(11).any(|window| window == b"example.com") && !bytes.windows(3).any(|window| window == b"/v1"), "the answer names a route");
 }
 
 // Sentence 2.
@@ -267,4 +270,42 @@ fn model_attempt_paid_holds_the_quote_on_the_payers_line_before_the_request_and_
     assert_eq!(refusal.word, words::UNPAID, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the refused attempt handed the filler no request");
     assert_eq!(held_and_spent(&mut vault, line), (held, spent), "and nothing more is counted on the line");
+}
+
+// "On this machine" is derived, never typed: an offer whose provider has no host serves only once its filler's
+// report says the model is ready here, and it is then named as on the device.
+#[test]
+fn an_offer_whose_provider_has_no_host_is_passed_over_until_its_fillers_report_says_it_is_ready_here_and_then_serves_as_on_the_device() {
+    let mut vault = vault_with(&[Offered { on_this_machine: true, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+    let first: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(first.served.passed_over, vec![passed("filler-a", Unable::NotReadyHere)], "no report of its filler yet");
+    assert_eq!((first.served.offer.clone(), first.served.locality), (offer_of("filler-b"), Locality::ThirdParty));
+    // The job that asks the fillers fires at its cadence.
+    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+    let mut again = chat();
+    again.params.insert("temperature".to_string(), "0".to_string());
+    let second: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
+    assert_eq!((second.served.offer, second.served.locality, second.served.passed_over.len()), (offer_of("filler-a"), Locality::OnDevice, 0));
+}
+
+// An act stays where it was judged: an offer's rest is one row for each place that met it.
+#[test]
+fn an_offers_rest_is_one_row_for_each_place_and_a_clear_in_one_place_leaves_the_row_of_another() {
+    let offers = [offered("filler-a", rate_limited), offered("filler-b", serves)];
+    let mut vault = vault_with(&offers);
+    catalogue_at(&mut vault, &offers, elsewhere());
+    let _: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    let there: CallAnswered = vault.owner(verbs::GENERATE, &chat(), elsewhere());
+    assert_eq!(there.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::RateLimited))], "the other world met the limit itself");
+    assert_eq!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).len(), 2, "one row for each place");
+    let cleared: pack_model_routing::forms::RowsChanged = vault.owner(verbs::COOLDOWN_CLEAR, &pack_model_routing::forms::Named { name: offer_of("filler-a") }, home());
+    assert_eq!(cleared.removed, 1);
+    assert_eq!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).len(), 1, "the other place's row stands");
+    // There the offer still rests; here it is tried again.
+    let mut again = chat();
+    again.params.insert("temperature".to_string(), "0".to_string());
+    let still: CallAnswered = vault.owner(verbs::GENERATE, &again, elsewhere());
+    assert!(matches!(still.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { .. }, .. }]), "{:?}", still.served.passed_over);
+    let _: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
+    assert_eq!(requests_at(&mut vault, "filler-a"), 3, "home, elsewhere, and home again after the clear");
 }

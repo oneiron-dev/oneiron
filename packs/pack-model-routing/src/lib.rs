@@ -174,8 +174,6 @@ pub mod words {
     pub const OFFER_NOT_PAID_BY_USE: Name = Name::new("model.offer_not_paid_by_use");
     /// The amount held for a paid attempt is below the largest the request can cost at the offer's prices.
     pub const QUOTE_BELOW_COST: Name = Name::new("model.quote_below_cost");
-    /// A catalogue row of this name stands at another place: a put here would replace it.
-    pub const NAME_TAKEN: Name = Name::new("model.name_taken");
     /// A catalogue row contradicts itself; the sentence names the field.
     pub const ROW_INVALID: Name = Name::new("model.row_invalid");
     /// A row a verb names is not there, or not shown to this caller.

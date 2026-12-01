@@ -135,10 +135,12 @@ pub struct Offered {
     pub script: Script,
     pub paid: PaidBy,
     pub locality: Locality,
+    /// The provider has no host: its model runs on this machine, as far as the filler's report says so.
+    pub on_this_machine: bool,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false }
 }
 
 pub fn offer_of(pack: &str) -> String {
@@ -160,13 +162,19 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
     for declaration in &declarations {
         vault.install(declaration);
     }
+    catalogue_at(&mut vault, offers, home());
+    vault
+}
+
+/// The catalogue of these offers, put by the Owner at `place`.
+pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
     for offer in offers {
         let pack = offer.pack;
         let provider = Provider {
             name: pack.to_string(),
             filler: Name::new(pack),
             locality: offer.locality,
-            host: Some(format!("{pack}.example.com")),
+            host: (!offer.on_this_machine).then(|| format!("{pack}.example.com")),
             base_path: "/v1".to_string(),
             login: None,
             codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
@@ -187,17 +195,16 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
             retires_at: None,
         };
         let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid };
-        put(&mut vault, verbs::PROVIDER_PUT, &provider);
-        put(&mut vault, verbs::MODEL_PUT, &model);
-        put(&mut vault, verbs::OFFER_PUT, &row);
+        put(vault, verbs::PROVIDER_PUT, &provider, place);
+        put(vault, verbs::MODEL_PUT, &model, place);
+        put(vault, verbs::OFFER_PUT, &row, place);
     }
     let season = Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), offers.iter().map(|offer| offer_of(offer.pack)).collect())]), replaced: None };
-    put(&mut vault, verbs::SEASON_PUT, &season);
-    vault
+    put(vault, verbs::SEASON_PUT, &season, place);
 }
 
-fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T) {
-    let changed: RowsChanged = vault.owner(verb, row, home());
+fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T, place: Place) {
+    let changed: RowsChanged = vault.owner(verb, row, place);
     assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
 }
 

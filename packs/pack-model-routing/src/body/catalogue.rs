@@ -14,18 +14,18 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The key of a catalogue row: its kind's table and its name.
-pub(super) fn key(kind: &Name, name: &str) -> RowKey {
-    RowKey::new(kind.clone(), name.as_bytes().to_vec())
-}
-
-/// The key of an offer's cooldown row as written at one place: one writer a row. An act puts and deletes the row of
-/// its own place alone, and a reader takes the longest of the rows it may count.
-pub(super) fn cooldown_key(offer: &str, place: &Place) -> RowKey {
-    let mut key = offer.as_bytes().to_vec();
+/// The key of a row of the pack as one place wrote it: its name, then the place. One writer a row: an act puts and
+/// deletes the row of its own place alone, whatever name its input carries, and a reader chooses among the rows it
+/// may count (the nearest place's for the catalogue, the longest for a rest, the latest for a filler's report).
+pub(super) fn key_at(kind: &Name, name: &str, place: &Place) -> RowKey {
+    let mut key = name.as_bytes().to_vec();
     key.push(0);
     key.extend(postcard::to_allocvec(place).expect("plain data"));
-    RowKey::new(kinds::COOLDOWN, key)
+    RowKey::new(kind.clone(), key)
+}
+
+pub(super) fn cooldown_key(offer: &str, place: &Place) -> RowKey {
+    key_at(&kinds::COOLDOWN, offer, place)
 }
 
 /// The rows of the catalogue that are in force for one act.
@@ -50,22 +50,44 @@ impl Act<'_> {
         self.view.scan(kind, &[]).into_iter().filter(|(_, row)| counts(row)).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
     }
 
+    /// The rows of one kind of the catalogue that are in force, by name: of two rows with one name, the one whose
+    /// place is nearer the act's (inside the other's) counts.
+    fn nearest<T: Serialize + DeserializeOwned>(&self, kind: &Name, name_of: impl Fn(&T) -> String) -> BTreeMap<String, T> {
+        let mut nearest: BTreeMap<String, (Place, T)> = BTreeMap::new();
+        for (_, row) in self.view.scan(kind, &[]) {
+            if !self.in_force(&row) {
+                continue;
+            }
+            let Ok(value) = row.read_in_form::<T>() else { continue };
+            let name = name_of(&value);
+            if nearest.get(&name).is_none_or(|(place, _)| row.place.is_inside(place)) {
+                nearest.insert(name, (row.place, value));
+            }
+        }
+        nearest.into_iter().map(|(name, (_, value))| (name, value)).collect()
+    }
+
     /// The catalogue for this act. What a filler serves on this machine is a fact of the machine, with no word of
-    /// a person: it is read whatever the place it was written at. An offer's rest counts when it was written at
-    /// the act's place, above it or inside it; of several the longest holds.
+    /// a person: it is read whatever the place it was written at, the latest report of a filler. An offer's rest
+    /// counts when it was written at the act's place, above it or inside it; of several the longest holds.
     pub(super) fn catalogue(&self) -> Catalogue {
-        let in_force = |row: &Row| self.in_force(row);
         let near = |row: &Row| self.in_force(row) || row.place.is_inside(&self.cx.place);
         let mut cooldowns: BTreeMap<String, Vec<Cooldown>> = BTreeMap::new();
         for row in self.rows::<Cooldown>(&kinds::COOLDOWN, near) {
             cooldowns.entry(row.offer.clone()).or_default().push(row);
         }
+        let mut here: BTreeMap<Name, Here> = BTreeMap::new();
+        for row in self.rows::<Here>(&kinds::HERE, |_| true) {
+            if here.get(&row.filler).is_none_or(|known| known.seen_at < row.seen_at) {
+                here.insert(row.filler.clone(), row);
+            }
+        }
         Catalogue {
-            providers: self.rows::<Provider>(&kinds::PROVIDER, in_force).into_iter().map(|row| (row.name.clone(), row)).collect(),
-            models: self.rows::<Model>(&kinds::MODEL, in_force).into_iter().map(|row| (row.id.clone(), row)).collect(),
-            offers: self.rows::<Offer>(&kinds::OFFER, in_force).into_iter().map(|row| (row.name.clone(), row)).collect(),
-            seasons: self.rows::<Season>(&kinds::SEASON, in_force).into_iter().map(|row| (row.name.clone(), row)).collect(),
-            here: self.rows::<Here>(&kinds::HERE, |_| true).into_iter().map(|row| (row.filler.clone(), row)).collect(),
+            providers: self.nearest::<Provider>(&kinds::PROVIDER, |row| row.name.clone()),
+            models: self.nearest::<Model>(&kinds::MODEL, |row| row.id.clone()),
+            offers: self.nearest::<Offer>(&kinds::OFFER, |row| row.name.clone()),
+            seasons: self.nearest::<Season>(&kinds::SEASON, |row| row.name.clone()),
+            here,
             cooldowns: cooldowns.into_iter().filter_map(|(offer, rows)| Some((offer, cooldown::longest(&rows)?.clone()))).collect(),
         }
     }
@@ -176,25 +198,21 @@ fn fault(fault: FactFault) -> Refusal {
     }
 }
 
-/// Puts one catalogue row at the act's place. A row of the same name at another place is not replaced.
+/// Puts one catalogue row at the act's place: the row of this name that this place wrote, and no other place's.
 fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, name_of: impl Fn(&T) -> &str, check: impl Fn(&T) -> Result<(), FactFault>) -> Result<Answer, Refusal> {
     let row: T = read(&act.input.args, "the row")?;
     bounded_name(name_of(&row), "the row's name")?;
     check(&row).map_err(fault)?;
-    let key = key(&kind, name_of(&row));
-    if act.view.get(&key).is_some_and(|there| there.place != act.cx.place) {
-        return Err(Refusal::new(words::NAME_TAKEN, format!("a row of {kind} with this name stands at another place: remove it there, or choose another name")));
-    }
-    let draft = Draft::in_form(key, kind, act.cx.place, &row).map_err(|_| unreadable("the row"))?;
+    let draft = Draft::in_form(key_at(&kind, name_of(&row), &act.cx.place), kind, act.cx.place, &row).map_err(|_| unreadable("the row"))?;
     Ok(Answer { output: encode(&RowsChanged { put: 1, removed: 0 }), batch: Batch::new().put(draft), ..Answer::default() })
 }
 
-/// Removes one catalogue row that stands at the act's place.
+/// Removes the catalogue row of this name that the act's place wrote.
 fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
     let Named { name } = read(&act.input.args, "the row's name")?;
     bounded_name(&name, "the row's name")?;
-    let key = key(&kind, &name);
-    if !act.view.get(&key).is_some_and(|there| there.place == act.cx.place) {
+    let key = key_at(&kind, &name, &act.cx.place);
+    if act.view.get(&key).is_none() {
         return Err(Refusal::new(words::NO_SUCH_ROW, format!("no row of {kind} with this name stands at this place")));
     }
     Ok(Answer { output: encode(&RowsChanged { put: 0, removed: 1 }), batch: Batch::new().delete(key), ..Answer::default() })
@@ -234,11 +252,10 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 /// `model.here.report`: asks each filler a provider row names what it serves on this machine, and replaces that
 /// filler's row. A filler that is not installed or is switched off serves nothing here: its row goes.
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
-    let catalogue = act.catalogue();
-    let fillers: BTreeSet<Name> = catalogue.providers.values().map(|provider| provider.filler.clone()).take(bounds::LIST_ENTRIES).collect();
+    let fillers: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).take(bounds::LIST_ENTRIES).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
     for filler in fillers {
-        let row_key = key(&kinds::HERE, filler.as_str());
+        let row_key = key_at(&kinds::HERE, filler.as_str(), &act.cx.place);
         match act.core.call_port(&PortCall::new(port::SLOT, port::DESCRIBE).filled_by(filler.clone()), &[], None) {
             PortAnswer::Answered(bytes) => {
                 let mut described: SlotDescribed = read(&bytes, "the filler's description")?;
@@ -247,7 +264,7 @@ pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
                 batch = batch.put(Draft::in_form(row_key, kinds::HERE, act.cx.place, &here).map_err(|_| unreadable("the here row"))?);
                 changed.put += 1;
             }
-            PortAnswer::Refused(_) if catalogue.here.contains_key(&filler) => {
+            PortAnswer::Refused(_) if act.view.get(&row_key).is_some() => {
                 batch = batch.delete(row_key);
                 changed.removed += 1;
             }
