@@ -65,6 +65,8 @@ mod tests_moment_order;
 mod tests_lost_while_its_winner_stands;
 #[cfg(test)]
 mod tests_full_copy_survives_two_moments;
+#[cfg(test)]
+mod tests_key_records;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
