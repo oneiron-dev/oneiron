@@ -263,7 +263,7 @@ impl LmdbEngine {
             plain_records.push(plain);
         }
         txn.commit().map_err(|e| lmdb("finish the open", e))?;
-        let blobs = BlobFiles::open(files.clone(), key.clone())?;
+        let blobs = BlobFiles::open(files.clone(), key.clone(), true)?;
         let engine = LmdbEngine {
             file: Mutex::new(Some(LmdbFile { env, records, meta })),
             folder: folder.to_path_buf(),

@@ -62,18 +62,13 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// it keeps open is closed when the lock is dropped, and it refuses every write after that.
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal>;
     /// [`StoreFiles::lock_writer`] for a store the Gate opens with the constraint of the second
-    /// open relaxed ([`crate::KEY_REFUSE_A_SECOND_OPEN`]): when another open store holds the
-    /// lock, the value given holds none and these files turn READER: they read and refuse every
-    /// write, so the store opens beside the writer and writes nothing. Files that do not know how
-    /// refuse as [`StoreFiles::lock_writer`] does.
-    fn lock_writer_beside_another(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
-        self.lock_writer()
-    }
-    /// True when these files took the writer lock and write; false for a reader opened beside
-    /// the writer ([`StoreFiles::lock_writer_beside_another`]). Files that never open as a reader
-    /// keep the default.
-    fn holds_the_writer_lock(&self) -> bool {
-        true
+    /// open relaxed ([`crate::KEY_REFUSE_A_SECOND_OPEN`]). The lock and the mode it was taken in
+    /// come back as ONE value ([`LockTaken`]): a writer only when this call took the lock as
+    /// strictly as [`StoreFiles::lock_writer`] does; a reader beside the writer when another open
+    /// store holds it, and then the store reads and writes nothing, whatever these files would
+    /// let through. Files that do not know how take the lock strictly.
+    fn lock_writer_beside_another(&self) -> Result<LockTaken, Refusal> {
+        self.lock_writer().map(LockTaken::Writer)
     }
     /// The folder on this machine, for an engine that keeps a file of its own beside these (LMDB).
     fn folder(&self) -> Option<&Path>;
@@ -85,6 +80,16 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     }
     /// Told when a call that commits or compacts has ended, by any path.
     fn call_ended(&self) {}
+}
+
+/// What the one call that takes the writer lock gives: the value that holds it for the life of
+/// the open, and the mode the store was opened in. Only a strict acquisition is a writer.
+pub enum LockTaken {
+    /// The writer lock is held as long as the value lives: the store writes.
+    Writer(Box<dyn Send + Sync>),
+    /// Another open store holds the lock: the store reads the moment on disk beside it and
+    /// writes nothing, not even a repair at its open. The value lives as long as the store.
+    ReaderBesideTheWriter(Box<dyn Send + Sync>),
 }
 
 /// Where a files value stands in its one open.
@@ -158,8 +163,8 @@ impl FolderFiles {
     }
 
     /// Takes the writer lock for this value's one open. `beside_another`: when another open store
-    /// holds the lock, go on with none.
-    fn serve(&self, beside_another: bool) -> Result<Box<dyn Send + Sync>, Refusal> {
+    /// holds the lock, go on with none, as a reader.
+    fn serve(&self, beside_another: bool) -> Result<LockTaken, Refusal> {
         let mut held = crate::engine::hold(&self.held);
         if held.served != Served::NotYet {
             return Err(Refusal::new(
@@ -174,7 +179,8 @@ impl FolderFiles {
             Err(refusal) => return Err(refusal),
         };
         held.served = served;
-        Ok(Box::new(OpenFolder { held: self.held.clone(), _lock: lock }))
+        let open: Box<dyn Send + Sync> = Box::new(OpenFolder { held: self.held.clone(), _lock: lock });
+        Ok(if served == Served::Open { LockTaken::Writer(open) } else { LockTaken::ReaderBesideTheWriter(open) })
     }
 
     fn with_appending<T>(&self, name: &str, f: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
@@ -267,13 +273,13 @@ impl StoreFiles for FolderFiles {
         File::open(self.path(under))?.sync_all()
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
-        self.serve(false)
+        match self.serve(false)? {
+            LockTaken::Writer(lock) => Ok(lock),
+            LockTaken::ReaderBesideTheWriter(_) => Err(Refusal::new(words::WRITER_LOCKED, "another open store holds the writer lock")),
+        }
     }
-    fn lock_writer_beside_another(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+    fn lock_writer_beside_another(&self) -> Result<LockTaken, Refusal> {
         self.serve(true)
-    }
-    fn holds_the_writer_lock(&self) -> bool {
-        crate::engine::hold(&self.held).served == Served::Open
     }
     fn folder(&self) -> Option<&Path> {
         Some(&self.folder)
@@ -391,8 +397,11 @@ pub(crate) struct BlobFiles {
 }
 
 impl BlobFiles {
-    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>) -> Result<BlobFiles, Refusal> {
-        files.make_folder(BLOB_FOLDER).map_err(|e| io("make the folder of large bytes", e))?;
+    /// `writes`: false for a reader beside the writer, which makes no folder.
+    pub fn open(files: Arc<dyn StoreFiles>, key: Arc<FileKey>, writes: bool) -> Result<BlobFiles, Refusal> {
+        if writes {
+            files.make_folder(BLOB_FOLDER).map_err(|e| io("make the folder of large bytes", e))?;
+        }
         Ok(BlobFiles { files, key })
     }
 
