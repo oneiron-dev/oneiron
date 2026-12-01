@@ -475,7 +475,7 @@ mod tests {
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
         assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
-        check_side_rows_over(&store.snapshot(), &NOTES, &write_verb(), &batch, &t).expect("and its kind, read from the store");
+        check_side_rows_over(&store.snapshot(), &NOTES, &write_verb(), &batch, &t, &|_| true).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
     }
@@ -489,7 +489,7 @@ mod tests {
 
         // Archiving another pack's row: its kind is read from the store.
         let theirs = core_memory::archive(&snap, &cx(), &letter).expect("Memory's archive");
-        refused(check_side_rows_over(&snap, &NOTES, &write_verb(), &theirs, &t));
+        refused(check_side_rows_over(&snap, &NOTES, &write_verb(), &theirs, &t, &|_| true));
         // A pack with no kind in Memory's record table cannot archive there at all, view or not.
         refused(check_batch(&Name::new("plain"), &write_verb(), &theirs, &t));
 
