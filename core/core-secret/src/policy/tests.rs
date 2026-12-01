@@ -602,6 +602,9 @@ fn a_capsule_opens_only_at_a_point_the_policy_in_force_reads() {
     // The refusal is the point's, before any key: a keystore with no receiving key answers the same.
     assert_eq!(Keystore::in_memory().open_sealed_for_this_machine(&third, T, b"thing", &at_1).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
     assert_eq!(Keystore::in_memory().open_sealed_for_this_machine(&third, T, b"thing", &at_3).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    // What was sealed under a key of this machine is no capsule and has no point: it fails for its own reason.
+    let under_a_key = crate::envelope::seal_with(&[7; 32], T, b"thing", b"plain");
+    assert_eq!(opens(&PolicyRead { value: Value::Absent, ..third.clone() }, &under_a_key), Err(words::NOT_SEALED_FOR_THIS_MACHINE));
     // The other entries that open a capsule take the read too.
     let (key, pad) = (world_key::WorldKey::fresh(), world_key::WorldKeyPad::fresh());
     let binding = world_key::WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("revision"), commitment: key.commitment() };

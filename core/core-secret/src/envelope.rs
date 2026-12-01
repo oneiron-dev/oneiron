@@ -70,12 +70,13 @@ impl Envelope {
     pub fn format(&self) -> u8 {
         self.bytes.first().copied().unwrap_or(0)
     }
-    /// True when every part is a capsule whose point (its list of parts, its object epoch) the
-    /// policy in force reads for `class`. A point that left the coverage, a point of a revision
-    /// this machine has not heard of yet, and every point under a policy that cannot be read are
-    /// not read. It needs no key and opens nothing.
+    /// True when the policy in force reads, for `class`, the point (its list of parts, its object
+    /// epoch) of every part that is a capsule. A point that left the coverage, a point of a
+    /// revision this machine has not heard of yet, and every point under a policy that cannot be
+    /// read are not read. A part that is no capsule has no point: the policy says nothing of it,
+    /// and an open with a private key fails on it for its own reason. It needs no key and opens nothing.
     pub(crate) fn is_read_under(&self, policy: &PolicyRead, class: CapsuleClass) -> bool {
-        let read = |part: &&[u8]| leaf_crypto::Envelope::parse(part).is_ok_and(|part| part.header().wrap_params.exchange().is_some() && policy.reads(class, &list_of(&part), part.header().epoch));
+        let read = |part: &&[u8]| leaf_crypto::Envelope::parse(part).is_ok_and(|part| part.header().wrap_params.exchange().is_none() || policy.reads(class, &list_of(&part), part.header().epoch));
         split(&self.bytes).is_some_and(|(_, parts)| parts.iter().all(read))
     }
     pub fn as_bytes(&self) -> &[u8] {
