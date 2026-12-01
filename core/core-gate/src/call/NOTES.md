@@ -1,8 +1,8 @@
 # Notes of the call (`src/call.rs` and `src/call/`), the Gate's third round
 
-Three numbers (`tools/crate_seconds.sh core-gate`, 4 jobs, other builds on the machine): `cargo check -p core-gate` after a
-warm one-line edit 0.93 s; `cargo test -p core-gate` 11.15 s; lines of Rust of the crate 24,787 (these files 2,730 without
-tests; 2,393 before the round).
+Three numbers (`JOBS=4 tools/crate_seconds.sh core-gate`, other builds on the machine, sixth round): `cargo check -p core-gate`
+after a warm one-line edit 0.54 s; `cargo test -p core-gate` 19.42 s (build and run; the run alone about 10 s); lines of
+Rust of the crate 26,928 (26,659 before the round; `call.rs` 1,286, was 1,230).
 
 Each line: `id | kind | weight | one line`.
 
@@ -30,7 +30,11 @@ the commit).
 - call-r4-1 | ORDER | heavy | Who may change a Setting's key is judged at the door before the wait (`act_facts` asks `judge::may_change_key` for `setting.set` and `setting.clear`): a risky key changed by someone who is no proved Owner and holds no Grant of the Owner's that names it is refused `setting.risky_needs_owner` at the judging stage, in either direction and under any mode, and no ask is opened; under such a Grant the key's guard is handed to Check-in as granted and the act asks nobody for it (card T10). The body judges the same again at the write, where the mark and the Grant are expected as seen.
 - call-r4-2 | CONTRACT-GAP | heavy | Check-in's facts are built ONCE with all the act reaches (`judge::wait_facts_reaching`, with the person the act is for). Before, the effects bound to the call were added after the facts were built, so the Owner's exempt act (card T10: "switching off the Owner's own guard" takes no confirm) was never read and his own relaxing of a risky Setting was held.
 - call-r4-3 | CROSS-NOTION | heavy | NOT BUILT, a decision of the design: `people.start_way_back` called under the recovery root's key is held for an ask to a ladder whose only person is the asker (the root's proof never counts for owning, card T24; the verb declares the guarded effect of a change of keys). Nobody can settle it in a vault with one Owner. Card T24 gives that key one power, to open a hold; the door has no arm for it and Check-in no basis.
-- call-r4-4 | CONTRACT-GAP | medium | A firing goes under the pack's standing Grant only when its JOB declares a power of its own (`FiringPower.of_the_job`); a job that keeps its verb's power is judged under the same Grant and still asks, since a pack has no role.
+- call-r4-4 | CONTRACT-GAP | medium | SUPERSEDED (rounds 5 and 6): every firing of a pack's own job is judged under the pack's own Grant, whichever power it names, and Check-in decides the wait with the default of a pack's standing Grant (`WaitFacts.standing_grant`); the field `FiringPower.of_the_job` is gone.
+- call-r6-1 | CONTRACT-GAP | heavy | Card T12: an outcome hearing is never handed to Check-in and never held (`outcome_is_told`). It runs under the pack's own Grant (a missing power refuses it); no row of the Owner's about asking holds it; an entry that reaches a guarded effect is refused `gate.outcome_entry_guarded`, neither held nor run, and the outcome stays owed. So `held.rs`'s "an outcome told is never held" holds by construction, and no kept call of an outcome ends "held" or "dropped".
+- call-r6-2 | CONTRACT-GAP | medium | The sure-model port is called only when the mode in force is "ask when unsure" (`judge::does_it_wait_asking` composes the mode first and takes the port's call as a closure).
+- call-r6-3 | CONTRACT-GAP | heavy | Card T21: `Gate::call` hands its caller the receipt as that caller may see it (`as_its_caller_sees`: `commit::receipt_as_seen` with the caller's reader at the act's place, judged on the state the call left), at the first answer, a repeat, a held act and a refusal. Inside the Gate (`run`, the tick's reports, a nested call) a receipt still names every changed key. One place, not one per commit: the caller of a tick's act is the core itself.
+- call-r6-4 | CROSS-NOTION | heavy | Card T13: after `sign::sign_drafts` the door calls the bodies' `signed_gives_came_with`, which records each signed give of a catalogue move against the hash its row has chosen, in the same commit (`core_pack::signed_give_came_with`). The give's holder is not read there (Grant offers no reader of a give's payload): it rests on only Pack's moves writing a catalogue row.
 - call-r4-5 | CONTRACT-GAP | medium | The routed bodies (`hands::plain`) still hand the audience what the view showed as if every source were proved (`Sources::unaddressed`); the core's and a pack's bodies hand `view.sources()` (SC26).
 - call-r4-6 | CROSS-NOTION | medium | The Owner's own export (card T10) is handed to Check-in by the export's two verbs' names (`TRIAL[seam-checkin-export]`): no effect name exists yet for a verb to declare. With it Check-in lets a proved Owner's export go before the mode in force is read, so no policy row holds it back.
 
