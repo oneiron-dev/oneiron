@@ -9,11 +9,14 @@ with no mode keeps the mode of its class.
 
 After a drift (`slate.diff`) only a wider row asks again; a row that is the same or narrower carries; a removed row
 drops. A diff is made against the actor's newest accepted slate (any other base: `slate.not_newest`), and a newer
-draft or diff discards the actor's older draft. An accept that names a description or rows other than the slate's is
+draft or diff discards its own drafter's older draft of that actor; the accept of one slate discards the others. An accept that names a description or rows other than the slate's is
 refused `slate.hash_differs`; nobody accepts a slate that bounds them, or one they proposed as an agent or a pack.
 
-A charter is compiled into a proposal that waits beside the rows in force and changes none of them. The yes on the
-agent's slate stamps it only when it names the charter's id and both hashes as they were reviewed.
+A charter is compiled into a proposal (its text and rows) that waits beside the rows in force and changes none of
+them; the charter's document is the text last stamped. The yes on the agent's slate, drafted or in force, stamps the
+proposal only when it names the charter's id and both hashes as they were reviewed; on the slate in force that slate
+stands as it is. `slate.discard` with a charter's id declines the proposal. Rows are in force only while the
+document still reads the stamped text.
 
 ## The grammar of a charter
 One rule a line; blank lines and lines starting with `#` are skipped.
