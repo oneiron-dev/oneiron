@@ -788,6 +788,9 @@ pub mod words {
     pub const KEY_RECORD_NOT_STAGED: Name = Name::new("machine.key_record_not_staged");
     /// Retired only when no live capsule names it: the capsules are wrapped again first.
     pub const KEY_RECORD_NAMED_BY_LIVE_CAPSULE: Name = Name::new("machine.key_record_named_by_live_capsule");
+    /// A retirement came with no answer of the inventory for its own parents: nobody looked
+    /// whether a live capsule names the record, so the retirement counts for nothing.
+    pub const KEY_RECORD_INVENTORY_NOT_HANDED: Name = Name::new("machine.key_record_inventory_not_handed");
     /// The machine's stated receiving key is no longer what a sender takes as one key: a later
     /// generation of one of its parts was made active, or two keys were stated apart. What is
     /// sealed for the machine goes to its active key records.
@@ -804,6 +807,7 @@ pub mod words {
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
         KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE, KEY_GENERATION_NOT_NEXT, RECEIVING_KEY_REPLACED,
+        KEY_RECORD_INVENTORY_NOT_HANDED,
     ];
 }
 

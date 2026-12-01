@@ -186,11 +186,11 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     // A live capsule names it; nothing was handed in; the answer was judged at other parents.
     let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
     assert_eq!(word(fold_with_live(&mut w, &retire, &[one.id()])), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
-    assert_eq!(word(w.fold(&retire, PLAIN)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
+    assert_eq!(word(w.fold(&retire, PLAIN)), words::KEY_RECORD_INVENTORY_NOT_HANDED, "nobody looked: the refusal does not say a capsule names it");
     let ancestry = w.ancestry_with(&retire);
     let elsewhere = LiveCapsules::default();
     let h = Handed { live_capsules: Some(&elsewhere), signer_acts_as_owner: true, ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
-    assert_eq!(word(fold_act(&mut w.part, &retire, &h)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
+    assert_eq!(word(fold_act(&mut w.part, &retire, &h)), words::KEY_RECORD_INVENTORY_NOT_HANDED);
     assert_eq!(state(&w, &one), KeyRecordState::OpeningOnly);
     // Wrapped again and proven: no live capsule names it, and it is retired. It opens nothing more.
     fold_with_live(&mut w, &retire, &[two.id()]).unwrap();

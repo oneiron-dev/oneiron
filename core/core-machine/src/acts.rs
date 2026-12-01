@@ -257,7 +257,7 @@ pub struct Handed<'a> {
     /// `ancestry`, ties by act id.
     pub order: Option<&'a [ActId]>,
     /// Secret's inventory: the key records a live capsule names, judged at the act's parents. Read
-    /// only by `machine.key_record_retired`. `None`: nothing handed, and every record counts as named.
+    /// only by `machine.key_record_retired`. `None`: nothing handed, and no retirement counts.
     pub live_capsules: Option<&'a crate::key_records::LiveCapsules>,
     /// The Gate's verdict for this act's signer (card T24): the signer acts AS AN OWNER for this
     /// act. People's one answer proves the person at owner grade (never a limited key, never our

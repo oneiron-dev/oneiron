@@ -554,13 +554,16 @@ pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h:
 /// `machine.key_record_retired`: a record is retired once no live capsule names it, whatever its
 /// state: one that only opens after its successor became active, an active one whose algorithm is
 /// withdrawn, a staged one taken back. The inventory's answer at this act's parents is handed in
-/// ([`Handed::live_capsules`]); with none handed, or one judged elsewhere, every record counts as
-/// named. A retired record's generation still counts as made active: an older one does not return.
+/// ([`Handed::live_capsules`]); with none handed, or one judged elsewhere, no retirement counts
+/// (`machine.key_record_inventory_not_handed`). A record that was made active and then retired
+/// still counts as made active: an older one does not return.
 pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &Handed<'_>) -> Result<(), Refusal> {
     let (slot, stated, _) = named(p, act, h, &x.record)?;
     on_trust_path(p, act, h, &stated.recipient, KeyRecordMove::Retire)?;
-    let judged_here = h.live_capsules.filter(|live| live.at == act.parents.iter().copied().collect::<BTreeSet<_>>());
-    if judged_here.is_none_or(|live| live.records.contains(&x.record)) {
+    let Some(judged_here) = h.live_capsules.filter(|live| live.at == act.parents.iter().copied().collect::<BTreeSet<_>>()) else {
+        return refuse(words::KEY_RECORD_INVENTORY_NOT_HANDED, "the inventory's answer at this act's parents was not handed in: no retirement counts before somebody has looked for the live capsules that name the record");
+    };
+    if judged_here.records.contains(&x.record) {
         return refuse(words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "a live capsule still names this key record: what it holds is wrapped again and proven first");
     }
     change(p, &slot, x.record, KeyRecordMove::Retire, |f| {
