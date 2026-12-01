@@ -639,13 +639,15 @@ impl PolicyRead {
         PolicyRead { value: Policy::default_of_the_build().to_value(), standing: PolicyStanding::Empty, restored_copy: false }
     }
 
-    /// True when the policy in force reads a capsule of `class` at the point (`list`, `epoch`): the point stands
-    /// under "read" or under "leaving". The coverage is the value in force's whatever the slot's standing and in a
-    /// restored copy too: an act that waits and a conflict stop the SEAL, and what the value in force covers still
-    /// opens. Under a value that is no readable policy no point is read: this build cannot know which points left.
-    /// The capsule is not consumed by the refusal; it opens once a policy that covers its point is in force.
-    pub(crate) fn reads(&self, class: CapsuleClass, list: &[AlgorithmId], epoch: u64) -> bool {
-        Policy::read(&self.value, &rule::catalogue_facts()).is_ok_and(|policy| covered(list, epoch, epoch, policy.class(class).coverage()))
+    /// True when the policy in force reads a capsule of `class` at `point`: its list at its object epoch stands
+    /// under "read" or under "leaving", and the cipher of its payload is among those read. The coverage is the value
+    /// in force's whatever the slot's standing and in a restored copy too: an act that waits and a conflict stop the
+    /// SEAL, and what the value in force covers still opens. Under a value that is no readable policy no point is
+    /// read: this build cannot know which points left. The capsule is not consumed by the refusal; it opens once a
+    /// policy that covers its point is in force.
+    pub(crate) fn reads(&self, class: CapsuleClass, point: &crate::envelope::CapsulePoint) -> bool {
+        Policy::read(&self.value, &rule::catalogue_facts())
+            .is_ok_and(|policy| policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, policy.class(class).coverage()))
     }
 
     /// What a capsule of `class` is sealed under, or why the seal waits. A public key is sealed to only when the

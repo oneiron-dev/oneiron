@@ -704,6 +704,24 @@ fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_
     }
 }
 
+/// The door of the payload cipher (the second reading of piece 5): a capsule opens only when the policy in force
+/// still reads the cipher its payload is sealed with, asked before any key, as its list and its epoch are.
+#[test]
+fn a_capsule_whose_payload_cipher_the_policy_no_longer_reads_does_not_open() {
+    let mut ks = Keystore::in_memory();
+    let to = ks.receiving_key().unwrap();
+    let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let under = |read: Vec<SuiteId>| {
+        let policy = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read }, ..next(&Policy::default_of_the_build()) };
+        PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false }
+    };
+    let both = under(vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1]);
+    assert_eq!(ks.open_sealed_for_this_machine(&both, T, b"thing", &sealed).unwrap(), b"plain", "its cipher is still read");
+    let other_only = under(vec![SuiteId::AES256GCM_V1]);
+    assert_eq!(ks.open_sealed_for_this_machine(&other_only, T, b"thing", &sealed).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
+    assert_eq!(Keystore::in_memory().open_sealed_for_this_machine(&other_only, T, b"thing", &sealed).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "before any key");
+}
+
 /// The door of the first act and of the act after a head this build cannot read (the second reading of piece 5):
 /// the first act on a vault's policy states revision 2, the Owner's too; after a later build's head only the
 /// Owner's act counts, and only at the revision after that head's.

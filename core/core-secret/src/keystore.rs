@@ -305,13 +305,15 @@ impl Keystore {
     /// one both ends work out for a capsule that carries none ([`crate::policy::unstamped_class`]).
     /// It opens nothing that the other door does not: only what was sealed for this machine's key.
     pub fn open_sealed_as(&self, policy: &crate::PolicyRead, declared: Option<crate::CapsuleClass>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        if !sealed.is_read_under(policy, crate::policy::unstamped_class(declared)) {
-            let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
+        let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
+        // Before any key: every part is a capsule, and the policy reads each one's point and payload cipher.
+        let points = sealed.capsule_points().ok_or_else(not_for_this_machine)?;
+        let class = crate::policy::unstamped_class(declared);
+        if !points.iter().all(|point| policy.reads(class, point)) {
+            let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
-        self.receiving_secret()
-            .and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes()))
-            .ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing"))
+        self.receiving_secret().and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes())).ok_or_else(not_for_this_machine)
     }
 
     pub fn holds(&self, handle: &KeyHandle) -> bool {
