@@ -45,7 +45,8 @@ Two things a reader of the table should know:
 
 What else is proved through the Gate (`tests/real_vault.rs`, 13 tests): the core alone finds and erases a message with
 the pack switched off; a replay and a stale anchor; an interrupted step; the pace of a copy; a copy the service deleted,
-kept and labelled, or forgotten; the import of an archive with an escaped From line, resumed; a reply to its sender in
+kept and labelled, or forgotten; the estimate of a copy's time; a refused step shown on its account; the import of an
+archive with an escaped From line, resumed; a reply to its sender in
 its thread; a lost answer looked up; a refused send; the account's life and the copy policy; two messages with one
 Message-ID; an attachment's description; threads and a discarded draft.
 
@@ -127,8 +128,11 @@ message's bytes until the Owner erases the outgoing row, which the envelope is b
 - Forget: with `mail.copy.forget_when_service_deletes` on, the copy is archived (the move a body has), not deleted by
   Memory's delete verb. An archive mark is a mark of one machine. The delete would be a nested act of the class
   `checkin.class.delete_items` under the pack's own Grant: held for an ask, it would make the whole fetch job wait.
-- Export, the organisation-wide search, a search of the service in its own language, the push channel, the estimate of a
-  copy's time: NOT STARTED. The two risky keys (`mail.export.members_mailboxes`, `mail.search.organisation_wide`) are
+- Export, the organisation-wide search, a search of the service in its own language, the push channel: NOT STARTED.
+  The first two read across members' mailboxes, beyond the reader's own scope: a pack cannot widen a scope, so they
+  wait for a named release by the core. (The estimate of a copy's time is built: `mail.account.list` gives
+  `copy_minutes_left` from the mailbox's size as the service said it at the first step; it is an estimate, and the
+  first step runs at the job's cadence, mb-14.) The two risky keys (`mail.export.members_mailboxes`, `mail.search.organisation_wide`) are
   declared with their mark and their strict default, and no verb reads them yet. That a member cannot change them is not
   shown through the Gate: a change of a vault's Setting is signed, and the base host's tests hold the Owner's key alone.
 - A copy policy per account: the copy keys are read as the job gets them (the vault's values); a value set at a person

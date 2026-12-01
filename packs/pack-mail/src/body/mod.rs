@@ -109,11 +109,11 @@ impl CompiledBody for MailBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &verbs::ACCOUNT_CONNECT {
-            account::connect(cx, view, self.args(name, cx, input)?)
+            account::connect(self, cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::ACCOUNT_DISCONNECT {
-            account::disconnect(cx, view, self.args(name, cx, input)?)
+            account::disconnect(self, cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::ACCOUNT_LIST {
-            account::list(cx, view)
+            account::list(self, cx, view)
         } else if name == &JOB_FETCH {
             fetch::run(self, cx, view, core)
         } else if name == &verbs::MESSAGE_FIND {

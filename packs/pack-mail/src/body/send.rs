@@ -107,8 +107,8 @@ pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, core: &dyn CoreCal
 
 /// `mail.message.send`: the current revision leaves to the outgoing row's recipients, from its account. The
 /// Message-ID is drawn from the act's id, so the same act always carries the same one. The envelope names the
-/// row's version that was approved (the caller's, never the version found now): the
-/// Gate refuses a row that changed since, at admission and again before the request leaves.
+/// row's version that was approved (the caller's, never the version found now): the Gate refuses a row that
+/// changed since, at admission and again before the request leaves.
 pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
     let (stored, mut row) = outgoing(cx, view, args.outgoing)?;
     if row.state != OutgoingState::Drafted {

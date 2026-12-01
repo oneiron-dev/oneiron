@@ -99,7 +99,8 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
     };
     let ended = (|| -> Result<(), Refusal> {
         if pace.cursor.anchor.is_none() {
-            pace.cursor.anchor = Some(gmail::read_profile(&ask(ports::ANCHOR, gmail::profile(), PROFILE, &mut pace)?)?.anchor);
+            let profile = gmail::read_profile(&ask(ports::ANCHOR, gmail::profile(), PROFILE, &mut pace)?)?;
+            (pace.cursor.anchor, pace.cursor.mailbox_holds) = (Some(profile.anchor), profile.messages);
         }
         if !pace.cursor.listed {
             let recent = (body.setting(cx, &keys::COPY_KEEP).as_text() == Some("recent")).then(|| (cx.at.0 / 1000).saturating_sub(body.number(cx, &keys::COPY_RECENT_DAYS) * 86_400));
@@ -136,13 +137,22 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
         Ok(()) => {}
         // The service keeps no history from the anchor: the copy starts again from a new anchor and a listing; what
         // landed stays, and its state rows keep it from landing twice.
-        Err(refusal) if refusal.word == words::ANCHOR_TOO_OLD => *pace.cursor = CursorRow { minute_from: pace.cursor.minute_from, minute_units: pace.cursor.minute_units, day_from: pace.cursor.day_from, day_units: pace.cursor.day_units, day_bytes: pace.cursor.day_bytes, ..CursorRow::default() },
+        Err(refusal) if refusal.word == words::ANCHOR_TOO_OLD => *pace.cursor = CursorRow { minute_from: pace.cursor.minute_from, minute_units: pace.cursor.minute_units, day_from: pace.cursor.day_from, day_units: pace.cursor.day_units, day_bytes: pace.cursor.day_bytes, landed: pace.cursor.landed, ..CursorRow::default() },
         Err(refusal) if refusal.word == words::RATE_LIMITED => pace.cursor.rests_until = Some(Moment(cx.at.0 + body.number(cx, &keys::PACE_REST_AFTER_RATE_LIMIT_MS))),
         Err(refusal) => return Err(refusal),
     }
+    cursor.landed += u64::from(landing.out.landed);
     let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
     landing.batch = std::mem::take(&mut landing.batch).expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, landing.place, &cursor));
     Ok(())
+}
+
+/// The minutes the rest of a copy takes: each message not landed yet costs one read, at the copy's units a minute
+/// (the estimate of the old pull request 7973, with this wire's one read a message). `None` before the first step.
+pub(super) fn minutes_left(body: &MailBody, cx: &ActContext, cursor: &CursorRow) -> Option<u64> {
+    let left = if cursor.listed { 0 } else { cursor.mailbox_holds?.saturating_sub(cursor.landed) };
+    let cost = body.bound(cx, &keys::PACE_REQUEST_UNITS, "message", 5) as u64;
+    Some((left * cost).div_ceil(body.number(cx, &keys::PACE_COPY_UNITS_A_MINUTE).max(1)))
 }
 
 /// The pace of one account's copy, as values in its cursor and keys: no timer. A window that is spent ends the

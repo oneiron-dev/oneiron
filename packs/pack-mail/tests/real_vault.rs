@@ -75,8 +75,14 @@ fn a_copy_whose_share_of_the_minute_is_spent_stops_cleanly_and_goes_on_at_the_ne
     let cursor = vault.rows_of::<CursorRow>(&pack_mail::kinds::TABLE_CURSOR).pop().expect("the account's cursor");
     assert!(cursor.rests_until.is_some() && !cursor.listed && cursor.minute_units == 11, "the copy rests until its window reopens, on the same page: {cursor:?}");
     vault.reopen();
+    // The estimate of the copy's time (the old pull request 7973): the mailbox holds 2, 1 landed, 5 units a
+    // message at 12 units a minute.
+    let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!((accounts[0].landed, accounts[0].copy_minutes_left), (1, Some(1)));
     vault.fetch();
     assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (1, 1), "the next firing lands the rest");
+    let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!((accounts[0].landed, accounts[0].copy_minutes_left), (2, Some(0)), "the listing is done: nothing is left to copy");
     assert_eq!(vault.service.seen().iter().filter(|seen| seen.path.contains("/messages/m1")).count(), 1, "and reads nothing twice");
 }
 

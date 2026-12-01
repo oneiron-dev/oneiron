@@ -91,6 +91,8 @@ pub fn find_sent(message_id: &str) -> RequestFrame {
 pub struct Profile {
     pub address: String,
     pub anchor: String,
+    /// How many messages the mailbox holds, when the service says.
+    pub messages: Option<u64>,
 }
 
 /// One page of a listing: the ids, and the page after it.
@@ -131,7 +133,7 @@ pub struct Sent {
 pub fn read_profile(answer: &FarAnswer) -> Result<Profile, Refusal> {
     let value = json_of(answer, "the profile")?;
     match (value.get("emailAddress").and_then(Value::as_str), value.get("historyId").and_then(id_text)) {
-        (Some(address), Some(anchor)) => Ok(Profile { address: address.to_string(), anchor }),
+        (Some(address), Some(anchor)) => Ok(Profile { address: address.to_string(), anchor, messages: value.get("messagesTotal").and_then(Value::as_u64) }),
         _ => Err(unreadable("the profile names no address or no history id")),
     }
 }

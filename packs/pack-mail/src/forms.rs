@@ -71,6 +71,10 @@ pub struct CursorRow {
     pub day_bytes: u64,
     /// The word the account's last step ended in when the service refused it; `None` after a step that went through.
     pub refused_with: Option<Name>,
+    /// How many messages the service said the mailbox holds when the copy took its anchor, and how many the copy
+    /// has landed since.
+    pub mailbox_holds: Option<u64>,
+    pub landed: u64,
 }
 
 /// The labelled state of one message's copy.
@@ -165,6 +169,10 @@ pub struct AccountSeen {
     /// The word the account's last copy step was refused with (a login the service refuses, an answer that does
     /// not read); `None` when the last step went through or none ran yet.
     pub refused_with: Option<Name>,
+    /// How many messages the copy has landed, and an estimate of the minutes the rest of the copy takes at the
+    /// pace in force (the mailbox's size as the service said it at the first step); `None` before that step.
+    pub landed: u64,
+    pub copy_minutes_left: Option<u64>,
 }
 
 /// `mail.thread.list`: the newest threads at the call's place.
