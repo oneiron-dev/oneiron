@@ -1,5 +1,8 @@
 //! The GPU jobs pack in a real, rooted vault through the base host: install, call and tick only. The scope of a
-//! machine is filled by a small pack of this folder (`scope_filler`), which answers in the forms of the port.
+//! machine is filled by a small pack of this folder (`scope_filler`), a provider of rented boxes by another
+//! (`rent_filler`); both answer in the forms of the ports.
 
 mod gate;
+mod money;
+mod rent_filler;
 mod scope_filler;

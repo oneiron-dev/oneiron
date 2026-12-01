@@ -1,0 +1,93 @@
+//! A small pack that fills the port `gpu.rent`: one provider with one price, which counts what it was asked. It
+//! ends a box by itself at the asked end, or says that it cannot (`ends_box`). It answers a start with `Asked`:
+//! the box is not up yet, and what becomes of it is read by a look-up.
+
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use pack_gpu_jobs::forms::{RentDown, RentLookUp, RentState, RentTerms, RentUp, names as form};
+use pack_gpu_jobs::ports;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub const PROVIDER: &str = "rent-stand-in";
+pub const BOXES: Name = Name::new("rent-stand-in.box");
+const ROWS: Name = Name::new("rent-stand-in.rows");
+const UNREADABLE: Name = Name::new("rent-stand-in.unreadable");
+/// The provider's price: per second, in the unit of the payer's line.
+pub const RATE: u64 = 3;
+
+/// What the provider keeps of one key: how often a start and an end were asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Asked {
+    pub ups: u32,
+    pub downs: u32,
+    pub ends_at: u64,
+}
+
+fn entry(last: &str) -> Name {
+    Name::parse(&format!("{PROVIDER}.{last}")).expect("a name under the pack's own")
+}
+
+pub fn provider(ends_box: bool) -> (Declaration, Provider) {
+    let mut d = Declaration::new(Name::new(PROVIDER), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(BOXES, BOXES, Shape::Table)];
+    d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
+    let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::RENT, operation);
+    let write = |last: &str, operation: Name, request: Name| VerbDecl::write(entry(last), request, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::RENT, operation);
+    d.verbs = vec![read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
+    d.ports_filled = vec![ports::RENT];
+    d.grant_asked.powers = ["quote", "up", "down", "look_up"].into_iter().map(entry).collect();
+    d.words.error_words = vec![UNREADABLE];
+    (d.clone(), Provider { declaration: d, ends_box })
+}
+
+pub struct Provider {
+    declaration: Declaration,
+    ends_box: bool,
+}
+
+fn read<T: DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
+    let unreadable = || Refusal::new(UNREADABLE, "the request does not read as the port's form");
+    postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())
+}
+
+fn answer<T: Serialize>(value: &T) -> Answer {
+    Answer { output: postcard::to_allocvec(value).expect("plain data"), ..Answer::default() }
+}
+
+impl CompiledBody for Provider {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let kept = |key: &RowKey| view.get(key).and_then(|row| row.read::<Asked>());
+        if name == &entry("quote") {
+            return Ok(answer(&RentTerms { rate: RATE, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: self.ends_box, quoted_at: Moment(cx.at.0) }));
+        }
+        if name == &entry("up") {
+            let up: RentUp = read(input)?;
+            let key = RowKey::by_id(BOXES, up.key);
+            let before = kept(&key).unwrap_or_default();
+            let row = Draft::of(key, BOXES, cx.place, &Asked { ups: before.ups + 1, ends_at: up.ends_at.0, ..before });
+            return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Asked) });
+        }
+        if name == &entry("down") {
+            let down: RentDown = read(input)?;
+            let key = RowKey::by_id(BOXES, down.key);
+            let before = kept(&key).unwrap_or_default();
+            let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, ..before });
+            return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Gone { billed_ms: None }) });
+        }
+        let look: RentLookUp = read(input)?;
+        Ok(answer(&kept(&RowKey::by_id(BOXES, look.key)).map_or(RentState::NotThere, |_| RentState::Asked)))
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}

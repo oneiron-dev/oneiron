@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 const SET: Name = Name::new("setting.set");
 
 /// A world of the vault for orders, and another one.
-fn home() -> Place {
+pub fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("gpu.test_world"), &[b"home"]))
 }
 
@@ -29,7 +29,7 @@ fn elsewhere() -> Place {
 }
 
 /// The place of the vault's own rows, where the core's own verbs are called.
-fn vault_place() -> Place {
+pub fn vault_place() -> Place {
     core_vault::log::log_place()
 }
 
@@ -43,7 +43,7 @@ fn vault() -> Vault {
 }
 
 /// The Owner sets a Setting at the vault; a risky one is confirmed by him.
-fn set(vault: &mut Vault, key: Name, value: Value) {
+pub fn set(vault: &mut Vault, key: Name, value: Value) {
     let answer = vault.set(None, key, value);
     vault.done_or_confirmed(answer, &SET);
 }
@@ -54,13 +54,13 @@ fn serving(vault: &mut Vault) {
     set(vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
 }
 
-fn pin(network: Name) -> WorkloadPin {
+pub fn pin(network: Name) -> WorkloadPin {
     let device = DeviceClaim { kind: Name::new("gpu"), count: 1, memory_mib: 16_000, features: Vec::new(), sharing: Sharing::Exclusive };
     let request = Request { threads: 4, memory_mib: 8_000, disk_mib: 1_000, devices: vec![device], tools: Vec::new(), whole_machine: false };
     WorkloadPin { spec: b"the workload's own text".to_vec(), scope_form: SCOPE_FORM, args: vec!["--steps".into(), "3".into()], request, network, require: Vec::new(), outputs: vec!["model.bin".into()], retry_safe: true, resumable: false }
 }
 
-fn order_of(workload: Id) -> PlaceArgs {
+pub fn order_of(workload: Id) -> PlaceArgs {
     PlaceArgs { workload, request: None, cutoff_ms: None, limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: None, after: None, output_to: None }
 }
 
