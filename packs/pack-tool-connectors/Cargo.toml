@@ -9,7 +9,8 @@ publish.workspace = true
 # used for parsing and encoding, at the versions its manifests named: `serde_json` (schemas and documents),
 # `serde_yaml_ng` (an API document in YAML), `url` (the endpoint and origin checks; the old code reached it through
 # its HTTP client's re-export), `regex` (a reserved place's pattern), `jsonschema` (the syntax check of a tool's
-# schema in the closed profile), `icu_normalizer` and `unicode-script` (the screen's NFKC and script checks).
+# schema in the closed profile), `icu_normalizer` and `unicode-script` (the screen's NFKC and script checks), `http`
+# (a header's name and value, as the old client checked them) and `httpdate` (a `Retry-After` date).
 
 [package.metadata.order]
 layer = "pack"
@@ -18,10 +19,12 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng = "0.10"
 url = "2"
 regex = "1"
 jsonschema = { version = "0.33", default-features = false }
 icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 unicode-script = "0.5"
+http = "1"
+httpdate = "1"
