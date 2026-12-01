@@ -228,7 +228,10 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             if far.broken.as_deref() == Some(id) {
                 return Answer::new(500, json!({ "error": { "code": 500, "message": "Internal error encountered.", "status": "INTERNAL" } }).to_string());
             }
+            // Gmail gives the raw bytes only when the request asks for `format=raw`.
+            let raw = asked(&seen.path, "format").as_deref() == Some("raw");
             match far.messages.iter().find(|m| m.id == id) {
+                Some(m) if !raw => Answer::new(200, json!({ "id": m.id, "threadId": m.thread, "labelIds": m.labels, "historyId": far.history_id.to_string(), "internalDate": "1796119200000", "sizeEstimate": m.raw.len() }).to_string()),
                 Some(m) => Answer::new(200, json!({ "id": m.id, "threadId": m.thread, "labelIds": m.labels, "historyId": far.history_id.to_string(), "internalDate": "1796119200000", "sizeEstimate": m.raw.len(), "raw": base64_url(&m.raw) }).to_string()),
                 None => Answer::new(404, json!({ "error": { "code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND" } }).to_string()),
             }
@@ -250,15 +253,18 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
             if far.refuses_sends {
                 return Answer::new(403, json!({ "error": { "code": 403, "message": "Insufficient Permission", "status": "PERMISSION_DENIED" } }).to_string());
             }
-            let Some(raw) = serde_json::from_slice::<Value>(&seen.body).ok().and_then(|body| base64_bytes(body.get("raw")?.as_str()?)) else {
+            // The body is JSON and says so; the message is kept in the thread the request names, or in a new one.
+            let body = serde_json::from_slice::<Value>(&seen.body).ok().filter(|_| seen.header("content-type").is_some_and(|kind| kind.starts_with("application/json")));
+            let Some(raw) = body.as_ref().and_then(|body| base64_bytes(body.get("raw")?.as_str()?)) else {
                 return Answer::new(400, json!({ "error": { "code": 400, "message": "Invalid value for raw", "status": "INVALID_ARGUMENT" } }).to_string());
             };
+            let thread = body.as_ref().and_then(|body| body.get("threadId")?.as_str().map(str::to_string));
             far.sent.push(raw);
             let n = far.sent.len();
             if far.names_no_sent_message {
                 return Answer::new(200, "{}".to_string());
             }
-            Answer::new(200, json!({ "id": format!("sent{n}"), "threadId": format!("tsent{n}"), "labelIds": ["SENT"] }).to_string())
+            Answer::new(200, json!({ "id": format!("sent{n}"), "threadId": thread.unwrap_or(format!("tsent{n}")), "labelIds": ["SENT"] }).to_string())
         })),
         Route::new("GET", "/*", move |_| not_found()),
     ]
