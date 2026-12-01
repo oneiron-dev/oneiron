@@ -588,13 +588,14 @@ fn is_a_field(line: &[u8]) -> bool {
 }
 
 impl AnswerHead {
-    /// `None`: not the head of an HTTP answer, a body in a transfer coding other than "chunked" alone or in a
+    /// `None`: not the head of an HTTP answer (its first line is read by [`status_of`] before any rule of the
+    /// answer's end is applied), a body in a transfer coding other than "chunked" alone or in a
     /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), a
     /// length that is no number this machine counts to, or two lengths that differ. The length is the far
     /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
     /// 6.3), and no length is read then.
     ///
-    /// The head is read as bytes. The status and a length are decimal digits and nothing else; the names and
+    /// The head is read as bytes. The status is three decimal digits and a length is decimal digits and nothing else; the names and
     /// the values that say where the answer ends are compared as ASCII; no other field is decoded as text, so a
     /// value that is no text refuses no answer.
     ///
@@ -602,7 +603,7 @@ impl AnswerHead {
     /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
     fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let mut lines = lines(head);
-        let status = u16::try_from(number(lines.next()?.split(|b| *b == b' ').nth(1)?)?).ok()?;
+        let status = status_of(lines.next()?)?;
         if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
             return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
         }
@@ -634,6 +635,15 @@ impl AnswerHead {
         }
         Some(AnswerHead { status, body_at, ends })
     }
+}
+
+/// The status the first line of an answer names (RFC 9112, 4): the version `HTTP/`, a digit, a dot and a digit,
+/// then a blank and three decimal digits, which end the line or stand before a blank. The reason behind them is
+/// bytes. `None`: the line starts no HTTP answer, and nothing else of its head is read.
+fn status_of(first_line: &[u8]) -> Option<u16> {
+    let [major, b'.', minor, b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
+    let as_written = [major, minor, hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && matches!(after, [] | [b' ', ..]);
+    as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))
 }
 
 /// The lines of a head: each ends before a CR LF, the last at the head's end.
@@ -879,6 +889,23 @@ mod tests {
         assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Encoding: gzip\r\nContent-Length: 6\r\n", "queued")), None, "a content coding is still refused");
         assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nContent-Length: +6\r\n\r\nqueued"), None, "a length with a sign");
         assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 +200 -\r\nContent-Length: 6\r\n\r\nqueued"), None, "a status with a sign");
+    }
+
+    /// The door "what is no HTTP answer is no answer": a head whose first line is not an HTTP version, a blank and
+    /// a status of three digits is read as nothing, whatever the lines after it say and whatever the request's
+    /// method; no framing rule is applied to it. The reason after the status is bytes, and may be left out.
+    #[test]
+    fn a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer() {
+        for first_line in ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"] {
+            for method in ["GET", "HEAD"] {
+                let written = [first_line.as_bytes(), b"\r\nContent-Length: 0\r\n\r\n"].concat();
+                assert_eq!(read_as_the_answer_to(method, written), None, "{first_line:?} to {method}");
+            }
+        }
+        assert_eq!(read_as_the_answer_to("GET", b"\xff 200 -\r\nContent-Length: 0\r\n\r\n"), None, "a first line that is no text");
+        for first_line in ["HTTP/1.1 200 -", "HTTP/1.0 200", "HTTP/2.0 200 "] {
+            assert_eq!(read_as_the_answer_to("GET", format!("{first_line}\r\nContent-Length: 0\r\n\r\n")), Some((200, Vec::new())), "{first_line:?}");
+        }
     }
 
     fn chunked(coded: &str) -> String {
