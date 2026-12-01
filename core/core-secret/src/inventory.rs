@@ -78,10 +78,10 @@ pub enum StoredKind {
     InContainer,
 }
 
-/// A signed key record of the recipient, as the caller read it from the notion that holds key records (Machine,
-/// above Secret): the record's id, and what the record states (its recipient, its purpose, its algorithm, the
-/// public bytes) with its state there. Secret cannot make such an id (it binds the vault, the recipient, the
-/// purpose and the generation); it takes a set of them only as ONE set ([`CapsuleContext::key_records`]).
+/// A signed key record of the recipient, as the notion that holds key records (Machine, above Secret) answers it:
+/// the record's id, and what the record states (its recipient, its purpose, its algorithm, the public bytes).
+/// Secret cannot make such an id (it binds the vault, the recipient, the purpose and the generation). A record
+/// carries NO word on whether it is active: that is not the caller's to say ([`ActiveKeyRecords`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandedKeyRecord<'a> {
     pub id: Id,
@@ -91,33 +91,42 @@ pub struct HandedKeyRecord<'a> {
     pub purpose: &'a str,
     pub algorithm: crate::AlgorithmId,
     pub public: &'a [u8],
-    /// True when the record is the active one of its recipient, purpose and algorithm: the one a sender seals to.
-    pub active: bool,
 }
 
-/// The case "no record handed": the caller read no key record of the recipient. It is a case of its own, never a
-/// fault and never a part of a set: the registration then holds no record's id.
-pub const NO_KEY_RECORD_HANDED: &[HandedKeyRecord<'static>] = &[];
+/// The notion that holds key records, as a seal asks it. This is what PROVES that a record is active: the seal
+/// looks the slot up ITSELF, in the state the caller hands, and takes what that lookup answers as the one set.
+/// A caller hands the state (Machine's folded key records), never a record with a flag beside it, so a staged
+/// or a retired record reaches a seal only if the state answers it as active for the slot asked. It can NOT
+/// reach a key: an answer is ids and public bytes.
+pub trait ActiveKeyRecords {
+    /// The ACTIVE record of each algorithm of the slot: the recipient, by its id in this notion, and the purpose
+    /// of its key there. These are the records a sender seals to. Empty when the slot has no active record.
+    fn active_set(&self, recipient: Id, purpose: &str) -> Vec<HandedKeyRecord<'_>>;
+}
+
+/// The case "no record handed": the caller hands no state of key records, because the recipient has none (its
+/// receiving key stands in its signed profile alone). It is a case of its own, never a fault and never a part
+/// of a set: the registration then holds no record's id.
+pub const NO_KEY_RECORD_HANDED: Option<&'static dyn ActiveKeyRecords> = None;
 
 /// What a seal to a public key is told of its capsule besides the bytes: the class the recipient's role in its
 /// signed key record gives, what the purpose or a pack's declaration of the sealed format states
 /// ([`declared_class`]), what the capsule protects, and the recipient's signed key records in force.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct CapsuleContext<'a> {
     pub by_role: CapsuleClass,
     pub declared: Option<CapsuleClass>,
     pub protects: Protects,
-    /// The recipient's signed key records in force, as the caller read them: [`NO_KEY_RECORD_HANDED`], or ONE
-    /// whole set. A set is one ACTIVE record for each part of the list the capsule is written to, each with its
-    /// own id, all of the recipient and the purpose of [`CapsuleContext::expected_slot`], each stating the public
-    /// bytes of its part of the key sealed to. A set that is
-    /// partial, ambiguous (two records of one algorithm, one id for two), mismatched or not active is refused with
+    /// The state of key records the seal looks the recipient's slot up in ([`ActiveKeyRecords`]), or
+    /// [`NO_KEY_RECORD_HANDED`]. What the lookup of [`CapsuleContext::expected_slot`] answers must be ONE whole
+    /// set: one record for each part of the list the capsule is written to, each with its own id, all of that
+    /// recipient and purpose, each stating the public bytes of its part of the key sealed to. An answer that is
+    /// empty, partial, ambiguous (two records of one algorithm, one id for two) or mismatched is refused with
     /// `secret.key_records_not_one_active_set` before anything is sealed.
-    pub key_records: &'a [HandedKeyRecord<'a>],
-    /// The slot the caller MEANS to seal to, chosen before it read any record: the recipient, by its id in the
-    /// notion that holds key records, and the purpose of its key there. Every record of a set handed in must
-    /// state both, so records that agree with each other and name another recipient or purpose are refused.
-    /// `None` goes with [`NO_KEY_RECORD_HANDED`] alone: a set handed with no slot named is refused.
+    pub key_records: Option<&'a dyn ActiveKeyRecords>,
+    /// The slot the caller MEANS to seal to: the recipient, by its id in the notion that holds key records, and
+    /// the purpose of its key there. It is the slot the seal looks up, and every record answered must state
+    /// both. `None` goes with [`NO_KEY_RECORD_HANDED`] alone: a state handed with no slot named is refused.
     pub expected_slot: Option<(Id, &'a str)>,
 }
 
@@ -181,26 +190,29 @@ fn ids(list: &[crate::AlgorithmId]) -> Vec<u16> {
 }
 
 /// The ids of the recipient's key records for a capsule written under `under`, in the order of its list: none in
-/// the case [`NO_KEY_RECORD_HANDED`], or the ids of the ONE set handed ([`CapsuleContext::key_records`]). Asked
-/// BEFORE the seal: a set that is partial, ambiguous, mismatched or not active refuses it, and nothing is sealed.
+/// the case [`NO_KEY_RECORD_HANDED`], or the ids of the ONE set the lookup of the slot answers
+/// ([`ActiveKeyRecords::active_set`]). Asked BEFORE the seal: an answer that is empty, partial, ambiguous or
+/// mismatched refuses it, and nothing is sealed.
 pub(crate) fn key_records_of(context: &CapsuleContext, under: &SealUnder, to: &ReceivingKey) -> Result<Vec<Id>, Refusal> {
-    let (handed, parts) = (context.key_records, to.parts());
+    let Some(holder) = context.key_records else {
+        return Ok(Vec::new());
+    };
+    let parts = to.parts();
     let list = leaf_crypto::parts_of(under.exchange).expect("a seal is written in an exchange whose parts are known");
-    // Each record is active and states the slot the caller meant: agreeing with each other is not enough.
-    let one_set = handed.len() == list.len() && handed.iter().all(|record| record.active && context.expected_slot == Some((record.recipient, record.purpose)));
+    // The slot the caller meant is looked up HERE: what the state answers for it is the active set, and each
+    // record answered states that slot (a state that answers with another slot's records is refused).
+    let handed = context.expected_slot.map(|(recipient, purpose)| holder.active_set(recipient, purpose)).unwrap_or_default();
+    let one_set = handed.len() == list.len() && handed.iter().all(|record| context.expected_slot == Some((record.recipient, record.purpose)));
     // Each part of the list has its one record, which states the public bytes of that part of the key sealed to.
     let record_of = |algorithm: &crate::AlgorithmId| {
         let mut stating = handed.iter().filter(|record| record.algorithm == *algorithm);
         let (record, None) = (stating.next()?, stating.next()) else { return None };
         parts.iter().any(|(id, public)| id == algorithm && record.public == &public[..]).then_some(record.id)
     };
-    if handed.is_empty() {
-        return Ok(Vec::new());
-    }
     // One record's id stands for one algorithm: an id handed for two parts is no set.
     let distinct = |ids: &Vec<Id>| ids.iter().enumerate().all(|(at, id)| !ids[..at].contains(id));
     one_set.then(|| list.iter().map(record_of).collect::<Option<Vec<Id>>>()).flatten().filter(distinct).ok_or_else(|| {
-        Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "the key records handed to the seal are not one active record for each part of the capsule's list, each with its own id, all of the recipient and the key purpose the seal was told to expect, each stating the public bytes of its part of the key sealed to; nothing was sealed. Hand the active record of every part with the slot they are of, or none")
+        Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "the state of key records handed to the seal does not answer, for the recipient and the key purpose the seal was told to expect, one active record for each part of the capsule's list, each with its own id, each stating the public bytes of its part of the key sealed to; nothing was sealed. Hand the state that holds the active record of every part with the slot they are of, or none")
     })
 }
 

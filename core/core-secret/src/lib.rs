@@ -78,7 +78,7 @@ pub use custody::{
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_from, seal_for_machine, seal_for_machine_from};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
-pub use inventory::{CapsuleContext, HandedKeyRecord, InInventory, NO_KEY_RECORD_HANDED, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
+pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, NO_KEY_RECORD_HANDED, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
