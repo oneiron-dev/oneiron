@@ -179,7 +179,7 @@ fn index_rows(view: &Snapshot) -> Vec<(Name, Vec<u8>, Vec<u8>)> {
 
 /// An erase mark as another machine's Replica sends it: its key, and the row with the sender's stamp.
 fn arriving_erase(marked: &RowKey, case: &RowKey, stage: PresenceState, detail: Option<EraseCase>, at: u64) -> (RowKey, Row) {
-    let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage, detail };
+    let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage, detail, kind: None };
     arriving(marked, KIND_ERASE_MARK, &mark, at)
 }
 fn arriving_delete(marked: &RowKey, by_retention: bool, at: u64) -> (RowKey, Row) {
@@ -832,5 +832,5 @@ fn the_third_pass_adds_its_kind_words_and_work_to_the_one_lists() {
     assert_eq!(PresenceState::ErasedClosedWithRemovedMachine.erase_order(), 5);
     let (r, sealed) = (RowKey::new(TABLE_RECORD, b"r".to_vec()), Mark::Redacted { at: Moment(1) });
     assert!(sealed.strength() < Mark::Deleted { at: Moment(1), by_retention: false, parts: vec![], kind: None }.strength());
-    assert!(Mark::Erased { at: Moment(1), case: r, stage: PresenceState::EraseBegun, detail: None }.strength() == 3);
+    assert!(Mark::Erased { at: Moment(1), case: r, stage: PresenceState::EraseBegun, detail: None, kind: None }.strength() == 3);
 }

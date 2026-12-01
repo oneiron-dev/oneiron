@@ -317,8 +317,9 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// Sorted by key, so the answer is the same whatever order the kinds were declared or listed in.
 ///
 /// A row that is GONE (deleted before its erase, or never held on this machine) has no kind to read from the
-/// row. For an ERASE (`for_an_erase`) what goes with it is what the kind its delete's mark KEPT declares
-/// (`Mark::Deleted::kind`), the same on a machine that heard the delete first and on one that still held the row;
+/// row. For an ERASE (`for_an_erase`) what goes with it is what the kind its mark KEPT declares
+/// (`Mark::kept_kind`: the delete's mark, and the erase's own mark when the erase is walked again), the same on a
+/// machine that heard the delete first and on one that still held the row;
 /// where no kind was kept (a mark written before the field, a row never held here) it is what EVERY kind in force
 /// of its table declares, so a row written under a deleted row's key does not outlive that row's erase. For a
 /// delete a gone row takes nothing declared: a delete already applied changes nothing when it is heard again (ME-10).
@@ -328,7 +329,7 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_
     }
     let named: BTreeSet<&Name> = match (view.get(row), mark_of(view, row)) {
         (Some(held), _) => named_by(kinds, &held.kind),
-        (None, Some(Mark::Deleted { kind: Some(kept), .. })) if for_an_erase => named_by(kinds, &kept),
+        (None, Some(mark)) if for_an_erase && mark.kept_kind().is_some() => mark.kept_kind().map(|kept| named_by(kinds, kept)).unwrap_or_default(),
         (None, _) if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
         (None, _) => BTreeSet::new(),
     };

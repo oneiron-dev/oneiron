@@ -262,6 +262,14 @@ fn a_delete_and_an_erase_heard_in_either_order_end_with_the_same_rows() {
     let left = rows(&erase_first);
     assert!(left.contains(&tagged) && left.contains(&r.other_voiceprint), "a row the person's kind does not name stays");
     assert!(!left.contains(&r.person) && !left.contains(&r.voiceprint), "the person and what its kind names are gone");
+
+    // The erase is walked again whenever a later form of its mark arrives (a stage, a confirmation). Its own mark
+    // keeps the kind the delete's mark kept, so a second hearing takes nothing more on any of the three.
+    assert!(matches!(mark_of(&asking.view(), &r.person), Some(Mark::Erased { kind: Some(kind), .. }) if kind == PERSON), "the erase's mark keeps the kind");
+    for machine in [&mut delete_first, &mut erase_first, &mut asking] {
+        hears_the_erase(machine, 50);
+        assert_eq!(rows(machine), left, "the erase heard again changes no row");
+    }
 }
 
 /// The promise of the field the delete's mark gained: a mark written before it (its bytes end where the field
