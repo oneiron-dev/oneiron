@@ -1,15 +1,16 @@
 //! Two small test packs IN THE PLACE OF `talk` and `tagging`, which have not landed. `talk` keeps a turn as an entity
 //! of Memory's of the kind `talk.turn` (NAMES[talk]: as tagging's names file spells it; a pack's body is shown
 //! Memory's rows and its own, so a turn another pack reads is Memory's) and a person as an entity. `tag` keeps ONE
-//! observation per turn in exactly the form the published names of `tag` give, read by whoever reads its turn, and
-//! answers `tag.read` as that file says: its place from the frame, one entry for each asked turn that has an
-//! observation the caller is shown, in the order asked. NOT as the real pack: the observation is a row of the
-//! stand-in's own table, where the real one is a derived record of Memory's (this pack hears nothing in this build).
+//! observation per turn as the published names of `tag` say: a derived RECORD of Memory's of the kind
+//! `tag.observation`, written from its turn (so its readers are the turn's, and an erase of the turn takes it), with
+//! the key of a turn's current observation in a table of its own, `tag.current`. It answers `tag.read` as that file
+//! says: its place from the frame, one entry for each asked turn that has an observation the caller is shown, in
+//! the order asked, in exactly the published form.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewEntity, NewRecord, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version, read_input};
@@ -26,6 +27,8 @@ pub const PERSON_PUT: Name = Name::new("talk.person.put");
 pub const TAG: Name = Name::new("tag");
 pub const OBSERVATION: Name = Name::new("tag.observation");
 pub const TAG_READ: Name = Name::new("tag.read");
+/// The pack's own table: the key of a turn's current observation.
+const CURRENT: Name = Name::new("tag.current");
 /// The stand-in's own way to land an observation (the real pack tags with a model, or lands held tags).
 pub const TAG_LAND: Name = Name::new("tag.land_for_a_test");
 
@@ -69,7 +72,9 @@ pub fn talk() -> Declaration {
 pub fn tag() -> Declaration {
     let mut d = Declaration::new(TAG, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(OBSERVATION, OBSERVATION, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
+    let mut observation = KindDecl::new(OBSERVATION, TABLE_RECORD, Shape::Record);
+    observation.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    d.kinds = vec![observation, KindDecl::new(CURRENT, CURRENT, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
     d.effects = vec![EffectDecl { name: TAG_ROWS, guarded: false }];
     let read = VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(TAG_READ, TAG_FORM, TAG_FORM) };
     d.verbs = vec![read, VerbDecl::write(TAG_LAND, TAG_FORM, TAG_FORM, REVERSIBLE_WORK, Undo::Unstated, &[TAG_ROWS])];
@@ -104,7 +109,8 @@ fn observation(vad: Vad, observed_at: core_pack_api::rows::scope::Moment) -> Obs
     }
 }
 
-/// The stored observation and its freshness (the stand-in keeps the freshness beside the published form).
+/// The stored observation and its freshness (the stand-in keeps the freshness beside the published form), as the
+/// record's text: the hex of its postcard bytes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Kept {
     stale: bool,
@@ -132,15 +138,21 @@ impl CompiledBody for StandIn {
             let a: LandArgs = args(&self.0, name, cx, input)?;
             let place = view.get(&a.turn).expect("the turn is shown").place;
             let kept = Kept { stale: a.stale, observation: observation(a.vad, cx.at) };
-            let draft = Draft::of(RowKey::new(OBSERVATION, a.turn.key.clone()), OBSERVATION, place, &kept);
-            answer(&(), core.memory().put_table_row(view, &self.0.kinds[0], &writer, draft, std::slice::from_ref(&a.turn))?)
+            let text = postcard::to_allocvec(&kept).expect("plain data").iter().map(|b| format!("{b:02x}")).collect();
+            let new = NewRecord { place, text, fields: Default::default(), source: Source::Observed, level: level::PRIVATE, written_from: vec![a.turn.clone()], origin: cx.act.to_stored().to_vec() };
+            let (id, batch) = core.memory().put_record(view, &self.0.kinds[0], &writer, new)?;
+            let current = Draft::of(RowKey::new(CURRENT, a.turn.key.clone()), CURRENT, place, &record_key(id));
+            answer(&(), batch.and(core.memory().put_table_row(view, &self.0.kinds[1], &writer, current, std::slice::from_ref(&a.turn))?))
         } else if *name == TAG_READ {
             let a: ReadArgs = args(&self.0, name, cx, input)?;
             let turns = a
                 .turns
                 .into_iter()
                 .filter_map(|turn| {
-                    let kept: Kept = view.get(&RowKey::new(OBSERVATION, turn.key.clone()))?.read()?;
+                    let record: RowKey = view.get(&RowKey::new(CURRENT, turn.key.clone()))?.read()?;
+                    let text = core.memory().read_row(view, &record)?.read::<RecordBody>()?.text;
+                    let bytes: Vec<u8> = text.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect::<Option<_>>()?;
+                    let kept: Kept = postcard::from_bytes(&bytes).ok()?;
                     Some(TurnObserved { turn, state: if kept.stale { Freshness::Stale } else { Freshness::Current }, observation: kept.observation })
                 })
                 .collect();

@@ -185,17 +185,19 @@ fn with_the_body_switched_off_an_erase_of_the_turn_reaches_every_reading_of_it()
     let distinct = vad(0.123_456, 0.654_321, 0.111_111);
     annotate(&mut vault, &t, distinct, home());
     observe(&mut vault, &t, distinct, home());
-    // The distinctive bytes: the stored body of the reading by hand, and the tagger's mood (positional f32).
+    // The distinctive bytes: the stored body of the reading by hand, and the tagger's mood (positional f32, as hex in
+    // the text of the observation's record).
     let by_hand = vault.stored_rows().into_iter().find(|(k, _)| k.table == kinds::VAD).expect("the reading by hand is stored").1.body;
-    let mood = 0.123_456_f32.to_le_bytes();
+    let mood: String = 0.123_456_f32.to_le_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let mood = mood.as_bytes();
     assert_eq!(vault.tables_holding(&by_hand), vec!["affect.vad (affect.vad)".to_string()]);
-    assert_eq!(vault.tables_holding(&mood), vec!["tag.observation (tag.observation)".to_string()]);
+    assert!(vault.tables_holding(mood).contains(&"memory.record (tag.observation)".to_string()), "{:?}", vault.tables_holding(mood));
     vault.reopen();
     let off = core_pack::verbs::SWITCH_OFF;
     proofs_host::done(vault.owner_answer(off.clone(), &pack_affect::PACK, core_vault::log::log_place()), &off);
     vault.erase(&t, home());
     assert!(vault.tables_holding(&by_hand).is_empty(), "rows that keep the reading by hand");
-    assert!(vault.tables_holding(&mood).is_empty(), "rows that keep the tagger's mood");
+    assert!(vault.tables_holding(mood).is_empty(), "rows that keep the tagger's mood");
     assert!(vault.tables_holding(b"herons").is_empty(), "rows that keep the turn's words");
     assert!(rows_in_form::<VadRow>(&mut vault, &kinds::VAD).is_empty());
 }

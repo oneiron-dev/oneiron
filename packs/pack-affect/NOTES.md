@@ -40,11 +40,11 @@ verbs, and a member is not refused), `a_read_answers_nothing_for_an_unrated_or_u
 Test packs: `tests/affect/stand_ins.rs` holds a pack `talk` (a turn is an ENTITY of Memory's of the kind `talk.turn`,
 as tagging's names say a turn is read; a person an entity) and a pack `tag` (one observation per turn, read by the
 readers of the turn, answered by `tag.read` in the published form as of tagging's commit f607acda: the place from
-the frame, the two maps in the answer, `Observation.messages`, a carried mood read as stale). ONE DIFFERENCE IS LEFT:
-the stand-in keeps its observation in a plain table of its own, where the real pack keeps a derived record of
-Memory's (`memory.record`) and a table `tag.current`. This pack reads an observation only through `tag.read` and
-hears nothing in this build, so the difference changes no line of the pack; the byte-for-byte test against the real
-pack (above) is what closes it.
+the frame, the two maps in the answer, `Observation.messages`, a carried mood read as stale). As the real pack, the
+stand-in keeps the observation as a derived RECORD of Memory's (kind `tag.observation`, table `memory.record`,
+written from its turn) and the key of a turn's current observation in a table of its own, `tag.current`. What the
+stand-in cannot show is a drift of the real `tag.read` answer from `src/tagging_forms.rs`: the byte-for-byte test
+against the real pack (above) closes that.
 
 ## The table of old lines
 | piece (brief, section 3) | old lines | new | state |
