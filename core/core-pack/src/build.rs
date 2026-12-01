@@ -109,6 +109,16 @@ pub fn check_operation(verb: &Name, port: &PortDecl, operation: &Name) -> Result
     ))
 }
 
+/// Need G1: an operation that leaves the vault (a read or an effect outside) is filled by a host, never by a pack's
+/// verb; the entry that says it fills one is refused. `Ok` for a verb that fills nothing of this port.
+pub fn check_filled_inside(verb: &core_pack_api::VerbDecl, port: &PortDecl) -> Result<(), Refusal> {
+    let leaves = verb.fills.iter().filter(|line| line.port == port.name).find(|line| port.operation(&line.operation).is_some_and(|o| o.reach != core_pack_api::Reach::Inside));
+    match leaves {
+        Some(line) => Err(Refusal::new(words::FILLER_ENTRY, format!("the verb {}: it fills the operation {} of the port {}, which leaves the vault: a host fills such an operation, never a pack's verb", verb.name, line.operation, line.port))),
+        None => Ok(()),
+    }
+}
+
 /// What the check of the role rows against the verbs found (card T15).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoleCheck {
@@ -154,7 +164,8 @@ impl Tables {
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
             let lines = self.verbs.get(&w.by).into_iter().flat_map(|entry| entry.decl.ports.iter().chain(&entry.decl.fills));
-            lines.filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
+            let fills_inside = self.verbs.get(&w.by).is_none_or(|entry| check_filled_inside(&entry.decl, port).is_ok());
+            fills_inside && lines.filter(|c| c.port == w.name).all(|c| check_operation(&w.by, port, &c.operation).is_ok())
         };
         let waits_on = |w: &&NameUsed| w.name.is_under(&newcomer.name);
         self.waiting.iter().filter(waits_on).filter(|w| !declares(w.table, &w.name) || !calls_answered(w)).cloned().collect()
@@ -541,6 +552,7 @@ impl TablesBuilder {
                 for call in verb.ports.iter().chain(&verb.fills) {
                     if let Some((_, port)) = self.ports.get(&call.port) {
                         check_operation(&verb.name, port, &call.operation)?;
+                        check_filled_inside(verb, port)?;
                     }
                 }
             }

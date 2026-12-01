@@ -65,3 +65,22 @@ fn g1_a_verb_that_fills_a_port_operation_is_an_entry_of_a_port_its_pack_lists() 
     wrong_operation.verbs[1].fills = Some(core_pack_api::PortCall::new(n("board.platform"), n("board.platform.psot")));
     assert_eq!(word_of(put_together(&core(), &[wrong_operation, board()])), words::NO_SUCH_OPERATION, "an operation the port does not declare");
 }
+
+/// The lead's mend of need G1: an operation that leaves the vault is filled by a host. An entry of a pack that says
+/// it fills one is refused at the install with the filler's word, whether the port's pack is in the build already
+/// or the port is the pack's own.
+#[test]
+fn g1_an_entry_that_fills_an_operation_that_leaves_the_vault_is_refused() {
+    let mut leaving = board();
+    leaving.ports_offered[0] = leaving.ports_offered[0].clone().with(PortOperation::new(n("board.platform.send"), Reach::EffectOutside, n("board.form"), n("board.form")));
+    let mut outside = alpha();
+    outside.verbs[1].fills = Some(core_pack_api::PortCall::new(n("board.platform"), n("board.platform.send")));
+    assert_eq!(word_of(put_together(&core(), &[outside.clone(), leaving.clone()])), words::FILLER_ENTRY, "an operation of another pack's port that leaves");
+    put_together(&core(), &[alpha(), leaving.clone()]).expect("the entries for the operations inside stand");
+    let mut own = leaving;
+    own.name = n("board");
+    own.body = BodyForm::Compiled;
+    own.ports_filled = vec![n("board.platform")];
+    own.verbs = vec![VerbDecl::read(n("board.send"), n("board.form"), n("board.form")).filling(n("board.platform"), n("board.platform.send"))];
+    assert_eq!(word_of(validate(&own)), words::FILLER_ENTRY, "an operation of the pack's own port that leaves");
+}

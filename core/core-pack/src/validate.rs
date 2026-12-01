@@ -265,6 +265,7 @@ fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Res
         }
         if let Some(port) = decl.ports_offered.iter().find(|p| p.name == line.port) {
             crate::build::check_operation(&verb.name, port, &line.operation)?;
+            crate::build::check_filled_inside(verb, port)?;
         }
     }
     Ok(())
