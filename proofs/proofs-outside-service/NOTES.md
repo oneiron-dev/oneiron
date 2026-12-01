@@ -1,6 +1,6 @@
 # proofs-outside-service: notes of the build (builder p2-host-1, mail wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p proofs-outside-service` after a warm one-line edit **0.15 s** | `cargo test -p proofs-outside-service` **0.51 s** | **560** lines of Rust (the second core wave, after the mend of the TLS side's second reading: 6 tests, two of them over TLS; with the TLS side alone 0.14 s, 0.44 s and 472 lines; before it 0.10 s, 0.35 s and 302 lines).
+Three numbers: `cargo check -p proofs-outside-service` after a warm one-line edit **0.15 s** | `cargo test -p proofs-outside-service` **0.52 s** | **560** lines of Rust (the second core wave, after the mend of the TLS side's second reading: 6 tests, two of them over TLS; with the TLS side alone 0.14 s, 0.44 s and 472 lines; before it 0.10 s, 0.35 s and 302 lines).
 Measured with `JOBS=5 tools/crate_seconds.sh proofs-outside-service` on the builders' host, other builders building beside it.
 
 What this crate is: test equipment. A deterministic HTTP/1.1 service on this machine's loopback that stands for the far
