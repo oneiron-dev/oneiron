@@ -146,3 +146,33 @@ fn a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arr
         assert_eq!(m.folded.people.person_of_key(&owner_key), Some(owner), "the Owner's own acts count, arrival {n}");
     }
 }
+
+/// The twin of the test above, by keys. A holder of the power to remove signs the removal of the third person's
+/// first key at parents from before the give that made them an Owner: there it is a member's key, and the removal
+/// is proved. With that key the Owner set their recovery root, and by that root's kit they took their owner key:
+/// the removal had seen neither, so it would reach both and leave the Owner with no key. In both arrival orders it
+/// counts for nothing with People's word and the Owner holds both keys.
+#[test]
+#[ignore = "waits for lines of this fold: the second pass lands a key's removal proved on its own branch without judging it against the state it lands on, where the key's person is an Owner"]
+fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_owner_in_both_arrival_orders() {
+    let AdminAndOwner { m, mut a, admin, owner, owner_key, acts, before_the_give } = an_admin_and_a_second_owner();
+    let before = acts.iter().position(|act| act.body.parents == before_the_give).expect("the first act after those heads");
+    let (base, made) = acts.split_at(before);
+    // The Owner binds the person's first key; the give comes after it.
+    let first_key = made[0].read::<KeyEnrolment>().expect("the enrolment of the first key").key;
+    let back_dated = a.s.sign(&admin, a.vault, KIND_KEY_REMOVED, bytes(&KeyRemoval { person: owner, key: first_key }), vec![made[0].id()]);
+    let arrivals: [Vec<&SignedAct>; 2] = [made.iter().chain([&back_dated]).collect(), [&made[0], &back_dated].into_iter().chain(&made[1..]).collect()];
+    drop(m);
+    for (n, arrival) in arrivals.iter().enumerate() {
+        let mut m = TestMachine::new(&tables(), false);
+        m.take_all(base);
+        for act in arrival {
+            m.take(act);
+        }
+        assert_same(&opened(&m), &m.folded);
+        assert_eq!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::CountsForNothing(core_people::words::NOT_AN_OWNER_KEY)), "arrival {n}");
+        assert_eq!(m.folded.people.person_of_key(&first_key), Some(owner), "the Owner's first key stands, arrival {n}");
+        assert_eq!(m.folded.people.person_of_key(&owner_key), Some(owner), "the Owner's owner key stands, arrival {n}");
+        assert_eq!(m.folded.owners().len(), 2, "two Owners, arrival {n}");
+    }
+}
