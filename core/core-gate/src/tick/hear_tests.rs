@@ -3,7 +3,7 @@
 //! own test run; their Grants come with the install. Nothing here writes a row, arms a job or moves a cursor by hand.
 //!
 //! Two small packs. `ear` hears its own kind `ear.note`, the kind `desk.memo` of the pack `desk` (a record Memory
-//! keeps) and `desk.slip` (a plain row of `desk`, which no act of `ear` may read). Its entry `ear.heard` writes
+//! keeps), the core's own kind of record, and `desk.slip` (a plain row of `desk`, which no act of `ear` may read). Its entry `ear.heard` writes
 //! one line of `ear.log` for each stretch it is handed: what it was told and whether its view gave the row.
 
 use crate::core_body::part_a::memory::PutRecordInput;
@@ -53,7 +53,7 @@ pub(crate) fn ear() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(NOTE, NOTE, Shape::Table), KindDecl::new(LOG, LOG, Shape::Table)];
     d.effects = vec![EffectDecl { name: Name::new("ear.keep"), guarded: false }];
-    d.hears = vec![NOTE, MEMO, SLIP];
+    d.hears = vec![NOTE, MEMO, SLIP, core_memory::shapes::KIND_RECORD];
     // The entry that hears: the one job declared as hearing, and the verb of its name, which only the core calls.
     let entry = VerbDecl::write(HEARD, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::OneWay, &[Name::new("ear.keep")]);
     d.verbs = vec![work(WRITE, "ear.keep"), work(FORGET, "ear.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
@@ -286,10 +286,11 @@ fn g2_a_row_the_pack_may_not_read_is_not_told_and_a_row_that_went_tells_its_key_
     assert_eq!(log(&gate).len(), 2, "a row that came and went before it was told leaves nothing to tell");
 }
 
-/// A pack hears a kind of ANOTHER pack: `desk.memo`, a record Memory keeps. The Owner writes one through the
-/// core's own verb; `ear` is told its key and reads it through its own view, under its own Grant's read.
+/// A pack hears a kind of ANOTHER pack and a kind of the CORE: `desk.memo`, a record Memory keeps, and the core's
+/// own kind of record. The Owner writes one of each through the core's own verb; `ear` is told each key and reads
+/// the row through its own view, under its own Grant's read. An archive of a row it was told of is told too.
 #[test]
-fn g2_a_pack_hears_a_kind_of_another_pack_that_memory_keeps() {
+fn g2_a_pack_hears_a_kind_of_another_pack_and_a_kind_of_the_core() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir);
     let memo = PutRecordInput { kind: MEMO, text: "a memo of the desk".into(), fields: BTreeMap::new(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"memo 1".to_vec() };
@@ -297,6 +298,18 @@ fn g2_a_pack_hears_a_kind_of_another_pack_that_memory_keeps() {
     quiet_tick(&mut gate, 2_100);
     quiet_tick(&mut gate, 2_200);
     assert_eq!(log(&gate), [["Written desk.memo a record readable".to_string()]]);
+    // The Owner archives the memo: the pack is told that, with the row's key, once.
+    let key = RowKey::by_id(TABLE_RECORD, core_memory::record_id(&MEMO, b"memo 1").0);
+    done(call(&mut gate, "archive the memo", "memory.archive", &key, home(), at(3_000)));
+    quiet_tick(&mut gate, 3_100);
+    quiet_tick(&mut gate, 3_200);
+    assert_eq!(log(&gate)[1..].iter().flatten().map(|line| line.split(' ').next().unwrap_or_default()).collect::<Vec<_>>(), ["Archived"], "{:?}", log(&gate));
+    // A record of the core's own kind.
+    let plain = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "a record of the core's kind".into(), fields: BTreeMap::new(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"plain 1".to_vec() };
+    done(call(&mut gate, "a plain record", "memory.put_record", &plain, home(), at(4_000)));
+    quiet_tick(&mut gate, 4_100);
+    quiet_tick(&mut gate, 4_200);
+    assert_eq!(log(&gate)[2..], [[format!("Written {} a record readable", core_memory::shapes::KIND_RECORD)]]);
 }
 
 /// The entry is called by the core alone. To the Owner it is no verb, whatever power he holds; to another pack's

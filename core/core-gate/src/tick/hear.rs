@@ -10,7 +10,8 @@
 //! What is told is decided by [`stretch`], alike for the step and the firing: a change of a kind the pack hears,
 //! in this machine's commit order, of a row the view of the pack's own act gives (a row it may not read is not
 //! told), not yet told by the row's mark (`call::heard`); a row that has gone is told only when the pack was told
-//! of it before, with its key and nothing else. A machine that is not the home moves its own cursor over what
+//! of it before, with its key and nothing else. A row has one line in a stretch: the body reads the row as it
+//! stands, so two changes of one row that wait together are told as one. A machine that is not the home moves its own cursor over what
 //! the marks say was told and waits before the first change that was not: when the home moves to it, it goes on
 //! from there.
 
@@ -94,24 +95,35 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
         }
         last = Some(entry.seq);
         out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT);
+        // Memory's archive of a row of a heard kind is a mark beside the row: told, with the row's key, of a row
+        // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
+        if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {
+            let about = core_memory::keys::row_of_side_key(&entry.key).and_then(|key| whole.get(&key).map(|row| (key, row)));
+            if let Some((key, row)) = about.filter(|(key, row)| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_some()) {
+                out.heard_kinds = true;
+                out.changes.push(HeardChange { key, kind: row.kind, how: HeardHow::Archived });
+            }
+            continue;
+        }
         if !kinds.contains(&entry.kind) {
             continue;
         }
         out.heard_kinds = true;
+        // One line for a row in one stretch: the body reads the row as it stands, whatever came between.
+        if !told_here.insert(entry.key.clone()) {
+            continue;
+        }
         let mark = heard::told(&whole, pack, &entry.key);
-        let known = mark.is_some() || told_here.contains(&entry.key);
+        let known = mark.is_some();
         let how = match whole.get(&entry.key) {
             // The row has gone and no later change wrote it again: told only of a row the pack was told of.
-            None if entry.deleted && known => {
+            None if known => {
                 out.marks = std::mem::take(&mut out.marks).delete(heard::mark_key(pack, &entry.key));
-                told_here.remove(&entry.key);
                 HeardHow::Erased
             }
             None => continue,
-            // A delete the key outlived: the later change that wrote the row again is the one told.
-            Some(_) if entry.deleted => continue,
             // Told already, here or on another machine, or written by the entry itself.
-            Some(row) if mark == Some(row.stamp.basis) && !told_here.contains(&entry.key) => continue,
+            Some(row) if mark == Some(row.stamp.basis) => continue,
             Some(row) => {
                 if view.is_none() {
                     let (req, origin) = request(gate, pack, job, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
@@ -119,12 +131,11 @@ fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<S
                 }
                 // A row the pack's own act may not read is not told, and leaves no mark.
                 if view.as_ref().is_none_or(|v| v.get(&entry.key).is_none()) {
+                    told_here.remove(&entry.key);
                     continue;
                 }
                 out.marks = std::mem::take(&mut out.marks).put(heard::mark(pack, &entry.key, row.place, row.stamp.basis));
-                let how = if known { HeardHow::Changed } else { HeardHow::Written };
-                told_here.insert(entry.key.clone());
-                how
+                if known { HeardHow::Changed } else { HeardHow::Written }
             }
         };
         out.changes.push(HeardChange { key: entry.key.clone(), kind: entry.kind.clone(), how });
@@ -148,16 +159,23 @@ pub(super) fn arm_hearing(gate: &mut Gate, pass: &mut Pass<'_>) {
 }
 
 fn arm_one(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<(), Refusal> {
+    // A page with nothing to tell is passed and the next one read, as far as the tick's budget goes.
+    while arm_from_one_page(gate, pass, pack, job)? && pass.take() {}
+    Ok(())
+}
+
+/// One page of the pack's feed. True when the page held nothing to tell, the cursor moved past it and more waits.
+fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> Result<bool, Refusal> {
     let reader = reader(pack);
     let found = match stretch(gate, pass, pack, job) {
         Ok(found) => found,
         // A pack that hears for the first time on this machine starts here: what was committed before is not told.
         // CHOICE[G2-start]: a pack starts hearing at the first tick that finds it in force on a machine, not at the commit of its install.
-        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader),
+        Err(r) if r.word == core_rows::store::words::NO_CURSOR => return resync(gate, pass, &reader).map(|()| false),
         Err(r) if r.word == core_rows::store::words::FEED_GAP => {
             // TRIAL[gate-G2-gap]: the feed was pruned past the pack's cursor (it was off for longer than the feed is kept): the changes in the cut are not told; built: the report says so and the pack goes on from now.
             pass.refuse(r);
-            return resync(gate, pass, &reader);
+            return resync(gate, pass, &reader).map(|()| false);
         }
         Err(r) => return Err(r),
     };
@@ -165,24 +183,25 @@ fn arm_one(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &JobDecl) -> 
         // Nothing to tell in this page. The cursor moves in a commit of its own only when the page held a change
         // of a heard kind or half a page of others: a commit for every page of the Gate's own receipts would
         // write a receipt, which the next tick would read, and the tick would feed itself.
-        if found.heard_kinds || found.others >= FEED_PAGE / 2 {
-            let mut c = CoreCommit::new(gate, VERB_HEAR, &reader);
+        let passed = found.heard_kinds || found.others >= FEED_PAGE / 2;
+        if passed {
+            let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });
             pass.landed(land(gate, c, pass.times)?);
         }
-        return Ok(());
+        return Ok(passed && found.more);
     }
     // A change waits. The job is armed once, due now; a row that is there (armed, running, or waiting out its
     // back-off after a refusal) is left as it is. Only the home in force arms and runs it.
     let view = gate.store.snapshot();
     if !super::due::home_in_force(gate, &view) || view.get(&DueKey::new(job.name.clone(), None).row_key()).is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let arming = core_schedule::Arming { now: pass.times.recording, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None };
     let batch = core_schedule::arm(&view, job, None, Some(Trigger::At(pass.times.recording)), &core_schedule::InForce::new(), &arming)?;
     drop(view);
     pass.landed(land(gate, CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" arm"].concat()).batch(batch), pass.times)?);
-    Ok(())
+    Ok(false)
 }
 
 fn resync(gate: &mut Gate, pass: &mut Pass<'_>, reader: &[u8]) -> Result<(), Refusal> {
