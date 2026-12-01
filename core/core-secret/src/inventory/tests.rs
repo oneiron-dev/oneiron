@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
-use crate::policy::PolicyRead;
+use crate::policy::{PolicyRead, WaitsFor};
 use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad, seal_world_key};
 use crate::{Keystore, SecretValue};
 use core_rows::form;
@@ -41,10 +41,10 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
     let policy = PolicyRead::never_changed();
     let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
     let years = CapsuleContext { declared: Some(CapsuleClass::KeptForYears), ..CapsuleContext::between_machines(Protects::Payload) };
-    let (between, kept) = (DeclaredClass::BetweenYourMachines, DeclaredClass::KeptForYears);
+    let between = DeclaredClass::BetweenYourMachines;
+    assert_eq!(seal_for(&policy, &years, &to, HAND_OVER, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "a purpose declared kept for years makes no capsule without a class, so none to register");
     let doors = [
         ("seal_for_machine", made(seal_for_machine(&policy, &to, HAND_OVER, b"thing", b"plain")), StoredKind::Payload, between, HAND_OVER.as_str()),
-        ("seal_for, under a purpose declared kept for years", made(seal_for(&policy, &years, &to, HAND_OVER, b"thing", b"plain")), StoredKind::Payload, kept, HAND_OVER.as_str()),
         ("seal_for, a key in a container", alias(&policy, key.key_commitment(), Protects::KeyInContainer, &to), StoredKind::InContainer, between, ELSEWHERE.as_str()),
         ("seal_world_key", made(seal_world_key(&policy, &to, &binding_of(&key), &key, &pad)), StoredKind::KeyWrap, between, "secret.world_key_wrap"),
         ("seal_value_for_custody", made(crate::custody::seal_value_for_custody(&policy, &to, &SecretValue::from_text("stand-in-token-0001"), b"request")), StoredKind::Payload, between, "secret.travelling_value"),
@@ -167,8 +167,14 @@ fn a_packs_declared_class_reaches_the_seal_the_open_and_the_registration() {
     let mut ks = Keystore::in_memory();
     let to = ks.receiving_key().unwrap();
     let policy = PolicyRead::never_changed();
+    // A declared class other than the one today's form can state makes no capsule: the seal waits for the list
+    // form, whose header carries the class. No open takes a class from its caller.
     let declared = declared_class(&formats, HAND_OVER);
+    assert_eq!(seal_for(&policy, &CapsuleContext { declared, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt));
+    // A purpose declared "between your machines" is sealed, registered under that class, and opened by the one door.
+    let between = [SealedFormatDecl { purpose: Name::new("test.inventory.hand_over"), class: DeclaredClass::BetweenYourMachines }];
+    let declared = declared_class(&between, HAND_OVER);
     let (capsule, registration) = made(seal_for(&policy, &CapsuleContext { declared, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain"));
-    assert_eq!(registration.class, DeclaredClass::KeptForYears);
-    assert_eq!(ks.open_sealed_as(&policy, declared, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
+    assert_eq!(registration.class, DeclaredClass::BetweenYourMachines);
+    assert_eq!(ks.open_sealed_for_this_machine(&policy, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
 }

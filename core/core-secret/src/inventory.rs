@@ -234,8 +234,9 @@ fn declared_form(class: CapsuleClass) -> DeclaredClass {
 }
 
 /// The class a pack's declaration states for the sealed format of `purpose`: the `declared` a seal and an open of
-/// that purpose are handed ([`CapsuleContext::declared`], `Keystore::open_sealed_as`). `None` when the pack
-/// declares no sealed format for the purpose. It gives no key and opens nothing.
+/// that purpose is handed ([`CapsuleContext::declared`]). No open is handed it: a declared class that today's
+/// form cannot state makes the seal wait ([`crate::policy::unstamped_class`]). `None` when the pack declares no
+/// sealed format for the purpose. It gives no key and opens nothing.
 // TRIAL[cw2-c7-inventory-1]: `formats` stands in for the field `sealed_formats` of a pack's `Declaration` in `core-pack-api` (the switch's seam 3, `pack-capsule-class`), which the contract's holder adds: the join hands that field here.
 pub fn declared_class(formats: &[SealedFormatDecl], purpose: Purpose) -> Option<CapsuleClass> {
     formats.iter().find(|format| format.purpose.as_str() == purpose.as_str()).map(|format| wire_class(format.class))

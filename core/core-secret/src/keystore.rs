@@ -288,27 +288,21 @@ impl Keystore {
         leaf_crypto::HybridSecretKey::from_seed(&seed.0, RECEIVING_KEY_LABEL).ok()
     }
 
-    /// Opens what [`crate::seal_for_machine`] sealed for this machine's receiving key, for the same
-    /// `purpose` and `binding` (card T26: "adopt opens with this machine's keystore"). `policy` is
-    /// the read of the vault's crypto policy made for this open: a capsule whose point (list, object
-    /// epoch) it does not read for the class "between your machines" is refused with
-    /// `secret.capsule_point_not_read` BEFORE the private key is derived, and is not consumed.
-    /// Refused with `secret.not_sealed_for_this_machine` when this keystore has no receiving key,
-    /// or the envelope was sealed for another machine, purpose or thing, or was changed.
+    /// Opens what [`crate::seal_for`] sealed for this machine's receiving key, for the same `purpose`
+    /// and `binding` (card T26: "adopt opens with this machine's keystore"): the ONE open of a
+    /// capsule. `policy` is the read of the vault's crypto policy made for this open. The capsule is
+    /// read under the class its seal wrote it under, which for a capsule that carries none is the
+    /// one fixed mapping of its purpose ([`crate::policy::unstamped_class`]); no caller hands a
+    /// class in. A capsule whose point (list, object epoch) the policy does not read for that class
+    /// is refused with `secret.capsule_point_not_read` BEFORE the private key is derived, and is not
+    /// consumed. Refused with `secret.not_sealed_for_this_machine` when this keystore has no
+    /// receiving key, or the envelope was sealed for another machine, purpose or thing, or was
+    /// changed.
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        self.open_sealed_as(policy, None, purpose, binding, sealed)
-    }
-
-    /// [`Keystore::open_sealed_for_this_machine`] for a purpose whose capsules have a declared class
-    /// (`declared`: what the purpose or a pack's declaration of the sealed format states, the same
-    /// value its seal was handed). The capsule is read under the class its seal wrote it under: the
-    /// one both ends work out for a capsule that carries none ([`crate::policy::unstamped_class`]).
-    /// It opens nothing that the other door does not: only what was sealed for this machine's key.
-    pub fn open_sealed_as(&self, policy: &crate::PolicyRead, declared: Option<crate::CapsuleClass>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
         // Before any key: every part is a capsule, and the policy reads each one's point and payload cipher.
         let points = sealed.capsule_points().ok_or_else(not_for_this_machine)?;
-        let class = crate::policy::unstamped_class(declared);
+        let class = crate::policy::unstamped_class(purpose);
         if !points.iter().all(|point| policy.reads(class, point)) {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));

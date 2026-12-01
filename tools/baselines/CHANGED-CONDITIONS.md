@@ -94,3 +94,9 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-memory `the_third_pass_adds_its_kind_words_and_work_to_the_one_lists`: Memory's list holds 24 words, each once
   (it held 23): `memory.side_rows_not_handed` is added (a door that was handed no side rows refuses a plain row's
   put), and the test names it.
+- core-secret `a_capsule_is_read_under_the_class_its_seal_wrote_it_under`, `a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its_revision`,
+  `every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registration` and
+  `a_packs_declared_class_reaches_the_seal_the_open_and_the_registration`: a capsule that carries no class is of the
+  one class its purpose maps to in this build, "between your machines" for every purpose, and no open takes a class
+  from its caller (`Keystore::open_sealed_as` is gone). A purpose declared "kept for years" made such a capsule
+  before; now its seal waits for the list form (the reading of the inventory's hand-in, HIGH on `keystore.rs`).

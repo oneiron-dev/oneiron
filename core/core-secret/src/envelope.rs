@@ -304,10 +304,10 @@ pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose
 /// (or empty with the declared default), in a restored copy, or where this build cannot seal the
 /// list, NOTHING is sealed and the answer is [`Sealing::Waits`]: never a capsule under another list.
 ///
-/// Today's capsule carries no class, and its open works the class out again
-/// ([`policy::unstamped_class`]). A capsule whose class is not that one (a recipient that is no
-/// machine of the Owner's, under a purpose that does not declare "kept for years") is therefore
-/// not written in this form: the seal waits for the list form (`WaitsFor::NotBuilt`).
+/// Today's capsule carries no class, and every open takes the class from the one fixed mapping of
+/// the capsule's purpose ([`policy::unstamped_class`]). A capsule whose class is not that one (a
+/// recipient that is no machine of the Owner's, or a purpose that declares "kept for years") is
+/// therefore not written in this form: the seal waits for the list form (`WaitsFor::NotBuilt`).
 ///
 /// Every capsule made here is registered in the inventory as it is made: the answer holds the
 /// capsule WITH its registration ([`Registered`]), which says what `context.protects` states and
@@ -316,13 +316,13 @@ pub fn seal_for(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey
     let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
     let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
     let class = policy::class_of(context.by_role, context.declared);
-    if class != policy::unstamped_class(context.declared) {
-        return Ok(Sealing::Waits(WaitsFor::NotBuilt));
-    }
     let under = match policy.seal_under(class) {
         Ok(under) => under,
         Err(why) => return Ok(Sealing::Waits(why)),
     };
+    if class != policy::unstamped_class(purpose) {
+        return Ok(Sealing::Waits(WaitsFor::NotBuilt));
+    }
     let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: under.exchange };
     let capsule = seal_parts(&header(FOR_A_MACHINE, under.cipher, under.epoch), &key, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN).map_err(unreadable)?;
     Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, to, purpose, binding)))

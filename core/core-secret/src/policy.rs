@@ -63,13 +63,18 @@ pub fn class_of(by_role: CapsuleClass, declared: Option<CapsuleClass>) -> Capsul
     if declared == Some(CapsuleClass::KeptForYears) { CapsuleClass::KeptForYears } else { by_role }
 }
 
-/// The class of a capsule that carries none (today's exchange `0x0101`), as BOTH its seal and its open work it out:
-/// between your machines, because the one keystore that opens such a capsule is a machine's of the same Owner,
-/// raised to kept for years by what its purpose declares. One fixed class per purpose. A capsule of any other class
-/// needs the list form, whose header carries the class under its authentication; the open of that form requires
-/// the stamped class to be the one worked out here from the recipient's role and the purpose.
-pub fn unstamped_class(declared: Option<CapsuleClass>) -> CapsuleClass {
-    class_of(CapsuleClass::BetweenYourMachines, declared)
+/// The class of a capsule that carries none (today's exchange `0x0101`), by its PURPOSE alone: the ONE fixed mapping
+/// that the seal and every open use. It is this build's, and no caller hands a class to either door; a capsule's
+/// authentication binds its purpose, so what a purpose maps to cannot be changed for a capsule that exists.
+///
+/// The mapping: EVERY purpose maps to "between your machines", because the one keystore that opens such a capsule
+/// is a machine's of the same Owner (the three sealed today: `secret.world_key_wrap`, `secret.travelling_value`
+/// and the hand-over's image for the next home). No purpose maps to "kept for years" or "to someone else": a
+/// capsule of those classes, by its recipient's role or by what its purpose declares ([`class_of`]), is not
+/// written in this form at all. Its seal waits for the list form, whose header carries the class under its
+/// authentication.
+pub fn unstamped_class(_purpose: core_base::fingerprint::Purpose) -> CapsuleClass {
+    CapsuleClass::BetweenYourMachines
 }
 
 /// The exchange id the leaf writes a list as. Today's two parts are `0x0101`; every other list is the list form,
