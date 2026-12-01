@@ -87,6 +87,7 @@ fn declaration() -> Declaration {
     let draft = write(DRAFT, Undo::ByVerb { verb: DRAFT });
     let mut send_draft = write(SEND_DRAFT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     send_draft.on_outcome = Some(OUTCOME);
+    send_draft.reads_recipients = true;
     let mut ask_out = write(ASK_OUT, Undo::OneWay).calling(WIRE, WIRE_SEND);
     ask_out.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };

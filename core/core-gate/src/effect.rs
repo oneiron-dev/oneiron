@@ -141,6 +141,8 @@ pub mod words {
     pub const ASK_SETTLED_OTHERWISE: Name = Name::new("gate.intent_ask_settled_otherwise");
     /// The envelope a send to people was admitted with is not the one that would leave now: it is not sent.
     pub const ENVELOPE_CHANGED: Name = Name::new("gate.envelope_changed");
+    /// The envelope a send was bound to names other addresses than the act was judged for.
+    pub const ENVELOPE_RECIPIENTS_DIFFER: Name = Name::new("gate.envelope_recipients_differ");
     /// A body called a port operation its verb did not list in its declaration (`VerbDecl::ports`).
     pub const OPERATION_NOT_DECLARED: Name = Name::new("gate.port_operation_not_declared");
     /// A read outside ended and nobody can tell what the far side answered.
@@ -166,6 +168,7 @@ pub mod words {
             ASK_NOT_SETTLED,
             ASK_SETTLED_OTHERWISE,
             ENVELOPE_CHANGED,
+            ENVELOPE_RECIPIENTS_DIFFER,
             OPERATION_NOT_DECLARED,
             READ_OUTCOME_UNKNOWN,
             SECRET_RECORD_MISSING,
@@ -201,6 +204,26 @@ pub(crate) struct JournalFacts {
     /// at the bind. `None`: the verb names no entry, or a step of the Gate's own journals (then the table of verbs
     /// in force at the first move says it, before any send).
     pub told: Option<rows::ToldTo>,
+    /// The addresses the act was judged for (`core_pack_api::ActInput::recipients`, every role): a bound envelope
+    /// names exactly these. `None`: a step of the Gate's own journals, which was judged for no frame.
+    pub judged_for: Option<Vec<core_pack_api::Recipient>>,
+}
+
+/// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
+/// included. An envelope that names an address the frame does not, or leaves one out, is not admitted. The refusal
+/// counts and names no address: it is written on a receipt.
+fn recipients_as_judged(envelope: &core_pack_api::BoundEnvelope, judged_for: &[core_pack_api::Recipient]) -> Result<(), Refusal> {
+    use std::collections::BTreeSet;
+    let bound: BTreeSet<&core_pack_api::Recipient> = envelope.recipients.iter().collect();
+    let judged: BTreeSet<&core_pack_api::Recipient> = judged_for.iter().collect();
+    if bound == judged {
+        return Ok(());
+    }
+    let (added, left_out) = (bound.difference(&judged).count(), judged.difference(&bound).count());
+    Err(Refusal::new(
+        words::ENVELOPE_RECIPIENTS_DIFFER,
+        format!("the envelope names {added} address(es) the act was not judged for and leaves out {left_out} it was judged for (an address under another role is another address); name the same addresses in the act's frame and in the envelope"),
+    ))
 }
 
 /// "Bind and journal": the rows of the intents of one act (the act's id, each request, the id of
@@ -273,6 +296,9 @@ pub(crate) fn journal_with(
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
+        if let (Some(envelope), Some(judged_for)) = (&request.bound, &facts.judged_for) {
+            recipients_as_judged(envelope, judged_for)?;
+        }
         if let Some(bound) = &row.bound {
             bound.admitted(view, &row.request)?;
             batch = batch.expect(bound.row.clone(), Expected::Version(bound.revision));

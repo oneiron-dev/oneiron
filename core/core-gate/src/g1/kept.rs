@@ -25,7 +25,7 @@ fn intent(gate: &Gate, key: &IntentKey) -> IntentRow {
 fn sent_draft(gate: &mut Gate) -> IntentKey {
     done(call(gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
-    let (_, receipt) = done(call(gate, "send", SEND_DRAFT.as_str(), &approved, home(), at(2_100)));
+    let (_, receipt) = done(call_framed(gate, "send", &SEND_DRAFT, super::ports::send_frame(&approved), home(), at(2_100)));
     IntentKey { call: receipt.call, number: 0 }
 }
 

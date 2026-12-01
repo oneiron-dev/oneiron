@@ -21,6 +21,21 @@ fn far() -> Arc<Wire> {
     Arc::new(Wire { far_answer: true, ..Wire::default() })
 }
 
+/// The one address the test pack's envelope names.
+fn bob() -> core_pack_api::Recipient {
+    core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: "bob@far.example".into() }
+}
+
+/// The frame of the test pack's send: the revision that was approved, and the addresses the act is judged for.
+pub(super) fn send_frame_to(approved: &Id, recipients: Vec<core_pack_api::Recipient>) -> ActInput {
+    ActInput { args: postcard::to_allocvec(approved).expect("a test value encodes"), recipients, ..ActInput::default() }
+}
+
+/// [`send_frame_to`] the address the envelope names.
+pub(super) fn send_frame(approved: &Id) -> ActInput {
+    send_frame_to(approved, vec![bob()])
+}
+
 fn ends_of(gate: &Gate, call: CallId) -> Vec<ReceiptEnd> {
     receipts(gate).into_iter().filter(|r| r.call == call).map(|r| r.end).collect()
 }
@@ -126,7 +141,7 @@ fn t12_a_changed_envelope_is_not_sent_under_the_earlier_approval_and_the_pack_he
     let revision = |gate: &Gate| gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
     done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = revision(&gate);
-    let (_, receipt) = done(call(&mut gate, "send", SEND_DRAFT.as_str(), &approved, home(), at(2_100)));
+    let (_, receipt) = done(call_framed(&mut gate, "send", &SEND_DRAFT, send_frame(&approved), home(), at(2_100)));
     assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "admitted: the row is at the approved revision");
     let key = IntentKey { call: receipt.call, number: 0 };
     let view = gate.store.snapshot();
@@ -150,7 +165,7 @@ fn t12_a_changed_envelope_is_not_sent_under_the_earlier_approval_and_the_pack_he
     assert_eq!(receipts(&gate).iter().filter(|r| r.verb == OUTCOME).count(), 1, "told once");
 
     // The approval covered one envelope: asked again under it, the send is refused when it is admitted.
-    let refusal = refused(call(&mut gate, "send under the old approval", SEND_DRAFT.as_str(), &approved, home(), at(2_600)));
+    let refusal = refused(call_framed(&mut gate, "send under the old approval", &SEND_DRAFT, send_frame(&approved), home(), at(2_600)));
     assert_eq!(refusal.word, crate::effect::words::ENVELOPE_CHANGED);
     let _ = gate.tick(at(2_700), TickBudget::default());
     assert_eq!(wire.sends(), 0);
@@ -166,7 +181,7 @@ fn t12_a_send_whose_own_act_moved_its_outgoing_row_on_leaves_under_its_approval(
     let mut gate = installed_with(&dir, ports_with(&wire));
     done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
-    done(call(&mut gate, "send", SEND_DRAFT.as_str(), &approved, home(), at(2_100)));
+    done(call_framed(&mut gate, "send", &SEND_DRAFT, send_frame(&approved), home(), at(2_100)));
     assert_ne!(gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version(), approved, "the act wrote the row it sends");
     for t in [2_200, 2_300, 2_400] {
         let report = gate.tick(at(t), TickBudget::default());
@@ -201,8 +216,7 @@ fn t12_a_held_send_answered_after_its_envelope_changed_is_not_sent() {
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
     done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
     let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
-    let args = postcard::to_allocvec(&approved).expect("a test value encodes");
-    let CallAnswer::Held { receipt: send, .. } = call_signed(&mut gate, &device, &key, "send", &SEND_DRAFT, ActInput { args, ..ActInput::default() }, at(2_100)) else { panic!("the send waits for its ask") };
+    let CallAnswer::Held { receipt: send, .. } = call_signed(&mut gate, &device, &key, "send", &SEND_DRAFT, send_frame(&approved), at(2_100)) else { panic!("the send waits for its ask") };
     // The draft changes while the ask waits.
     done(call(&mut gate, "draft again", DRAFT.as_str(), &"hello bob, and eve".to_string(), home(), at(2_200)));
     let (held, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(send.call)).expect("the held send is a row");
@@ -241,4 +255,36 @@ fn t12_the_answer_of_a_request_that_used_a_login_holds_no_byte_of_the_login() {
     for (key, row) in gate.store.snapshot().raw_rows() {
         assert!(!holds(&row.body), "the row {key:?} holds the login");
     }
+}
+
+/// The lead's ruling on card T12's bound envelope: at admission the envelope's recipients are the addresses the act
+/// was judged for, every role, Bcc included. A frame that names another address, one more address, the same address
+/// under another role, or none is refused with the word of its own; nothing is journalled and nothing is sent. The
+/// same send judged for the address its envelope names is admitted.
+#[test]
+fn t12_an_envelope_whose_recipients_are_not_the_ones_the_act_was_judged_for_is_refused_and_nothing_is_journalled() {
+    use core_pack_api::{Recipient, RecipientRole};
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
+    let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
+    let eve = Recipient { role: RecipientRole::To, address: "eve@far.example".into() };
+    let hidden_bob = Recipient { role: RecipientRole::Bcc, ..bob() };
+    let cases = [("another address", vec![eve.clone()]), ("one the envelope leaves out", vec![bob(), eve]), ("another role", vec![hidden_bob]), ("no address", Vec::new())];
+    for (n, (what, judged_for)) in cases.into_iter().enumerate() {
+        let refusal = refused(call_framed(&mut gate, what, &SEND_DRAFT, send_frame_to(&approved, judged_for), home(), at(2_100 + n as u64)));
+        assert_eq!(refusal.word, crate::effect::words::ENVELOPE_RECIPIENTS_DIFFER, "{what}: {refusal:?}");
+        assert!(!refusal.why.contains("far.example"), "the refusal names no address: {}", refusal.why);
+        assert_eq!(outcomes_of(&gate.store.snapshot(), &call_id(what)), Ok(Vec::new()), "{what}: nothing is journalled");
+    }
+    assert!(gate.store.snapshot().scan(&crate::kinds::TABLE_INTENT, b"").is_empty(), "no intent is in the store");
+    assert_eq!(gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version(), approved, "a refused send wrote nothing on its outgoing row");
+    for t in [2_200, 2_300] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(wire.sends(), 0, "nothing is sent");
+
+    let (_, receipt) = done(call_framed(&mut gate, "judged for the envelope's address", &SEND_DRAFT, send_frame(&approved), home(), at(2_400)));
+    assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the envelope names exactly the judged addresses: admitted");
 }
