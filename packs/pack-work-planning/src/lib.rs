@@ -6,6 +6,7 @@ pub mod learned_rates;
 pub mod pattern_binding;
 pub mod payoff;
 pub mod planner;
+pub mod spawn_need;
 pub mod spend;
 pub mod stack;
 pub mod team_observations;
