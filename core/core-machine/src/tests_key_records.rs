@@ -9,36 +9,36 @@ use crate::*;
 use core_base::register::{Name, Refusal, WORD_NO_SUCH_MOVE};
 use core_grant::Reach;
 use core_people::{ActDraft, PersonKind, Rooting};
-use core_secret::Keystore;
+use core_secret::{AlgorithmId, Keystore};
 use core_vault::{ActId, Ancestry, SignedAct, VaultId};
 use std::collections::BTreeSet;
 
 /// A made-up id of a third part: Machine knows no algorithm by its id.
-const THIRD_PART: AlgorithmId = AlgorithmId(0x0901);
+pub(crate) const THIRD_PART: AlgorithmId = AlgorithmId(0x0901);
 
-fn kept() -> Name {
+pub(crate) fn kept() -> Name {
     Name::new("test.kept_for_years")
 }
 
-fn escrow() -> Recipient {
+pub(crate) fn escrow() -> Recipient {
     Recipient { role: RecipientRole::Escrow, id: MachineId::of(&[b"the escrow holder"]).0 }
 }
 
-fn stated(w: &World, recipient: Recipient, algorithm: AlgorithmId, generation: u64, key: &[u8]) -> KeyStated {
+pub(crate) fn stated(w: &World, recipient: Recipient, algorithm: AlgorithmId, generation: u64, key: &[u8]) -> KeyStated {
     KeyStated { vault: w.vault, recipient, purpose: kept(), algorithm, material: KeyMaterial::Bytes(key.to_vec()), generation }
 }
 
 /// Folds with the inventory's answer handed in at the act's parents: the records a live capsule names.
-fn fold_with_live(w: &mut World, act: &SignedAct, named: &[KeyRecordId]) -> Result<(), Refusal> {
+pub(crate) fn fold_with_live(w: &mut World, act: &SignedAct, named: &[KeyRecordId]) -> Result<(), Refusal> {
     let ancestry = w.ancestry_with(act);
     let live = LiveCapsules { at: act.body.parents.iter().copied().collect(), records: named.iter().copied().collect() };
-    let h = Handed { live_capsules: Some(&live), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    let h = Handed { live_capsules: Some(&live), signer_acts_as_owner: w.acts_as_owner(act), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
     fold_act(&mut w.part, act, &h)?;
     w.seen(act);
     Ok(())
 }
 
-fn state(w: &World, record: &KeyStated) -> KeyRecordState {
+pub(crate) fn state(w: &World, record: &KeyStated) -> KeyRecordState {
     w.part.key_record(&record.id()).map(|r| r.state).unwrap_or(KeyRecordState::NotPublished)
 }
 
@@ -66,6 +66,10 @@ fn r3_a_key_record_is_refused_for_a_wrong_signature_another_vault_recipient_purp
     let mut changed = signed.clone();
     changed.body.payload = key_record_draft(&stated(&w, escrow(), THIRD_PART, 1, b"another key")).payload;
     assert!(signed.verify() && !changed.verify());
+    // Submitted as every act is: Vault's frame checks the signature before any kind's rule is
+    // called, and refuses. Machine's rule never sees the act, and no record is there.
+    assert_eq!(word(core_vault::fold_frame(&mut core_vault::VaultPart::made(), &changed)), core_vault::words::BAD_SIGNATURE);
+    assert!(w.part.key_records_of(&escrow()).is_empty());
     let by_a_machine = w.sign_next(&laptop_key, key_record_draft(&first));
     assert_eq!(word(w.fold(&by_a_machine, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH);
     // Another vault.
@@ -98,12 +102,12 @@ fn r3_a_key_record_is_refused_for_a_wrong_signature_another_vault_recipient_purp
     let other = Recipient { role: RecipientRole::OutsideIntake, id: escrow().id };
     assert_eq!(w.part.active_key_record(&other, &kept(), THIRD_PART), None);
     assert_eq!(w.part.active_key_record(&escrow(), &Name::new("test.between_machines"), THIRD_PART), None, "a record of another purpose");
-    assert_eq!(w.part.active_key_record(&escrow(), &kept(), ALGORITHM_X25519), None);
+    assert_eq!(w.part.active_key_record(&escrow(), &kept(), AlgorithmId::X25519), None);
     record.answers(&w.vault, &escrow(), &kept(), THIRD_PART).unwrap();
     assert_eq!(word(record.answers(&VaultId::of(&[b"another vault"]), &escrow(), &kept(), THIRD_PART)), words::KEY_RECORD_OTHER_VAULT);
     assert_eq!(word(record.answers(&w.vault, &other, &kept(), THIRD_PART)), words::KEY_RECORD_OTHER_RECIPIENT);
     assert_eq!(word(record.answers(&w.vault, &escrow(), &Name::new("test.between_machines"), THIRD_PART)), words::KEY_RECORD_OTHER_PURPOSE);
-    assert_eq!(word(record.answers(&w.vault, &escrow(), &kept(), ALGORITHM_X25519)), words::KEY_RECORD_OTHER_ALGORITHM);
+    assert_eq!(word(record.answers(&w.vault, &escrow(), &kept(), AlgorithmId::X25519)), words::KEY_RECORD_OTHER_ALGORITHM);
     assert_eq!(record.reference()[..], record.id.0.as_bytes()[..16]);
     // A large key travels as its length and digest: only the bytes it binds are that key.
     let large = KeyMaterial::Digest { length: 3, digest: core_base::fingerprint::file_hash(b"key") };
@@ -124,22 +128,22 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     w.fold(&said, PLAIN).unwrap();
     // Generation 1 of both parts, made active by the act that stated the key; together they are its bytes.
     let first = w.part.key_records_of(&me);
-    assert_eq!(first.iter().map(|r| r.stated.algorithm).collect::<Vec<_>>(), vec![ALGORITHM_X25519, ALGORITHM_ML_KEM_1024]);
+    assert_eq!(first.iter().map(|r| r.stated.algorithm).collect::<Vec<_>>(), vec![AlgorithmId::X25519, AlgorithmId::ML_KEM_1024]);
     assert!(first.iter().all(|r| r.stated.generation == 1 && r.state == KeyRecordState::Active && r.authorised_by == said.id() && r.stated.vault == w.vault));
     let bytes = |r: &KeyRecord| match &r.stated.material {
         KeyMaterial::Bytes(b) => b.clone(),
         KeyMaterial::Digest { .. } => Vec::new(),
     };
     assert_eq!([bytes(&first[1]), bytes(&first[0])].concat(), key.as_bytes());
-    let old = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024).unwrap();
+    let old = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, AlgorithmId::ML_KEM_1024).unwrap();
     // Staged: the machine publishes generation 2 of one part. Nothing a sender takes has changed.
-    let next = KeyStated { purpose: PURPOSE_RECEIVES_SEALED, ..stated(&w, me, ALGORITHM_ML_KEM_1024, 2, b"a new ML-KEM-1024 key") };
+    let next = KeyStated { purpose: PURPOSE_RECEIVES_SEALED, ..stated(&w, me, AlgorithmId::ML_KEM_1024, 2, b"a new ML-KEM-1024 key") };
     let by_owner = w.sign_next(&owner, key_record_draft(&next));
     assert_eq!(word(w.fold(&by_owner, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH, "the Owner does not say which key a machine receives with");
     let staged = w.sign_next(&laptop_key, key_record_draft(&next));
     w.fold(&staged, PLAIN).unwrap();
     assert_eq!(state(&w, &next), KeyRecordState::Staged);
-    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), Some(old.clone()), "the active record, not the newest");
+    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, AlgorithmId::ML_KEM_1024), Some(old.clone()), "the active record, not the newest");
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
     // A machine's key is replaced only on the Owner's yes: its own key does not make a successor active.
     let by_itself = w.sign_next(&laptop_key, key_activation_draft(next.id()));
@@ -147,25 +151,25 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     // The window: generation 2 is active, generation 1 only opens; the other part is untouched.
     let open = w.sign_next(&owner, key_activation_draft(next.id()));
     w.fold(&open, PLAIN).unwrap();
-    let chosen = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024).unwrap();
+    let chosen = w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, AlgorithmId::ML_KEM_1024).unwrap();
     assert_eq!((chosen.id, chosen.state), (next.id(), KeyRecordState::Active));
     let older = w.part.key_record(&old.id).unwrap();
     assert_eq!(older.state, KeyRecordState::OpeningOnly);
-    assert!(older.opens() && chosen.opens());
-    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519).map(|r| r.stated.generation), Some(1));
+    assert!(older.opens(&LiveCapsules::default()) && chosen.opens(&LiveCapsules::default()));
+    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, AlgorithmId::X25519).map(|r| r.stated.generation), Some(1));
     assert_eq!(w.part.receiving_key(&laptop), None, "the stated key is no longer what a sender takes as one key");
     // The older generation does not come back, and an active record is not made active again.
     let back = w.sign_next(&owner, key_activation_draft(old.id));
     assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_RECORD_NOT_STAGED);
     let restated = w.sign_next(&laptop_key, receiving_key_draft(laptop, key));
     assert_eq!(word(w.fold(&restated, PLAIN)), words::KNOWN_KEY);
-    let lower = KeyStated { purpose: PURPOSE_RECEIVES_SEALED, ..stated(&w, me, ALGORITHM_ML_KEM_1024, 2, b"one more key") };
+    let lower = KeyStated { purpose: PURPOSE_RECEIVES_SEALED, ..stated(&w, me, AlgorithmId::ML_KEM_1024, 2, b"one more key") };
     let a = w.sign_next(&laptop_key, key_record_draft(&lower));
     assert_eq!(word(w.fold(&a, PLAIN)), words::KEY_GENERATION_CONFLICT);
     // A removed machine is sealed nothing, whatever its records say.
     let end = w.sign_next(&owner, ActDraft::of(KIND_REMOVED, &Removal { machine: laptop, reason: RemovalReason::ByOwner }));
     w.fold(&end, PLAIN).unwrap();
-    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, ALGORITHM_ML_KEM_1024), None);
+    assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, AlgorithmId::ML_KEM_1024), None);
     assert_eq!(w.part.key_record(&next.id()).map(|r| r.state), Some(KeyRecordState::Active), "the record is kept for what was sealed to it");
 }
 
@@ -182,16 +186,16 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     // A live capsule names it; nothing was handed in; the answer was judged at other parents.
     let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
     assert_eq!(word(fold_with_live(&mut w, &retire, &[one.id()])), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
-    assert_eq!(word(w.fold(&retire, PLAIN)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
+    assert_eq!(word(w.fold(&retire, PLAIN)), words::KEY_RECORD_INVENTORY_NOT_HANDED, "nobody looked: the refusal does not say a capsule names it");
     let ancestry = w.ancestry_with(&retire);
     let elsewhere = LiveCapsules::default();
-    let h = Handed { live_capsules: Some(&elsewhere), ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
-    assert_eq!(word(fold_act(&mut w.part, &retire, &h)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
+    let h = Handed { live_capsules: Some(&elsewhere), signer_acts_as_owner: true, ..Handed::new(w.rooting, &w.people, &w.grants, &ancestry) };
+    assert_eq!(word(fold_act(&mut w.part, &retire, &h)), words::KEY_RECORD_INVENTORY_NOT_HANDED);
     assert_eq!(state(&w, &one), KeyRecordState::OpeningOnly);
     // Wrapped again and proven: no live capsule names it, and it is retired. It opens nothing more.
     fold_with_live(&mut w, &retire, &[two.id()]).unwrap();
     let gone = w.part.key_record(&one.id()).unwrap();
-    assert!(gone.state == KeyRecordState::Retired && !gone.opens());
+    assert!(gone.state == KeyRecordState::Retired && !gone.opens(&LiveCapsules::default()));
     assert_eq!(w.part.active_key_record(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
     let back = w.sign_next(&owner, key_activation_draft(one.id()));
     assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_RECORD_NOT_STAGED);
@@ -276,23 +280,14 @@ fn a_key_record_is_signed_by_the_trust_path_of_its_recipients_kind() {
     assert_eq!(state(&hosted, &held), KeyRecordState::Staged);
 }
 
-/// Every order of `n` things.
-fn orders(n: usize) -> Vec<Vec<usize>> {
-    if n == 0 {
-        return vec![Vec::new()];
-    }
-    let shorter = orders(n - 1);
-    (0..n).flat_map(|at| shorter.iter().map(move |o| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
-}
-
 /// Folds `acts` over the world's part in every order that keeps an act after its parents, with the
 /// inventory's answer "no live capsule" at each act's parents. Gives the one part, the acts refused
 /// and the number of orders folded. No act is ever refused by the life table: the table has a row
 /// for every change the facts can make, or an act would count in one order and not in another.
-fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>, usize) {
+pub(crate) fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet<usize>, usize) {
     let all = Ancestry::of(w.acts.iter().chain(acts.iter().copied()));
     let mut ends: Vec<(MachinePart, BTreeSet<usize>)> = Vec::new();
-    for order in orders(acts.len()) {
+    for order in crate::tests_moment::every_order(acts.len()) {
         let parents_first = order.iter().enumerate().all(|(at, i)| {
             let earlier: BTreeSet<_> = order[..at].iter().map(|j| acts[*j].id()).collect();
             acts[*i].body.parents.iter().all(|p| earlier.contains(p) || !acts.iter().any(|a| a.id() == *p))
@@ -304,7 +299,7 @@ fn fold_in_every_order(w: &World, acts: &[&SignedAct]) -> (MachinePart, BTreeSet
         let mut refused = BTreeSet::new();
         for i in order {
             let live = LiveCapsules { at: acts[i].body.parents.iter().copied().collect(), records: BTreeSet::new() };
-            let h = Handed { live_capsules: Some(&live), ..Handed::new(w.rooting, &w.people, &w.grants, &all) };
+            let h = Handed { live_capsules: Some(&live), signer_acts_as_owner: w.acts_as_owner(acts[i]), ..Handed::new(w.rooting, &w.people, &w.grants, &all) };
             if let Err(r) = fold_act(&mut part, acts[i], &h) {
                 assert_ne!(r.word, WORD_NO_SUCH_MOVE, "{r:?}");
                 refused.insert(i);
@@ -329,19 +324,21 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
         w.fold(&a, PLAIN).unwrap();
     }
     let base = w.head.unwrap();
-    // Two owner machines act apart: each states a different key of generation 2, one makes its own
-    // active and retires generation 1; the other, having seen both claims, states generation 3 and
-    // makes it active, and tries to make its own claim of generation 2 active.
+    // Two owner machines act apart, each with a key of the Owner's own: each states a different key
+    // of generation 2, one makes its own active and retires generation 1; the other, having seen
+    // both claims, tries to make its own claim of generation 2 active, then states generation 3
+    // and makes it active. Every act has its signer's last act among its ancestors, so a stored
+    // log can hold these acts in each of these orders (Vault refuses an act off its signer's chain).
     let (two, also_two, three) = (stated(&w, escrow(), THIRD_PART, 2, b"key two"), stated(&w, escrow(), THIRD_PART, 2, b"another key two"), stated(&w, escrow(), THIRD_PART, 3, b"key three"));
     let claim = w.sign(&owner, key_record_draft(&two), vec![base], 20);
     let other_claim = w.sign(&second, key_record_draft(&also_two), vec![base], 20);
     let open = w.sign(&owner, key_activation_draft(two.id()), vec![claim.id()], 21);
     let retire = w.sign(&owner, key_retirement_draft(one.id()), vec![open.id()], 22);
-    let settle = w.sign(&second, key_record_draft(&three), vec![claim.id(), other_claim.id()], 22);
-    let open_three = w.sign(&second, key_activation_draft(three.id()), vec![settle.id()], 23);
     let open_conflicted = w.sign(&second, key_activation_draft(also_two.id()), vec![claim.id(), other_claim.id()], 22);
+    let settle = w.sign(&second, key_record_draft(&three), vec![open_conflicted.id()], 23);
+    let open_three = w.sign(&second, key_activation_draft(three.id()), vec![settle.id()], 24);
     let (part, refused, orders) = fold_in_every_order(&w, &[&claim, &other_claim, &open, &retire, &settle, &open_three, &open_conflicted]);
-    assert_eq!(orders, 75, "the orders that keep each act after its parents");
+    assert_eq!(orders, 25, "the orders that keep each act after its parents");
     assert_eq!(refused, BTreeSet::from([6]), "only the act that saw two records of one generation is refused");
     let states: Vec<_> = [&one, &two, &also_two, &three].iter().map(|r| part.key_record(&r.id()).unwrap().state).collect();
     assert_eq!(states, vec![KeyRecordState::Retired, KeyRecordState::OpeningOnly, KeyRecordState::Staged, KeyRecordState::Active]);
@@ -357,25 +354,30 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
 
     // Two staged generations made active apart: the higher one is active whichever arrives first,
     // the lower one only opens (something may be sealed to it) and is retired like any other.
-    let (four, five) = (stated(&w, escrow(), ALGORITHM_X25519, 4, b"key four"), stated(&w, escrow(), ALGORITHM_X25519, 5, b"key five"));
-    for draft in [key_record_draft(&four), key_record_draft(&five)] {
+    // A proof of the fold alone: one key signs acts apart here (the two retirements, the late
+    // activation), and no stored log can hold that order, since Vault refuses an act off its
+    // signer's chain.
+    let (lower, higher) = (stated(&w, escrow(), AlgorithmId::X25519, 1, b"the lower key"), stated(&w, escrow(), AlgorithmId::X25519, 2, b"the higher key"));
+    for draft in [key_record_draft(&lower), key_record_draft(&higher)] {
         let a = w.sign_next(&owner, draft);
         w.fold(&a, PLAIN).unwrap();
     }
     let base = w.head.unwrap();
-    let open_four = w.sign(&owner, key_activation_draft(four.id()), vec![base], 40);
-    let open_five = w.sign(&second, key_activation_draft(five.id()), vec![base], 40);
-    let retire_four = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id(), open_five.id()], 41);
-    let retire_alone = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id()], 41);
-    let back_to_four = w.sign(&owner, key_activation_draft(four.id()), vec![open_five.id()], 41);
-    let (part, refused, _) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &retire_alone, &back_to_four]);
-    assert_eq!(refused, BTreeSet::from([4]), "an act that saw generation 5 active does not bring generation 4 in");
-    assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::Retired);
-    assert_eq!(part.active_key_record(&escrow(), &kept(), ALGORITHM_X25519).map(|r| r.id), Some(five.id()));
-    let (part, _, _) = fold_in_every_order(&w, &[&open_four, &open_five]);
-    assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::OpeningOnly);
+    let open_lower = w.sign(&owner, key_activation_draft(lower.id()), vec![base], 40);
+    let open_higher = w.sign(&second, key_activation_draft(higher.id()), vec![base], 40);
+    let retire_lower = w.sign(&owner, key_retirement_draft(lower.id()), vec![open_lower.id(), open_higher.id()], 41);
+    let retire_alone = w.sign(&owner, key_retirement_draft(lower.id()), vec![open_lower.id()], 41);
+    let back_to_lower = w.sign(&owner, key_activation_draft(lower.id()), vec![open_higher.id()], 41);
+    let (part, refused, _) = fold_in_every_order(&w, &[&open_lower, &open_higher, &retire_lower, &retire_alone, &back_to_lower]);
+    assert_eq!(refused, BTreeSet::from([4]), "an act that saw the higher generation active does not bring the lower one in");
+    assert_eq!(part.key_record(&lower.id()).unwrap().state, KeyRecordState::Retired);
+    assert_eq!(part.active_key_record(&escrow(), &kept(), AlgorithmId::X25519).map(|r| r.id), Some(higher.id()));
+    let (part, _, _) = fold_in_every_order(&w, &[&open_lower, &open_higher]);
+    assert_eq!(part.key_record(&lower.id()).unwrap().state, KeyRecordState::OpeningOnly);
 
     // A machine that states two receiving keys apart: two records of generation 1, in either order.
+    // A proof of the fold alone, as above: one machine's key signs both, and no stored log can
+    // hold that order (Vault refuses an act off its signer's chain).
     let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
     let base = w.head.unwrap();
     let keys = [Keystore::in_memory().receiving_key().unwrap(), Keystore::in_memory().receiving_key().unwrap()];
@@ -383,7 +385,7 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let (part, refused, _) = fold_in_every_order(&w, &[&said[0], &said[1]]);
     assert!(refused.is_empty());
     assert_eq!(part.receiving_key(&laptop), None);
-    assert_eq!(part.active_key_record(&Recipient::machine(laptop), &PURPOSE_RECEIVES_SEALED, ALGORITHM_X25519), None);
+    assert_eq!(part.active_key_record(&Recipient::machine(laptop), &PURPOSE_RECEIVES_SEALED, AlgorithmId::X25519), None);
     assert_eq!(part.key_records_of(&Recipient::machine(laptop)).len(), 4);
 }
 
@@ -393,6 +395,9 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
 /// order that keeps an act after its parents gives one part, and at most one record is active.
 /// The draw is fixed, and the run must have met each side: two records of one generation, a
 /// record that only opens, a retirement that counted, and logs with several orders.
+/// A proof of the fold alone: one key signs every act, many of them apart, and no stored log can
+/// hold such an order (Vault refuses an act off its signer's chain); the fold must give one part
+/// whatever it is handed.
 #[test]
 fn drawn_logs_of_key_record_acts_give_one_set_of_records_in_every_order() {
     let (mut conflicts, mut only_opens, mut retirements, mut several_orders) = (0, 0, 0, 0);
@@ -418,7 +423,7 @@ fn drawn_logs_of_key_record_acts_give_one_set_of_records_in_every_order() {
             let pick = named[draw(named.len() as u64) as usize].id();
             let draft = match draw(3) {
                 0 => {
-                    named.push(stated(&w, escrow(), THIRD_PART, 2 + draw(2), if draw(2) == 0 { b"one key" } else { b"another key" }));
+                    named.push(stated(&w, escrow(), THIRD_PART, 2 + draw(3) / 2, if draw(2) == 0 { b"one key" } else { b"another key" }));
                     key_record_draft(&named[named.len() - 1])
                 }
                 1 => key_activation_draft(pick),

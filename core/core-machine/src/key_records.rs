@@ -17,6 +17,10 @@
 //! active (R3: "two different records of one generation are refused").
 //!
 //! What a sender reads: [`MachinePart::active_key_record`], the active record and never "the newest".
+//! What a reader asks, for the 16 bytes a capsule's part carries:
+//! [`MachinePart::key_record_by_reference`], then [`KeyRecord::answers`] and [`KeyRecord::opens`]
+//! with the inventory's answer at the reader's own head: a retired record still opens a capsule
+//! that was sealed apart from its retirement, until that capsule is wrapped again.
 //! What Machine does not do here: it checks no key bytes against an algorithm's sizes and knows no
 //! algorithm (the catalogue is the leaf's, behind Secret); it holds no private key (key handles are
 //! Secret's); it keeps no inventory of capsules (the fact "a live capsule names this record" is
@@ -24,31 +28,21 @@
 //!
 //! FOR THE JOIN with the Gate (the bodies that publish, activate and retire are not built here):
 //! the body signs [`key_record_draft`], [`key_activation_draft`] or [`key_retirement_draft`]; the
-//! fold hands [`Handed`] as for every act of Machine's, and for a retirement
-//! [`Handed::live_capsules`]: the inventory's answer at the act's parents, the same value on every
-//! machine and when the log is folded again. With none handed a retirement is refused.
+//! fold hands [`Handed`] as for every act of Machine's, with [`Handed::signer_acts_as_owner`] (the
+//! Gate's Owner verdict for the act's signer at the act's parents; with none handed an Owner-only
+//! act counts for nothing), and for a retirement [`Handed::live_capsules`]: the inventory's answer
+//! at the act's parents, the same value on every machine and when the log is folded again. With
+//! none handed a retirement is refused.
 
-use crate::acts::{Handed, ReceivingKeyStated, Seen, Signer, live_machine, refuse, saw, signer_of};
+use crate::acts::{Handed, ReceivingKeyStated, Seen, refuse, saw};
 use crate::{MachineId, MachinePart, words};
 use core_base::fingerprint::{Id, file_hash};
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_people::{ActDraft, Rooting};
-use core_secret::ReceivingKey;
+use core_secret::{AlgorithmId, CapsuleClass, ReceivingKey};
 use core_vault::{ActId, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The id of one algorithm of the catalogue, as the plain value a capsule's part carries (the
-/// switch's design, part 3: "Per part: algorithm id", 2 bytes). Machine knows no algorithm by it:
-/// which ids exist and what sizes they have is the catalogue's, behind Secret.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct AlgorithmId(pub u16);
-
-// TRIAL[cw2-c6-keyrec-1]: the id type and the ids of today's two parts are the catalogue's, passed on by Secret; these carry the catalogue's numbers until then, so the join is a rename. No signed byte carries the two constants: generation 1 is derived in the fold.
-/// X25519, one of the two parts of today's receiving key.
-pub const ALGORITHM_X25519: AlgorithmId = AlgorithmId(0x0301);
-/// ML-KEM-1024, the other part of today's receiving key.
-pub const ALGORITHM_ML_KEM_1024: AlgorithmId = AlgorithmId(0x0302);
 
 /// The purpose of a machine's receiving key: what is sealed for the machine (a hand-over, a world
 /// key's wrap, a custody deposit). The purpose of generation 1, made from `machine.receiving_key`.
@@ -63,10 +57,10 @@ pub enum RecipientRole {
     ///
     /// Trust path: the machine is in on the Owner's yes (MA-1), and the record is signed by the
     /// machine's own signing key while it stands ("a key signs its own binding"). Nobody else
-    /// states a machine's key, not the Owner either. The machine makes the first record of a
-    /// purpose and algorithm active itself; a record that succeeds another becomes active on an
-    /// Owner's act, so a machine's key is replaced only on the Owner's yes ("a machine joins once").
-    /// The machine or an Owner retires one.
+    /// states a machine's key, not the Owner either. The machine's own key makes generation 1 of
+    /// a purpose and algorithm active, and no later generation: every later one becomes active on
+    /// an Owner's act alone, whatever the machine had seen when it signed, so a machine's key is
+    /// replaced only on the Owner's yes ("a machine joins once"). The machine or an Owner retires one.
     ///
     /// The private half: generation 1 of X25519 and of ML-KEM-1024 are the two halves of the one
     /// receiving key, both made from the keystore's one receiving seed as before this piece (no
@@ -111,6 +105,20 @@ pub enum RecipientRole {
     ///
     /// The private half: the other party's. No seed of ours exists.
     OutsideIntake,
+}
+
+impl RecipientRole {
+    /// The class of a capsule sealed to a recipient of this kind, for Secret's policy (the switch's
+    /// design, part 6: the role decides first): a machine is "between your machines"; the recovery
+    /// root, the host key and an escrow holder keep what is sealed for years; an outside intake is
+    /// "to someone else". Secret passes it to `core_secret::class_of` with what the sealer declared.
+    pub fn class(self) -> CapsuleClass {
+        match self {
+            RecipientRole::Machine => CapsuleClass::BetweenYourMachines,
+            RecipientRole::RecoveryRoot | RecipientRole::HostKey | RecipientRole::Escrow => CapsuleClass::KeptForYears,
+            RecipientRole::OutsideIntake => CapsuleClass::ToSomeoneElse,
+        }
+    }
 }
 
 /// Who a key belongs to: the kind and the id together, so two kinds never share a record.
@@ -162,6 +170,9 @@ pub struct KeyStated {
     pub vault: VaultId,
     pub recipient: Recipient,
     pub purpose: Name,
+    /// The catalogue's id of the algorithm (Secret's type, the one door to the catalogue), as the
+    /// plain value a capsule's part carries. Machine knows no algorithm by it.
+    #[serde(with = "core_secret::algorithm_id_form")]
     pub algorithm: AlgorithmId,
     pub material: KeyMaterial,
     /// Rises within one recipient, purpose and algorithm; the first is 1.
@@ -192,7 +203,12 @@ pub enum KeyRecordState {
     Active,
     /// No sender seals to it; what was sealed to it still opens.
     OpeningOnly,
-    /// No live capsule names it; nothing is sealed to it and nothing opens under it.
+    /// No live capsule named it where its retirement was written, and nothing is sealed to it. It
+    /// still opens a capsule that was sealed apart from the retirement, for as long as the
+    /// inventory in force names it ([`KeyRecord::opens`]). Machine does not say when the private
+    /// half may be erased: that needs the inventory in force AND the fence of piece 9 (every
+    /// machine that could still take this record as active has acknowledged a head that holds the
+    /// retirement, or its lease ran out). Until both hold, Secret keeps the key handle.
     Retired,
 }
 
@@ -231,7 +247,7 @@ pub const KEY_RECORD_INVARIANTS: &[Invariant] = &[
     Invariant { id: "KR-1", says: "At most one record is active per recipient, algorithm and purpose" },
     Invariant { id: "KR-2", says: "A sender takes the active record; a staged record is never chosen" },
     Invariant { id: "KR-3", says: "A record leaves active when its successor becomes active, another record claims its generation or it is retired, and never returns" },
-    Invariant { id: "KR-4", says: "A record is retired only when no live capsule names it" },
+    Invariant { id: "KR-4", says: "A record is retired only when no live capsule names it where the retirement is written, and a retired record opens what a live capsule sealed apart still names" },
     Invariant { id: "KR-5", says: "The records are the same in every order the acts are folded in" },
 ];
 
@@ -248,7 +264,11 @@ pub struct KeyRecord {
 
 impl KeyRecord {
     /// What a capsule's part carries to name this record (the switch's design, part 3: "the first
-    /// 16 bytes of the digest of the recipient's signed key record for this algorithm").
+    /// 16 bytes of the digest of the recipient's signed key record for this algorithm"). The
+    /// digest is of what the record STATES ([`KeyStated::id`]), not of one signed act: two acts
+    /// that state the same record give one record and one reference. The reference carries no
+    /// authorisation: a record is in the part only when an act on its recipient's trust path
+    /// published it, and that is checked apart, in the fold.
     pub fn reference(&self) -> [u8; 16] {
         let mut first = [0u8; 16];
         first.copy_from_slice(&self.id.0.as_bytes()[..16]);
@@ -270,17 +290,29 @@ impl KeyRecord {
             Ok(())
         }
     }
-    /// True while what was sealed to this record may still be opened under it.
-    pub fn opens(&self) -> bool {
-        matches!(self.state, KeyRecordState::Active | KeyRecordState::OpeningOnly)
+    /// True while what was sealed to this record may be opened under it. `live` is the inventory's
+    /// answer at the head the READER stands at (Secret's, piece 7), never the answer a retirement
+    /// was judged with. An active record and one that only opens always open; a staged record
+    /// opens nothing. A RETIRED record opens for as long as a live capsule names it: a retirement
+    /// is judged where it was written, so a capsule that another machine sealed apart from it, to
+    /// the record it still saw as active, arrives under a record that is already retired, and it
+    /// opens until it is wrapped again (R3: "retired only when no live capsule names it"). No
+    /// reader answers "may this open" from the state alone.
+    pub fn opens(&self, live: &LiveCapsules) -> bool {
+        match self.state {
+            KeyRecordState::Active | KeyRecordState::OpeningOnly => true,
+            KeyRecordState::Retired => live.records.contains(&self.id),
+            KeyRecordState::NotPublished | KeyRecordState::Staged => false,
+        }
     }
 }
 
 /// The inventory's answer, handed in: the key records that a live capsule names, judged at the
-/// parents `at` (the inventory is Secret's). The fold reads it only for a retirement.
+/// parents `at` (the inventory is Secret's). The fold reads it for a retirement, judged at the
+/// retirement's parents; a reader hands the answer at its own head to [`KeyRecord::opens`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveCapsules {
-    /// The parents the answer was judged at: the retirement's parents.
+    /// The parents the answer was judged at: the retirement's parents, or the reader's head.
     pub at: BTreeSet<ActId>,
     pub records: BTreeSet<KeyRecordId>,
 }
@@ -290,6 +322,7 @@ pub struct LiveCapsules {
 struct Slot {
     recipient: Recipient,
     purpose: Name,
+    #[serde(with = "core_secret::algorithm_id_form")]
     algorithm: AlgorithmId,
 }
 
@@ -371,8 +404,18 @@ impl MachinePart {
         self.key_records.slots.get(&slot)?.records().find(|r| r.state == KeyRecordState::Active)
     }
 
-    /// One key record by its id, in whatever state: what an open resolves a capsule's reference
-    /// to. It says nothing about whether the recipient is still in.
+    /// The record of this recipient that a capsule's part names by its 16 bytes
+    /// ([`KeyRecord::reference`]), in whatever state: what an open resolves a capsule's reference
+    /// to, before [`KeyRecord::answers`] and [`KeyRecord::opens`]. Nothing when no record of the
+    /// recipient has these bytes, and nothing when two have: a reference that does not name ONE
+    /// record names none. It says nothing about whether the recipient is still in.
+    pub fn key_record_by_reference(&self, recipient: &Recipient, reference: [u8; 16]) -> Option<KeyRecord> {
+        let mut named = self.key_records_of(recipient).into_iter().filter(|r| r.reference() == reference);
+        named.next().filter(|_| named.next().is_none())
+    }
+
+    /// One key record by its whole id, in whatever state: the id an activation or a retirement
+    /// names. It says nothing about whether the recipient is still in.
     pub fn key_record(&self, record: &KeyRecordId) -> Option<KeyRecord> {
         self.key_records.slot_of(record)?.1.records().find(|r| r.id == *record)
     }
@@ -399,13 +442,6 @@ pub fn key_retirement_draft(record: KeyRecordId) -> ActDraft {
     ActDraft::of(crate::acts::KIND_KEY_RECORD_RETIRED, &KeyRecordRef { record })
 }
 
-// TRIAL[cw2-c6-keyrec-1]: the split of today's receiving key into its two parts is Secret's, the one door to the catalogue; this stand-in knows the layout (the ML-KEM-1024 key, then the 32 bytes of X25519) only until `core_secret::ReceivingKey::parts` exists.
-fn parts_of_receiving_key(key: &ReceivingKey) -> [(AlgorithmId, Vec<u8>); 2] {
-    let bytes = key.as_bytes();
-    let (ml_kem, x25519) = bytes.split_at(bytes.len().saturating_sub(32));
-    [(ALGORITHM_X25519, x25519.to_vec()), (ALGORITHM_ML_KEM_1024, ml_kem.to_vec())]
-}
-
 /// The ONE place a key record's state changes: writes a fact, derives every state of the slot
 /// before and after, and passes each state that moved through [`KEY_RECORD_LIFE`]. The record the
 /// act names moves by the act's own move; another record of the slot moves because of it.
@@ -427,15 +463,36 @@ fn change(p: &mut MachinePart, slot: &Slot, named: KeyRecordId, by: KeyRecordMov
     Ok(())
 }
 
+/// Whether a machine may take a record, judged where the act was written: the act that started
+/// the machine's standing is among the act's ancestors, and no end of that standing is. A removal
+/// made apart from the act does not undo it, in either order of folding; a removed machine is
+/// sealed nothing all the same ([`MachinePart::active_key_record`]).
+fn in_at_parents(p: &MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), Refusal> {
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    match p.facts.get(machine) {
+        Some(f) if p.record(machine).is_some() && f.started_by.is_none_or(|start| seen(&start)) => {
+            if p.ends_held(machine).any(seen) {
+                refuse(words::REMOVED, "this machine was removed, for good, before the act was written")
+            } else {
+                Ok(())
+            }
+        }
+        _ => refuse(words::UNKNOWN_MACHINE, "no such machine in the vault among the acts this act saw"),
+    }
+}
+
 /// The trust path: who may sign `by` for a record of this recipient ([`RecipientRole`] says why).
 /// Only the recipient's own path binds key bytes; an Owner may also make active and retire.
+/// "An Owner" is the Gate's verdict for this act ([`Handed::signer_acts_as_owner`]: owner-grade
+/// proof and an Owner's Grant at the act's parents). Machine reads no Grant and no membership for
+/// it, so a Grant given or taken back apart from the act changes nothing in either order.
 fn on_trust_path(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, to: &Recipient, by: KeyRecordMove) -> Result<(), Refusal> {
-    let owner = matches!(signer_of(p, act, h), Signer::Owner(_));
+    let owner = h.signer_acts_as_owner;
     let own = match to.role {
         RecipientRole::Machine => {
             let machine = MachineId(to.id);
             if by != KeyRecordMove::Retire {
-                live_machine(p, &machine)?;
+                in_at_parents(p, &machine, act, h)?;
             }
             p.machine_of_key(&act.signer) == Some(machine) && p.stood_for(&machine, &act.id, act.parents, h.ancestry)
         }
@@ -452,7 +509,7 @@ fn on_trust_path(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, to: &Recipient
 
 /// `machine.key_record_published`: a record enters staged. Refused when it names another vault
 /// than the act's, when its signer is not the recipient's trust path, and when its generation is
-/// not above every generation of its slot that the act saw.
+/// not the one above the highest generation of its slot that the act saw (the first is 1).
 pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
     if act.vault != Some(x.vault) {
         return refuse(words::KEY_RECORD_OTHER_VAULT, "the key record names another vault than the act that carries it");
@@ -464,6 +521,7 @@ pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &H
     let (slot, id) = (Slot::of(&x), x.id());
     let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
     let saw_stated = p.key_records.slots.get(&slot).into_iter().flat_map(|f| f.published.iter()).filter(|(_, (_, by))| by.iter().any(seen));
+    let mut highest = 0;
     for (other, (stated, _)) in saw_stated {
         if stated.generation == x.generation && *other != id {
             return refuse(words::KEY_GENERATION_CONFLICT, "another record of this generation stands: two different records of one generation are refused");
@@ -471,9 +529,10 @@ pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &H
         if stated.generation >= x.generation {
             return refuse(words::KEY_GENERATION_NOT_HIGHER, "a new key record has a generation above every generation it saw; an older one is not presented again");
         }
+        highest = highest.max(stated.generation);
     }
-    if x.generation == 0 {
-        return refuse(words::KEY_GENERATION_NOT_HIGHER, "the first generation of a key record is 1");
+    if x.generation != highest + 1 {
+        return refuse(words::KEY_GENERATION_NOT_NEXT, "a new key record has the generation one above the highest it saw; the first is 1");
     }
     change(p, &slot, id, KeyRecordMove::Publish, |f| {
         f.published.entry(id).or_insert_with(|| (x, BTreeSet::new())).1.insert(act.id);
@@ -495,24 +554,27 @@ fn named(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, record: &KeyRecordId) 
 /// `machine.key_record_activated`: a staged record becomes the one senders take, and the record
 /// that was active only opens from then on. Refused when the act saw the record as anything but
 /// staged, saw another record of its generation, or saw a record of its generation or a higher
-/// one made active before it; and when a machine's own key signs for a record that succeeds another.
+/// one made active before it; and when a machine's own key signs for any generation but the first.
 pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &Handed<'_>) -> Result<(), Refusal> {
     let (slot, stated, saw_states) = named(p, act, h, &x.record)?;
     on_trust_path(p, act, h, &stated.recipient, KeyRecordMove::Activate)?;
     if saw_states[&x.record] != KeyRecordState::Staged {
         return refuse(words::KEY_RECORD_NOT_STAGED, "only a staged key record is made active");
     }
-    let succeeds = saw_states.iter().any(|(other, state)| *other != x.record && *state != KeyRecordState::Staged);
-    if stated.recipient.role == RecipientRole::Machine && succeeds && !matches!(signer_of(p, act, h), Signer::Owner(_)) {
-        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a machine's key that succeeds another becomes active on an Owner's act: a machine joins once, and its key is replaced only on the Owner's yes");
+    // By the generation's value, not by what the act saw: a machine that had not seen an Owner
+    // make an earlier generation active cannot make its own successor the one senders take.
+    if stated.recipient.role == RecipientRole::Machine && stated.generation != 1 && !h.signer_acts_as_owner {
+        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a machine's own key makes generation 1 active and no later one: a machine joins once, and its key is replaced only on the Owner's yes");
     }
     let facts = &p.key_records.slots[&slot];
-    for (other, state) in saw_states.iter().filter(|(other, _)| **other != x.record) {
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    for other in saw_states.keys().filter(|other| **other != x.record) {
         let generation = facts.published[other].0.generation;
         if generation == stated.generation {
             return refuse(words::KEY_GENERATION_CONFLICT, "two different records claim this generation: neither is made active; a higher generation settles it");
         }
-        if generation > stated.generation && *state != KeyRecordState::Staged {
+        // Made active as this act saw it, retired since or not. One retired while still staged never was.
+        if generation > stated.generation && facts.activated.get(other).is_some_and(|by| by.iter().any(seen)) {
             return refuse(words::KEY_GENERATION_NOT_HIGHER, "a record of a higher generation was made active: an older generation does not come back");
         }
     }
@@ -524,13 +586,16 @@ pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h:
 /// `machine.key_record_retired`: a record is retired once no live capsule names it, whatever its
 /// state: one that only opens after its successor became active, an active one whose algorithm is
 /// withdrawn, a staged one taken back. The inventory's answer at this act's parents is handed in
-/// ([`Handed::live_capsules`]); with none handed, or one judged elsewhere, every record counts as
-/// named. A retired record's generation still counts as made active: an older one does not return.
+/// ([`Handed::live_capsules`]); with none handed, or one judged elsewhere, no retirement counts
+/// (`machine.key_record_inventory_not_handed`). A record that was made active and then retired
+/// still counts as made active: an older one does not return.
 pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &Handed<'_>) -> Result<(), Refusal> {
     let (slot, stated, _) = named(p, act, h, &x.record)?;
     on_trust_path(p, act, h, &stated.recipient, KeyRecordMove::Retire)?;
-    let judged_here = h.live_capsules.filter(|live| live.at == act.parents.iter().copied().collect::<BTreeSet<_>>());
-    if judged_here.is_none_or(|live| live.records.contains(&x.record)) {
+    let Some(judged_here) = h.live_capsules.filter(|live| live.at == act.parents.iter().copied().collect::<BTreeSet<_>>()) else {
+        return refuse(words::KEY_RECORD_INVENTORY_NOT_HANDED, "the inventory's answer at this act's parents was not handed in: no retirement counts before somebody has looked for the live capsules that name the record");
+    };
+    if judged_here.records.contains(&x.record) {
         return refuse(words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "a live capsule still names this key record: what it holds is wrapped again and proven first");
     }
     change(p, &slot, x.record, KeyRecordMove::Retire, |f| {
@@ -543,30 +608,26 @@ pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &
 /// bytes are what they were. The rule "a machine joins once: its receiving key is not replaced"
 /// holds for this kind of act: one that saw another key stated is refused, and a new key is a new
 /// generation ([`key_record_draft`]). Two statements made apart are two records of generation 1,
-/// and neither is active. The signer was judged by the caller.
+/// and neither is active. An act that names no vault binds nothing. The signer was judged by the caller.
 pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: ReceivingKeyStated, h: &Handed<'_>) -> Result<(), Refusal> {
     let replaced = || refuse(words::KNOWN_KEY, "a machine joins once: its receiving key is not replaced; a new key is a new generation of its key records");
     let recipient = Recipient::machine(x.machine);
-    match act.vault {
-        Some(vault) => {
-            for (algorithm, bytes) in parts_of_receiving_key(&x.key) {
-                let stated = KeyStated { vault, recipient, purpose: PURPOSE_RECEIVES_SEALED, algorithm, material: KeyMaterial::Bytes(bytes), generation: 1 };
-                let (slot, id) = (Slot::of(&stated), stated.id());
-                let saw_another = |f: &SlotFacts| f.published.iter().any(|(other, (_, by))| *other != id && by.iter().any(|a| saw(act.parents, h.ancestry, a)));
-                if p.key_records.slots.get(&slot).is_some_and(saw_another) {
-                    return replaced();
-                }
-                change(p, &slot, id, KeyRecordMove::Publish, |f| {
-                    f.published.entry(id).or_insert_with(|| (stated, BTreeSet::new())).1.insert(act.id);
-                })?;
-                change(p, &slot, id, KeyRecordMove::Activate, |f| {
-                    f.activated.entry(id).or_default().insert(act.id);
-                })?;
-            }
+    let Some(vault) = act.vault else {
+        return refuse(words::KEY_RECORD_OTHER_VAULT, "a machine's receiving key is generation 1 of its key records, and a record binds its vault: this act names none");
+    };
+    for (algorithm, bytes) in x.key.parts() {
+        let stated = KeyStated { vault, recipient, purpose: PURPOSE_RECEIVES_SEALED, algorithm, material: KeyMaterial::Bytes(bytes), generation: 1 };
+        let (slot, id) = (Slot::of(&stated), stated.id());
+        let saw_another = |f: &SlotFacts| f.published.iter().any(|(other, (_, by))| *other != id && by.iter().any(|a| saw(act.parents, h.ancestry, a)));
+        if p.key_records.slots.get(&slot).is_some_and(saw_another) {
+            return replaced();
         }
-        // An act that names no vault binds no record: the rule holds on the stated key alone.
-        None if p.facts.get(&x.machine).is_some_and(|f| f.receives.as_ref().is_some_and(|held| *held != x.key)) => return replaced(),
-        None => {}
+        change(p, &slot, id, KeyRecordMove::Publish, |f| {
+            f.published.entry(id).or_insert_with(|| (stated, BTreeSet::new())).1.insert(act.id);
+        })?;
+        change(p, &slot, id, KeyRecordMove::Activate, |f| {
+            f.activated.entry(id).or_default().insert(act.id);
+        })?;
     }
     let f = p.facts.get_mut(&x.machine).ok_or_else(|| Refusal::new(words::UNKNOWN_MACHINE, "no facts for this machine"))?;
     // Of two statements made apart the part keeps the least by value, in either order.
@@ -577,11 +638,16 @@ pub(crate) fn first_generation(p: &mut MachinePart, act: &Seen<'_>, x: Receiving
 }
 
 /// True while the stated receiving key is still what a sender takes as one key: each of its two
-/// parts is the active record of its slot, or the slot holds no record at all (a part folded
-/// before this piece, or from an act that named no vault).
+/// parts is the active record of its slot AND that record is generation 1 (a later generation
+/// with the same bytes is another record). A stated key always has its two records: the act that
+/// states it publishes them.
 pub(crate) fn receiving_key_is_active(p: &MachinePart, machine: &MachineId, key: &ReceivingKey) -> bool {
-    parts_of_receiving_key(key).into_iter().all(|(algorithm, bytes)| {
+    key.parts().into_iter().all(|(algorithm, bytes)| {
         let slot = Slot { recipient: Recipient::machine(*machine), purpose: PURPOSE_RECEIVES_SEALED, algorithm };
-        p.key_records.slots.get(&slot).is_none_or(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
+        p.key_records.slots.get(&slot).is_some_and(|facts| facts.records().any(|r| r.state == KeyRecordState::Active && r.stated.generation == 1 && r.stated.material == KeyMaterial::Bytes(bytes.clone())))
     })
 }
+
+#[cfg(test)]
+#[path = "tests_key_record_forms.rs"]
+mod tests_key_record_forms;

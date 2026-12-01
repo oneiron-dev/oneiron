@@ -55,11 +55,13 @@ pub(crate) fn ends_machine(act: &SignedAct) -> MachineId {
     ends(act).expect("a removal ends a machine's standing")
 }
 
+/// Every order of `n` things.
 pub(crate) fn every_order(n: usize) -> Vec<Vec<usize>> {
-    match n {
-        2 => vec![vec![0, 1], vec![1, 0]],
-        _ => vec![vec![0, 1, 2], vec![0, 2, 1], vec![1, 0, 2], vec![1, 2, 0], vec![2, 0, 1], vec![2, 1, 0]],
+    if n == 0 {
+        return vec![Vec::new()];
     }
+    let shorter = every_order(n - 1);
+    (0..n).flat_map(|at| shorter.iter().map(move |o| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
 }
 
 /// Replica's proof judged at other parents counts for nothing, either way (second reader, MED on

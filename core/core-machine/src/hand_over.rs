@@ -40,9 +40,9 @@ impl MachinePart {
             Some((MachineState::Answered, Some(answer))) => answer,
             _ => return Err(Refusal::new(words::NO_CLASS, "only a machine an Owner has answered for becomes the home machine")),
         };
-        let receives = self
-            .receiving_key(b)
-            .ok_or_else(|| Refusal::new(words::NO_RECEIVING_KEY, "the machine has stated no receiving key: nothing can be sealed for it"))?;
+        // Until the hand-over seals to the key records, a machine whose key was replaced by them
+        // does not become the home, and the refusal says so.
+        let receives = self.receiving_key_or_refusal(b)?;
         Ok(NextHome { machine: *b, key: record.key, receives: receives.clone(), owner: answer.owner, class: answer.class, answered_by: answer.act })
     }
 
