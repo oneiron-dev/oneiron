@@ -4,7 +4,8 @@
 //! whether its tier lets this reader through) and 421 (the names a file export answers to) of `access.rs`; 140-186
 //! of `crates/oneiron/src/artifact_hosting/pointer_rows.rs` (the path's rules); 12-49 of
 //! `crates/oneiron/src/artifact_hosting/vocabulary.rs` (the two names of a pointer); 47-65 of
-//! `crates/oneiron/src/artifact_hosting/serving_blob.rs` (a pinned export's name and media type).
+//! `crates/oneiron/src/artifact_hosting/serving_blob.rs` (a pinned export's name and media type); 341-369 of
+//! `crates/oneiron/src/artifact_hosting/mod.rs` with 342-355 of `access.rs` (a stale taint at publish and at serve).
 //!
 //! Every serve is judged again (FIX 9574): the tier, the link and what that reader may see now. A private pointer
 //! serves its vault's owner alone, and only on the owner's proof in this call: an identity alone, the owner's own
@@ -138,6 +139,39 @@ pub fn pointer_served<V: PartialEq>(
     })
 }
 
+/// What the export's secrets say of it, as the core reads it at the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaintState {
+    Clean,
+    /// Tainted by a secret that is still current.
+    TaintedLive,
+    /// Tainted by a secret that was rotated since: the export may hold an old value.
+    TaintedStale,
+}
+
+/// Why a publish was refused for its export's taint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaintRefused {
+    /// The export is stale-tainted and the stale-publish policy does not permit it.
+    TaintedStale,
+}
+
+/// The stamp a publish's pointer carries: none for a clean or live-tainted export; for a stale-tainted one, the stamp
+/// while the stale-publish policy permits it, else a refusal.
+pub fn publish_taint_stamp(state: TaintState, stale_publish_allowed: bool) -> Result<bool, TaintRefused> {
+    match state {
+        TaintState::Clean | TaintState::TaintedLive => Ok(false),
+        TaintState::TaintedStale if stale_publish_allowed => Ok(true),
+        TaintState::TaintedStale => Err(TaintRefused::TaintedStale),
+    }
+}
+
+/// Whether a serve passes the export's taint, read again at the serve before any byte (FIX 9574): a stale-tainted
+/// export serves only under its pointer's stamp, and only while the stale-publish policy still permits it.
+pub fn serve_passes_taint(state: TaintState, pointer_stamped: bool, stale_publish_allowed: bool) -> bool {
+    state != TaintState::TaintedStale || (pointer_stamped && stale_publish_allowed)
+}
+
 /// The most bytes of a path one serve reads: a ceiling that keeps the process alive, not a policy (the old 4,096
 /// is not carried).
 pub const PATH_BYTES_CEILING: usize = 1 << 16;
@@ -267,6 +301,25 @@ mod tests {
         let owner = ReaderProof { owner_proved: true, ..ReaderProof::default() };
         let both = |_| Some((4_u64, ServeTier::Private));
         assert_eq!(pointer_served(&ServeSelector::Pinned(4), &owner, both), Some((PointerName::Published, 4)));
+    }
+
+    #[test]
+    fn a_stale_taint_publishes_with_a_stamp_only_while_the_policy_permits() {
+        assert_eq!(publish_taint_stamp(TaintState::Clean, false), Ok(false));
+        assert_eq!(publish_taint_stamp(TaintState::TaintedLive, false), Ok(false));
+        assert_eq!(publish_taint_stamp(TaintState::TaintedStale, true), Ok(true));
+        assert_eq!(publish_taint_stamp(TaintState::TaintedStale, false), Err(TaintRefused::TaintedStale));
+    }
+
+    #[test]
+    fn a_stale_taint_is_read_again_at_every_serve() {
+        assert!(serve_passes_taint(TaintState::Clean, false, false));
+        assert!(serve_passes_taint(TaintState::TaintedLive, false, false));
+        assert!(serve_passes_taint(TaintState::TaintedStale, true, true));
+        // The policy was narrowed after the publish: the stamp no longer serves.
+        assert!(!serve_passes_taint(TaintState::TaintedStale, true, false));
+        // The export went stale after a publish that carried no stamp.
+        assert!(!serve_passes_taint(TaintState::TaintedStale, false, true));
     }
 
     #[test]

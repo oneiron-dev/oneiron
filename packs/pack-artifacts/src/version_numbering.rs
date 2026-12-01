@@ -2,7 +2,9 @@
 //! The number a new version of a file gets, and where it stands. Old lines 440-497 of `versions/append.rs`
 //! (`place_version_in_txn`, the module of `crates/oneiron/src/blob_artifact/versions.rs`), 828-841 of `versions.rs`
 //! (the high-water mark read back) and 63-85 of `crates/oneiron/src/blob_artifact/family.rs`
-//! (`VersionReconciliation::of`).
+//! (`VersionReconciliation::of`); the version a thread or a pointer names, of
+//! `crates/oneiron/src/anchored_annotation/threads.rs` lines 636-652 and `crates/oneiron/src/artifact_hosting/publish.rs`
+//! lines 275-290.
 //!
 //! A version's number is never used twice: the next number is above every number ever given (the high-water mark),
 //! whatever was archived or erased since (FIX 6225). An upload of the head's own bytes is no new version. A fork names
@@ -74,6 +76,27 @@ pub fn place_version(
         return Err(VersionRefused::NumberAlreadyRecorded);
     }
     Ok(Placement::Next { number, parent })
+}
+
+/// Why a version a thread or a pointer names was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedVersionRefused {
+    /// "anchor version must be at least 1".
+    Zero,
+    /// "anchor version does not exist".
+    NotRecorded,
+}
+
+/// A version a thread is anchored on or a pointer pins is at least 1 and recorded (`recorded`: the kind's filler
+/// answered it among the artifact's versions).
+pub fn check_named_version(version: u64, recorded: bool) -> Result<(), NamedVersionRefused> {
+    if version == 0 {
+        return Err(NamedVersionRefused::Zero);
+    }
+    if !recorded {
+        return Err(NamedVersionRefused::NotRecorded);
+    }
+    Ok(())
 }
 
 /// A version forked from `base` while the head was another: the head it replaced, kept beside it.
@@ -196,6 +219,13 @@ mod tests {
     fn a_taken_or_overflowing_next_number_is_refused() {
         assert_eq!(place_version(None, Some(2), None, &[1; 32], |n| n == 3), Err(VersionRefused::NumberAlreadyRecorded));
         assert_eq!(place_version(None, Some(u64::MAX), None, &[1; 32], |_| false), Err(VersionRefused::NumberOverflow));
+    }
+
+    #[test]
+    fn a_named_version_is_at_least_one_and_recorded() {
+        assert_eq!(check_named_version(0, true), Err(NamedVersionRefused::Zero));
+        assert_eq!(check_named_version(3, false), Err(NamedVersionRefused::NotRecorded));
+        assert_eq!(check_named_version(3, true), Ok(()));
     }
 
     #[test]
