@@ -513,14 +513,15 @@ pub fn release_all(keystore: &Keystore, placed: Option<&PlacedRequest>, also: &[
 /// What a door that answers with bytes gives in place of a withheld answer: the word of the refusal.
 pub const WITHHELD: &[u8] = b"secret.answer_withheld";
 
-/// The fixed start of the mark a handle writes in place of a known value (`[secret:<id>]`).
-pub const HANDLE_MARK: &[u8] = b"[secret:";
+/// The fixed start of the mark a handle writes in place of a known value (`[secret:<id>]`): the one place of that
+/// text, which `Handle::text` writes and [`holds_a_mark`] refuses.
+pub const HANDLE_MARK: &str = "[secret:";
 
 /// True when `value` holds the text of a mark that is written in place of a value: [`STRIPPED`], or the fixed
 /// start of a handle's mark. Such a value is refused where it would be kept (`custody::deposit`, with
 /// `secret.value_holds_a_mark`) and where it would be placed ([`watchable`]).
 pub fn holds_a_mark(value: &[u8]) -> bool {
-    [STRIPPED, HANDLE_MARK].iter().any(|mark| value.windows(mark.len()).any(|w| w == *mark))
+    [STRIPPED, HANDLE_MARK.as_bytes()].iter().any(|mark| value.windows(mark.len()).any(|w| w == *mark))
 }
 
 /// The end of EVERY door of release and strip. The marks are written (the forms of `values`, then, with a
