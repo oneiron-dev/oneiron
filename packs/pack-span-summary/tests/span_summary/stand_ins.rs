@@ -103,7 +103,9 @@ impl CompiledBody for TalkBody {
             done(&id, batch)
         } else {
             let asked: ThreadAsked = args(input)?;
-            let filter = Filter { kinds: vec![TURN], inside: Some(cx.place), ..Filter::default() };
+            // A session's turns wherever the reader is shown them (a session may span rooms).
+            let _ = cx;
+            let filter = Filter { kinds: vec![TURN], inside: None, ..Filter::default() };
             let hex = asked.session.to_hex();
             let mut turns: Vec<_> = memory
                 .read_rows(view, &TABLE_RECORD, &filter, 100_000)

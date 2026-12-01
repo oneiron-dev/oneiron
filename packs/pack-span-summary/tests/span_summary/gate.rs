@@ -135,6 +135,35 @@ fn a_cover_edited_after_the_landing_marks_the_summary_stale() {
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, SearchHit, SearchQuery};
 
+/// A world Bob does not reach.
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("summary.test"), &[b"elsewhere"]))
+}
+
+#[test]
+fn a_reader_who_may_not_read_one_cover_gets_neither_the_summary_nor_its_covers() {
+    let (mut vault, _) = vault(true);
+    let bob = vault.let_in("Bob", Some(home()));
+    let s = session("two readers");
+    let own: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: "Bob saw the kestrel.".into(), summary_reply: false }, home());
+    let hidden: Id = vault.owner(TURN_POST, &TurnPosted { session: s, text: "The Owner's line elsewhere.".into(), summary_reply: false }, elsewhere());
+    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary }, home());
+    let mut keys: Vec<_> = covers.covers.iter().map(|c| c.key.clone()).collect();
+    keys.sort();
+    let mut both = vec![turn_key(own), turn_key(hidden)];
+    both.sort();
+    assert_eq!(keys, both, "the Owner may read both covers");
+    let shown: Option<core_gate::core_body::part_a::memory::SeenRow> = vault.done_by(Some(bob.key), memory_verbs::READ_ROW, &turn_key(hidden), home());
+    assert!(shown.is_none(), "Bob does not read the Owner's turn elsewhere");
+    let refusal = refused(vault.call_as(&bob.key, verbs::READ, &SummaryNamed { summary }, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "Bob does not get the summary");
+    let refusal = refused(vault.call_as(&bob.key, verbs::COVERS, &SummaryNamed { summary }, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "no cover is shown to Bob through a summary he may not read");
+    let own_summary: SummaryRead = vault.owner(verbs::READ, &SummaryNamed { summary }, home());
+    assert_eq!(own_summary.state, Some(State::Landed), "the Owner is given the summary");
+}
+
 /// The Owner finds a landed summary by its words through the core's search.
 #[test]
 fn the_owner_finds_a_landed_summary_by_its_words_and_summary_covers_shows_him_every_cover() {
