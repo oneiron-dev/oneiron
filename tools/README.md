@@ -4,14 +4,18 @@ Bash and Python 3.11 or newer (standard library only; run the Python tools as `p
 script's header says what it does, its arguments and its exit codes; `--help` prints it. Nothing here keeps a list of
 crates by hand: the members come from the manifests or from `cargo metadata`.
 
-## The checks (exit 1 on a fault; run all four before a merge)
+## The checks (exit 1 on a fault)
+
+Before a merge: `test_change.py` (below) into a log, the name check on that log, the order check, the lint and the
+budget check. After a merge: `test_change.py --after-merge` for the packs, and the whole workspace's tests into a log
+with the name check on it, which then judges every baseline test.
 
 | Command | What it holds |
 |---|---|
 | `python3 -I tools/check_order.py [--verbose]` | Which crate may name which. Every member says its own `layer` and `row` in `[package.metadata.order]`; a crate names only lower rows; values stand on values; a pack names `core-pack-api` alone and reaches no crate that holds rules (Cargo's resolved graph). |
 | `python3 -I tools/lint_boundaries.py` | The three rules of the architecture and the builders' rules, by a scan: the Store's write handle only at the Gate's commit door, no network or async crate, disk only in Store and Secret, no clock or random number below the host, nothing below the Gate starts a thread. |
 | `python3 -I tools/check_budget.py` | Every crate under 40,000 lines of Rust and its own check under 10 seconds (seconds from the last `crate_seconds.sh` run). A crate over either is cut before more code enters. |
-| `python3 -I tools/check_test_names.py <log of cargo test --workspace --no-fail-fast>` | Every test of the trial core (`tools/baselines/trial-tests.tsv`: 1,027 passing, 10 ignored since card T23; 1,026 and 11 at the end of the core wave) is still there by name, in the same state, with the same ignore reason. |
+| `python3 -I tools/check_test_names.py <log>` | Every test of the trial core (`tools/baselines/trial-tests.tsv`: 1,027 passing, 10 ignored since card T23; 1,026 and 11 at the end of the core wave) is still there by name, in the same state, with the same ignore reason. The log is the output of `test_change.py` (its line `members run:` names the members that ran: the baseline tests of those members are held, and the check says how many of the others it did not look at) or of `cargo test --workspace --exclude leaf-crypto --no-fail-fast` (every baseline test is held). `--self-test` runs both modes over fixed lines. |
 
 `python3 -I tools/list_marks.py` lists every `TRIAL[...]`, `CHOICE[...]` and `OPEN[...]` mark; `tools/rust_workspace.py` is the
 module the Python tools share (members, sources, which lines are test code).
@@ -20,14 +24,14 @@ module the Python tools share (members, sources, which lines are test code).
 
 1. A change of the core, a leaf, a host or the proofs runs the tests of every changed crate and of every member that depends on it, except packs.
 2. Of the packs that depend on it, it runs the canary packs alone: every pack's tests open the Gate and the host, so by the graph every core change would reach every pack.
-3. A change inside a pack runs that pack's tests alone (and those of a proof that names that pack, if one does).
+3. A change inside a pack runs that pack's tests, and those of every member that is no pack and depends on it: a proof that names a pack as its example is such a member, and its tests prove that pack through the Gate. The graph decides, not a list (a change of the notes pack also runs `proofs-gate`).
 4. Every pack's tests run after the merge. They report and never block ("Tests prove a promise or a door. They run after merge and never block one.").
 
 | When | Command |
 |---|---|
-| Before a hand-in or a merge | `python3 -I tools/test_change.py <crate> [<crate> ...]`, or `--since <commit>` to read the changed crates from git. It prints the cargo command, the counts and the seconds; exit 1 when a test failed. `--print` shows the command only; `--every-dependent` is the old reading (every pack that depends on the change). |
-| After a merge | `python3 -I tools/test_change.py --after-merge`: every pack's tests; a failing pack is printed and the exit code stays 0. |
-| The rule itself | `python3 -I tools/test_change.py --self-test`: the rule over a made-up graph of members, no cargo. |
+| Before a hand-in or a merge | `python3 -I tools/test_change.py <crate> [<crate> ...] > <log> 2>&1`, or `--since <commit>` to read the changed crates from git, then `python3 -I tools/check_test_names.py <log>`. It prints the cargo command, the members it runs, the counts and the seconds; exit 1 when a test failed. With `--since`, a change of the root `Cargo.toml`, of `Cargo.lock` or of `rust-toolchain.toml` rebuilds every member, so it counts as a change of every member that is no pack; any other file outside every member reaches no test, and the command names the files it left out. `--print` shows the command only; `--every-dependent` is the old reading (every pack that depends on the change). |
+| After a merge | `python3 -I tools/test_change.py --after-merge`: every pack's tests; a failing pack is printed and the exit code stays 0. Then `cargo test --workspace --exclude leaf-crypto --no-fail-fast > <log> 2>&1` and `python3 -I tools/check_test_names.py <log>`: every baseline test by name. |
+| The rule itself | `python3 -I tools/test_change.py --self-test`: the rule, the files `--since` counts, the verdict of `--after-merge` and the `members run:` line, over made-up members and fixed lines; no cargo. |
 
 The canary packs are named in one place, `canary_packs` in `[workspace.metadata.tests]` of the root `Cargo.toml`, with the
 reason for the choice; a person changes that line on purpose. `price_cut.py` measures by the same rule (one function,

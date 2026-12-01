@@ -3,10 +3,16 @@
 
     python3 -I tools/test_change.py <crate> [<crate> ...]    the crates that changed
     python3 -I tools/test_change.py --since <commit>         the crates of the files changed since that commit (git:
-                                                             committed, uncommitted and new files)
+                                                             committed, uncommitted and new files). A change of the
+                                                             root `Cargo.toml`, of `Cargo.lock` or of
+                                                             `rust-toolchain.toml` rebuilds every member: it counts
+                                                             as a change of every member that is no pack. Any other
+                                                             file outside every member reaches no test and is printed
     python3 -I tools/test_change.py --after-merge            every pack's tests (also --all-packs); it reports and
                                                              never blocks
-    python3 -I tools/test_change.py --self-test              the rule over a made-up graph of members; no cargo
+    python3 -I tools/test_change.py --self-test              the rule, the files --since counts, the verdict of
+                                                             --after-merge and the `members run:` line, over made-up
+                                                             members and fixed lines; no cargo
     [--every-dependent]   the old reading: every pack that depends on a changed crate, not the canaries alone
     [--print]             print the cargo command and stop
 
@@ -16,8 +22,9 @@ pack. Before a merge a change runs:
   - the tests of every changed crate and of every member that depends on it, directly or not, by a normal, a dev or
     a build dependency, EXCEPT packs;
   - of the packs that depend on it, the canary packs alone;
-  - a changed pack's own tests. A change inside one pack therefore runs that pack's tests alone, and with them only
-    the tests of a member that names that pack (a proof that uses it as its example), which nothing else would run.
+  - a changed pack's own tests. A change inside one pack therefore runs that pack's tests, and with them the tests of
+    a member that is no pack and names that pack: a proof that uses a pack as its example depends on it, and its
+    tests prove that pack through the Gate.
 A member that depends on nothing changed is not run (the crypto leaf's slow suite runs only when that leaf changes).
 All packs' tests run after the merge (`--after-merge`): a failing pack is printed, and the exit code stays 0.
 
@@ -25,8 +32,10 @@ The canary packs are named in ONE place, `[workspace.metadata.tests]` of the roo
 `cargo metadata`, as are the members, their dependencies and their layers. A pack is a member whose manifest says
 `layer = "pack"` in `[package.metadata.order]`. Nothing here names a crate.
 
-It prints the cargo command, cargo's output, and one last line: the members, the counts of tests passed, failed and
-ignored, the wall seconds (build and run together) and the load of the machine.
+It prints the cargo command, one line `members run: <member>=<its test targets> ...`, cargo's output, and one last
+line: the members, the counts of tests passed, failed and ignored, the wall seconds (build and run together) and the
+load of the machine. Keep the output as a log: `tools/check_test_names.py <log>` reads the `members run:` line and
+holds the baseline tests of those members by name and state.
 
 Exit codes
   0  every test passed; or --after-merge ran (whatever the packs' tests said); or nothing changed in a member
@@ -81,40 +90,94 @@ def graph_of(metadata):
     return layers, deps, folders, set(canaries)
 
 
-def changed_since(ws, commit, folders):
-    """(members with a file changed since `commit`, changed files that belong to no member)."""
-    files = []
-    for args in (["diff", "--name-only", "--no-renames", "--relative", commit], ["ls-files", "--others", "--exclude-standard"]):
-        p = subprocess.run(["git"] + args, cwd=ws, capture_output=True, text=True)
-        if p.returncode != 0:
-            stop(f"git {' '.join(args)} failed: {p.stderr.strip()}")
-        files += p.stdout.split("\n")
-    members, outside = set(), []
+ROOT_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")  # at the root: a change of one rebuilds every member
+RAN = "members run:"
+
+
+def test_targets(metadata):
+    """Member -> its test targets, each named as `check_test_names.py` names a target of cargo's log."""
+    out = {}
+    for p in metadata["packages"]:
+        folder = os.path.dirname(p["manifest_path"])
+        own = [f"{t['name']}[{os.path.relpath(t['src_path'], folder)}]" if "test" in t["kind"] else t["name"]
+               for t in p["targets"] if t.get("test")]
+        out[p["name"]] = sorted(own + [f"{t['name']}[doc]" for t in p["targets"] if t.get("doctest")])
+    return out
+
+
+def ran_line(names, targets):
+    """The one line that says which members ran, each with its test targets; `members_run` reads it back."""
+    return RAN + " " + " ".join(f"{n}={','.join(targets[n])}" for n in names)
+
+
+def members_run(lines):
+    """Member -> its test targets, from every `members run:` line of a log; None when the log holds no such line."""
+    ran = None
+    for line in lines:
+        if line.startswith(RAN):
+            ran = ran or {}
+            for word in line[len(RAN):].split():
+                name, _, own = word.partition("=")
+                ran[name] = [t for t in own.split(",") if t]
+    return ran
+
+
+def members_changed(files, ws, folders, layers):
+    """(members the changed `files` change, the root files among them, the files left out: they reach no test).
+
+    A file belongs to the member whose folder holds it. A root file of ROOT_FILES changes every member that is no
+    pack (the canaries follow by the rule). Any other file outside every member is left out.
+    """
+    members, root, left_out = set(), [], []
     for f in filter(None, files):
-        full = os.path.join(ws, f)
-        owners = [n for n, d in folders.items() if full.startswith(d + os.sep)]
-        if owners:
+        owners = [n for n, d in folders.items() if os.path.join(ws, f).startswith(d + os.sep)]
+        if f in ROOT_FILES:
+            root.append(f)
+            members |= {n for n in layers if layers[n] != "pack"}
+        elif owners:
             members.add(max(owners, key=lambda n: len(folders[n])))
         else:
-            outside.append(f)
-    return members, outside
+            left_out.append(f)
+    return members, root, left_out
 
 
-def run_tests(ws, names):
-    """Runs cargo test for `names`; (exit code, [passed, failed, ignored], members cargo names as failed, seconds)."""
-    cmd = ["cargo", "test", "--no-fail-fast"] + [x for n in names for x in ("-p", n)]
-    print("$ " + " ".join(cmd), flush=True)
+def changed_files(ws, commit):
+    """The files changed since `commit`, relative to `ws`: committed, uncommitted and new."""
+    files = []
+    for args in (["diff", "-z", "--name-only", "--no-renames", "--relative", commit], ["ls-files", "-z", "--others", "--exclude-standard"]):
+        p = subprocess.run(["git"] + args, cwd=ws, capture_output=True, text=True, errors="replace")
+        if p.returncode != 0:
+            stop(f"git {' '.join(args)} failed: {p.stderr.strip()}")
+        files += p.stdout.split("\0")
+    return [f for f in files if f]
+
+
+def cargo_command(names):
+    return ["cargo", "test", "--locked", "--no-fail-fast"] + [x for n in names for x in ("-p", n)]
+
+
+def test_counts(out):
+    """[passed, failed, ignored], summed over every `test result:` line of cargo's output."""
+    results = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", out)
+    return [sum(int(r[k]) for r in results) for k in range(3)]
+
+
+def failed_members(out):
+    """(members with a failed test, members that do not compile), as cargo's output names them."""
+    return set(re.findall(r"`-p (\S+) --", out)), set(re.findall(r"could not compile `([^`]+)`", out))
+
+
+def run_tests(ws, names, targets):
+    """Runs cargo test for `names`, printing as it goes; (cargo's exit code, its output, seconds)."""
+    print("$ " + " ".join(cargo_command(names)))
+    print(ran_line(names, targets), flush=True)
     t0 = time.monotonic()
-    p = subprocess.Popen(cmd, cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen(cargo_command(names), cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines = []
     for line in p.stdout:
         sys.stdout.write(line)
         lines.append(line)
-    code = p.wait()
-    out = "".join(lines)
-    results = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", out)
-    counts = [sum(int(r[k]) for r in results) for k in range(3)]
-    return code, counts, {"tests": set(re.findall(r"`-p (\S+) --", out)), "build": set(re.findall(r"could not compile `([^`]+)`", out))}, time.monotonic() - t0
+    return p.wait(), "".join(lines), time.monotonic() - t0
 
 
 def last_line(what, names, counts, seconds):
@@ -123,30 +186,40 @@ def last_line(what, names, counts, seconds):
           f"{counts[2]} ignored in {seconds:.1f} s (load {load})")
 
 
-def after_merge(ws, layers):
+def after_merge_verdict(out, cargo_code, packs, set_aside=()):
+    """The verdict of one after-merge run, from values alone.
+
+    In: cargo's output and exit code, the packs, the packs set aside before this run because they do not compile.
+    Out: (exit code, packs with a failed test, packs that do not compile, what failed and is no pack). The exit code
+    is 0 whatever the packs say; 1 when something that is no pack failed, or cargo failed and named nothing.
+    """
+    tests, build = failed_members(out)
+    not_a_pack = sorted((tests | build) - set(packs))
+    code = 1 if not_a_pack or (cargo_code != 0 and not tests and not build) else 0
+    return code, sorted(tests & set(packs)), sorted(set(set_aside) | (build & set(packs))), not_a_pack
+
+
+def after_merge(ws, layers, targets):
     packs = sorted(n for n in layers if layers[n] == "pack")
-    no_build, failed, counts, seconds, code = [], set(), [0, 0, 0], 0.0, 0
+    no_build, seconds = [], 0.0
     while True:  # a pack that does not compile stops cargo's build: it is set aside and the rest run again
         names = [p for p in packs if p not in no_build]
-        code, c, named, s = run_tests(ws, names) if names else (0, [0, 0, 0], {"tests": set(), "build": set()}, 0.0)
+        cargo_code, out, s = run_tests(ws, names, targets) if names else (0, "", 0.0)
         seconds += s
-        new = sorted(n for n in named["build"] if n in names)
-        if not new:
-            counts, failed = c, named["tests"]
+        code, failed, now_no_build, not_a_pack = after_merge_verdict(out, cargo_code, packs, no_build)
+        if now_no_build == no_build or not_a_pack:
             break
-        no_build += new
-    last_line("after merge, every pack", packs, counts, seconds)
-    for name in sorted(failed & set(packs)):
+        no_build = now_no_build
+    last_line("after merge, every pack", packs, test_counts(out), seconds)
+    for name in failed:
         print(f"FAILED (reported, blocks nothing): the tests of {name}")
-    for name in no_build:
+    for name in now_no_build:
         print(f"FAILED (reported, blocks nothing): {name} does not compile")
-    not_a_pack = sorted((failed | named["build"]) - set(packs))
-    if not_a_pack or (code != 0 and not failed):
+    if code:
         print(f"cargo failed outside the packs: {' '.join(not_a_pack) or 'see its output above'}")
-        return 1
-    if not failed and not no_build:
+    elif not failed and not now_no_build:
         print("every pack's tests pass")
-    return 0
+    return code
 
 
 def self_test():
@@ -172,14 +245,57 @@ def self_test():
         ("a leaf nothing depends on reaches itself, and no canary", ["leaf-slow"], False, ["leaf-slow"]),
         ("the old reading reaches every pack", ["core-top"], True, core[1:] + ["pack-third"]),
     ]
-    bad = 0
+    held = []
+
+    def case(what, shown, got, want):
+        held.append(got == want)
+        print(f"{'ok  ' if got == want else 'FAIL'} {what}: {shown} -> {got}")
+
     for what, changed, every, want in cases:
-        got = tests_reached(changed, deps, layers, canaries, every)
-        ok = got == sorted(want)
-        bad += not ok
-        print(f"{'ok  ' if ok else 'FAIL'} {what}: {' '.join(changed)} -> {' '.join(got)}")
-    print(f"self-test: {len(cases) - bad} of {len(cases)} hold")
-    return 1 if bad else 0
+        case(what, " ".join(changed), " ".join(tests_reached(changed, deps, layers, canaries, every)), " ".join(sorted(want)))
+
+    # --since: which members a changed file changes (a made-up root; every member's folder has its name)
+    folders = {n: os.path.join(os.sep, "w", n) for n in layers}
+    no_pack = {n for n in layers if layers[n] != "pack"}
+    for root_file in ROOT_FILES:
+        members, root, left_out = members_changed([root_file], os.path.join(os.sep, "w"), folders, layers)
+        case("a root file that rebuilds every member changes every member that is no pack, and the canaries follow",
+             root_file, (tests_reached(members, deps, layers, canaries), root, left_out),
+             (sorted(no_pack | canaries), [root_file], []))
+    for other in ("NOTES.md", ".gitattributes", os.path.join("tools", "Cargo.toml")):
+        case("any other file outside every member reaches no test and is named as left out", other,
+             members_changed([other], os.path.join(os.sep, "w"), folders, layers), (set(), [], [other]))
+    case("a member's own manifest and a file of its folder change that member alone", "host/Cargo.toml host/src/lib.rs",
+         members_changed([os.path.join("host", "Cargo.toml"), os.path.join("host", "src", "lib.rs")], os.path.join(os.sep, "w"), folders, layers),
+         ({"host"}, [], []))
+
+    # --after-merge: the verdict over fixed lines of cargo's output (exit code, failed tests, no build, no pack)
+    packs = ["pack-small", "pack-third", "pack-wire"]
+    test_fails = "test result: FAILED. 3 passed; 1 failed; 0 ignored;\nerror: test failed, to rerun pass `-p pack-wire --lib`\n"
+    no_compile = "error: could not compile `pack-third` (lib test) due to 1 previous error\n"
+    for what, out, cargo_code, want in [
+        ("every pack passes: exit 0", "test result: ok. 4 passed; 0 failed; 0 ignored;\n", 0, (0, [], [], [])),
+        ("a pack's test fails: reported, exit 0", test_fails, 101, (0, ["pack-wire"], [], [])),
+        ("a pack does not compile: reported, exit 0", no_compile, 101, (0, [], ["pack-third"], [])),
+        ("a member that is no pack does not compile: exit 1", "error: could not compile `core-top` (lib) due to 2 previous errors\n", 101,
+         (1, [], [], ["core-top"])),
+        ("a member that is no pack fails a test: exit 1", "error: test failed, to rerun pass `-p proof --test walk`\n", 101, (1, [], [], ["proof"])),
+        ("cargo fails and names nothing (a stale lock file): exit 1", "error: the lock file needs to be updated but --locked was passed\n", 101,
+         (1, [], [], [])),
+    ]:
+        case(what, repr(out.strip().splitlines()[-1]), after_merge_verdict(out, cargo_code, packs), want)
+    case("a pack set aside in an earlier run stays named when the rest pass", "set aside pack-third",
+         after_merge_verdict("test result: ok. 4 passed; 0 failed; 0 ignored;\n", 0, packs, ["pack-third"]), (0, [], ["pack-third"], []))
+    case("the counts are summed over every result line", "two result lines",
+         test_counts(test_fails + "test result: ok. 2 passed; 0 failed; 5 ignored;\n"), [5, 1, 5])
+
+    # the line that names what ran: written and read back
+    targets = {"core-low": ["core_low", "core_low[doc]", "walk[tests/walk.rs]"], "host": []}
+    case("the line of the members run reads back as written", "core-low host",
+         members_run(["$ cargo test\n", ran_line(["core-low", "host"], targets) + "\n"]), targets)
+    case("a log without that line is a whole workspace's log", "no line", members_run(["test a ... ok\n"]), None)
+    print(f"self-test: {sum(held)} of {len(held)} hold")
+    return 0 if all(held) else 1
 
 
 def main(argv):
@@ -205,23 +321,27 @@ def main(argv):
     md = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ws, capture_output=True, text=True)
     if md.returncode != 0:
         stop(f"cargo metadata failed: {md.stderr.strip()}")
-    layers, deps, folders, canaries = graph_of(json.loads(md.stdout))
+    metadata = json.loads(md.stdout)
+    layers, deps, folders, canaries = graph_of(metadata)
+    targets = test_targets(metadata)
     if flags & {"--after-merge", "--all-packs"}:
         if crates or since:
             stop("--after-merge runs every pack's tests: it takes no crate and no --since")
         if "--print" in flags:
-            print("cargo test --no-fail-fast " + " ".join(f"-p {n}" for n in sorted(layers) if layers[n] == "pack"))
+            print(" ".join(cargo_command(sorted(n for n in layers if layers[n] == "pack"))))
             return 0
-        return after_merge(ws, layers)
+        return after_merge(ws, layers, targets)
     no_member = [c for c in crates if c not in layers]
     if no_member:
         stop(f"no member of this workspace: {' '.join(no_member)}")
     changed = set(crates)
     if since:
-        members, outside = changed_since(ws, since, folders)
+        members, root, left_out = members_changed(changed_files(ws, since), ws, folders, layers)
         changed |= members
-        if outside:
-            print(f"changed outside every member (they reach no test here): {' '.join(outside)}")
+        if root:
+            print(f"changed at the root (every member that is no pack counts as changed): {' '.join(root)}")
+        if left_out:
+            print(f"left out, changed outside every member (they reach no test here): {' '.join(left_out)}")
     if not changed:
         if not since:
             stop("name the crates that changed, or --since <commit>, or --after-merge (--help)")
@@ -230,12 +350,12 @@ def main(argv):
     names = tests_reached(changed, deps, layers, canaries, "--every-dependent" in flags)
     print(f"changed: {' '.join(sorted(changed))}")
     if "--print" in flags:
-        print("cargo test --no-fail-fast " + " ".join(f"-p {n}" for n in names))
+        print(" ".join(cargo_command(names)))
         return 0
-    code, counts, named, seconds = run_tests(ws, names)
-    last_line("the tests this change reaches", names, counts, seconds)
+    code, out, seconds = run_tests(ws, names, targets)
+    last_line("the tests this change reaches", names, test_counts(out), seconds)
     if code != 0:
-        print(f"FAILED: {' '.join(sorted(named['tests'] | named['build'])) or 'cargo (see its output above)'}")
+        print(f"FAILED: {' '.join(sorted(set().union(*failed_members(out)))) or 'cargo (see its output above)'}")
     return 1 if code else 0
 
 
