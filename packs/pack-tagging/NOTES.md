@@ -1,9 +1,9 @@
 # pack-tagging: notes of the first build
 
-Three numbers, on the builders' machine: `cargo check -p pack-tagging` after a one-line edit 0.36 to 0.52 s (three
-runs of `tools/crate_seconds.sh`, while other builds ran; six earlier runs 0.40 to 0.65 s); `cargo test -p
-pack-tagging` 2.5 to 2.9 s, build and run together (25 tests; the run alone 0.9 s); 2,721 lines of Rust, 1,680 of
-code and 1,041 of tests (the budget tool's count).
+Three numbers, on the builders' machine: `cargo check -p pack-tagging` after a one-line edit 0.36 to 0.87 s (twelve
+runs of `tools/crate_seconds.sh` in four sets of three; the last set, with a load of 40 on the machine, 0.79 to
+0.87 s; the quietest set 0.36 to 0.52 s); `cargo test -p pack-tagging` 2.5 to 10.3 s, build and run together (26
+tests; the run alone 0.9 to 3.5 s); 2,760 lines of Rust, 1,686 of code and 1,074 of tests (the budget tool's count).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
