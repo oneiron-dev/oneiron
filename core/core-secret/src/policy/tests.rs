@@ -803,6 +803,10 @@ fn an_algorithm_named_twice_in_a_stored_list_keeps_its_own_variant() {
         assert_eq!(rule::check_list(&ids, &catalogue), Err(Unreadable::RepeatedAlgorithm(X25519)), "as a list handed to a rule");
     }
     assert!(matches!(algorithms(&stored(&[0x0302, 0x0301]), 4, "a list", &catalogue), Err(Unreadable::Shape(_))));
+    // ONE priority of faults, the one of a list handed to a rule (second reading of the mend, LOW on
+    // `policy.rs:208`): an id of no row of the catalogue is that fault also where it stands below the id before it.
+    assert_eq!(algorithms(&stored(&[0x0302, 0x0001]), 4, "a list", &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x0001))));
+    assert_eq!(crate::rule::check_list(&[AlgorithmId(0x0302), AlgorithmId(0x0001)], &catalogue), Err(Unreadable::UnknownAlgorithm(AlgorithmId(0x0001))));
 }
 
 /// The reading of the renewal piece, MED on `policy.rs`: the payload ciphers read and a class's spans are judged
