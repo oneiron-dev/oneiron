@@ -380,6 +380,10 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
     for unit in &offered(&v, &a, &v.full(mid("b"))) {
         take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest).expect("the first exchange lands");
     }
+    // A row that stands on B as on A, without its bytes (it came by a way in that carries none).
+    let (same, same_hash) = keep(&mut a, 12, "same", b"a page B holds the row of, not the bytes");
+    let same_row = a.view().get(&same).expect("the row on A");
+    b.handle.apply(core_rows::store::Change { expects: Vec::new(), ops: vec![Op::Put { key: same.clone(), row: same_row.clone() }] }).expect("the row lands alone");
     b.write(13, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).expect("B filled"));
     // While B is away A rewrites the first row (same bytes), gives the second new bytes and keeps a third.
     let rewritten = Draft::of(kept.clone(), NOTE, world("w1"), &"kept, under a new name".to_string());
@@ -395,6 +399,9 @@ fn a_fresh_state_lands_no_row_without_its_bytes_and_the_exchange_then_brings_it(
     // The row whose bytes are here lands as rewritten and keeps them; no other row stands without its bytes.
     assert_eq!((b.view().get(&kept), b.store.blobs_of_row(&kept)), (a.view().get(&kept), vec![kept_hash]));
     assert!(b.view().get(&changed).is_none() && b.view().get(&new).is_none(), "a row whose bytes are not here is left to the exchange");
+    assert_eq!(b.view().get(&same), Some(same_row), "the very row held stays where only its bytes lack");
+    assert_eq!(take(&v, &a, &mut b, unit_of(&fresh, &same), bound(RECEIVERS), &honest), Ok(Outcome::Applied));
+    assert_eq!(b.store.blobs_of_row(&same), vec![same_hash], "and the exchange binds them to it");
     assert_eq!(b.store.blob(&first_scan), Ok(None), "and the bytes of the old copy left with it");
     // The exchange that follows lands both with their bytes.
     for key in [&changed, &new] {

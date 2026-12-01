@@ -423,11 +423,14 @@ fn replacement_taken(
     let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
     let (mut fresh, marked) = replacement_rows(units);
     // A row lands only with the large bytes it names, as in `receive`: one whose bytes are not bound
-    // to the row at its key here is left to the exchange that follows.
+    // to the row at its key here is left to the exchange that follows. The very row held stays as it
+    // stands, with its lineage and its archive mark, and that exchange binds what it lacks.
     let mut ends: BTreeMap<RowKey, Vec<Op>> = BTreeMap::new();
     for c in units.iter().filter_map(|u| if let Unit::Row(c) = u { Some(c) } else { None }) {
-        match bind(c, snapshot.get(&c.key).as_ref(), true, bytes) {
+        let held = snapshot.get(&c.key);
+        match bind(c, held.as_ref(), true, bytes) {
             Ok(steps) => drop(ends.insert(c.key.clone(), steps)),
+            Err(_) if held.as_ref() == Some(&c.row) => {}
             Err(_) => std::iter::once(&c.key).chain(c.with.iter().map(|(k, _)| k)).for_each(|k| drop(fresh.remove(k))),
         }
     }
