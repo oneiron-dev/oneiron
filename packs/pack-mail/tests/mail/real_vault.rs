@@ -44,7 +44,8 @@ fn a_replay_lands_nothing_twice_and_a_stale_anchor_starts_the_copy_again() {
     let mut vault = with_mail();
     let requests = vault.service.seen().len();
     vault.fetch();
-    assert_eq!(vault.service.seen().len(), requests + 1, "with nothing new, one request: the change feed");
+    let asked: Vec<String> = vault.service.seen()[requests..].iter().map(|seen| seen.path.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string()).collect();
+    assert_eq!(asked, ["profile", "history"], "with nothing new, two requests: the mailbox check, then the change feed");
     assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (1, 1));
     // The service forgets its history: the kept anchor is too old.
     vault.far.lock().expect("the mailbox").history_from = 1_000;
@@ -243,25 +244,24 @@ fn a_send_whose_answer_is_lost_is_looked_up_and_settles_once() {
     assert_eq!((vault.far.lock().expect("the mailbox").sent.len(), vault.sends_seen(), state), (1, 1, OutgoingState::Sent), "and nothing is sent after a reopen");
 }
 
-/// The door of that look-up: the far side never took the send, and it answers the search as Gmail does for a
-/// Message-ID it does not hold, 200 with no list. That is "not there", never "taken": the outgoing row is NOT
-/// recorded as sent, not after a close and a reopen either. The Gate then sends the same request again (its rule
-/// for "not there"); the far side takes it once, and only that answer settles the row.
+/// The door of that look-up: a miss is no proof. The far side took the send, its answer was lost, and its search of
+/// the sent mail answers as Gmail does for a Message-ID it does not find, 200 with no list (a search reads an
+/// index, which can be behind the mailbox). The pack reads "cannot tell", never "not there": there is NO second
+/// request to the send's route, the outgoing row is not recorded as sent, and the Owner has one ask. The same after
+/// a close and a reopen.
 #[test]
 fn a_send_whose_look_up_finds_nothing_is_not_recorded_as_sent() {
     use pack_mail::forms::OutgoingState;
-    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::NeverAnswer);
-    vault.tick_after(1_000);
-    assert_eq!((vault.sends_seen(), look_ups_seen(&vault).len(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1, 0), "the send left and nobody answered; the look-up found nothing");
+    let (mut vault, draft) = a_send_whose_answer_never_arrives(proofs_outside_service::Mode::AnswerTooLate);
+    vault.far.lock().expect("the mailbox").sent_search_finds_nothing = true;
+    vault.ticks_and_refusals(6);
+    assert_eq!((vault.sends_seen(), look_ups_seen(&vault).len(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1, 1), "the far side took the one send; a look-up that finds nothing sends nothing again");
     let waiting = vault.read_draft(draft.outgoing);
     assert_eq!((waiting.state, waiting.provider_id), (OutgoingState::Sending, None), "200 with no list is not the send's answer");
+    assert_eq!(vault.open_asks().len(), 1, "the Owner is asked what became of the send");
     vault.reopen();
-    assert_eq!(vault.read_draft(draft.outgoing).state, OutgoingState::Sending, "nor after a close and a reopen");
-    vault.ticks(6);
-    let sends: Vec<Vec<u8>> = vault.service.seen().into_iter().filter(|seen| seen.method == "POST").map(|seen| seen.body).collect();
-    assert!(sends.len() == 2 && sends[0] == sends[1], "the same request again, with the same Message-ID");
-    let settled = vault.read_draft(draft.outgoing);
-    assert_eq!((settled.state, settled.provider_id.as_deref(), vault.far.lock().expect("the mailbox").sent.len()), (OutgoingState::Sent, Some("sent1"), 1), "settled by the answer of the send the far side took");
+    vault.ticks_and_refusals(4);
+    assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (1, 1), "and nothing is sent after a reopen");
 }
 
 /// The third answer a look-up can get: the far side took the send, its answer was lost, and its search of the
@@ -324,9 +324,10 @@ fn raw_of_the_first_send(vault: &Vault) -> String {
 }
 
 /// An erase of a draft's record reaches its send. The send is journalled and has not left (its request was lost
-/// and the look-up found nothing), and the Owner keeps what was sent, so the intent holds the message's bytes. He
-/// erases the draft's record alone. The send is bound to that record: nothing leaves after the erase, however
-/// often the Gate would have tried again, and no row holds the words or the bytes of the message.
+/// and the look-up found nothing, so nobody can tell and the Owner is asked), and the Owner keeps what was sent, so
+/// the intent holds the message's bytes. He erases the draft's record alone, and then answers the ask with "send
+/// again". The send is bound to that record: nothing leaves after the erase, and no row holds the words or the
+/// bytes of the message.
 #[test]
 fn an_erase_of_a_drafts_record_stops_a_send_that_has_not_left_and_drops_what_was_kept() {
     use core_gate::types::CallAnswer;
@@ -345,15 +346,15 @@ fn an_erase_of_a_drafts_record_stops_a_send_that_has_not_left_and_drops_what_was
     assert_eq!(vault.tables_holding(raw.as_bytes()), ["gate.intent (gate.intent)"], "the check below can see the message's bytes in the send's intent");
     assert_eq!(vault.tables_holding(b"Until Sunday at the weir"), ["memory.record (mail.draft)"]);
     vault.reopen();
+    vault.ticks_and_refusals(2);
+    assert_eq!(vault.open_asks().len(), 1, "a look-up that finds nothing cannot tell: the Owner is asked about the send");
     vault.erase_confirmed(&record_key(RecordId(draft.draft)));
-    // While the erase is taken on, each further try of the send is lost as the first was.
-    for _ in 0..6 {
-        vault.service.set_for_next(Mode::NeverAnswer);
-        vault.ticks_and_refusals(1);
-    }
-    vault.service.set_for_next(Mode::Answer);
     vault.ticks_and_refusals(6);
-    assert_eq!(vault.far.lock().expect("the mailbox").sent.len(), 0, "nothing leaves after the erase of the draft's record");
+    // The erase is taken on; the ask about the send is the one still open, and the Owner says "send again".
+    vault.service.set_for_next(Mode::Answer);
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(6);
+    assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (1, 0), "nothing leaves after the erase of the draft's record");
     for content in [b"Until Sunday at the weir".as_slice(), raw.as_bytes()] {
         let holding = vault.tables_holding(content);
         assert!(holding.is_empty(), "rows that still hold erased content: {holding:?}");
@@ -736,4 +737,52 @@ fn a_login_that_opens_another_mailbox_than_the_accounts_is_not_copied() {
     let draft = vault.read_draft(put.outgoing);
     assert_eq!(refused(vault.send(None, &draft)).word, pack_mail::words::WRONG_MAILBOX);
     assert_eq!(vault.sends_seen(), 0, "nothing was sent");
+}
+
+const KINGFISHER: &str = "From: dora@example.org\nTo: zoe@example.com\nSubject: Kingfisher\nMessage-ID: <m9@example.org>\n\nA kingfisher at the weir.\n";
+
+/// The mailbox is checked at every use. A kept login can be rotated under the same handle to a token of another
+/// mailbox, and no row of mail's changes then. So between two steps of a copy that already holds its anchor: the
+/// next step reads the profile first, is refused `mail.wrong_mailbox`, and copies nothing more; a search of the
+/// service and the open of an attachment are held to the same, and nothing but the profile is asked for.
+#[test]
+fn a_login_rotated_to_another_mailbox_between_two_steps_copies_nothing_more() {
+    use pack_mail::forms::{AccountSeen, SearchArgs};
+    let mut vault = with_mail();
+    {
+        let mut far = vault.far.lock().expect("the mailbox");
+        far.opens = Some("zoe@example.com".into());
+        far.arrives("m9", "INBOX", KINGFISHER);
+    }
+    let asked = vault.service.seen().len();
+    vault.fetch();
+    assert!(vault.find("kingfisher").is_empty(), "nothing of the other mailbox landed");
+    let accounts: Vec<AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!(accounts[0].refused_with, Some(pack_mail::words::WRONG_MAILBOX), "the account's person sees why");
+    let search = SearchArgs { account: Vault::account(), query: "kingfisher".into(), count: None };
+    assert_eq!(refused(vault.owner_answer(pack_mail::verbs::MESSAGE_SEARCH, &search, home())).word, pack_mail::words::WRONG_MAILBOX);
+    let after: Vec<String> = vault.service.seen()[asked..].iter().map(|seen| seen.path.clone()).collect();
+    assert!(after.len() >= 2 && after.iter().all(|path| path.ends_with("/profile")), "each use asked for the profile and nothing else: {after:?}");
+    assert!(vault.find("kingfisher").is_empty(), "and the search landed nothing");
+}
+
+/// The same check for a send, at the call and again when an approved send is taken up: the login is rotated to
+/// another mailbox between the ask and the Owner's approval, the resumed send is refused `mail.wrong_mailbox`, and
+/// nothing leaves under the account's name. The Owner's own send, which waits for no ask, is refused at the call.
+#[test]
+fn a_login_rotated_to_another_mailbox_between_the_approval_and_the_send_sends_nothing() {
+    use core_gate::types::CallAnswer;
+    use pack_mail::forms::OutgoingState;
+    let mut vault = with_mail();
+    let mia = vault.let_in("Mia", Some(home()));
+    let draft = vault.draft(Some(mia), None, "bob@example.org", "Sunday", "Until Sunday.");
+    assert!(matches!(vault.send(Some(mia), &draft), CallAnswer::Held { .. }), "a member's send waits for its approval");
+    vault.far.lock().expect("the mailbox").opens = Some("zoe@example.com".into());
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().any(|refusal| refusal.word == pack_mail::words::WRONG_MAILBOX), "the approved send is refused when it is taken up: {refusals:?}");
+    assert_eq!((vault.sends_seen(), vault.read_draft(draft.outgoing).state), (0, OutgoingState::Drafted), "nothing left and the draft is a draft");
+    let own = vault.draft(None, None, "bob@example.org", "Monday", "Until Monday.");
+    assert_eq!(refused(vault.send(None, &own)).word, pack_mail::words::WRONG_MAILBOX);
+    assert_eq!(vault.sends_seen(), 0, "nothing leaves under the account's name from the other mailbox");
 }

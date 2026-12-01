@@ -136,8 +136,9 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     if account.login != row.login {
         return Err(Refusal::new(words::ACCOUNT_CHANGED, "the account's kept login is another than the one this revision was drafted under: draft it again"));
     }
-    // Nothing leaves under an account's name from another person's mailbox.
-    super::fetch::mailbox_checked(view, core, row.account, &account)?;
+    // Nothing leaves under an account's name from another person's mailbox: the profile is read at every send, at
+    // the call and again when an approved send is taken up, because a login can be rotated under the same handle.
+    super::fetch::own_mailbox(core, row.account, &account)?;
     let draft = record_of(view, core, row.draft).ok_or_else(draft_not_shown)?;
     let recipients = recipients_of(&draft);
     if recipients.is_empty() {
@@ -186,7 +187,7 @@ pub(super) fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Re
             // "Sent" is written only when the answer proves it: the service's name of the message, from its answer
             // to the send or from the match a look-up found. A success that names no message settles as not
             // confirmed, with its word.
-            let named = FarAnswer::read(&answer).and_then(|answer| gmail::read_sent(&answer).or_else(|| gmail::read_found_sent(&answer).flatten()));
+            let named = FarAnswer::read(&answer).and_then(|answer| gmail::read_sent(&answer).or_else(|| gmail::read_found_sent(&answer)));
             match named {
                 Some(sent) => (row.state, row.provider_id, row.provider_thread) = (OutgoingState::Sent, Some(sent.id), sent.thread),
                 None => (row.state, row.failed_with) = (OutgoingState::NotConfirmed, Some(words::SENT_NOT_PROVED)),

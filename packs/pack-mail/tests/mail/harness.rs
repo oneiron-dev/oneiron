@@ -109,6 +109,9 @@ pub struct Mailbox {
     pub names_no_sent_message: bool,
     /// Whether its search of the sent mail is out of service: it answers 503, as Gmail does when a backend is.
     pub sent_search_unavailable: bool,
+    /// Whether its search of the sent mail finds nothing although the mailbox holds the message: a search reads an
+    /// index, and an index can be behind the mailbox.
+    pub sent_search_finds_nothing: bool,
     /// The mailbox the login in use opens when it is not `ADDRESS`: its profile names this address.
     pub opens: Option<String>,
     /// The value of `authorization` it answers "not authorized" to.
@@ -203,7 +206,7 @@ pub fn routes(far: &Arc<Mutex<Mailbox>>) -> Vec<Route> {
                 if far.sent_search_unavailable {
                     return Answer::new(503, json!({ "error": { "code": 503, "message": "The service is currently unavailable.", "status": "UNAVAILABLE" } }).to_string());
                 }
-                let found = far.sent.iter().position(|raw| pack_mail::parse::parse_message(raw).and_then(|sent| sent.message_id) == Some(wanted.clone()));
+                let found = far.sent.iter().position(|raw| !far.sent_search_finds_nothing && pack_mail::parse::parse_message(raw).and_then(|sent| sent.message_id) == Some(wanted.clone()));
                 return match found {
                     Some(n) => Answer::new(200, json!({ "messages": [{ "id": format!("sent{}", n + 1), "threadId": format!("tsent{}", n + 1) }], "resultSizeEstimate": 1 }).to_string()),
                     None => Answer::new(200, json!({ "resultSizeEstimate": 0 }).to_string()),

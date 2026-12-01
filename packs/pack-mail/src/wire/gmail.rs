@@ -198,13 +198,24 @@ pub fn read_labels(answer: &FarAnswer) -> Result<Option<Vec<String>>, Refusal> {
 }
 
 /// One page of changes; refused with `mail.anchor_too_old` when the service keeps no history from the anchor (404).
+/// A page with one entry that does not read (a record that is no object, a change that names no message, a page
+/// token or a history id of another type) is refused whole, so that no caller moves a cursor past a change it
+/// could not read.
 pub fn read_history(answer: &FarAnswer) -> Result<Changes, Refusal> {
     if answer.status == 404 {
         return Err(Refusal::new(words::ANCHOR_TOO_OLD, "the mail service keeps no history from this anchor"));
     }
     let value = json_of(answer, "the history")?;
-    let mut changes = Changes { next: text(value.get("nextPageToken")), anchor: value.get("historyId").and_then(id_text), ..Changes::default() };
+    let next = match value.get("nextPageToken") {
+        None => None,
+        Some(token) => Some(text(Some(token)).ok_or_else(|| unreadable("the history's page token is no text"))?),
+    };
+    let anchor = value.get("historyId").map(|id| id_text(id).ok_or_else(|| unreadable("the history id is no id"))).transpose()?;
+    let mut changes = Changes { next, anchor, ..Changes::default() };
     for record in array(&value, "history")? {
+        if !record.is_object() {
+            return Err(unreadable("a record of the history is no object"));
+        }
         for field in ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"] {
             let into = match field {
                 "messagesAdded" => &mut changes.added,
@@ -212,37 +223,30 @@ pub fn read_history(answer: &FarAnswer) -> Result<Changes, Refusal> {
                 _ => &mut changes.relabelled,
             };
             for entry in array(record, field)? {
-                if let Some(message) = entry.get("message") {
-                    into.push(plain_id(message.get("id"))?);
-                }
+                into.push(plain_id(entry.get("message").and_then(|message| message.get("id")))?);
             }
         }
     }
     Ok(changes)
 }
 
-/// What the service named the sent message. `None`: the answer does not name it.
+/// What the service named the sent message. `None`: the answer does not name it with a message id (no JSON, no
+/// id, an id that is empty or is not letters and digits).
 pub fn read_sent(answer: &FarAnswer) -> Option<Sent> {
     let value: Value = serde_json::from_slice(&answer.body).ok()?;
-    Some(Sent { id: value.get("id")?.as_str()?.to_string(), thread: text(value.get("threadId")) })
+    Some(Sent { id: plain_id(value.get("id")).ok()?, thread: text(value.get("threadId")) })
 }
 
-/// The answer to [`find_sent`], as the old reconciliation read it (old `channel_identity_provider/gmail/send.rs`,
-/// `lookup_sent`): the sent message the search found, with its thread; `Some(None)` when the search answered with
-/// none; `None` when the answer does not say (no success, no JSON, `messages` that is no list, a first entry whose
-/// id is not a message id).
-pub fn read_found_sent(answer: &FarAnswer) -> Option<Option<Sent>> {
+/// The answer to [`find_sent`]: the sent message the search found, with its thread. `None` for everything else (no
+/// success, no JSON, no list, an empty list, a first entry whose id is not a message id). A search that does not
+/// find a message is no proof that the service did not take it, so this reader has no answer "not there".
+pub fn read_found_sent(answer: &FarAnswer) -> Option<Sent> {
     if !(200..300).contains(&answer.status) {
         return None;
     }
     let value: Value = serde_json::from_slice(&answer.body).ok()?;
-    match value.get("messages") {
-        None => Some(None),
-        Some(messages) => match messages.as_array()?.first() {
-            None => Some(None),
-            Some(message) => Some(Some(Sent { id: plain_id(message.get("id")).ok()?, thread: text(message.get("threadId")) })),
-        },
-    }
+    let message = value.get("messages")?.as_array()?.first()?;
+    Some(Sent { id: plain_id(message.get("id")).ok()?, thread: text(message.get("threadId")) })
 }
 
 /// The JSON of an answer the service gave with a 2xx status; its refusals read with the pack's words.

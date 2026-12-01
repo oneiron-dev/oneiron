@@ -121,7 +121,7 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
     let mut pace = Pace { by_hand: true, ..Pace::open(body, cx, &mut cursor) };
     let (mut found, mut rests_until) = (0, None);
     let ended = (|| -> Result<(), Refusal> {
-        if (pace.cursor.anchor.is_none() && !take_anchor(core, args.account, &account, &mut pace)?) || !pace.take(LIST, false) {
+        if !check_mailbox(core, args.account, &account, &mut pace)? || !pace.take(LIST, false) {
             return Ok(());
         }
         let listed = gmail::read_list(&read_outside(core, ports::LIST, request, args.account, &account)?)?;
@@ -151,33 +151,29 @@ fn rest_after_limit(body: &MailBody, cx: &ActContext) -> Moment {
     Moment(cx.at.0 + body.number(cx, &keys::PACE_REST_AFTER_RATE_LIMIT_MS))
 }
 
-/// The account's profile, read before anything else of a mailbox is asked for: the login must open the mailbox
-/// the account names (old `reads_mailbox`), so that another person's mailbox is never copied under this account;
-/// the service's anchor and the mailbox's size go into the cursor. False: the pace is spent, nothing was asked.
-fn take_anchor(core: &dyn CoreCalls, id: Id, account: &AccountRow, pace: &mut Pace<'_>) -> Result<bool, Refusal> {
-    if !pace.take(PROFILE, true) {
+/// The account's profile, read first at every use of the login (each step of the copy, each search): the login
+/// must open the mailbox the account names (old `reads_mailbox`), so that another person's mailbox is never copied
+/// under this account. A saved anchor proves nothing for the login of now: a kept login can be rotated under the
+/// same handle, and no row of mail's changes then. The first profile gives the cursor its anchor, before any
+/// listing; each gives the mailbox's size. False: the pace is spent, nothing was asked.
+fn check_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow, pace: &mut Pace<'_>) -> Result<bool, Refusal> {
+    if !pace.take(PROFILE, !pace.cursor.listed) {
         return Ok(false);
     }
     let profile = own_mailbox(core, id, account)?;
-    (pace.cursor.anchor, pace.cursor.mailbox_holds) = (Some(profile.anchor), profile.messages);
+    pace.cursor.mailbox_holds = profile.messages;
+    pace.cursor.anchor.get_or_insert(profile.anchor);
     Ok(true)
 }
 
 /// The profile of the mailbox the account's login opens, refused with `mail.wrong_mailbox` when it is not the
-/// mailbox the account names.
-fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<gmail::Profile, Refusal> {
+/// mailbox the account names. A send and the open of an attachment call it directly, at every use.
+pub(super) fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<gmail::Profile, Refusal> {
     let profile = gmail::read_profile(&read_outside(core, ports::ANCHOR, gmail::profile(), id, account)?)?;
     match parse::normal_address(&profile.address).as_deref() == Some(account.address.as_str()) {
         true => Ok(profile),
         false => Err(Refusal::new(words::WRONG_MAILBOX, "the kept login opens another mailbox than the one this account names")),
     }
-}
-
-/// For a send: an account whose mailbox no copy step and no search has checked yet (its cursor holds no anchor) is
-/// checked now, by one read of its profile; a checked account costs no request.
-pub(super) fn mailbox_checked(view: &dyn View, core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<(), Refusal> {
-    let checked = view.get(&cursor_key(id)).and_then(|row| row.read::<CursorRow>()).is_some_and(|cursor| cursor.anchor.is_some());
-    if checked { Ok(()) } else { own_mailbox(core, id, account).map(|_| ()) }
 }
 
 /// One account's step. The cursor goes into the same batch as what the step landed.
@@ -320,11 +316,11 @@ impl<'a> Landing<'a> {
         self.batch = std::mem::take(&mut self.batch).expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::MESSAGE_STATE, stored.place, state));
     }
 
-    /// What the step does this time: the anchor first; then one page of the listing until the listing is done
+    /// What the step does this time: the profile first (the mailbox check, and the first time the anchor); then one page of the listing until the listing is done
     /// (and, after a lost anchor, the settling); then one page of the change feed.
     fn turn(&mut self, account: &AccountRow, pace: &mut Pace<'_>) -> Result<(), Refusal> {
         let (body, cx, core, id) = (self.body, self.cx, self.core, self.account);
-        if pace.cursor.anchor.is_none() && !take_anchor(core, id, account, pace)? {
+        if !check_mailbox(core, id, account, pace)? {
             return Ok(());
         }
         let page = pace.cursor.page.clone();
