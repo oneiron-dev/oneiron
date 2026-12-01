@@ -1,9 +1,11 @@
 //! Who reaches an Owner, through the Gate's fold (the audit's H4, and the second reading of the first mend):
 //! a put-out of an Owner and another person's removal of a key of an Owner count only from an Owner, with an owner
 //! key. Each test proves that promise at one door: a holder of the power to remove beside an act of the moment;
-//! two proved ends of one moment that the second pass lands; a former Owner's old key; and a put-out signed at
-//! parents from before the give that made its person an Owner, or from before the take-back that ended its signer's
-//! own role as Owner (`CHOICE[H4-FOLD]` in the fold).
+//! two proved ends of one moment that the second pass lands; a former Owner's old key. That is the PLAIN case, and
+//! it is closed: the signer is judged as an Owner at the act's own parents. The BACK-DATED cases (a removal signed
+//! at parents from before the give that made its person an Owner, or from before the take-back that ended its
+//! signer's own role) are open: card T2 lands both ends of one moment, and which removals of one moment count
+//! waits for the owner's ruling. Their tests are here, ignored with that reason; each fails when run.
 
 use super::*;
 
@@ -142,6 +144,7 @@ fn a_former_owner_made_an_admin_reaches_no_owner_with_the_old_owner_key() {
 /// each proved on their own branch. Where they land the signer is an Owner no more: in every arrival order with the
 /// take-back both count for nothing with People's word, the Owner is in with their key, and the take-back stands.
 #[test]
+#[ignore = "waits for the owner's ruling on removals of one moment"]
 fn a_former_owner_signing_at_parents_from_before_the_take_back_reaches_no_owner_in_every_arrival_order() {
     in_both_orders_of(|| {
         let AdminAndOwner { mut m, mut a, admin, owner, owner_key, mut acts, .. } = an_admin_and_a_second_owner();
@@ -199,6 +202,7 @@ fn an_owners_put_out_of_an_owner_stands_when_the_signers_role_is_taken_back_afte
 /// orders (the removal last; the removal before the give and the Owner's own acts) it counts for nothing with
 /// People's word, the Owner is in, and their acts that the removal had not seen still count.
 #[test]
+#[ignore = "waits for the owner's ruling on removals of one moment"]
 fn a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arrival_orders() {
     in_both_orders_of(|| {
         let AdminAndOwner { m, mut a, admin, owner, owner_key, acts, before_the_give } = an_admin_and_a_second_owner();
@@ -229,6 +233,7 @@ fn a_put_out_signed_at_parents_from_before_the_give_reaches_no_owner_in_both_arr
 /// the removal had seen neither, so it would reach both and leave the Owner with no key. In both arrival orders it
 /// counts for nothing with People's word and the Owner holds both keys.
 #[test]
+#[ignore = "waits for the owner's ruling on removals of one moment"]
 fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_owner_in_both_arrival_orders() {
     in_both_orders_of(|| {
         let AdminAndOwner { m, mut a, admin, owner, owner_key, acts, before_the_give } = an_admin_and_a_second_owner();
@@ -258,10 +263,10 @@ fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_own
 /// The same door on GRANT's side, open and shown here: not a put-out, the take-back of an Owner's ROLE. The first
 /// Owner takes the second person's role as Owner back; at parents from before that take-back the second person
 /// takes back the role of the third, an Owner. Each is an end of Grant's, proved on its own branch, and card T2
-/// lands both ends of one moment: the third person is an Owner no more. `CHOICE[H4-FOLD]` judges People's removals
+/// lands both ends of one moment: the third person is an Owner no more. The fold judges People's removals
 /// where they land; whether a take-back of an Owner's role is judged so too is a ruling this test waits for.
 #[test]
-#[ignore = "waits for a ruling: card T2 lands both take-backs of one moment, so a former Owner signing at parents from before the take-back of their own role still takes an Owner's role back"]
+#[ignore = "waits for the owner's ruling on removals of one moment"]
 fn a_former_owners_take_back_of_an_owners_role_signed_at_parents_from_before_their_own_take_back_reaches_no_owner() {
     let AdminAndOwner { mut m, mut a, admin, owner, mut acts, before_the_give, .. } = an_admin_and_a_second_owner();
     let before = acts.iter().position(|act| act.body.parents == before_the_give).expect("the first act after those heads");

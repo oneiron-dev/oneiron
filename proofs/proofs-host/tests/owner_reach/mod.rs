@@ -24,6 +24,10 @@ fn log_of(vault: &mut Vault) -> Vec<Vec<u8>> {
 /// the Owner and refused when his yes lets it run. No act of either call is in the log of the machine he called at,
 /// and after an exchange none is in the log of the second machine: on both the Owner is in the roster, and her own
 /// key still proves her call.
+/// What this walk does NOT prove: it passed before the fold's mend of the audit's H4 too (an Admin's key was already
+/// refused by its grade), and the key's removal ends with the word of a held act no device signs, not with the
+/// log's rule. The fold's own tests hold the rule; a walk with a former Owner's owner key waits for a kit that
+/// gives a person one.
 #[test]
 fn an_admins_put_out_and_key_removal_of_an_owner_are_refused_and_nothing_lands_on_either_machine() {
     let mut first = Vault::open(Build::default());
