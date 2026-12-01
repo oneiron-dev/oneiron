@@ -69,8 +69,8 @@ pub fn declaration() -> Declaration {
 
 /// The kind others hear is a derived Record of Memory's: it is read by whoever reads every source it was written
 /// from (the turn, the talk the tagger was shown) and goes with an erase of any of them. The three plain tables of
-/// the pack's own (which observation is current, what waits for a reading, what was read and shows no text) name
-/// their turn as their source.
+/// the pack's own (which observation is current, what a firing is on its way for, what the pack's own job passes
+/// over) name their turn as their source.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut observation = KindDecl::new(kinds::OBSERVATION, TABLE_RECORD, Shape::Record).stays_on_one_machine("derived: every machine with a tagger makes its own");
     observation.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
@@ -79,7 +79,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         observation,
         table(kinds::CURRENT).stays_on_one_machine("it names an observation, which stays"),
         table(kinds::ARMED).stays_on_one_machine("an arming is its machine's own"),
-        table(kinds::PASSED_OVER).stays_on_one_machine("it says what this machine read"),
+        table(kinds::PASSED_OVER).stays_on_one_machine("it says what this machine read or was told to forget"),
     ]
 }
 

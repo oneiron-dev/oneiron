@@ -6,6 +6,6 @@ and the identity of what made it (the hash of the input read, the model, the lab
 
 - `tag.read`: the observations of the turns you name. One whose input changed since is answered as stale.
 - `tag.status`: which turns are armed for a reading on this machine.
-- `tag.turn`: tag this turn now. `tag.forget`: drop a turn's observation and disarm it.
+- `tag.turn`: tag this turn now. `tag.forget`: drop a turn's observation and disarm it; the pack's own job then leaves the turn alone until it is written again or `tag.turn` is called for it.
 
 An observation is no claim, no entity and no edge: it says what a model saw, not what is true.
