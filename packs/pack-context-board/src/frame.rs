@@ -278,7 +278,7 @@ pub fn render_split(frame: &FrameInput<'_>, parts: &[Part], request: BudgetReque
 
 /// Control characters and the two Unicode line separators become spaces: a value is always one physical line.
 pub fn one_line(value: &str) -> String {
-    todo!("ported behind this signature")
+    value.chars().map(|character| if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') { ' ' } else { character }).collect()
 }
 
 /// A value as element text of the envelope: one line, with `&`, `<` and `>` escaped in one pass.
