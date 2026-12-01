@@ -22,3 +22,5 @@ serde_json = { workspace = true, features = ["raw_value"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
 # A note's YAML front matter, read as the old notes import read it (serde_yaml_ng 0.10).
 serde_yaml_ng = "=0.10.0"
+# An import archive's central directory, read as the old precheck read it (zip 0.6.6, deflate only).
+zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
