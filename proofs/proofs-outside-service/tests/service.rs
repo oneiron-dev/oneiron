@@ -138,6 +138,25 @@ fn stopping_cuts_off_a_client_that_is_still_connected() {
     drop(client);
 }
 
+/// A door: stopping cuts off a client the service had not begun to serve, too. A second client connects while the
+/// first is held; the stop ends the first, the service's thread takes the second and ends with it, and the second
+/// reads the far side's close: no handle of its connection outlives the thread while the service's value lives.
+#[test]
+fn stopping_cuts_off_a_client_that_was_taken_after_the_stop_began() {
+    let mut service = Service::start(Vec::new());
+    service.set(Mode::NeverAnswer);
+    let mut held = TcpStream::connect(service.address()).expect("a connection");
+    held.write_all(POST.as_bytes()).expect("the request is written");
+    while service.seen().is_empty() {
+        std::thread::yield_now();
+    }
+    let mut waiting = TcpStream::connect(service.address()).expect("a second connection, not yet taken");
+    waiting.set_read_timeout(Some(ANSWERED)).expect("a patience");
+    service.refuse_connections();
+    assert_eq!(waiting.read(&mut [0u8; 1]).ok(), Some(0), "the second client reads the close while the service's value lives");
+    assert_eq!(service.seen().len(), 1, "its request was never read");
+}
+
 /// A door: "close in the handshake" for the next request alone is spent by the next handshake, never by a request
 /// of a session that was already made when the test said so.
 #[test]
