@@ -13,9 +13,9 @@ Wave w5, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w5/j1-call/core
   it opens a vault of start A, names `core_gate::core_body::part_b::people::{InviteArgs, Invited, INVITE}`, calls, and
   decodes the answer (passes).
 - **The 15 routes call part B's functions**, which closes G6-call's TRIAL[gate-g6-16] and its word `gate.hands_not_reachable` (G6-open used the same id for start B's projects, `open/rooting.rs`: two builders took one id; that one stands) (`call/hands.rs`, `run` in place of the body, `after_commit` after it). Table
-  below. A lend and a reveal keep Secret's ticket across the commit and spend it with `custody::hand_over` /
-  `hand_reveal` against `Writer::last_proof()` of the act's own commit (SE-7, SE-1; tested: the proof holds the lend row's
-  digest and is the last commit). A put or a rotate is never held (`gate.value_never_held`, verbs-b-14).
+  below. A lend and a reveal keep Secret's ticket across the commit and spend it with `custody::hand_over_to` /
+  `hand_reveal_to` against `Writer::last_proof()` of the act's own commit (SE-7, SE-1; tested: the proof holds the lend row's
+  digest and is the last commit); the bytes go to the host's sandbox or recipient port, never to the caller. A put or a rotate is never held (`gate.value_never_held`, verbs-b-14).
 - **Outside effects through `call`.** After the body, `write` calls `effect::journal_with` with `JournalFacts {
   idempotent_outside: the verb's, carried: the audience's route with the rows the view served }` (no route is ever stored,
   gate-g6-2, so `carried` is `None` today). The intents and their `gate.intent_open` markers land in the act's one commit;
@@ -60,8 +60,8 @@ Wave w5, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w5/j1-call/core
 | `secret.erase` | the same; keys retired before the commit | yes (tested); keys go even if the commit is refused (gate-j1-5) |
 | `secret.use` | `use_outside_body` (admitted now, ticket dropped); an intent with a `RequestFrame` naming the secret; the broker admits and places at the send | yes (tested), through a port named for the effect (gate-j1-6) |
 | `secret.use_paid` | the same, under the act's hold from `hold_money` | built, not tested (needs a line and a quote) |
-| `secret.lend` | `lend_outside_body`; ticket kept; `hand_over` against `last_proof()`; the bytes to the host in `HandedValue` | yes (tested); the host, not a sandbox port (gate-j1-3) |
-| `secret.reveal` | `reveal_outside_body`; `hand_reveal` against `last_proof()` | yes (tested) |
+| `secret.lend` | `lend_outside_body`; ticket kept; `hand_over_to` against `last_proof()`; the bytes to the host's sandbox port | yes (tested); refused with `secret.no_sandbox` where the host fills none |
+| `secret.reveal` | `reveal_outside_body`; `hand_reveal_to` against `last_proof()`; the bytes to the host's recipient port | yes (tested); refused with `secret.no_recipient` where the host fills none |
 | `replica.export` | the raw snapshot as `WholeView`, the tables' kinds, `NoOpenForms`, every custody id as "not opened", fullness, the signing key | yes (tested: the archive verifies, signer is this machine's key, not kept) (gate-j1-7) |
 | `replica.export_with_secrets` | nothing: refused `gate.hands_not_built` | no (gate-j1-8) |
 | `replica.import` | the raw snapshot, the tables' kinds, the owner's proved key, `BringIn` | reaches Replica (tested: `replica.not_an_empty_place` for the vault's own archive); secrets and files refused (gate-j1-9) |
@@ -83,9 +83,8 @@ Wave w5, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Copy: `build/w5/j1-call/core
   `None`, so the outcome would never spend it (the ask stays bound for ever). C29 and step 3 1.17 ("go: bind and journal",
   one move) give the bind to the journal step: `call` now hands `HeldResume` and binds nothing. Cost: a resumed nested act's
   intent names no outer act (the origin carries no `outer`).
-- **TRIAL[gate-j1-3] No port for a lent or revealed value** (`hands.rs`, `HandedValue`). `Ports` has none (the core's
-  `gate.sandbox_runner` takes a sandboxed call). The bytes go back to the host in the act's output, never in the kept
-  answer (a repeat gives the answer without them; tested).
+- **gate-j1-3, CLOSED in the mail wave.** `Ports` has a sandbox and a recipient of a reveal (`host.rs`); a lent or a
+  revealed value goes to that port and nowhere else, and the act's output holds no byte of it (tested).
 - **TRIAL[gate-j1-4] A signed-not-appended admission takes the inviter's next number** (`hands.rs`, `Step::Invite`).
   people-7 signs the admission at the invite and appends it at the accept; Vault's frame (`log.rs`, `frame`: "the signer's
   next number") refuses it with `vault.sequence_reused` if the inviter signed anything in between. Tested:
@@ -183,8 +182,7 @@ Nothing.
 - **`open.rs`**: give the host its way to sign (or keep `Gate::present_signing_key`, built in `call.rs`; gate-j1-12);
   `OpenArgs` could take the owner's public key made by the host instead.
 - **`commit.rs`**: refuse a plan whose signed act the fold refuses, or return the fold's outcome (gate-j1-14).
-- **`types.rs`**: `CallAnswer` lacks "intent written" (built as `Done` with that receipt end); `Ports` lacks a port for a lent
-  or revealed value (gate-j1-3); `CoreAnswer` lacks "signed, not appended" and "appended as it is" (the hands carry them);
+- **`types.rs`**: `CallAnswer` lacks "intent written" (built as `Done` with that receipt end); `CoreAnswer` lacks "signed, not appended" and "appended as it is" (the hands carry them);
   `ActDraft` lacks a signer (gate-g6-15).
 - **Lower crates and the design**: People: a proof for an invitee, or an accept by the inviter's machine (gate-j1-15); the
   admission signed at the accept (gate-j1-4). Secret: retire keys after the commit (gate-j1-5); a door for the owner's
