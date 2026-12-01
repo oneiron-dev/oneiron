@@ -76,7 +76,7 @@ the vault for the review's prompt reference and the outcome's world reference: t
   so nothing of the erased finding's content is left; the triage still counts it.
 - The feed of `tasks.result` is built and not proved (G2).
 - A flaw's byte range is checked against the reviewed row's text only for a record of Memory's; an entity's document
-  (`read_document`, new in the core) is not read yet.
+  (`read_document`, core news 05, on a branch of the core this base does not hold yet) is not read.
 
 ## Names others lean on
 `critic.get` (`GetArgs { review }` -> `ReviewSeen`) and `critic.list`, read by `work-planning`. Forms in `src/forms.rs`;
