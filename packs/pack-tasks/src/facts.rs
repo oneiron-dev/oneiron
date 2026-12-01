@@ -66,10 +66,22 @@ pub struct Standing {
     pub consult: Option<(Id, Option<Id>)>,
 }
 
-/// Folds the facts of ONE task. `closed_tries`: the tries a result or a give-back closed. `lead`: the project's
-/// lead, who may assign beside the owner. A fact that proves nothing (an assign by neither owner nor lead, an accept
-/// by neither assignee nor owner, an accept whose earlier try is open) is skipped, never an error.
-pub fn fold(_facts: &[FactSeen], _closed_tries: &BTreeSet<Id>, _lead: Option<Id>) -> Standing {
+/// What the fold is told beside the facts: values the body read, never a name inside a fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct FoldRules {
+    /// The project's lead, who may assign beside the owner.
+    pub lead: Option<Id>,
+    /// The task is open to take: an Assigned fact whose writer names ITSELF counts (a take). An owner's Assigned
+    /// for the same assignment stands over it.
+    pub open_to_take: bool,
+    /// The task is an ask: it takes no assignee (those asked are in its form), so Assigned facts are skipped.
+    pub is_ask: bool,
+}
+
+/// Folds the facts of ONE task. `closed_tries`: the tries a result or a give-back closed. A fact that proves
+/// nothing (an assign by neither owner nor lead that is no take, an accept by neither assignee nor owner, an accept
+/// whose earlier try is open) is skipped, never an error.
+pub fn fold(_facts: &[FactSeen], _closed_tries: &BTreeSet<Id>, _rules: &FoldRules) -> Standing {
     todo!("pure module A: the fold of the facts")
 }
 

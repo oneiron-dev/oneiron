@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
-use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape, Travel};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape, Travel};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -61,14 +61,15 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds. A task is an Entity of Memory's with a text document (the brief): the core's search finds it, and an
-/// erase reaches it with this body switched off. Every other kind is a plain table of the pack's own whose rows
-/// are keyed by the stored id of their task, name the task as their source and go with it on a delete and an erase.
+/// The kinds. A task is an Entity of Memory's (the line is its label, the brief and the rest its small facts): an
+/// erase reaches it with this body switched off. Every other kind is a plain table of the pack's own whose rows are
+/// keyed by the stored id of their task, are read by anyone the task's place admits and go with the task on a
+/// delete and an erase (`erased_with`).
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut task = KindDecl::new(kinds::TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    let mut task = KindDecl::new(kinds::TASK, TABLE_ENTITY, Shape::Entity { document: None });
     task.indexed = Indexed { words: true, vector: false, graph: false };
     task.erased_with = vec![kinds::FACT, kinds::RESULT, kinds::REPORT, kinds::ANSWER, kinds::SETTLEMENT, kinds::STREAK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let of_a_task = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let of_a_task = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     let mut streak = of_a_task(kinds::STREAK);
     streak.travel = Travel::StaysOnOneMachine { reason: "a habit's streak is made again from its check-in children".into() };
     vec![task, of_a_task(kinds::FACT), of_a_task(kinds::RESULT), of_a_task(kinds::REPORT), of_a_task(kinds::ANSWER), of_a_task(kinds::SETTLEMENT), streak]

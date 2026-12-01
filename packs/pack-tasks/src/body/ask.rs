@@ -1,0 +1,150 @@
+//! The ask as a child task: `tasks.ask`, `tasks.consult`, `tasks.answer`, `tasks.ask.withdraw` and the cutoff job.
+//! An ask is a task of the role `ask`; each word is one row; the settlement is ONE row, written once, expecting
+//! none; the cutoff is one armed job for the ask's own "until". No answer allows an effect.
+
+use super::rows::{Loaded, Meta, act_row_id, ceilings, id_key, settlement_key, task_key};
+use super::{Act, done, refuse};
+use crate::ask_rule::{self, ASK_LIMITS, AskSpec, Settled, WordSeen};
+use crate::facts::Fact;
+use crate::forms::{AnswerArgs, AnswerRow, Answered, AskArgs, Asked, ConsultArgs, Moved, SettlementRow, TaskRef};
+use crate::state::TaskState;
+use crate::tree::{self, Role};
+use crate::{ask_label_guard, consult, jobs, keys, kinds, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::{Batch, Expected};
+
+impl Act<'_> {
+    /// The guard on an ask's text, while the risky key `tasks.ask.secret_label_guard` is on.
+    fn guard(&self, spec: &AskSpec) -> Result<(), Refusal> {
+        if !self.cx.settings.get(&keys::ASK_SECRET_LABEL_GUARD).and_then(Value::as_bool).unwrap_or(true) {
+            return Ok(());
+        }
+        let width = self.cx.settings.get(&keys::ASK_SECRET_LABEL_QUALIFIER_WORDS).and_then(Value::as_int).unwrap_or(ask_label_guard::DEFAULT_QUALIFIER_WORDS).clamp(0, 16) as usize;
+        ask_label_guard::check_spec(spec, width).map_err(|named| {
+            refuse(words::ASK_NAMES_A_SECRET, format!("the ask's {} names a {}: ask for a secret through the vault's secrets, not in a question (the key {} lets such an ask through)", named.field, named.kind, keys::ASK_SECRET_LABEL_GUARD))
+        })
+    }
+
+    /// Makes the ask's task, its owner fact and its cutoff. `parent`: the task it is asked for.
+    fn put_ask(&self, parent: Option<Id>, spec: AskSpec, context: Vec<Id>, parties: Option<Fact>) -> Result<Answer, Refusal> {
+        self.guard(&spec)?;
+        ask_rule::check(&spec, &ASK_LIMITS).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
+        let parent = parent.map(|parent| self.load(parent)).transpose()?;
+        if let Some(parent) = &parent {
+            // The holder of a task asks for it, or its owner.
+            if parent.standing.holder.map(|holder| holder.by) != Some(self.me()) && parent.standing.owner != Some(self.me()) {
+                return Err(refuse(words::NOT_HOLDER, "only the holder or the owner of a task asks for it"));
+            }
+        }
+        if !tree::may_be_child_of(Role::Ask, parent.as_ref().map(|parent| parent.meta.role)) {
+            return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask does not hang there"));
+        }
+        let until = spec.until;
+        let line = spec.what.clone();
+        let meta = Meta { parent: parent.map(|parent| parent.id), ask: Some(spec), context, ..Meta::of_role(Role::Ask) };
+        let (ask, mut batch) = self.put_task(line, &meta, b"ask")?;
+        batch = batch.put(self.fact(ask, self.cx.place, Fact::Owner { owner: self.me() })?);
+        if let Some(parties) = parties {
+            batch = batch.put(self.fact(ask, self.cx.place, parties)?);
+        }
+        let answer = done(&Asked { ask, state: TaskState::Asked }, batch)?;
+        // The cutoff: one deadline for this ask, armed in this commit.
+        Ok(match until {
+            Some(until) => answer.arming(jobs::ASK_CUTOFF, task_key(ask), until),
+            None => answer,
+        })
+    }
+
+    pub fn ask(&self, args: AskArgs) -> Result<Answer, Refusal> {
+        if args.spec.consult {
+            return Err(refuse(words::ASK_MALFORMED, "a consult is made by tasks.consult"));
+        }
+        self.put_ask(args.task, args.spec, Vec::new(), None)
+    }
+
+    pub fn consult(&self, args: ConsultArgs) -> Result<Answer, Refusal> {
+        self.fits("the context", args.context.len(), consult::MAX_REFS)?;
+        let parties = Fact::ConsultAssignee { asker: self.me(), assignee: Some(args.who) };
+        self.put_ask(args.task, consult::spec_of(args.what, args.who, args.until), args.context, Some(parties))
+    }
+
+    fn open_ask(&self, id: Id) -> Result<(Loaded, AskSpec), Refusal> {
+        let ask = self.load(id)?;
+        match (ask.meta.role, ask.meta.ask.clone()) {
+            (Role::Ask, Some(spec)) => Ok((ask, spec)),
+            _ => Err(refuse(words::NO_SUCH_TASK, "no ask with that id at this place")),
+        }
+    }
+
+    /// The one settlement row of an ask, expecting none, with the cutoff disarmed.
+    fn settle(&self, ask: &Loaded, spec: &AskSpec, how: Settled, answers: Vec<Id>, batch: Batch, answer: Answer) -> Result<Answer, Refusal> {
+        let key = settlement_key(ask.id);
+        let row = self.draft(&kinds::SETTLEMENT, key.clone(), ask.place, &SettlementRow { ask: ask.id, how, answers })?;
+        let answer = Answer { batch: batch.expect(key, Expected::Absent).put(row), ..answer };
+        Ok(if spec.until.is_some() { answer.disarming(jobs::ASK_CUTOFF, task_key(ask.id)) } else { answer })
+    }
+
+    /// `tasks.answer`: one word. It settles the ask in this commit when the rule is met; a word after the
+    /// settlement is kept and changes nothing.
+    pub fn answer(&self, args: AnswerArgs) -> Result<Answer, Refusal> {
+        self.fits("the evidence", args.evidence.len(), consult::MAX_REFS)?;
+        let (ask, spec) = self.open_ask(args.ask)?;
+        // CHOICE[TASK-G5]: until a power over one's own rows exists, the body lets through only those the ask names.
+        if !ask_rule::may_answer(&spec, self.me()) {
+            return Err(refuse(words::NOT_ASKED, "the ask does not name the caller"));
+        }
+        if !spec.options.iter().any(|option| option.id == args.option) {
+            return Err(refuse(words::NO_SUCH_OPTION, "the ask has no such option"));
+        }
+        if spec.consult {
+            consult::check_answer(&args.option, &args.evidence).map_err(|fault| refuse(words::ASK_MALFORMED, fault.why))?;
+        }
+        if ask.state == TaskState::Withdrawn {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "the ask was withdrawn"));
+        }
+        let own = act_row_id(self.cx.act, b"answer");
+        let row = AnswerRow { ask: ask.id, by: self.me(), option: args.option.clone(), evidence: args.evidence };
+        let batch = Batch::new().put(self.draft(&kinds::ANSWER, id_key(&kinds::ANSWER, ask.id, own), ask.place, &row)?);
+        if ask.settlement.is_some() {
+            return done(&Answered { ask: ask.id, state: TaskState::Settled, counted: false }, batch);
+        }
+        let mut said: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
+        said.push(WordSeen { id: own, by: self.me(), option: args.option, at: self.cx.at });
+        let counted = ask_rule::counted(&spec, &said).iter().any(|word| word.id == own);
+        match ask_rule::settle(&spec, &said) {
+            Some((how, answers)) => self.settle(&ask, &spec, how, answers, batch, done(&Answered { ask: ask.id, state: TaskState::Settled, counted }, Batch::new())?),
+            None => done(&Answered { ask: ask.id, state: TaskState::Asked, counted }, batch),
+        }
+    }
+
+    /// `tasks.ask.withdraw`: the asker cancels the ask before it settled.
+    pub fn withdraw(&self, args: TaskRef) -> Result<Answer, Refusal> {
+        let (ask, spec) = self.open_ask(args.task)?;
+        if ask.standing.owner != Some(self.me()) {
+            return Err(refuse(words::NOT_OWNER, "only the asker withdraws an ask"));
+        }
+        if ask.state != TaskState::Asked {
+            return Err(refuse(words::NOT_IN_THAT_STATE, format!("the ask reads as {}", ask.state.word())));
+        }
+        let batch = Batch::new().put(self.fact(ask.id, ask.place, Fact::Cancelled { by: self.me() })?);
+        let answer = done(&Moved { task: ask.id, state: TaskState::Withdrawn, attempt: None }, batch)?;
+        Ok(if spec.until.is_some() { answer.disarming(jobs::ASK_CUTOFF, task_key(ask.id)) } else { answer })
+    }
+
+    /// The job `tasks.ask.cutoff`, armed for one ask at its "until": it settles the ask once, by the words if they
+    /// meet the rule, else by the asker's default (a consult: "no answer came"). A second firing writes nothing.
+    pub fn cutoff(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        let ask = self.own_job_task(&jobs::ASK_CUTOFF, input)?;
+        let open = ask.and_then(|ask| ask.meta.ask.clone().map(|spec| (ask, spec))).filter(|(ask, spec)| ask.state == TaskState::Asked && spec.until.is_some_and(|until| until <= self.cx.at));
+        let Some((ask, spec)) = open else { return done(&false, Batch::new()) };
+        let said: Vec<WordSeen> = ask.answers.iter().map(|(seen, _)| seen.clone()).collect();
+        let (how, answers) = ask_rule::settle(&spec, &said).unwrap_or_else(|| (ask_rule::cut_off(&spec), Vec::new()));
+        // The cutoff is spent by this firing: the spec is read with no "until", so nothing is disarmed.
+        self.settle(&ask, &AskSpec { until: None, ..spec }, how, answers, Batch::new(), done(&true, Batch::new())?)
+    }
+}
+
+const _: usize = ceilings::WAITS_ON;
