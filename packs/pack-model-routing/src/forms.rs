@@ -706,8 +706,8 @@ pub enum CooldownWhy {
     Unhealthy,
 }
 
-/// A row of `model.cooldown`, keyed by its offer. One writer a row; a reader takes the longest. (The key gains the
-/// machine when a body is told which machine it runs on: request MR-1.)
+/// A row of `model.cooldown`, keyed by its offer and the place of the act that wrote it. One writer a row; a reader
+/// takes the longest. (The key gains the machine when a body is told which machine it runs on: request MR-1.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cooldown {
     pub offer: String,

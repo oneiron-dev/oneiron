@@ -1,7 +1,7 @@
 //! One attempt at one offer: the request handed to the ONE filler the offer's provider names, its answer, and the
 //! offer's cooldown row. Nothing here sends again: a next offer is another act of this verb, with its own hold.
 
-use super::catalogue::{Catalogue, key, no_role};
+use super::catalogue::{Catalogue, cooldown_key, no_role};
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::cooldown::{self, AfterAnswer};
 use crate::forms::{AttemptAnswered, AttemptAsked, CallAsked, CallKind, Cooldown, Failure, FailureClass, Offer, PaidBy, Route, SlotAnswer, SlotRequest, Unable, bounds};
@@ -90,17 +90,18 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             }
         }
     };
-    // The offer's cooldown row, in this act's batch. The jitter of a rest comes from the act's id, so the same act
+    // The offer's cooldown row of this act's own place, in this act's batch. The jitter of a rest comes from the act's id, so the same act
     // gives the same row.
-    let (earlier, now, health) = (catalogue.cooldowns.get(&asked.offer), act.cx.at, act.health_bounds());
+    let (own, now, health) = (act.own_cooldown(&asked.offer), act.cx.at, act.health_bounds());
+    let earlier = own.as_ref();
     let jitter = u64::from_le_bytes(act.cx.act.as_bytes()[..8].try_into().expect("eight bytes"));
-    let put = |batch: Batch, row: &Cooldown| Ok::<Batch, Refusal>(batch.put(Draft::in_form(key(&kinds::COOLDOWN, &row.offer), kinds::COOLDOWN, act.cx.place, row).map_err(|_| unreadable("the cooldown row"))?));
+    let put = |batch: Batch, row: &Cooldown| Ok::<Batch, Refusal>(batch.put(Draft::in_form(cooldown_key(&row.offer, &act.cx.place), kinds::COOLDOWN, act.cx.place, row).map_err(|_| unreadable("the cooldown row"))?));
     let mut batch = Batch::new();
     let cost = match &answer {
         SlotAnswer::Served { terminal, .. } => {
             match cooldown::after_answer(earlier, now, &health) {
                 AfterAnswer::Put(row) => batch = put(batch, &row)?,
-                AfterAnswer::Remove => batch = batch.delete(key(&kinds::COOLDOWN, &asked.offer)),
+                AfterAnswer::Remove => batch = batch.delete(cooldown_key(&asked.offer, &act.cx.place)),
                 AfterAnswer::Keep => {}
             }
             // Usage that contradicts itself is not trusted: the call is counted by its quote.

@@ -7,6 +7,7 @@ use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use serde::Serialize;
@@ -16,6 +17,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The key of a catalogue row: its kind's table and its name.
 pub(super) fn key(kind: &Name, name: &str) -> RowKey {
     RowKey::new(kind.clone(), name.as_bytes().to_vec())
+}
+
+/// The key of an offer's cooldown row as written at one place: one writer a row. An act puts and deletes the row of
+/// its own place alone, and a reader takes the longest of the rows it may count.
+pub(super) fn cooldown_key(offer: &str, place: &Place) -> RowKey {
+    let mut key = offer.as_bytes().to_vec();
+    key.push(0);
+    key.extend(postcard::to_allocvec(place).expect("plain data"));
+    RowKey::new(kinds::COOLDOWN, key)
 }
 
 /// The rows of the catalogue that are in force for one act.
@@ -36,21 +46,33 @@ impl Act<'_> {
         self.cx.is_own_act_of(&PACK) || self.cx.place.is_inside(&row.place)
     }
 
-    fn rows<T: Serialize + DeserializeOwned>(&self, kind: &Name, cut: bool) -> Vec<T> {
-        self.view.scan(kind, &[]).into_iter().filter(|(_, row)| !cut || self.in_force(row)).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
+    fn rows<T: Serialize + DeserializeOwned>(&self, kind: &Name, counts: impl Fn(&Row) -> bool) -> Vec<T> {
+        self.view.scan(kind, &[]).into_iter().filter(|(_, row)| counts(row)).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
     }
 
-    /// The catalogue for this act. What a filler serves here and which offers rest are facts of a machine and of a
-    /// provider, with no word of a person: they are read whatever the place they were written at.
+    /// The catalogue for this act. What a filler serves on this machine is a fact of the machine, with no word of
+    /// a person: it is read whatever the place it was written at. An offer's rest counts when it was written at
+    /// the act's place, above it or inside it; of several the longest holds.
     pub(super) fn catalogue(&self) -> Catalogue {
-        Catalogue {
-            providers: self.rows::<Provider>(&kinds::PROVIDER, true).into_iter().map(|row| (row.name.clone(), row)).collect(),
-            models: self.rows::<Model>(&kinds::MODEL, true).into_iter().map(|row| (row.id.clone(), row)).collect(),
-            offers: self.rows::<Offer>(&kinds::OFFER, true).into_iter().map(|row| (row.name.clone(), row)).collect(),
-            seasons: self.rows::<Season>(&kinds::SEASON, true).into_iter().map(|row| (row.name.clone(), row)).collect(),
-            here: self.rows::<Here>(&kinds::HERE, false).into_iter().map(|row| (row.filler.clone(), row)).collect(),
-            cooldowns: self.rows::<Cooldown>(&kinds::COOLDOWN, false).into_iter().map(|row| (row.offer.clone(), row)).collect(),
+        let in_force = |row: &Row| self.in_force(row);
+        let near = |row: &Row| self.in_force(row) || row.place.is_inside(&self.cx.place);
+        let mut cooldowns: BTreeMap<String, Vec<Cooldown>> = BTreeMap::new();
+        for row in self.rows::<Cooldown>(&kinds::COOLDOWN, near) {
+            cooldowns.entry(row.offer.clone()).or_default().push(row);
         }
+        Catalogue {
+            providers: self.rows::<Provider>(&kinds::PROVIDER, in_force).into_iter().map(|row| (row.name.clone(), row)).collect(),
+            models: self.rows::<Model>(&kinds::MODEL, in_force).into_iter().map(|row| (row.id.clone(), row)).collect(),
+            offers: self.rows::<Offer>(&kinds::OFFER, in_force).into_iter().map(|row| (row.name.clone(), row)).collect(),
+            seasons: self.rows::<Season>(&kinds::SEASON, in_force).into_iter().map(|row| (row.name.clone(), row)).collect(),
+            here: self.rows::<Here>(&kinds::HERE, |_| true).into_iter().map(|row| (row.filler.clone(), row)).collect(),
+            cooldowns: cooldowns.into_iter().filter_map(|(offer, rows)| Some((offer, cooldown::longest(&rows)?.clone()))).collect(),
+        }
+    }
+
+    /// The cooldown row this act's own place holds for an offer: the one row this act may replace or delete.
+    pub(super) fn own_cooldown(&self, offer: &str) -> Option<Cooldown> {
+        self.view.get(&cooldown_key(offer, &self.cx.place)).and_then(|row| row.read_in_form::<Cooldown>().ok())
     }
 
     pub(super) fn health_bounds(&self) -> HealthBounds {
@@ -192,21 +214,21 @@ pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
     }
 }
 
-/// `model.cooldown.clear`: an Owner puts a resting offer back. When the offer rested for spent prepaid credit, every
-/// offer of the same provider that rests for it is put back with it (the old `unpark` of an account).
+/// `model.cooldown.clear`: an Owner puts a resting offer back: its rows at the act's place and inside it go. When
+/// the offer rested for spent prepaid credit, every offer of the same provider that rests for it is put back with it
+/// (the old `unpark` of an account). A row written at another place is not this act's to delete.
 pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
     let Named { name } = read(&act.input.args, "the offer's name")?;
     bounded_name(&name, "the offer's name")?;
     let catalogue = act.catalogue();
-    let Some(row) = catalogue.cooldowns.get(&name) else { return Err(Refusal::new(words::NO_SUCH_ROW, "this offer does not rest")) };
-    let mut cleared = BTreeSet::from([name.clone()]);
-    if row.why == CooldownWhy::SpentCredit && cooldown::parks_account(row) {
-        let provider = catalogue.offers.get(&name).map(|offer| offer.provider.clone());
-        let same_account = |offer: &&Offer| Some(&offer.provider) == provider.as_ref() && catalogue.cooldowns.get(&offer.name).is_some_and(|rest| rest.why == CooldownWhy::SpentCredit);
-        cleared.extend(catalogue.offers.values().filter(same_account).map(|offer| offer.name.clone()));
-    }
-    let batch = cleared.iter().fold(Batch::new(), |batch, offer| batch.delete(key(&kinds::COOLDOWN, offer)));
-    Ok(Answer { output: encode(&RowsChanged { put: 0, removed: cleared.len() as u32 }), batch, ..Answer::default() })
+    let here: Vec<(RowKey, Cooldown)> = act.view.scan(&kinds::COOLDOWN, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&act.cx.place)).filter_map(|(key, row)| Some((RowKey::new(kinds::COOLDOWN, key), row.read_in_form::<Cooldown>().ok()?))).collect();
+    let Some((_, rest)) = here.iter().find(|(_, rest)| rest.offer == name) else { return Err(Refusal::new(words::NO_SUCH_ROW, "this offer does not rest at this place")) };
+    let provider = catalogue.offers.get(&name).map(|offer| offer.provider.clone());
+    let account = rest.why == CooldownWhy::SpentCredit && cooldown::parks_account(rest);
+    let same_account = |other: &Cooldown| account && other.why == CooldownWhy::SpentCredit && catalogue.offers.get(&other.offer).map(|offer| &offer.provider) == provider.as_ref();
+    let cleared: Vec<RowKey> = here.iter().filter(|(_, other)| other.offer == name || same_account(other)).map(|(key, _)| key.clone()).collect();
+    let removed = cleared.len() as u32;
+    Ok(Answer { output: encode(&RowsChanged { put: 0, removed }), batch: cleared.into_iter().fold(Batch::new(), Batch::delete), ..Answer::default() })
 }
 
 /// `model.here.report`: asks each filler a provider row names what it serves on this machine, and replaces that

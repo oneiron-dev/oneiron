@@ -69,7 +69,10 @@ answer holds the model's words.
 - `model.retire.notify` counts the notices that are due and tells nobody: MR-2.
 - The pack does not fill `memory.index.embedder`: MR-3. `model.embed` is there for callers.
 - `model.choose` asks the role `choose` through `model.generate`; the core's typed decision is G9. No test.
-- Rows that are one a machine (`model.cooldown`, `model.here`) are keyed without the machine: MR-1.
+- Rows that are one a machine (`model.cooldown`, `model.here`) are keyed without the machine: MR-1. A cooldown row is
+  keyed by its offer and the place of the act that wrote it: an act replaces and deletes the row of its own place
+  alone, and a reader takes the longest of the rows at its place, above it and inside it. No test proves this across
+  two places yet.
 - A catalogue for the whole vault: MR-4. A row counts for a call at the row's place or inside it.
 - A person's own list of models is set by that person alone (the core's rule for a value at a person's place).
 - The two attempt verbs and their twins stand until G21 and G196 (`// CHOICE[two-verbs]`); video has no kind of call
