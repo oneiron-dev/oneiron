@@ -73,6 +73,9 @@ pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKe
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
+/// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
+/// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
+pub use rule::{AlgorithmFacts, AlgorithmId};
 
 core_base::typed_id!(
     /// A kept value in custody. Made from random bytes, never from the value (SE-6).

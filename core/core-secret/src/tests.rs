@@ -436,3 +436,5 @@ fn the_rules_of_secrets_signed_acts() {
     assert_eq!(fold_act(&mut part, ActParts { kind: &Name::new("grant.mint"), payload: &[], signer: &owner }, &as_owner).unwrap_err().word, words::ACT_KIND_UNKNOWN);
     assert_eq!(fold_act(&mut part, ActParts { kind: &WORLD_KEY_WRAPS, payload: &[9, 9], signer: &machine }, &as_machine).unwrap_err().word, words::ACT_UNREADABLE);
 }
+/// The encryption switch, piece 6, the part that lives in Secret: the algorithm id, the split of the receiving key, key handles.
+mod part_keys;
