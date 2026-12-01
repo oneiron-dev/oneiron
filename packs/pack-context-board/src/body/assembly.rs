@@ -321,7 +321,7 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     }
     let mut batch = Batch::new();
     if keeps {
-        batch = kept::put(call, &kept::KeptFrame { run: args.run, step: args.step, turn: args.turn.clone(), reader, part: args.part, folded: false, served, frame: built.clone() })?;
+        batch = kept::put(call, &kept::KeptFrame { run: args.run, step: args.step, turn: args.turn.clone(), reader, part: args.part, folded: false, served, frame: built.clone() }, call.cx.place)?;
         if applies {
             batch = batch.and(layout_rows::applied(call, stored_layout, &laid.fold_counts)?);
         }

@@ -23,17 +23,19 @@ pub(crate) struct PinRow {
     pub reason: String,
 }
 
-/// A pin's key: the pinner, then `/`, then the fingerprint of the pinned row's key.
-fn key(pinner: Id, row: &RowKey) -> RowKey {
-    let of_row = Id::of(PURPOSE_PIN, &[row.table.as_str().as_bytes(), &row.key]);
-    RowKey::new(kinds::PIN, [pinner.to_stored().as_slice(), b"/", of_row.to_stored().as_slice()].concat())
+/// A pin's key: the pinner, then `/`, then the fingerprint of the place and of the pinned row's key. One pin of
+/// one row by one reader at one place.
+fn key(call: &Call<'_>, row: &RowKey) -> RowKey {
+    let place = postcard::to_allocvec(&call.cx.place).expect("plain data");
+    let of_row = Id::of(PURPOSE_PIN, &[&place, row.table.as_str().as_bytes(), &row.key]);
+    RowKey::new(kinds::PIN, [call.cx.for_whom.id.to_stored().as_slice(), b"/", of_row.to_stored().as_slice()].concat())
 }
 
 pub(crate) fn put(call: &Call<'_>, pin: PinArgs) -> Result<(Pinned, Batch), Refusal> {
     if pin.reason.len() > REASON_MAX_BYTES {
         return Err(unreadable("a pin's reason of more than 512 bytes"));
     }
-    let key = key(call.cx.for_whom.id, &pin.row);
+    let key = key(call, &pin.row);
     let draft = Draft::in_form(key, kinds::PIN, call.cx.place, &PinRow { row: pin.row.clone(), reason: pin.reason }).map_err(|_| unreadable("the pin row"))?;
     // Memory refuses a source the act is not shown: a pin is put only on a row the caller may already read.
     let batch = call.core.memory().put_table_row(call.view, call.kind(&kinds::PIN), &call.writer(), draft, std::slice::from_ref(&pin.row))?;
@@ -41,7 +43,7 @@ pub(crate) fn put(call: &Call<'_>, pin: PinArgs) -> Result<(Pinned, Batch), Refu
 }
 
 pub(crate) fn drop(call: &Call<'_>, pin: PinRef) -> (Pinned, Batch) {
-    let key = key(call.cx.for_whom.id, &pin.row);
+    let key = key(call, &pin.row);
     let batch = if call.own_row(&key).is_some() { Batch::new().delete(key) } else { Batch::new() };
     (Pinned { row: pin.row }, batch)
 }

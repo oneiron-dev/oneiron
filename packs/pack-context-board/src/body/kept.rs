@@ -7,6 +7,7 @@ use crate::forms::{Dropped, ExpandArgs, Expanded, FoldArgs, Folded, Frame, Frame
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -73,10 +74,10 @@ fn shown(frame: &Frame) -> Vec<RowKey> {
 
 /// The batch that keeps the frame: the row and its lineage, by Memory's move. Its sources are every row the build
 /// was served and the step's turn.
-pub(crate) fn put(call: &Call<'_>, kept: &KeptFrame) -> Result<Batch, Refusal> {
+pub(crate) fn put(call: &Call<'_>, kept: &KeptFrame, place: Place) -> Result<Batch, Refusal> {
     let id = kept.frame.frame.unwrap_or_else(|| id_of(kept.reader, kept.run, kept.step));
     let sources: Vec<RowKey> = kept.served.iter().cloned().chain(kept.turn.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-    let draft = Draft::in_form(key(id), kinds::FRAME, call.cx.place, kept).map_err(|_| unreadable("the frame row"))?;
+    let draft = Draft::in_form(key(id), kinds::FRAME, place, kept).map_err(|_| unreadable("the frame row"))?;
     call.core.memory().put_table_row(call.view, call.kind(&kinds::FRAME), &call.writer(), draft, &sources)
 }
 
@@ -105,12 +106,13 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
         return Err(unreadable("a fold of more than 256 turns"));
     }
     let (mut frames, mut batch) = (0, Batch::new());
-    for (_, kept) in frames_here(call) {
+    for (row, kept) in frames_here(call) {
         if kept.folded || !kept.turn.as_ref().is_some_and(|turn| asked.turns.contains(turn)) {
             continue;
         }
         let frame = Frame { sections: Vec::new(), state_text: String::new(), query_text: None, delta: None, ..kept.frame };
-        batch = batch.and(put(call, &KeptFrame { folded: true, frame, ..kept })?);
+        // The folded row stays at the place its frame was built at, which is the call's place or inside it.
+        batch = batch.and(put(call, &KeptFrame { folded: true, frame, ..kept }, row.place)?);
         frames += 1;
     }
     Ok((Folded { frames }, batch))
