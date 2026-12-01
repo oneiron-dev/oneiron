@@ -142,3 +142,21 @@ fn an_erase_of_a_question_leaves_no_row_of_the_pack() {
     assert!(stored_questions(&mut vault).is_empty(), "the erase took the question");
 }
 
+
+/// Doors of the pack's own: `volume.answer` called by hand (even by the Owner, who holds every power) is refused,
+/// its answer is read from `tasks` by the pack's own act alone; a label past `volume.outcome.horizon_seconds` is
+/// refused naming that key.
+#[test]
+fn an_answer_by_hand_is_refused_and_a_label_past_its_horizon_names_the_key() {
+    let mut vault = installed();
+    let caller = a_caller("door");
+    let _: Reported = vault.owner(verbs::REPORT, &crossing(caller, 1_000_000), place());
+    let by_hand = vault.owner_answer(verbs::ANSWER, &pack_call_volume::forms::AnswerArgs { question: caller }, place());
+    let refusal = proofs_host::refused(by_hand);
+    assert_eq!(refusal.word, pack_call_volume::words::NOT_OWN_ACT);
+    // The horizon set to 0 seconds: the next call is 10 ms after the crossing, past it.
+    assert!(is_done(&vault.set(None, keys::OUTCOME_HORIZON_SECONDS, Value::Int(0))));
+    let late = proofs_host::refused(vault.owner_answer(verbs::LABEL, &LabelArgs { question: caller, verdict: Verdict::ValidBurst }, place()));
+    assert_eq!(late.word, pack_call_volume::words::PAST_HORIZON);
+    assert!(late.why.contains(keys::OUTCOME_HORIZON_SECONDS.as_str()), "the refusal names the key: {}", late.why);
+}
