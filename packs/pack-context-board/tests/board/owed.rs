@@ -16,7 +16,7 @@ fn pin(row: &core_pack_api::rows::store::RowKey) -> PinArgs {
 
 #[test]
 fn the_pack_is_installed_and_a_pin_is_put_and_dropped_with_no_step_by_hand() {
-    let mut vault = vault(None);
+    let mut vault = vault(&[]);
     let seeds = note(&mut vault, "buy seeds", home());
     let pinned: Pinned = vault.owner(verbs::PIN_PUT, &pin(&seeds), home());
     assert_eq!(pinned.row, seeds);
@@ -30,7 +30,7 @@ fn the_pack_is_installed_and_a_pin_is_put_and_dropped_with_no_step_by_hand() {
 
 #[test]
 fn after_a_close_a_reopen_and_a_tick_a_pin_stands_once_and_a_second_put_adds_none() {
-    let mut vault = vault(None);
+    let mut vault = vault(&[]);
     let seeds = note(&mut vault, "buy seeds", home());
     let _: Pinned = vault.owner(verbs::PIN_PUT, &pin(&seeds), home());
     vault.reopen();
@@ -41,7 +41,7 @@ fn after_a_close_a_reopen_and_a_tick_a_pin_stands_once_and_a_second_put_adds_non
 
 #[test]
 fn a_reader_without_the_power_and_a_member_of_another_place_put_no_pin_on_a_row_they_are_not_shown() {
-    let mut vault = vault(None);
+    let mut vault = vault(&[]);
     let seeds = note(&mut vault, "buy seeds", home());
     let guest = vault.let_in("Gil", None);
     let no_power = refused(vault.call_as(&guest.key, verbs::PIN_PUT, &pin(&seeds), home()));
@@ -55,7 +55,7 @@ fn a_reader_without_the_power_and_a_member_of_another_place_put_no_pin_on_a_row_
 
 #[test]
 fn an_erase_of_the_pinned_row_takes_the_pin_and_its_reason_from_every_stored_row() {
-    let mut vault = vault(None);
+    let mut vault = vault(&[]);
     let seeds = note(&mut vault, "buy seeds", home());
     let _: Pinned = vault.owner(verbs::PIN_PUT, &pin(&seeds), home());
     assert_eq!(holding(&mut vault, REASON.as_bytes()), vec![PIN_TABLE.to_string()], "before the erase the reason sits in the pin row alone");
@@ -66,7 +66,7 @@ fn an_erase_of_the_pinned_row_takes_the_pin_and_its_reason_from_every_stored_row
 
 #[test]
 fn a_fold_with_a_note_is_refused_and_names_why_and_a_layout_row_holds_no_word_of_content() {
-    let mut vault = vault(None);
+    let mut vault = vault(&[]);
     let with_note = LayoutEdits { edits: vec![LayoutEdit::Fold { section: "worlds".into(), note: Some("my own words".into()), keep: Vec::new() }] };
     let refusal = refused(vault.owner_answer(verbs::LAYOUT_SET, &with_note, home()));
     assert_eq!(refusal.word, Name::new("board.layout_refused"), "{refusal}");
@@ -82,7 +82,7 @@ fn the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_
     use core_pack_api::decls::setting::Value;
     use pack_context_board::keys;
     let key = keys::OUTSIDE_TEXT_FENCED_AS_DATA;
-    let mut vault = vault(None);
+    let mut vault = vault(&[]);
     let before = holding(&mut vault, key.as_str().as_bytes());
     let member = vault.let_in("Bea", Some(home()));
     let by_member = vault.set(Some(member.key), key.clone(), Value::Bool(false));
@@ -95,4 +95,20 @@ fn the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_
     }
     let after = holding(&mut vault, key.as_str().as_bytes());
     assert!(after.len() > before.len() && after.iter().any(|table| table.starts_with("setting.")), "the Owner's change stands in a row of Setting's: {before:?} then {after:?}");
+}
+
+/// A probe of the wall the gate's sentence 2 stands on: a member pins, at a place she works in, a row of another
+/// world that only she reads there; another member of the same place is not shown that pin's row.
+#[test]
+fn a_member_pins_at_one_place_a_row_of_a_world_only_she_reads_and_another_member_of_that_place_does_not() {
+    use core_pack_api::decls::grant::{Holder, roles};
+    let mut vault = vault(&[]);
+    let east = elsewhere();
+    let in_east = note(&mut vault, "the east orchard ledger", east);
+    let (bea, ada) = (vault.let_in("Bea", Some(home())), vault.let_in("Ada", Some(home())));
+    vault.give(Holder::person(bea.person), Some(roles::MEMBER), &[], core_grant::Reach::At(east));
+    let hers = vault.call_as(&bea.key, verbs::PIN_PUT, &pin(&in_east), home());
+    let others = vault.call_as(&ada.key, verbs::PIN_PUT, &pin(&in_east), home());
+    assert!(matches!(others, core_gate::types::CallAnswer::Refused { .. }), "Ada is not shown the east row: {others:?}");
+    assert!(matches!(hers, core_gate::types::CallAnswer::Done { .. }), "Bea reads the east and pins its row at home: {hers:?}");
 }

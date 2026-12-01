@@ -1,6 +1,6 @@
 //! The sentences of the board's gate (the pack brief, section 6), one test per sentence, named as the sentence.
 
-use crate::set_up::{Fills, SHELF, SHELF_OPEN, holding, home, lines, note, rows_in, step, vault};
+use crate::set_up::{Fills, LEDGE, SHELF, SHELF_OPEN, holding, home, lines, note, owner_confirming, rows_in, step, vault};
 use core_pack_api::decls::setting::Value;
 use pack_context_board::forms::{Dropped, FoldArgs, Folded, Frame, FrameRef, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs, PinRef, Pinned, SectionView};
 use pack_context_board::{keys, kinds, verbs};
@@ -9,7 +9,7 @@ use proofs_host::refused;
 /// Sentence 1.
 #[test]
 fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its_row_and_a_caller_with_nothing_to_read_gets_board_none_and_no_row() {
-    let mut vault = vault(Some(Fills::Notes));
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
     // Nothing to read yet: no note, no pin.
     let none: Frame = vault.owner(verbs::FRAME_BUILD, &step("empty", Part::State, Some(SHELF)), home());
     assert!(none.none && none.frame.is_none() && none.sections.is_empty(), "nothing to read: {none:?}");
@@ -32,7 +32,7 @@ fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its
 #[test]
 fn two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_count_from_a_world_only_the_other_may_read() {
     use core_pack_api::decls::grant::{Holder, roles};
-    let mut vault = vault(Some(Fills::Notes));
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let (east, west) = (crate::set_up::elsewhere(), crate::set_up::third_world());
     note(&mut vault, "a note at home", home());
     let in_east = note(&mut vault, "the east orchard ledger", east);
@@ -62,7 +62,7 @@ fn two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_co
 /// Sentence 4.
 #[test]
 fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused() {
-    let mut vault = vault(Some(Fills::Notes));
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let mut keys_of = Vec::new();
     for number in 0..40 {
         keys_of.push(note(&mut vault, &format!("note number {number}: a long line about the garden beds and the seeds"), home()));
@@ -81,7 +81,7 @@ fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_c
 /// Sentence 5.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_a_read_of_an_earlier_step_returns_the_same_lines_and_a_repeat_returns_the_first_frame_and_one_row_stands_for_each_step() {
-    let mut vault = vault(Some(Fills::Notes));
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
     note(&mut vault, "buy seeds for the tomatoes", home());
     let first: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
     note(&mut vault, "a later note", home());
@@ -99,7 +99,7 @@ fn after_a_close_a_reopen_and_a_tick_a_read_of_an_earlier_step_returns_the_same_
 /// Sentence 6.
 #[test]
 fn an_erase_of_one_source_takes_the_frame_row_with_it_and_the_read_refuses_the_whole_frame_and_after_a_fold_the_read_refuses_with_board_beyond_fold() {
-    let mut vault = vault(Some(Fills::Notes));
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
     let other = note(&mut vault, "water the beds", home());
     let frame: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
@@ -114,8 +114,8 @@ fn an_erase_of_one_source_takes_the_frame_row_with_it_and_the_read_refuses_the_w
     let mut of_turn = step("two", Part::State, Some(SHELF));
     of_turn.turn = Some(other.clone());
     let kept: Frame = vault.owner(verbs::FRAME_BUILD, &of_turn, home());
-    let folded: Folded = vault.owner(verbs::FRAME_FOLD, &FoldArgs { turns: vec![other] }, home());
-    assert_eq!(folded.frames, 1);
+    let folded: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![other] }, home());
+    assert!(folded.is_none_or(|folded| folded.frames == 1), "one frame of the turn is folded");
     let beyond = refused(vault.owner_answer(verbs::FRAME_READ, &FrameRef { frame: kept.frame.expect("kept") }, home()));
     assert_eq!(beyond.word.as_str(), "board.beyond_fold", "{beyond}");
 }
@@ -123,7 +123,7 @@ fn an_erase_of_one_source_takes_the_frame_row_with_it_and_the_read_refuses_the_w
 /// Sentence 7.
 #[test]
 fn a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_peek_writes_no_row_and_applies_none_and_an_absent_or_refused_filler_leaves_its_section_out() {
-    let mut vault = vault(Some(Fills::Refuses));
+    let mut vault = vault(&[(SHELF, Fills::Notes), (LEDGE, Fills::Refuses)]);
     let first = note(&mut vault, "the first turn", home());
     let second = note(&mut vault, "the second turn", home());
     let turn = |name: &str, row: &core_pack_api::rows::store::RowKey, filler| {
@@ -132,29 +132,31 @@ fn a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_pe
         args
     };
     let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: first.clone(), reason: "keep".into() }, home());
-    let built: Frame = vault.owner(verbs::FRAME_BUILD, &turn("one", &first, Some(SHELF)), home());
-    assert_eq!(built.cut.sections_left_out, vec!["shelf".to_string()], "a refusing filler leaves its section out, and the frame is built");
+    let built: Frame = vault.owner(verbs::FRAME_BUILD, &turn("one", &first, Some(LEDGE)), home());
+    assert!(built.frame.is_some() && !built.sections.is_empty(), "the frame is built");
+    assert_eq!(built.cut.sections_left_out, vec!["ledge".to_string()], "a refusing filler leaves its section out");
     let absent: Frame = vault.owner(verbs::FRAME_PEEK, &turn("one-b", &first, Some(core_pack_api::base::register::Name::new("nobody"))), home());
     assert_eq!(absent.cut.sections_left_out, vec!["nobody".to_string()], "so does a filler that is not installed");
 
-    let fold = LayoutEdits { edits: vec![LayoutEdit::Fold { section: "worlds".into(), note: None, keep: Vec::new() }] };
+    let fold = LayoutEdits { edits: vec![LayoutEdit::Fold { section: "shelf".into(), note: None, keep: Vec::new() }] };
     let staged: LayoutStaged = vault.owner(verbs::LAYOUT_SET, &fold, home());
     assert_eq!(staged.staged, 1);
-    let folded = |frame: &Frame| frame.sections.iter().any(|section| section.key == "worlds" && section.view == SectionView::Folded);
+    let folded = |frame: &Frame| frame.sections.iter().any(|section| section.key == "shelf" && section.view == SectionView::Folded);
     let frames_before = rows_in(&mut vault, &kinds::FRAME);
-    let peek: Frame = vault.owner(verbs::FRAME_PEEK, &turn("peek", &second, None), home());
+    let peek: Frame = vault.owner(verbs::FRAME_PEEK, &turn("peek", &second, Some(SHELF)), home());
     assert!(!folded(&peek) && peek.frame.is_none(), "a peek applies no staged edit");
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), frames_before, "and writes no row");
-    let same_turn: Frame = vault.owner(verbs::FRAME_BUILD, &turn("one-c", &first, None), home());
+    let same_turn: Frame = vault.owner(verbs::FRAME_BUILD, &turn("one-c", &first, Some(SHELF)), home());
+    assert!(same_turn.sections.iter().any(|section| section.key == "shelf" && section.view == SectionView::Full), "the section is shown in full: a check that can see");
     assert!(!folded(&same_turn), "a later build of the same turn applies none");
-    let next_turn: Frame = vault.owner(verbs::FRAME_BUILD, &turn("two", &second, None), home());
+    let next_turn: Frame = vault.owner(verbs::FRAME_BUILD, &turn("two", &second, Some(SHELF)), home());
     assert!(folded(&next_turn), "the first keeping build of the next turn applies it");
 }
 
 /// Sentence 9, its second half.
 #[test]
 fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
-    let mut vault = vault(Some(Fills::Notes));
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
     let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: seeds.clone(), reason: "keep".into() }, home());
     let mut args = step("one", Part::State, Some(SHELF));
@@ -166,8 +168,8 @@ fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
         rows
     };
     let before = others(&mut vault);
-    let _: Folded = vault.owner(verbs::FRAME_FOLD, &FoldArgs { turns: vec![seeds.clone()] }, home());
-    let _: Dropped = vault.owner(verbs::FRAME_DROP, &FrameRef { frame: frame.frame.expect("kept") }, home());
+    let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![seeds.clone()] }, home());
+    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { frame: frame.frame.expect("kept") }, home());
     let _: Pinned = vault.owner(verbs::PIN_DROP, &PinRef { row: seeds }, home());
     assert_eq!(others(&mut vault), before, "no row of another pack or of Memory's content changed");
     assert_eq!((rows_in(&mut vault, &kinds::FRAME), rows_in(&mut vault, &kinds::PIN)), (0, 0));

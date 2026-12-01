@@ -11,7 +11,10 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use pack_context_board::forms::{BuildArgs, Cell, CellValue, Count, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form};
 use pack_context_board::port;
 use pack_notes::forms::{PutArgs, PutOutput};
+use core_gate::types::CallAnswer;
 use proofs_host::{Build, Vault};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 const TEST: Purpose = Purpose::new("board.real_vault_test");
 
@@ -30,13 +33,17 @@ pub fn third_world() -> Place {
     Place::whole_world(Id::of(TEST, &[b"a third world"]))
 }
 
-/// The stand-in filler's pack name, and so the key of its section.
+/// The stand-in filler's pack name, and so the key of its section; and a second stand-in, which refuses.
 pub const SHELF: Name = Name::new("shelf");
-const SHELF_ENTRY: Name = Name::new("shelf.board_section");
+pub const LEDGE: Name = Name::new("ledge");
 /// The verb a line of the stand-in's section offers.
 pub const SHELF_OPEN: Name = Name::new("shelf.open");
 
-/// How the stand-in filler answers.
+fn under(pack: &Name, last: &str) -> Name {
+    Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own")
+}
+
+/// How a stand-in filler answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fills {
     /// The notes its view gives at the call's place, each with its text, as the port's rules ask.
@@ -49,13 +56,16 @@ pub enum Fills {
 
 pub struct Shelf(Declaration, Fills);
 
-pub fn shelf(fills: Fills) -> (Declaration, Shelf) {
-    let mut d = Declaration::new(SHELF, Version::new(0, 1, 0));
+/// A stand-in pack that fills `board.section` as a filler's builder is told to: one read verb for the one
+/// operation, the port in `ports_filled`, the entry's power and the core's read power asked for the pack itself.
+pub fn shelf(pack: Name, fills: Fills) -> (Declaration, Shelf) {
+    let (entry, open, form) = (under(&pack, "board_section"), under(&pack, "open"), under(&pack, "form.open"));
+    let mut d = Declaration::new(pack.clone(), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.verbs = vec![VerbDecl::read(SHELF_ENTRY, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(port::SECTION, port::FILL), VerbDecl::read(SHELF_OPEN, form::FRAME_REF, form::FRAME)];
+    d.verbs = vec![VerbDecl::read(entry.clone(), form::SECTION_REQUEST, form::SECTION_ANSWER).filling(port::SECTION, port::FILL), VerbDecl::read(open, form.clone(), form)];
     d.ports_filled = vec![port::SECTION];
-    d.grant_asked.powers = [SHELF_ENTRY, powers::READ].into_iter().collect();
-    d.words.error_words = vec![Name::new("shelf.refuses")];
+    d.grant_asked.powers = [entry, powers::READ].into_iter().collect();
+    d.words.error_words = vec![under(&pack, "refuses")];
     (d.clone(), Shelf(d, fills))
 }
 
@@ -65,7 +75,7 @@ impl CompiledBody for Shelf {
     }
 
     fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let refuses = || Refusal::new(Name::new("shelf.refuses"), "the stand-in filler refuses");
+        let refuses = || Refusal::new(under(&self.0.name, "refuses"), "the stand-in filler refuses");
         if self.1 == Fills::Refuses {
             return Err(refuses());
         }
@@ -73,7 +83,7 @@ impl CompiledBody for Shelf {
         // The notes ride the state part; on the query part the stand-in has nothing.
         let filter = Filter { kinds: vec![pack_notes::kinds::NOTE], inside: Some(cx.place), written: Window::ALWAYS };
         let seen = if request.part == Part::State { core.memory().read_rows(view, &TABLE_RECORD, &filter, 0) } else { Vec::new() };
-        let verb = if self.1 == Fills::VerbOfAnotherPack { Name::new("notes.note.archive") } else { SHELF_OPEN };
+        let verb = if self.1 == Fills::VerbOfAnotherPack { Name::new("notes.note.archive") } else { under(&self.0.name, "open") };
         let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: vec![Cell { label: "text".into(), value: CellValue::Text(seen.row.read::<RecordBody>().map(|body| body.text).unwrap_or_default()) }], verbs: vec![verb.clone()], pinned: false }).collect();
         let answer = SectionAnswer { rows, total: seen.len() as u64, counts: vec![Count { label: "open".into(), count: seen.len() as u64, rows: Vec::new() }] };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), ..Answer::default() })
@@ -84,13 +94,13 @@ impl CompiledBody for Shelf {
     }
 }
 
-/// A rooted vault with the board, the notes pack and, when asked, the stand-in filler: each installed with the
-/// core's verb and one tick, nothing by hand.
-pub fn vault(filler: Option<Fills>) -> Vault {
+/// A rooted vault with the board, the notes pack and these stand-in fillers: each installed with the core's verb
+/// and one tick, nothing by hand.
+pub fn vault(fillers: &[(Name, Fills)]) -> Vault {
     let mut build = Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(pack_notes::declaration(), pack_notes::body());
     let mut declarations = vec![pack_context_board::declaration(), pack_notes::declaration()];
-    if let Some(fills) = filler {
-        let (declaration, body) = shelf(fills);
+    for (pack, fills) in fillers {
+        let (declaration, body) = shelf(pack.clone(), *fills);
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
@@ -99,6 +109,19 @@ pub fn vault(filler: Option<Fills>) -> Vault {
         vault.install(declaration);
     }
     vault
+}
+
+/// The Owner's call of a verb that may wait for his own confirm (a one-way verb): its output when it was done at
+/// once, `None` when it was held and he confirmed it.
+pub fn owner_confirming<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T, place: Place) -> Option<O> {
+    match vault.owner_answer(verb.clone(), args, place) {
+        CallAnswer::Done { output, .. } => Some(proofs_host::decode(&output)),
+        CallAnswer::Held { .. } => {
+            vault.confirm_the_one_open_ask();
+            None
+        }
+        other => panic!("the Owner's call of {verb} is done or held for his confirm: {other:?}"),
+    }
 }
 
 /// The Owner writes a note at `place`; the key of its record.
