@@ -58,7 +58,7 @@ check_s: 1.32 | test_s: 1.77 | rust_lines: 5,555 (3,321 without the test files; 
 ## Brief 18's fifth run on this crate (1 Dec 2026): tests and notes only
 
 - ck13-batch | ORDER | light | The CK13 test no longer joins a stand-in held-act row and compares stamps (that held by the test's own vault, whatever Check-in's code did). It asserts on the batch `open` returns; the one commit is the Gate's test (line under "Old-fix properties").
-- t10-export-tests | ORDER | light | The Owner's export test is renamed `the_owners_own_export_goes_as_his_own_act_whatever_his_mode_rows_say` (it checks the decision's basis, not a receipt; not a baseline test), runs every mode also narrowed by a row of his, and states the built reading of `TRIAL[checkin-29]`: an AI Owner's plain export goes the same way.
+- t10-export-tests | ORDER | light | The Owner's export test is renamed `the_owners_own_export_goes_as_his_own_act_whatever_his_mode_rows_say` (it checks the decision's basis, not a receipt; not a baseline test), runs every mode also narrowed by a row of his, and states the built reading of the point checkin-29: an AI Owner's plain export goes the same way.
 
 ## Old-fix properties
 

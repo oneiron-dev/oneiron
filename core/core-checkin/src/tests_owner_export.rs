@@ -48,7 +48,7 @@ fn the_owners_own_export_goes_as_his_own_act_whatever_his_mode_rows_say() {
             );
         }
     }
-    // TRIAL[checkin-29], the built reading: an AI Owner is an Owner, and his own export goes the same way.
+    // The built reading of the point checkin-29 (decide.rs): an AI Owner is an Owner, and his own export goes the same way.
     let ai_owner = actor("ai", PersonKind::Agent, roles::OWNER);
     assert_eq!(
         decide_for(&export(false, true), &ai_owner, &yes(), &mode_in(Mode::AlwaysAsk), None, 1),
