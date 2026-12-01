@@ -122,6 +122,8 @@ fn version_headers(wire: HostedWire) -> Vec<(String, String)> {
 }
 
 /// Old `tts/hosted.rs` `build`, with `tts/cartesia.rs` and `tts/elevenlabs.rs` `speech_request`.
+// NAMES[model-routing]: a Speak call names no voice (MW-9), and the port's usage has no place for the characters
+// spoken: the caller's params beside the fixed fields and that usage are not carried yet.
 pub fn build_speech(wire: HostedWire, wire_model: &str, text: &str, voice: &str) -> WireResult<WireRequest> {
     if text.trim().is_empty() {
         return Err(refused(FailureClass::InvalidRequest, "empty text"));

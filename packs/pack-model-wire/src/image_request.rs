@@ -293,6 +293,7 @@ pub fn openai_prepare_image(request: &SlotRequest, wire_model: &str) -> WireResu
 
 /// Old `openai_compat/prepare.rs` `prepare_video`: a prompt, at most its one start frame of a type the wire names
 /// (more is refused, never cut), the params beside the fixed fields (one that names a fixed field is refused).
+// NAMES[model-routing]: the port's kinds of call name no video: a video call arrives as an image call.
 pub fn openai_prepare_video(request: &SlotRequest, wire_model: &str) -> WireResult<OpenAiPreparedVideo> {
     let prompt = instruction(request);
     if request.kind != CallKind::Image || prompt.trim().is_empty() {
@@ -322,6 +323,8 @@ fn openrouter_media_type(value: &str) -> bool {
 /// Old `openrouter/wire.rs` `build_image_request`: the whole reference set goes, in order (FIX 9322). Not carried
 /// (the port's request holds no model row, MW-3): the row's `max_pixels`, `max_references`, `allowed_params`, its
 /// prompt templates and its `wire_model`; the instruction is the prompt and the request's model the wire's.
+// NAMES[model-routing]: the port's request carries no row of the model (MW-3): the old row's `max_pixels`,
+// `max_references`, `allowed_params` and prompt templates are not checked here yet.
 pub fn openrouter_build_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
     let prompt = instruction(request);
     let (width, height, rest) = image_intent(params(request)?)?;

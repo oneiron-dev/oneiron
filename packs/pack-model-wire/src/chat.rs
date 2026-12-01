@@ -68,6 +68,9 @@ impl ChatOptions {
 /// Old `build_openai_chat_request`. Not carried (the port's request holds no catalogue row, MW-3): the solo flag,
 /// the prefill `prefix` mark, the reasoning history of an assistant message and the unversioned path; a local
 /// model's `chat_template_kwargs` for the effort (the port's request names no locality).
+// NAMES[model-routing]: the port's request carries no row of the model (MW-3), so these old rules have no input yet:
+// the solo flag, the prefill mark, the reasoning history of an assistant message, the unversioned chat path, a local
+// model's `chat_template_kwargs` for the effort, and the binding of the usage to the model asked (old FIX 8314).
 pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) -> WireResult<WireRequest> {
     let options = ChatOptions::from_request(request)?;
     let format = response_format(request)?;
@@ -189,6 +192,7 @@ fn finish_reason(reason: Option<&str>) -> Finish {
 /// in `classify_openai_status`; a failure's detail carries no words of the far side here (only its code), so the
 /// bound is kept as this parameter and names nothing yet. A legacy `function_call` or an unreadable tool call fails
 /// the decode; the token scores have no place in the port's answer.
+// NAMES[model-routing]: the port's answer has no place for token scores (old `logprobs`): they are not shown.
 pub fn parse_response(body: &Value, refusal_message_max_bytes: usize) -> WireResult<Served> {
     let _ = refusal_message_max_bytes;
     let empty = || fail(FailureClass::Empty, "choices");

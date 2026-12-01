@@ -123,6 +123,10 @@ fn tool(tool: &ToolSpec) -> WireResult<Value> {
 }
 
 /// Old `build_openai_responses_turn`. `store` is the Setting `wire_responses.store_at_provider`.
+// NAMES[model-routing]: the port's request carries no limits of the model and no seat (MW-3), so these old rules have
+// no input yet: the effort pin of a seat, the solo field, the default `reasoning.summary` of a model that
+// summarises. And with limits not stated every turn asks for `reasoning.encrypted_content`, which the old code
+// asked only of a model that reasons (a line for the lead, MW-12).
 pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &ResponsesChain, store: bool, stream: bool) -> WireResult<ResponsesTurn> {
     if !can_carry(request) {
         return Err(failure(FailureClass::InvalidRequest));
