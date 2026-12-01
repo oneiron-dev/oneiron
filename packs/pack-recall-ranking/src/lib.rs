@@ -6,3 +6,4 @@ pub mod time_score;
 pub mod ranking_numbers;
 pub mod effort_plan;
 pub mod reply_presentation;
+pub mod affect_scores;
