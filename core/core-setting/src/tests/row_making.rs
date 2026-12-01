@@ -80,7 +80,7 @@ fn a_write_signed_where_the_removal_was_not_seen_does_not_reach_the_row_made_aga
 /// The promise: an erase, and a removal of a row of a kind that does not travel as signed acts (a row with no
 /// making), give no act to sign; the stored values at the row leave by hand in that commit, in a rooted vault too,
 /// and nothing at another making is taken. The doors: no signed write answers a place with no making, and a write
-/// there in an act of a kind of before counts for nothing and takes no stored row.
+/// there in an act of a kind of before counts for nothing, the Owner's included.
 #[test]
 fn an_erase_and_a_row_with_no_making_give_no_act_to_sign() {
     let (store, mut w, keys) = opened_with_rows();
@@ -94,13 +94,13 @@ fn an_erase_and_a_row_with_no_making_give_no_act_to_sign() {
     set_now(&store, &mut w, &keys, &KEEP, plain_slot, text("unsigned, at a row with no making"));
     set_now(&store, &mut w, &keys, &KEEP, signed_slot, text("at a row with a making"));
     assert_eq!(RowWrite::naming(&ACCOUNT, &a, &first, SlotWrite::clear(KEEP, plain_slot, vec![])), None);
-    // An act of a kind of before that writes at the row: a proposal, and the projection leaves the unsigned row.
+    // An act of a kind of before that writes at the row, the Owner's and with the row handed: it counts for nothing.
     let (owner, none_before, rows) = (owner_proofs(), BTreeSet::new(), proved_at(plain_slot.row().unwrap()));
     let handed = SettingHanded { keys: &keys, proofs: &owner, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &rows, rootings_batch: false };
-    let before = act("a clear of the kind of before", vec![SlotWrite::clear(KEEP, plain_slot, vec![])]);
+    let before = act("a set of the kind of before", vec![SlotWrite::set(KEEP, plain_slot, &text("signed by the old kind"), vec![])]);
     let mut old_kind = SettingPart::new();
-    SettingFold.fold_act(&mut old_kind, &parts("a clear of the kind of before", before.kind, before.payload), &handed).unwrap();
-    assert_eq!(projection(&store.snapshot(), &old_kind, &keys), Batch::new());
+    SettingFold.fold_act(&mut old_kind, &parts("a set of the kind of before", before.kind, before.payload), &handed).unwrap();
+    assert_eq!(old_kind.read(&SlotId { key: KEEP, place: plain_slot }, &keys, &SlotRead::NoRow).unwrap(), (SlotRead::NoRow, SlotStanding::Pending));
     // Rooted, a removal of the row with no making: no act, the batch takes its value and only its value.
     let part = SettingPart::from_rows(&store.snapshot());
     let (batch, acts) = end_values_at_row(&store.snapshot(), &keys, Some(&part), &ACCOUNT, &a, None, RowLeaves::Removed);

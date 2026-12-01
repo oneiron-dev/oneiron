@@ -883,11 +883,6 @@ pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch
         };
         // A slot whose heads give nothing of their own (a proposal on an empty slot, a clear)
         // writes no row, so that the read follows the accepted default as it changes.
-        // A slot at a row that holds no act that counts is not the fold's to write: a stored row there is a value
-        // written unsigned (a row with no making), and a signed act that counts for nothing does not take it.
-        if slot_id.place.row().is_some() && slot.acts.values().all(|a| a.counts == CountsFor::Proposal) {
-            continue;
-        }
         let slot = slot.counted(decl, keys.supplied(&slot_id.key));
         let (read, standing) = match slot.read_counted(decl, &SlotRead::NoRow, &slot_id.place) {
             (SlotRead::NoRow, standing) => (SlotRead::NoRow, standing),
