@@ -548,13 +548,6 @@ mod tests {
         assert_eq!(headers.from, vec![r#""Doe, Jane" <jane@example.org>"#.to_owned(), "bob@example.org".to_owned()]);
     }
 
-    #[test]
-    fn an_address_field_after_the_field_bound_is_still_read() {
-        let mut raw = String::new();
-        (0..ParseBounds::DEFAULT.fields + 5).for_each(|n| raw.push_str(&format!("X-Filler-{n}: v\r\n")));
-        raw.push_str("Reply-To: late@example.org\r\n\r\nbody");
-        assert_eq!(raw_address_headers(raw.as_bytes()).reply_to, vec!["late@example.org".to_owned()]);
-    }
 
     #[test]
     fn parts_are_numbered_as_gmail_numbers_them_and_bodies_decode() {
@@ -591,6 +584,27 @@ mod tests {
             raw.extend_from_slice(b"--B--\r\n");
             let message = MimeMessage::parse(&raw, &ParseBounds { parts: bound, ..ParseBounds::DEFAULT });
             prop_assert_eq!(count(&message.root), parts.min(bound));
+        }
+
+        /// However many fields come before it, past the field bound or not, an address field is read.
+        #[test]
+        fn an_address_field_after_the_field_bound_is_still_read(fillers in 0usize..2_100) {
+            let mut raw = String::new();
+            (0..fillers).for_each(|n| raw.push_str(&format!("X-Filler-{n}: v\r\n")));
+            raw.push_str("Reply-To: late@example.org\r\n\r\nbody");
+            prop_assert_eq!(raw_address_headers(raw.as_bytes()).reply_to, vec!["late@example.org".to_owned()]);
+        }
+
+        /// A display name of any characters, sent as an encoded word, reads as one mailbox whose address is the one
+        /// after it: a comma, colon or bracket the name decodes to never splits the list or names another address.
+        #[test]
+        fn an_encoded_display_name_never_splits_its_mailbox(name in "\\PC{1,40}") {
+            let word = format!("=?UTF-8?B?{}?=", crate::parse::base64::encode(name.as_bytes(), crate::parse::base64::STANDARD));
+            let raw = format!("From: {word} <real@example.org>, other@example.org\r\n\r\nbody");
+            let from = raw_address_headers(raw.as_bytes()).from;
+            prop_assert_eq!(from.len(), 2, "{:?}", from);
+            let first = crate::parse::normal_address(&from[0]);
+            prop_assert_eq!(first.as_deref(), Some("real@example.org"));
         }
 
         /// Any bytes at all read without a panic, and a part id named by the tree opens.
