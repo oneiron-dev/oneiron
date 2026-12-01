@@ -13,13 +13,13 @@ use core_rows::scope::{Axis, Moment, Place, ReaderScope, ScopeValue, Sight, Wind
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, Shape, View, Want, key_in_parts};
 use core_store::Snapshot;
 
-fn plain(key: &RowKey) -> Draft {
+pub(super) fn plain(key: &RowKey) -> Draft {
     Draft::of(key.clone(), key.table.clone(), super::body_moves::whole(), &"bytes of the pack's own".to_string())
 }
-fn put(v: &mut Vault, at: u64, key: &RowKey) {
+pub(super) fn put(v: &mut Vault, at: u64, key: &RowKey) {
     v.apply(&human(at), Batch::new().put(plain(key)));
 }
-fn under(of: &RowKey, more: &[u8]) -> RowKey {
+pub(super) fn under(of: &RowKey, more: &[u8]) -> RowKey {
     RowKey::new(VOICEPRINT, [of.key.as_slice(), more].concat())
 }
 
@@ -58,7 +58,7 @@ fn an_erase_takes_a_row_whose_key_is_under_the_erased_rows_key_and_is_not_in_par
 }
 
 /// A body's view as the Gate narrows it: it gives no side row of Memory's, and not the rows listed as hidden.
-struct BodysView<'a>(&'a Snapshot, &'a [RowKey]);
+pub(super) struct BodysView<'a>(pub &'a Snapshot, pub &'a [RowKey]);
 
 impl BodysView<'_> {
     fn hides(&self, key: &RowKey) -> bool {
@@ -78,7 +78,7 @@ impl View for BodysView<'_> {
 }
 
 /// A view of a body's own making: the vault's rows, and at chosen keys a row the body made up.
-struct MadeUpView<'a>(&'a Snapshot, Vec<(RowKey, Row)>);
+pub(super) struct MadeUpView<'a>(pub &'a Snapshot, pub Vec<(RowKey, Row)>);
 
 impl View for MadeUpView<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
@@ -92,22 +92,22 @@ impl View for MadeUpView<'_> {
     }
 }
 
-fn room() -> Place {
+pub(super) fn room() -> Place {
     Place { relationship: Axis::One(id("the room")), ..whole() }
 }
-fn record_at(v: &mut Vault, place: Place, text: &str, origin: &str) -> RowKey {
+pub(super) fn record_at(v: &mut Vault, place: Place, text: &str, origin: &str) -> RowKey {
     let new = NewRecord { place, text: text.into(), fields: Default::default(), source: Source::UserStated, level: 0, written_from: vec![], origin: origin.as_bytes().to_vec() };
     let (rid, batch) = put_record(&v.view(), &record_kind(), &human(10), new).expect("the record");
     v.apply(&human(10), batch);
     core_rows::memory::record_key(rid)
 }
-fn card(name: &str) -> RowKey {
+pub(super) fn card(name: &str) -> RowKey {
     RowKey::new(card_kind().table, name.as_bytes())
 }
-fn card_draft(key: &RowKey) -> Draft {
+pub(super) fn card_draft(key: &RowKey) -> Draft {
     Draft::of(key.clone(), card_kind().name, room(), &"a card".to_string())
 }
-fn refusal(r: Result<Batch, Refusal>) -> Refusal {
+pub(super) fn refusal(r: Result<Batch, Refusal>) -> Refusal {
     r.expect_err("the move is refused")
 }
 
