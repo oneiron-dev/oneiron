@@ -1,5 +1,7 @@
 // PORTED FROM crates/oneiron/src/failure_signals.rs @ fc850abbb26 (lines 52-155, 286-408) and the closed lists it
-// re-exports from crates/oneiron-records/src/failure_signals.rs (lines 25-71)
+// re-exports from crates/oneiron-records/src/failure_signals.rs (lines 25-71); the detector table of
+// crates/oneiron/src/failure_signals/live.rs (lines 43-122) and the subtraction of
+// crates/oneiron/src/failure_signals/count_delivery.rs (lines 44-66)
 //! Rung 1's closed taxonomy: each observed failure counts once under a named class, with the kind and surface of
 //! the agent, versions and a time bucket, and no content. A new class, kind or surface is a reviewed addition to
 //! these lists, never a caller's name; `Other` is graduated by a new taxonomy version, and a class once sent is
@@ -78,6 +80,56 @@ pub fn component_in_bounds(name: &str, version: &str, max_bytes: u64) -> bool {
     [name, version].into_iter().all(|s| !s.is_empty() && u64::try_from(s.len()).is_ok_and(|n| n <= max_bytes))
 }
 
+/// The detector an attempt's failure counts under.
+pub const ATTEMPT_FAILURE_DETECTOR: &str = "attempt.failure.v1";
+
+/// Each compiled detector's class (`None`: never counted) and surface. An owner's refusal of an ask is the owner's
+/// choice, not an agent's failure; a storm of pending asks is, and so is a backlog at the ask's depth.
+pub const DETECTOR_CLASSES: [(&str, Option<FailureClassV1>, AgentSurface); 6] = [
+    ("consent.denied.v1", None, AgentSurface::Other),
+    ("retrieval.miss.v1", Some(FailureClassV1::MemoryMiss), AgentSurface::Other),
+    ("consolidation.error.v1", Some(FailureClassV1::TaskFailure), AgentSurface::Background),
+    ("consent.storm.v1", Some(FailureClassV1::Other), AgentSurface::Other),
+    ("consent.queue_depth.v1", Some(FailureClassV1::Other), AgentSurface::Other),
+    ("predicate.drift.v1", Some(FailureClassV1::Other), AgentSurface::Other),
+];
+
+/// A compiled detector's class and surface; `None` when `id` is no compiled detector (a model-graded window,
+/// counted by the class its family set: the spine's read of the diagnostic).
+#[must_use]
+pub fn detector_class(id: &str) -> Option<(Option<FailureClassV1>, AgentSurface)> {
+    DETECTOR_CLASSES.iter().find(|(name, _, _)| *name == id).map(|(_, class, surface)| (*class, *surface))
+}
+
+/// How an agent dispatch's try failed, as its host settled it (FIX 2146).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchFailure {
+    /// The try failed through the failure ladder: it was retried, or it ended.
+    Settled,
+    /// A model call no provider answered parked the try.
+    ProviderOutage,
+}
+
+impl DispatchFailure {
+    /// The name this failure counts under.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Settled => "dispatch.settled",
+            Self::ProviderOutage => "dispatch.provider_outage",
+        }
+    }
+}
+
+/// A count after `delivered` of it was acknowledged: what is left, or `None` when nothing is and the row goes.
+#[must_use]
+pub const fn count_left_after_delivery(count: u64, delivered: u64) -> Option<u64> {
+    match count.saturating_sub(delivered) {
+        0 => None,
+        left => Some(left),
+    }
+}
+
 /// Why a time bucket could not be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BucketRefused {
@@ -108,6 +160,24 @@ mod tests {
         let surface = serde_json::to_string(&(AgentSurface::Background, AgentKind::Unattributed)).expect("encodes");
         assert_eq!(surface, r#"["background","unattributed"]"#);
         assert!(serde_json::from_str::<FailureClassV1>(r#""a_new_class""#).is_err(), "the list is closed");
+    }
+
+    #[test]
+    fn a_refused_ask_is_never_counted_and_an_unknown_detector_is_left_to_its_family() {
+        assert_eq!(detector_class("consent.denied.v1"), Some((None, AgentSurface::Other)));
+        assert_eq!(
+            detector_class("consolidation.error.v1"),
+            Some((Some(FailureClassV1::TaskFailure), AgentSurface::Background))
+        );
+        assert_eq!(detector_class("dreamer.degenerate.v1"), None);
+        assert_eq!(DispatchFailure::ProviderOutage.kind(), "dispatch.provider_outage");
+    }
+
+    #[test]
+    fn an_acknowledged_count_is_subtracted_and_never_wraps() {
+        assert_eq!(count_left_after_delivery(5, 2), Some(3));
+        assert_eq!(count_left_after_delivery(5, 5), None);
+        assert_eq!(count_left_after_delivery(2, 9), None);
     }
 
     #[test]

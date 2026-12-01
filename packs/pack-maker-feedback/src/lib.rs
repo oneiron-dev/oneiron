@@ -3,4 +3,5 @@
 
 pub mod example_checks;
 pub mod failure_taxonomy;
+pub mod near_duplicates;
 pub mod verbatim_spans;
