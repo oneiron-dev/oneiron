@@ -12,10 +12,11 @@ What it does
 
   A log of some members alone (before a merge). The output of `tools/test_change.py` holds a line
   `members run: <member>=<its test targets> ...`. When the log holds that line, the baseline tests of THOSE members
-  are held by name and state, and the others are counted as not looked at: a baseline test is MISSING only when
-  every target the cut may have sent it to ran and none holds it. (A test the cut may have sent to one of several
-  crates, as the Gate's, is therefore MISSING before a merge only when all of those crates ran; the whole
-  workspace's log after the merge judges every baseline test.) A log without that line is a whole workspace's log.
+  are held by name and state, and the others are counted as not looked at. A baseline test that is not in the log
+  is not looked at when no crate the cut may have sent it to ran. Where the cut may have sent it to one of several
+  crates (the Gate's three) and only some of them ran, the sources decide: it is not looked at when a crate that did
+  not run still holds its name, and MISSING otherwise (it was in a crate that ran, and is gone). The whole
+  workspace's log after the merge judges every baseline test. A log without that line is a whole workspace's log.
 
 Arguments
   <cargo test log>     the output of `cargo test --workspace --no-fail-fast`, or of `tools/test_change.py` (stdout and
@@ -64,8 +65,22 @@ def doc_item(path):
     m = re.match(r"\S+ - (.+?) \(line \d+\)", path)
     return m.group(1).split("::")[-1] if m else path
 
-def judge(base, lines, list_missing=False):
-    """The baseline's rows and a log's lines in; (the lines to print, the exit code) out."""
+def sources_hold():
+    """holds(target, name): does the member of that target, in this script's workspace, hold `name` as a word in its Rust?"""
+    texts = {}
+    def holds(target, name):
+        if not texts:
+            from rust_workspace import Workspace, default_workspace_root
+            texts[""] = Workspace(default_workspace_root(__file__))
+        member = texts[""].member(target.split("[")[0].replace("_", "-"))
+        if member is None: return True  # no member of that name: nothing says the test is gone
+        if member.name not in texts:
+            texts[member.name] = "\n".join(f.read_text(errors="replace") for f in texts[""].walk(member.folder, (".rs",)))
+        return re.search(rf"\b{re.escape(name)}\b", texts[member.name]) is not None
+    return holds
+
+def judge(base, lines, list_missing=False, holds=lambda target, name: True):
+    """The baseline's rows, a log's lines and what the sources hold in; (the lines to print, the exit code) out."""
     new, ran = rows_of_log(lines), members_run(lines)
     ran_targets = None if ran is None else {t.replace("-", "_") for own in ran.values() for t in own}
     index = {}
@@ -81,7 +96,9 @@ def judge(base, lines, list_missing=False):
             key = (nt.replace("-", "_"), doc_item(p) if t.endswith("[doc]") else prefix + p)
             if key in index: found = index[key]; break
         if found is None:
-            if ran_targets is not None and not all(nt.replace("-", "_") in ran_targets for nt in targets): not_run += 1
+            idle = [] if ran_targets is None else [nt for nt in targets if nt.replace("-", "_") not in ran_targets]
+            name = (doc_item(p) if t.endswith("[doc]") else p).split("::")[-1]
+            if idle and (len(idle) == len(targets) or any(holds(nt, name) for nt in idle)): not_run += 1
             else: missing.append((t, p))
             continue
         used += 1
@@ -107,6 +124,7 @@ def self_test():
     some = lambda *members: [ran_line(sorted(m for m, _ in members), dict(members))]
     a, b = ("alpha", ["alpha", "alpha[doc]"]), ("beta", ["beta", "walk[tests/walk.rs]"])
     top, all_gate = ("core-gate", ["core_gate"]), [("core-gate", ["core_gate"]), ("core-gate-read", ["core_gate_read"]), ("core-gate-bodies", ["core_gate_bodies"])]
+    gone, in_read = (lambda target, name: False), (lambda target, name: target == "core_gate_read")
     cases = [  # what, the log's lines, exit code, missing, not looked at (None: a whole workspace's log)
         ("the whole workspace, every baseline test there", alpha + beta + gate, 0, 0, None),
         ("the whole workspace, a crate's tests gone: MISSING", alpha + gate, 1, 2, None),
@@ -116,13 +134,15 @@ def self_test():
         ("some members: a test file of a crate that ran is gone: MISSING", some(a, b) + alpha + beta[:2], 1, 1, 1),
         ("some members: a state that changed in a crate that ran", some(a) + alpha[:2] + ["test tests::waits ... ok"], 1, 0, 3),
         ("some members: a failed test", some(a) + [alpha[0], "test tests::holds ... FAILED", alpha[2]], 1, 0, 3),
-        ("some members: a test the cut sent to one of three crates, one of them ran: not looked at", some(a, top) + alpha, 0, 0, 3),
+        ("some members: a test the cut sent to one of three crates, held by one that did not run: not looked at", some(a, top) + alpha, 0, 0, 3, in_read),
+        ("some members: the same test, held by no crate that did not run: MISSING", some(a, top) + alpha, 1, 1, 2, gone),
+        ("some members: none of the three crates ran: not looked at, the sources are not asked", some(a) + alpha, 0, 0, 3, gone),
         ("some members: the same test, all three crates ran and none holds it: MISSING", some(a, *all_gate) + alpha, 1, 1, 2),
         ("some members: the same test, found in the crate the cut sent it to", some(*all_gate) + gate, 0, 0, 4),
     ]
     held = []
-    for what, lines, code, missing, not_run in cases:
-        out, got = judge(base, lines)
+    for what, lines, code, missing, not_run, *holds in cases:
+        out, got = judge(base, lines, False, *holds)
         said = [l for l in out if l.startswith("a log of")]
         ok = (got == code and any(l.startswith("found by name") and f"missing: {missing};" in l for l in out)
               and (not said if not_run is None else bool(said) and f": {not_run} baseline tests" in said[0]))
@@ -140,7 +160,7 @@ def main():
     baseline = os.path.join(here, "baselines", "trial-tests.tsv")
     if "--baseline" in sys.argv: baseline = sys.argv[sys.argv.index("--baseline") + 1]; args = [a for a in args if a != baseline]
     base = [tuple((l.rstrip("\n").split("\t") + ["", "", "", ""])[:4]) for l in open(baseline) if l.strip()]
-    out, code = judge(base, open(args[0], errors="replace").read().split("\n"), "--list-missing" in sys.argv)
+    out, code = judge(base, open(args[0], errors="replace").read().split("\n"), "--list-missing" in sys.argv, sources_hold())
     print("\n".join(out))
     return code
 
