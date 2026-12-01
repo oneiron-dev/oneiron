@@ -828,7 +828,7 @@ impl crate::effect::OutsidePort for Unsure {
         sends.push(act);
         if sends.len() == 1 { crate::effect::SendOutcome::Unknown } else { crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() } }
     }
-    fn look_up(&self, _act: Id) -> crate::effect::LookUp {
+    fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell
     }
 }

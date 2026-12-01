@@ -180,7 +180,7 @@ impl crate::effect::OutsidePort for Wire {
         }
         self.outcome.clone()
     }
-    fn look_up(&self, act: core_base::fingerprint::Id) -> crate::effect::LookUp {
+    fn look_up(&self, act: core_base::fingerprint::Id, _request: &[u8]) -> crate::effect::LookUp {
         if let Ok(mut s) = self.look_ups.lock() {
             s.push(act);
         }

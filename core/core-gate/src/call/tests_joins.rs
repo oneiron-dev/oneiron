@@ -101,7 +101,7 @@ impl OutsidePort for ScriptedPort {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
         self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 7".to_vec() })
     }
-    fn look_up(&self, _act: Id) -> LookUp {
+    fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
     }
 }

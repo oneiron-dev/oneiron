@@ -62,6 +62,8 @@ struct Script {
     sends: Mutex<Vec<(Id, Vec<u8>)>>,
     send_answers: Mutex<VecDeque<SendOutcome>>,
     look_ups: Mutex<Vec<Id>>,
+    /// The wire request each look-up was handed.
+    look_up_requests: Mutex<Vec<Vec<u8>>>,
     look_up_answers: Mutex<VecDeque<LookUp>>,
     /// Answer every send with the header the broker placed, as a careless far side would.
     echo_header: bool,
@@ -110,8 +112,9 @@ impl OutsidePort for ScriptedPort {
         }
         self.0.send_answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 42".to_vec() })
     }
-    fn look_up(&self, act: Id) -> LookUp {
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").push(act);
+        self.0.look_up_requests.lock().expect("the script's lock").push(request.to_vec());
         self.0.look_up_answers.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
     }
 }

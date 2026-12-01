@@ -110,7 +110,10 @@ pub enum LookUp {
 /// (`far_sides_word`), and for a read outside by the body that asked.
 pub trait OutsidePort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
-    fn look_up(&self, act: Id) -> LookUp;
+    /// What became of the request sent under `act`. `request` is the [`WireRequest`] (encoded) of that request,
+    /// built again as for its send, the login placed: a port keeps nothing in memory between a send and its
+    /// look-up, so a look-up works after the machine was stopped and the vault opened again.
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp;
 }
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge). The first

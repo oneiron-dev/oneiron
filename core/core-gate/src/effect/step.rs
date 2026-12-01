@@ -504,11 +504,24 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
         }
     }
     report.look_ups += 1;
-    match port.look_up(row.key.sent_under()) {
+    // The port is handed the wire request again, the login placed as for the send. A look-up the route or the login
+    // refuses now cannot be made: nobody can tell.
+    let view = gate.store.snapshot();
+    let found = match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+        Ok(looked) => {
+            row.used = looked.used.or(row.used.take());
+            looked.found
+        }
+        Err(refusal) => {
+            report.refused.push(refusal);
+            LookUp::CannotTell
+        }
+    };
+    drop(view);
+    match found {
         LookUp::Sent { answer } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
-            let answer = broker::strip_looked_up(gate, &row, answer);
             let receipt = record(gate, row, at, IntentOutcome::Sent { answer }, Batch::new(), Vec::new(), times, report)?;
             report.receipts.push(receipt);
             Ok(Next::Stop)

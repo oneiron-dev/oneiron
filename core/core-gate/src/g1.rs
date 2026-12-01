@@ -739,7 +739,7 @@ impl crate::effect::OutsidePort for Wire {
         }
         crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
     }
-    fn look_up(&self, _act: Id) -> crate::effect::LookUp {
+    fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell
     }
 }

@@ -149,7 +149,7 @@ broker,tests}.rs`. Nothing else in the copy was changed.
 - **gate-g7-10** (rows.rs) the request bytes sit in the row; a blob cannot be named from a batch (store-10, gate-g5-2).
 - **gate-g7-11** (rows.rs) the binding is named by the request (as verbs-b-15).
 - **gate-g7-12** (broker.rs) "the purpose its verb declared": the verb's name stands in.
-- **gate-g7-13** (broker.rs) `look_up(act)` carries no request, so no key is placed for it; its answer is masked with the
+- **gate-g7-13** RESOLVED in the mail wave (`look_up` is handed the wire request with the login placed; `NOTES.md`, the eighth round). Was: (broker.rs) `look_up(act)` carries no request, so no key is placed for it; its answer is masked with the
   keystore's known values only, and a non-text answer of a request that names a secret is not kept.
 - **gate-g7-14** (rows.rs) the far side's answer is not readable by the pack (above).
 - **gate-g7-15** (step.rs) three commits before one send (above).
