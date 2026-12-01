@@ -14,14 +14,23 @@ pub const EFFECT_CLASSES: &[&str] = &[EFFECT_SEND, EFFECT_PAY, EFFECT_ACCOUNT, E
 /// names it.
 pub const EFFECT_UNKNOWN: &str = "browser.unknown";
 
-/// The longest control name or address this module reads, in bytes. Both come from the page; the outline clips a
-/// name to 200 characters before it reaches here, so the ceiling only stops a caller that skipped the outline.
-pub const CONTROL_TEXT_BYTES_CEILING: usize = 64 * 1024;
+use crate::page_origin::{AddressTooLong, parse_address};
 
-/// A name or an address longer than [`CONTROL_TEXT_BYTES_CEILING`]: it is not read, and its class is unknown.
+/// The longest control name this module reads, in bytes. A name comes from the page; the outline clips it to 200
+/// characters before it reaches here, so the ceiling only stops a caller that skipped the outline.
+pub const CONTROL_NAME_BYTES_CEILING: usize = 64 * 1024;
+
+/// A name or an address past its ceiling: it is not read, and no class is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ControlTextTooLong {
-    pub bytes: usize,
+pub enum ControlTextTooLong {
+    Name { bytes: usize, ceiling: usize },
+    Address(AddressTooLong),
+}
+
+impl From<AddressTooLong> for ControlTextTooLong {
+    fn from(too_long: AddressTooLong) -> Self {
+        Self::Address(too_long)
+    }
 }
 
 /// Words in a control's name that mark its effect class, in the order they are tried: the first phrase found wins,
@@ -58,11 +67,11 @@ const EFFECT_PHRASES: &[(&str, &[&str])] = &[
 /// the payment words of [`EFFECT_PHRASES`]; the brief makes them one place, so the path words are listed here only.
 const PAYMENT_PAGE_WORDS: &[&str] = &["checkout", "payment", "pay", "billing", "purchase"];
 
-fn within_ceiling(text: &str) -> Result<&str, ControlTextTooLong> {
-    if text.len() > CONTROL_TEXT_BYTES_CEILING {
-        return Err(ControlTextTooLong { bytes: text.len() });
+fn within_ceiling(name: &str) -> Result<&str, ControlTextTooLong> {
+    if name.len() > CONTROL_NAME_BYTES_CEILING {
+        return Err(ControlTextTooLong::Name { bytes: name.len(), ceiling: CONTROL_NAME_BYTES_CEILING });
     }
-    Ok(text)
+    Ok(name)
 }
 
 /// The effect class a control's name marks, when it marks one: the name is split into words at every character that
@@ -85,8 +94,8 @@ pub fn effect_class(name: &str) -> Result<Option<&'static str>, ControlTextTooLo
 /// Whether the page at `address` is a payment step: a whole word of its path, split at every character that is no
 /// letter or digit, is one of [`PAYMENT_PAGE_WORDS`]. `/pay/confirm` and `/checkout-step` are; `/paypal-docs` and
 /// `/repayment-faq` are not. An address that does not parse is no payment step.
-pub fn is_payment_page(address: &str) -> Result<bool, ControlTextTooLong> {
-    let Ok(url) = url::Url::parse(within_ceiling(address)?) else {
+pub fn is_payment_page(address: &str) -> Result<bool, AddressTooLong> {
+    let Some(url) = parse_address(address)? else {
         return Ok(false);
     };
     Ok(url
@@ -180,9 +189,12 @@ mod tests {
 
     #[test]
     fn a_name_or_address_past_the_ceiling_is_refused_by_name() {
-        let long = "a ".repeat(CONTROL_TEXT_BYTES_CEILING);
-        assert_eq!(effect_class(&long), Err(ControlTextTooLong { bytes: long.len() }));
-        assert!(is_payment_page(&long).is_err());
-        assert!(effect_class_on("Send", Some(&long)).is_err());
+        let long = "a ".repeat(CONTROL_NAME_BYTES_CEILING);
+        let too_long = ControlTextTooLong::Name { bytes: long.len(), ceiling: CONTROL_NAME_BYTES_CEILING };
+        assert_eq!(effect_class(&long), Err(too_long));
+        let address = format!("https://example.com/{}", "a".repeat(crate::page_origin::ADDRESS_BYTES_CEILING));
+        assert!(is_payment_page(&address).is_err());
+        assert!(matches!(effect_class_on("Send", Some(&address)), Err(ControlTextTooLong::Address(_))));
+        assert_eq!(effect_class_on("Next", Some(&address)), Ok(None), "an unclassed name reads no address");
     }
 }
