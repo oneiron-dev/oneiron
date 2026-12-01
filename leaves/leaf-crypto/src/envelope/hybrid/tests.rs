@@ -5,7 +5,6 @@
 use super::{PAIR_STACK_WIPE, decapsulate, decapsulate_inner, encapsulate};
 use crate::catalogue::{ml_kem_decapsulate, x25519_exchange};
 use crate::keys::{HybridPublicKey, HybridSecretKey, MLKEM1024_CIPHERTEXT_LEN};
-use crate::stack_probe;
 use zeroize::Zeroizing;
 
 /// The combine's wrap secret as a value, for the comparisons of this file.
@@ -99,6 +98,7 @@ fn changing_any_single_combiner_input_changes_the_wrap_secret() {
 ))]
 #[test]
 fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
+    use crate::stack_probe;
     let key = HybridSecretKey::from_seeds(&[4; 64], &[5; 32]);
     let recipient = key.public_key();
     let mut wrap = Box::new(Zeroizing::new([0u8; 32]));

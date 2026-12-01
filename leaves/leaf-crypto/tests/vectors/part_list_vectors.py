@@ -27,8 +27,8 @@ order), for X25519 and for FrodoKEM, and they are NOT an independent check of HQ
 
 How it was run (Python 3.14, cryptography 50.0.2 over OpenSSL 3.6.5), in this folder:
 
-    cargo test -p leaf-crypto --test capsule_parts -- --ignored --nocapture --exact \
-        sealing::print_the_inputs_of_the_part_list_vectors | grep '^{' > part_list_inputs.json
+    cargo test -p leaf-crypto --lib -- --ignored --nocapture --exact \
+        capsule_parts_tests::sealing::print_the_inputs_of_the_part_list_vectors | grep '^{' > part_list_inputs.json
     python3 part_list_vectors.py > part_list_vectors.json
 """
 

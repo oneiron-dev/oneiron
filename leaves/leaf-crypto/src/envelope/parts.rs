@@ -184,10 +184,13 @@ fn run_inner(
 
 /// Seals to every part of `recipients`, in the order given: the capsule's list, and
 /// the wrap secret written into `wrap_secret`. The list's law is checked before any step runs: 1 to 8 parts,
-/// in rising order of algorithm id, none twice, and under the id of a row of the
-/// catalogue the row itself ([`Error::PartNotTheRow`]). Parts given out of order are
-/// refused, never sorted. A part's step that fails (a public key its algorithm
-/// refuses, or one of another length) is [`Error::KemKeyRejected`] at the end.
+/// in rising order of algorithm id, none twice, and every part a row of the
+/// catalogue ([`Error::UnknownAlgorithm`]; under the id of a row the row itself,
+/// [`Error::PartNotTheRow`]). Parts given out of order are
+/// refused, never sorted. Then every public key's length is judged against its
+/// part's facts, still before any step: one of another length is
+/// [`Error::KemKeyRejected`] and no part has used its key. A part's step that fails
+/// (a public key its algorithm refuses) is the same word at the end.
 pub(super) fn seal(
     recipients: &[PartRecipient<'_>],
     bound: &Bound<'_>,
@@ -199,6 +202,10 @@ pub(super) fn seal(
     for to in recipients {
         check_order(before.replace(to.part.facts.id), to.part.facts.id)?;
         to.part.require_the_row()?;
+    }
+    for to in recipients {
+        let judged = to.part.facts.check_public_key(to.public_key.len());
+        judged.map_err(|_| Error::KemKeyRejected)?;
     }
     let mut parts = Vec::with_capacity(recipients.len());
     run(
@@ -228,9 +235,12 @@ pub(super) fn seal(
 /// is used, the capsule's stamped class must be the reader's (`bound.class`,
 /// [`Error::ClassMismatch`]) and `keys` must be the list's parts, each once and in
 /// the list's order ([`Error::WrongKeyForWrap`]): both are judged on what the header
-/// says in the clear. A key's part under the id of a row of the catalogue must be
-/// the row itself ([`Error::PartNotTheRow`]): the code a wire id names is never
-/// replaced by a caller's. Then every part's step runs; a step that fails is
+/// says in the clear. A key's part must be a row of the catalogue
+/// ([`Error::UnknownAlgorithm`]), and under the id of a row the row itself
+/// ([`Error::PartNotTheRow`]): the code a wire id names is never replaced by a
+/// caller's. A private key or a public key whose length is not its
+/// part's is [`Error::OpenFailed`], still before any step, so no public key of
+/// another size is hashed. Then every part's step runs; a step that fails is
 /// [`Error::OpenFailed`] at the end, the same word a wrong key gives at the payload
 /// cipher.
 pub(super) fn open(
@@ -252,6 +262,12 @@ pub(super) fn open(
     for key in keys {
         key.part.require_the_row()?;
     }
+    for key in keys {
+        let facts = &key.part.facts;
+        let judged = facts.check_secret_key(key.secret_key.expose().len());
+        let judged = judged.and(facts.check_public_key(key.public_key.len()));
+        judged.map_err(|_| Error::OpenFailed)?;
+    }
     run(
         keys.len(),
         bound,
@@ -269,5 +285,7 @@ pub(super) fn open(
     )
 }
 
+#[cfg(test)]
+mod key_lengths;
 #[cfg(test)]
 mod tests;
