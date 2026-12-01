@@ -90,8 +90,9 @@ Each id is a `TRIAL[...]` mark in the code.
   Check-in in step 2's order. The ladder is built with `pays: None`.
 - **gate-g3-19, the owner's own machine.** Nothing says when an effect runs on the owner's own machine, so the line's payer is
   always charged; `Charged::OwnersOwnMachine` is never handed to `needs_hold`.
-- **gate-g3-20, the line of a place.** `PayerLine::OfPlace` says "Line finds it"; Line has no lookup by place and unit.
-  Refused with `gate.no_line_of_place`.
+- **gate-g3-20, the line of a place.** Resolved in the mail wave: Line has the lookup (`core_line::line_of_place`) and
+  `money_judged` calls it for `PayerLine::OfPlace`; the mark is gone. `gate.no_line_of_place` stays for "no line of the
+  unit at the place or above it".
 - **gate-g3-21, which Grant set a line's maximum.** `Allowed.line_maxima` keeps the lowest number, not its Grant;
   `GrantMaximum.grant` names the first Grant the act ran under.
 - **gate-g3-22, the challenge.** The fixed `CallReq` has no challenge; `prove_actor` takes one the Gate made and spends.

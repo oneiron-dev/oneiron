@@ -124,8 +124,11 @@ Each id is marked in the code on one line (`rg 'TRIAL\[gate-g7-tick'`).
   included (RP-12 as Replica built it); Schedule (`may_start_on`) and Run (`may_claim_here`) leave out only what came with
   the image, which is GA-10 and the brief. Built: Schedule's and Run's rule; `may_run` is not asked for claims. One of the two
   must go.
-- **gate-g7-tick-17** A job's declaration cannot say that money may leave for it (`JobDecl` has no such field), so no firing is
-  paid and no hold is taken; Run's paid claim is never used by a due row.
+- **gate-g7-tick-17** Resolved in the mail wave (card T17): a job's declaration says that money may leave for it
+  (`JobDecl.paid`), and the tick takes the hold of such a firing before its work is claimed (`tick/due.rs`, `paid_hold`),
+  through the call door's own steps up to the hold (`call::hold_before`). The claim is asked before the hold, a firing
+  that would wait for an ask is refused `gate.paid_firing_would_wait`, a hold of a firing that then did not run is given
+  back, and the repeat of a landed act is claimed with its spent hold. The mark is gone.
 - **gate-g7-tick-18** RN-6: "A receipt it signs" for a try's end. The commit door's `Receipt` has no signature: written unsigned.
 - **gate-g7-tick-19** Replica's `replica.retry_exchange` is declared with `JobDecl::new`, not "may be taken again", so by Run's
   rule a failed try ends the occurrence and the one-time row is removed: the back-off and `arm_retry`'s count of tries never

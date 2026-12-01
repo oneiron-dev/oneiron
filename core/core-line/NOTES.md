@@ -2,6 +2,32 @@
 
 check after a warm one-line edit: 0.21 s | tests: 0.67 s | lines of Rust: 2,667 (the mail wave, run p3-line-1: the lookup of the line of a place; measured on the builders' host)
 
+## The mail wave, run p3-line-2 (1 Dec 2026)
+
+The mend of the paid job's hold at the tick, after the second reading of run p3-line-1.
+
+- **A hold that was given back never blocks a new try** (CHOICE C75; `hold.rs`, `hold_within`). Of the two forms, built:
+  Line holds again for an act whose hold was given back. The hold's row is written again as held under the same id
+  (the id is made from the act), expecting the given-back row as it was seen, with the cap and the Grant's maximum
+  checked as they stand now. Why this form: it is one condition in Line and the call door stays as it is (its hold is
+  for the act); a hold for the try would give one act two holds, the tick's for the try and the door's own for the
+  act. LN-6 is read as "at most one hold HELD for one act's id at any moment", and a given-back hold is not held. A
+  hold that is spent or written off still answers as before (`Exists`, or `line.act_has_a_hold` for another request).
+- **The repeat of a landed act** is Run's rule (core-run `paid.rs`, `landed`): Line takes no second hold and spends
+  nothing; the tick hands Run the act's spent hold and the try is claimed with it.
+- **No hold is left by a firing that did not run** (core-gate `tick/due.rs`): the armer's Grant and Run's own claim are
+  asked before the hold; a hold whose claim is then refused, or does not land, is given back in a commit of the firing.
+- **One order at the door** (core-gate `call.rs`, `to_the_hold`): the tick's hold is taken after the door's own
+  judgement, hooks and wait; a paid firing that would wait for an ask is refused `gate.paid_firing_would_wait`.
+
+| id | kind | weight | one line |
+|---|---|---|---|
+| P3-6 | SILENT | medium | The lookup reads every line row of the machine, so ONE line row that does not read, whatever its unit and wherever it sits, refuses every act that pays from the line of its place with `line.row_unreadable` (its unit and place cannot be told, so it may be the nearest). A line the act names is read by its own row alone and is not reached. |
+| P3-7 | CROSS-NOTION | heavy | Not built here, the lead's to order: the payer's permission for a line another person pays (`TRIAL[join-payer-rung]`). Until then a pack's paid job holds only on a line its own holder pays. |
+| P3-8 | TABLE-GAP | medium | Not built here: a close of a line (see P3-1). |
+| P3-9 | SILENT | medium | A hold taken again overwrites the given-back row: the row no longer says that an earlier hold of the act was given back, or why; the receipts of the two commits do. |
+| P3-10 | SILENT | medium | The door's hooks run twice for a paid firing: once for the tick's hold and once for the firing's own run. A hook whose answer differs between the two makes the door's own hold step judge the act it then has. |
+
 ## The mail wave, run p3-line-1 (1 Dec 2026)
 
 - **The lookup of the line of a place**, `line_of_place(view, place, above, unit)` in `src/place.rs`: for a verb that
@@ -32,7 +58,7 @@ check after a warm one-line edit: 0.21 s | tests: 0.67 s | lines of Rust: 2,667 
 | P3-1 | TABLE-GAP | medium | Step 3, 1.11 has no move that closes a line and `LineRow` has no such state: every line row that reads is open, so "a closed line is never found" has no case a test can produce. When a close is designed, the filter of `nearest_line` is the one place it enters. |
 | P3-2 | CONTRACT-GAP | medium | "Above" is the place itself and the places of its project's ancestors, matched by equal place. A line at a wider place of the same world (the whole world, for an act in one facet or project of it) is found only when that place is on the chain: the design does not say how a wider place ranks against a parent. |
 | P3-3 | CROSS-NOTION | heavy | A pack's paid job holds only on a line its own holder pays. The Gate proves no payer's permission yet (`TRIAL[join-payer-rung]`), so a line the Owner pays answers `line.payer_must_be_asked` at the tick and the job does not fire. |
-| P3-4 | SILENT | medium | The tick's hold of a paid firing is taken before the claim. When the firing's act is then refused before the call door's own hold step, or is held for an ask and dropped, the hold stays held: the door gives back only the hold its own flight took. The same occurrence firing again finds it (LN-6); otherwise a person lets it go. |
+| P3-4 | SILENT | medium | MENDED in run p3-line-2 (see above). As it was: The tick's hold of a paid firing is taken before the claim. When the firing's act is then refused before the call door's own hold step, or is held for an ask and dropped, the hold stays held: the door gives back only the hold its own flight took. The same occurrence firing again finds it (LN-6); otherwise a person lets it go. |
 | P3-5 | SILENT | light | The unit is matched by its name (the quote carries a name and no class): two lines of two classes under one name at one place are refused as two. |
 
 ## The core wave, run b14-line-5 (1 Dec 2026)

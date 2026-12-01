@@ -6,9 +6,10 @@
 //! and one paid job of the same name under a power the pack asks for itself.
 
 use crate::core_body::part_b::line::LineSeen;
+use crate::g1::{at, call, call_framed, done};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
 use crate::tick::TickBudget;
-use crate::types::{CallAnswer, CallId, CallReq, Ports, Receipt, Times};
+use crate::types::{CallAnswer, Ports, Times};
 use crate::{Gate, judge};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -17,10 +18,9 @@ use core_decls::schedule::{JobDecl, When};
 use core_decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_line::{HoldRow, LineId, LineSpec, Unit, UnitClass};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, Quote, Undo, VerbDecl, Version};
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::Keystore;
-use serde::Serialize;
 use std::sync::Arc;
 
 const PACK: Name = Name::new("linecase");
@@ -36,10 +36,6 @@ const PRICE: Name = Name::new("linecase.price");
 /// The one moment of the test's clock at which the pack's body refuses, with this word.
 const REFUSING: u64 = 3_777;
 const BODY_REFUSED: Name = Name::new("linecase.body_refused");
-
-fn declaration() -> Declaration {
-    declaration_undone(Undo::ByVerb { verb: SEND })
-}
 
 /// The pack, with the way its one verb says it is undone.
 fn declaration_undone(undo: Undo) -> Declaration {
@@ -76,10 +72,6 @@ impl CompiledBody for Body {
     }
 }
 
-fn at(ms: u64) -> Times {
-    Times { recording: Moment(ms), authority: Moment(ms) }
-}
-
 /// A world of the vault for content.
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.line_of_place"), &[b"home world"]))
@@ -107,27 +99,8 @@ fn opened(dir: &tempfile::TempDir, undo: Undo, t: Times) -> Gate {
 
 fn candidate_undone(dir: &tempfile::TempDir, undo: Undo) -> Gate {
     let mut gate = opened(dir, undo.clone(), at(1_000));
-    done(call_framed(&mut gate, "install", "pack.install", ActInput { args: declaration_undone(undo).encode(), ..ActInput::default() }, vault_place(), at(1_100)));
+    done(call_framed(&mut gate, "install", &Name::new("pack.install"), ActInput { args: declaration_undone(undo).encode(), ..ActInput::default() }, vault_place(), at(1_100)));
     gate
-}
-
-/// One call by the Owner: the Gate's challenge signed through the door a host has.
-fn call_framed(gate: &mut Gate, name: &str, verb: &str, frame: ActInput, place: Place, t: Times) -> CallAnswer {
-    let call = CallId::of(&[name.as_bytes()]);
-    let presented = gate.present_signing_key(call, t).expect("this machine keeps the key that signs for the Owner");
-    gate.call(CallReq { call, verb: Name::parse(verb).expect("a verb name"), input: frame.encode(), presented, for_whom: None, place }, t)
-}
-
-fn call<T: Serialize>(gate: &mut Gate, name: &str, verb: &str, form: &T, place: Place, t: Times) -> CallAnswer {
-    let args = postcard::to_allocvec(form).expect("a test value encodes");
-    call_framed(gate, name, verb, ActInput { args, ..ActInput::default() }, place, t)
-}
-
-fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
-    match answer {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("the act was not applied: {other:?}"),
-    }
 }
 
 fn open_line(gate: &mut Gate, name: &str, payer: Id, place: Place, t: Times) -> LineId {
