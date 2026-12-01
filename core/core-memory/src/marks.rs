@@ -3,7 +3,8 @@
 //! A mark sits under the key of the row it is about, in [`TABLE_MARK`]. It outlives the row: a
 //! delete mark and an erase mark are what a late arrival meets (ME-4; RP-3: "A hard delete outranks
 //! any later change that arrives, and its mark is kept for good"). A mark holds the row's key, the
-//! moment and the erase's case; never the row's content, place or kind.
+//! moment and the erase's case, and a delete's mark the NAME of the row's kind; never the row's
+//! content or place.
 
 use crate::stored::Body;
 use crate::life::PresenceState;
@@ -39,10 +40,25 @@ pub enum Mark {
     Redacted { at: Moment },
     /// The row was removed from the live vault (by a person's ask, or dropped by retention).
     /// `parts` are the rows deleted with it, so that a later erase still reaches their marks.
-    Deleted { at: Moment, by_retention: bool, parts: Vec<RowKey> },
+    /// `kind` is the name of the kind the row had, so that a later erase takes what THAT kind declares as
+    /// erased with it, on every machine alike (`crate::erased_with`). `None`: the kind was not kept (a mark
+    /// written before the field, or by a machine that did not hold the row).
+    Deleted {
+        at: Moment,
+        by_retention: bool,
+        parts: Vec<RowKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "kind_if_kept")]
+        kind: Option<Name>,
+    },
     /// The row's erase has begun or is done. `case` is the row the erase was asked for; only that
     /// row's mark holds the case and the stage that counts.
     Erased { at: Moment, case: RowKey, stage: PresenceState, detail: Option<EraseCase> },
+}
+
+/// The reader of the last field of a delete's mark: the kind's name where one was written, else "not kept".
+// TRIAL[seam-T16]: a body of Memory is positional, so a mark written before the field ENDS where the field would begin, and the derived reader refuses it; this one reads the end of the bytes (or bytes that are no name) as "not kept". When Memory's bodies are stored forms with names, `default` alone does it and this function goes.
+fn kind_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Name>, D::Error> {
+    Ok(Option::<Name>::deserialize(reader).unwrap_or_default())
 }
 
 impl Mark {

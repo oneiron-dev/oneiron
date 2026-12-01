@@ -686,9 +686,11 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     statement.reach.retain(|r| r.key == *key || mark_of(view, &r.key).is_none_or(|m| !m.keeps_out()));
     let parts: Vec<RowKey> = statement.keys().into_iter().skip(1).collect();
     let mut ix = Upkeep::new(view);
-    let mut batch = remove_row(view, &mut ix, key, &Mark::Deleted { at: cx.at, by_retention, parts: parts.clone() });
+    // Each mark keeps the name of its row's kind: a later erase reads there what that kind declares.
+    let kind_of = |key: &RowKey| view.get(key).map(|row| row.kind);
+    let mut batch = remove_row(view, &mut ix, key, &Mark::Deleted { at: cx.at, by_retention, parts: parts.clone(), kind: kind_of(key) });
     for p in &parts {
-        batch = batch.and(remove_row(view, &mut ix, p, &Mark::Deleted { at: cx.at, by_retention, parts: Vec::new() }));
+        batch = batch.and(remove_row(view, &mut ix, p, &Mark::Deleted { at: cx.at, by_retention, parts: Vec::new(), kind: kind_of(p) }));
     }
     if by_retention {
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();

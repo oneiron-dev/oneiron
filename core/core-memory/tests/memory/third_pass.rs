@@ -183,7 +183,7 @@ fn arriving_erase(marked: &RowKey, case: &RowKey, stage: PresenceState, detail: 
     arriving(marked, KIND_ERASE_MARK, &mark, at)
 }
 fn arriving_delete(marked: &RowKey, by_retention: bool, at: u64) -> (RowKey, Row) {
-    let mark = Mark::Deleted { at: Moment(at), by_retention, parts: Vec::new() };
+    let mark = Mark::Deleted { at: Moment(at), by_retention, parts: Vec::new(), kind: None };
     arriving(marked, core_memory::shapes::KIND_DELETE_MARK, &mark, at)
 }
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
@@ -831,6 +831,6 @@ fn the_third_pass_adds_its_kind_words_and_work_to_the_one_lists() {
     assert!(w::work().contains(&w::WORK_ERASE_SWEEP_ARRIVED));
     assert_eq!(PresenceState::ErasedClosedWithRemovedMachine.erase_order(), 5);
     let (r, sealed) = (RowKey::new(TABLE_RECORD, b"r".to_vec()), Mark::Redacted { at: Moment(1) });
-    assert!(sealed.strength() < Mark::Deleted { at: Moment(1), by_retention: false, parts: vec![] }.strength());
+    assert!(sealed.strength() < Mark::Deleted { at: Moment(1), by_retention: false, parts: vec![], kind: None }.strength());
     assert!(Mark::Erased { at: Moment(1), case: r, stage: PresenceState::EraseBegun, detail: None }.strength() == 3);
 }

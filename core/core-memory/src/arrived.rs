@@ -174,7 +174,7 @@ pub fn delete_arrived_with(view: &dyn View, kinds: &Register<KindDecl>, mark_key
 fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row, landing: MarkLanding) -> Result<Arrived, Refusal> {
     let marked = row_of_mark_key(mark_key).ok_or_else(not_a_mark)?;
     let arrived: Mark = mark_row.body().ok_or_else(not_a_mark)?;
-    let Mark::Deleted { at, by_retention, parts: sent } = &arrived else { return Err(not_a_mark()) };
+    let Mark::Deleted { at, by_retention, parts: sent, kind: sent_kind } = &arrived else { return Err(not_a_mark()) };
     let nothing = || Arrived { batch: Batch::new(), reach: Vec::new(), sealed: Vec::new(), retire: Vec::new() };
     if matches!(mark_of(view, &marked), Some(Mark::Erased { .. })) {
         return Ok(nothing());
@@ -183,13 +183,15 @@ fn delete_arrived_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_k
     let here: Vec<RowKey> = goes_with.into_iter().skip(1).filter(|p| mark_of(view, p).is_none_or(|m| !m.keeps_out())).collect();
     let mut parts: BTreeSet<RowKey> = sent.iter().cloned().collect();
     parts.extend(here.iter().cloned());
-    let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect() };
+    // The kind's name as the sender kept it; a mark that kept none takes it from the row where it is held here.
+    let kind_here = |key: &RowKey| view.get(key).map(|row| row.kind);
+    let mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: parts.into_iter().collect(), kind: sent_kind.clone().or_else(|| kind_here(&marked)) };
     let mut ix = Upkeep::new(view);
     let mut batch = land_mark(view, &marked, mark_row.place.world, &mark, landing).and(take_out(view, &mut ix, &marked));
     let reached = |key: &RowKey, why| Reached::of(view, key, why);
     let mut reach = vec![reached(&marked, crate::Reach::Asked)];
     for p in &here {
-        let part_mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: Vec::new() };
+        let part_mark = Mark::Deleted { at: *at, by_retention: *by_retention, parts: Vec::new(), kind: kind_here(p) };
         if let Some(d) = mark_draft(view, p, world_of(view, p).unwrap_or(mark_row.place.world), &part_mark) {
             batch = batch.put(d);
         }

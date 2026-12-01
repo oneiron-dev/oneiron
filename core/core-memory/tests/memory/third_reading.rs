@@ -3,8 +3,8 @@
 //! the view-trusting door, an erase whose reach followed the order of two marks, and a row hung under an erased row.
 
 use super::body_moves::{Vault, card_kind, human, id, page, page_kind, record_kind, whole, word};
-use super::erased_with::{VOICEPRINT, declared, register, vault};
-use core_base::register::{Name, Refusal};
+use super::erased_with::{BADGE, PERSON, Rows, VOICEPRINT, declared, register, vault};
+use core_base::register::{Name, Refusal, Register};
 use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::words as w;
 use core_memory::*;
@@ -181,4 +181,89 @@ fn the_door_that_trusts_the_bodys_view_writes_no_document() {
     // The door that knows its reader writes it where the reader is shown every edit (`second_reading`).
     let everyone = ReaderScope::sealed(super::body_moves::everyone());
     assert!(ScopedMemory::for_reader(everyone).put_entity(&vault, &page_kind(), &human(21), over_it()).is_ok());
+}
+
+/// The kinds in force and one more pair: a kind of the person's table (`pets.pet`) that names `tags.tag`, which
+/// the person's own kind does not name.
+fn kinds_with_a_tag() -> (Register<KindDecl>, Name) {
+    let tag = Name::new("tags.tag");
+    let mut pet = KindDecl::new(Name::new("pets.pet"), TABLE_ENTITY, Shape::Entity { document: None });
+    pet.erased_with = vec![tag.clone()];
+    (register(declared().into_iter().chain([pet, KindDecl::new(tag.clone(), tag.clone(), Shape::Table)]).collect()), tag)
+}
+/// A machine that holds the two persons and their rows, and a tag keyed under the first person.
+fn machine_with_a_tag(tag: &Name) -> (Vault, Rows, RowKey) {
+    let (mut v, r, _, _) = vault();
+    let tagged = RowKey::new(tag.clone(), [r.person.key.as_slice(), b"/tag"].concat());
+    put(&mut v, 12, &tagged);
+    (v, r, tagged)
+}
+
+/// The door: for a row that is gone an erase took what EVERY kind of the row's table declares. Where the
+/// delete's mark was heard before the erase's, a row went that stayed where the erase arrived while the row was
+/// held, and two machines ended with different rows. The delete's mark keeps the name of the row's kind and the
+/// erase reads it there: the asking machine and both orders of the two marks end with the same rows.
+#[test]
+fn a_delete_and_an_erase_heard_in_either_order_end_with_the_same_rows() {
+    let (kinds, tag) = kinds_with_a_tag();
+    let machine = || machine_with_a_tag(&tag);
+    let rows = |v: &Vault| -> Vec<RowKey> {
+        let view = v.view();
+        [TABLE_ENTITY, VOICEPRINT, BADGE, tag.clone()].into_iter().flat_map(|table| view.scan(&table, b"").into_iter().map(move |(k, _)| RowKey::new(table.clone(), k))).collect()
+    };
+
+    let (mut asking, r, tagged) = machine();
+    let mark = |v: &Vault| (mark_key_of(&r.person), v.view().get(&mark_key_of(&r.person)).expect("the mark"));
+    let (_, batch) = delete_with(&asking.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
+    asking.apply(&human(20), batch);
+    let deleted = mark(&asking);
+    let (_, batch) = erase_taken_with(&asking.view(), &kinds, &human(30), &r.person).expect("the erase");
+    asking.apply(&human(30), batch);
+    let erased = mark(&asking);
+
+    let hears_the_delete = |v: &mut Vault, at: u64| {
+        let arrived = delete_arrived_with(&v.view(), &kinds, &deleted.0, &deleted.1, MarkLanding::InBatch).expect("the delete arrives");
+        v.apply(&human(at), arrived.batch);
+    };
+    let hears_the_erase = |v: &mut Vault, at: u64| {
+        let arrived = erase_arrived_with(&v.view(), &kinds, &erased.0, &erased.1, MarkLanding::InBatch).expect("the erase arrives");
+        v.apply(&human(at), arrived.batch);
+    };
+    let (mut delete_first, _, _) = machine();
+    hears_the_delete(&mut delete_first, 40);
+    hears_the_erase(&mut delete_first, 41);
+    let (mut erase_first, _, _) = machine();
+    hears_the_erase(&mut erase_first, 40);
+    hears_the_delete(&mut erase_first, 41);
+
+    assert_eq!(rows(&delete_first), rows(&erase_first), "both orders of the two marks end with the same rows");
+    assert_eq!(rows(&asking), rows(&erase_first), "and with the rows of the machine that asked");
+    let left = rows(&erase_first);
+    assert!(left.contains(&tagged) && left.contains(&r.other_voiceprint), "a row the person's kind does not name stays");
+    assert!(!left.contains(&r.person) && !left.contains(&r.voiceprint), "the person and what its kind names are gone");
+}
+
+/// The promise of the field the delete's mark gained: a mark written before it (its bytes end where the field
+/// would begin) still reads, as "kind not kept"; a mark with no kind is written as those same bytes; and then,
+/// and only then, an erase of the gone row takes what every kind of its table declares.
+#[test]
+fn a_delete_mark_written_before_the_kind_was_kept_still_reads_and_every_kind_of_its_table_then_counts() {
+    let (kinds, tag) = kinds_with_a_tag();
+    let (mut v, r, tagged) = machine_with_a_tag(&tag);
+    let (_, batch) = delete_with(&v.view(), &kinds, &human(20), &r.person, DeleteCause::Asked).expect("the delete");
+    v.apply(&human(20), batch);
+    assert!(matches!(mark_of(&v.view(), &r.person), Some(Mark::Deleted { kind: Some(kind), .. }) if kind == PERSON), "the mark keeps the name of the row's kind");
+    assert!(matches!(mark_of(&v.view(), &r.voiceprint), Some(Mark::Deleted { kind: Some(kind), .. }) if kind == VOICEPRINT), "and the mark of each row that went with it");
+    let (statement, _) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
+    assert!(!statement.keys().contains(&tagged), "the kind was kept: only what it declares");
+
+    // The same mark as it was written before the field: deleted, at 20, not by retention, no parts, and no more bytes.
+    let before = vec![1u8, 20, 0, 0];
+    let not_kept = Mark::Deleted { at: Moment(20), by_retention: false, parts: Vec::new(), kind: None };
+    assert_eq!(core_memory::stored::bytes(&not_kept), before, "a mark with no kind is written as before the field");
+    let standing = v.view().get(&mark_key_of(&r.person)).expect("the delete's mark");
+    v.apply(&human(21), Batch::new().put(Draft::new(mark_key_of(&r.person), standing.kind.clone(), standing.place, before)));
+    assert_eq!(mark_of(&v.view(), &r.person), Some(not_kept), "it reads, as kind not kept");
+    let (statement, _) = erase_taken_with(&v.view(), &kinds, &human(30), &r.person).expect("the erase");
+    assert!(statement.keys().contains(&tagged), "no kind kept: every kind of the row's table counts");
 }
