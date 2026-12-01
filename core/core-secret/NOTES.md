@@ -1,8 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (second core wave, the renewal's client and the mends of the inventory's reading, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.47 s**; `cargo test -p core-secret` **2.95 s**; lines of Rust **12,251**
-(`cargo check --workspace` after such an edit: 4.05 s. The tests build `core-setting` too, for the policy's check in Setting's fold.)
+**The three numbers (second core wave, the mend after the second reading of the renewal piece, 1 Dec 2026; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host, beside other builds):**
+`cargo check -p core-secret` after a warm one-line edit **0.43 s**; `cargo test -p core-secret` **3.15 s**; lines of Rust **12,993**
+(`cargo check --workspace` after such an edit: 3.56 s. Before this run: 12,251 lines, 0.47 s and 2.95 s, the renewal's client and the mends of the inventory's reading.)
+(The tests build `core-setting` too, for the policy's check in Setting's fold.)
 (`src/renewal.rs` and `src/tests/renewal_client.rs` are new.) Before this run: 11,298 (the inventory's registration half). Before that: 10,418 (the crypto policy), 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
@@ -789,3 +790,24 @@ inv-10 | CONTRADICTION | medium | a purpose declared "kept for years" makes no c
 inv-11 | TYPE-GAP | medium | CHOICE: a key's commitment stays core-base's one digest (`Id::of`), whose BLAKE3 state is not wiped when it ends, so the last block of the key stays in the hasher's buffer until that memory is used again. The framing of an id is core-base's rule and is not written a second time here; Secret wipes the key's own buffers. Needed: a digest for secret input in core-base (blake3's `zeroize` feature), then `KeyCommitment::of` and `WorldKey::commitment` call it
 inv-12 | TYPE-GAP | medium | inv-8 is mended in part: `seal_for_from` seals to a public key with every random byte from the draw handed in, and the save that `make_part_key` reaches draws from its draw (`envelope::DrawRng` gives a draw to the leaf's seal; `rand_core` is a direct dependency for the trait). The entries WITHOUT a draw (`seal_for`, `seal_for_machine`, `seal_world_key`, `seal_value_for_custody`, `Keystore::save`) still draw from the operating system: their callers in the Gate's bodies hand no draw yet
 inv-13 | CONTRACT-GAP | light | a world key's wrap seals a form of the key (split by its pad), so it goes through the crate's inner door `seal_registered`; every caller outside the crate seals a wrap only around the key's own 32 bytes
+
+## Second core wave: the mend after the second reading of the renewal piece
+
+What changed, by the reading's lines; the points left open are below, one line each.
+
+- An open handed a capsule's registration judges the capsule by the class that row states (`Keystore::open_registered_for_this_machine`, the rule in `policy::class_at_open`); handed none, by its purpose's fixed class.
+- A seal takes no key record (`NO_KEY_RECORD_HANDED`) or ONE active set of them (`inventory::key_records_of`); a declared class that conflicts with the role refuses it (`policy::class_for_seal`); the class and the policy are resolved before a key is read.
+- A stored envelope is read by one borrowed walk (`envelope::Frames`, `envelope::whole_parts`); a policy's spans and ciphers are judged before they are collected.
+- A hash of secret input goes through `Id::of_secret` of `core-base`.
+- A renewal: `broker::place_renewed_for_client` refuses a short-lived value that repeats the kept value or the client's secret and strips both from the answer; `renewal::read_renewal_answer` reads one whole JSON object from its top level; the commit of `renewal::end_login` owes `WORK_RETIRE_KEYS`.
+- A draw handed in: `seal_for_machine_from`, `seal_world_key_from`, `custody::seal_value_for_custody_from`, `custody::deposit_from`, `Keystore::save_with`, and `renewal::deposit_replaced`.
+
+mend-1 | CONTRACT-GAP | heavy | no caller hands a registration to an open yet: the Gate stores no registration's row, so every open still judges by the purpose's fixed class; the join keeps the row with the capsule and calls `open_registered_for_this_machine`
+mend-2 | CONTRADICTION | medium | Secret does not seal the list form, on purpose: the leaf's combiner of a list's parts is to be read from outside the project first; until then `seal_under` answers `WaitsFor::NotBuilt` for every list but today's two parts, and the reader refuses a capsule in the list form before any key
+mend-3 | ORDER | medium | the transition of a signed policy value: no vault holds a signed value of `secret.crypto_policy` (the Gate does not declare the key yet), so the fold as it stands is the first that any signed act is judged by, and from the commit that declares the key a change to what the fold counts is a new grammar version, never another reading of grammar 1
+mend-4 | TYPE-GAP | medium | `Registration::key_records` holds ids of Machine's signed key records and nothing is stored yet: the join hands one `HandedKeyRecord` for each part from Machine's active record of the recipient, the purpose `machine.receives_sealed` and the algorithm (its id, its recipient's id, its purpose, its algorithm, its key's bytes, whether its state is active); a key too large to travel in an act is handed by its fetched bytes
+mend-5 | TYPE-GAP | medium | still drawn from the operating system inside Secret, each a form another crate calls: `seal_for`, `seal_for_machine`, `seal_world_key`, `custody::seal_value_for_custody`, `custody::deposit`, `custody::deposit_travelled`, `custody::put`, `custody::rotate`, `Keystore::save`, and what makes a key or an id (`generate`, `try_generate`, `receiving_key`, `file_key`, a file key's name, a lend's id, the commit witness's key, an archive's seal); the variants that take the draw stand beside the first five and `save`
+mend-6 | TYPE-GAP | medium | `Id::of_secret` overwrites the hasher's own block buffer and is a best effort beyond it: the hash's `finalize` makes one more copy of the last block on the stack, the stack of chunk digests of an input over 1024 bytes is emptied and not overwritten, and the overwrite is kept by a hint to the compiler; the hash crate's own `zeroize` feature, set in the workspace manifest, would overwrite the whole hasher
+mend-7 | FAULT | light | a seal to a public key whose draw gives no bytes is refused with `secret.receiving_key_unreadable` (the leaf's error of a seal is mapped to one word); a word of its own, as a deposit has (`secret.draw_gave_no_bytes`), is not built
+mend-8 | CONTRACT-GAP | medium | `renewal::end_login` and `renewal::replace_deposited` give a row and a receipt and cannot owe work themselves: the body that commits either owes `WORK_RETIRE_KEYS` with the value's id in the same batch, as a rotation's body does
+mend-9 | TYPE-GAP | light | a number of `expires_in` is read when it is a run of digits, bare or as a string; a fraction or an exponent reads as no life named, and the value is then placed until the far side refuses it

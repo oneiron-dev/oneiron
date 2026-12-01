@@ -76,7 +76,8 @@ impl Id {
     /// bytes, and the hasher's block buffer, which held the last bytes of the parts, is overwritten before
     /// the hasher is dropped. The id is no secret. Of an input longer than one chunk of the hash (1024
     /// bytes) the hasher's stack of chunk digests is emptied and not overwritten: those are digests, no
-    /// byte of the input.
+    /// byte of the input. A best effort past the hasher's own buffer: the hash's `finalize` holds the
+    /// last block once more on the stack, and the overwrite is kept by a hint to the compiler.
     pub fn of_secret(purpose: Purpose, parts: &[&[u8]]) -> Id {
         Id::framed(purpose, parts, true)
     }
