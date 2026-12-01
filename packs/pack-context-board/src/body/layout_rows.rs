@@ -80,8 +80,8 @@ pub(crate) fn in_force(row: &LayoutRow, keeps: bool, turn: &Option<RowKey>) -> (
     }
 }
 
-/// The batch that makes the applied edits the layout in force, with the baselines of the folds that just applied.
-pub(crate) fn applied(call: &Call<'_>, before: &LayoutRow, layout: Layout, seen: &BTreeMap<String, FoldCounts>) -> Result<Batch, Refusal> {
-    let newly_folded: Vec<String> = layout.sections.iter().filter(|(key, section)| section.fold.is_some() && before.applied.fold(key).is_none()).map(|(key, _)| key.clone()).collect();
-    put(call, &LayoutRow { applied: layout.with_baselines(&newly_folded, seen), staged: Vec::new(), staged_during: None })
+/// The batch that makes the applied edits the layout in force; a fold that just applied keeps the counts the
+/// build saw as its baseline.
+pub(crate) fn applied(call: &Call<'_>, layout: Layout, seen: &BTreeMap<String, FoldCounts>) -> Result<Batch, Refusal> {
+    put(call, &LayoutRow { applied: layout.with_fold_baselines(seen), staged: Vec::new(), staged_during: None })
 }

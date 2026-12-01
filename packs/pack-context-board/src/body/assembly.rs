@@ -315,7 +315,7 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
         let named = kept::sources(&built, &args.turn);
         batch = kept::put(call, &kept::KeptFrame { run: args.run, step: args.step, turn: args.turn.clone(), reader, part: args.part, folded: false, frame: built.clone() }, &named)?;
         if applies {
-            batch = batch.and(layout_rows::applied(call, &layout_row, stored_layout, &laid.fold_counts)?);
+            batch = batch.and(layout_rows::applied(call, stored_layout, &laid.fold_counts)?);
         }
     }
     // A delta against the base the caller named: a kept frame of the same reader and run that is not folded.
