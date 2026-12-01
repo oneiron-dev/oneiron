@@ -3,5 +3,6 @@
 pub mod effect_class;
 pub mod observation;
 pub mod outline;
+pub mod progress;
 pub mod row;
 pub mod secret_fields;
