@@ -331,4 +331,38 @@ mod tests {
             ))
         );
     }
+
+    /// From the old crates/oneiron/src/lens/tests/atom_fuzz.rs: an unknown kind is refused even when its props
+    /// would be valid for a known kind.
+    #[test]
+    fn an_unknown_atom_kind_is_refused_even_with_valid_props() {
+        for mut node in [text_node("n"), result_set_node("rs", &["h"], "h", &[])] {
+            assert!(decode(&node).is_ok());
+            node["atom"]["kind"] = json!("unknown_kind_33e4");
+            assert!(decode(&node).is_err());
+        }
+    }
+
+    proptest::proptest! {
+        /// From the old atom_fuzz.rs: a mutated tree (a flipped bit, a byte cut, inserted or dropped) is
+        /// decoded or refused, never a panic; what decodes is a valid tree.
+        #[test]
+        fn a_mutated_tree_is_decoded_or_refused_never_a_panic(
+            position in 0usize..4096, byte in proptest::prelude::any::<u8>(), operation in 0u8..4,
+        ) {
+            let mut root = text_node("root");
+            root["children"] = json!([result_set_node("rs", &["h"], "h", &["act.archive"]), text_node("leaf")]);
+            let mut bytes = serde_json::to_vec(&root).unwrap();
+            let at = position % bytes.len();
+            match operation {
+                0 => bytes[at] ^= 1 << (byte % 8),
+                1 => { bytes.remove(at); }
+                2 => bytes.insert(at, byte),
+                _ => bytes.truncate(at),
+            }
+            if let Ok(node) = serde_json::from_slice::<LensNode>(&bytes) {
+                proptest::prop_assert_eq!(validate_lens_tree(&node), Ok(()));
+            }
+        }
+    }
 }
