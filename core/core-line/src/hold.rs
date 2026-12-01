@@ -59,6 +59,8 @@ pub static HOLD_LIFE: Life<HoldStage, HoldMove> = Life {
         Row { from: HoldStage::HeldOutcomeUnknown, by: HoldMove::LateReceipt, to: HoldStage::Spent, keeps: &["LN-1", "LN-3", "LN-5"] },
         Row { from: HoldStage::HeldOutcomeUnknown, by: HoldMove::WriteOff, to: HoldStage::WrittenOff, keeps: &["LN-1", "LN-3", "LN-5"] },
         Row { from: HoldStage::NoHold, by: HoldMove::RecordCharge, to: HoldStage::Spent, keeps: &["LN-1", "LN-2"] },
+        // CHOICE[C75]: not a row of the design's table: the same act run again takes its hold again under the same id.
+        Row { from: HoldStage::GivenBack, by: HoldMove::Hold, to: HoldStage::Held, keeps: &["LN-1", "LN-2", "LN-4", "LN-6", "LN-7"] },
     ],
 };
 
@@ -125,7 +127,7 @@ pub fn hold(
 /// permission: <lines whose payer, or one above it, gave the actor a Grant that stands now>, maxima:
 /// <the merged line maxima> }, &request, cap_in_force(..)?)`.
 // CHOICE[C37]: one hold per act and one held hold per piece of work, on every line; the hold is written before the act.
-// CHOICE[C75]: a step that runs again as a new act takes a new hold and pays again, inside the cap.
+// CHOICE[C75]: the same act run again takes its hold again under the same id, inside the cap as it stands then; the hold row counts its takes.
 pub fn hold_as(
     view: &dyn View,
     here: &ThisMachine,
@@ -160,16 +162,20 @@ fn hold_within(
     }
     let id = request.held_for.hold_id();
     let hold_seen = view.get(&hold_key(&id));
-    if let Some(seen) = &hold_seen {
-        let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the hold of this act"))?;
-        // CHOICE[C75]: a hold that was given back holds nothing, so the act that runs again takes its hold again, under the same id and within the cap as it stands now; LN-6 counts the holds that are held, and that is still one.
-        if existing.stage != HoldStage::GivenBack {
-            if existing.line == request.line && existing.amount == request.amount && existing.held_for == request.held_for {
+    // The take this hold would be, and the stage it is taken from: the first, from no hold; or, after a give-back, the next.
+    let (from, take) = match &hold_seen {
+        None => (HoldStage::NoHold, 0),
+        Some(seen) => {
+            let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the hold of this act"))?;
+            if existing.line != request.line || existing.amount != request.amount || existing.held_for != request.held_for {
+                return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
+            }
+            if existing.stage != HoldStage::GivenBack {
                 return Ok(HoldAnswer::Exists(existing.summary()));
             }
-            return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
+            (HoldStage::GivenBack, existing.take.checked_add(1).ok_or_else(overflow)?)
         }
-    }
+    };
     if let IssuerIs::Another(issuer) = issuer_is(line.issuer, here)? {
         return Ok(HoldAnswer::AskIssuer(IssuerRequest { issuer, generation: line.generation, hold: request.clone() }));
     }
@@ -194,7 +200,7 @@ fn hold_within(
         }
     }
     check_room(view, &line, request.amount, cap)?;
-    HOLD_LIFE.go(HoldStage::NoHold, HoldMove::Hold, HoldStage::Held)?;
+    HOLD_LIFE.go(from, HoldMove::Hold, HoldStage::Held)?;
 
     let (count_seen, mut count) = load_count(view, &line.line, line.generation)?;
     count.held = count.held.checked_add(request.amount).ok_or_else(overflow)?;
@@ -210,6 +216,7 @@ fn hold_within(
         charged: 0,
         reported: None,
         given_back: None,
+        take,
     };
     let mut batch = Batch::new()
         .expect(line_key(&line.line), as_seen(Some(&line_seen)))
@@ -276,9 +283,23 @@ fn charge(view: &dyn View, here: &ThisMachine, hold: &HoldId, cost: Option<u64>,
     close(view, here, &seen, row, charged)
 }
 
-/// Gives a hold back: the effect is known not to have happened (the table's third row).
+/// Gives a hold back: the effect is known not to have happened (the table's third row). The take given back is
+/// the one this view shows; a caller that took the hold earlier names its take ([`give_back_take`]).
 pub fn give_back(view: &dyn View, here: &ThisMachine, hold: &HoldId, why: NotHappened) -> Result<Batch, Refusal> {
+    let take = load_hold(view, hold)?.1.take;
+    give_back_take(view, here, hold, take, why)
+}
+
+/// Gives back the take `take` of a hold (`HoldRow::take`). A give-back repeated for an earlier take writes nothing:
+/// that take was given back before the hold was taken again, and the later take stays as it is.
+pub fn give_back_take(view: &dyn View, here: &ThisMachine, hold: &HoldId, take: u32, why: NotHappened) -> Result<Batch, Refusal> {
     let (seen, mut row) = load_hold(view, hold)?;
+    if take < row.take {
+        return Ok(Batch::new());
+    }
+    if take > row.take {
+        return Err(Refusal::new(words::NOT_HELD, "the hold was not taken that many times"));
+    }
     match row.stage {
         HoldStage::Held => {}
         HoldStage::GivenBack if row.given_back == Some(why) => return Ok(Batch::new()),
@@ -380,6 +401,7 @@ pub fn record_charge(view: &dyn View, here: &ThisMachine, line: &LineId, amount:
         charged: amount,
         reported: Some(amount),
         given_back: None,
+        take: 0,
     };
     Ok(Batch::new()
         .expect(line_key(&line.line), as_seen(Some(&line_seen)))

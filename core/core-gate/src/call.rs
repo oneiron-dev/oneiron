@@ -105,6 +105,8 @@ pub mod words {
     /// A pack's entry that hears an outcome reaches a guarded effect: an outcome is told with no ask, so this
     /// entry is not called (card T12).
     pub const OUTCOME_ENTRY_GUARDED: Name = Name::new("gate.outcome_entry_guarded");
+    /// A paid job's firing that would wait for an ask is not held for money and does not fire.
+    pub const PAID_FIRING_WOULD_WAIT: Name = Name::new("gate.paid_firing_would_wait");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -117,6 +119,7 @@ pub mod words {
             SKIPPED_BY_HOOK,
             KEPT_RECEIPT_MISSING,
             OUTCOME_ENTRY_GUARDED,
+            PAID_FIRING_WOULD_WAIT,
         ]
     }
 }
@@ -743,10 +746,11 @@ fn here(gate: &Gate, times: Times) -> Here {
 }
 
 /// Line: when the judged money says a hold is needed, the hold is committed BEFORE the act's own
-/// commit, by the line's issuer (Line's notes, C37).
+/// commit, by the line's issuer (Line's notes, C37). The answer says whether the hold was taken now (`true`) or
+/// found, as an earlier run of the act left it (`false`; also when the act holds nothing).
 // CHOICE[C37]: one hold per act, written before the act.
-fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<(), Refusal> {
-    let Money::Hold { line, amount, unit, cap, person } = &judged.money else { return Ok(()) };
+fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged, times: Times) -> Result<bool, Refusal> {
+    let Money::Hold { line, amount, unit, cap, person } = &judged.money else { return Ok(false) };
     let here = ThisMachine { machine: MachineId(gate.machine), machines: &read.folded.machine };
     let request = HoldRequest {
         line: line.line,
@@ -763,7 +767,7 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
     match answer {
         HoldAnswer::Exists(h) => {
             f.hold = Some(h.hold);
-            Ok(())
+            Ok(false)
         }
         // TRIAL[gate-g6-4]: passing the hold to the issuer on another machine (the path between machines) is not built; refused with Line's word.
         HoldAnswer::AskIssuer(r) => Err(core_line::issuer_unreachable(&r)),
@@ -781,31 +785,29 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
             };
             commit::commit_at(gate, plan, times)?;
             f.hold = Some(hold.hold);
-            Ok(())
+            Ok(true)
         }
     }
 }
-
-/// A paid job's firing that would wait for an ask is not held for money and does not fire.
-pub(crate) const PAID_FIRING_WOULD_WAIT: Name = Name::new("gate.paid_firing_would_wait");
 
 /// The hold of an act, taken before the act is called: the tick's firing of a job declared paid (card T17), whose
 /// work is claimed only with its hold (LN-4). The act is admitted as [`run`] admits it and goes through the door's
 /// own steps up to the hold ([`to_the_hold`]): an act a hook refuses holds nothing, and one that would wait for an
 /// ask is refused with a word of its own before any hold. Its hold is then committed by [`hold_money`]; the act's
 /// own run finds that hold (LN-6: one held per act). A repeat of an act that landed takes nothing: its hold was
-/// taken, and spent, when it first ran.
-pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> Result<(), Refusal> {
+/// taken, and spent, when it first ran. The answer says whether the hold was taken NOW: the caller may give back
+/// only a hold it took itself, never one it found.
+pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> Result<bool, Refusal> {
     let mut f = match admit(gate, req, origin, false, times) {
         Ok(flight) => flight,
         Err(CallAnswer::Refused { refusal, .. }) => return Err(refusal),
-        Err(_) => return Ok(()),
+        Err(_) => return Ok(false),
     };
     let read = gate.read_state(times);
     let (judged, _) = to_the_hold(gate, &read, &mut f).map_err(|(refusal, ..)| refusal)?;
     if matches!(judged.wait, Waits::Ask { .. }) {
         let why = format!("the paid job {} would wait for an ask; nothing is held on a line for a firing that waits, and it does not fire", judged.verb.name);
-        return Err(Refusal::new(PAID_FIRING_WOULD_WAIT, why));
+        return Err(Refusal::new(words::PAID_FIRING_WOULD_WAIT, why));
     }
     hold_money(gate, &read, &mut f, &judged, times)
 }

@@ -1,6 +1,29 @@
 # core-line: notes of the builder (notion 13, Line)
 
-check after a warm one-line edit: 0.21 s | tests: 0.71 s | lines of Rust: 2,693 (the mail wave, run p3-line-2: a hold taken again after a give-back; measured on the builders' host)
+check after a warm one-line edit: 0.28 s | tests: 0.81 s | lines of Rust: 2,788 (the mail wave, run p3-line-3: the table's row for a hold taken again, the takes of a hold; measured on the builders' host)
+
+## The mail wave, run p3-line-3 (1 Dec 2026)
+
+The third run of the paid job's hold, after the second reading of run p3-line-2.
+
+- **The table says the move** (`hold.rs`, `HOLD_LIFE`): an eighth row, "given back, hold, held". A given-back hold is
+  no longer an end: the same act run again takes its hold again under the same id (CHOICE C75, the one reading).
+- **The hold row counts its takes** (`rows.rs`, `HoldRow::take`: 0 for the first, one more at each take after a
+  give-back) and **a give-back names the take it gives back** (`hold.rs`, `give_back_take`): repeated for an earlier
+  take it writes nothing and leaves the later take as it is. `give_back` gives back the take its view shows.
+- **A second take is the hold it was**: on another line or for another amount it is refused `line.act_has_a_hold`
+  (LN-6), also after a give-back; the cap is checked as it stands at the second take.
+- In the tick (core-gate `tick/due.rs`) the give-back after a claim is out and the give-back of a firing refused
+  before the door's hold step is in; see core-gate's notes, P3-11 to P3-15. This replaces the third point of run
+  p3-line-2 below.
+
+| id | kind | weight | one line |
+|---|---|---|---|
+| P3-10 | ORDER | heavy | The door's hooks (pack code) run twice for a paid firing: once for the tick's hold (core-gate `call.rs`, `hold_before`) and once for the firing's own run (`call.rs`, `go_on`, called by `tick/due.rs`, `fire`); both go through `to_the_hold`. A hook whose answer differs between the two is the case of core-gate's P3-11. The mend is one flight for the hold and the run. |
+| P3-17 | TABLE-GAP | medium | `HOLD_LIFE` has a row the design's table (step 3, 1.11) does not have: "given back, hold, held". The baseline test `the_tables_have_no_faults_and_name_every_invariant_they_keep` holds the new condition: spent and written off are ends, given back is not and allows only the hold. |
+| P3-18 | TYPE-GAP | medium | The hold row's new field `take` is positional and always written: a hold's row is written with `Draft::of`, so a field cannot be added "with a default and left out when empty". A hold row written before this run does not read. To add fields by name the row must move to the stored form (`Draft::in_form`). |
+| P3-19 | CROSS-NOTION | medium | Three callers still give back "the take the view shows" (`give_back`): the outcome of a send (core-gate `effect/step.rs`), the verb `line.give_back` (core-gate-bodies `core_body/line.rs`) and the door's own refusal (core-gate `call.rs`: its flight keeps the hold's id alone). To name the take, the intent's journal and the flight must carry it. Only the tick names its take. |
+| P3-20 | SILENT | medium | A paid job whose quote or line changes between two tries of one occurrence (its price Setting is changed after the first try's hold was given back) is refused `line.act_has_a_hold` at every later try of that occurrence: the second take must be the hold it was. |
 
 ## The mail wave, run p3-line-2 (1 Dec 2026)
 
@@ -25,8 +48,7 @@ The mend of the paid job's hold at the tick, after the second reading of run p3-
 | P3-6 | SILENT | medium | The lookup reads every line row of the machine, so ONE line row that does not read, whatever its unit and wherever it sits, refuses every act that pays from the line of its place with `line.row_unreadable` (its unit and place cannot be told, so it may be the nearest). A line the act names is read by its own row alone and is not reached. |
 | P3-7 | CROSS-NOTION | heavy | Not built here, the lead's to order: the payer's permission for a line another person pays (`TRIAL[join-payer-rung]`). Until then a pack's paid job holds only on a line its own holder pays. |
 | P3-8 | TABLE-GAP | medium | Not built here: a close of a line (see P3-1). |
-| P3-9 | SILENT | medium | A hold taken again overwrites the given-back row: the row no longer says that an earlier hold of the act was given back, or why; the receipts of the two commits do. |
-| P3-10 | SILENT | medium | The door's hooks run twice for a paid firing: once for the tick's hold and once for the firing's own run. A hook whose answer differs between the two makes the door's own hold step judge the act it then has. |
+| P3-9 | SILENT | light | A hold taken again overwrites the given-back row: the row counts its takes (run p3-line-3) and no longer says why the earlier take was given back; the receipts of the two commits do. |
 
 ## The mail wave, run p3-line-1 (1 Dec 2026)
 

@@ -137,6 +137,9 @@ pub struct HoldRow {
     /// What the receipt said the effect cost, kept as evidence even where it passes the hold.
     pub reported: Option<u64>,
     pub given_back: Option<NotHappened>,
+    /// The number of this take: 0 for the first, one more each time the hold is taken again after a give-back
+    /// (CHOICE C75). A give-back names the take it gives back.
+    pub take: u32,
 }
 
 impl HoldRow {

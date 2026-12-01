@@ -38,6 +38,9 @@ const REFUSING: u64 = 3_777;
 const BODY_REFUSED: Name = Name::new("linecase.body_refused");
 /// The hook that skips every send, when the pack declares it.
 const SKIPS: Name = Name::new("linecase.skips");
+/// The moments of the test's clock at which that hook answers the door's two passes of one firing differently: it
+/// lets the first pass since the vault was opened through (the tick's hold) and skips every later one (the run).
+const SKIPS_THE_RUN: std::ops::Range<u64> = 3_500..3_600;
 
 /// The pack, with the way its one verb says it is undone; `hooked`: with a hook before that verb which skips it.
 fn declaration_of(undo: Undo, hooked: bool) -> Declaration {
@@ -60,7 +63,7 @@ fn declaration_of(undo: Undo, hooked: bool) -> Declaration {
 }
 
 /// The pack's body: one row per act.
-struct Body(Undo, bool);
+struct Body(Undo, bool, std::sync::atomic::AtomicUsize);
 
 impl CompiledBody for Body {
     fn pin(&self) -> Pin {
@@ -73,8 +76,11 @@ impl CompiledBody for Body {
         let key = RowKey::new(SENT, cx.act.to_stored().to_vec());
         Ok(Answer { batch: Batch::new().put(Draft::of(key, SENT, cx.place, &cx.at.0)), ..Answer::default() })
     }
-    fn hook(&self, hook: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(&self, hook: &Name, cx: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if hook == &SKIPS {
+            if SKIPS_THE_RUN.contains(&cx.at.0) && self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return Ok(Vec::new());
+            }
             return Ok(vec![HookOutcome::Skip { reason: "the hook of this test skips every send".to_string() }]);
         }
         Ok(Vec::new())
@@ -97,7 +103,7 @@ fn opened(dir: &tempfile::TempDir, undo: Undo, hooked: bool, t: Times) -> Gate {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
         compiled: vec![declaration_of(undo.clone(), hooked)],
-        bodies: vec![Arc::new(Body(undo, hooked))],
+        bodies: vec![Arc::new(Body(undo, hooked, Default::default()))],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
@@ -201,9 +207,7 @@ fn an_installed_packs_paid_job_fires_at_a_tick_with_a_hold_on_the_line_of_its_pl
     let pack = judge::pack_holder(&PACK);
     let act = held[0].held_for.id();
     assert!(report.receipts.iter().any(|r| r.verb == SEND && r.actor == pack && r.call.0 == act), "the hold is for the firing's act, the pack's own: {:?}", report.receipts);
-    let view = gate.store.snapshot();
-    let tries = view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?)));
-    assert_eq!(tries.map(|t| t.record().hold).collect::<Vec<_>>(), [Some(held[0].hold)], "the one try was claimed with that hold");
+    assert_eq!(tries(&gate).iter().map(|t| t.record().hold).collect::<Vec<_>>(), [Some(held[0].hold)], "the one try was claimed with that hold");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 5), "held before the work was claimed, spent by the act's commit");
 }
 
@@ -232,11 +236,10 @@ fn a_paid_jobs_second_try_after_a_refused_first_takes_its_hold_again_and_its_act
     assert_eq!(sent(&gate), 1, "the second try's act landed: {refused:?}");
     let held = holds(&gate);
     assert_eq!(held.iter().map(|h| (h.line, h.amount)).collect::<Vec<_>>(), [(line, 5)], "one hold for the one act, taken again");
-    let view = gate.store.snapshot();
-    let tries: Vec<_> = view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?))).collect();
+    let tries = tries(&gate);
     assert_eq!(tries.len(), 2, "the occurrence took two tries");
     assert!(tries.iter().all(|t| t.record().hold == Some(held[0].hold)), "each try was claimed with the act's hold");
-    drop(view);
+    assert_eq!(held[0].take, 1, "the hold row counts its second take");
     assert_eq!(counted(&mut gate, "read", line, at(REFUSING + 9_000_000)), (0, 5), "one spend, nothing left held");
 }
 
@@ -267,6 +270,8 @@ fn after_a_landed_act_and_a_reopen_a_paid_jobs_occurrence_closes_with_one_spend(
     assert!(!refused.iter().any(|r| r.word == core_run::words::HOLD_NOT_HELD), "no firing is refused for its hold: {refused:?}");
     assert_eq!(sent(&gate), 1, "the act is not done twice");
     assert_eq!(tries(&gate).len(), 2, "the occurrence fired again as a second try: {refused:?}");
+    let done = Some(&core_run::ClosedAs::Ended(core_run::EndHow::Done));
+    assert!(tries(&gate).iter().any(|t| (t.state(), t.closed_as()) == (core_run::TryState::Closed, done)), "the second try closes as done: {refused:?}");
     assert!(tries(&gate).iter().all(|t| !matches!(t.state(), core_run::TryState::Running | core_run::TryState::Parked)), "and no try is left open");
     assert_eq!(holds(&gate).len(), 1, "no second hold");
     assert_eq!(counted(&mut gate, "read", line, at(3_000_000)), (0, 5), "one spend");
@@ -282,7 +287,7 @@ fn a_paid_firing_that_would_wait_for_an_ask_is_refused_by_its_word_and_holds_not
     gate.tick(at(1_110), TickBudget::default());
     let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
     let report = gate.tick(at(3_000), TickBudget::default());
-    assert!(report.refused.iter().any(|r| r.word == crate::call::PAID_FIRING_WOULD_WAIT), "the report says why it did not fire: {:?}", report.refused);
+    assert!(report.refused.iter().any(|r| r.word == crate::call::words::PAID_FIRING_WOULD_WAIT), "the report says why it did not fire: {:?}", report.refused);
     assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
 }
@@ -297,7 +302,70 @@ fn a_paid_firing_that_a_hook_refuses_holds_nothing() {
     gate.tick(at(1_110), TickBudget::default());
     let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
     let report = gate.tick(at(3_000), TickBudget::default());
-    assert!(report.refused.iter().any(|r| r.why.contains("the hook of this test skips every send")), "the report carries the hook's refusal: {:?}", report.refused);
+    assert!(report.refused.iter().any(|r| r.word == crate::call::words::SKIPPED_BY_HOOK), "the report carries the hook's refusal: {:?}", report.refused);
     assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
+    assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
+}
+
+/// A firing whose own run is refused before the door's hold step gives back the hold its tick took. The tick takes
+/// the hold (the hook lets the hold's pass through), the work is claimed, and the firing's own run is then refused by
+/// the hook: the door never reached its hold step, so it had no hold of its own to give back. The firing's closing
+/// commit gives the tick's hold back: the try ends failed and nothing stays held on the payer's line.
+#[test]
+fn a_firing_refused_before_the_doors_hold_step_gives_back_the_hold_its_tick_took() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate_of(&dir, Undo::ByVerb { verb: SEND }, true);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let report = gate.tick(at(SKIPS_THE_RUN.start), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == crate::call::words::SKIPPED_BY_HOOK), "the firing's run was refused by the hook: {:?}", report.refused);
+    let held = holds(&gate);
+    assert_eq!(held.len(), 1, "the tick took the firing's hold: {:?}", report.refused);
+    assert_eq!(tries(&gate).iter().map(|t| (t.state(), t.record().hold)).collect::<Vec<_>>(), [(core_run::TryState::Closed, Some(held[0].hold))], "the work was claimed with it and its try is closed");
+    assert_eq!((held[0].stage, held[0].given_back), (core_line::HoldStage::GivenBack, Some(core_line::NotHappened::RefusedBeforeSent)), "the hold was given back");
+    assert_eq!((sent(&gate), counted(&mut gate, "read", line, at(3_700))), (0, (0, 0)), "nothing ran and nothing stays held on the payer's line");
+}
+
+/// The tick gives back only a hold it took now. The machine stops after the hold's commit and before the claim; the
+/// vault is opened again; the next firing finds that hold, is claimed with it, and its own run is refused before the
+/// door's hold step. The firing that found the hold does not give it back: a hold an earlier try left held stays
+/// held (LN-5: only the one who knows that nothing left gives a hold back).
+#[test]
+fn a_hold_that_a_firing_found_is_not_given_back_by_the_tick_when_its_run_is_refused() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate_of(&dir, Undo::ByVerb { verb: SEND }, true);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    crate::tick::tick_until(&mut gate, at(SKIPS_THE_RUN.start), super::due::CORE_JOBS, b"hold");
+    assert_eq!((holds(&gate).len(), tries(&gate).len()), (1, 0), "the hold was taken and the machine stopped before the claim");
+    drop(gate);
+    let mut gate = opened(&dir, Undo::ByVerb { verb: SEND }, true, at(SKIPS_THE_RUN.start + 10));
+    let report = gate.tick(at(SKIPS_THE_RUN.start + 20), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == crate::call::words::SKIPPED_BY_HOOK), "the firing's run was refused by the hook: {:?}", report.refused);
+    let held = holds(&gate);
+    assert_eq!(tries(&gate).iter().map(|t| (t.state(), t.record().hold)).collect::<Vec<_>>(), [(core_run::TryState::Closed, Some(held[0].hold))], "the firing was claimed with the hold it found");
+    assert_eq!((held.len(), held[0].stage, held[0].take), (1, core_line::HoldStage::Held, 0), "the found hold is still held, as it was taken");
+    assert_eq!(counted(&mut gate, "read", line, at(3_700)), (5, 0), "and the tick did not give it back");
+}
+
+/// SC-7 before the hold: a paid job whose pack's Grant was taken back takes no hold at the tick and claims no work;
+/// its Schedule's row is refused as the Grant's loss (CHOICE C35: the row is written in a commit of its own), and
+/// the report does not name a missing hold.
+#[test]
+fn a_paid_job_whose_packs_grant_was_taken_back_takes_no_hold_and_its_row_is_refused_as_the_grants_loss() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let pack = judge::pack_holder(&PACK);
+    let grant = gate.folded.grant.standing_of(&pack).first().expect("the pack's own Grant").id;
+    done(call(&mut gate, "take back", "grant.take_back", &core_grant::fold::TakeBack { grant }, vault_place(), at(2_200)));
+    let due = |gate: &Gate| gate.store.snapshot().scan(&core_schedule::TABLE_DUE, b"");
+    let before = due(&gate);
+    let report = gate.tick(at(3_000), TickBudget::default());
+    assert!(!report.refused.iter().any(|r| r.word == core_run::words::HOLD_NOT_HELD), "the report names no missing hold: {:?}", report.refused);
+    assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
+    assert!(before.len() == 1 && due(&gate).len() == 1 && due(&gate) != before, "the job's row stays and was written by the refusal: {:?}", report.refused);
+    assert!(core_schedule::started(&gate.store.snapshot()).is_empty(), "and it was not started");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
 }

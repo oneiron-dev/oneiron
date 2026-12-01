@@ -79,7 +79,7 @@ fn checkin_here(gate: &Gate, times: Times) -> core_checkin::Here {
     core_checkin::Here { machine: gate.machine, copy: gate.copy.storage, now: times.recording }
 }
 
-fn this_machine(gate: &Gate) -> ThisMachine<'_> {
+pub(crate) fn this_machine(gate: &Gate) -> ThisMachine<'_> {
     ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine }
 }
 
