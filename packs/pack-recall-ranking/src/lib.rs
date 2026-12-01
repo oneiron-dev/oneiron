@@ -10,3 +10,4 @@ pub mod affect_scores;
 pub mod blend_signals;
 pub mod next_read_policy;
 pub mod document_ladder;
+pub mod match_rank;
