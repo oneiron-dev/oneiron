@@ -1,7 +1,5 @@
+// PORTED FROM crates/oneiron-lens-wire/src/lens/generated_ui/genui_card.rs @ fc850abbb26
 //! Authored-tree [`GeneratedUiCard`] assembly, surface lowering, and validated wire decoding.
-// STUB[ports]: the public types and the signatures only; the port fills every body from the old file
-// `crates/oneiron-lens-wire/src/lens/generated_ui/genui_card.rs` and removes this line and the next.
-#![allow(unused_variables, unused_imports, dead_code, unused_mut, clippy::all)]
 
 use super::genui_app_catalog::catalog_version_or_kit;
 use super::genui_state::validate_generated_ui_interactivity;
@@ -40,15 +38,20 @@ pub struct GeneratedUiCard {
 
 impl GeneratedUiCard {
     pub fn card(card_id: LensRenderId, root: LensNode) -> Result<Self> {
-        todo!()
+        Self::new(card_id, GeneratedLens::new(root)?)
     }
 
     pub fn prebuilt(card_id: LensRenderId, prebuilt: GeneratedUiPrebuilt) -> Result<Self> {
-        todo!()
+        Self::card(card_id, prebuilt.expand()?)
     }
 
     pub fn new(card_id: LensRenderId, tree: GeneratedLens) -> Result<Self> {
-        todo!()
+        Self::interactive(
+            card_id,
+            tree,
+            Vec::new(),
+            GeneratedUiStateSnapshot::default(),
+        )
     }
 
     /// Assemble a card with its engine-authored action manifest and initial `$state`.
@@ -61,7 +64,18 @@ impl GeneratedUiCard {
         actions: Vec<GeneratedUiActionDeclaration>,
         state: GeneratedUiStateSnapshot,
     ) -> Result<Self> {
-        todo!()
+        let card = Self {
+            protocol_version: GENERATED_UI_WIRE_VERSION,
+            catalog: GeneratedUiCatalog::LensAtomKit,
+            catalog_version: GeneratedUiCatalogVersion::lens_atom_kit(),
+            card_id,
+            fallback_text: tree.root().fallback_text.clone(),
+            tree,
+            actions,
+            state,
+        };
+        card.validate()?;
+        Ok(card)
     }
 
     /// The same card, authored for an app's catalog at its declared semver.
@@ -71,7 +85,9 @@ impl GeneratedUiCard {
         catalog: GeneratedUiCatalog,
         catalog_version: GeneratedUiCatalogVersion,
     ) -> Self {
-        todo!()
+        self.catalog = catalog;
+        self.catalog_version = catalog_version;
+        self
     }
 
     /// Attach a manifest and `$state` to an already-valid card. The card
@@ -81,11 +97,14 @@ impl GeneratedUiCard {
         actions: Vec<GeneratedUiActionDeclaration>,
         state: GeneratedUiStateSnapshot,
     ) -> Result<Self> {
-        todo!()
+        self.actions = actions;
+        self.state = state;
+        self.validate()?;
+        Ok(self)
     }
 
     pub fn render(&self) -> Result<GeneratedUiRender> {
-        todo!()
+        self.render_for_surface(&GeneratedUiSurfaceCapabilities::all_atom_kit())
     }
 
     /// Lowers the card for `surface` in one pass (ARCH-0048 G3): every atom
@@ -99,7 +118,71 @@ impl GeneratedUiCard {
         &self,
         surface: &GeneratedUiSurfaceCapabilities,
     ) -> Result<GeneratedUiRender> {
-        todo!()
+        let root = self.tree.root();
+        let stripped_controls = self.unsupported_result_set_controls(surface);
+        let mut nodes = Vec::new();
+        let mut stack = vec![(root, None::<LensAtomId>)];
+
+        while let Some((node, parent)) = stack.pop() {
+            let child_refs = node
+                .children
+                .iter()
+                .map(|child| child.id.clone())
+                .collect::<Vec<_>>();
+            let stripped = stripped_controls.contains(node.id.as_str());
+            let supported = !stripped && surface.supports_atom(&node.atom, &self.state);
+            let backed = supported || !(stripped || matches!(node.atom, LensAtom::ResultSet(_)));
+            nodes.push(GeneratedUiNode {
+                id: node.id.clone(),
+                parent,
+                atom: if supported {
+                    node.atom.clone()
+                } else {
+                    fallback_text_atom(&node.fallback_text)
+                },
+                fallback_text: node.fallback_text.clone(),
+                bindings: if backed {
+                    node.bindings.clone()
+                } else {
+                    Vec::new()
+                },
+                state_bindings: if supported {
+                    node.state_bindings.clone()
+                } else {
+                    Vec::new()
+                },
+                child_refs,
+            });
+
+            for child in node.children.iter().rev() {
+                stack.push((child, Some(node.id.clone())));
+            }
+        }
+
+        // An element the surface still draws keeps its action's declaration; a
+        // lowered one became text, which carries no action.
+        let offered = nodes
+            .iter()
+            .filter(|node| node.atom.action().is_some())
+            .map(|node| node.id.as_str().to_owned())
+            .collect::<HashSet<_>>();
+        let actions = self
+            .actions
+            .iter()
+            .filter(|declaration| offered.contains(declaration.element_id.as_str()))
+            .cloned()
+            .collect();
+
+        GeneratedUiRender::interactive(
+            self.card_id.clone(),
+            surface.catalog.clone(),
+            surface.catalog_version.clone(),
+            root.id.clone(),
+            nodes,
+            actions,
+            self.state.clone(),
+            GeneratedUiCardLifecycle::initial(),
+        )
     }
 
     /// The elements of the controls whose actions a result set `surface`
@@ -108,11 +191,25 @@ impl GeneratedUiCard {
         &self,
         surface: &GeneratedUiSurfaceCapabilities,
     ) -> HashSet<&str> {
-        todo!()
+        let mut lowered_actions = HashSet::new();
+        let mut stack = vec![self.tree.root()];
+        while let Some(node) = stack.pop() {
+            if let Some(result_set) = node.atom.result_set_payload()
+                && !surface.supports_atom(&node.atom, &self.state)
+            {
+                lowered_actions.extend(result_set.action_bar.iter().map(|id| id.as_str()));
+            }
+            stack.extend(node.children.iter());
+        }
+        self.actions
+            .iter()
+            .filter(|declaration| lowered_actions.contains(declaration.action_id.as_str()))
+            .map(|declaration| declaration.element_id.as_str())
+            .collect()
     }
 
     pub fn segments(&self) -> Result<Vec<GeneratedUiSegment>> {
-        todo!()
+        Ok(self.render()?.segments())
     }
 
     /// The card's stream for `surface`, framed in the stream profile the
@@ -121,36 +218,195 @@ impl GeneratedUiCard {
         &self,
         surface: &GeneratedUiSurfaceCapabilities,
     ) -> Result<Vec<GeneratedUiSegment>> {
-        todo!()
+        Ok(self
+            .render_for_surface(surface)?
+            .segments_for_profile(surface.stream))
     }
 
+    /// The card's stream as JSON lines, one per segment.
     pub fn json_lines(&self) -> Result<Vec<String>> {
-        todo!()
+        self.segments()?
+            .iter()
+            .map(GeneratedUiSegment::to_json_line)
+            .collect()
     }
 
+    /// The card's stream for `surface` as JSON lines, one per segment.
     pub fn json_lines_for_surface(
         &self,
         surface: &GeneratedUiSurfaceCapabilities,
     ) -> Result<Vec<String>> {
-        todo!()
+        self.segments_for_surface(surface)?
+            .iter()
+            .map(GeneratedUiSegment::to_json_line)
+            .collect()
     }
 
     /// Surface the stale-card decision to a shell loader. A decoded card body always
     /// stays mountable; only the returned action says whether regeneration is owed.
     #[must_use]
     pub const fn load_action(&self) -> LensLoadAction {
-        todo!()
+        lens_load_action(self.tree.version_stamp(), LensVersionStamp::current())
     }
 
     fn validate(&self) -> Result<()> {
-        todo!()
+        if self.protocol_version != GENERATED_UI_WIRE_VERSION {
+            return Err(Error::InvalidConfig(format!(
+                "unsupported generated-ui wire version {}",
+                self.protocol_version
+            )));
+        }
+        validate_required_lens_text("generated-ui card fallbackText", &self.fallback_text)?;
+        self.tree.validate()?;
+        validate_generated_ui_interactivity(
+            &LensElementRef::collect_tree(self.tree.root()),
+            &self.actions,
+            &self.state,
+        )
     }
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiCard {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
-        D: Deserializer<'de>, {
-        todo!()
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct GeneratedUiCardWire {
+            protocol_version: u16,
+            catalog: GeneratedUiCatalog,
+            #[serde(default)]
+            catalog_version: Option<GeneratedUiCatalogVersion>,
+            card_id: LensRenderId,
+            #[serde(default)]
+            fallback_text: Option<LensText>,
+            #[serde(default)]
+            tree: Option<GeneratedLens>,
+            #[serde(default)]
+            prebuilt: Option<GeneratedUiPrebuilt>,
+            #[serde(default)]
+            actions: Vec<GeneratedUiActionDeclaration>,
+            #[serde(rename = "$state", default)]
+            state: GeneratedUiStateSnapshot,
+        }
+
+        let wire = GeneratedUiCardWire::deserialize(deserializer)?;
+        let tree = match (wire.tree, wire.prebuilt) {
+            (Some(tree), None) => tree,
+            (None, Some(prebuilt)) => {
+                let root = prebuilt.expand().map_err(de::Error::custom)?;
+                GeneratedLens::new(root).map_err(de::Error::custom)?
+            }
+            (Some(_), Some(_)) => {
+                return Err(de::Error::custom(
+                    "generated-ui card must contain either tree or prebuilt, not both",
+                ));
+            }
+            (None, None) => {
+                return Err(de::Error::custom(
+                    "generated-ui card must contain tree or prebuilt",
+                ));
+            }
+        };
+        let catalog_version = catalog_version_or_kit(&wire.catalog, wire.catalog_version)
+            .map_err(de::Error::custom)?;
+        let card = Self {
+            protocol_version: wire.protocol_version,
+            catalog: wire.catalog,
+            catalog_version,
+            card_id: wire.card_id,
+            fallback_text: wire
+                .fallback_text
+                .unwrap_or_else(|| tree.root().fallback_text.clone()),
+            tree,
+            actions: wire.actions,
+            state: wire.state,
+        };
+        card.validate().map_err(de::Error::custom)?;
+        Ok(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::atom::{CollectionAtom, ThrobberAtom};
+    use super::super::GeneratedUiPrimitive;
+    use serde_json::json;
+
+    fn id(value: &str) -> LensAtomId {
+        LensAtomId::new(value).expect("a node id")
+    }
+
+    fn text(value: &str) -> LensText {
+        LensText::new(value).expect("a lens text")
+    }
+
+    #[test]
+    fn prebuilt_shorthand_expands_server_side_into_tree() {
+        let card: GeneratedUiCard = serde_json::from_value(json!({
+            "protocolVersion": GENERATED_UI_WIRE_VERSION,
+            "catalog": "lens_atom_kit",
+            "cardId": "summary-card",
+            "prebuilt": {"name": "summary_card", "props": {
+                "title": "Consent summary",
+                "body": "Approve one send.",
+                "details": [{"label": "principal", "value": "user:one"}, {"label": "scope", "value": "just_once"}]
+            }}
+        }))
+        .expect("prebuilt shorthand decodes");
+        let value = serde_json::to_value(&card).unwrap();
+        assert!(value.get("tree").is_some(), "the shorthand writes as the tree");
+        assert!(value.get("prebuilt").is_none(), "prebuilt names never reach the client wire");
+        let render = card.render().unwrap();
+        let primitives = render.nodes.iter().map(|node| node.atom.primitive()).collect::<Vec<_>>();
+        assert_eq!(
+            primitives,
+            [GeneratedUiPrimitive::Sheet, GeneratedUiPrimitive::TextBlock, GeneratedUiPrimitive::MetaLine, GeneratedUiPrimitive::MetaLine]
+        );
+        assert_eq!(
+            render.nodes[0].child_refs,
+            [id("summary-card-body"), id("summary-card-detail-0"), id("summary-card-detail-1")]
+        );
+    }
+
+    #[test]
+    fn card_refuses_no_tree_and_app_catalog_without_version() {
+        let neither = serde_json::from_value::<GeneratedUiCard>(json!({
+            "protocolVersion": GENERATED_UI_WIRE_VERSION, "catalog": "lens_atom_kit", "cardId": "c"
+        }));
+        assert!(neither.unwrap_err().to_string().contains("must contain tree or prebuilt"));
+        let app_without_version = serde_json::from_value::<GeneratedUiCard>(json!({
+            "protocolVersion": GENERATED_UI_WIRE_VERSION, "catalog": "acme_cards", "cardId": "c",
+            "prebuilt": {"name": "summary_card", "props": {"title": "t", "body": "b"}}
+        }));
+        assert!(app_without_version.unwrap_err().to_string().contains("must declare its catalogVersion"));
+    }
+
+    #[test]
+    fn text_only_surface_lowers_every_atom_to_its_fallback_text() {
+        let mut root = LensNode::with_fallback_text(
+            id("root"),
+            LensAtom::Sheet(CollectionAtom { title: text("Unsupported root"), rows: Vec::new() }),
+            text("Unsupported root"),
+        );
+        root.children.push(LensNode::with_fallback_text(
+            id("busy"),
+            LensAtom::Throbber(ThrobberAtom { label: text("loading") }),
+            text("Busy fallback"),
+        ));
+        let card = GeneratedUiCard::card(LensRenderId::new("degrade-card").unwrap(), root).unwrap();
+        let surface = GeneratedUiSurfaceCapabilities::text_only();
+        let render = card.render_for_surface(&surface).unwrap();
+        assert!(render.nodes.iter().all(|node| node.atom.primitive() == GeneratedUiPrimitive::TextBlock));
+        assert_eq!(render.nodes[0].child_refs, [id("busy")]);
+        assert_eq!(render.nodes[0].fallback_text.as_str(), "Unsupported root");
+        assert_eq!(render.nodes[1].atom.default_fallback_text().as_str(), "Busy fallback");
+        let segments = card.segments_for_surface(&surface).unwrap();
+        assert_eq!(GeneratedUiRender::from_segments(&segments).unwrap(), render);
+        let lines = card.json_lines_for_surface(&surface).unwrap();
+        assert_eq!(lines.len(), segments.len());
+        assert!(lines.iter().all(|line| !line.contains('\n')));
     }
 }
