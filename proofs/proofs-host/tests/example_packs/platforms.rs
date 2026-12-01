@@ -196,6 +196,8 @@ impl CompiledBody for PlatformsBody {
         let chosen = view.get(&identity_key(cx)).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<Choice>().ok());
         let Some(Choice { platform }) = chosen else { return Err(Refusal::new(words::NO_IDENTITY, format!("no platform is chosen here: call {} first", verbs::CHOOSE))) };
         let to = PortCall::new(port::PLATFORM, port::ENCODE).filled_by(platform);
+        // A quote answers with the words it quoted: a write's answer is kept by the Gate, here with a row's words.
+        let quoted = (name == &verbs::QUOTE_PAGE).then(|| text.clone());
         let encoded: Encoded = match core.call_port(&to, &encode(&EncodeRequest { text }), bound.as_ref()) {
             PortAnswer::Answered(bytes) => read(&bytes, "the filler's answer")?,
             // The filler's act waits for an ask: this act waits on it, and this body runs again when it is decided.
@@ -205,7 +207,8 @@ impl CompiledBody for PlatformsBody {
         };
         let sent = Sent { platform: encoded.platform, frame_bytes: encoded.frame.len() as u64 };
         let row = Draft::in_form(RowKey::by_id(kinds::SENT, cx.act), kinds::SENT, cx.place, &sent).map_err(|_| unreadable("the sent row"))?;
-        Ok(Answer { output: encode(&sent), batch: Batch::new().put(row), ..Answer::default() })
+        let output = quoted.map_or_else(|| encode(&sent), |words| encode(&(&sent, words)));
+        Ok(Answer { output, batch: Batch::new().put(row), ..Answer::default() })
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

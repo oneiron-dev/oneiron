@@ -77,6 +77,7 @@ mod tests_round3;
 pub use hands::HandedValue;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use held::owed_by_a_redaction;
+pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
 pub use waiting::{WaitingAct, read_waiting, waiting_key};
 

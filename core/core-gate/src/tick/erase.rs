@@ -218,6 +218,15 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     if !kept.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;
     }
+    // The audit's H14: the hooks' notes and the kept answer of every act that READ a row this erase reached leave
+    // too, found by the erased keys their measurement rows name, in a commit of its own before the compaction.
+    let now = gate.store.snapshot();
+    let reached: Vec<RowKey> = core_memory::erase_case(&now, &asked).map(|(_, case)| case.reach.into_iter().collect()).unwrap_or_default();
+    let read = crate::call::drop_kept_of_rows_read(&now, &[std::slice::from_ref(&asked), &reached[..]].concat());
+    drop(now);
+    if !read.is_empty() {
+        land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(read), times)?;
+    }
     // The log is compacted BEFORE a refused drop is answered: this erase's old carriers leave at this tick, also
     // while an act bound to another row will not drop. The sweep is not written done until every drop landed.
     if stage == S::ErasedSweepOwed {

@@ -17,10 +17,10 @@ use proofs_host::{Build, Vault};
 
 const WORDS: &[u8] = b"zebra-quartz";
 
-/// A rooted vault whose member Bea chose `first` as her platform. `relay`: her platform hands the text on to a
-/// second platform and waits on it; the platform that is reached last is a SEND, held for the Owner.
-fn vault(relay: bool) -> (Vault, proofs_host::LetIn) {
-    let (first, first_body) = filler("platform-a", if relay { Encodes::RelayingTo("platform-b") } else { Encodes::Sending });
+/// A rooted vault whose member Bea chose `platform-a`, whose entry is what `first` says: a SEND (held for the
+/// Owner), a relay that hands the text on to `platform-b` (a send) and waits on it, or a read.
+fn vault(first: Encodes) -> (Vault, proofs_host::LetIn) {
+    let (first, first_body) = filler("platform-a", first);
     let (last, last_body) = filler("platform-b", Encodes::Sending);
     let build = Build::default().with_pack(platforms::declaration(), platforms::body()).with_pack(first.clone(), first_body).with_pack(last.clone(), last_body).with_pack(library::declaration(), library::body());
     let mut vault = Vault::open(build);
@@ -57,7 +57,7 @@ fn kept_by_the_gate(vault: &mut Vault) -> Vec<String> {
 /// page that STANDS is untouched by the erase of another page, and is sent after the yes, once.
 #[test]
 fn the_words_of_an_erased_page_leave_the_held_act_of_a_body_that_named_no_row() {
-    let (mut vault, bea) = vault(false);
+    let (mut vault, bea) = vault(Encodes::Sending);
     let _stands = quote_held(&mut vault, &bea, "the heron stands");
     let page = quote_held(&mut vault, &bea, "the owl said zebra-quartz");
     assert!(vault.tables_holding(WORDS).iter().any(|table| table.starts_with("gate.held")), "the held fill keeps its request, the page's words");
@@ -82,7 +82,7 @@ fn the_words_of_an_erased_page_leave_the_held_act_of_a_body_that_named_no_row() 
 /// is gone and its ask is withdrawn; a yes to whatever still asks reaches no platform.
 #[test]
 fn a_redaction_of_a_page_ends_the_held_act_that_read_it_and_takes_its_kept_request_before_any_yes() {
-    let (mut vault, bea) = vault(false);
+    let (mut vault, bea) = vault(Encodes::Sending);
     let page = quote_held(&mut vault, &bea, "the owl said zebra-quartz");
     redact(&mut vault, page);
     let (swept, _) = vault.ticks_and_refusals(8);
@@ -102,7 +102,7 @@ fn a_redaction_of_a_page_ends_the_held_act_that_read_it_and_takes_its_kept_reque
 /// platform was reached.
 #[test]
 fn the_words_of_an_erased_page_leave_a_waiting_act_and_the_held_act_two_calls_below_the_body_that_read_it() {
-    let (mut vault, bea) = vault(true);
+    let (mut vault, bea) = vault(Encodes::RelayingTo("platform-b"));
     let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
     let answer = vault.call_as(&bea.key, verbs::QUOTE_PAGE, &page, home());
     let kept = kept_by_the_gate(&mut vault);
@@ -116,4 +116,27 @@ fn the_words_of_an_erased_page_leave_a_waiting_act_and_the_held_act_two_calls_be
     assert!(vault.open_asks().is_empty(), "and no ask is left open for a send of them");
     vault.confirm_every_open_ask();
     assert!(vault.rows_of::<u64>(&table_encoded("platform-b")).is_empty(), "no platform was reached");
+}
+
+/// The audit's H14, what the Gate keeps of an act that is DONE: a write's answer is kept for a repeat of its call
+/// (`gate.call`). Bea's quote of a page is done at once (her platform's entry is a read) and answers with the
+/// words it quoted. The Owner erases the page: after the ticks no table holds the words, and the row of the call
+/// is still there, so a repeat starts no second act.
+#[test]
+fn the_kept_answer_of_a_write_that_read_an_erased_page_leaves_with_the_erase() {
+    let (mut vault, bea) = vault(Encodes::Reading);
+    let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
+    let done = vault.call_as(&bea.key, verbs::QUOTE_PAGE, &page, home());
+    assert!(matches!(done, CallAnswer::Done { .. }), "the quote is done at once: {done:?}");
+    assert!(vault.tables_holding(WORDS).iter().any(|table| table.starts_with("gate.call")), "the answer kept for a repeat holds the page's words");
+    vault.reopen();
+    let calls_before = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_CALL).count();
+    vault.reopen();
+    vault.erase_confirmed(&record_key(RecordId(page)), home());
+    vault.ticks_and_refusals(8);
+    let kept = vault.tables_holding(WORDS);
+    let calls_after = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_CALL).count();
+    vault.reopen();
+    assert_eq!(kept, Vec::<String>::new(), "no table keeps the erased page's words");
+    assert!(calls_after >= calls_before, "the keys of the calls stay: only the kept answer left");
 }
