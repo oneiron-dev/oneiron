@@ -1,8 +1,8 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.37 s | `cargo test -p core-memory`: 4.78 s | 11,943 lines of Rust
+`cargo check -p core-memory` after a warm one-line edit: 0.70 s | `cargo test -p core-memory`: 8.24 s | 11,978 lines of Rust
 
-(`tools/crate_seconds.sh core-memory` at the last code commit of the second mend, on the builders' host at 5 jobs, beside other builders. Before it: 0.55 s, 6.00 s, 11,450 lines; the host's load moves the seconds more than the change does.)
+(`tools/crate_seconds.sh core-memory` at the last code commit of the second mend, on the builders' host at 5 jobs, beside other builders. Two commits earlier in the same run, at 11,943 lines: 0.37 s and 4.78 s; the host's load moves the seconds more than the change does. Before the run: 0.55 s, 6.00 s, 11,450 lines.)
 
 ## Second core wave: the second mend, after the reading of the first
 
@@ -17,7 +17,7 @@ One line per point: `id | kind | weight | one line`. It changes cw2r-1, cw2r-2, 
 - cw2s-7 | CHOICE | medium | A delete's mark AND an erase's mark keep the NAME of their row's kind (`Mark::kept_kind`), filled in one place (`marks::mark_draft`: as the mark says, else from the row while it stands, else from the mark it replaces). The walk of an erase reads it for a row that is gone: both orders of a delete's and an erase's mark, and the erase heard again (it is walked each time a later form of its mark arrives), end with the same rows. Every kind of the row's table counts only where no kind was kept. It replaces cw2r-1's "its mark keeps none".
 - cw2s-8 | TRIAL | medium | TRIAL[seam-T16], one more place: a body of Memory is positional, so the new field is the LAST of `Mark::Deleted` and of `Mark::Erased` and has a reader (`marks::kind_if_kept`) that takes the end of the bytes as "not kept". A mark written before the field reads; a mark with no kind is written as the same bytes. A `Mark` is nested in no other stored value. When Memory's bodies are stored forms with names the function goes.
 - cw2s-9 | TRIAL | medium | TRIAL[cw2-m1-memory-3]: `put_table_row` refuses a key that hangs on a key which carries an erase mark, in whatever table, found by a scan of every mark (a mark's key begins with its row's table). A table of erase marks by the row's key is left to build. `kept_out_by_a_mark` is the same question for the Gate's commit check of a bare draft.
-- cw2s-10 | CONTRACT-GAP | medium | NOT MENDED: a plain row that ARRIVES from another machine under the key of an erased row is admitted (`admit_way_in` reads the mark of the row's own key). And where a machine never held a row and holds no mark of it, the FIRST hearing of its erase still reads every kind of the table: the arriving mark carries the kind, but `erase_arrived_by` does not hand it to the walk.
+- cw2s-10 | CONTRACT-GAP | medium | NOT MENDED: a plain row that ARRIVES from another machine under the key of an erased row is admitted (`admit_way_in` reads the mark of the row's own key). MENDED in the same run: where a machine never held a row and holds no mark of it, the walk of an arriving erase reads the kind the arriving mark carries (`erase_statement_said`), so every kind of the table counts only for a mark that kept none.
 - cw2s-11 | CHOICE | light | The walk is told whose it is (`Walk::Erase(reading)`, `Walk::Delete`), also at `erased_with`: the switch TRIAL[memory-9] decides only what an erase does to a row derived before it.
 
 ## Second core wave: the mend after the second reading of the body's moves
