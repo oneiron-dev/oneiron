@@ -1,7 +1,7 @@
 # pack-persona: notes of the first build
 
 `cargo check -p pack-persona` after a one-line edit: 0.24 to 0.29 s (0.51 to 0.82 s in a later run under heavier load). `cargo test -p pack-persona`: 1.5 to 1.7 s (3.4 to 4.4 s under that load; 27 tests).
-Lines of Rust: 1,151 of code and 491 of tests (1,642 in all). Measured with `tools/crate_seconds.sh pack-persona`, three
+Lines of Rust: 1,152 of code and 491 of tests (1,643 in all). Measured with `tools/crate_seconds.sh pack-persona`, three
 times, on the builders' machine while other builds ran.
 
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
@@ -21,7 +21,7 @@ name, the card and the board's section are not built.
 | 5 | preview, a source changes, export refused as stale; a struck row in neither rendering | NOT PASSED | C1 (the preview reads the claims). The rules: `a_struck_row_is_in_neither_rendering_and_a_changed_source_is_a_new_stamp` (property) |
 | 6 | a Member's export of another Member's card waits for that Member's own yes | NOT PASSED | C1, G116 |
 | 7 | close, reopen, a tick owes nothing; a replay of an export writes no second record | NOT PASSED | C1 (no export). The door: `after_a_close_and_a_reopen_the_claim_stands_and_a_tick_owes_nothing` |
-| 8 | an erase of a source seals the card; an erase of the person reaches their preferences and cards | NOT PASSED | C1 (no card), P1 (nothing erases a pack's rows with a person) |
+| 8 | an erase of a source seals the card; an erase of the person reaches their preferences and cards | NOT PASSED | the source half: C1 (a card is written only by export, which compiles from claims a pack cannot read; no card can stand to be sealed). The person half: P1 (nothing erases a pack's rows with a person) |
 | 9 | the losses | NOT PASSED as a whole | (a) a secret leaving, both keys off: the rule `with_both_risky_keys_off_no_claim_of_the_restricted_band_or_above_enters` (property); in a preview: C1. (b) a Member cannot set either key, the Owner can: PASSED, `a_member_cannot_set_either_risky_key_and_the_owner_can` (the member holds `setting.set` and changes a normal key; both risky keys refuse `setting.risky_needs_owner`, naming the key). (c) money: the pack declares no port and no request and calls no verb. (d) the owner locked out: PASSED for the default, `with_no_name_or_no_reserve_the_standing_block_is_empty_and_refuses_no_turn`; a named block's cut is the property `a_reserve_larger_than_the_session_is_cut_to_it` and `whole_claims_are_cut_from_the_end_until_the_block_fits`; in a vault: C1 |
 
 The four doors every pack owes: installed and used with no step by hand
@@ -53,7 +53,7 @@ Also: `a_language_tag_past_its_bound_is_refused_and_writes_nothing`, `a_standing
 
 | Piece (brief, section 3) | Old lines | New lines | State |
 | --- | --- | --- | --- |
-| The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 571 (`lib.rs` 119, `declaration.rs` 107, `forms.rs` 345, of which the board's forms spelt again 85) | DONE |
+| The declaration (REWRITE): `PS/types.rs`, `mod.rs`, `setting_keys.rs`, `tables.rs`, `codec.rs` | 288 | 572 (`lib.rs` 119, `declaration.rs` 108, `forms.rs` 345, of which the board's forms spelt again 85) | DONE |
 | The standing block (PORT): `PS/standing.rs`, server `context_board/standing.rs` | 734 | 44 (`standing.rs`) + 18 (compile body) + the shared writes | PART: the writes, the rules, "no name or no reserve: no block"; the compile of a named block waits for C1 |
 | The card's clamp, strikes and stamp (PORT): `PS/compile.rs` | 782 | 159 (`card.rs`, with the renderings below) | PART: the rules; the read of the candidates waits for C1 |
 | Preview, export, renderings (PORT): `PS/export.rs`, `export_omit.rs`, `copy.rs` | 839 | (in `card.rs`) | PART: the renderings, the copy line, the stale hint; the verbs wait for C1 |
