@@ -38,6 +38,13 @@ fn a_member_calls_generate_for_a_role_bound_to_two_offers_of_two_fillers_the_fir
     // Who served is named with no route: the answer holds no host and no path of a provider.
     let bytes = postcard::to_allocvec(&answered).expect("plain data");
     assert!(!bytes.windows(11).any(|window| window == b"example.com") && !bytes.windows(3).any(|window| window == b"/v1"), "the answer names a route");
+    // The stored receipts: each attempt is an act of its own under the walk's, with a receipt of its own. NO receipt
+    // names an offer, the one served or the one passed over: a receipt carries a word and no record of a pack's, and
+    // the names are in the answer (the rest of need G114).
+    let receipts: Vec<core_gate::types::Receipt> = rows_in_form(&mut vault, &Name::new("gate.receipt"));
+    let attempts: Vec<_> = receipts.iter().filter(|stored| stored.verb == verbs::ATTEMPT_FREE && stored.end == core_gate::types::ReceiptEnd::Applied).collect();
+    assert_eq!(attempts.len(), 2, "one receipt for each attempt: {receipts:?}");
+    assert!(attempts.iter().all(|stored| stored.outer == Some(receipt.call) && stored.word.is_none()), "each attempt's receipt names the walk as its outer act and ends in no word: {attempts:?}");
 }
 
 // Sentence 2.
@@ -215,6 +222,18 @@ fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_o
     assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("gate.")), "the kept twin's words are in the Gate's kept answers and nowhere else: {holding:?}");
     let request = vault.tables_holding(REQUEST_WORDS.as_bytes());
     assert!(request.iter().all(|table| !table.starts_with("model.")), "a row of this pack holds the request: {request:?}");
+    // The erase of a row the call was served from (the offer's row), with the core's own verb and the Owner's confirm.
+    let (offer_row, _) = vault.stored_rows().into_iter().find(|(key, _)| key.table == kinds::OFFER).expect("the offer's row");
+    vault.reopen();
+    vault.erase(&offer_row, home());
+    assert!(!vault.stored_rows().iter().any(|(key, _)| key == &offer_row), "the row is erased");
+    let after = vault.tables_holding(ANSWER_WORDS.as_bytes());
+    assert!(after.iter().all(|table| table.starts_with("gate.")), "a row of this pack holds the answer after the erase: {after:?}");
+    // NOT the sentence in full: the Gate's kept answers of the call on the record are bound to no row the call was
+    // served from, and the erase leaves them.
+    assert_eq!(after, holding, "what the erase leaves of the kept twin: the Gate's kept answers, as before it");
+    let request = vault.tables_holding(REQUEST_WORDS.as_bytes());
+    assert!(request.iter().all(|table| !table.starts_with("model.")), "a row of this pack holds the request after the erase: {request:?}");
 }
 
 // Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. PART: the person with
