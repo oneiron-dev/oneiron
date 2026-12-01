@@ -113,8 +113,9 @@ pub mod receipts {
 /// The words a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// A keep with no reference the vault holds, or a release that does not rest on the word of the one it is
-    /// owed to.
+    /// A keep with no reference the vault holds (or with a row of this pack's own kinds, or by an agent), or a
+    /// release, or a replacement that changes who owes, to whom or how strongly, that does not rest on the word of
+    /// the one the promise is owed to.
     pub const NO_EVIDENCE: Name = Name::new("commitments.no_evidence");
     /// A text longer than `commitments.text_max`.
     pub const TEXT_TOO_LONG: Name = Name::new("commitments.text_too_long");
@@ -126,7 +127,9 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("commitments.input_unreadable");
     /// No promise (or occurrence, or due record) with that id at the call's place.
     pub const NO_SUCH_PROMISE: Name = Name::new("commitments.no_such_promise");
-    /// The promise's state does not allow this move (a closed promise is not opened, kept or replaced again).
+    /// The promise's state does not allow this move (a closed promise is not opened, kept or replaced again; a
+    /// replacement is made open by a person or the agent who owes it; a promise not yet open is released by its
+    /// maker, the one it would be owed to or, a proposal, a person).
     pub const NOT_OPEN: Name = Name::new("commitments.not_open");
     /// A calendar rule: the core has no one place for dates that expands one.
     pub const CALENDAR_RULE_NOT_BUILT: Name = Name::new("commitments.calendar_rule_not_built");

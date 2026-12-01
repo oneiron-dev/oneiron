@@ -141,6 +141,8 @@ pub struct Promise {
 
 /// `commitments.make`. `born_from`: the rows the promise's words came from (a turn); an erase of one of them
 /// takes the promise and everything of it. `extracted`: found by extraction, so a proposal, not the person's word.
+/// The flag only adds: what an agent or a writer from outside states about what ANOTHER owes is a proposal without
+/// it. `promise.stated` not yet open is taken only for a proposal or for the draft of a signing document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MakeArgs {
     pub promise: Promise,
@@ -171,7 +173,8 @@ pub struct Moved {
     pub task: Option<Id>,
 }
 
-/// `commitments.replace`: the promise `promise` is replaced by `with`.
+/// `commitments.replace`: the open promise `promise` is replaced by `with`, which is made open and keeps the
+/// obligor, the counterpart and the strength; a replacement that changes one of them is the counterpart's own call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaceArgs {
     pub promise: Id,
@@ -185,7 +188,8 @@ pub struct Replaced {
     pub occurrence: Option<Id>,
 }
 
-/// `commitments.keep`: the occurrence was kept, and `reference` is a row the vault holds that shows it.
+/// `commitments.keep`: the occurrence was kept, and `reference` is a row the vault holds that shows it: a row of
+/// none of this pack's kinds. A person's call; an agent's closes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeepArgs {
     pub promise: Id,
@@ -195,7 +199,8 @@ pub struct KeepArgs {
 
 /// `commitments.release`: the promise is released. An OPEN promise is released by the call of the one it is owed
 /// to, or by a call that names their `word`: a record of Memory's that they wrote and whose field
-/// [`crate::FIELD_RELEASES`] holds this promise's id. A promise not yet open was never in force: it needs no word.
+/// [`crate::FIELD_RELEASES`] holds this promise's id. A promise not yet open was never in force: it needs no word,
+/// and is released by the one who made it or the one it would be owed to (a proposal: by a person).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseArgs {
     pub promise: Id,
