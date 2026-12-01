@@ -8,6 +8,9 @@ use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod accepted_keys;
+mod deep_value;
+mod projection_at_open;
 mod rooting_batch;
 mod row_act;
 mod row_making;

@@ -52,6 +52,10 @@ pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
+mod hook_enqueue_tests;
+#[cfg(test)]
+mod hook_reach_tests;
+#[cfg(test)]
 mod logged_read_tests;
 #[cfg(test)]
 mod tests;
@@ -1313,7 +1317,13 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // The check reads the store too (join C): the kind of a row that is already there, so that a
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
     let seen = gate.store.snapshot();
-    if let Err(r) = commit::check_side_rows_over(&seen, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key)) {
+    // The place the power was judged at; for a pack's own job at the vault's level, judged for the whole vault, the places its act read.
+    let read_at: Vec<Place> = std::iter::once(place).chain(out.served.iter().map(|served| served.place)).collect();
+    let within = match &judged.power.reach {
+        core_grant::Reach::Vault => commit::Within::Read(&read_at),
+        core_grant::Reach::At(judged_at) => commit::Within::Judged(judged_at),
+    };
+    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if !judged.verb.is_write() && !out.outside.is_empty() {
@@ -1334,7 +1344,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.
-    let output = hooks::after(gate, judged, &f.input, out.output, &mut notes);
+    let (output, hook_work) = hooks::after(gate, judged, &f.input, out.output, &mut notes);
     // Card T13: what the hooks added is kept on the act's measurement row, beside its receipt (`measurement`).
     // TRIAL[gate-g6-7]: a refusal at the write keeps the notes of the hooks before the verb only, and an act held for an ask keeps none.
 
@@ -1357,6 +1367,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
+    // Needs G177 and BUDGET-N2: the calls the hooks after the verb enqueued, as work of their own packs, in this act's commit.
+    let armed = armed.and(work::batch_of_hooks(gate, &read, f, judged, &hook_work, times, &mut notes));
     let served = match served_to_the_try(gate, &read, f, &out.served, times) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),

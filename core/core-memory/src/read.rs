@@ -150,8 +150,7 @@ pub fn claims_about(view: &dyn View, scope: &ScopeValue, subject: EntityId) -> V
             if !shows(view, scope, &key, &row) {
                 return None;
             }
-            let id = core_base::fingerprint::Id::from_stored(k.get(33..)?)?;
-            Some((ClaimId(id), row.body::<ClaimBody>()?))
+            Some((core_rows::memory::claim_of_key(&key)?.1, row.body::<ClaimBody>()?))
         })
         .collect()
 }
