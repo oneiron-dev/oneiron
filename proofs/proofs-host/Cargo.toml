@@ -8,6 +8,10 @@ publish.workspace = true
 [package.metadata.order]
 layer = "proof"
 
+# The library holds no test of its own (they are in `tests/`): no empty test program is linked after every change.
+[lib]
+test = false
+
 [dependencies]
 host-node = { workspace = true }
 proofs-harness = { workspace = true }
