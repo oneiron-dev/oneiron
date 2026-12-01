@@ -2309,6 +2309,7 @@ dependencies = [
 name = "pack-typed-judgments"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack-api",
  "postcard",
  "proofs-host",

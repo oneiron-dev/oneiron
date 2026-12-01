@@ -19,5 +19,6 @@ postcard = { workspace = true }
 # The tests: pure parts and the declaration in `src/tests.rs`; the pack in a real, rooted vault through the base host
 # in `tests/typed_judgments/` (one binary), with the set-up of `proofs-host`.
 [dev-dependencies]
+core-gate = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

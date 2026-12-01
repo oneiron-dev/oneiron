@@ -1,1 +1,350 @@
-//! The pure parts and the declaration.
+//! The pure parts and the declaration. Each ported rule of an old file is a case here; the numbered fix comments of
+//! the old files are properties.
+
+use crate::declaration::{FIT_PAIRS_ENOUGH, declaration};
+use crate::fit::{self, Point};
+use crate::forms::{AnswerRoute, LabelledAnswer};
+use crate::model_forms::{CallAnswered, Finish, Locality, Part, ServedBy};
+use crate::rung_read::{RuleRow, read_rules, read_scores};
+use crate::state::{cut_text, fit_reserve_state};
+use crate::tournament::{chunks, round_sizes, tournament};
+use crate::values::*;
+use crate::walk::{AbstainWhy, Clock, Policy, Read, Reader, RungAnswer, walk};
+use crate::{keys, verbs};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Moment;
+use proptest::prelude::*;
+use std::collections::VecDeque;
+
+const T: Purpose = Purpose::new("judge.test");
+
+fn question(contract: AnswerContract) -> DecisionQuestion {
+    DecisionQuestion {
+        name: "example.question.is_spam".into(),
+        version: 1,
+        text: "Is this message unwanted?".into(),
+        class: DecisionClass::Triage,
+        contract,
+        accept_type: false,
+    }
+}
+
+fn pin(rung: Rung) -> ProviderPin {
+    ProviderPin { rung, model: format!("stand-in-model-{rung:?}"), version: "1".into() }
+}
+
+fn said(rung: Rung, answer: DecisionAnswer, chance: u16) -> Read {
+    Read::Answer(RungAnswer { answer, chance_permille: Some(chance), pin: pin(rung), think_more_permille: None, ask_up_permille: None })
+}
+
+/// Rungs that answer from a script, in the order they are read; every rung of `seated` takes the question.
+struct Script {
+    seated: Vec<Rung>,
+    reads: VecDeque<Read>,
+    asked: Vec<Rung>,
+    time_left: bool,
+}
+
+impl Reader for Script {
+    fn takes(&self, rung: Rung, _: &DecisionQuestion) -> bool {
+        self.seated.contains(&rung)
+    }
+    fn read(&mut self, rung: Rung, _: &DecisionQuestion) -> Read {
+        self.asked.push(rung);
+        self.reads.pop_front().expect("a scripted read")
+    }
+    fn may_start(&self) -> bool {
+        self.time_left
+    }
+}
+
+fn policy() -> Policy {
+    Policy { band: DecisionBand::default(), more_thought_permille: 277, ask_up_permille: 900, one_way: false }
+}
+
+const LIST: [Rung; 5] = [Rung::Rule, Rung::Head, Rung::DecisionWire, Rung::LabelRead, Rung::Large];
+
+fn script(seated: &[Rung], reads: Vec<Read>) -> Script {
+    Script { seated: seated.to_vec(), reads: reads.into(), asked: Vec::new(), time_left: true }
+}
+
+#[test]
+fn the_declaration_names_every_key_of_the_brief_and_marks_none_risky() {
+    let d = declaration();
+    assert_eq!(d.keys.len(), 15);
+    assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal));
+    assert!(d.keys.iter().any(|k| k.name == keys::FIT_USE));
+    let run = d.verbs.iter().find(|v| v.name == verbs::FIT_RUN).expect("the job's verb");
+    let reversible = core_pack_api::Access::Write { class: core_pack_api::decls::checkin::classes::REVERSIBLE_WORK, undo: core_pack_api::Undo::Unstated };
+    assert_eq!(run.access, reversible);
+    assert!(run.money.is_none(), "no verb of this pack declares money");
+    assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
+}
+
+#[test]
+fn a_clear_first_answer_stands_and_no_rung_above_is_read() {
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 920)]);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!((w.answer, w.answered, w.reasoning), (DecisionAnswer::Noul(true), Some(Rung::DecisionWire), Reasoning::NotNeeded));
+    assert_eq!(s.asked, vec![Rung::DecisionWire], "an unseated rung is skipped and nothing above is read");
+}
+
+#[test]
+fn an_answer_inside_the_band_steps_up_once_and_the_stronger_answer_stands() {
+    let reads = vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 500), said(Rung::Large, DecisionAnswer::Noul(false), 400)];
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], reads);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    // The second answer is inside the band too, and is not weighed again: one step up only.
+    assert_eq!((w.answer, w.answered), (DecisionAnswer::Noul(false), Some(Rung::Large)));
+    assert_eq!(w.reasoning, Reasoning::Ran(ReasoningCause::SmallMargin));
+    assert_eq!(w.pins.len(), 2, "every read is pinned");
+}
+
+#[test]
+fn the_think_more_reading_at_its_threshold_steps_up() {
+    let first = Read::Answer(RungAnswer {
+        answer: DecisionAnswer::Noul(true),
+        chance_permille: Some(950),
+        pin: pin(Rung::Head),
+        think_more_permille: Some(277),
+        ask_up_permille: None,
+    });
+    let mut s = script(&[Rung::Head, Rung::Large], vec![first, said(Rung::Large, DecisionAnswer::Noul(true), 990)]);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!(w.reasoning, Reasoning::Ran(ReasoningCause::PairedHigh));
+    assert_eq!(w.answered, Some(Rung::Large));
+}
+
+#[test]
+fn a_rung_that_abstains_passes_the_question_on_and_all_abstaining_is_unsure() {
+    let reads = vec![said(Rung::Rule, DecisionAnswer::Abstain, 0), said(Rung::Large, DecisionAnswer::Abstain, 0)];
+    let mut s = script(&[Rung::Rule, Rung::Large], reads);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::Unsure)));
+    assert_eq!(s.asked, vec![Rung::Rule, Rung::Large]);
+}
+
+#[test]
+fn no_rung_seated_abstains_with_no_rung_fits() {
+    let mut s = script(&[], vec![]);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!(w.abstained, Some(AbstainWhy::NoRungFits));
+}
+
+#[test]
+fn a_cut_step_of_a_one_way_act_abstains_and_a_reversible_one_keeps_its_answer() {
+    for (one_way, expect) in [(true, DecisionAnswer::Abstain), (false, DecisionAnswer::Noul(true))] {
+        let first = Read::Answer(RungAnswer {
+            answer: DecisionAnswer::Noul(true),
+            chance_permille: Some(800),
+            pin: pin(Rung::DecisionWire),
+            think_more_permille: Some(500),
+            ask_up_permille: None,
+        });
+        let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![first, Read::Cut { pin: Some(pin(Rung::Large)) }]);
+        let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { one_way, ..policy() }, &mut s);
+        assert_eq!(w.answer, expect, "one way: {one_way}");
+        assert_eq!(w.stop, StopCause::Deadline);
+        assert_eq!(w.pins.len(), 2, "the cut read's pin stays, its answer is dropped");
+    }
+}
+
+#[test]
+fn a_token_cap_reads_as_no_answer_and_the_question_goes_on() {
+    let reads = vec![Read::TokenCap { pin: pin(Rung::DecisionWire) }, said(Rung::Large, DecisionAnswer::Noul(false), 90)];
+    let mut s = script(&[Rung::DecisionWire, Rung::Large], reads);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!((w.answer, w.stop), (DecisionAnswer::Noul(false), StopCause::Done));
+}
+
+#[test]
+fn the_ask_up_reading_at_its_threshold_abstains_so_the_core_asks() {
+    let first = Read::Answer(RungAnswer {
+        answer: DecisionAnswer::Noul(true),
+        chance_permille: Some(990),
+        pin: pin(Rung::Large),
+        think_more_permille: None,
+        ask_up_permille: Some(900),
+    });
+    let mut s = script(&[Rung::Large], vec![first]);
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::AskUp)));
+}
+
+#[test]
+fn the_last_quarter_of_the_time_is_the_answers() {
+    let c = Clock { started: Moment(1_000), due: Moment(2_000) };
+    assert!(c.may_start(Moment(1_749)) && !c.may_start(Moment(1_750)));
+    assert!(!c.answer_due(Moment(1_999)) && c.answer_due(Moment(2_000)));
+}
+
+fn options(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("option-{i}")).collect()
+}
+
+#[test]
+fn a_hundred_options_at_a_bound_of_sixty_four_run_as_a_tournament_with_every_read_pinned() {
+    let q = question(AnswerContract::Choice { options: options(100) });
+    assert!(chunks(&q, 64, 2));
+    assert_eq!(round_sizes(100, 64), (2, 50));
+    let mut reads = 0;
+    let mut pins = Vec::new();
+    let mut read = |q: &DecisionQuestion| {
+        reads += 1;
+        let AnswerContract::Choice { options } = &q.contract else { unreachable!() };
+        assert!(options.len() <= 64, "no read takes more than the bound");
+        said(Rung::Large, DecisionAnswer::Choice(options.last().unwrap().clone()), 700)
+    };
+    let r = tournament(&q, 64, &|| true, &mut read, &mut pins);
+    assert_eq!(reads, 3, "two chunks and a final");
+    assert_eq!(pins.len(), 3);
+    assert!(matches!(r, Read::Answer(a) if a.answer == DecisionAnswer::Choice("option-99".into())));
+}
+
+#[test]
+fn a_chunk_that_abstains_sends_no_winner_and_a_bound_under_the_chunk_minimum_does_not_take_the_question() {
+    let q = question(AnswerContract::Choice { options: options(10) });
+    assert!(!chunks(&q, 1, 2));
+    let mut n = 0;
+    let mut read = |q: &DecisionQuestion| {
+        n += 1;
+        let AnswerContract::Choice { options } = &q.contract else { unreachable!() };
+        if options.contains(&"option-0".to_string()) {
+            said(Rung::Large, DecisionAnswer::Abstain, 0)
+        } else {
+            said(Rung::Large, DecisionAnswer::Choice(options[0].clone()), 600)
+        }
+    };
+    let r = tournament(&q, 5, &|| true, &mut read, &mut Vec::new());
+    assert!(matches!(r, Read::Answer(a) if a.answer == DecisionAnswer::Choice("option-5".into())), "the one winner stands");
+}
+
+fn served() -> ServedBy {
+    ServedBy { offer: "stand-in-offer".into(), model: "stand-in-model".into(), locality: Locality::OnDevice, passed_over: vec![], cost: None, attempt: Id::of(T, &[b"attempt"]) }
+}
+
+#[test]
+fn a_score_read_names_the_model_that_served_and_a_token_cap_is_no_answer() {
+    let q = question(AnswerContract::Choice { options: options(3) });
+    let parts = vec![Part::Score { index: 0, score: 0.2 }, Part::Score { index: 2, score: 0.7 }, Part::Score { index: 9, score: 0.99 }];
+    let a = CallAnswered { parts, finish: Finish::Stop, usage: None, served: served() };
+    let Read::Answer(r) = read_scores(&q, Rung::DecisionWire, &a) else { panic!("an answer") };
+    assert_eq!((r.answer, r.chance_permille, r.pin.model.as_str()), (DecisionAnswer::Choice("option-2".into()), Some(700), "stand-in-model"));
+    let capped = CallAnswered { finish: Finish::Length, ..a };
+    assert!(matches!(read_scores(&q, Rung::DecisionWire, &capped), Read::TokenCap { .. }));
+}
+
+#[test]
+fn the_rule_rung_answers_by_name_and_version_and_abstains_on_a_question_it_does_not_know() {
+    let rules = vec![RuleRow { question: "example.question.is_spam".into(), version: 1, answer: DecisionAnswer::Noul(false), chance_permille: 990, revision: 3 }];
+    let q = question(AnswerContract::Noul);
+    assert!(matches!(read_rules(&rules, &q), Read::Answer(a) if a.answer == DecisionAnswer::Noul(false) && a.pin.version == "3"));
+    let other = DecisionQuestion { version: 2, ..q };
+    assert!(matches!(read_rules(&rules, &other), Read::Answer(a) if a.answer == DecisionAnswer::Abstain));
+}
+
+fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
+    LabelledAnswer {
+        question: "example.question.is_spam".into(),
+        version: 1,
+        answer: Id::of(T, &[b"answer", &i.to_le_bytes()]),
+        fact: Id::of(T, &[b"fact", &i.to_le_bytes()]),
+        label,
+        weight_permille: 1000,
+        chance_permille: chance,
+        route: AnswerRoute::Direct { rung: Rung::DecisionWire },
+        model: Id::of(T, &[b"model"]),
+        policy: 1,
+        yes_no: Some(true),
+    }
+}
+
+#[test]
+fn a_fit_needs_enough_labelled_answers_and_keeps_no_id_of_them() {
+    let few: Vec<_> = (0..FIT_PAIRS_ENOUGH as u32 - 1).map(|i| labelled(i, i % 2 == 0, (i * 20) as u16)).collect();
+    assert!(fit::fit_all(&few, FIT_PAIRS_ENOUGH, Moment(5)).is_empty());
+    let enough: Vec<_> = (0..200u32).map(|i| labelled(i, i % 3 != 0, (i * 5) as u16)).collect();
+    let rows = fit::fit_all(&enough, FIT_PAIRS_ENOUGH, Moment(5));
+    assert_eq!(rows.len(), 1);
+    let bytes = postcard::to_allocvec(&rows[0]).unwrap();
+    for pair in &enough {
+        for id in [pair.answer, pair.fact] {
+            assert!(!bytes.windows(32).any(|w| w == id.as_bytes()), "a fit row keeps no key of a labelled row");
+        }
+    }
+}
+
+#[test]
+fn pairs_that_share_an_answer_or_a_fact_fall_on_one_side() {
+    let mut pairs: Vec<_> = (0..40u32).map(|i| labelled(i, true, 500)).collect();
+    pairs[7].fact = pairs[3].fact;
+    pairs[9].answer = pairs[3].answer;
+    let sides = fit::fit_sides("example.question.is_spam", &pairs);
+    assert_eq!(sides[3], sides[7]);
+    assert_eq!(sides[3], sides[9]);
+}
+
+fn points() -> impl Strategy<Value = Vec<Point>> {
+    prop::collection::vec((0u16..=1000, any::<bool>(), 0u16..=1000), 0..60)
+        .prop_map(|v| v.into_iter().map(|(p, l, w)| (f64::from(p) / 1000.0, l, f64::from(w) / 1000.0)).collect())
+}
+
+proptest! {
+    #[test]
+    fn the_isotonic_map_does_not_decrease_and_stays_a_chance(points in points()) {
+        let knots = fit::isotonic(&points);
+        for pair in knots.windows(2) {
+            prop_assert!(pair[0].raw < pair[1].raw);
+            prop_assert!(pair[0].fitted <= pair[1].fitted);
+        }
+        for k in &knots {
+            prop_assert!((0.0..=1.0).contains(&k.fitted));
+        }
+        let mut last = -1.0;
+        for raw in 0..=20 {
+            let f = fit::apply(&knots, f64::from(raw) / 20.0);
+            prop_assert!(f >= last);
+            last = f;
+        }
+    }
+
+    #[test]
+    fn the_isotonic_map_does_not_hang_on_the_order_points_are_read_in(points in points()) {
+        let mut reversed = points.clone();
+        reversed.reverse();
+        prop_assert_eq!(fit::isotonic(&points), fit::isotonic(&reversed));
+    }
+
+    /// FIX 1326: the state fits whenever its smallest form fits, and no item is kept that the cut did not need to drop.
+    #[test]
+    fn a_state_over_its_size_is_cut_to_fit_not_refused(items in 0usize..40, text in 0usize..4000, budget in 64usize..2000) {
+        let build = |kept: usize, cut: Option<usize>| vec![0u8; kept * 50 + cut.unwrap_or(text)];
+        let (state, cut) = fit_reserve_state(items, text, budget, build);
+        if build(items.min(1), Some(0)).len() <= budget {
+            prop_assert!(state.len() <= budget);
+        }
+        if let Some(c) = cut {
+            prop_assert!(c.kept <= c.of);
+            prop_assert!(c.kept >= (items.min(1)) as u64);
+        }
+    }
+
+    #[test]
+    fn a_text_is_cut_on_a_character_boundary(text in "\\PC{0,40}", at in 0usize..200) {
+        let cut = cut_text(&text, Some(at));
+        prop_assert!(cut.len() <= at);
+        prop_assert!(text.starts_with(cut));
+    }
+
+    #[test]
+    fn a_tournament_answers_one_of_its_options(n in 2usize..300, bound in 2usize..80, pick in any::<u32>()) {
+        let q = question(AnswerContract::Choice { options: options(n) });
+        let mut read = |q: &DecisionQuestion| {
+            let AnswerContract::Choice { options } = &q.contract else { unreachable!() };
+            said(Rung::Large, DecisionAnswer::Choice(options[pick as usize % options.len()].clone()), 600)
+        };
+        let r = tournament(&q, bound, &|| true, &mut read, &mut Vec::new());
+        let Read::Answer(a) = r else { panic!("an answer") };
+        prop_assert!(q.contract.accepts(&a.answer));
+    }
+}
