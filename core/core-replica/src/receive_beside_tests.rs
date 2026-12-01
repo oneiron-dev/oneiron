@@ -215,6 +215,11 @@ fn a_lineage_beside_its_row_never_unseals_the_one_sealed_here() {
     let here = lineage_of(&b.view(), &note_key("n")).unwrap();
     assert_eq!((here.sealed, here.sources.len()), (Some(SealCause::SourceErased), 2), "joined: the seal and both sources");
     assert_eq!(b.take(&v, mid("a"), &other).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the join is written once");
+    // One that names every source held and one more, sealed alike, under an EARLIER stamp than the
+    // one held: by the later stamp it would be dropped whole. Its source is joined in too.
+    let earlier = note_with(vec![(own.clone(), lineage_from("a", 1, &["s", "t", "u"], Some(SealCause::SourceErased)))]);
+    assert_eq!(b.take(&v, mid("a"), &earlier).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
+    assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sources.len(), 3, "a lineage sealed here only grows, whatever the stamps say");
 }
 
 /// The door of the third reading (MED 2): a lineage that is NOT believed (a removed machine wrote

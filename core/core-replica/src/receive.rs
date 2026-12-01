@@ -591,10 +591,14 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, cu
         if !believed {
             here.sealed = here.sealed.max(Some(SealCause::SourceRedacted));
         }
-        if let Some(sealed_here) = held.clone().filter(|h| h.sealed.is_some()) {
+        // A lineage held sealed here is replaced by no row that arrives, whatever the stamps say:
+        // only this machine's own join writes it.
+        let sealed_here = held.clone().filter(|h| h.sealed.is_some());
+        let joined = sealed_here.is_some();
+        if let Some(sealed_here) = sealed_here {
             here = grown(sealed_here, here);
         }
-        if here != carried || !believed {
+        if here != carried || !believed || joined {
             // Written here at an earlier exchange: nothing more to write (no new stamp, no upkeep).
             if held.as_ref() != Some(&here) {
                 taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here));
