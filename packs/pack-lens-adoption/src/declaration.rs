@@ -33,8 +33,12 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![lens::LIVE_PORT];
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = role_presets();
-    // The filler's entry is run under the pack's own Grant: its name is a power the pack asks for itself.
-    d.grant_asked = GrantAsked { powers: [verbs::FILL_LENS_LIVE].into_iter().collect() };
+    // The filler's entry is run under the pack's own Grant: its name is a power the pack asks for itself. The verbs
+    // of `lens` its body calls are judged under every holder on the way, the pack too; and `memory.read` for the
+    // intent's document and the slot rows its entries read.
+    d.grant_asked = GrantAsked {
+        powers: [verbs::FILL_LENS_LIVE, lens::CHECK, lens::PROPOSE, lens::EXPORT, core_pack_api::decls::grant::powers::READ].into_iter().collect(),
+    };
     d
 }
 

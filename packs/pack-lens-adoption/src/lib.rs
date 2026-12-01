@@ -102,11 +102,13 @@ pub mod words {
     pub const NO_GENERATOR: Name = Name::new("lensadopt.no_generator");
     /// A call of another pack answered otherwise than its published form.
     pub const ANSWER_UNREADABLE: Name = Name::new("lensadopt.answer_unreadable");
+    /// Two versions of another kit or contract, or whose fingerprint and reads disagree, cannot be compared.
+    pub const NOT_COMPARABLE: Name = Name::new("lensadopt.not_comparable");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("lensadopt.no_such_entry");
 
     pub const ALL: &[Name] =
-        &[OWN_PROPOSAL, INPUT_UNREADABLE, NOT_EXPECTED, NO_SUCH_VERSION, INTENT_TOO_LONG, NO_INTENT, NO_GENERATOR, ANSWER_UNREADABLE, NO_SUCH_ENTRY];
+        &[OWN_PROPOSAL, INPUT_UNREADABLE, NOT_EXPECTED, NO_SUCH_VERSION, INTENT_TOO_LONG, NO_INTENT, NO_GENERATOR, ANSWER_UNREADABLE, NOT_COMPARABLE, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
