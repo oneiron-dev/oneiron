@@ -2,13 +2,13 @@
 //! may see is the view's to decide; the body cuts to the call's place and ranks only what it is handed.
 
 use super::{MailBody, done};
-use crate::forms::{AttachmentSeen, FindQuery, MessageFound, MessageSeen, ThreadQuery, ThreadRef, ThreadSeen};
-use crate::{keys, kinds};
+use crate::forms::{AttachmentSeen, FindQuery, MessageFound, MessageSeen, SearchLogRow, ThreadQuery, ThreadRef, ThreadSeen};
+use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{Filter, Query, RecordBody, TABLE_RECORD};
-use core_pack_api::rows::scope::{Moment, Window};
-use core_pack_api::rows::store::{Batch, Row, RowKey, View};
+use core_pack_api::rows::scope::{Moment, Place, Window};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::BTreeMap;
 
@@ -35,20 +35,39 @@ fn messages(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Vec<Messa
     core.memory().read_rows(view, &TABLE_RECORD, &filter, 0).into_iter().filter_map(|seen| message_seen(&seen.key, &seen.row)).collect()
 }
 
-/// `mail.message.find`: the core's plain search, narrowed before any score; the hits that are messages inside the
-/// call's place, by score, then the newest first.
-pub(super) fn find(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FindQuery) -> Result<Answer, Refusal> {
+/// The core's plain search, narrowed before any score: the hits that are messages, inside `within` when a place
+/// is named, by score, then the newest first.
+fn found(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FindQuery, within: Option<Place>) -> Vec<MessageFound> {
     let query = Query { words: Some(args.words), tables: vec![TABLE_RECORD], ..Query::default() };
     let mut found: Vec<MessageFound> = core
         .memory()
         .plain_search(view, &query)
         .into_iter()
-        .filter(|hit| hit.row.kind == kinds::MESSAGE && hit.row.place.is_inside(&cx.place))
+        .filter(|hit| hit.row.kind == kinds::MESSAGE && within.is_none_or(|place| hit.row.place.is_inside(&place)))
         .filter_map(|hit| message_seen(&hit.hit.row, &hit.row).map(|message| MessageFound { message, score: hit.hit.score }))
         .collect();
     found.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.message.date.cmp(&a.message.date)).then_with(|| a.message.message.cmp(&b.message.message)));
     found.truncate(count(body, cx, args.count));
-    done(&found, Batch::new())
+    found
+}
+
+/// `mail.message.find`: the messages inside the call's place that the words find.
+pub(super) fn find(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FindQuery) -> Result<Answer, Refusal> {
+    done(&found(body, cx, view, core, args, Some(cx.place)), Batch::new())
+}
+
+/// `mail.search.organisation`: the same search with no cut to a place: every mailbox the caller's own scope
+/// reaches (the view still decides what the caller may see; the pack widens nothing). It is refused, naming the
+/// Setting that lets it through, until the Owner switches `mail.search.organisation_wide` on. Each use writes
+/// its log row (who, when, how many hits; no word of the query) in the commit that answers it.
+pub(super) fn organisation(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: FindQuery) -> Result<Answer, Refusal> {
+    if body.setting(cx, &keys::SEARCH_ORGANISATION_WIDE).as_bool() != Some(true) {
+        return Err(Refusal::new(words::ORGANISATION_SEARCH_OFF, format!("the search across every mailbox is off; the Setting {} lets it through (a risky Setting: the Owner changes it)", keys::SEARCH_ORGANISATION_WIDE)));
+    }
+    let found = found(body, cx, view, core, args, None);
+    let key = RowKey::by_id(kinds::TABLE_SEARCH_LOG, cx.act);
+    let log = SearchLogRow { by: cx.actor.id, at: cx.at, hits: found.len() as u32 };
+    done(&found, Batch::new().expect(key.clone(), Expected::Absent).put(Draft::of(key, kinds::SEARCH_LOG, cx.place, &log)))
 }
 
 /// `mail.thread.list`: the threads of the messages inside the call's place, the newest first.

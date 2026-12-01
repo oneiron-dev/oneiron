@@ -118,6 +118,8 @@ impl CompiledBody for MailBody {
             fetch::run(self, cx, view, core)
         } else if name == &verbs::MESSAGE_SEARCH {
             fetch::search(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::SEARCH_ORGANISATION {
+            read::organisation(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_FIND {
             read::find(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::THREAD_LIST {
@@ -129,7 +131,7 @@ impl CompiledBody for MailBody {
         } else if name == &verbs::DRAFT_READ {
             send::draft_read(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::DRAFT_DISCARD {
-            send::draft_discard(cx, view, core, self.args(name, cx, input)?)
+            send::draft_discard(cx, view, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_SEND {
             send::send(self, cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MESSAGE_OUTCOME {

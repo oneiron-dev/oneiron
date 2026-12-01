@@ -93,16 +93,16 @@ pub(super) fn draft_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls,
     done(&view_of(view, core, args.outgoing, &stored, &row)?, Batch::new())
 }
 
-/// `mail.draft.discard`: a draft that has not left is set aside; `mail.draft.put` takes it up again.
-pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
+/// `mail.draft.discard`: a draft that has not left is set aside; `mail.draft.put` takes it up again. It answers
+/// ids only: a write's answer is kept by the Gate, and a kept answer must hold no word of a draft.
+pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, args: OutgoingRef) -> Result<Answer, Refusal> {
     let (stored, mut row) = outgoing(cx, view, args.outgoing)?;
     if row.state != OutgoingState::Drafted {
         return Err(Refusal::new(words::WRONG_STATE, "only a draft that has not left is discarded"));
     }
-    let seen = view_of(view, core, args.outgoing, &stored, &row)?;
     row.state = OutgoingState::Discarded;
     let key = outgoing_key(args.outgoing);
-    done(&DraftView { state: row.state, ..seen }, Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, stored.place, &row)))
+    done(&DraftOutput { outgoing: args.outgoing, revision: row.revision }, Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, stored.place, &row)))
 }
 
 /// `mail.message.send`: the current revision leaves to the outgoing row's recipients, from its account. The

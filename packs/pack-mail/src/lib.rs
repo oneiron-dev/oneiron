@@ -49,12 +49,15 @@ pub mod kinds {
     pub const OUTGOING: Name = Name::new("mail.outgoing");
     /// How far the import of one mail archive has come.
     pub const IMPORT: Name = Name::new("mail.import");
+    /// One use of the search across every mailbox: who, when and how many hits. No word of the query.
+    pub const SEARCH_LOG: Name = Name::new("mail.search_log");
 
     pub const TABLE_ACCOUNT: Name = Name::new("mail.account");
     pub const TABLE_CURSOR: Name = Name::new("mail.cursor");
     pub const TABLE_MESSAGE_STATE: Name = Name::new("mail.message_state");
     pub const TABLE_OUTGOING: Name = Name::new("mail.outgoing");
     pub const TABLE_IMPORT: Name = Name::new("mail.import");
+    pub const TABLE_SEARCH_LOG: Name = Name::new("mail.search_log");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -76,6 +79,9 @@ pub mod verbs {
     pub const MESSAGE_SEND: Name = Name::new("mail.message.send");
     /// The entry that hears the outcome of a send. Only the core calls it.
     pub const MESSAGE_OUTCOME: Name = Name::new("mail.message.outcome");
+    /// The search across every mailbox the caller's scope reaches, in every place. Off until the Owner switches
+    /// `mail.search.organisation_wide` on; each use is logged in the commit that answers it.
+    pub const SEARCH_ORGANISATION: Name = Name::new("mail.search.organisation");
     /// The import of a mail archive the host hands over as bounded bytes.
     pub const ARCHIVE_IMPORT: Name = Name::new("mail.archive.import");
 }
@@ -90,6 +96,7 @@ pub mod effects {
     pub const MESSAGE_ROWS: Name = Name::new("mail.message_rows");
     pub const DRAFT_ROWS: Name = Name::new("mail.draft_rows");
     pub const SEND: Name = Name::new("mail.send");
+    pub const SEARCH_LOG_ROWS: Name = Name::new("mail.search_log_rows");
 }
 
 /// The port through which a request to the mail service leaves, and its operations. The base host fills it.
@@ -146,7 +153,7 @@ pub mod keys {
     pub const REPLY_MAX_RECIPIENTS: Name = Name::new("mail.reply.max_recipients");
     /// Whether an Owner's whole-vault export carries the members' own mailboxes. Starts RISKY.
     pub const EXPORT_MEMBERS_MAILBOXES: Name = Name::new("mail.export.members_mailboxes");
-    /// Whether a search across every mailbox of the organisation is open. Starts RISKY.
+    /// Whether the search across every mailbox (`mail.search.organisation`) is open. Starts RISKY, and off.
     pub const SEARCH_ORGANISATION_WIDE: Name = Name::new("mail.search.organisation_wide");
 }
 
@@ -188,6 +195,8 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("mail.login_refused");
     /// The mail service says its anchor is too old: the copy starts again from a listing.
     pub const ANCHOR_TOO_OLD: Name = Name::new("mail.anchor_too_old");
+    /// The search across every mailbox is off: the Setting `mail.search.organisation_wide` lets it through.
+    pub const ORGANISATION_SEARCH_OFF: Name = Name::new("mail.organisation_search_off");
     /// A search of the service whose parentheses do not balance: it would close the group the wire puts it in.
     pub const BAD_QUERY: Name = Name::new("mail.bad_query");
     /// The mail service answered "too many requests": the copy rests.
@@ -197,7 +206,7 @@ pub mod words {
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
         WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
-        LOGIN_REFUSED, ANCHOR_TOO_OLD, BAD_QUERY, RATE_LIMITED, WIRE_NOT_CARRIED,
+        LOGIN_REFUSED, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
     ];
 }
 

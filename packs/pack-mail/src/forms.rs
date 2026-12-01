@@ -140,6 +140,14 @@ pub struct OutgoingRow {
     pub settled_at: Option<Moment>,
 }
 
+/// `mail.search_log`: one use of the search across every mailbox, keyed by the act. No word of the query.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchLogRow {
+    pub by: Id,
+    pub at: Moment,
+    pub hits: u32,
+}
+
 /// `mail.import`: how far the import of one archive has come, by account and the archive's id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ImportRow {

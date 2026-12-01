@@ -160,6 +160,7 @@ fn an_archive_is_imported_whole_and_a_resumed_import_does_not_duplicate() {
     let resumed: ImportOutput = vault.owner(pack_mail::verbs::ARCHIVE_IMPORT, &args, home());
     assert_eq!((resumed.landed, resumed.already_here), (0, 2), "a stretch handed in again lands nothing");
     assert_eq!((vault.find("porpoises").len(), vault.find("herons").len()), (1, 1));
+    assert_eq!(vault.tables_holding(b"porpoises"), ["memory.record (mail.message)"], "the archive's bytes, handed in as the import's arguments, are kept in no row but the message's record");
 }
 
 /// Who a reply goes to and what it carries (old `crates/oneiron/src/mail_pack/reply_recipients.rs`,
@@ -320,7 +321,7 @@ fn an_attachment_lands_as_a_description_and_is_erased_with_its_message() {
 /// oldest first; a discarded draft is not sent, and a new revision takes it up again.
 #[test]
 fn a_thread_is_listed_and_read_and_a_discarded_draft_is_not_sent() {
-    use pack_mail::forms::{DraftView, MessageSeen, OutgoingRef, OutgoingState, ThreadQuery, ThreadRef, ThreadSeen};
+    use pack_mail::forms::{DraftOutput, MessageSeen, OutgoingRef, OutgoingState, ThreadQuery, ThreadRef, ThreadSeen};
     let reply = "From: ann@example.com\nTo: bob@example.org\nSubject: Re: Heron count at the lake\nMessage-ID: <m9@example.com>\nIn-Reply-To: <m1@example.org>\nDate: Tue, 01 Dec 2026 10:30:00 +0000\n\nFourteen, agreed.\n";
     let far = Mailbox::with(&[("m1", "INBOX", HERONS), ("m9", "SENT", reply), ("m2", "INBOX", INVOICE)]);
     far.lock().expect("the mailbox").messages[1].thread = "tm1".to_string();
@@ -333,12 +334,15 @@ fn a_thread_is_listed_and_read_and_a_discarded_draft_is_not_sent() {
     let thread: Vec<MessageSeen> = vault.owner(pack_mail::verbs::THREAD_READ, &ThreadRef { thread: "service:tm1".into() }, home());
     assert_eq!(thread.iter().map(|message| message.subject.as_str()).collect::<Vec<_>>(), ["Heron count at the lake", "Re: Heron count at the lake"], "the oldest first");
     let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday.");
-    let discarded: DraftView = vault.owner(pack_mail::verbs::DRAFT_DISCARD, &OutgoingRef { outgoing: draft.outgoing }, home());
-    assert_eq!(discarded.state, OutgoingState::Discarded);
+    let discarded: DraftOutput = vault.owner(pack_mail::verbs::DRAFT_DISCARD, &OutgoingRef { outgoing: draft.outgoing }, home());
+    assert_eq!(discarded.outgoing, draft.outgoing);
     let current = vault.read_draft(draft.outgoing);
+    assert_eq!(current.state, OutgoingState::Discarded);
     assert_eq!(refused(vault.send(None, &current)).word, pack_mail::words::WRONG_STATE, "a discarded draft is not sent");
     assert_eq!(vault.draft(None, Some(draft.outgoing), "bob@example.org", "Sunday", "Until Sunday, after all.").state, OutgoingState::Drafted, "a new revision takes it up again");
     assert_eq!(vault.sends_seen(), 0);
+    let holding = vault.tables_holding(b"Until Sunday");
+    assert!(holding.iter().all(|table| table == "memory.record (mail.draft)"), "the kept answers of the draft's writes hold no word of it: {holding:?}");
 }
 
 /// The copy policy "search only": the job copies nothing, and mail comes in by a search of the service in its own
@@ -363,4 +367,33 @@ fn with_search_only_mail_comes_in_by_a_search_of_the_service_and_lands_once() {
     let requests = vault.service.seen().len();
     let refusal = refused(vault.owner_answer(pack_mail::verbs::MESSAGE_SEARCH, &search("fourteen) OR (in:trash"), home()));
     assert_eq!((refusal.word, vault.service.seen().len()), (pack_mail::words::BAD_QUERY, requests), "an unbalanced query is refused and nothing is asked");
+}
+
+/// The search across every mailbox: off by default, and its refusal names the Setting that lets it through; a
+/// member does not hold its power; switched on by the Owner it finds mail in another place than the call's, which
+/// the plain find does not, and each use leaves a log row that says who, when and how many hits, and no word of
+/// the query.
+#[test]
+fn the_search_across_every_mailbox_is_off_until_the_owner_opens_it_and_each_use_is_logged() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use pack_mail::forms::{FindQuery, MessageFound, SearchLogRow};
+    let mut vault = with_mail();
+    let query = FindQuery { words: "fourteen".into(), count: None };
+    let off = refused(vault.owner_answer(pack_mail::verbs::SEARCH_ORGANISATION, &query, elsewhere()));
+    assert!(off.word == pack_mail::words::ORGANISATION_SEARCH_OFF && off.why.contains("mail.search.organisation_wide"), "{}", off.why);
+    let mia = vault.let_in("Mia", Some(home()));
+    assert_eq!(refused(vault.call_as(&mia, pack_mail::verbs::SEARCH_ORGANISATION, &query, home())).word, core_grant::words::MISSING_POWER, "a member's preset does not hold it");
+    match vault.set(None, pack_mail::keys::SEARCH_ORGANISATION_WIDE, Value::Bool(true)) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner changes the risky Setting: {other:?}"),
+    }
+    let here: Vec<MessageFound> = vault.owner(pack_mail::verbs::MESSAGE_FIND, &query, elsewhere());
+    let across: Vec<MessageFound> = vault.owner(pack_mail::verbs::SEARCH_ORGANISATION, &query, elsewhere());
+    assert_eq!((here.len(), across.len()), (0, 1), "the plain find is cut to the call's place; the search across is not");
+    let log = vault.rows_of::<SearchLogRow>(&pack_mail::kinds::TABLE_SEARCH_LOG);
+    assert_eq!(log.iter().map(|row| row.hits).collect::<Vec<_>>(), [1], "one use, one log row: {log:?}");
+    assert!(vault.stored_rows().iter().filter(|(key, _)| key.table == pack_mail::kinds::TABLE_SEARCH_LOG).all(|(_, row)| !holds(&row.body, b"fourteen")), "the log holds no word of the query");
+    assert_eq!(vault.tables_holding(b"fourteen herons"), ["memory.record (mail.message)"], "the search's kept answer holds no word of what it showed");
 }

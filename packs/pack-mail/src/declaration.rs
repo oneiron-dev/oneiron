@@ -22,7 +22,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = [effects::ACCOUNT_ROWS, effects::MESSAGE_ROWS, effects::DRAFT_ROWS, effects::SEND].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.effects = [effects::ACCOUNT_ROWS, effects::MESSAGE_ROWS, effects::DRAFT_ROWS, effects::SEND, effects::SEARCH_LOG_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![JobDecl::new(JOB_FETCH, When::Setting(keys::FETCH_EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_FETCH)];
@@ -59,6 +59,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         record(kinds::DRAFT, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
         table(kinds::OUTGOING, kinds::TABLE_OUTGOING),
         table(kinds::IMPORT, kinds::TABLE_IMPORT),
+        table(kinds::SEARCH_LOG, kinds::TABLE_SEARCH_LOG),
     ]
 }
 
@@ -86,7 +87,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, Undo::OneWay, &[effects::DRAFT_ROWS]) };
     // A search of the service lands what it finds: reads outside, then rows, like one step of the copy.
     let search = write(verbs::MESSAGE_SEARCH, form::SEARCH_ARGS, form::SEARCH_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]).calling(ports::SERVICE, ports::LIST).calling(ports::SERVICE, ports::GET);
+    // The search across every mailbox writes its log row with its answer; a log is not taken back. Its answer is
+    // the words of mail and is not kept: the Gate keeps a write's answer for a repeat of the call, and a kept
+    // answer is a row an erase of the message would leave behind.
+    let across = VerbDecl { answer_not_kept: true, ..write(verbs::SEARCH_ORGANISATION, form::FIND_QUERY, form::FOUND, Undo::OneWay, &[effects::SEARCH_LOG_ROWS]) };
     vec![
+        across,
         search,
         write(verbs::ACCOUNT_CONNECT, form::CONNECT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DISCONNECT }, &[effects::ACCOUNT_ROWS]),
         write(verbs::ACCOUNT_DISCONNECT, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_CONNECT }, &[effects::ACCOUNT_ROWS]),
@@ -96,7 +102,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::MESSAGE_FIND, form::FIND_QUERY, form::FOUND),
         write(verbs::DRAFT_PUT, form::DRAFT_ARGS, form::DRAFT_OUTPUT, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }, &[effects::DRAFT_ROWS]),
         VerbDecl::read(verbs::DRAFT_READ, form::OUTGOING_REF, form::DRAFT_VIEW),
-        write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_VIEW, Undo::ByVerb { verb: verbs::DRAFT_PUT }, &[effects::DRAFT_ROWS]),
+        write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_OUTPUT, Undo::ByVerb { verb: verbs::DRAFT_PUT }, &[effects::DRAFT_ROWS]),
         send,
         outcome,
         write(verbs::ARCHIVE_IMPORT, form::IMPORT_ARGS, form::IMPORT_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]),
@@ -161,6 +167,6 @@ fn role_presets() -> Vec<RolePreset> {
     use verbs::*;
     let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
     let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, MESSAGE_SEARCH, ARCHIVE_IMPORT]).collect();
-    let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT, SEARCH_ORGANISATION]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: drafting }]
 }
