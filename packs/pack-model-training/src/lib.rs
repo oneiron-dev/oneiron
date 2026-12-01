@@ -14,6 +14,7 @@ pub mod calibration;
 mod declaration;
 pub mod forms;
 pub mod pure;
+pub mod timeline;
 
 #[cfg(test)]
 mod tests;

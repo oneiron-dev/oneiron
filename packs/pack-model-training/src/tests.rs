@@ -213,3 +213,57 @@ fn rows_with_no_margin_keep_the_neutral_temperature() {
     let fit = crate::calibration::fit(&[([0.5, 0.5], true), ([1.0, 1.0], false)]);
     assert_eq!(fit.temperature, 1.0);
 }
+
+mod timeline {
+    //! The cases of old `crates/oneiron/tests/training_data_timeline.rs`: a restart names its reason and an earlier
+    //! checkpoint; a phase that goes on starts where a completed one ended, never after a failed one; a mixture
+    //! names each source with a finite weight, not all zero; planned phases start at rising steps.
+    use crate::timeline::*;
+    use std::collections::BTreeMap;
+
+    fn mixture(weight: f64) -> MixturePin {
+        MixturePin { definition: [1; 32], weights: BTreeMap::from([("notes.note".to_string(), weight)]) }
+    }
+    fn at(step: u64) -> TrainingBoundary {
+        TrainingBoundary { step, tokens: step * 100 }
+    }
+    fn phase(from: u64, to: u64, outcome: PhaseOutcome) -> ExecutedPhase {
+        ExecutedPhase { from: at(from), to: at(to), mixture: mixture(1.0), parent: None, outcome }
+    }
+    fn restart(from: u64, reason: &str, parent_step: u64) -> ExecutedPhase {
+        ExecutedPhase { parent: Some(ParentCheckpoint { step: parent_step, hash: [2; 32], reason: reason.into() }), ..phase(from, from + 10, PhaseOutcome::Completed) }
+    }
+    fn of(executed: Vec<ExecutedPhase>) -> DataTimeline {
+        DataTimeline { planned: Vec::new(), executed }
+    }
+
+    #[test]
+    fn a_mixture_change_and_a_restart_with_its_reason_are_kept() {
+        let timeline = of(vec![phase(0, 10, PhaseOutcome::Completed), phase(10, 20, PhaseOutcome::Failed), restart(15, "loss spiked", 10)]);
+        assert_eq!(timeline.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_restart_without_a_reason_or_from_a_later_checkpoint_is_refused() {
+        assert!(of(vec![phase(0, 10, PhaseOutcome::Completed), restart(10, "  ", 5)]).validate().is_err());
+        assert!(of(vec![phase(0, 10, PhaseOutcome::Completed), restart(10, "why", 11)]).validate().is_err());
+    }
+
+    #[test]
+    fn a_phase_that_goes_on_after_a_failed_one_or_from_elsewhere_is_refused() {
+        assert!(of(vec![phase(0, 10, PhaseOutcome::Failed), phase(10, 20, PhaseOutcome::Completed)]).validate().is_err());
+        assert!(of(vec![phase(0, 10, PhaseOutcome::Completed), phase(11, 20, PhaseOutcome::Completed)]).validate().is_err());
+        assert!(of(vec![phase(1, 10, PhaseOutcome::Completed)]).validate().is_err(), "the first phase starts at the run's start");
+        assert!(of(vec![phase(10, 5, PhaseOutcome::Completed)]).validate().is_err(), "a phase ends at or after its start");
+        assert!(of(vec![]).validate().is_err(), "at least one executed phase");
+    }
+
+    #[test]
+    fn a_mixture_of_zero_or_unnamed_or_not_finite_weights_and_planned_phases_out_of_order_are_refused() {
+        for bad in [mixture(0.0), mixture(f64::NAN), mixture(-1.0), MixturePin { weights: BTreeMap::from([(" ".to_string(), 1.0)]), ..mixture(1.0) }] {
+            assert!(of(vec![ExecutedPhase { mixture: bad, ..phase(0, 10, PhaseOutcome::Completed) }]).validate().is_err());
+        }
+        let planned = vec![PlannedPhase { from: at(10), mixture: mixture(1.0) }, PlannedPhase { from: at(10), mixture: mixture(1.0) }];
+        assert!(DataTimeline { planned, executed: vec![phase(0, 10, PhaseOutcome::Completed)] }.validate().is_err());
+    }
+}
