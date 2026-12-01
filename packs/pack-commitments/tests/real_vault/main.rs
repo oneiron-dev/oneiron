@@ -2,6 +2,7 @@
 //! Each sentence of the pack's gate (its brief, section 6) is one test, named as the sentence; each old rule the
 //! port carries is one test, named as the rule. Sentence 9 is asked at the end of every sentence's test.
 
+mod hearer_example;
 mod tasks_example;
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
@@ -666,4 +667,25 @@ fn the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time() 
     vault.ticks(8);
     let ledger: Ledger = vault.owner(verbs::LEDGER, &LedgerArgs { counterpart }, home());
     assert_eq!(ledger.owed_to.iter().map(|l| l.promise).collect::<Vec<_>>(), vec![a.promise], "the lapsed one is listed no more");
+}
+
+/// The one row this pack exists to publish: whoever reminds hears `commitments.due`. An example pack that hears the
+/// kind is told each phase row once.
+#[test]
+fn another_pack_that_hears_commitments_due_is_told_each_phase_row_once() {
+    let build = Build::default().with_pack(tasks_example::declaration(), tasks_example::body()).with_pack(declaration(), pack_commitments::body()).with_pack(hearer_example::declaration(), hearer_example::body());
+    let mut vault = Vault::open(build);
+    for d in [tasks_example::declaration(), declaration(), hearer_example::declaration()] {
+        vault.install(&d);
+    }
+    let schedule = due_in(&vault, 2 * DAY);
+    let made = make(&mut vault, promise(WORDS, someone(), schedule), Vec::new());
+    vault.tick_after(3 * DAY);
+    vault.ticks(8);
+    assert_eq!(phases_of(&due_rows(&mut vault), made.occurrence.expect("its occurrence")).len(), 3, "the three phase rows are stored");
+    let told: Vec<Vec<u8>> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == hearer_example::TOLD).map(|(key, _)| key.key).collect();
+    vault.reopen();
+    let of = |kind: &Name| told.iter().filter(|key| key.starts_with(kind.as_str().as_bytes())).count();
+    assert_eq!(of(&kinds::PROMISE), 1, "the example hears: it was told the promise's record, a row of Memory's");
+    assert_eq!(of(&kinds::DUE), 3, "and it is told each due row (today it is told none: a plain table, need C-2)");
 }
