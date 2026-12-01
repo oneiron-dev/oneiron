@@ -73,10 +73,21 @@ the spine shows (any `Ord + Clone` value).
   (marked `NAMES[model-routing]`); the text of the reply is joined by the spine from the answer's parts. Brings
   `serde_json` from the workspace (the old wire read the reply with it).
 
+- `turn_projection` (PORT, 222) | `crates/oneiron/src/dreamer_consolidation/turn_text.rs` 1 to 22, 56 to 95, 119 to
+  320, 737 to 771 (299 old lines) | `TurnText::<Id>::{inline(String) -> Self, witnessed(&str, Vec<MessageWords<Id>>,
+  BTreeMap<Id, MessagePin<Id>>) -> Result<Self, &'static str>, text(&) -> Option<&str>, message_places(&),
+  pieces(&) -> Result<Vec<(Option<&Id>, &str)>, &'static str>, source_speaker(&) -> Option<&Id>, spans(&,
+  Option<(usize, usize)>) -> Result<Vec<MessageSpan<Id>>, &'static str>, masked_by(&, impl Fn(&str) ->
+  Option<String>) -> Result<Option<Self>, &'static str>}` | not kept: the reads that build a witnessed turn (its
+  live child set, finality, completion, revisions, the source speaker's admission, FIX 15412) and the pinned
+  fingerprint of the text (`summary_fingerprint`, `MessageSpan::hash_into`: the core's fingerprint) are the spine's;
+  the pins are kept in a map by id, so a range's slices find their pin without a scan of the child set.
+
 ## Left for the spine
 
 Each PORT or COPY file of the brief's section 3 not taken above, with the reason.
-- The request, what the model is shown: `executor/extraction.rs` (743), `turn_text.rs` (904) and `turn_text/` (465),
+- The request, what the model is shown: `executor/extraction.rs` (743), the rest of `turn_text.rs` (its reads: 23 to
+  55, 96 to 118, 321 to 736, 772 to 904) and `turn_text/` (465),
   `neighbourhood.rs` (742) and `neighbourhood/` (434), `call_labels/decision_rungs.rs` (201), `call_labels/subject.rs`
   (31), `request_sources.rs` (48), `attempt_reads.rs` (41), `excluded_conversations.rs` (134),
   `resources/extraction_scope.rs` (153), `resources/slices.rs` (598), `resources/pins.rs` (264), `resources/parts.rs`
@@ -88,7 +99,8 @@ Each PORT or COPY file of the brief's section 3 not taken above, with the reason
   verb's now; the rest of `wire.rs` (364 to 462, the fallback's shapes; 543 to 703, a candidate built against the
   branch's pins and the children's hashes) reads pins; `crates/oneiron-dreamer/src/extraction_reply.rs` (516) mirrors
   the old engine's operand wire for the outside job the brief drops; `extraction_decisions.rs` (357) and
-  `extraction_selection.rs` (785) call the old engine through its remote client. Their cases
+  `extraction_selection.rs` (785) call the old engine through its remote client, and their grouping and strength
+  order choose what settles, which is `memory-consolidation`'s. Their cases
   (`extraction_selection/tests.rs`, 370) wait for the spine.
 - Candidates from saved tags: `relation_extraction.rs` 1 to 268: which slices are covered reads the tag rows, and a
   shim stands in for a model backend.
