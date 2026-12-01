@@ -36,9 +36,11 @@ const PRICE: Name = Name::new("linecase.price");
 /// The one moment of the test's clock at which the pack's body refuses, with this word.
 const REFUSING: u64 = 3_777;
 const BODY_REFUSED: Name = Name::new("linecase.body_refused");
+/// The hook that skips every send, when the pack declares it.
+const SKIPS: Name = Name::new("linecase.skips");
 
-/// The pack, with the way its one verb says it is undone.
-fn declaration_undone(undo: Undo) -> Declaration {
+/// The pack, with the way its one verb says it is undone; `hooked`: with a hook before that verb which skips it.
+fn declaration_of(undo: Undo, hooked: bool) -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(SENT, SENT, Shape::Table)];
@@ -50,15 +52,19 @@ fn declaration_undone(undo: Undo) -> Declaration {
     d.verbs = vec![send];
     d.jobs = vec![JobDecl::new(SEND, When::Every { period_ms: 3_600_000 }).under_power(powers::WORK).paid().may_be_taken_again()];
     d.grant_asked.powers.insert(powers::WORK);
+    if hooked {
+        let before = core_pack_api::HookAt::Before(core_pack_api::VerbSelector { verbs: vec![core_pack_api::VerbPattern::Exact(SEND)], keys: Vec::new() });
+        d.hooks = vec![core_pack_api::HookDecl { name: SKIPS, at: before, actors: Vec::new(), priority: 0, outcomes: vec![core_pack_api::OutcomeKind::Skip] }];
+    }
     d
 }
 
 /// The pack's body: one row per act.
-struct Body(Undo);
+struct Body(Undo, bool);
 
 impl CompiledBody for Body {
     fn pin(&self) -> Pin {
-        declaration_undone(self.0.clone()).pin()
+        declaration_of(self.0.clone(), self.1).pin()
     }
     fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if cx.at.0 == REFUSING {
@@ -67,7 +73,10 @@ impl CompiledBody for Body {
         let key = RowKey::new(SENT, cx.act.to_stored().to_vec());
         Ok(Answer { batch: Batch::new().put(Draft::of(key, SENT, cx.place, &cx.at.0)), ..Answer::default() })
     }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(&self, hook: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook == &SKIPS {
+            return Ok(vec![HookOutcome::Skip { reason: "the hook of this test skips every send".to_string() }]);
+        }
         Ok(Vec::new())
     }
 }
@@ -79,16 +88,16 @@ fn home() -> Place {
 
 /// A rooted vault in `dir` (start A, the Owner's key), the pack installed by the Owner and nothing else.
 fn candidate(dir: &tempfile::TempDir) -> Gate {
-    candidate_undone(dir, Undo::ByVerb { verb: SEND })
+    candidate_of(dir, Undo::ByVerb { verb: SEND }, false)
 }
 
 /// The vault's folder opened: the first time it makes the vault, and after a stop of the machine it is the same vault.
-fn opened(dir: &tempfile::TempDir, undo: Undo, t: Times) -> Gate {
+fn opened(dir: &tempfile::TempDir, undo: Undo, hooked: bool, t: Times) -> Gate {
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![declaration_undone(undo.clone())],
-        bodies: vec![Arc::new(Body(undo))],
+        compiled: vec![declaration_of(undo.clone(), hooked)],
+        bodies: vec![Arc::new(Body(undo, hooked))],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
@@ -97,9 +106,9 @@ fn opened(dir: &tempfile::TempDir, undo: Undo, t: Times) -> Gate {
     Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
 }
 
-fn candidate_undone(dir: &tempfile::TempDir, undo: Undo) -> Gate {
-    let mut gate = opened(dir, undo.clone(), at(1_000));
-    done(call_framed(&mut gate, "install", &Name::new("pack.install"), ActInput { args: declaration_undone(undo).encode(), ..ActInput::default() }, vault_place(), at(1_100)));
+fn candidate_of(dir: &tempfile::TempDir, undo: Undo, hooked: bool) -> Gate {
+    let mut gate = opened(dir, undo.clone(), hooked, at(1_000));
+    done(call_framed(&mut gate, "install", &Name::new("pack.install"), ActInput { args: declaration_of(undo, hooked).encode(), ..ActInput::default() }, vault_place(), at(1_100)));
     gate
 }
 
@@ -250,7 +259,7 @@ fn after_a_landed_act_and_a_reopen_a_paid_jobs_occurrence_closes_with_one_spend(
     crate::tick::tick_until(&mut gate, at(3_000), super::due::CORE_JOBS, b"act");
     assert_eq!((sent(&gate), tries(&gate).len()), (1, 1), "the act landed and its try is still open");
     drop(gate);
-    let mut gate = opened(&dir, Undo::ByVerb { verb: SEND }, at(4_000));
+    let mut gate = opened(&dir, Undo::ByVerb { verb: SEND }, false, at(4_000));
     let mut refused = Vec::new();
     for minute in 1..=45 {
         refused.extend(gate.tick(at(4_000 + minute * 60_000), TickBudget::default()).refused);
@@ -269,11 +278,26 @@ fn after_a_landed_act_and_a_reopen_a_paid_jobs_occurrence_closes_with_one_spend(
 #[test]
 fn a_paid_firing_that_would_wait_for_an_ask_is_refused_by_its_word_and_holds_nothing() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = candidate_undone(&dir, Undo::OneWay);
+    let mut gate = candidate_of(&dir, Undo::OneWay, false);
     gate.tick(at(1_110), TickBudget::default());
     let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
     let report = gate.tick(at(3_000), TickBudget::default());
     assert!(report.refused.iter().any(|r| r.word == crate::call::PAID_FIRING_WOULD_WAIT), "the report says why it did not fire: {:?}", report.refused);
+    assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
+    assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
+}
+
+/// One order at the door: a paid firing that a hook before its verb refuses takes no hold. The tick's hold goes
+/// through the door's own hooks, so nothing is held on the line, no work is claimed, and the report carries the
+/// hook's refusal.
+#[test]
+fn a_paid_firing_that_a_hook_refuses_holds_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate_of(&dir, Undo::ByVerb { verb: SEND }, true);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let report = gate.tick(at(3_000), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.why.contains("the hook of this test skips every send")), "the report carries the hook's refusal: {:?}", report.refused);
     assert!(holds(&gate).is_empty() && sent(&gate) == 0 && tries(&gate).is_empty(), "no hold, no run, no work claimed");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 0), "nothing is held on the payer's line");
 }
