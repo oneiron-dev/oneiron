@@ -1,0 +1,18 @@
+[package]
+name = "pack-delivery-policy"
+description = "The rule of delivery: whether an allowed send goes now, in a quieter form, later, or not at all as a repeat."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
