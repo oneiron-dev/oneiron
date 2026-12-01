@@ -1,8 +1,9 @@
 //! A row that rides beside a unit's own row (`CarriedRow::with`) is that row's lineage and nothing
 //! else, at that row's place (which both Grants were asked for). A lineage a removed machine
-//! wrote after its cut does not refuse its row: this machine writes it sealed. A lineage never
-//! lands as a unit's own row. A fresh state of a part (`take_replacement`) takes beside a row only
-//! its lineage too.
+//! wrote after its cut does not refuse its row: this machine writes it sealed where it holds none,
+//! and keeps the one it holds. A lineage sealed here is never unsealed by one that arrives. A
+//! lineage never lands as a unit's own row, nor any row of another table as a catalogue unit. A
+//! fresh state of a part (`take_replacement`) takes beside a row only its lineage too.
 
 use crate::behind::{move_copy, take_replacement};
 use crate::life::{BehindMove, BehindState};
@@ -147,12 +148,9 @@ fn a_lineage_past_the_removal_cut_lands_its_row_and_is_written_sealed_here() {
     let here = lineage_of(&b.view(), &note_key("n")).unwrap();
     assert_eq!((here.sealed, here.sources.contains_key(&note_key("s"))), (Some(SealCause::SourceErased), true));
     assert_eq!(b.take(&v, mid("a"), &late).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the next exchange writes nothing");
-    // One that is not sealed and names fewer sources replaces nothing held here: the sources held
-    // stay, and the row is sealed.
+    // One that is not sealed and has no lineage held here still lands its row sealed, as by a redaction.
     let mut b = Copy::new("b", true, false);
-    b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("a", 2, &["s"], None))])).expect("a row with its lineage");
-    let fewer = note_with(vec![(own.clone(), lineage_from("c", 6, &[], None))]);
-    b.take(&v, mid("a"), &fewer).expect("the row is not refused");
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("c", 6, &["s"], None))])).expect("the row is not refused");
     let here = lineage_of(&b.view(), &note_key("n")).unwrap();
     assert_eq!((here.sealed, here.sources.contains_key(&note_key("s"))), (Some(SealCause::SourceRedacted), true));
     // Past the cut or not, a lineage at another place than its row's still refuses the unit.
@@ -194,4 +192,43 @@ fn a_catalogue_unit_lands_only_in_the_catalogues_table() {
         assert_eq!(b.view().get(&key).is_some(), key == own, "nothing of {} landed", key.table);
     }
     assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceErased), "the seal held here stands");
+}
+
+/// The door of the third reading (MED 1): a lineage only grows. One that arrives BESIDE its row,
+/// believed, stamped ahead, unsealed and naming fewer sources, replaced the lineage sealed here by
+/// the later stamp. The seal and the sources held here stay; a source it adds is joined in.
+#[test]
+fn a_lineage_beside_its_row_never_unseals_the_one_sealed_here() {
+    let v = Vault::of(&["a", "b"]);
+    let mut b = Copy::new("b", true, false);
+    let own = lineage_key(&note_key("n"));
+    let sealed = lineage_from("a", 2, &["s"], Some(SealCause::SourceErased));
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), sealed)])).expect("a row with its sealed lineage");
+    let held = b.view().get(&own).unwrap();
+    let empty = note_with(vec![(own.clone(), lineage_from("a", 9_000_000, &[], None))]);
+    assert_eq!(b.take(&v, mid("a"), &empty).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "it adds nothing: nothing is written");
+    assert_eq!(b.view().get(&own).unwrap(), held, "the lineage sealed here stands as it was");
+    let other = note_with(vec![(own.clone(), lineage_from("a", 9_000_001, &["t"], None))]);
+    assert_eq!(b.take(&v, mid("a"), &other).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
+    let here = lineage_of(&b.view(), &note_key("n")).unwrap();
+    assert_eq!((here.sealed, here.sources.len()), (Some(SealCause::SourceErased), 2), "joined: the seal and both sources");
+    assert_eq!(b.take(&v, mid("a"), &other).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the join is written once");
+}
+
+/// The door of the third reading (MED 2): a lineage that is NOT believed (a removed machine wrote
+/// it after its cut) sealed a row whose own believed lineage is held here, and the seal, this
+/// machine's own write, then spread to every peer. The lineage held here stays as it is.
+#[test]
+fn a_lineage_past_the_removal_cut_never_seals_a_row_whose_lineage_is_held_here() {
+    let mut v = Vault::of(&["a", "b", "c"]);
+    v.removed_through.insert(mid("c"), Moment(5));
+    let own = lineage_key(&note_key("n"));
+    let mut b = Copy::new("b", true, false);
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("a", 2, &["s"], None))])).expect("a row with its lineage");
+    let held = b.view().get(&own).unwrap();
+    for late in [lineage_from("c", 6, &[], None), lineage_from("c", 6, &["t"], Some(SealCause::SourceErased))] {
+        let unit = note_with(vec![(own.clone(), late)]);
+        assert_eq!(b.take(&v, mid("a"), &unit).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the row is not refused, nothing is written");
+        assert_eq!(b.view().get(&own).unwrap(), held, "the believed lineage held here stands, not sealed");
+    }
 }

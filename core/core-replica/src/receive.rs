@@ -548,7 +548,7 @@ pub(crate) fn is_lineage_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
 /// unit writes a second table of this machine beside its own row; and what a mark here keeps out.
 /// The two Grants were asked for that place with the unit's own row ([`may_carry`]). The removal
 /// cut refuses nothing here: a lineage whose writer is not believed leaves its row to land, and
-/// [`take_companion`] writes it sealed by this machine. It reaches no table but Memory's lineage.
+/// [`take_companion`] says what becomes of it. It reaches no table but Memory's lineage.
 fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<(), Refusal> {
     may_land(view, key, Some(row), h)?;
     if !is_lineage_of(c, key, row) {
@@ -557,38 +557,46 @@ fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed
     keeps_out(view, key)
 }
 
-/// The lineage this machine writes for a row whose arriving lineage a removed machine wrote after
-/// the point its remover saw (RP-13). What that lineage says is not believed, so it replaces
-/// nothing: the sources held here stay as they are read here, the carried ones are added (a lineage
-/// only grows), and the row is sealed, by the strongest cause at hand, else as by a redaction (the
-/// seal the Owner opens).
+/// The lineage held sealed here, grown by one that arrived beside its row (a lineage only grows):
+/// the sources and the seal held here stay as they are read here; the sources the arriving one adds
+/// and a stronger seal are joined in. Nothing held is dropped or unsealed by it.
 // TRIAL[fo-c-replica-2]: the growing is Memory's `Lineage::join`, which is not public.
-fn sealed_unbelieved(mut carried: Lineage, held: Option<Lineage>) -> Lineage {
-    if let Some(held) = held {
-        carried.written_from.extend(held.written_from);
-        carried.sources.extend(held.sources);
-        carried.sealed = carried.sealed.max(held.sealed);
+fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
+    held.written_from.extend(arriving.written_from);
+    for (key, mark) in arriving.sources {
+        held.sources.entry(key).or_insert(mark);
     }
-    carried.sealed = carried.sealed.max(Some(SealCause::SourceRedacted));
-    carried
+    held.sealed = held.sealed.max(arriving.sealed);
+    held
 }
 
 /// A row that travels with its row, after [`may_ride`]: its lineage, sealed here when a source was
-/// erased, redacted or dropped here (ME-7), or when its writer is a removed machine past its cut
-/// ([`sealed_unbelieved`]). A sealed lineage is this machine's own: it is written in the batch.
+/// erased, redacted or dropped here (ME-7). Where a lineage is held SEALED here, the arriving one
+/// never replaces it: the two are joined and the held seal stays ([`grown`]). A lineage that is NOT
+/// believed (a removed machine wrote it after the point its remover saw, RP-13) changes nothing of
+/// a lineage held here: the held one is kept as it is and nothing is written, so it never seals a
+/// row whose own lineage is held; where none is held, the row lands sealed (by the cause the
+/// lineage carries, else as by a redaction, the seal the Owner opens). A lineage sealed or joined
+/// here is this machine's own: it is written in the batch.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
 fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
     if let Some(carried) = row.read::<Lineage>() {
         let believed = cuts.believes(&row.stamp);
         let held = view.get(key).and_then(|r| r.read::<Lineage>());
-        let mut sealed = seal_arrival(view, &carried);
-        if !believed {
-            sealed = sealed_unbelieved(sealed, held.clone());
+        if !believed && held.is_some() {
+            return Ok(taken);
         }
-        if sealed != carried || !believed {
+        let mut here = seal_arrival(view, &carried);
+        if !believed {
+            here.sealed = here.sealed.max(Some(SealCause::SourceRedacted));
+        }
+        if let Some(sealed_here) = held.clone().filter(|h| h.sealed.is_some()) {
+            here = grown(sealed_here, here);
+        }
+        if here != carried || !believed {
             // Written here at an earlier exchange: nothing more to write (no new stamp, no upkeep).
-            if held.as_ref() != Some(&sealed) {
-                taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &sealed));
+            if held.as_ref() != Some(&here) {
+                taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here));
             }
             return Ok(taken);
         }
