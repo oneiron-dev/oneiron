@@ -359,3 +359,18 @@ fn an_accept_that_proves_nothing_is_no_try_whatever_number_it_claims() {
     assert_eq!(standing.tries.iter().map(|holder| (holder.attempt, holder.number)).collect::<Vec<_>>(), [(id(50), 1)]);
     assert_eq!(standing.holder, None, "the counting try is closed and the other never counted");
 }
+
+/// The promise made to the packs that spelt `TasksSeen` before it gained its last field: the form as it was first
+/// published still reads the bytes of the form as it is now.
+#[test]
+fn the_first_published_form_of_tasks_seen_still_reads_the_bytes_of_the_form_with_its_added_last_field() {
+    use crate::forms::{TaskSeen, TasksSeen};
+    #[derive(serde::Deserialize)]
+    struct FirstTasksSeen {
+        tasks: Vec<(u32, TaskSeen)>,
+        more: bool,
+    }
+    let now = TasksSeen { tasks: Vec::new(), more: true, unreadable: 3 };
+    let first: FirstTasksSeen = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
+    assert!(first.tasks.is_empty() && first.more);
+}
