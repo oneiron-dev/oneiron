@@ -36,9 +36,13 @@ struct Held {
 
 /// The short-lived values bought since this Gate was opened, by the id of the kept login and the version of its
 /// kept value that bought them: a login rotated since then buys again. One value for each login, with its end
-/// beside it. And the logins the issuer ENDED since the last [`settle`], which commits each as ended. In memory only.
+/// beside it. And what [`settle`] commits: the logins the issuer ENDED since the last one, and what each renewal
+/// bought, for a kept value the issuer REPLACED in its answer. In memory only.
 #[derive(Default)]
-pub(crate) struct ShortLived(Mutex<BTreeMap<(Id, u32), Held>>, Mutex<BTreeSet<Id>>);
+pub(crate) struct ShortLived(Mutex<BTreeMap<(Id, u32), Held>>, Mutex<BTreeSet<Id>>, Mutex<Vec<(Id, core_secret::renewal::Bought)>>);
+
+/// The verb the receipt of the core's own commit names when it keeps a value the issuer replaced.
+pub(crate) const VERB_LOGIN_REPLACED: core_base::register::Name = core_base::register::Name::new("gate.login_replaced");
 
 /// The verb the receipt of the core's own commit names when it ends a login the issuer ended.
 pub(crate) const VERB_LOGIN_ENDED: core_base::register::Name = core_base::register::Name::new("gate.login_ended");
@@ -53,6 +57,17 @@ impl ShortLived {
     fn keep(&self, login: (Id, u32), value: &[u8], ends: Option<Moment>) {
         self.forget(&login.0);
         self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(login, Held { value: value.to_vec(), ends });
+    }
+    /// The login's kept value moved on to `version` (the issuer replaced it): the short-lived value the same answer
+    /// bought stays good, and is held under the new version.
+    fn moved_on(&self, login: Id, version: u32) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let old: Vec<(Id, u32)> = held.keys().filter(|key| key.0 == login).copied().collect();
+        for key in old {
+            if let Some(value) = held.remove(&key) {
+                held.insert((login, version), value);
+            }
+        }
     }
     /// The issuer ended this login: the value it bought is forgotten, and [`settle`] commits the end.
     fn ended(&self, login: Id) {
@@ -110,12 +125,14 @@ pub(super) fn place_for(gate: &Gate, view: &dyn View, port: &dyn OutsidePort, le
     match buy(port, leaving, &renewal, forced) {
         // A value just bought replaces the one this Gate holds only once Secret has taken it as a value it can place
         // and strip: a value of the issuer's that is not one leaves the held value where it is.
-        // TRIAL[cw2-g6-joins-2]: a refresh value the issuer REPLACED in this answer is dropped with `bought` (wiped): Secret's `deposit_replaced` takes the keystore to write and `replace_deposited` a commit, and this step is handed the Gate to read, outside any commit. Until the effect step commits it, the next renewal sends the old value and the issuer ends the login.
+        // What was bought is handed on to [`settle`]: a kept value the issuer REPLACED in this answer is deposited
+        // and committed there, by the step that holds the Gate to write, right after this send.
         RenewalAnswer::Bought(bought) => {
             let placed = place_renewed_for_client(&gate.keystore, record, client.as_ref(), admitted, bought.short_lived());
             if placed.is_ok() {
                 gate.renewed.keep(login, bought.short_lived(), now.and_then(|now| expiry(now, bought.lives_seconds)));
             }
+            gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner).push((login.0, bought));
             placed
         }
         // The issuer ended the login, or refused its client: Secret's word for each. The value this Gate held bought
@@ -139,18 +156,43 @@ pub(super) fn place_for(gate: &Gate, view: &dyn View, port: &dyn OutsidePort, le
 /// renewal and a placing for the login with `secret.login_ended` before any request is made, so nothing is sent
 /// for it again until the Owner connects it again by a rotation. A commit that is refused (the record moved on:
 /// a rotation connected the login meanwhile) leaves the login as it stands, and the refusal is answered.
+///
+/// And every kept value the issuer REPLACED in a renewal's answer is kept: Secret deposits it in the keystore first
+/// (`deposit_replaced`; nothing is deposited when the answer names none, or the value custody holds), then the
+/// record's next version is committed (`replace_deposited`), owing the retirement of the older versions' keys.
+/// The next renewal sends the new value. A commit that is refused or lost leaves the old value kept, as Secret's
+/// rule says: the next use sends it once more.
 pub(super) fn settle(gate: &mut Gate, times: crate::types::Times) -> Result<(), Refusal> {
+    let read = |gate: &Gate, login: Id| {
+        let key = RowKey::by_id(TABLE_CUSTODY, login);
+        let row = gate.store.snapshot().get(&key)?;
+        Some((key, row.version(), row.read::<CustodyRecord>()?))
+    };
+    let committed = |key: RowKey, version: Id, next: &CustodyRecord| {
+        core_rows::store::Batch::new()
+            .expect(key, core_rows::store::Expected::Version(version))
+            .put(crate::core_body::part_b::secret::record_draft(next))
+            .owe(core_secret::custody::WORK_RETIRE_KEYS, next.id.0.to_stored().to_vec())
+    };
+    let bought = std::mem::take(&mut *gate.renewed.2.lock().unwrap_or_else(PoisonError::into_inner));
+    for (login, mut bought) in bought {
+        let Some((key, version, record)) = read(gate, login) else { continue };
+        // TRIAL[cw2-g6-joins-2]: the Gate holds no draw of the host's yet (the join's line on the forms without a draw); the deposit draws from Secret's one source of this machine.
+        let drawn = core_secret::renewal::deposit_replaced(&mut gate.keystore, &record, &mut bought, &mut |bytes: &mut [u8]| {
+            bytes.copy_from_slice(&core_secret::Keystore::random(bytes.len()));
+            Ok(())
+        })?;
+        let Some(pending) = drawn else { continue };
+        let (next, _) = core_secret::renewal::replace_deposited(&gate.keystore, &record, pending, times.recording)?;
+        let subject = [login.to_stored().as_slice(), &next.version().to_be_bytes()].concat();
+        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_REPLACED, &subject).batch(committed(key, version, &next)), times)?;
+        gate.renewed.moved_on(login, next.version());
+    }
     let ended = std::mem::take(&mut *gate.renewed.1.lock().unwrap_or_else(PoisonError::into_inner));
     for login in ended {
-        let key = RowKey::by_id(TABLE_CUSTODY, login);
-        let Some(row) = gate.store.snapshot().get(&key) else { continue };
-        let Some(record) = row.read::<CustodyRecord>() else { continue };
+        let Some((key, version, record)) = read(gate, login) else { continue };
         let (next, _) = core_secret::renewal::end_login(&record)?;
-        let batch = core_rows::store::Batch::new()
-            .expect(key, core_rows::store::Expected::Version(row.version()))
-            .put(crate::core_body::part_b::secret::record_draft(&next))
-            .owe(core_secret::custody::WORK_RETIRE_KEYS, login.to_stored().to_vec());
-        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(batch), times)?;
+        crate::tick::land(gate, crate::tick::CoreCommit::new(gate, VERB_LOGIN_ENDED, &login.to_stored()).batch(committed(key, version, &next)), times)?;
     }
     Ok(())
 }

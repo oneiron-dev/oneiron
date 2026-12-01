@@ -19,12 +19,18 @@ const CLIENT_SECRET: &[u8] = b"stand-in-client-secret-0001";
 /// What the issuer is asked with by a confidential client: the kept value, the client's id and its secret.
 const ASKED: &[u8] = b"grant_type=refresh_token&refresh_token=stand-in-refresh-0001&client_id=stand-in-client&client_secret=stand-in-client-secret-0001";
 
+/// The same asking with the value the issuer gave in place of the first.
+const ASKED_WITH_THE_NEW: &[u8] = b"grant_type=refresh_token&refresh_token=stand-in-refresh-0002&client_id=stand-in-client&client_secret=stand-in-client-secret-0001";
+
 /// The issuer: each asking that names the kept value and the client buys the next short-lived value, which lives
-/// 100 seconds, until the issuer is told that it ended the login.
+/// 100 seconds, until the issuer is told that it ended the login. Told to replace the kept value, it gives a new
+/// one with its next answer and from then on ends a login that is asked with the old one.
 #[derive(Default)]
 struct Issuer {
     issued: AtomicUsize,
     ended: AtomicBool,
+    replaces: AtomicBool,
+    replaced: AtomicBool,
 }
 
 struct Far {
@@ -38,10 +44,23 @@ struct Far {
 fn renewing() -> (Vault, Far, UseArgs) {
     let (authority, issuer) = (Authority::new(), Arc::new(Issuer::default()));
     let says = issuer.clone();
-    let token = Route::new("POST", "/token", move |seen| match (says.ended.load(Ordering::SeqCst), seen.body == ASKED) {
-        (true, _) => Answer::new(400, r#"{"error":"invalid_grant"}"#),
-        (false, false) => Answer::new(401, r#"{"error":"invalid_client"}"#),
-        (false, true) => Answer::new(200, format!("{{\"access_token\":\"stand-in-access-{:04}\",\"expires_in\":100}}", says.issued.fetch_add(1, Ordering::SeqCst) + 1)),
+    let token = Route::new("POST", "/token", move |seen| {
+        let replaced = says.replaced.load(Ordering::SeqCst);
+        let kept = if replaced { ASKED_WITH_THE_NEW } else { ASKED };
+        if says.ended.load(Ordering::SeqCst) || (replaced && seen.body == ASKED) {
+            return Answer::new(400, r#"{"error":"invalid_grant"}"#);
+        }
+        if seen.body != kept {
+            return Answer::new(401, r#"{"error":"invalid_client"}"#);
+        }
+        let nth = says.issued.fetch_add(1, Ordering::SeqCst) + 1;
+        let new = if says.replaces.swap(false, Ordering::SeqCst) {
+            says.replaced.store(true, Ordering::SeqCst);
+            r#","refresh_token":"stand-in-refresh-0002""#
+        } else {
+            ""
+        };
+        Answer::new(200, format!("{{\"access_token\":\"stand-in-access-{nth:04}\",\"expires_in\":100{new}}}"))
     });
     let send = Route::new("POST", "/send", |seen| match seen.header("authorization") {
         Some(login) if login.starts_with("Bearer stand-in-access-") => Answer::new(200, "queued"),
@@ -105,4 +124,22 @@ fn after_the_issuer_refuses_the_kept_value_no_further_request_leaves() {
     let _ = use_once(&mut vault, &login);
     assert_eq!((far.at_the_issuer.seen().len(), far.mail.seen().len()), (asked, sent), "nor after a close and an open");
     assert!(vault.tables_holding(REFRESH).is_empty() && vault.tables_holding(b"stand-in-access-").is_empty(), "no row holds a value of the login");
+}
+
+#[test]
+fn a_rotated_refresh_value_is_kept_and_the_old_one_is_not_sent_again() {
+    let (mut vault, far, login) = renewing();
+    far.issuer.replaces.store(true, Ordering::SeqCst);
+    // The first renewal's answer names a new kept value: it is deposited and committed right after the send.
+    done(use_once(&mut vault, &login), &secret_verbs::USE);
+    // The value it bought is due: the next renewal sends the NEW kept value, and the issuer takes it.
+    vault.machine.later(90_000);
+    done(use_once(&mut vault, &login), &secret_verbs::USE);
+    // After a close and an open the short-lived value is bought again, with the new kept value read from custody.
+    vault.reopen();
+    done(use_once(&mut vault, &login), &secret_verbs::USE);
+    let asked: Vec<Vec<u8>> = far.at_the_issuer.seen().into_iter().map(|seen| seen.body).collect();
+    assert_eq!(asked, [ASKED, ASKED_WITH_THE_NEW, ASKED_WITH_THE_NEW], "the old value was sent once, before the issuer replaced it");
+    assert_eq!(far.mail.seen().len(), 3, "each use left once, with a value the mail service took");
+    assert!(vault.tables_holding(REFRESH).is_empty() && vault.tables_holding(b"stand-in-refresh-0002").is_empty(), "no row holds either kept value in the clear");
 }
