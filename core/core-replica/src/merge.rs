@@ -2,9 +2,10 @@
 //! library (Loro). For the trial build it is a small explicit rule per shape, said here:
 //!
 //! - an immutable row (a record of a pack's own table, a signed act) merges by identity: one
-//!   identity, one content. An exact repeat changes nothing. Two contents under one identity are
-//!   never merged: the one with the smaller version stands on every machine, the other is set
-//!   aside for a person (RP-10);
+//!   identity, one content. An exact repeat changes nothing. Two contents under one identity
+//!   written on two machines are never merged: the one with the smaller version stands on every
+//!   machine, the other is set aside for a person (RP-10). Two contents written on ONE machine are
+//!   that machine's row put again: its later writing stands;
 //! - a row written in place (an entity's fields, an edge's weight, a plain table, and Memory's
 //!   records and claims, see below) by the later stamp: the later recording moment, then the
 //!   machine id, then the version, so that every machine picks the same row;
@@ -91,8 +92,11 @@ pub fn merge_rows(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> 
     Ok(match rule {
         MergeRule::LaterStamp => take_unless_same(held, later_of(held, arriving).clone()),
         MergeRule::ByIdentity => {
-            if held.kind == arriving.kind && held.place == arriving.place && held.body == arriving.body {
-                // The same content under one identity, written twice: the later stamp, as a repeat.
+            let same_content = held.kind == arriving.kind && held.place == arriving.place && held.body == arriving.body;
+            if same_content || held.stamp.machine == arriving.stamp.machine {
+                // The same content written twice: the later stamp, as a repeat. Two contents written
+                // on ONE machine: that machine put its own row again (a delete and a put in one
+                // batch), its later writing is the row it holds, and no two copies disagree.
                 take_unless_same(held, later_of(held, arriving).clone())
             } else if held.version() <= arriving.version() {
                 Merged::SetAside { stands: held.clone(), aside: arriving.clone() }
@@ -255,7 +259,9 @@ fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row
 /// (RP-3). The delete itself and its expectation stay as the body wrote them. A row of a kind that
 /// stays on one machine gets no mark; an unknown kind travels. A row the same batch puts again after
 /// its delete stands when the batch has landed (new large bytes for a row are given that way): it
-/// gets no mark, which would keep it out on every machine.
+/// gets no mark, which would keep it out on every machine. The row put again replaces the old one
+/// on the next machine by its kind's rule: the later stamp, and for a kind joined by identity the
+/// later writing of the one machine that wrote both ([`merge_rows`]).
 pub fn with_delete_marks(
     view: &dyn core_rows::store::View,
     kinds: &core_base::register::Register<core_rows::store::KindDecl>,
