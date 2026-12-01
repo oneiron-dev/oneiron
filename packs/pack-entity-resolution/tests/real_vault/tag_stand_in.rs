@@ -11,7 +11,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::rows::memory::{EntityId, Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Indexed, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
+use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version, read_input};
 use pack_entity_resolution::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput, TurnObserved};
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +54,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let form = |s: &'static str| Name::new(s);
     d.verbs = vec![
-        VerbDecl::read(READ, form("tag.form.read_args"), form("tag.form.read_output")),
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(READ, form("tag.form.read_args"), form("tag.form.read_output")) },
         VerbDecl::write(PUT_TURN, form("tag.form.test_text"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::write(PUT_PERSON, form("tag.form.test_text"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::write(OBSERVE, form("tag.form.test_observe"), form("tag.form.test_id"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
@@ -105,13 +105,24 @@ impl CompiledBody for TagStandIn {
             let args: ReadArgs = self.args(name, cx, input)?;
             let kept: Vec<RecordBody> = core.memory().read_rows(view, &TABLE_RECORD, &Filter { kinds: vec![OBSERVATION], ..Filter::default() }, 0).into_iter().filter_map(|seen| seen.row.read::<RecordBody>()).collect();
             let mut turns = Vec::new();
-            for turn in args.turns {
+            for asked in args.turns {
+                // A turn's key, or an observation's key as heard (its field `turn` names the turn).
+                let turn = match view.get(&asked).filter(|row| row.kind == OBSERVATION).and_then(|row| row.read::<RecordBody>()) {
+                    Some(body) => match body.fields.get("turn").and_then(|hex| unhex(hex)) {
+                        Some(bytes) => RowKey::new(TABLE_ENTITY, bytes),
+                        None => continue,
+                    },
+                    None => asked,
+                };
                 let found = kept.iter().rev().find(|body| body.fields.get("turn") == Some(&hex(&turn.key)));
                 if let Some(observation) = found.and_then(|body| unhex(body.fields.get("observation")?)).and_then(|bytes| postcard::from_bytes::<Observation>(&bytes).ok()) {
                     turns.push(TurnObserved { turn, state: Freshness::Current, observation });
                 }
             }
-            done(&ReadOutput { turns }, Batch::new())
+            // The label map: the label this stand-in's tagger gives a person's name names a person; no other label
+            // names an entity (a pronoun's label stays out).
+            let labels = [("person".to_string(), "person".to_string())].into_iter().collect();
+            done(&ReadOutput { turns, labels, relations: Default::default() }, Batch::new())
         } else if name == &PUT_TURN {
             let Text(text) = self.args(name, cx, input)?;
             let (message, first) = self.entity(cx, view, core, &MESSAGE, "a message".into(), Some(text), Vec::new())?;

@@ -1,11 +1,12 @@
 //! The forms of `tag.read`, spelt again exactly as the pack `tag` publishes them (its names file, names commit
-//! 68efccbf, forms as of its commit 76815538): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
+//! as of its commit bd1db567): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
 //! published one, field by field, in the published order. Only `tag.read` is called.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
@@ -119,6 +120,11 @@ pub struct ReadArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadOutput {
     pub turns: Vec<TurnObserved>,
+    /// The label map in force: a label that names an entity -> the kind of thing it names. A label not in it names
+    /// no entity (a pronoun's label stays out).
+    pub labels: BTreeMap<String, String>,
+    /// The relation map in force: relation label -> predicate.
+    pub relations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

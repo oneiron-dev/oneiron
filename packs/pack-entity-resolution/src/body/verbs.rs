@@ -24,8 +24,9 @@ impl ResolveBody {
                 let mut links = Vec::new();
                 for turn in &turns {
                     // A turn whose observation the reader is not shown gives nothing.
-                    let Some(observation) = tag_read(core, turn) else { continue };
-                    let decided = self.decide_turn(view, core, cx.place, turn, &observation);
+                    let Some((turn, observation, labels)) = tag_read(core, turn, cx.place) else { continue };
+                    let turn = &turn;
+                    let decided = self.decide_turn(view, core, cx.place, turn, &observation, &labels);
                     for (mention, decision) in mentions_of(turn, &observation).into_iter().zip(decided) {
                         match link_of(view, &mention).filter(|(row, _)| row.place.is_inside(&cx.place)) {
                             // The stored link, as this reader may read it.

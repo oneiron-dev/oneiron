@@ -10,6 +10,7 @@ use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Query, TABLE_ENTITY};
+use std::collections::BTreeMap;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
@@ -32,11 +33,11 @@ impl ResolveBody {
             }
             // The observation's row, read in this act: its place is where the links are written.
             let Some(observed) = view.get(&change.key) else { continue };
-            let turn = turn_of(&change.key, &observed);
-            let Some(observation) = tag_read(core, &turn) else { continue };
+            // Read through `tag.read` with the key told, at the observation's place; its answer names the turn.
+            let Some((turn, observation, labels)) = tag_read(core, &change.key, observed.place) else { continue };
             out.observations += 1;
             // The job acts at the vault's level: the lookups are cut to the place of the observation it read.
-            let decisions = self.decide_turn(view, core, observed.place, &turn, &observation);
+            let decisions = self.decide_turn(view, core, observed.place, &turn, &observation, &labels);
             for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
                 let Some((binding, rung, confidence)) = decision else { continue };
                 let shown = link_of(view, &mention);
@@ -66,7 +67,7 @@ impl ResolveBody {
 
     /// The decision for every mention of an observation, in its order. A provisional row still to be made is the
     /// rung `Minted` with no entity (`Candidates([])`), which is also what a reader is served where nothing matched.
-    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation) -> Vec<Decision> {
+    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation, labels: &BTreeMap<String, String>) -> Vec<Decision> {
         let texts = message_texts(view, core, turn);
         let context: Vec<(u32, Option<Binding>)> = observation
             .context_links
@@ -80,7 +81,9 @@ impl ResolveBody {
         // NAMES[talk]: the author of a message is not published; a speaker link names no one yet.
         let speakers: Vec<u32> = observation.speaker_links.iter().map(|speaker| speaker.mention).collect();
         let inherit = rungs::inherited_from(observation.mentions.iter().map(|m| m.antecedent.as_ref().map(|a| a.mention)).collect(), &context, &speakers);
-        let names: Vec<Option<&str>> = observation.mentions.iter().map(|m| mention_text(&texts, m.message, m.start, m.end)).collect();
+        // Only a label of the label map names an entity (the old rule of the label table): any other mention (a
+        // pronoun) has no name of its own and takes its antecedent's link.
+        let names: Vec<Option<&str>> = observation.mentions.iter().map(|m| mention_text(&texts, m.message, m.start, m.end).filter(|_| labels.contains_key(&m.label))).collect();
         let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
         rungs::decide_mentions(&inherit, &names, &confidences, |name| keyed(view, core, turn, name), |name| self.decide_name(view, core, place, turn, name))
     }
@@ -131,15 +134,6 @@ impl ResolveBody {
     }
 }
 
-/// The turn of a heard observation. By `tag`'s published rule its key bytes are the turn's key bytes; NAMES[tag]: an
-/// observation kept as a Record of Memory's (the lead's answer of 2 Dec; not yet published by `tag`) names its turn
-/// in its field `turn`, in hex, as talk's message does. Nothing else of the row is read: the observation is read
-/// through `tag.read`.
-pub(super) fn turn_of(observation: &RowKey, row: &core_pack_api::rows::store::Row) -> RowKey {
-    let named = row.read::<core_pack_api::rows::memory::RecordBody>().and_then(|body| body.fields.get("turn").and_then(|hex| bytes_of_hex(hex)));
-    RowKey::new(TABLE_ENTITY, named.unwrap_or_else(|| observation.key.clone()))
-}
-
 /// The mentions of an observation, as places in the turn.
 pub(super) fn mentions_of(turn: &RowKey, observation: &Observation) -> Vec<MentionAt> {
     observation.mentions.iter().map(|m| MentionAt { turn: turn.clone(), message: m.message, start: m.start, end: m.end }).collect()
@@ -174,13 +168,15 @@ pub(super) fn mention_text(texts: &[Option<String>], message: u32, start: u32, e
     texts.get(message as usize)?.as_deref()?.get(start as usize..end as usize).map(str::trim).filter(|name| !name.is_empty())
 }
 
-/// The tagger's current observation of a turn, through `tag.read` (never the row): `None` when there is none the
-/// act is shown, when it is stale, or when the answer does not read as the published form.
-pub(super) fn tag_read(core: &dyn CoreCalls, turn: &RowKey) -> Option<Observation> {
-    let args = postcard::to_allocvec(&ReadArgs { turns: vec![turn.clone()] }).expect("plain data");
-    let InnerCall::Done(bytes) = core.call_verb(&TAG_READ, &ActInput { args, ..ActInput::default() }.encode()) else { return None };
+/// The tagger's current observation of a turn, through `tag.read` (never the record), asked at `place` with a
+/// turn's key or an observation's key as heard: the turn, the observation and the label map in force. `None` when
+/// there is none the act is shown, when it is stale, or when the answer does not read as the published form.
+pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Option<(RowKey, Observation, BTreeMap<String, String>)> {
+    let args = postcard::to_allocvec(&ReadArgs { turns: vec![key.clone()] }).expect("plain data");
+    let InnerCall::Done(bytes) = core.call_verb(&TAG_READ, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) else { return None };
     let read: ReadOutput = postcard::from_bytes(&bytes).ok()?;
-    read.turns.into_iter().find(|seen| seen.turn == *turn && seen.state == Freshness::Current).map(|seen| seen.observation)
+    let seen = read.turns.into_iter().next().filter(|seen| seen.state == Freshness::Current)?;
+    Some((seen.turn, seen.observation, read.labels))
 }
 
 
