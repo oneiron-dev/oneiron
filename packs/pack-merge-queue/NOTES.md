@@ -1,12 +1,12 @@
 # The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build
 
-- Lines of Rust: about 3,150 code (of them about 200 the three signature files of the contract check and the plan,
-  whose bodies are ported on another branch) and about 1,710 tests (720 beside the code, 990 through the base host);
-  4,830 in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
+- Lines of Rust: about 3,440 code and about 2,140 tests (1,110 beside the code, 1,030 through the base host); 5,554
+  in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
 - `cargo check -p pack-merge-queue` after a one-line edit: 0.49 to 0.56 s (three runs of `tools/crate_seconds.sh`
-  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build at 45 tests; 51 tests at the tip, 3.6 to 4.2 s of running.
+  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build at 45 tests; 65 tests at the tip, 1.7 to 4.2 s of running.
   The first check with the outside crate `similar` 2.7.0: 1.8 s; the first build of the tests with it: 9.7 s.
+  `serde_json` is the workspace's own dependency; the build of the tests after it was named: 13.6 s.
 - Files opened outside the crate: about 75 (the guide and the rules, the brief and four other briefs, three
   published names files, the core's news pages, two landed packs and the example packs, the files of
   `core-pack-api`, `core-rows`, `core-decls` and `proofs-host` whose signatures the code calls, and about 25 old
@@ -25,7 +25,8 @@ runs no command, writes no pointer row and approves nothing.
 
 The modules of rules over values (no row, no view, no clock, no Setting inside): `staging`, `composition`,
 `batch_split`, `diagnosis`, `survivors` (ported by a second builder, merged), `check_inputs`, `checks` (ported here),
-`plan`, `contract_review`, `contract_oracle` (signatures only in this branch; ported on another branch).
+`plan`, `contract_review`, `contract_oracle` (ported by another second builder, merged). The last three are not
+called by the step yet: the plan and a tree's files are read through `code.read`, which is not built.
 
 ## The gate (the brief, section 6)
 
@@ -76,8 +77,8 @@ other door together.
 | staging in windows: `MQ/staging.rs`, `MQ/composition.rs`, `MQ/batch_split.rs` | PORT | 1,033 | `staging.rs` 232, `composition.rs` 193, `batch_split.rs` 94 |
 | finding the bad change: `MQ/diagnosis.rs`, `MQ/survivors.rs` | PORT | 358 | `diagnosis.rs` 133, `survivors.rs` 100 |
 | landing and the two pointers: `MQ/landing.rs`, `MQ/tested.rs`, `MQ/mirror_green.rs` | PORT (PART) | 1,110 | in `body/step.rs`: `land`, `green_follows`, `roll_back_the_suffix`, `land_reviewed`, about 190 lines. NOT DONE: the seal at green and the mirror's read of a green batch's evidence |
-| a verdict bound to its tree and inputs: `MQ/check_inputs.rs`, `MQ/check_execute.rs`, `MQ/checks.rs`, `MQ/plan.rs` | PORT (PART) | 1,140 | `check_inputs.rs` 71, `checks.rs` 82, `body/verdicts.rs` 134; `plan.rs` waits for its port |
-| the contract check: `MQ/contract_review.rs`, `crates/oneiron/src/store/contract_oracle/` | PORT | 2,158 | signatures only (137 lines); ported on another branch |
+| a verdict bound to its tree and inputs: `MQ/check_inputs.rs`, `MQ/check_execute.rs`, `MQ/checks.rs`, `MQ/plan.rs` | PORT (PART) | 1,140 | `check_inputs.rs` 73, `checks.rs` 82, `plan.rs` about 190 with the old plan file's reader, `body/verdicts.rs` 134. The step does not read a plan yet |
+| the contract check: `MQ/contract_review.rs`, `crates/oneiron/src/store/contract_oracle/` | PORT (PART) | 2,158 | `contract_review.rs` about 35, `contract_oracle.rs` about 250: the capture of schemas and outputs, the comparison, what fails. NOT DONE: the two readers of source (about 1,690 old lines), which fail closed |
 | a real overlap becomes a task: `MQ/driver_resolution.rs`, `crates/oneiron/src/task_verb/reconciliation.rs` and its folder | PORT | 917 | NOT STARTED |
 | the declaration, the five kinds, the life of a proposal: `MQ/types.rs`, `MQ/mod.rs`, `MQ/driver_types.rs`, `MQ/source_types.rs`, `MQ/tested_types.rs` | REWRITE | 402 | `declaration.rs` 144, `forms.rs` 470, `lib.rs` 173, `body/rows.rs` 95 |
 | the driver as work of the pack's own: `MQ/driver.rs`, `MQ/driver_store.rs`, `MQ/run.rs`, `MQ/initialize.rs` | REWRITE (PART) | 1,606 | in `body/step.rs`: the step, `form`, `stage`, `queue_survivors`, the work's entry, about 250 lines. NOT DONE: a queue that starts only on a base whose checks all pass |
@@ -150,8 +151,21 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
   holds `tasks`. Until then a batch one of whose paths `code-history` refuses to commit is not staged: the whole
   batch ends and its changes wait for a person with the reason `commit_refused`
   (`a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason`).
-- The contract check and a repository's own command: both answer "could not run" (`code.read` and the runner).
-  The key `queue.contract.fails_on` is declared and not read yet. `queue.person_sees.removed_public_name` is read:
+- The two readers of source of the contract check (the public names of a Rust crate and of a JavaScript module)
+  are NOT DONE: the old code read source with a syntax tree library and two grammars that are not in this
+  workspace, and which pack brings them is not ruled. They fail closed: a contract that declares a crate or a
+  module makes the capture refuse, which is a check that could not run, never a pass. The half of the contract
+  sentence that needs public names read from source is NOT PASSED ("waits for the readers of source"); the old
+  cases FIX 9767 (a re-export carries its type's members), FIX 9768 (the walk's two bounds) and the glob rules go
+  with it.
+- The old plan file's command form (`CodeBuildSpec`) holds `argv`, `env_allowlist`, `platform`, `declared_outputs`,
+  `secret_taint_refs` and `class`. This pack's `CheckCommand` carries the first five (`env`, `platform`, `secrets`
+  by their names here) and drops `class`: it chose the old checker's limits and its cache, which are the fence's
+  and the build cache's here. An old plan file still decodes (an unknown field is refused at every level), and a
+  change of `class` still changes the frozen plan's digest, which every check's inputs carry.
+- The contract check and a repository's own command: both answer "could not run" in the step (`code.read` and the
+  runner are not built), though the contract's rules over values are ported.
+  The key `queue.contract.fails_on` is declared and not read by the step yet (`contract_oracle::fails` takes it). `queue.person_sees.removed_public_name` is read:
   a reason `removed_public_name:<name>` in a filler's answer holds the change for a person while the key is on
   (`a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on`).
 - `queue.blame.after`: declared, no code reads it.
