@@ -204,6 +204,8 @@ pub mod words {
     pub const MESSAGE_UNREADABLE: Name = Name::new("mail.message_unreadable");
     /// The mail service's answer does not read as its declared form.
     pub const ANSWER_UNREADABLE: Name = Name::new("mail.answer_unreadable");
+    /// The mail service answered with a server's error (a 500, a 503): it passes, and the account does not rest.
+    pub const SERVICE_ERROR: Name = Name::new("mail.service_error");
     /// The kept login opens another mailbox than the one the account names: nothing of it is copied.
     pub const WRONG_MAILBOX: Name = Name::new("mail.wrong_mailbox");
     /// The mail service refused the kept login.
@@ -223,7 +225,7 @@ pub mod words {
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
         NO_SUCH_ATTACHMENT,
-        WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
+        WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE, SERVICE_ERROR,
         LOGIN_REFUSED, WRONG_MAILBOX, ANCHOR_TOO_OLD, BAD_QUERY, ORGANISATION_SEARCH_OFF, RATE_LIMITED, WIRE_NOT_CARRIED,
         SENT_NOT_PROVED, DRAFT_CHANGED, ACCOUNT_CHANGED, ANSWERED_MESSAGE_GONE,
     ];

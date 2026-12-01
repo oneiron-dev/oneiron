@@ -1,7 +1,9 @@
-# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; four runs)
+# pack-mail: notes of the build (mail wave, Tue 1 Dec 2026; five runs)
 
-Three numbers (fourth run): `cargo check -p pack-mail` after a warm one-line edit **0.30 s** | `cargo test -p pack-mail` **6.1 s** (the unit tests and ONE binary of the tests through the Gate; 69 and 68 tests) | **7,409** lines of Rust: 2,414 of the pack's own, 2,486 of its tests, 2,509 of the parsers with their tests (`src/parse/`).
-Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 2 to 4: the check 0.30, 0.30 and 0.30 s (`cargo check --workspace` after the same edit 0.36, 0.38 and 0.37 s), the tests 6.12, 6.16 and 6.14 s. The fourth run added 56 lines of code and removed 44, and added 116 lines of tests and removed 6.
+Three numbers (fifth run): `cargo check -p pack-mail` after a warm one-line edit **0.30 s** | `cargo test -p pack-mail` **6.3 s** (the unit tests and ONE binary of the tests through the Gate; 71 and 69 tests) | **7,465** lines of Rust: 2,429 of the pack's own, 2,534 of its tests, 2,502 of the parsers with their tests (`src/parse/`).
+Measured three times with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 3 to 5: the check 0.30, 0.30 and 0.31 s (`cargo check --workspace` after the same edit 0.37, 0.36 and 0.37 s), the tests 6.26, 6.27 and 6.19 s. The fifth run added 30 lines of code and removed 22, and added 49 lines of tests and removed 1.
+The fourth run's numbers: check **0.30 s**, tests **6.1 s**, **7,409** lines (2,414 of the pack's own, 2,486 of its tests, 2,509 of the parsers).
+Its three measurements, at load 2 to 4: the check 0.30, 0.30 and 0.30 s (`cargo check --workspace` after the same edit 0.36, 0.38 and 0.37 s), the tests 6.12, 6.16 and 6.14 s. The fourth run added 56 lines of code and removed 44, and added 116 lines of tests and removed 6.
 The third run's numbers: check **0.27 s**, tests **5.8 s**, **7,287** lines (2,402 of the pack's own, 2,376 of its tests, 2,509 of the parsers).
 Its three measurements, taken with `JOBS=6 RUNS=5 tools/crate_seconds.sh pack-mail` on the builders' host at load 9 to 11: the check 0.27, 0.27 and 0.27 s (`cargo check --workspace` after the same edit 0.36, 0.33 and 0.33 s), the tests 5.79, 5.78 and 5.85 s. The third run added 151 lines of code and removed 84, and added 218 lines of tests and removed 42 (the measurements were taken four lines of tests before the end).
 The second run's numbers: check **0.26 s**, tests **5.5 s**, **7,044** lines (2,335 of the pack's own, 2,200 of its tests, 2,509 of the parsers).
@@ -48,7 +50,7 @@ out of the open). Its light lines are in "The copy's rules"; what of that readin
 | a second reader does not see hidden mail | passed | `a_second_reader_does_not_see_hidden_mail` |
 | an erase leaves no message content in intent or answer rows | passed | `an_erase_leaves_no_message_content_in_intent_or_answer_rows` |
 | the whole path in one vault, in order | passed | `the_whole_path_in_one_vault_in_order` |
-| its check after a one-line edit is near 0.25 seconds | passed (fourth run: 0.30 s in each of three measurements; third run: 0.27 s in each of three; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
+| its check after a one-line edit is near 0.25 seconds | passed (fifth run: 0.30, 0.30 and 0.31 s; fourth run: 0.30 s in each of three measurements; third run: 0.27 s in each of three; second run: 0.26 s in each of the last three, 0.39 s once with the host at load 40) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` (`imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused`) |
 
 Run again at the end of the third run: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, unchanged. Run again in the second run, after the core's two changes were merged: 12 of 12 pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
@@ -93,7 +95,16 @@ login rotated to another mailbox between two steps of a copy (nothing more is co
 the ask and the approval of a send (nothing leaves); a
 person with no role refused and a member's powers by the preset alone.
 
-## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 25 tests)
+The fifth run, a short one, mended three medium and two light lines of the second reading of the fourth run and
+changed nothing outside `packs/pack-mail/`: no core file, no request (`CORE-CHANGE-REQUESTS.md` is empty). The three
+medium lines, each with a test that was red on the fourth run's head: the pack's own act is the act whose actor is
+the pack (a machine's call is a call by hand, as a person's); a server's error has a word of its own and does not
+rest; the four copy keys are offered at the vault alone. The test of the first is of the value function alone: the
+pack's harness has one machine, so no machine's call goes through the Gate there (see "Not built, and why"). The two
+light lines: the import's answer counts a message that does not read as mail (`unreadable`), and
+`parse::normal_address` is the address module's function re-exported.
+
+## The copy's rules (`body/fetch.rs`; `tests/mail/fetch_rules.rs`, 26 tests)
 
 What the fetch step keeps of the old importer (old `mail_pack/importer.rs`, `landing.rs`, `provider_delete.rs`), each
 held by a test of its own: two messages that differ in a recipient or in an attachment's bytes are two; a duplicate on
@@ -103,7 +114,9 @@ move back makes it present again; the change feed lands no draft until it is sen
 again and then SETTLES: each copy the listing did not name is asked for by its id, and absence from the listing alone
 labels nothing (the cursor's `relist_since` and `settled_to`); the state row follows the record (a record already gone
 is "forgotten" with no second delete and no ask, and a held delete the Owner approved is "forgotten" at the next step);
-a call of the job by hand copies only the accounts inside its place; every request counts against the pace
+a call of the job by hand copies only the accounts inside its place (by hand is every actor but the pack itself: a
+person, and a machine that holds the power `mail.fetch`; `own_act`), and a record such a caller is not shown is not
+"gone"; every request counts against the pace
 (`Pace::take`), a whole message as 60 units and its labels alone as 5 (the default table of `mail.pace.request_units`),
 and a minute that cannot pay for a request asks nothing; a 403 whose reason is a rate limit and a 429 both read as a
 rest; a change feed whose list is no list is refused and the cursor stays. A search answered "too many requests" stores
@@ -139,7 +152,8 @@ The fourth run's lines (the second reading of the third run):
   mailbox) and `mail.answer_unreadable` (a page that does not read) the account rests for
   `mail.pace.rest_after_rate_limit_ms`, the Setting the rate limit's rest reads: no new key. The word stays on the
   cursor through the rest, where the account's person sees it. A search by hand is held by a rate limit's rest alone
-  and checks the mailbox itself.
+  and checks the mailbox itself. A server's error (a 500, a 503) is neither: it reads as `mail.service_error`, a word
+  of its own, is counted and shown, and the account does not rest (the next firing asks again).
 - How an account leaves a page of the change feed it cannot read: it does not pass it. It asks for the page again once
   after each rest and goes on when the answer reads; when the anchor has grown too old meanwhile, the listing after a
   lost anchor takes over. Nothing skips the page.
@@ -157,13 +171,13 @@ The fourth run's lines (the second reading of the third run):
 
 | piece | new | old |
 |---|---|---|
-| the declaration, the names, the forms | `lib.rs` 238, `declaration.rs` 185, `forms.rs` 369 | `crates/oneiron-verb-wire/src/mail_pack/` 1,022; `mail_pack/pack.rs` 57; `mail_pack/mod.rs` 162; `crates/oneiron-mail-pack/` 175; `mail_pack/tables.rs` 162; `mail_pack/state.rs` 379; `mail_pack/setting_keys.rs` 185 |
+| the declaration, the names, the forms | `lib.rs` 240, `declaration.rs` 187, `forms.rs` 377 | `crates/oneiron-verb-wire/src/mail_pack/` 1,022; `mail_pack/pack.rs` 57; `mail_pack/mod.rs` 162; `crates/oneiron-mail-pack/` 175; `mail_pack/tables.rs` 162; `mail_pack/state.rs` 379; `mail_pack/setting_keys.rs` 185 |
 | the account | `body/account.rs` 75 | `mail_pack/source.rs` 144; `mail_pack/doors.rs` 637 |
-| the Gmail wire | `wire/gmail.rs` 300 | `mail_pack/gmail.rs` 880; `channel_identity_provider/gmail/http.rs` 327; the request and look-up of `channel_identity_provider/gmail/send.rs` 1,133 |
-| the fetch job, landing, the pace, the provider's delete, the attachment description, the estimate of a copy's time, the search of the service | `body/fetch.rs` 577 | `mail_pack/importer.rs` 783; `mail_pack/landing.rs` 724; `mail_pack/local_sync.rs` 126; `channel_identity_provider/mailbox_cursor.rs` 169; `mail_pack/provider_delete.rs` 310; `crates/oneiron-server/src/mail_host.rs` 86 |
+| the Gmail wire | `wire/gmail.rs` 306 | `mail_pack/gmail.rs` 880; `channel_identity_provider/gmail/http.rs` 327; the request and look-up of `channel_identity_provider/gmail/send.rs` 1,133 |
+| the fetch job, landing, the pace, the provider's delete, the attachment description, the estimate of a copy's time, the search of the service | `body/fetch.rs` 656 | `mail_pack/importer.rs` 783; `mail_pack/landing.rs` 724; `mail_pack/local_sync.rs` 126; `channel_identity_provider/mailbox_cursor.rs` 169; `mail_pack/provider_delete.rs` 310; `crates/oneiron-server/src/mail_host.rs` 86 |
 | find, the reads, the search across every mailbox, an attachment on open | `body/read.rs` 123 | `mail_pack/search.rs` 223; `mail_pack/inbox.rs` 184 |
 | draft, send, the outcome | `body/send.rs` 201 | `mail_pack/reply.rs` 1,704; `mail_pack/reply_send.rs` 419; `mail_pack/reply_custody.rs` 406; `mail_pack/reply_ask.rs` 202; `outbound_intent_ledger/settlement.rs` 541 |
-| the import of an archive | `body/import.rs` 42 | `mail_pack/mbox_import.rs` 649; `crates/oneiron-verb-wire/src/mail_pack/mbox_import.rs` 27 |
+| the import of an archive | `body/import.rs` 41 | `mail_pack/mbox_import.rs` 649; `crates/oneiron-verb-wire/src/mail_pack/mbox_import.rs` 27 |
 | the body's frame and helpers | `body/mod.rs` 218 | (the lifted Vault facade of `mail_pack/pack.rs` and `mail_pack/mod.rs`, counted above) |
 | a login that renews itself | none: the broker's and the host's | `mail_pack/credential.rs` 312; `connector_key/setup/google_code.rs` 110 |
 
@@ -301,8 +315,10 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
 - The push channel (the host's side) and a copy that goes on the moment its window reopens (mb-14): NOT STARTED.
 - That a member cannot change the two risky keys is not shown through the Gate: a change of a vault's Setting is
   signed, and the base host's tests hold the Owner's key alone. The mark is proved on the declaration.
-- A copy policy per account: the copy keys are read as the job gets them (the vault's values); a value set at a person
-  is not looked up per account.
+- A copy policy per account, the known need G80 (a Setting at an account): the one fetch job reads `mail.copy.keep`,
+  `mail.copy.recent_days`, `mail.copy.skip_labels` and `mail.copy.forget_when_service_deletes` from its own act's
+  context for every account, so the four are offered at the vault alone (fifth run; a value at a person's place was
+  kept, shown and never applied). They come back per account with G80.
 - What the parsers do not carry: files under multipart/mixed in a send, the zipped archive (old
   `mbox_import/takeout.rs`). The HTML alternative of a send is ported in the parsers (`parse::draft_bytes_with_html`)
   and NOT called by the send: a draft holds text alone (no new breadth in the second run).
@@ -321,8 +337,19 @@ states, and the one that must answer mail's words (`mail.search.organisation`) i
   two unused exports of the parsers), except the table's line on a 403, which is corrected above.
 - NOT DONE of the second reading of the third run (fourth run): the pace of the profile read of a send and of an open,
   and of the open's read of its message (neither opens a pace; the lead holds that line as open); a rest after the other words a step can be refused with (a refused login, a server's
-  error): they are counted now and do not rest, since the lead's word names the two that do; a search by hand that is
+  error): they are counted now and do not rest, since the lead's word names the two that do (true of a server's error
+  since the fifth run gave it the word `mail.service_error`: before, a 500 or a 503 read as an answer that does not
+  read, and rested); a search by hand that is
   refused commits nothing, so its requests are still not counted.
+- NOT DONE of the second reading of the fourth run (fifth run): a machine's call of `mail.fetch` through the real
+  Gate (the rule is proved on the value function `own_act`; a test that pairs a second machine, gives it the power
+  and shows that its call steps no account outside its place and writes no copy "forgotten" is not written); the
+  thread reads, which read every message record of the place at each call (the lead holds that line as open); and
+  the reading's other light lines, each left as it is: the open of an attachment scans every account's state rows
+  and reads the key's layout by its numbers, the outcome of a send scans every outgoing row, the judgement "this
+  profile opens the account's own mailbox" sits beside the read of the profile, one parser test asserts no bound,
+  four helpers of the body's frame exist in the other pack too (shared only through the seam), and the outside
+  packages under the HTML reader (27 in the lockfile; the lead's choice).
 - The re-judging of claims drawn from a copy the service deleted (the old pull request 7672): not mail's. Mail writes
   the fact (`mail.message_state`, `DeletedAtService`) in the commit that learns it and walks no claim.
 

@@ -16,7 +16,7 @@ mod send;
 mod text;
 mod thread;
 
-pub use address::{addr_spec, address_list, display_name, mailbox_address};
+pub use address::{addr_spec, address_list, display_name, mailbox_address, normal_address};
 pub use html::{sanitize_mail_html, HtmlBounds};
 pub use mbox::{mbox_messages, MboxBounds, MboxMessage, MboxReader};
 pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds, ADDRESS_FIELD_BYTES};
@@ -139,13 +139,6 @@ pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Res
 pub fn draft_bytes_with_html(draft: &DraftToRender<'_>, html: &str, bounds: &SendBounds, html_bounds: &HtmlBounds) -> Result<Vec<u8>, String> {
     let html = sanitize_mail_html(html, html_bounds)?;
     send::render_with(draft, Some(&html), bounds).map_err(str::to_owned)
-}
-
-/// THE one form of an address the pack writes and compares, read from one mailbox as mail names it (`Name
-/// <address>`, or an address, either with comments): lower case, by the old validator's rules ([`addr_spec`]).
-/// `None`: the text names no address, or more than one.
-pub fn normal_address(text: &str) -> Option<String> {
-    address::normal_address(text)
 }
 
 /// Base64 in the URL alphabet without padding (how Gmail carries a message's raw bytes).
