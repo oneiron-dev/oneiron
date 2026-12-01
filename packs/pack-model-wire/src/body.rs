@@ -145,7 +145,8 @@ impl WireBody {
                 let store = self.switch(cx, &keys::RESPONSES_STORE_AT_PROVIDER);
                 responses::build_turn(request, &limits, &responses::ResponsesChain::default(), store, false).map(|turn| turn.request)
             }
-            Wire::Embed => (if request.route.codec == "cohere.embed" { embed::EmbedShape::Cohere } else { embed::EmbedShape::OpenAi }).build_request(request),
+            // An embedding call is several requests: `serve_embed`.
+            Wire::Embed => Err(Failure { detail: "embed".into(), ..Failure::of(FailureClass::Unsupported) }),
             Wire::ImageOpenrouter => image_request::openrouter_build_image_request(request),
             Wire::ImageOpenai if request.route.codec == "openai.image" => media::openai_image_request(request),
             // A video is a job read until it is done: several requests, not built yet.
@@ -179,11 +180,6 @@ impl WireBody {
             Wire::Messages => messages::parse_response(&json),
             Wire::Gemini => gemini::parse_response(json),
             Wire::Responses => responses::parse_output(&json),
-            Wire::Embed => {
-                let shape = if request.route.codec == "cohere.embed" { embed::EmbedShape::Cohere } else { embed::EmbedShape::OpenAi };
-                let count = request.messages.iter().map(|message| message.parts.len()).sum();
-                shape.vectors(&json, count).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: shape.usage(&json), model_answered: None }))
-            }
             Wire::ImageGemini => media::gemini_image_answer(&json),
             Wire::ImageOpenai => image_request::openai_prepare_image(request, &request.model).and_then(|prepared| media::openai_image_answer(json, &prepared.fields)),
             Wire::ImageOpenrouter => {
@@ -197,31 +193,77 @@ impl WireBody {
         }
     }
 
-    /// The entry for `model.slot.serve`: one request, one answer.
+    /// Sends one request of this call through the wire's own port and answers the far side's answer, or the act's
+    /// answer when the request is not answered inside the act.
+    fn send(&self, request: &SlotRequest, host: &str, built: WireRequest, core: &dyn CoreCalls) -> Result<FarAnswer, Result<Answer, Refusal>> {
+        let login = request.route.login.map(|handle| LoginUse { login: handle.login, account: handle.account, destination: Destination { host: host.to_string(), subdomains: false } });
+        let frame = RequestFrame { host: host.to_string(), method: built.method, path: built.path, query: built.query, headers: built.headers, body: built.body, login, look_up: None };
+        let call = PortCall::new(self.wire.provider_port(), operation(self.wire, ports::OP_SEND));
+        match core.call_port(&call, &frame.encode(), None) {
+            PortAnswer::Answered(bytes) => FarAnswer::read(&bytes).ok_or_else(|| Err(self.refusal(words::UNREADABLE, "the far answer does not read as one"))),
+            // Need MW-1: a send is journalled and leaves after the commit; its answer, the model's words, is not
+            // handed back inside this act. Refusing the act sends nothing.
+            PortAnswer::Journalled(_) => Err(Err(self.refusal(words::ANSWER_NOT_AT_HAND, "the request is journalled and its answer is not handed back inside the act (need MW-1)"))),
+            PortAnswer::Held(held) => Err(Ok(Answer::waiting_on(held))),
+            PortAnswer::DoneNotAtHand(why) => Err(Err(self.refusal(words::ANSWER_NOT_AT_HAND, format!("the request's answer is not at hand ({why:?})")))),
+            PortAnswer::Refused(refusal) => Err(Err(refusal)),
+        }
+    }
+
+    /// The entry for `model.slot.serve`: one request, one answer (an embedding call: one request per document).
     fn serve(&self, cx: &ActContext, request: SlotRequest, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let host = match self.admit(&request) {
             Ok(host) => host,
             Err(answer) => return Ok(answered(&answer)),
         };
+        if self.wire == Wire::Embed {
+            return self.serve_embed(&request, &host, core);
+        }
         let built = match self.build(cx, &request) {
             Ok(built) => built,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
         };
-        let login = request.route.login.map(|handle| LoginUse { login: handle.login, account: handle.account, destination: Destination { host: host.clone(), subdomains: false } });
-        let frame = RequestFrame { host, method: built.method, path: built.path, query: built.query, headers: built.headers, body: built.body, login, look_up: None };
-        let call = PortCall::new(self.wire.provider_port(), operation(self.wire, ports::OP_SEND));
-        match core.call_port(&call, &frame.encode(), None) {
-            PortAnswer::Answered(bytes) => {
-                let far = FarAnswer::read(&bytes).ok_or_else(|| self.refusal(words::UNREADABLE, "the far answer does not read as one"))?;
-                Ok(answered(&self.settle(cx, &request, &far)))
-            }
-            // Need MW-1: a send is journalled and leaves after the commit; its answer, the model's words, is not
-            // handed back inside this act. Refusing the act sends nothing.
-            PortAnswer::Journalled(_) => Err(self.refusal(words::ANSWER_NOT_AT_HAND, "the request is journalled and its answer is not handed back inside the act (need MW-1)")),
-            PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
-            PortAnswer::DoneNotAtHand(why) => Err(self.refusal(words::ANSWER_NOT_AT_HAND, format!("the request's answer is not at hand ({why:?})"))),
-            PortAnswer::Refused(refusal) => Err(refusal),
+        match self.send(&request, &host, built, core) {
+            Ok(far) => Ok(answered(&self.settle(cx, &request, &far))),
+            Err(answer) => answer,
         }
+    }
+
+    /// An embedding call (PORT of `embed_released` of the old `crates/oneiron-llm/src/openai_compat/media.rs`): the
+    /// whole call is checked before its first document is sent; each document is one request; the vectors in
+    /// order, all of one width; the tokens summed, none when no answer reported any.
+    fn serve_embed(&self, request: &SlotRequest, host: &str, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let shape = if request.route.codec == "cohere.embed" { embed::EmbedShape::Cohere } else { embed::EmbedShape::OpenAi };
+        let documents = match shape.documents(request, &request.model) {
+            Ok(documents) => documents,
+            Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
+        };
+        let (mut vectors, mut tokens) = (Vec::new(), None::<u64>);
+        for document in documents {
+            let base = request.route.base_path.trim_end_matches('/');
+            let built = WireRequest { path: format!("{base}{}", document.request.path), ..document.request };
+            let far = match self.send(request, host, built, core) {
+                Ok(far) => far,
+                Err(answer) => return answer,
+            };
+            if !(200..300).contains(&far.status) {
+                return Ok(answered(&SlotAnswer::Failed(bounded(chat::classify_status(WireReply { status: far.status, headers: &[], body: &far.body })))));
+            }
+            let reply = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
+            let Some(got) = shape.vectors(&reply, document.count) else {
+                return Ok(answered(&failed(FailureClass::Empty, "vectors")));
+            };
+            vectors.extend(got);
+            if let Some(more) = shape.tokens(&reply) {
+                tokens = Some(tokens.unwrap_or(0).saturating_add(more));
+            }
+        }
+        if let Err(failure) = media::one_width(&vectors, request.params.get("dimensions").map(String::as_str)) {
+            return Ok(answered(&SlotAnswer::Failed(failure)));
+        }
+        let usage = tokens.map(|total| crate::forms::Usage { input: crate::forms::InputUsage { total, ..Default::default() }, ..Default::default() });
+        let parts = vectors.into_iter().map(|values| crate::forms::Part::Vector { values }).collect();
+        Ok(answered(&SlotAnswer::Served { parts, terminal: Terminal { finish: crate::forms::Finish::Stop, usage, model_answered: None } }))
     }
 }
 

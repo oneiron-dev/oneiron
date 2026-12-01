@@ -240,3 +240,20 @@ mod capabilities {
         assert_eq!(admit(&ogg, &ModelLimits::not_stated(), &ResponseFormat::Text, false, false, wav).unwrap_err().class, FailureClass::InvalidRequest);
     }
 }
+
+mod embedding_width {
+    use crate::media::one_width;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// One width for every vector: the `dimensions` asked for, else the first one's (old `embed_released`).
+        #[test]
+        fn every_vector_has_the_width_asked_for_or_the_first_ones(lengths in proptest::collection::vec(0usize..4, 0..5), asked in proptest::option::of(0usize..4)) {
+            let vectors: Vec<Vec<f32>> = lengths.iter().map(|len| vec![0.5; *len]).collect();
+            let dimensions = asked.map(|width| width.to_string());
+            let width = asked.or_else(|| lengths.first().copied());
+            let fits = lengths.iter().all(|len| Some(*len) == width);
+            prop_assert_eq!(one_width(&vectors, dimensions.as_deref()).is_ok(), fits);
+        }
+    }
+}
