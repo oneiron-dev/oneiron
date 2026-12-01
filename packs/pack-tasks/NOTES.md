@@ -49,6 +49,7 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | Open asks of a person (PORT) | `crates/oneiron/src/human_task/open_asks.rs` | 241 | `tasks.list` with `asked` | 3 | read from the tasks, nothing stored |
 | Watcher tasks (PORT) | `TV/watch_task.rs` | 154 | `moves.rs` (`watch`, the arming in `create`) | about 15 | one armed job for the watcher's due time |
 | Habits, check-ins, the role tree (PORT) | `crates/oneiron/src/habit.rs`, `memory/structural/productivity.rs` | 469 | `src/tree.rs`, `moves.rs` (`checkin`) | 76 and about 25 | the nesting matrix and the streak's fold as the old code has them |
+| The port `tasks.tracker` (new; the old mirror's files are the pack `linear`'s) | none | 0 | `src/body/tracker.rs` | 51 | the hearing job and the call of the one filler |
 | The declaration, the row, the forms (REWRITE) | `TV/mod.rs`, `verb_kind.rs`, `consts.rs`, `wire_decode.rs`, `wire_encode.rs`, `create_spec.rs` | 2,159 | `src/lib.rs`, `declaration.rs`, `forms.rs` | 794 | done |
 | Create, propose, re-hang (REWRITE) | `TV/create_*.rs`, `proposal_create.rs`, `subproject.rs` | 2,319 | `moves.rs` (`create`) | about 30 | create is built; a proposal is the core's rule; the hook `tasks.rehang` is NOT built |
 | The ask as a child task (REWRITE) | `TV/ask_facade*`, `ask_record*`, `ask_effect.rs`, `ask_intent.rs`, `ask_policy.rs`, `ask_preflight.rs`, `project_ask.rs`, `attendee_answer.rs` | 5,072 | `src/body/ask.rs` | 150 | done: one answer row for each word, one settlement expecting none, the cutoff as one armed job |
@@ -100,11 +101,11 @@ words with the body switched off. What does stay:
 - A person's hold is not a try of Run's (G4), and the Accepted fact names no machine (TASK-MACHINE).
 - `tasks.wait` records the block and parks no run (TASK-PARK). After a give-back of a TAKEN task the task reads as
   assigned to the one who took it, not as open (the take's own Assigned fact stands).
-- The hearing job `tasks.tracker.tell` is not built: the port `tasks.tracker` and the key `tasks.tracker.filler` are
-  declared (their names are published) and no code calls the filler yet.
 - The hook `tasks.rehang` is not built: it leans on Project's confirm, whose names are not published.
-- Four declared keys are read by no code yet: `tasks.partner`, `tasks.ask.remind_after` (a notice that is no ask:
-  G84), `tasks.consult.expiry_recovery`, `tasks.tracker.filler`.
+- Three declared keys are read by no code yet: `tasks.partner` (TASK-ROSTER), `tasks.ask.remind_after` (a notice
+  that is no ask: G84), `tasks.consult.expiry_recovery` (the consult module).
+- A telling of the tracker's filler that is held or refused is not told again until the task changes again: the
+  stretch is acknowledged all the same, so that one refusal does not have every stretch told again for ever.
 - The audience of an ask: every reader of the place reads an ask's words through `tasks.get`; "shows to the asker"
   waits for a power over one's own rows (G82). `tasks.answer` is refused to all but those asked, and the owner's
   moves to all but the owner (`CHOICE[TASK-G5]`).
@@ -125,8 +126,10 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `tasks.result` (`ResultRow`), plain tables keyed by the task's 33 stored bytes, `/`, the row's own 33 bytes, in the
   stored form by name. A hearer takes the task's id from the key and calls `tasks.get`.
 - The port `tasks.tracker`, one operation `tasks.tracker.changed` (inside the vault; request `TrackerChanged`, answer
-  `TrackerTold`), filled by the pack the key `tasks.tracker.filler` names. A change from outside is a call of the
-  verbs above.
+  `TrackerTold`), filled by the pack the RISKY key `tasks.tracker.filler` names and called by the pack's own hearing
+  job `tasks.tracker.tell` at the vault's level, for each task that changed. A change from outside is a call of the
+  verbs above. Proved with a fixture filler (`tests/tasks/tracker_filler.rs`,
+  `owed::a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobody_while_it_names_none`).
 - The entry `tasks.board_section` fills `board.section` of the pack `board` with typed rows.
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). `board_caller` is a
   pack-shaped fixture for the board's port, spelt from that pack's published names.
@@ -138,4 +141,6 @@ tasks-2 | SILENT | medium | A put over a row that stands in a table with a reade
 tasks-3 | CROSS-NOTION | medium | A pack that calls a filler narrows the filler's view by its own Grant: a board that holds no `memory.read` is answered an empty TASKS section.
 tasks-4 | CONTRADICTION | medium | The brief says Record for facts, results, reports, answers and settlements; built as plain tables keyed by the task's id and named in its `erased_with`, because a record that names the task as a source goes with an erase only, and a delete must take them too.
 tasks-5 | CONTRACT-GAP | light | A refusal carries a word and one sentence: "the task and both assignees as typed fields" are ids in the sentence.
+tasks-7 | SILENT | medium | A filler's row about a task, keyed by the task's id, cannot be written again once the task is erased (the put is refused): told "gone", a filler deletes that row. The fixture does, and the names say so.
+tasks-8 | CONTRADICTION | light | The key `tasks.tracker.filler` is not in the brief; it is marked risky because the pack it names is handed every changed task with its text.
 tasks-6 | SILENT | light | The first `cargo test` of a fresh worktree took 2 min 47 s on the builders' machine: the warm build folder held no test build of the test set-up.
