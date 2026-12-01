@@ -63,6 +63,10 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
   `generated::{generate_request, read_generated}`, `fit::chance_in_use`, `state::fit_reserve_state`, `note::note`.
   A next run writes the entry, a `Reader` over `core.call_verb(model.score | model.generate)`, and declares the port in
   `ports_filled`.
+- The Settings the walk reads (`judge.band.*`, `judge.side.*`, `judge.options.max`, `judge.tournament.chunk_min`,
+  `judge.question.text_max_bytes`, `judge.state.max_bytes`, `judge.score_level.max_bytes`, `judge.note.*`,
+  `judge.fit.use`) are declared with today's numbers, and the pure functions take them as values; the code that reads
+  them from `cx.settings` is the filler entry (G1). Today the body reads `judge.rungs` and `judge.head`.
 - The clock: G176. `walk::Clock` keeps the old rule (the last quarter of the time is the answer's).
 - The fit from real labels: the label rows of `standing-questions` are read in the form its brief gives
   (`forms::LabelledAnswer`, marked `NAMES[standing-questions]`); the chance, route and model of a past answer are on
