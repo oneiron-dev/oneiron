@@ -97,12 +97,17 @@ pub enum SendOutcome {
     Unknown,
 }
 
-/// What the far side says of an act's id when it is looked up.
+/// What a port says of a look-up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookUp {
+    /// The port's own question was answered "it is there": the answer that stands as the send's.
     Sent { answer: Vec<u8> },
     NotThere,
     CannotTell,
+    /// The far side's answer to the look-up's own request ([`WireRequest::is_look_up`]), whatever its status, in
+    /// the pack contract's form (`core_pack_api::FarAnswer`, encoded). The port does not read it: the body of the
+    /// pack that sent does (`core_pack_api::CompiledBody::read_look_up`).
+    Answered { answer: Vec<u8> },
 }
 
 /// A port through which an effect leaves. A host or a pack fills it. Every send carries the
@@ -115,9 +120,14 @@ pub enum LookUp {
 /// (`far_sides_word`), and for a read outside by the body that asked.
 pub trait OutsidePort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
-    /// What became of the request sent under `act`. `request` is the [`WireRequest`] (encoded) of that request,
-    /// built again as for its send, the login placed: a port keeps nothing in memory between a send and its
-    /// look-up, so a look-up works after the machine was stopped and the vault opened again.
+    /// What became of the request sent under `act`. A port keeps nothing in memory between a send and its look-up,
+    /// so a look-up works after the machine was stopped and the vault opened again. `request` is a [`WireRequest`]
+    /// (encoded), the login placed, and it is one of two, told apart by [`WireRequest::is_look_up`]:
+    /// - true: the look-up's OWN request, shaped by the pack that sent (`core_pack_api::RequestFrame::look_up`).
+    ///   The port performs it as one request, like a send, and answers [`LookUp::Answered`] with whatever the far
+    ///   side said, or [`LookUp::CannotTell`] when no whole answer came back. It decides nothing.
+    /// - false: the SEND's request, built again as for its send (the request carried no look-up). The port asks
+    ///   the far side its own question by the act's id and answers `Sent`, `NotThere` or `CannotTell`.
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp;
 }
 

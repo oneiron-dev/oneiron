@@ -176,6 +176,14 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             if !under_own(&prefixes, p) {
                 return not_own("power of a role preset", p);
             }
+            // A preset joins a power, and a power is what a verb is guarded by: one no verb of the pack declares
+            // would join nothing and say nothing.
+            if !decl.verbs.iter().any(|verb| &verb.power == p) {
+                return Err(Refusal::new(
+                    words::UNKNOWN_REFERENCE,
+                    format!("the role preset for {} names the power {p}, which no verb of the pack {} is guarded by", preset.role, decl.name),
+                ));
+            }
         }
     }
     for file in &decl.files {

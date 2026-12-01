@@ -49,6 +49,7 @@ fn mail_3_the_query_and_the_requests_own_headers_reach_the_port() {
         headers: vec![("content-type".into(), "message/rfc822".into())],
         body: b"hello".to_vec(),
         login: None,
+        look_up: None,
     };
     journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[OutsideRequest::new(SMTP, frame.encode())], None, &JournalFacts::default(), 100);
     tick(&mut g, 1_000);

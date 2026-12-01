@@ -160,6 +160,22 @@ pub trait CompiledBody {
     fn test_run(&self) -> TestRun {
         TestRun::default()
     }
+
+    /// Reads the far side's answer to the look-up of one of this pack's own requests whose send ended unknown
+    /// (card T12, "Unknown after a stop: GA-5, by the request's key"): the request carried the look-up
+    /// ([`crate::RequestFrame::look_up`]) and left through `operation`. A PURE entry: it is handed nothing of the
+    /// vault and may ask nothing of the core; `answer` has every secret stripped. Without an entry of the pack's
+    /// own nobody can tell and the Owner is asked: a service that answers a search with 200 and an empty list
+    /// would otherwise have that recorded as the send's answer. A pack whose look-up says it by the status alone
+    /// calls [`crate::LookUpVerdict::by_status`] here by choice.
+    /// A status is read in three places, each for another question: the answer to a SEND (2xx taken, 4xx it did
+    /// not happen, the Gate's reading); the answer to the look-up the host asks itself for an intent with no
+    /// look-up frame (the host's port knows its own question and takes 200 alone); and the answer to a look-up
+    /// the pack shaped, which only the pack that wrote the question can read (here).
+    fn read_look_up(&self, operation: &Name, answer: &crate::FarAnswer) -> crate::LookUpVerdict {
+        let _ = (operation, answer);
+        crate::LookUpVerdict::CannotTell
+    }
 }
 
 /// How one request of an act that left the Store ended, as the core tells the pack that sent it (card T12): the

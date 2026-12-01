@@ -28,6 +28,7 @@ pub(super) struct Sent {
 }
 
 /// What the broker reads of one request that leaves: an intent's (an effect outside), or a read outside's.
+#[derive(Clone, Copy)]
 pub(super) struct Leaving<'a> {
     pub verb: &'a Name,
     pub hold: Option<core_line::HoldId>,
@@ -39,11 +40,13 @@ pub(super) struct Leaving<'a> {
     /// Whether the request may be sent once more: a read always; an effect by the word frozen on its intent
     /// (`None`: not frozen yet, so the declaration in force says).
     pub may_repeat: Option<bool>,
+    /// True: `request` is the look-up's own request of an effect, not the effect's.
+    pub is_look_up: bool,
 }
 
 impl<'a> Leaving<'a> {
     pub fn of(row: &'a IntentRow) -> Leaving<'a> {
-        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside }
+        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false }
     }
 }
 
@@ -115,11 +118,14 @@ pub(crate) fn clean_request(gate: &Gate, request: &[u8]) -> Result<(), Refusal> 
     let Some(frame) = RequestFrame::read(request) else {
         return if known(request) { carries("the request's bytes hold a value the keystore knows") } else { Ok(()) };
     };
-    if frame.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(LOGIN_HEADER)) {
+    // The request's look-up is journalled and sent with it: its headers, query and path are held to the same rule.
+    let asked = frame.look_up.as_ref();
+    let (headers, query) = (frame.headers.iter().chain(asked.iter().flat_map(|l| &l.headers)), frame.query.iter().chain(asked.iter().flat_map(|l| &l.query)));
+    if headers.clone().any(|(name, _)| name.eq_ignore_ascii_case(LOGIN_HEADER)) {
         return carries("the request's own headers name the header a login is placed in");
     }
-    let texts = frame.headers.iter().chain(&frame.query).flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]);
-    if texts.chain([frame.host.as_bytes(), frame.path.as_bytes(), frame.body.as_slice()]).any(known) {
+    let texts = headers.chain(query).flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]);
+    if texts.chain([frame.host.as_bytes(), frame.path.as_bytes(), frame.body.as_slice(), asked.map_or(&[][..], |l| l.path.as_bytes())]).any(known) {
         return carries("the request's bytes hold a value the keystore knows");
     }
     Ok(())
@@ -183,12 +189,24 @@ pub(super) struct LookedUp {
     pub used: Option<CustodyReceipt>,
 }
 
-/// One look-up: the port is handed the wire request again, the login placed as for the send, and its answer is
-/// stripped the same way.
+/// One look-up, its answer stripped as every answer. A request that carries its own look-up (the pack shaped it:
+/// `RequestFrame::look_up`) is asked with that request, which leaves only when the pack's table of request classes
+/// sorts it as a read: the route is checked, the login admitted for it and placed as for a read. For any other the
+/// port is handed the send's wire request again, the login placed as for the send, and asks its own question.
 pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<LookedUp, Refusal> {
-    let (found, placed, used) = with_wire(gate, view, leaving, port, false, |wire| port.look_up(leaving.sent_under, wire))?;
+    let own = RequestFrame::read(leaving.request).and_then(|frame| frame.look_up_request()).map(|frame| frame.encode());
+    let asked = match &own {
+        Some(request) => {
+            sorted_as_a_read(gate, leaving.verb, request)?;
+            Leaving { request, is_look_up: true, ..*leaving }
+        }
+        None => *leaving,
+    };
+    let (found, placed, used) = with_wire(gate, view, &asked, port, false, |wire| port.look_up(leaving.sent_under, wire))?;
+    let strip = |answer| strip_answer(gate, placed.as_ref(), answer);
     let found = match found {
-        LookUp::Sent { answer } => LookUp::Sent { answer: strip_answer(gate, placed.as_ref(), answer) },
+        LookUp::Sent { answer } => LookUp::Sent { answer: strip(answer) },
+        LookUp::Answered { answer } => LookUp::Answered { answer: strip(answer) },
         other => other,
     };
     Ok(LookedUp { found, used })
@@ -230,6 +248,7 @@ fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&Place
                 (name.to_string(), value.to_vec())
             }),
             payload: f.body,
+            is_look_up: leaving.is_look_up,
         },
         None => WireRequest {
             act,
@@ -241,6 +260,7 @@ fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&Place
             headers: Vec::new(),
             header: None,
             payload: leaving.request.to_vec(),
+            is_look_up: false,
         },
     }
 }

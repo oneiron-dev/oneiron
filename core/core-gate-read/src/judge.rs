@@ -360,11 +360,14 @@ pub(crate) fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentC
     }
 }
 
-/// The role table in force along the chain (Setting's value of `grant.role_scope`).
+/// The role table in force along the chain: Setting's value of `grant.role_scope`, with the role presets of the
+/// packs in force joined to its rows (`VerbTable::role_presets`: a pack's own verbs, none that reaches a guarded
+/// effect). A pack that is a candidate, switched off or removed has no verb in force and adds nothing.
 // TRIAL[gate-g3-8]: Grant's judgement needs this Setting (and Project's chain) before step 2's step "Setting (the values in force)"; it is read here, from the same snapshot, so SG-3 still holds.
+// CHOICE[role-presets-at-the-judgement]: the presets join where a call's power is judged, and the Setting's own value stays what the Owner set: the fold of Grants and `setting.read` show the Setting, so no pack's install changes a stored value or what a Grant given earlier folds to.
 pub(crate) fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
     let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None };
-    value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at).map(|f| f.value)
+    value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at).map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
 }
 
 /// GR-8 for every agent among the holders, on this machine: the strictest wins.

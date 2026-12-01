@@ -9,15 +9,14 @@ use core_pack_api::decls::secret::{Destination as LoginDestination, RequestClass
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer as BodyAnswer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, PortDecl,
-    PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version,
+    LookUpFrame, LookUpVerdict, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version,
 };
 use core_rows::scope::Place;
 
-const PACK: Name = Name::new("hostcase");
+pub(super) const PACK: Name = Name::new("hostcase");
 const MARK: Name = Name::new("hostcase.mark");
 const FORM: Name = Name::new("hostcase.form");
 const KEEP: Name = Name::new("hostcase.keep");
-const WIRE: Name = Name::new("hostcase.wire");
 const WIRE_FETCH: Name = Name::new("hostcase.wire.fetch");
 const WIRE_SEND: Name = Name::new("hostcase.wire.send");
 pub(super) const FETCH: Name = Name::new("hostcase.fetch");
@@ -26,11 +25,14 @@ const WIRE_SEND_AGAIN: Name = Name::new("hostcase.wire.send_again");
 pub(super) const POST_AGAIN: Name = Name::new("hostcase.post_again");
 const WIRE_SEND_LOOKED_UP: Name = Name::new("hostcase.wire.send_looked_up");
 pub(super) const POST_LOOKED_UP: Name = Name::new("hostcase.post_looked_up");
+const WIRE_SEND_WITH_LOOK_UP: Name = Name::new("hostcase.wire.send_with_look_up");
+pub(super) const POST_WITH_LOOK_UP: Name = Name::new("hostcase.post_with_look_up");
+pub(super) const WIRE: Name = Name::new("hostcase.wire");
 const OUTCOME: Name = Name::new("hostcase.outcome");
 
 /// The pack: one port with a read outside and an effect outside, a verb for each, and the entry only the core
 /// calls, at which the pack hears what became of its effect. A second effect outside is declared safe to repeat,
-/// a third declares a look-up.
+/// a third declares a look-up, and a fourth declares one and shapes the look-up's request itself.
 /// Its table of request classes sorts the one request it reads with as a read and the one it sends with as a send.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -40,13 +42,13 @@ fn declaration() -> Declaration {
     let operation = |name: Name, reach: Reach| PortOperation::new(name, reach, FORM, FORM);
     let send_again = PortOperation { safe_to_repeat: true, ..operation(WIRE_SEND_AGAIN, Reach::EffectOutside) };
     let send_looked_up = PortOperation { look_up: true, ..operation(WIRE_SEND_LOOKED_UP, Reach::EffectOutside) };
-    d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(operation(WIRE_FETCH, Reach::ReadOutside)).with(operation(WIRE_SEND, Reach::EffectOutside)).with(send_again).with(send_looked_up)];
+    d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(operation(WIRE_FETCH, Reach::ReadOutside)).with(operation(WIRE_SEND, Reach::EffectOutside)).with(send_again).with(send_looked_up).with(PortOperation { look_up: true, ..operation(WIRE_SEND_WITH_LOOK_UP, Reach::EffectOutside) })];
     let write = |name: Name, undo: Undo| VerbDecl::write(name, FORM, FORM, REVERSIBLE_WORK, undo, &[KEEP]);
     let mut post = write(POST, Undo::OneWay).calling(WIRE, WIRE_SEND);
     post.on_outcome = Some(OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(OUTCOME, Undo::OneWay) };
     let post_looked_up = write(POST_LOOKED_UP, Undo::OneWay).calling(WIRE, WIRE_SEND_LOOKED_UP);
-    d.verbs = vec![write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH), post, write(POST_AGAIN, Undo::OneWay).calling(WIRE, WIRE_SEND_AGAIN), post_looked_up, outcome];
+    d.verbs = vec![write(FETCH, Undo::ByVerb { verb: FETCH }).calling(WIRE, WIRE_FETCH), post, write(POST_AGAIN, Undo::OneWay).calling(WIRE, WIRE_SEND_AGAIN), post_looked_up, write(POST_WITH_LOOK_UP, Undo::OneWay).calling(WIRE, WIRE_SEND_WITH_LOOK_UP), outcome];
     d.grant_asked.powers.insert(OUTCOME);
     let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: MAIL.into(), method: method.into(), path: path.into(), class };
     d.requests.shapes = vec![shape("GET", "/messages", RequestClass::Read), shape("POST", "/messages/send", RequestClass::Send)];
@@ -69,7 +71,7 @@ impl Body {
         let login = LoginUse { login, account, destination: LoginDestination { host: MAIL.into(), subdomains: false } };
         let query = vec![("q".to_string(), "is new".to_string())];
         let headers = vec![("content-type".to_string(), "text/plain".to_string())];
-        Ok(RequestFrame { host: MAIL.into(), method: method.into(), path: path.into(), query, headers, body: body.to_vec(), login: Some(login) })
+        Ok(RequestFrame { host: MAIL.into(), method: method.into(), path: path.into(), query, headers, body: body.to_vec(), login: Some(login), look_up: None })
     }
 }
 
@@ -96,6 +98,13 @@ impl CompiledBody for Body {
                 let key = core.call_port(&PortCall { port: WIRE, operation }, &Self::frame(input, "POST", "/messages/send", b"hello bob")?.encode(), None).journalled()?;
                 Ok(BodyAnswer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..BodyAnswer::default() })
             }
+            "hostcase.post_with_look_up" => {
+                // The look-up is the search of a mail service for the message's own id, which the pack made.
+                let asked = LookUpFrame { method: "GET".into(), path: "/messages".into(), query: vec![("q".to_string(), "rfc822msgid:made-up-0001@mail.example".to_string())], headers: Vec::new() };
+                let request = RequestFrame { look_up: Some(asked), ..Self::frame(input, "POST", "/messages/send", b"hello bob")? };
+                let key = core.call_port(&PortCall { port: WIRE, operation: WIRE_SEND_WITH_LOOK_UP }, &request.encode(), None).journalled()?;
+                Ok(BodyAnswer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..BodyAnswer::default() })
+            }
             "hostcase.outcome" => {
                 let told: OutcomeTold = read(input)?;
                 self.heard.fetch_add(1, Ordering::SeqCst);
@@ -111,6 +120,33 @@ impl CompiledBody for Body {
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
+    }
+    /// As a mail service's search answers: 200 with the messages it holds under the id, or 200 with none.
+    fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        match (answer.status, holds(&answer.body, b"\"messages\"")) {
+            (200, true) => LookUpVerdict::Taken(answer.clone()),
+            (200, false) => LookUpVerdict::NotThere,
+            _ => LookUpVerdict::CannotTell,
+        }
+    }
+}
+
+/// A body of the same pack under ANOTHER pin (a version this vault never took), whose reading of every look-up
+/// is "taken": the reading no intent of the installed version may get.
+pub(super) struct AnotherPin;
+
+impl CompiledBody for AnotherPin {
+    fn pin(&self) -> Pin {
+        Pin { version: Version::new(9, 0, 0), ..declaration().pin() }
+    }
+    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<BodyAnswer, Refusal> {
+        Err(Refusal::new(Name::new("hostcase.no_such_verb"), "another pin runs nothing here"))
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+    fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        LookUpVerdict::Taken(answer.clone())
     }
 }
 
@@ -139,7 +175,7 @@ pub(super) fn install(m: &Machine, host: &mut Host) {
 /// the verb that asks): the login's id and the account, as the pack's verbs take them.
 pub(super) fn keep_for_the_pack(host: &mut Host, placement: Placement, value: &[u8]) -> (Id, Id) {
     let account = Id::of(Purpose::new("test.host.pack"), &[b"the mail account"]);
-    let bindings = [FETCH, POST, POST_AGAIN, POST_LOOKED_UP].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
+    let bindings = [FETCH, POST, POST_AGAIN, POST_LOOKED_UP, POST_WITH_LOOK_UP].map(|purpose| Binding { account, destination: Destination { host: MAIL.into(), subdomains: false }, purpose }).to_vec();
     let (kept, _) = owner_call(host, "put", "secret.put", &PutArgs { bindings, placement, paid: false, value: value.to_vec() });
     (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account)
 }

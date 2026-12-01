@@ -34,6 +34,8 @@ use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod role_presets;
+
 const P: Purpose = Purpose::new("test.gate.joins_bodies");
 
 fn id(s: &str) -> Id {
@@ -98,6 +100,11 @@ fn word(answer: CallAnswer) -> Name {
 impl Bench {
     /// One call through `Gate::call`, proved by `key`'s signature over the Gate's challenge.
     fn call<T: Serialize>(&mut self, key: KeyHandle, name: &str, verb: Name, args: &T, place: Place, ms: u64) -> CallAnswer {
+        self.call_raw(key, name, verb, postcard::to_allocvec(args).expect("a test value encodes"), place, ms)
+    }
+
+    /// The same call with its arguments as the bytes they are (a declaration to install).
+    fn call_raw(&mut self, key: KeyHandle, name: &str, verb: Name, args: Vec<u8>, place: Place, ms: u64) -> CallAnswer {
         let (t, call) = (at(ms), CallId::of(&[name.as_bytes()]));
         let message = self.gate.challenge_for(call, t).message();
         let presented = Presented::Key {
@@ -105,7 +112,6 @@ impl Bench {
             signature: self.gate.keystore.sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("the caller's key signs"),
         };
         let from_input = self.gate.tables.verbs.get(&verb).is_some_and(|e| e.decl.place == PlaceFrom::Input);
-        let args = postcard::to_allocvec(args).expect("a test value encodes");
         let input = ActInput { place: from_input.then_some(place), args, ..ActInput::default() }.encode();
         self.gate.call(CallReq { call, verb, input, presented, for_whom: None, place }, t)
     }

@@ -1,3 +1,5 @@
+mod role_presets;
+
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};

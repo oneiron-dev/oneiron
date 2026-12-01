@@ -14,7 +14,7 @@ use core_decls::schedule::JobDecl;
 use core_decls::secret::RequestTable;
 use core_setting::KeyTable;
 use core_rows::store::KindDecl;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A verb in the table of verbs, with what the Gate reads off it as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +56,11 @@ pub struct Tables {
     pub requests: BTreeMap<Name, RequestTable>,
     /// The declarations that went in, in name order.
     pub pins: Vec<Pin>,
+    /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
+    /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
+    /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
+    /// Gate joins to the role table in force only the presets of the packs in force there.
+    pub role_presets: BTreeMap<Name, BTreeSet<Name>>,
     /// Names under the prefix of a pack that is not in this build: the item that uses one is not available here
     /// until that pack arrives (card T15). The build is not refused for them.
     pub waiting: Vec<NameUsed>,
@@ -268,6 +273,8 @@ struct TablesBuilder {
     values: Vec<(Name, Name, core_decls::setting::Value)>,
     /// The declarations taken, whose names are resolved at the end, when every declaration is in (card T15).
     taken: Vec<Declaration>,
+    /// The role presets of the tables this builder started from, without those of the pack being installed.
+    presets_kept: BTreeMap<Name, BTreeSet<Name>>,
 }
 
 impl NameTables for TablesBuilder {
@@ -318,6 +325,7 @@ impl TablesBuilder {
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
+            presets_kept: BTreeMap::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -345,6 +353,7 @@ impl TablesBuilder {
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
+            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p)).cloned().collect())).collect(),
         }
     }
 
@@ -552,9 +561,30 @@ impl TablesBuilder {
         names.into_iter().max_by_key(|n| (shared(n), std::cmp::Reverse((*n).clone()))).cloned()
     }
 
+    /// The role presets these tables carry: those kept from the tables the builder started from, and of each declaration taken here the
+    /// POWERS that a verb of its own declares and that no verb of its own reaching a guarded effect declares. A call is judged on its
+    /// verb's power, not its name (as `check_role_rows` matches), so one guarded verb under a power keeps the whole power out of the
+    /// role's row. The core's own declaration brings none.
+    fn role_presets(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let guarded = |verb: &VerbEntry| verb.decl.effects.iter().any(|e| self.effects.get(e).is_some_and(|(_, effect)| effect.guarded));
+        let mut joined = self.presets_kept.clone();
+        for decl in self.taken.iter().filter(|d| d.name != CORE) {
+            let joins = |power: &Name| {
+                let mut under = self.verbs.values().filter(|(owner, verb)| owner == &decl.name && &verb.decl.power == power).peekable();
+                under.peek().is_some() && under.all(|(_, verb)| !guarded(verb))
+            };
+            for preset in &decl.words.role_presets {
+                joined.entry(preset.role.clone()).or_default().extend(preset.powers.iter().filter(|p| joins(p)).cloned());
+            }
+        }
+        joined.retain(|_, powers| !powers.is_empty());
+        joined
+    }
+
     fn close(self) -> Result<Tables, Refusal> {
         self.check_references()?;
         let (waiting, core_powers_without_verb) = self.resolve_names()?;
+        let role_presets = self.role_presets();
         fn register<T>(list: &'static str, map: BTreeMap<Name, (Name, T)>) -> Register<T> {
             let mut b = RegisterBuilder::new(list);
             for (name, (owner, what)) in map {
@@ -594,6 +624,7 @@ impl TablesBuilder {
             purposes: register("purpose", self.purposes),
             requests: self.requests,
             pins,
+            role_presets,
             waiting,
             core_powers_without_verb,
         })
