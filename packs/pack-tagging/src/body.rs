@@ -307,8 +307,10 @@ impl Act<'_> {
         for change in &heard.changes {
             let turn = if change.kind == theirs::MESSAGE { turn_of_message(self.view, &change.key) } else { Some(change.key.clone()) };
             let Some(turn) = turn else { continue };
-            let written = matches!(change.how, HeardHow::Written | HeardHow::Changed);
-            let Some(seen) = read_turn(self.view, memory, &turn, 0).filter(|_| written) else {
+            // A turn that was archived or erased owes nothing. Any change of a message is a change of its turn's
+            // text: the turn, when it still reads, is read again.
+            let gone = change.kind == theirs::TURN && !matches!(change.how, HeardHow::Written | HeardHow::Changed);
+            let Some(seen) = read_turn(self.view, memory, &turn, 0).filter(|_| !gone) else {
                 let dropped = self.owes_nothing(&turn).batch;
                 marked.dropped += u32::from(!dropped.is_empty());
                 answer.batch = answer.batch.and(dropped);
