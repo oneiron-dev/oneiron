@@ -247,6 +247,7 @@ fn a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does
     let proposals: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROPOSAL).map(|(k, _)| k).collect();
     vault.reopen();
     assert_eq!(proposals.len(), 1, "one proposal is stored");
+    assert!(after.proposal.as_deref().is_some_and(|p| p.contains(WRITER_WORDS)), "summary.read gives the proposal beside the edit");
     assert_eq!(after.text.as_deref(), Some("My own words on the orchard."), "the person's edit stands");
     let held_in_a_proposal = vault.stored_rows().into_iter().any(|(_, row)| row.kind == kinds::PROPOSAL && row.body.windows(WRITER_WORDS.len()).any(|w| w == WRITER_WORDS.as_bytes()));
     vault.reopen();

@@ -19,7 +19,7 @@ pure parts and the declaration, 13 doors through the base host, one binary); 2,0
 | 5 | a reader who may not read one cover gets neither the summary nor a hit on its words; `summary.covers` shows only covers the reader may read | PART: the summary and its covers are refused to him (`a_reader_who_may_not_read_one_cover_gets_neither_the_summary_nor_its_covers`); "no hit on its words" NOT PROVED: with a cover in another world the Owner's search finds no hit either, so the check would prove nothing (line SUM-CROSS-WORLD for the lead) | |
 | 6 | an erase of one covered turn removes the summary's words in that commit | PASSED (the scan of every stored row; the erase runs at the tick after the Owner's confirm, and the turn's and the summary's words are gone at the same point) | `an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit` |
 | 7 | an arc reads session summaries and not its own earlier text, and does not land in part | PASSED | `an_arc_reads_session_summaries_and_not_its_own_earlier_text_and_does_not_land_in_part` |
-| 8 | a person's edit is a version stamped as that person; a later composing does not replace it; its text waits beside it as a proposal | PART: proved through the stored rows (`a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does_not_replace_it_and_its_text_waits_beside_the_edit_as_a_proposal`); `summary.read` does not yet give the proposal back (its read of `summary.proposal` records finds none: not found why in this run) | |
+| 8 | a person's edit is a version stamped as that person; a later composing does not replace it; its text waits beside it as a proposal | PASSED against a test pack in the place of notes | `a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does_not_replace_it_and_its_text_waits_beside_the_edit_as_a_proposal` |
 | 9 | money leaving: the writer's call is held before it is made; a refused landing takes a new hold for its retry | NOT PASSED: the stand-in writer declares no money of its own (in model-routing the hold is its nested `model.attempt.paid`); the retry is owed work's, need SUM-TRY-HOLD | |
 | 9 | a secret leaving: the records go to the writer only by a route that admits each | NOT PASSED: the route is model-routing's walk; no stand-in here checks it | |
 | 9 | data with no copy: a withdraw archives the summary and changes no source row | PASSED | `data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row` |
@@ -59,8 +59,11 @@ an erase reaches everything (sentence 6's test, with the body switched ON: with 
   9.15) waits until it lands.
 
 ## What stays after an erase, and why
-An erase of a cover takes the summary (its entity, document edits, cover list, lineage) through Memory's lineage. No
-row of this pack's own stays: the cover list is keyed `<summary id>/covers` and erased with the summary and with any cover.
+An erase of a cover takes the summary (its entity, document edits, cover list, lineage) and any proposal through
+Memory's lineage. No row of this pack's own stays: the cover list is keyed `<summary id>/covers` and erased with the
+summary and with any cover. A proposal names the covers alone as its sources (a row written from a changed cover and
+from the summary made before that change is read by no one: core news 01, item 2), so an erase of the SUMMARY alone
+leaves its proposal, a record of its own that the Owner erases by its key.
 
 ## The names others lean on
 In `src/lib.rs` and `src/forms.rs`: `summary.request` (`RequestAsked` -> `Requested`), `summary.read`, `summary.status`,

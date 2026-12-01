@@ -16,7 +16,7 @@ use crate::model_forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
 use crate::{calls, keys, kinds};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityId, NewRecord, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{EntityId, NewRecord, Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use core_pack_api::{HeldAct, InnerCall};
@@ -70,16 +70,18 @@ impl At<'_> {
         fields.insert(F_SPAN.into(), to_hex(&postcard::to_allocvec(span).expect("plain data")));
         let id = if standing.is_some_and(|s| s.entity.fields.contains_key(F_EDITED)) {
             // A person's edit stands; the composed text waits beside it as a proposal (ruling SUM-4).
+            // The proposal names the covers alone: a row written from a changed cover AND from the summary made from
+            // that cover before it changed is read by no one (Memory's limit, core news 01 item 2). It goes with any
+            // cover; an erase of the summary alone leaves it (it is its own record, erased by its own key).
             let id = standing.map(|s| s.id).expect("a standing summary");
-            let new = self.new_entity(span, purpose, fields, None, Source::Generated, sources.clone());
-            batch = batch.and(self.memory().put_entity(self.view, self.span_kind(), &self.generated(), new)?.1);
+            let _ = fields;
             let new = NewRecord {
                 place: self.cx.place,
                 text: composition.text,
                 fields: [("summary".to_string(), id.0.to_hex())].into_iter().collect(),
                 source: Source::Generated,
                 level: level::PRIVATE,
-                written_from: sources.iter().cloned().chain([RowKey::by_id(TABLE_ENTITY, id.0)]).collect(),
+                written_from: sources.clone(),
                 origin: self.cx.act.to_stored().to_vec(),
             };
             batch = batch.and(self.memory().put_record(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), new)?.1);
