@@ -78,6 +78,9 @@ mod fourth_mend;
 /// The fifth mend's tests (the reading of the fourth mend).
 mod fifth_mend;
 
+/// The sixth mend's tests (the reading of the fifth mend).
+mod sixth_mend;
+
 // ---- the fixed surface --------------------------------------------------------------------
 
 #[test]
