@@ -39,7 +39,7 @@
 
 mod bring_in;
 mod first_commit;
-mod overlay;
+pub(crate) mod overlay;
 mod rooting;
 #[cfg(test)]
 mod tests;

@@ -250,6 +250,8 @@ fn a_plan_whose_signed_act_the_fold_refuses_is_refused_whole() {
 // GA-3
 // ---------------------------------------------------------------------------------------------
 
+/// GA23 at the commit door: the key of an applied call is never deleted (the same request finds its first answer,
+/// another request is refused); only a refusal or a drop ends an open stage of the same request.
 #[test]
 fn ga_3_the_key_of_a_call_and_its_three_cases() {
     let mut g = gate();
@@ -514,6 +516,8 @@ fn a_pack_writes_its_own_kinds_in_memorys_tables_through_memorys_moves() {
     commit_at(&mut g, plan("c21", ReceiptEnd::Applied, batch), times(50)).expect("lands");
 }
 
+/// GA13, its first part: an overwrite is checked against the row the store holds before the commit (the writer
+/// the original row names), not against what the batch says of itself.
 #[test]
 fn memory_1_a_row_naming_another_writer_than_the_actor_is_refused() {
     let mut g = gate();
@@ -709,6 +713,8 @@ fn a_chain_of_three_dependent_acts_in_one_plan_all_count_and_the_receipt_lists_t
     assert_eq!(g.seq(), seq, "nothing landed");
 }
 
+/// GA14 at the commit door: a refusal comes back as the typed word of the rule that gave it, unchanged, and is
+/// told apart from a stale store (`gate.stale`) and from the Store's own refusals.
 #[test]
 fn a_plan_whose_second_act_the_fold_refuses_lands_nothing_with_the_rules_word() {
     let mut g = rooted();
@@ -825,7 +831,8 @@ fn t21_the_line_of_a_row_that_stays_on_one_machine_stays_with_it() {
 /// changed a row at its own place and a row in a world its caller's reach does not hold. The receipt the caller is
 /// handed names the first row and not the second, at the first answer and at a repeat of the same request (read
 /// again through the key of the call); the Owner is handed both. GA22: a receipt stays in the compartment of what
-/// it names.
+/// it names. GA10, the receipt's half: a first and a repeated answer's receipt is shown under its reader's reach,
+/// and the head (the effect it reports) is the same whatever lines are withheld.
 #[test]
 fn t21_a_caller_is_handed_a_receipt_that_names_no_row_outside_its_reach_at_the_first_answer_and_at_the_repeat() {
     use crate::view::Reader;

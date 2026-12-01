@@ -36,6 +36,7 @@
 //!   the reader's scope admits; [`receipt_for_caller`]`(gate, done, reader)` is the same for a commit that just
 //!   landed. What `call` hands its caller, at the first answer and at a repeat, is one of these two (card T21).
 //!   `CommitDone.receipt` itself names every changed key: it is the Gate's own (what to fold or build again).
+//! - [`changed_under`]`(done, prefix)`: whether the commit changed a row of a table under `prefix`.
 //! - [`relax_store`]`(gate)`: the Store's two constraints of a write, from the Settings in force (`open` calls it;
 //!   the door calls it itself after a commit that changed a row of Setting's).
 //! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
@@ -371,10 +372,11 @@ fn land_with_outcomes(
             gate.folded = folded;
             let committed = proof.committed();
             gate.writer.last = Some(proof);
-            if receipt.changed.iter().any(|key| key.table.is_under(&SETTING)) {
+            let done = CommitDone { committed, receipt };
+            if changed_under(&done, &SETTING) {
                 relax_store(gate);
             }
-            Ok((CommitDone { committed, receipt }, outcomes))
+            Ok((done, outcomes))
         }
         Err(refusal) if refusal.word == core_rows::store::words::STALE => {
             if plan.end == ReceiptEnd::Applied {
@@ -393,6 +395,12 @@ fn land_with_outcomes(
 /// with no line.
 pub(crate) fn receipt_for_caller(gate: &Gate, done: &CommitDone, reader: &crate::view::Reader) -> Receipt {
     receipt_as_seen(&gate.store.snapshot(), &done.receipt.id, reader).unwrap_or_else(|| Receipt { changed: Vec::new(), ..done.receipt.clone() })
+}
+
+/// True when the commit changed a row of a table under `prefix`: the one question the Gate's own steps ask of a
+/// commit's whole receipt (the door: is a constraint of the Store changed; `call`: which parts to make again).
+pub(crate) fn changed_under(done: &CommitDone, prefix: &Name) -> bool {
+    done.receipt.changed.iter().any(|key| key.table.is_under(prefix))
 }
 
 /// Setting's tables: a commit that changes a row of one may have changed a constraint of the Store.
