@@ -15,30 +15,63 @@ thread_local! {
     /// While set, this thread's allocations are counted and its freed blocks searched.
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-    /// The bytes searched for in every block this thread frees, and how many freed
-    /// blocks held them.
+    /// The bytes searched for in the byte buffers this thread frees, and how many
+    /// freed buffers held them.
     static SOUGHT: Cell<(*const u8, usize)> = const { Cell::new((std::ptr::null(), 0)) };
     static LEFT_BEHIND: Cell<usize> = const { Cell::new(0) };
+    /// The byte buffers (alignment 1) this thread was handed under the watch and
+    /// has not freed: address and size, `(0, 0)` for a free place. Each was handed
+    /// out zeroed, so every byte of it is initialised, written by its owner or not.
+    static BORN: [Cell<(usize, usize)>; 1024] = const { [const { Cell::new((0, 0)) }; 1024] };
+    /// Byte buffers the table had no place for: a watch that lost one proves nothing.
+    static UNTRACKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether the block is in the table; `take` removes it.
+fn born(ptr: *mut u8, size: usize, take: bool) -> bool {
+    BORN.with(|born| {
+        let slot = born.iter().find(|slot| slot.get() == (ptr as usize, size));
+        if let (Some(slot), true) = (slot, take) {
+            slot.set((0, 0));
+        }
+        slot.is_some()
+    })
 }
 
 struct Watching;
 
-// The system's allocator, with a look at each block on its way in and out.
+// The system's allocator, with a look at each byte buffer on its way out. A freed
+// block is live storage and not, as such, initialised bytes: spare capacity nobody
+// wrote and the padding of a value are not to be read. So the look is only at
+// blocks that are known to be initialised to their last byte: handed out zeroed
+// under the watch, and of alignment 1, which is a buffer of bytes and has no
+// padding. Every other freed block goes back unread.
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if WATCHING.get() {
-            ALLOCATED.set(ALLOCATED.get() + layout.size());
+        if !WATCHING.get() {
+            // SAFETY: the caller's contract is the system allocator's.
+            return unsafe { System.alloc(layout) };
         }
+        ALLOCATED.set(ALLOCATED.get() + layout.size());
         // SAFETY: the caller's contract is the system allocator's.
-        unsafe { System.alloc(layout) }
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if layout.align() == 1 && !ptr.is_null() {
+            BORN.with(|born| match born.iter().find(|slot| slot.get().1 == 0) {
+                Some(slot) => slot.set((ptr as usize, layout.size())),
+                None => UNTRACKED.set(UNTRACKED.get() + 1),
+            });
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let (sought, len) = SOUGHT.get();
-        if WATCHING.get() && len != 0 && layout.size() >= len {
+        if born(ptr, layout.size(), true) && WATCHING.get() && len != 0 && layout.size() >= len {
             // SAFETY: `ptr` is a live block of `layout.size()` bytes until the call
-            // below, and `sought` points at `len` bytes its test keeps alive.
+            // below, and every byte of it is initialised: it was in the table, so it
+            // was handed out zeroed and is a buffer of bytes. `sought` points at
+            // `len` bytes its test keeps alive.
             let (block, sought) = unsafe {
                 (
                     std::slice::from_raw_parts(ptr, layout.size()),
@@ -52,13 +85,33 @@ unsafe impl GlobalAlloc for Watching {
         // SAFETY: the caller's contract is the system allocator's.
         unsafe { System.dealloc(ptr, layout) }
     }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let known = born(ptr, layout.size(), false);
+        // SAFETY: the caller's contract: `new_size` with this alignment is a layout.
+        let new =
+            unsafe { self.alloc(Layout::from_size_align_unchecked(new_size, layout.align())) };
+        if !new.is_null() {
+            // SAFETY: both blocks are live, at least this long, and apart.
+            unsafe { std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size)) };
+            // What grows out of a block that was not handed out zeroed may hold
+            // bytes nobody wrote: it is not searched either.
+            if !known {
+                born(new, new_size, true);
+            }
+            // SAFETY: the caller's contract is the system allocator's.
+            unsafe { self.dealloc(ptr, layout) };
+        }
+        new
+    }
 }
 
 #[global_allocator]
 static HEAP: Watching = Watching;
 
 /// Runs `step` and gives what it returned, the bytes it allocated, and how many
-/// blocks it freed that still held `sought`.
+/// byte buffers it made and freed that still held `sought`. A buffer made before
+/// the watch, and a block of wider alignment, is not searched.
 fn watched<T>(sought: &[u8], step: impl FnOnce() -> T) -> (T, usize, usize) {
     SOUGHT.set((sought.as_ptr(), sought.len()));
     ALLOCATED.set(0);
@@ -67,6 +120,7 @@ fn watched<T>(sought: &[u8], step: impl FnOnce() -> T) -> (T, usize, usize) {
     let out = step();
     WATCHING.set(false);
     SOUGHT.set((std::ptr::null(), 0));
+    assert_eq!(UNTRACKED.replace(0), 0, "byte buffers the watch lost");
     (out, ALLOCATED.get(), LEFT_BEHIND.get())
 }
 
