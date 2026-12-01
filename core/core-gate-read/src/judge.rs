@@ -759,8 +759,12 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// Who may change the Setting `key`, judged at the door BEFORE the wait (the owner's ruling of 1 Dec 2026: "a risky
 /// Setting is changed by the Owner, or under a Grant of the Owner's that names it"). Values in, Setting's verdict out
 /// (`core_setting::may_change`): the mark in force (in a rooted vault the one the Owner's signed moves give, else the
-/// mark's row), whether the actor is a proved Owner, and the standing Grants of an Owner's that name the key for the
-/// actor at the act's place (Grant's `owner_grants_naming_keys`). Everyone else is refused here with Setting's word
+/// mark's row), whether the actor is a proved Owner, and the standing Grants of an Owner's that name the key at the
+/// act's place (Grant's `owner_grants_naming_keys`). A risky key that no proved Owner changes is judged for EVERY
+/// holder the act runs under who is no Owner (the actor, the holder it acts for, each pack a nested call was carried
+/// through), as [`guards_in_force`] reads a guard's Grants: Setting is asked once for each, and one holder with no
+/// such Grant refuses the act, so the key's guard is never granted on one holder's Grant alone. An Owner on the way
+/// names nothing and takes nothing away. Everyone else is refused here with Setting's word
 /// `setting.risky_needs_owner`, in either direction of the change, so no ask is opened that no answer could turn
 /// into leave; the body judges the same again at the write, where the mark and the Grant are expected as seen.
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
@@ -769,18 +773,27 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
         true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
         false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
     };
-    let is_owner = proved_owner(read, actor);
-    let owner_grants: Vec<core_setting::OwnerGrant> = match mark {
-        core_decls::setting::SetBy::Risky if !is_owner => {
-            let (grant, people) = (&read.folded.grant, &read.folded.people);
-            core_grant::judge::owner_grants_naming_keys(&actor.holder(), &Reach::At(power.place), grant, people, &power.chain, read.times.authority)
+    let owner_proved = proved_owner(read, actor);
+    if mark != core_decls::setting::SetBy::Risky || owner_proved {
+        return core_setting::may_change(key, mark, &core_setting::Caller { is_owner: owner_proved, owner_grants: &[] });
+    }
+    let (grant, people) = (&read.folded.grant, &read.folded.people);
+    let under = |holder: &Holder| {
+        let owner_grants: Vec<core_setting::OwnerGrant> =
+            core_grant::judge::owner_grants_naming_keys(holder, &Reach::At(power.place), grant, people, &power.chain, read.times.authority)
                 .into_iter()
                 .map(|(id, keys)| core_setting::OwnerGrant { grant: id.0, keys })
-                .collect()
-        }
-        _ => Vec::new(),
+                .collect();
+        core_setting::may_change(key, mark, &core_setting::Caller { is_owner: false, owner_grants: &owner_grants })
     };
-    core_setting::may_change(key, mark, &core_setting::Caller { is_owner, owner_grants: &owner_grants })
+    let mut judged: Vec<Holder> = power.holders.iter().filter(|h| !h.as_person().is_some_and(|p| is_owner(p, grant, people))).copied().collect();
+    if judged.is_empty() {
+        // Nobody on the way but Owners, none proved at owner grade for this call: the actor's own holder is judged.
+        judged.push(actor.holder());
+    }
+    let first = under(&judged[0])?;
+    judged[1..].iter().try_for_each(|holder| under(holder).map(|_| ()))?;
+    Ok(first)
 }
 
 /// What Check-in is handed about this act and its actor.
@@ -1757,6 +1770,31 @@ mod tests {
         let off = vault_with(&[(key, Value::Bool(false))], false);
         assert_eq!(waits(&off, "ann"), Waits::Go(GoBasis::GuardOff(vec![guard])), "switched off: the Owner's own act goes");
         assert!(matches!(waits(&off, "cy"), Waits::Ask { .. }), "the Owner's switch speaks for the Owner's own act only");
+    }
+
+    /// A door (the owner's ruling of 1 Dec 2026, card T10: "a risky Setting is changed by the Owner, or under a Grant
+    /// of the Owner's that names it"): the Grant must name the key for EVERY holder the act runs under who is no
+    /// Owner. An act for a holder with no such Grant is refused, whichever of the two is the caller; an Owner on the
+    /// way names nothing and takes nothing away.
+    #[test]
+    fn t10_a_risky_key_is_changed_under_the_owners_grant_only_when_it_names_the_key_for_every_holder_on_the_way() {
+        let key = GuardedEffect::KeysOrRecoveryChange.switch_key().expect("the guard has a switch");
+        let mut p = People::new(&["ann", "bob", "cy"], &[]);
+        let (ann, bob, cy) = (p.holder("ann"), p.holder("bob"), p.holder("cy"));
+        let named = p.give(bob, &[n("notes.write"), core_grant::judge::setting_key_power(&key).expect("the key is named by a power")], Reach::Vault);
+        p.give(cy, &[n("notes.write")], Reach::Vault);
+        let v = vault();
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let change = |caller: &'static str, for_whom: Option<Holder>| {
+            let req = CallReq { for_whom, ..request(&p, caller, "notes.write", ActInput::default()) };
+            let j = judged(&read, &req).expect("every holder on the way holds the verb's power");
+            may_change_key(&read, &j.actor, &j.power, &key)
+        };
+        let under_the_grant = Ok(core_setting::MayChange::UnderOwnerGrant(named.0));
+        assert_eq!(change("bob", None), under_the_grant, "the Owner's Grant names the key for bob");
+        assert_eq!(word_of(change("bob", Some(cy))), core_setting::words::RISKY_NEEDS_OWNER, "no Grant names it for cy, whom the act is for");
+        assert_eq!(word_of(change("cy", Some(bob))), core_setting::words::RISKY_NEEDS_OWNER, "nor for cy as the caller");
+        assert_eq!(change("bob", Some(ann)), under_the_grant, "an Owner on the way takes nothing away");
     }
 
     /// A promise (Line's payer rule through Check-in's ladder): when the pending hold of an act is on another payer's
