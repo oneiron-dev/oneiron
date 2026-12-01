@@ -146,7 +146,8 @@ pub struct PublicKey {
     bytes: [u8; 32],
 }
 
-codec::one_binary!(PublicKey, "a public key", PublicKey::to_stored, PublicKey::from_stored);
+// Read in pieces no further than its 33 bytes.
+codec::one_binary!(PublicKey, "a public key", PublicKey::to_stored, PublicKey::from_stored, |_: &[u8], _: usize| Some((0, 33)));
 
 impl PublicKey {
     pub fn as_bytes(&self) -> &[u8; 32] {

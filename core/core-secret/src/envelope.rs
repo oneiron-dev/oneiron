@@ -312,7 +312,8 @@ pub struct ReceivingKey {
     bytes: Vec<u8>,
 }
 
-crate::codec::one_binary!(ReceivingKey, "a machine's receiving key", ReceivingKey::as_bytes, ReceivingKey::from_bytes);
+// Read in pieces no further than the length the leaf gives the key.
+crate::codec::one_binary!(ReceivingKey, "a machine's receiving key", ReceivingKey::as_bytes, ReceivingKey::from_bytes, |_: &[u8], _: usize| Some((0, leaf_crypto::HYBRID_PUBLIC_KEY_LEN)));
 
 /// The purpose under which a receiving key's id is made.
 pub const PURPOSE_RECEIVING_KEY: Purpose = Purpose::new("secret.receiving_key");

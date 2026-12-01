@@ -139,3 +139,25 @@ fn a_refusal_sentence_that_would_carry_a_value_is_not_said() {
     // A sentence that holds no value is said as the port said it.
     assert_eq!(use_through(&ks, &record, admitted(), &mut Refuses("no route to the far side")).unwrap_err().why, "no route to the far side");
 }
+
+/// MED (`codec.rs:93`): a public key and a receiving key that arrive in pieces (a list of numbers, hex text) are
+/// read no further than the length their type has: what stands after it is never asked for.
+#[test]
+fn a_key_that_arrives_in_pieces_is_read_no_further_than_its_own_length() {
+    use serde::Deserialize;
+    use serde::de::value::{Error, SeqDeserializer};
+    let mut ks = Keystore::in_memory();
+    let handle = ks.generate();
+    let public = ks.public(&handle).unwrap().to_stored().to_vec();
+    let receiving = ks.receiving_key().unwrap().as_bytes().to_vec();
+    let asked = std::cell::Cell::new(0usize);
+    let pieces = |bytes: &[u8]| SeqDeserializer::<_, Error>::new(bytes.to_vec().into_iter().inspect(|_| asked.set(asked.get() + 1)));
+    assert_eq!(PublicKey::deserialize(pieces(&public)).unwrap().to_stored().to_vec(), public);
+    assert_eq!(ReceivingKey::deserialize(pieces(&receiving)).unwrap().as_bytes(), &receiving[..]);
+    asked.set(0);
+    assert!(PublicKey::deserialize(pieces(&[public.clone(), vec![7; 4000]].concat())).is_err());
+    assert!(asked.get() <= public.len() + 1, "{} bytes were asked for", asked.get());
+    asked.set(0);
+    assert!(ReceivingKey::deserialize(pieces(&[receiving.clone(), vec![7; 4000]].concat())).is_err());
+    assert!(asked.get() <= receiving.len() + 1, "{} bytes were asked for", asked.get());
+}
