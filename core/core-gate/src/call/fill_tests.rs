@@ -39,6 +39,8 @@ const PRESS: Name = Name::new("board.press");
 const RELAY: Name = Name::new("board.relay");
 /// The same send with a declaration that says its answer is not kept, and a verb that deletes one note of the pack's.
 const PRESS_QUIET: Name = Name::new("board.press_quiet");
+/// A verb that reads its place from its input's frame and asks a filler's read entry.
+const DESCRIBE_AT_INPUT: Name = Name::new("board.describe_at_input");
 const FORGET: Name = Name::new("board.forget");
 /// Two jobs of the caller's own, each the verb of its name: one asks a filler's read entry, one its write entry.
 const SWEEP_READ: Name = Name::new("board.sweep_read");
@@ -68,6 +70,7 @@ fn board() -> Declaration {
     d.ports_offered = vec![PortDecl::new(PLATFORM, FORM, FORM).with(inside(ENCODE)).with(inside(POST)).with(inside(DESCRIBE)).with(PortOperation::new(FETCH, Reach::ReadOutside, FORM, FORM))];
     d.verbs = vec![work(SEND).calling(PLATFORM, ENCODE), work(SEND_POST).calling(PLATFORM, POST), work(UNDECLARED), work(AROUND), work(SEND_FETCH).calling(PLATFORM, FETCH), work(SEND_DESCRIBE).calling(PLATFORM, DESCRIBE), work(RELAY)];
     d.verbs.push(VerbDecl::write(PRESS, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[Name::new("board.keep")]));
+    d.verbs.push(VerbDecl { place: core_pack_api::PlaceFrom::Input, ..work(DESCRIBE_AT_INPUT).calling(PLATFORM, DESCRIBE) });
     d.verbs.push(VerbDecl { answer_not_kept: true, ..VerbDecl::write(PRESS_QUIET, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[Name::new("board.keep")]) });
     d.verbs.push(work(FORGET));
     // A call from the pack's own body is judged under every holder on the way, the pack among them.
@@ -590,4 +593,22 @@ fn g1_a_kept_inner_answer_the_views_rule_withholds_is_told_as_done_and_not_at_ha
     assert!(gate.store.snapshot().get(&RowKey::new(NOTE, b"earlier".to_vec())).is_none(), "the inner act deleted the note it read");
     assert_eq!(said(relay(&mut gate, 2_300)), "the inner act is done and its answer is not at hand: Withheld");
     assert_eq!(receipts_of(&gate, &PRESS).into_iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "the inner act was applied once");
+}
+
+/// The second reading of need G1, its first heavy finding: a fill runs at the JUDGED place of the outer act. A verb
+/// that reads its place from its input is judged there; the request names another place, and the filler's entry
+/// is judged and receipted at the place the outer act was judged at, never at the raw place of the request.
+#[test]
+fn g1_a_fill_runs_at_the_judged_place_of_the_outer_act_and_not_at_the_requests_raw_place() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let call = CallId::of(&[b"at the input's place"]);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "where".to_string())).expect("a test value encodes");
+    let input = ActInput { place: Some(home()), args, ..ActInput::default() }.encode();
+    let presented = gate.present_signing_key(call, at(2_000)).expect("this machine keeps the key that signs for the Owner");
+    let raw = Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"another world"]));
+    let answer = gate.call(crate::types::CallReq { call, verb: DESCRIBE_AT_INPUT, input, presented, for_whom: None, place: raw }, at(2_000));
+    assert_eq!(said(answer), answer_of("alpha.describe", "where", 0, 0));
+    let fills = receipts_of(&gate, &of("alpha", "describe"));
+    assert_eq!(fills.iter().map(|r| r.place).collect::<Vec<_>>(), [home()], "the filler's act is at the judged place of the outer act");
 }
