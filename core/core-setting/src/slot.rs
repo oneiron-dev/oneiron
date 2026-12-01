@@ -351,8 +351,12 @@ impl Slot {
     /// Owner's act counts and the other is held and read as if it were not there, as an act the check refuses is. The
     /// verdict takes only the acts held, who signed each and which was written after which, so every machine that
     /// holds the same acts gives it alike, in every order of arrival (SG-1); it does not ask whether the Owner's act
-    /// itself counts by the check. Two acts of the Owner's, or two under Grants, are left to the design's rule: a
-    /// conflict. A key with a meet has no fork (two differing heads meet at the stricter): none is overruled.
+    /// itself counts by the check (that question is circular: an Owner's act written after one act under a Grant and
+    /// beside another, each waiting for the other's verdict). The limit: an Owner's act the check refuses overrules
+    /// all the same. Then neither counts, and the value in force falls back to the last value both descend from,
+    /// which was in force before; it takes the Owner's own signature. Two acts of the Owner's, or two under Grants,
+    /// are left to the design's rule: a conflict. A key with a meet has no fork (two differing heads meet at the
+    /// stricter): none is overruled.
     fn overruled(&self, decl: &KeyDecl) -> BTreeSet<Id> {
         if decl.rule.has_meet() {
             return BTreeSet::new();
@@ -367,8 +371,10 @@ impl Slot {
     }
 
     /// The slot as the check of its key's owning notion leaves it (the encryption switch's design, part 8, seam 2): an
-    /// act the check refuses has no effect. It stays held by its id and is read as if it were not there: an act that
-    /// saw it saw what it saw. The verdict is worked out again at every read from the acts held and what each counts
+    /// act the check refuses gives no value and replaces none, with one case apart: a refused act of the Owner's still
+    /// overrules an act under a Grant written beside it ([`Slot::overruled`]). A refused act stays held by its id and
+    /// is read as if it were not there: an act that saw it saw what it saw. The verdict is worked out again at every
+    /// read from the acts held and what each counts
     /// for, never from the order they arrived in, so every machine that holds the same acts refuses the same ones
     /// (SG-1); the fold holds an act whose arrival changes the verdict of an act already held as a recount
     /// ([`SlotMove::Recount`]). With no supplied rule, the slot itself.

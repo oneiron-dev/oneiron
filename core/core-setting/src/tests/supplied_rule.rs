@@ -355,6 +355,25 @@ fn an_act_under_a_grant_never_forks_the_owners_act_nor_brings_an_older_value_bac
     }
 }
 
+/// The limit of the rule above, held as built (the second reading of the mend, slot.rs:356): an Owner's act that the
+/// check refuses still overrules an act under a Grant written beside it. 7 by the Owner; 9 under a Grant; the Owner's
+/// clear beside the 9, which the check refuses. Neither counts: the read falls back to the 7 both were written after,
+/// settled, with the same part in every order of arrival. It takes the Owner's own signature, and the holder of the
+/// Grant signs again after seeing the Owner's act.
+#[test]
+fn an_owners_act_the_check_refuses_still_overrules_an_act_under_a_grant_beside_it() {
+    let keys = policy_table();
+    let clear = act("clear", vec![SlotWrite::clear(POLICY, SettingPlace::Vault, vec![id("first")])]);
+    let acts = [(&level("first", 7, &[]), true), (&level("nine", 9, &["first"]), false), (&parts("clear", clear.kind, clear.payload), true)];
+    assert_eq!(policy_read(&folded(&keys, &acts[..2]), &keys), (SlotRead::Value(Value::Int(9)), SlotStanding::Settled), "before the clear");
+    let in_order = folded(&keys, &acts);
+    for order in orders(acts.len()) {
+        let part = folded(&keys, &order.iter().map(|at| acts[*at]).collect::<Vec<_>>());
+        assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Settled), "the order {order:?}");
+        assert_eq!(part, in_order, "the order {order:?}");
+    }
+}
+
 /// The promise (the second reading, slot.rs:656): the fold holds the same acts in every order of arrival. Two acts
 /// under a Grant that named the Owner's act as seen arrive before it: alone each is refused (under the default), and
 /// the slot reads as empty. The Owner's act arrives, both count and differ: a conflict, as in the order the Gate folds.

@@ -2,6 +2,10 @@
 
 Check after a warm one-line edit: 0.41 s. Tests (`cargo test -p core-setting`): 0.96 s. Lines of Rust: 5,203 (code 3,035; tests 2,168 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders built beside it; the same edit across the workspace 2.59 s.
 
+## The second core wave: the last mend, after the second reading of the mend (fixed form `id | kind | weight | one line`)
+
+CW2L-1 | ORDER | medium | THE LIMIT of CW2M-2, kept as built: an Owner's act that the key's check refuses still overrules a differing act under a Grant written beside it. Neither counts, and the value in force falls back to the last value both descend from, which was in force before (7 by the Owner; 9 under a Grant; the Owner's refused clear beside it: the read is 7, settled, in every order). It needs the Owner's own signature. A rule that first asked whether the Owner's act counts is circular: with G under a Grant then O2 by the Owner, A under a Grant then O by the Owner, G beside O and A beside O2, the verdict of G waits for O's, O's for A's, A's for O2's, O2's for G's. Test `an_owners_act_the_check_refuses_still_overrules_an_act_under_a_grant_beside_it`.
+
 ## The second core wave: the mend after the second reading (fixed form `id | kind | weight | one line`)
 
 CW2M-1 | FAULT | heavy | A write under a Grant that named an older head forked the Owner's later act, and the last common, looser value came back in force past the supplied check. For a key that names a rule, what an act replaces is now worked out from the acts of its slot among its ancestors (`SettingHanded::ancestors`), beside the heads it names: `SlotAct::also_saw` keeps the latest of them it did not name (left out of the bytes when none), and the check is handed what the act was truly written after.
