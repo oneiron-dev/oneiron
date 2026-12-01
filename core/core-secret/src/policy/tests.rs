@@ -284,6 +284,8 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
         Value::Map(map)
     };
     let fails_its_rule = Policy { counted_as_nothing: vec![ML_KEM], ..Policy::default_of_the_build() };
+    // A payload cipher this build's own open of a capsule does not read: sealing under it would write what cannot be opened.
+    let other_cipher = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read: vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1] }, ..next(&Policy::default_of_the_build()) };
     let waits = [
         (at(PolicyStanding::Pending), WaitsFor::Pending),
         (at(PolicyStanding::Held), WaitsFor::Held),
@@ -296,6 +298,7 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
         (with(later_grammar()), WaitsFor::Unreadable),
         (with(fails_its_rule.to_value()), WaitsFor::Unreadable),
         (with(window().to_value()), WaitsFor::NotBuilt),
+        (with(other_cipher.to_value()), WaitsFor::NotBuilt),
     ];
     for (read, why) in waits {
         let class = CapsuleClass::KeptForYears;
