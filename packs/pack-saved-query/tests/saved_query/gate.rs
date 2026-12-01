@@ -844,3 +844,32 @@ fn a_person_whose_place_moved_and_whose_evidence_then_changes_twice_has_each_cha
     let health: pack_saved_query::forms::Health = owner(&mut vault, verbs::HEALTH, &QueryRef { query });
     assert_eq!((health.members, health.changes), (0, 4), "health reads no member and the four changes");
 }
+
+/// A standing "entered" stays readable after ANY later rewrite, not only the first. The person's place moves inside
+/// the query's place (no rewrite), and LATER the person's level moves: the "entered" must then name the person as
+/// the row stands now. Written in place it would name one source at two places and be read by no one; it is written
+/// anew, the same epoch under a new id, and the owner reads it. The "left" that follows ends that epoch.
+#[test]
+fn a_standing_entered_is_written_anew_and_stays_readable_when_its_evidence_moves_after_the_persons_place_moved() {
+    use core_pack_api::rows::scope::level;
+    let mut vault = opened();
+    let moved = person_at(&mut vault, "p0", "Berlin", nook());
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    assert_eq!(sweep(&mut vault, query).entered, 1);
+    let first = changes(&mut vault, query);
+    assert_eq!(person_at(&mut vault, "p0", "Berlin", home()), moved);
+    assert_eq!(sweep(&mut vault, query).written, 1, "the place moved: a new verdict, the entered as it is");
+    assert_eq!(changes(&mut vault, query), first);
+    assert_eq!(person_at_level(&mut vault, "p0", "Berlin", home(), level::SEALED), moved);
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.written, next.entered, next.left, next.undecided), (1, 0, 0, 0), "the level moved: a new verdict, no turn: {next:?}");
+    let anew = changes(&mut vault, query);
+    assert_eq!(anew.iter().map(|c| (c.epoch, c.transition)).collect::<Vec<_>>(), vec![(first[0].epoch, Transition::Entered)], "the owner reads the one entered, the same entry");
+    assert_ne!(anew[0].id, first[0].id, "written anew, not in place");
+    let again = sweep(&mut vault, query);
+    assert_eq!((again.written, again.entered, again.undecided), (0, 0, 0), "and no second entered follows: {again:?}");
+    person_at_level(&mut vault, "p0", "Lyon", home(), level::SEALED);
+    let away = sweep(&mut vault, query);
+    assert_eq!((away.left, away.undecided), (1, 0), "{away:?}");
+    assert_eq!(entries(&changes(&mut vault, query)), (1, 1, 0), "the left ends the epoch of the entered written anew");
+}

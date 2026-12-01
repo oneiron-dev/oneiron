@@ -238,12 +238,15 @@ impl Act<'_> {
 
     /// A standing "entered" follows the evidence that decides it now. When a new verdict keeps a pair a member and
     /// one of the rows that decide it, at its level, is not among those the pair's "entered" keeps, that change is
-    /// written again in place, naming and keeping the earlier rows and the present ones: a lineage only grows, so it
-    /// is then read only by a reader of both. The same rows at the same levels: nothing is written (no change is
-    /// sent again for a new version, a moved fact or a moved place). A row's PLACE is not followed: every row read
-    /// sits inside the query's place, which a reader of the change reads, and Memory marks a source read at two
-    /// places as unknown, so a rewrite after a move would leave a change that nobody reads, the Owner included.
-    /// False when Memory refuses the rewrite (an earlier row of the change is no longer shown to the act): the
+    /// written again, naming and keeping the earlier rows and the present ones: a lineage only grows, so it is then
+    /// read only by a reader of both. The same rows at the same levels: nothing is written (no change is sent again
+    /// for a new version, a moved fact or a moved place).
+    ///
+    /// Memory marks a source that two writes of ONE row read at two places as unknown, and such a row is read by no
+    /// one, the Owner included. So when a kept row stands at another place than the one the "entered" keeps for it
+    /// (the move may lie any time before), the "entered" is not written in place: it is written ANEW, the same
+    /// epoch under an id of this act, with the places as they stand, and the earlier row is deleted in the same
+    /// batch. False when Memory refuses the write (an earlier row of the change is no longer shown to the act): the
     /// caller ends the pair fail-closed.
     fn follow_evidence(&self, query: &Query, entity: Id, decided: &Decided, batch: &mut Batch) -> Result<bool, Refusal> {
         let changes = self.changes_of(query.id, Some(entity));
@@ -253,10 +256,22 @@ impl Act<'_> {
         if new.is_empty() {
             return Ok(true);
         }
+        let mut own = Batch::new();
+        let stands_at = |key: &RowKey| self.view.get(key).map(|row| row.place);
+        if last.decided_by.iter().any(|(key, _, place)| stands_at(key).is_some_and(|now| now != *place)) {
+            own = own.delete(change_key(&last));
+            last.id = Id::of(purposes::CHANGE, &[&last.epoch.to_stored(), &self.cx.act.to_stored(), b"anew"]);
+            last.decided_by.iter_mut().for_each(|(key, _, place)| *place = stands_at(key).unwrap_or(*place));
+        }
         last.decided_by.extend(new);
         last.decided_by.sort();
+        last.decided_by.dedup();
         let draft = Draft::in_form(change_key(&last), kinds::CHANGE, query.row.place, &last).map_err(form_refusal)?;
-        Ok(self.put_named(&kinds::CHANGE, draft, &sources(query.id, entity, &last.decided_by), batch))
+        let put = self.put_named(&kinds::CHANGE, draft, &sources(query.id, entity, &last.decided_by), &mut own);
+        if put {
+            *batch = std::mem::take(batch).and(own);
+        }
+        Ok(put)
     }
 
     /// One entity, or a page of the entity table after a cursor. `reporting`: the sweep also reports the turns.
