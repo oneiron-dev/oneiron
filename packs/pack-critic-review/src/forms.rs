@@ -66,8 +66,10 @@ pub struct Flaw {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CriticAsked {
     pub definition: Id,
-    /// The lens: a token like a flaw's kind (`correctness`, `scope`, ...).
+    /// The lens: a token (lowercase ASCII letters, digits, underscores; a letter first), each lens once per review.
     pub lens: String,
+    /// The lens has a hard check: its critic must answer it, and a check not passed vetoes the work.
+    pub hard_check: bool,
 }
 
 /// `critic.review.run`, called AT THE PLACE OF THE REVIEWED ROW (the frame's place). The quoted
@@ -99,15 +101,12 @@ pub struct FindingArgs {
     pub flaw: Option<Flaw>,
     pub verdict: Verdict,
     pub severity: Severity,
-    /// How sure the critic says it is, per mille (0..=1000).
-    pub confidence: u16,
-    /// The lens's hard check, when it has one.
+    /// The answer to the lens's hard check: given exactly when the lens has one.
     pub hard_check_passed: Option<bool>,
     pub out_of_scope: bool,
-    /// What the finding says.
-    pub text: String,
-    /// References to evidence, each at most `critic.ref_bytes_max` bytes.
+    /// References to evidence, each 1 to `critic.ref_bytes_max` bytes; their count refuses nothing.
     pub evidence: Vec<String>,
+    /// The edit the critic proposes, 1 to `critic.edit_bytes_max` bytes.
     pub suggested_edit: Option<String>,
 }
 
@@ -148,6 +147,7 @@ pub enum Anchor {
 /// `critic.outcome.record`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutcomeArgs {
+    pub review: Id,
     pub triage: Id,
     /// Whether the work held (true) or not.
     pub held: bool,
@@ -166,7 +166,7 @@ pub struct GetArgs {
     pub review: Id,
 }
 
-/// `critic.list`: the reviews at the call's place, newest first.
+/// `critic.list`: the reviews at the call's place, in the order of their ids.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ListArgs {
     /// Only the reviews of this row.
@@ -179,8 +179,6 @@ pub struct ListArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingSeen {
     pub finding: Id,
-    /// The critic's run that wrote it.
-    pub run: Id,
     pub body: FindingBody,
 }
 
@@ -204,17 +202,24 @@ pub enum WeightSource {
 /// A joined finding: the findings of one flaw at one place, with every critic that raised it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinedFinding {
+    /// The flaw's id (the core's fingerprint), or the one finding's own id when it names no flaw.
+    pub key: Id,
+    /// Its findings, sorted.
     pub findings: Vec<Id>,
-    pub runs: Vec<Id>,
-    /// The most cautious verdict among them.
+    /// The most cautious verdict among them: discard, then revise, then accept.
     pub verdict: Verdict,
+    /// The highest severity among them.
     pub severity: Severity,
-    /// The weighted confidence of the critics that give `verdict`, per mille.
+    /// The reliability of the critics that give `verdict`, per mille.
     pub confidence: u16,
+    /// Every evidence reference of its findings, sorted, each once.
+    pub evidence: Vec<String>,
+    /// The first edit, by finding id, of a finding that gives `verdict`.
+    pub suggested_edit: Option<String>,
+    /// No conflict, and `confidence` at or above the threshold.
+    pub auto_resolved: bool,
     /// Its findings give more than one verdict: it never resolves without a person.
     pub conflict: bool,
-    /// Its rank score (severity times weighted confidence), higher first.
-    pub score: u32,
 }
 
 /// The record of a review (kind `critic.review`).
@@ -231,14 +236,15 @@ pub struct ReviewBody {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingBody {
     pub review: Id,
+    /// The critic's run that wrote it: the proved actor of its act, one of the review's runs.
     pub run: Id,
+    /// The lens of that critic, as the review asked it.
+    pub lens: String,
     pub flaw: Option<Flaw>,
     pub verdict: Verdict,
     pub severity: Severity,
-    pub confidence: u16,
     pub hard_check_passed: Option<bool>,
     pub out_of_scope: bool,
-    pub text: String,
     pub evidence: Vec<String>,
     pub suggested_edit: Option<String>,
 }
@@ -248,9 +254,27 @@ pub struct FindingBody {
 pub struct TriageBody {
     pub review: Id,
     pub verdict: Verdict,
-    /// Ranked, highest score first.
+    /// The weighted sums for each verdict, per mille.
+    pub scores: Scores,
+    /// The findings that revise, discard or veto, sorted.
+    pub acted_on: Vec<Id>,
+    /// The findings whose lens's hard check did not pass, sorted.
+    pub hard_vetoes: Vec<Id>,
+    pub out_of_scope: Vec<Id>,
+    /// Ranked: severity, then confidence, highest first; then by key.
     pub joined: Vec<JoinedFinding>,
+    /// No joined finding in conflict, and the verdict's confidence at or above the threshold.
+    pub auto_resolved: bool,
+    /// The weight used for each critic, and where it came from.
     pub weights: Vec<WeightUsed>,
+}
+
+/// The weighted sums of a triage (old `CritiqueTriageScores`), per mille.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scores {
+    pub accept: u64,
+    pub revise: u64,
+    pub discard: u64,
 }
 
 /// The record of an outcome (kind `critic.outcome`).
@@ -260,6 +284,8 @@ pub struct OutcomeBody {
     pub triage: Id,
     pub held: bool,
     pub anchor: Option<Anchor>,
+    /// The proved actor of the act that wrote it (the Gate's, never the input's).
+    pub by: Id,
 }
 
 /// What `critic.get` answers.
@@ -319,4 +345,49 @@ pub enum Narrowing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spawned {
     pub child: Id,
+}
+
+// The forms of `tasks` this pack reads (shared/names/tasks.md, sections 3 and 4), spelt again as that page says.
+/// `tasks`' `Outcome`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskOutcome {
+    Done,
+    Failed,
+}
+
+/// `tasks`' `Judged`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskJudged {
+    pub brief_revision: u32,
+    pub by: Id,
+}
+
+/// A row of `tasks.result`, in the stored form by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskResultRow {
+    pub task: Id,
+    pub attempt: Option<Id>,
+    pub outcome: TaskOutcome,
+    pub text: String,
+    pub by: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<TaskJudged>,
+}
+
+// NAMES[outcome-attribution]: no names page yet; the question and the answer built against its brief
+// (`attribution.reliability`, a read of the Beta estimate of an executor).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReliabilityAsked {
+    pub executor: Id,
+}
+
+// NAMES[outcome-attribution]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReliabilityAnswer {
+    /// The Beta form's parameters, in thousandths.
+    pub alpha_milli: u64,
+    pub beta_milli: u64,
+    pub runs: u64,
 }

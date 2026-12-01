@@ -64,6 +64,10 @@ pub mod keys {
     pub const ID_BYTES_MAX: Name = Name::new("critic.id_bytes_max");
     /// The longest name of a kind of flaw.
     pub const FLAW_KIND_BYTES_MAX: Name = Name::new("critic.flaw_kind_bytes_max");
+    /// The longest id of a lens (old `MAX_ID_BYTES` of the lens catalog).
+    pub const LENS_BYTES_MAX: Name = Name::new("critic.lens_bytes_max");
+    /// The longest suggested edit (old `MAX_SUGGESTED_EDIT_BYTES`).
+    pub const EDIT_BYTES_MAX: Name = Name::new("critic.edit_bytes_max");
 }
 
 /// The one effect its writes reach: its rows change. Unguarded.
@@ -98,17 +102,17 @@ pub mod words {
     pub const INPUT_TOO_LARGE: Name = Name::new("critic.input_too_large");
     /// No review (or triage) with that id at the call's place.
     pub const NO_SUCH_REVIEW: Name = Name::new("critic.no_such_review");
+    /// The reviewed row is not at hand at the call's place.
+    pub const NO_SUCH_SUBJECT: Name = Name::new("critic.no_such_subject");
     /// The caller of `critic.finding.add` is not a critic's run of that review.
     pub const NOT_A_CRITIC_HERE: Name = Name::new("critic.not_a_critic_here");
-    /// An Owner's verdict named as an anchor by someone who is not the Owner.
-    pub const NOT_THE_OWNER: Name = Name::new("critic.not_the_owner");
     /// A stored row of this pack does not read in its form.
     pub const ROW_UNREADABLE: Name = Name::new("critic.row_unreadable");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("critic.no_such_entry");
 
     pub const ERRORS: &[Name] =
-        &[NO_ANCHOR, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_REVIEW, NOT_A_CRITIC_HERE, NOT_THE_OWNER, ROW_UNREADABLE, NO_SUCH_ENTRY];
+        &[NO_ANCHOR, INPUT_UNREADABLE, INPUT_TOO_LARGE, NO_SUCH_REVIEW, NO_SUCH_SUBJECT, NOT_A_CRITIC_HERE, ROW_UNREADABLE, NO_SUCH_ENTRY];
 
     pub const REVIEWING: Name = Name::new("critic.reviewing");
     pub const FOUND: Name = Name::new("critic.found");
@@ -124,6 +128,12 @@ pub mod purposes {
     pub const CRITIC_RUN: Name = Name::new("critic.run.id");
     /// A flaw's identity: the reviewed row, the flaw's kind and its place in the work.
     pub const FLAW: Name = Name::new("critic.flaw.id");
+    /// The ids of the rows an act writes, each from the act (`cx.act`): a repeat of the act names the same row.
+    pub const REVIEW: Name = Name::new("critic.review.id");
+    pub const FINDING: Name = Name::new("critic.finding.id");
+    pub const TRIAGE: Name = Name::new("critic.triage.id");
+    pub const OUTCOME: Name = Name::new("critic.outcome.id");
+    pub const ALL: &[Name] = &[CRITIC_RUN, FLAW, REVIEW, FINDING, TRIAGE, OUTCOME];
 }
 
 /// The compiled body a host adds beside [`declaration`].

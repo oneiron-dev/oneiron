@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PlaceFrom, Quote, RolePreset, ShownTo, Undo,
     VerbDecl, Version, Words,
@@ -23,6 +23,10 @@ pub const REF_BYTES_MAX: i64 = 256;
 pub const ID_BYTES_MAX: i64 = 128;
 /// Old `MAX_FLAW_KIND_BYTES` (`critic/flaw.rs`).
 pub const FLAW_KIND_BYTES_MAX: i64 = 64;
+/// Old `MAX_ID_BYTES` of `oneiron-store/src/critic_lens.rs` (a lens's id).
+pub const LENS_BYTES_MAX: i64 = 64;
+/// Old `MAX_SUGGESTED_EDIT_BYTES` (`oneiron-records/src/critic.rs`).
+pub const EDIT_BYTES_MAX: i64 = 8192;
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The text that tells a critic how to write a finding.
@@ -32,22 +36,22 @@ pub const FINDING_TEXT: &[u8] = include_bytes!("../FINDING.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = [kinds::REVIEW, kinds::FINDING, kinds::TRIAGE, kinds::OUTCOME].into_iter().map(record_kind).collect();
+    d.kinds = [kinds::REVIEW, kinds::FINDING, kinds::TRIAGE, kinds::OUTCOME].into_iter().map(derived_kind).collect();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.hears = vec![others::TASKS_RESULT];
     d.jobs = vec![JobDecl::hearing(verbs::OUTCOME_HEARD).under_power(verbs::OUTCOME_HEARD)];
     d.words = Words {
-        purposes: vec![purposes::CRITIC_RUN, purposes::FLAW],
+        purposes: purposes::ALL.to_vec(),
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // Its nested calls for a caller run under the caller's Grant and this one; the hearing entry
-    // reads the reviews (`memory.read`) and the heard task (`tasks.get`).
+    // Its nested calls for a caller run under the caller's Grant and this one (`dispatch.spawn`,
+    // `attribution.reliability`); the hearing entry reads the reviews and the heard result (`memory.read`).
     d.grant_asked = GrantAsked {
-        powers: [verbs::OUTCOME_HEARD, others::DISPATCH_SPAWN, others::TASKS_GET, core_pack_api::decls::grant::powers::READ]
+        powers: [verbs::OUTCOME_HEARD, others::DISPATCH_SPAWN, others::ATTRIBUTION_RELIABILITY, core_pack_api::decls::grant::powers::READ]
             .into_iter()
             .collect(),
     };
@@ -55,13 +59,12 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// A record of Memory's in Memory's record table, written once, derived from its sources (an erase
-/// of a source reaches it through its lineage). Not indexed: it is read by the reviewed row and by this pack.
-fn record_kind(name: Name) -> KindDecl {
-    use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-    let mut kind = KindDecl::new(name, TABLE_RECORD, Shape::Record);
-    kind.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    kind
+/// A row written once in a table of the pack's own, DERIVED: written with the rows it was made from
+/// (`put_table_row`), read only by the readers of those rows, and reached by an erase of any of them.
+/// Not indexed. (The brief says "a record in Memory's record table"; a record holds text and text
+/// fields, while these rows are typed forms: the derived table is the core's mechanism for them, packs/GUIDE.md part 3.)
+fn derived_kind(name: Name) -> KindDecl {
+    KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources)
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -95,7 +98,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// The five keys, all NORMAL (ruling (a)), at the vault.
+/// The seven keys, all NORMAL (ruling (a)), at the vault.
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name, value: i64, rule| KeyDecl::new(name, Value::Int(value), Value::Int(value), rule);
     vec![
@@ -106,6 +109,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::REF_BYTES_MAX, REF_BYTES_MAX, CompareRule::SmallerIsStricter),
         int(keys::ID_BYTES_MAX, ID_BYTES_MAX, CompareRule::SmallerIsStricter),
         int(keys::FLAW_KIND_BYTES_MAX, FLAW_KIND_BYTES_MAX, CompareRule::SmallerIsStricter),
+        // Two bounds of the old code the brief's list left out: kept as keys with today's numbers (rules page, rule 5).
+        int(keys::LENS_BYTES_MAX, LENS_BYTES_MAX, CompareRule::SmallerIsStricter),
+        int(keys::EDIT_BYTES_MAX, EDIT_BYTES_MAX, CompareRule::SmallerIsStricter),
     ]
 }
 

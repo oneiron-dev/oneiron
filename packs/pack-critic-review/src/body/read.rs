@@ -1,0 +1,54 @@
+//! `critic.get` and `critic.list` (REWRITE of the old `critic/review/doors.rs`): the view the Gate
+//! narrowed gives only rows the reader may read; a review out of the call's place answers as none.
+
+use super::{CriticBody, output, parts_of, review_at, row_in_form};
+use crate::forms::{FindingBody, FindingSeen, GetArgs, ListArgs, OutcomeBody, ReviewBody, ReviewListed, ReviewSeen, ReviewsSeen, TriageBody};
+use crate::{kinds, verbs};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::{ActContext, Answer};
+
+impl CriticBody {
+    pub(super) fn get(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let (_, args): (_, GetArgs) = self.input(&verbs::GET, cx, input)?;
+        let (_, body) = review_at(view, cx, &args.review)?;
+        let findings = parts_of::<FindingBody>(view, &kinds::FINDING, &args.review)?.into_iter().map(|(finding, body)| FindingSeen { finding, body }).collect();
+        let seen = ReviewSeen {
+            review: args.review,
+            body,
+            findings,
+            triages: parts_of::<TriageBody>(view, &kinds::TRIAGE, &args.review)?,
+            outcomes: parts_of::<OutcomeBody>(view, &kinds::OUTCOME, &args.review)?,
+        };
+        Ok(Answer { output: output(&seen), batch: Batch::new(), ..Answer::default() })
+    }
+
+    pub(super) fn list(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let (_, args): (_, ListArgs) = self.input(&verbs::LIST, cx, input)?;
+        let mut seen = ReviewsSeen::default();
+        for (key, row) in view.scan(&kinds::REVIEW, &[]) {
+            let Some(review) = Id::from_stored(&key) else { continue };
+            if !row.place.is_inside(&cx.place) {
+                continue;
+            }
+            let body: ReviewBody = row_in_form(&row)?;
+            if args.subject.as_ref().is_some_and(|subject| subject != &body.subject) {
+                continue;
+            }
+            if args.count != 0 && seen.reviews.len() == args.count as usize {
+                seen.more = true;
+                break;
+            }
+            let prefix = [review.to_stored().as_slice(), b"/"].concat();
+            seen.reviews.push(ReviewListed {
+                review,
+                subject: body.subject,
+                findings: view.scan(&kinds::FINDING, &prefix).len() as u32,
+                triaged: !view.scan(&kinds::TRIAGE, &prefix).is_empty(),
+                outcomes: view.scan(&kinds::OUTCOME, &prefix).len() as u32,
+            });
+        }
+        Ok(Answer { output: output(&seen), batch: Batch::new(), ..Answer::default() })
+    }
+}

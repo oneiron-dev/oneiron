@@ -1,0 +1,152 @@
+//! `critic.triage.make`, `critic.outcome.record` and the entry that hears `tasks.result` (PORT of the
+//! triage of the old `critic.rs` and of `critic/review/outcomes.rs` and `team_outcome.rs`; REWRITE of
+//! their persistence: each is a row written once beside the earlier ones, with its sources).
+
+use super::{
+    CriticBody, OUTCOME_PURPOSE, TRIAGE_PURPOSE, bounds, draft, made_by_act, needs_anchor, output, part_key, parts_of, review_at, review_key,
+    row_in_form, setting_int, writer,
+};
+use crate::declaration::EXPLORE_PER_MILLE;
+use crate::forms::{
+    Anchor, FindingBody, Heard, OutcomeArgs, OutcomeBody, OutcomeRecorded, ReliabilityAnswer, ReliabilityAsked, ReviewBody, TaskOutcome,
+    TaskResultRow, TriageArgs, TriageBody, Triaged,
+};
+use crate::rules::{Read, Reliability, check_anchor, triage, weights};
+use crate::{keys, kinds, others, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
+use std::collections::BTreeMap;
+
+impl CriticBody {
+    pub(super) fn triage_make(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let (_, args): (_, TriageArgs) = self.input(&verbs::TRIAGE_MAKE, cx, input)?;
+        let (review_row, review) = review_at(view, cx, &args.review)?;
+        let findings: Vec<(Id, FindingBody)> = parts_of(view, &kinds::FINDING, &args.review)?;
+        let reads = findings
+            .iter()
+            .map(|(id, body)| {
+                let at = review.runs.iter().position(|run| run == &body.run).ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, "a finding names no run of its review"))?;
+                Ok(Read { id: *id, definition: review.critics[at].definition, hard_check: review.critics[at].hard_check, body })
+            })
+            .collect::<Result<Vec<_>, Refusal>>()?;
+        // Each critic's weight: `attribution.reliability` when that pack answers; "no such verb" (or any refusal) is
+        // the normal case of a vault without it, and every critic then weighs the same (CRIT-I3).
+        let mut rows = BTreeMap::new();
+        let mut critics = Vec::new();
+        for critic in &review.critics {
+            if critics.iter().any(|(definition, _)| definition == &critic.definition) {
+                continue;
+            }
+            let row = reliability(core, &critic.definition);
+            if let Some(row) = row {
+                rows.insert(critic.definition, row);
+            }
+            critics.push((critic.definition, row));
+        }
+        let used = weights(&critics, setting_int(cx, &keys::EXPLORE, EXPLORE_PER_MILLE));
+        let made = triage(&review.subject, &reads, &rows, &used);
+        let triage_id = made_by_act(TRIAGE_PURPOSE, cx);
+        let body = TriageBody {
+            review: args.review,
+            verdict: made.verdict,
+            scores: made.scores,
+            acted_on: made.acted_on,
+            hard_vetoes: made.hard_vetoes,
+            out_of_scope: made.out_of_scope,
+            joined: made.joined,
+            auto_resolved: made.auto_resolved,
+            weights: used,
+        };
+        let sources: Vec<RowKey> =
+            std::iter::once(review_key(&args.review)).chain(findings.iter().map(|(id, _)| part_key(kinds::FINDING, &args.review, id))).collect();
+        let row = draft(part_key(kinds::TRIAGE, &args.review, &triage_id), kinds::TRIAGE, review_row.place, &body)?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::TRIAGE), &writer(cx), row, &sources)?;
+        let out = Triaged { triage: triage_id, verdict: body.verdict, findings: findings.len() as u32, joined: body.joined.len() as u32 };
+        Ok(Answer { output: output(&out), batch, ..Answer::default() })
+    }
+
+    pub(super) fn outcome_record(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let (_, args): (_, OutcomeArgs) = self.input(&verbs::OUTCOME_RECORD, cx, input)?;
+        review_at(view, cx, &args.review)?;
+        check_anchor(args.anchor.as_ref(), needs_anchor(cx), &bounds(cx))?;
+        // A task's result is the world's word only as the feed brings it; a caller's naming of one proves nothing.
+        if matches!(args.anchor, Some(Anchor::TaskResult { .. })) {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a task's result anchors an outcome only through the feed of tasks.result"));
+        }
+        let triage_row = view
+            .get(&part_key(kinds::TRIAGE, &args.review, &args.triage))
+            .filter(|row| row.place.is_inside(&cx.place))
+            .ok_or_else(|| Refusal::new(words::NO_SUCH_REVIEW, "no triage with that id in this review at this place"))?;
+        let anchored = args.anchor.is_some();
+        let (outcome, batch) = self.outcome(cx, view, core, triage_row.place, &args.review, &args.triage, args.held, args.anchor)?;
+        Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored }), batch, ..Answer::default() })
+    }
+
+    /// One outcome of one triage. The same settlement (triage, held, anchor) is one row: asked again it
+    /// answers the row that stands and writes nothing; another settlement stands beside it.
+    #[allow(clippy::too_many_arguments)]
+    fn outcome(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: Place, review: &Id, triage: &Id, held: bool, anchor: Option<Anchor>) -> Result<(Id, Batch), Refusal> {
+        let settled = output(&(held, &anchor));
+        let outcome = Id::of(OUTCOME_PURPOSE, &[&triage.to_stored(), &settled]);
+        let key = part_key(kinds::OUTCOME, review, &outcome);
+        if view.get(&key).is_some() {
+            return Ok((outcome, Batch::new()));
+        }
+        let body = OutcomeBody { review: *review, triage: *triage, held, anchor, by: cx.actor.id };
+        let row = draft(key, kinds::OUTCOME, place, &body)?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::OUTCOME), &writer(cx), row, &[part_key(kinds::TRIAGE, review, triage)])?;
+        Ok((outcome, batch))
+    }
+
+    /// The entry that hears `tasks.result` (old `team_outcome.rs`): a task that reads as done (or failed) is an
+    /// anchored outcome of every triage of every review of that task. The reviews come from this pack's rows,
+    /// never from the settler; a review that does not read is passed by, and the settlement never fails on it.
+    pub(super) fn outcome_heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let heard = HeardChanges::read(input)?;
+        let mut batch = Batch::new();
+        let mut count = 0u32;
+        // The same settlement heard twice in one stretch (written, then changed) is written once.
+        let mut written = std::collections::BTreeSet::new();
+        let reviews: Vec<(Id, ReviewBody)> = view
+            .scan(&kinds::REVIEW, &[])
+            .into_iter()
+            .filter_map(|(key, row)| Some((Id::from_stored(&key)?, row_in_form::<ReviewBody>(&row).ok()?)))
+            .collect();
+        for change in heard.changes.iter().filter(|change| change.kind == others::TASKS_RESULT && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
+            let Some(result) = view.get(&change.key).and_then(|row| row.read_in_form::<TaskResultRow>().ok()) else { continue };
+            let Some(result_id) = change.key.key.get(34..).and_then(Id::from_stored) else { continue };
+            let subject = RowKey::by_id(TABLE_ENTITY, result.task);
+            let anchor = Anchor::TaskResult { task: result.task, result: result_id };
+            for (review, _) in reviews.iter().filter(|(_, body)| body.subject == subject) {
+                let Ok(triages) = parts_of::<TriageBody>(view, &kinds::TRIAGE, review) else { continue };
+                for (triage, _) in triages {
+                    let Some(place) = view.get(&part_key(kinds::TRIAGE, review, &triage)).map(|row| row.place) else { continue };
+                    let (outcome, more) = self.outcome(cx, view, core, place, review, &triage, result.outcome == TaskOutcome::Done, Some(anchor.clone()))?;
+                    if !more.is_empty() && written.insert(outcome) {
+                        count += 1;
+                        batch = batch.and(more);
+                    }
+                }
+            }
+        }
+        Ok(Answer { output: output(&Heard { outcomes: count }), batch, ..Answer::default() })
+    }
+}
+
+/// What `outcome-attribution` knows of one critic, when that pack is installed and answers.
+// NAMES[outcome-attribution]: the question and the answer built against its brief.
+fn reliability(core: &dyn CoreCalls, definition: &Id) -> Option<Reliability> {
+    let frame = ActInput { args: output(&ReliabilityAsked { executor: *definition }), ..ActInput::default() };
+    match core.call_verb(&others::ATTRIBUTION_RELIABILITY, &frame.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes::<ReliabilityAnswer>(&bytes).ok().filter(|a| a.alpha_milli > 0 && a.beta_milli > 0).map(|a| Reliability {
+            alpha: a.alpha_milli as f64 / 1000.0,
+            beta: a.beta_milli as f64 / 1000.0,
+            runs: a.runs,
+        }),
+        _ => None,
+    }
+}
