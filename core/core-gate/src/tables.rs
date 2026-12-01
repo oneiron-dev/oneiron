@@ -107,6 +107,8 @@ pub mod keys {
     /// The most bytes a body may stage in ONE call of `CoreCalls::stage_blob` (need G3).
     pub const LARGE_BYTES_ONE_MAX: Name = Name::new("gate.large_bytes_one_max_bytes");
     /// The most bytes the body of ONE act may have staged in all (need G3): they wait in working memory until the act's commit.
+    /// The bound is per act: an inner act has a sum of its own, and the outer body's bytes wait while the inner one
+    /// runs, so a chain of acts inside acts may hold this many bytes once per act of the chain.
     pub const LARGE_BYTES_ACT_MAX: Name = Name::new("gate.large_bytes_act_max_bytes");
 }
 
