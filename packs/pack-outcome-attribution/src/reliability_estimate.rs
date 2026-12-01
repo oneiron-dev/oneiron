@@ -1,5 +1,6 @@
 // PORTED FROM crates/oneiron/src/skill_reliability/posterior.rs @ fc850abbb26
 // floor_decision, pick_head: PORTED FROM crates/oneiron/src/skill_reliability/floor.rs @ fc850abbb26
+// origin_of, scan_cleared_the_bytes: PORTED FROM crates/oneiron/src/skill_reliability/provenance.rs @ fc850abbb26
 // OutcomeTally, tally_outcomes: PORTED FROM crates/oneiron/src/skill_reliability/ledger.rs @ fc850abbb26
 // beta_mean, beta_std_dev, lower bound: PORTED FROM crates/oneiron-contracts/src/posterior.rs @ fc850abbb26
 //! One estimate for each skill, executor and type of task: a Beta(alpha, beta) over the skill's success rate. Own
@@ -51,6 +52,43 @@ impl SkillOrigin {
             Self::Generated => [1, 2],
         }
     }
+}
+
+/// What is known of where a skill's bytes came from, as the spine reads it from `skills` and `hubs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OriginFacts {
+    /// A model made it.
+    pub generated: bool,
+    /// It was imported (else a person wrote it here).
+    pub imported: bool,
+    /// It carries a content hash to check.
+    pub has_content_hash: bool,
+    /// A hub vouches for exactly these bytes.
+    pub hub_vouches: bool,
+    /// A scan verdict on these bytes cleared them ([`scan_cleared_the_bytes`]) and stands with its owner's answer.
+    pub scan_cleared: bool,
+}
+
+/// The origin a skill's prior is keyed by. The top prior needs BOTH halves: a hub carried these bytes AND a scan
+/// cleared them; a clean scan of bytes no hub vouches for, or a hub over bytes nobody scanned, is unvetted.
+#[must_use]
+pub const fn origin_of(facts: OriginFacts) -> SkillOrigin {
+    if facts.generated {
+        SkillOrigin::Generated
+    } else if !facts.imported {
+        SkillOrigin::Human
+    } else if facts.has_content_hash && facts.hub_vouches && facts.scan_cleared {
+        SkillOrigin::Vetted
+    } else {
+        SkillOrigin::Unvetted
+    }
+}
+
+/// Whether a scan verdict cleared the bytes it names: `clean`, and a governance that is not `prohibited` (the one
+/// axis on the verdict that is not the scanner's own opinion; risk and completeness are already in `verdict`).
+#[must_use]
+pub fn scan_cleared_the_bytes(verdict: Option<&str>, governance: Option<&str>) -> bool {
+    verdict == Some("clean") && governance != Some("prohibited")
 }
 
 /// Why an estimate is refused.
@@ -311,6 +349,19 @@ mod tests {
         e.apply_attributed(AttributedOutcome { win: true, loss: 9.0 });
         assert_eq!(e, ReliabilityEstimate { alpha: 2.0, beta: 1.5 });
         assert!((e.observations() - 3.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_top_prior_needs_a_hub_and_a_clean_scan_and_a_prohibited_scan_clears_nothing() {
+        let imported = OriginFacts { imported: true, has_content_hash: true, ..OriginFacts::default() };
+        assert_eq!(origin_of(OriginFacts { hub_vouches: true, scan_cleared: true, ..imported }), SkillOrigin::Vetted);
+        assert_eq!(origin_of(OriginFacts { scan_cleared: true, ..imported }), SkillOrigin::Unvetted);
+        assert_eq!(origin_of(OriginFacts { hub_vouches: true, ..imported }), SkillOrigin::Unvetted);
+        assert_eq!(origin_of(OriginFacts::default()), SkillOrigin::Human);
+        assert_eq!(origin_of(OriginFacts { generated: true, ..imported }), SkillOrigin::Generated);
+        assert!(scan_cleared_the_bytes(Some("clean"), None));
+        assert!(!scan_cleared_the_bytes(Some("clean"), Some("prohibited")));
+        assert!(!scan_cleared_the_bytes(Some("suspicious"), None));
     }
 
     #[test]
