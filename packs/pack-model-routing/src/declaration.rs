@@ -133,8 +133,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Role to an ordered list of offers. Empty: the season in force binds every role.
         same(keys::ROLES, empty_map(), CompareRule::NotComparable).at(&[Vault, Project, Person, Machine]),
         same(keys::PURPOSES, purposes, CompareRule::NotComparable).at(&[Vault, Project]),
-        // An agent's own list of models. Empty narrows nothing.
-        KeyDecl::new(keys::AGENT_MODELS, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::SubsetIsStricter).at(&[Person]),
+        // An agent's own list of models. Empty narrows nothing: under "a subset is stricter" the empty default would
+        // be the strictest value and no person's list could take its place, so the person's own value simply wins.
+        same(keys::AGENT_MODELS, Value::List(Vec::new()), CompareRule::NotComparable).at(&[Person]),
         // Empty: the season's `compaction` entry.
         text(keys::AGENT_COMPACTION_MODEL, "").at(&[Person]),
         text(keys::SEASON, SEASON),

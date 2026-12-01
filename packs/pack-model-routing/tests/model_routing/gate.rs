@@ -4,11 +4,15 @@
 use super::fillers::*;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::{ActInput};
+use core_gate::core_body::part_b::line::LineSeen;
+use core_gate::core_body::part_a::setting::{SET, SlotValue};
+use core_line::{LineId, LineSpec, Unit, UnitClass};
+use core_machine::MachineId;
+use core_pack_api::ActInput;
+use core_setting::SettingPlace;
 use pack_model_routing::forms::{AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, Cooldown, CooldownWhy, FailureClass, Here, Locality, OffersAsked, OffersShown, PaidBy, PassedOver, SlotAnswer, Unable};
 use pack_model_routing::{keys, kinds, verbs, words};
 use proofs_host::{Vault, refused};
-use std::time::Duration;
 
 const HOUR_MS: u64 = 3_600_000;
 
@@ -163,11 +167,71 @@ fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_o
     assert!(request.iter().all(|table| !table.starts_with("model.")), "a row of this pack holds the request: {request:?}");
 }
 
-/// The frame of a call that names an amount, as a caller of the paid verb sends it.
-#[allow(dead_code)]
-fn with_amount<T: serde::Serialize>(args: &T, amount: u64) -> ActInput {
-    ActInput { amount: Some(amount), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+// Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. The person with a list
+// is the Owner here: a member's own `setting.set` is held for the Owner and then needs her device again, which this
+// set-up cannot give at a tick; the rule that is proved is the same (a value at a person's place, read for that
+// person's acts alone).
+#[test]
+fn an_agent_whose_own_list_holds_one_model_is_refused_an_attempt_at_an_offer_outside_it_and_model_offers_shows_that_agent_why_and_shows_no_other_agents_list() {
+    let mut vault = vault_with(&[offered("filler-a", serves), offered("filler-b", serves)]);
+    let bea = vault.let_in("Bea", Some(home()));
+    let owner = vault.owner_person().id();
+    let own_list = SlotValue { key: keys::AGENT_MODELS, place: SettingPlace::Person(owner), value: Value::List(vec![Value::Text("family/filler-b".to_string())]) };
+    let frame = ActInput { args: postcard::to_allocvec(&own_list).expect("plain data"), ..ActInput::default() };
+    proofs_host::done(vault.call(None, SET, frame, core_vault::log::log_place()), &SET);
+    let outside = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat() };
+    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &outside, home()));
+    assert_eq!(refusal.word, words::OFFER_NOT_BOUND, "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0, "the refused attempt handed the filler no request");
+    let asked = OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate };
+    let his: OffersShown = vault.owner(verbs::OFFERS, &asked, home());
+    assert_eq!(his.unable, vec![passed("filler-a", Unable::OutsideCallersModels)], "he is shown why the offer cannot serve him");
+    assert_eq!(his.able.len(), 1);
+    // Another person is bound to both offers and is shown nothing of his list.
+    let hers: OffersShown = vault.done_by(Some(bea.key.clone()), verbs::OFFERS, &asked, home());
+    assert_eq!((hers.able.len(), hers.unable.len()), (2, 0), "{hers:?}");
+    let served: CallAnswered = vault.done_by(Some(bea.key), verbs::GENERATE, &chat(), home());
+    assert_eq!(served.served.offer, offer_of("filler-a"));
 }
 
-#[allow(dead_code)]
-fn unused(_: &mut Vault, _: Duration) {}
+/// The line of `home()` in the pack's unit, opened by the Owner with the core's verb; its id.
+fn open_a_line(vault: &mut Vault) -> LineId {
+    let payer = vault.owner_person().id();
+    let issuer = Some(MachineId(vault.host().gate().machine()));
+    let spec = LineSpec { payer, unit: Unit::new(UnitClass::Credit, pack_model_routing::UNIT_MICRO_USD), place: home(), issuer };
+    vault.owner(Name::new("line.open"), &spec, core_vault::log::log_place())
+}
+
+fn held_and_spent(vault: &mut Vault, line: LineId) -> (u64, u64) {
+    let seen: LineSeen = vault.owner(Name::new("line.read"), &line, core_vault::log::log_place());
+    (seen.held, seen.spent)
+}
+
+// Sentence 5.
+#[test]
+fn model_attempt_paid_holds_the_quote_on_the_payers_line_before_the_request_and_a_line_at_its_cap_refuses_the_attempt_and_work_nobody_waits_on_ends_with_model_unpaid_and_no_request_leaves() {
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", serves) }]);
+    // With no line at the place, nothing is held and no request leaves.
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, words::UNPAID, "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 0, "no request left without a hold");
+    // With a line: the quote is counted on it, and the call is served.
+    let line = open_a_line(&mut vault);
+    let mut call = chat();
+    call.params.insert("max_output_tokens".to_string(), "100".to_string());
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &call, home());
+    let (held, spent) = held_and_spent(&mut vault, line);
+    let quote = held + spent;
+    assert!(quote > 0, "the quote was counted on the payer's line: held {held}, spent {spent}");
+    assert!(answered.served.cost.is_some_and(|cost| cost > 0 && cost <= quote), "the cost read back is within the quote: {:?} of {quote}", answered.served.cost);
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1);
+    // A line at its cap refuses the attempt: work nobody waits on ends with `model.unpaid`, and no request leaves.
+    proofs_host::done(vault.set(None, Name::new("line.cap"), Value::Int(quote as i64)), &SET);
+    let nobody_waits = CallAsked { nobody_waits: true, ..call.clone() };
+    let mut second = nobody_waits.clone();
+    second.params.insert("temperature".to_string(), "0".to_string());
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &second, home()));
+    assert_eq!(refusal.word, words::UNPAID, "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the refused attempt handed the filler no request");
+    assert_eq!(held_and_spent(&mut vault, line), (held, spent), "and nothing more is counted on the line");
+}
