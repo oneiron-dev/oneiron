@@ -237,7 +237,7 @@ fn name_agent(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFact
 
 fn read_machines(_cx: &ActContext, _view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let part = &facts.folded.machine;
-    let home = part.effective_home();
+    let home = part.home();
     let seen: Vec<MachineSeen> =
         part.everyone_in().into_iter().map(|m| MachineSeen { machine: m, class: part.class_in_force(&m), home: home == Some(m) }).collect();
     Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
