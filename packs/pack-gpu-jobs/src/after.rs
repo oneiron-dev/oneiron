@@ -7,6 +7,7 @@
 //! values out.
 use crate::declaration::{RETRY_ON_ENTRY, defaults};
 use crate::forms::{DECIDED_BY_DEFAULT, Decision, End, OrderRow, WorkloadPin};
+use crate::blocker::{self, Clearing};
 use crate::words;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -89,7 +90,7 @@ pub enum AfterPick {
 pub fn after_rule(order: &OrderRow, pin: &WorkloadPin, end: &End, tries_by_cause: &BTreeMap<String, u32>, policy: &RetryPolicy, now: Moment) -> (AfterPick, Decision) {
     use words::*;
     let cause = &end.cause;
-    let started = ![NEVER_STARTED, START_WINDOW_PASSED].contains(cause);
+    let started = !(never_started(cause) || *cause == START_WINDOW_PASSED);
     let (options, pick, why): (&[&str], AfterPick, String) = if *cause == EXITED && end.exit == Some(0) {
         (&["done"], AfterPick::Done, "it succeeded".to_string())
     } else if *cause == WRITTEN_OFF {
@@ -99,7 +100,7 @@ pub fn after_rule(order: &OrderRow, pin: &WorkloadPin, end: &End, tries_by_cause
     } else if started && !pin.retry_safe {
         (&["give_up"], AfterPick::GiveUp, "the workload is not safe to run twice, and it started".to_string())
     } else {
-        let options: &[&str] = if *cause == NEVER_STARTED { &["retry_now", "retry_at", "give_up"] } else { &["retry_at", "give_up"] };
+        let options: &[&str] = if never_started(cause) { &["retry_now", "retry_at", "give_up"] } else { &["retry_at", "give_up"] };
         match retry_class(cause, order, policy) {
             None => (&["give_up"], AfterPick::GiveUp, "a failure that would come again is not tried again unless the order lists it".to_string()),
             Some(rule) => {
@@ -129,13 +130,21 @@ fn option_of(pick: AfterPick) -> &'static str {
     }
 }
 
+/// An end of zero seconds that never started: the word itself, or a launch the scope refused with a reason that
+/// clears by waiting (the body names such an end by the refusal's word). A refusal that never clears by waiting is
+/// not tried again. Old: a refusal before launch ended `NeverStarted`; a changed template ended
+/// `LaunchRefusedChanged`, never retried.
+fn never_started(cause: &Name) -> bool {
+    *cause == words::NEVER_STARTED || matches!(blocker::clearing(cause), Clearing::Standing | Clearing::Capacity | Clearing::Condition)
+}
+
 /// The ends an order may list in `retry_on`: an exit other than 0, and a limit. Old: `retry_class`'s listed arms.
 const LISTABLE: [Name; 4] = [words::EXITED, words::MEMORY_LIMIT, words::DISK_LIMIT, words::TIME_LIMIT];
 
 /// Which rule an end draws on, when any. Old: `retry_class`.
 fn retry_class(cause: &Name, order: &OrderRow, policy: &RetryPolicy) -> Option<RetryRule> {
     match cause {
-        cause if *cause == words::NEVER_STARTED => Some(policy.never_started),
+        cause if never_started(cause) => Some(policy.never_started),
         cause if *cause == words::START_WINDOW_PASSED => Some(policy.start_window_passed),
         cause if *cause == words::LOST => Some(policy.lost),
         cause if LISTABLE.contains(cause) && order.retry_on.contains(cause) => Some(policy.on_request),
@@ -146,7 +155,7 @@ fn retry_class(cause: &Name, order: &OrderRow, policy: &RetryPolicy) -> Option<R
 /// Ends of one class count against one count: an exit and the three limits are one class. Old: `same_class`.
 fn class_of(cause: &str) -> u8 {
     match cause {
-        cause if cause == words::NEVER_STARTED.as_str() => 0,
+        cause if Name::parse(cause).is_ok_and(|cause| never_started(&cause)) => 0,
         cause if cause == words::START_WINDOW_PASSED.as_str() => 1,
         cause if cause == words::LOST.as_str() => 2,
         cause if LISTABLE.iter().any(|listed| listed.as_str() == cause) => 3,
@@ -200,6 +209,19 @@ mod tests {
         listed.retry_on = vec![words::EXITED];
         assert_eq!(after_rule(&listed, &pin(), &end(words::EXITED, Some(3)), &BTreeMap::new(), &policy, Moment(0)).0, AfterPick::RetryAt(Moment(30_000)));
         assert_eq!(after_rule(&listed, &pin(), &end(words::EXITED, Some(3)), &tries(&[(words::TIME_LIMIT, 1)]), &policy, Moment(0)).0, AfterPick::GiveUp);
+    }
+
+    /// A launch refused with a reason that clears by waiting never started, and shares that count; one refused
+    /// with a reason that never clears by waiting is given up.
+    #[test]
+    fn a_launch_refused_for_a_while_never_started_and_one_refused_for_good_is_given_up() {
+        let policy = RetryPolicy::default();
+        let order = order(Request::default());
+        let unsafe_pin = WorkloadPin { retry_safe: false, ..pin() };
+        let off = end(words::EXECUTION_OFF, None);
+        assert_eq!(after_rule(&order, &unsafe_pin, &off, &tries(&[(words::NEVER_STARTED, 1)]), &policy, Moment(0)).0, AfterPick::RetryAt(Moment(60_000)));
+        assert_eq!(after_rule(&order, &pin(), &off, &tries(&[(words::NEVER_STARTED, 2), (words::MACHINE_DRAINING, 1)]), &policy, Moment(0)).0, AfterPick::GiveUp);
+        assert_eq!(after_rule(&order, &pin(), &end(words::NO_SCOPE, None), &BTreeMap::new(), &policy, Moment(0)).0, AfterPick::GiveUp);
     }
 
     /// A lost machine is not tried again by default; a write-off, a revoke and a stop never; a workload that is not
