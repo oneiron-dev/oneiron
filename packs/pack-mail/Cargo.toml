@@ -17,3 +17,7 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # Reads the mail service's JSON answers and writes the JSON of a send (the Gmail wire). Already in the workspace.
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# The properties of the parsers (brief 23: each old FIX case is a property).
+proptest = { workspace = true }

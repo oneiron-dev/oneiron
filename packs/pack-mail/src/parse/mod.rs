@@ -1,12 +1,20 @@
-//! The pure readers and writers of mail bytes: values in, values out. No row, no view, no port.
+//! The pure readers and writers of mail bytes: values in, values out. No row, no view, no port, no clock.
 //!
-//! These are the SIGNATURES the rest of the pack calls. Behind them, for now, is the trial pack's small parser
-//! (`trial_rfc5322.rs`, `trial_text.rs`); the ports of the old engine's parsers (MIME and RFC 5322, HTML to text, the
-//! date parser, the thread key, who a reply goes to, the bytes of a send, the mbox reader) take their place behind
-//! the same signatures.
+//! These are the SIGNATURES the rest of the pack calls; behind them sit the ports of the old engine's parsers, one
+//! module each: `mime` (MIME and RFC 5322), `text` (HTML to text, charsets), `date` (RFC 2822 dates), `thread` (the
+//! thread key), `reply` (who a reply goes to), `address` (the one normal form of an address).
 
+mod address;
+mod date;
+mod mime;
+mod reply;
+mod text;
+mod thread;
 mod trial_rfc5322;
-mod trial_text;
+
+pub use address::{address_list, display_name};
+pub use mime::{message_ids, raw_address_headers, AddressHeaders, MimeBody, MimeMessage, ParseBounds};
+pub use reply::{reply_recipients_checked, ReplyRefusal};
 
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{Recipient, RecipientRole};
@@ -28,11 +36,16 @@ pub struct ParsedMessage {
     /// The body as plain text: its text part, or its HTML part read as text.
     pub text: String,
     pub attachments: Vec<AttachmentPart>,
+    /// The address headers as the source names them, one entry per mailbox, display names kept: what a reply reads
+    /// ([`reply_recipients_checked`]), so a named group is seen before it is lost.
+    pub headers: AddressHeaders,
 }
 
 /// The description of one attached part: no bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct AttachmentPart {
+    /// The part's id the way Gmail numbers parts (`"1"`, `"1.0"`): what [`MimeMessage::part_bytes`] opens.
+    pub part_id: String,
     pub name: String,
     pub content_type: String,
     pub len: u64,
@@ -53,69 +66,61 @@ pub struct DraftToRender<'a> {
     pub at: Moment,
 }
 
-/// A parsed message from RFC 5322 bytes. `None`: the bytes are not mail (no header block that reads).
+/// A parsed message from RFC 5322 bytes, within the default bounds. `None`: the bytes are not mail (no header field).
 pub fn parse_message(raw: &[u8]) -> Option<ParsedMessage> {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|at| (at, at + 4)).or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|at| (at, at + 2)));
-    let (head, rest) = match split {
-        Some((end, start)) => (&raw[..end], &raw[start..]),
-        None => (raw, &raw[raw.len()..]),
-    };
-    let headers = trial_rfc5322::read_headers(head)?;
-    let content_type = trial_rfc5322::header_value(head, "content-type").unwrap_or_default();
-    let body = trial_text::decode_charset(rest, trial_text::charset_of(&content_type).as_deref()).unwrap_or_else(|| String::from_utf8_lossy(rest).into_owned());
-    let text = if content_type.to_ascii_lowercase().contains("text/html") { html_text(&body) } else { trial_text::tidy_text(&body) };
-    let addresses = |list: &[String]| list.iter().filter_map(|a| normal_address(a)).collect::<Vec<_>>();
+    parse_message_within(raw, &ParseBounds::DEFAULT)
+}
+
+/// A parsed message from RFC 5322 bytes, read no deeper and into no more parts than `bounds`. The text is the plain
+/// parts joined by a blank line, else the HTML parts read as text.
+pub fn parse_message_within(raw: &[u8], bounds: &ParseBounds) -> Option<ParsedMessage> {
+    let message = MimeMessage::parse(raw, bounds);
+    if !message.has_fields() {
+        return None;
+    }
+    let body = message.body();
+    let text = if !body.plain.is_empty() { text::tidy_text(&body.plain.join("\n\n")) } else { html_text(&body.html.join("\n")) };
+    let headers = raw_address_headers(raw);
+    let normal = |list: &[String]| list.iter().filter_map(|a| normal_address(a)).collect::<Vec<_>>();
+    let ids = |name: &str| message.header(name).map(|v| message_ids(&v)).unwrap_or_default();
     Some(ParsedMessage {
-        message_id: headers.message_id,
-        in_reply_to: headers.in_reply_to.into_iter().collect(),
-        references: headers.references,
-        from: addresses(&headers.from.into_iter().collect::<Vec<_>>()),
-        reply_to: addresses(&trial_rfc5322::header_value(head, "reply-to").map(|v| vec![v]).unwrap_or_default()),
-        to: addresses(&headers.to),
-        cc: addresses(&headers.cc),
-        subject: headers.subject.unwrap_or_default(),
-        date: headers.date.as_deref().and_then(date_moment),
+        message_id: ids("message-id").into_iter().next(),
+        in_reply_to: ids("in-reply-to"),
+        references: ids("references"),
+        from: normal(&headers.from),
+        reply_to: normal(&headers.reply_to),
+        to: normal(&headers.to),
+        cc: normal(&headers.cc),
+        subject: message.header("subject").unwrap_or_default(),
+        date: message.header("date").as_deref().and_then(date_moment),
         text,
-        attachments: Vec::new(),
+        attachments: body.attachments,
+        headers,
     })
 }
 
 /// The text of an HTML part: the words of its elements, scripts, styles and the head left out.
 pub fn html_text(html: &str) -> String {
-    trial_text::html_text(html)
+    text::html_text(html)
 }
 
 /// The moment of an RFC 2822 date (`Tue, 01 Dec 2026 13:59:00 +0900`). `None`: it does not read as one.
 pub fn date_moment(date: &str) -> Option<Moment> {
-    trial_rfc5322::moment_of(date)
+    date::moment_of(date)
 }
 
 /// The thread a message belongs to: the service's thread id, else the root of its reply chain, else itself.
 pub fn thread_key(provider_thread: Option<&str>, message: &ParsedMessage, provider_id: &str) -> String {
-    if let Some(thread) = provider_thread.filter(|t| !t.is_empty()) {
-        return format!("service:{thread}");
-    }
-    match message.references.first().or(message.in_reply_to.first()).or(message.message_id.as_ref()) {
-        Some(root) => format!("rfc:{root}"),
-        None => format!("message:{provider_id}"),
-    }
+    thread::thread_key(provider_thread, &message.references, &message.in_reply_to, message.message_id.as_deref(), provider_id)
 }
 
-/// Who a reply to `message` goes to: its Reply-To, else its sender, as To; with `to_all`, the other recipients as
-/// Cc. The account's own addresses are left out.
+/// Who a reply to `message` goes to: its Reply-To, else its sender, as To; with `to_all`, its To as To and its Cc as
+/// Cc. The account's own addresses are left out. A refused reply (a named group, no To left) names nobody; the
+/// refusal itself, the drafter's Cc and the ceiling are [`reply_recipients_checked`]'s.
 pub fn reply_recipients(message: &ParsedMessage, own: &[String], to_all: bool) -> Vec<Recipient> {
-    let first = if message.reply_to.is_empty() { &message.from } else { &message.reply_to };
-    let mut out: Vec<Recipient> = Vec::new();
-    let mut add = |role: RecipientRole, address: &String| {
-        if !own.contains(address) && !out.iter().any(|r| &r.address == address) {
-            out.push(Recipient { role, address: address.clone() });
-        }
-    };
-    first.iter().for_each(|a| add(RecipientRole::To, a));
-    if to_all {
-        message.to.iter().chain(&message.cc).for_each(|a| add(RecipientRole::Cc, a));
-    }
-    out
+    let normal = || AddressHeaders { from: message.from.clone(), reply_to: message.reply_to.clone(), to: message.to.clone(), cc: message.cc.clone() };
+    let headers = if message.headers == AddressHeaders::default() { normal() } else { message.headers.clone() };
+    reply_recipients_checked(&headers, own, to_all, &[], usize::MAX).unwrap_or_default()
 }
 
 /// The RFC 5322 bytes of one draft revision. Refused with the reason when a header would carry a line break.
@@ -136,14 +141,10 @@ pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
     })
 }
 
-/// The one form of an address the pack writes: trimmed, lower case, the address of a `Name <address>` form.
-/// `None`: the text is no address.
+/// THE one form of an address the pack writes and compares: trimmed, lower case, the address of a `Name <address>`
+/// form. `None`: the text is no address.
 pub fn normal_address(text: &str) -> Option<String> {
-    let inner = match (text.rfind('<'), text.rfind('>')) {
-        (Some(open), Some(close)) if open < close => &text[open + 1..close],
-        _ => text,
-    };
-    trial_rfc5322::normal_address(inner)
+    address::normal_address(text)
 }
 
 /// Base64 in the URL alphabet without padding (how Gmail carries a message's raw bytes).

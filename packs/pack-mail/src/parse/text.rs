@@ -1,13 +1,11 @@
-//! The words of a body as plain text (design 3.2: `mail.body` holds "the body as plain text"). A
-//! small reader of the pack's own, because no outside crate may be added: the charsets a mail part
-//! names, and the text of an HTML part. It reads; it fetches nothing, runs nothing and follows no
-//! link: a script, a style and the head are dropped, a link is its words (ML-11).
+// PORTED FROM crates/oneiron/src/mail_pack/rest.rs @ fc850abbb26
+//! The words of a body as plain text (design 3.2: `mail.body` holds "the body as plain text"): the charsets a mail
+//! part names, and the text of an HTML part. It reads; it fetches nothing, runs nothing and follows no link: a
+//! script, a style and the head are dropped, a link is its words (ML-11).
 //!
-//! Lifted from today's engine, `crates/oneiron/src/mail_pack/rest.rs` (`HTML_IGNORED`,
-//! `HTML_BLOCKS`, `tidy_text`) and `mime.rs` (`decode_charset`, whose fallback to Windows-1252 for
-//! an unlabelled part that is not UTF-8 is kept). The engine reads HTML with `dom_query` and
-//! charsets with `encoding_rs`; here both are the pack's own, and a charset the pack does not know
-//! does not read (design 4.3, "the body does not read").
+//! `html_text`, `tidy_text` and the element lists are the old `rest.rs`'s; `decode_charset` is the old `mime.rs`'s,
+//! its fallback to Windows-1252 for a part that is not UTF-8 kept. The old engine read HTML with `dom_query` and
+//! charsets with `encoding_rs`; no outside crate may be added, so both readers here are the pack's own.
 
 /// HTML elements whose content is not text.
 const IGNORED: [&str; 6] = ["head", "script", "style", "template", "noscript", "title"];
@@ -35,6 +33,12 @@ pub fn decode_charset(bytes: &[u8], charset: Option<&str>) -> Option<String> {
         "iso-8859-15" | "iso8859-15" | "iso_8859-15" | "latin9" | "latin-9" | "l9" | "csisolatin9" => Some(latin_9(bytes)),
         _ => None,
     }
+}
+
+/// The bytes of a text part as text, as the MIME reader reads every part: by the charset named when the pack knows
+/// it, else UTF-8, else Windows-1252 (the old reader's rule for a charset `encoding_rs` did not know).
+pub fn decode_charset_or_fallback(bytes: &[u8], charset: Option<&str>) -> String {
+    decode_charset(bytes, charset).or_else(|| decode_charset(bytes, None)).unwrap_or_default()
 }
 
 /// The 32 places where Windows-1252 differs from Latin-1 (0x80 to 0x9F); a place it leaves
@@ -65,14 +69,6 @@ fn latin_9(bytes: &[u8]) -> String {
             _ => char::from(b),
         })
         .collect()
-}
-
-/// The `charset` parameter of a `Content-Type` value, without quotes.
-pub fn charset_of(content_type: &str) -> Option<String> {
-    content_type.split(';').skip(1).find_map(|p| {
-        let (name, value) = p.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("charset").then(|| value.trim().trim_matches(['"', '\'']).to_string())
-    })
 }
 
 /// The text of an HTML part: the words of its elements, a line for each block, the content of the
