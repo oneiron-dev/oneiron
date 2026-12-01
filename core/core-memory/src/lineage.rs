@@ -23,7 +23,7 @@ use core_rows::scope::{Moment, Place, level};
 use core_scope::ScopeValue;
 use core_scope::audience::Shown;
 use core_scope::reader::{Asked, PlainRow, Sources, plain_row_readable, readable};
-use core_rows::store::{BlobHash, Draft, KindDecl, Row, RowKey, View, subject_of_key};
+use core_rows::store::{BlobHash, Draft, KEY_PART, KindDecl, Row, RowKey, View, subject_of_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -298,31 +298,12 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
     out
 }
 
-/// The byte that begins a free part of a key: after the stored ids a key starts with, each further part of it
-/// begins with this byte (`<id>/print`, `<id>/print/2`). It begins no stored id.
-// TRIAL[cw2-m1-memory-2]: this constant and `key_in_parts` belong in `core_rows::store` beside `subject_of_key`, where a pack that builds a key can name them.
-pub const KEY_PART: u8 = b'/';
-
-/// Where the whole stored ids at the start of a key end.
-fn ids_end(key: &[u8]) -> usize {
-    let mut at = 0;
-    while subject_of_key(&key[at..]).is_some() {
-        at += 33;
-    }
-    at
-}
-
-/// True when a key is in parts: one that starts with a stored id is whole stored ids, then nothing or free
-/// parts that each begin with [`KEY_PART`]. A key that starts with no stored id hangs on no row and is free.
-pub fn key_in_parts(key: &[u8]) -> bool {
-    let ids = ids_end(key);
-    ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
-}
-
 /// True when the key `longer` hangs on `key`: it starts with the whole of it, and what follows is nothing, a
-/// free part, or (after a key of whole stored ids) one more stored id. So `<id>/10` hangs on `<id>` and not on `<id>/1`.
+/// free part (`core_rows::store::KEY_PART`), or, after a key of whole stored ids, one more stored id. So
+/// `<id>/10` hangs on `<id>` and not on `<id>/1`.
 fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
-    longer.strip_prefix(key).is_some_and(|rest| rest.first().is_none_or(|next| *next == KEY_PART) || (ids_end(key) == key.len() && ids_end(rest) > 0))
+    let whole_ids = || key.chunks(33).all(|id| subject_of_key(id).is_some());
+    longer.strip_prefix(key).is_some_and(|rest| rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
 }
 
 /// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one

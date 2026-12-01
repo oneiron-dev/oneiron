@@ -8,7 +8,7 @@
 //! not a way to commit.
 
 pub mod kinds;
-pub use kinds::{DocumentForm, FromOwnArchive, Indexed, KindDecl, OverLive, ReaderRule, Shape, Travel, subject_of_key};
+pub use kinds::{DocumentForm, FromOwnArchive, Indexed, KEY_PART, KindDecl, OverLive, ReaderRule, Shape, Travel, key_in_parts, subject_of_key};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;

@@ -19,7 +19,7 @@ use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::Refusal;
 use core_rows::memory::{NewClaim, NewEntity};
-use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View, key_in_parts};
 
 /// True when the body's reader is shown the row at a key; for the key of one edit of a document, true when
 /// the reader is shown that edit (its entity, and the edit's own sources).
@@ -126,13 +126,13 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
 /// erase mark is not made again: an erased row never, a deleted one by the rule a record follows
 /// (ME-4). The row's own mark and lineage are read through `side`, since the body's `view` does
 /// not give them. It writes into no table of Memory's, takes no source the reader is not shown, and
-/// refuses a key that is not in parts (`crate::key_in_parts`), so that what hangs on a row by its key is exact.
+/// refuses a key that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is exact.
 pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
     }
-    if !crate::lineage::key_in_parts(&row.key.key) {
+    if !key_in_parts(&row.key.key) {
         return Err(Refusal::new(words::WRONG_SHAPE, "a key that starts with a stored id is whole stored ids, then parts that each begin with '/'"));
     }
     writes_content(cx.writer.class)?;

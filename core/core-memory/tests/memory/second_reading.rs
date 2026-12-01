@@ -10,7 +10,7 @@ use core_memory::words as w;
 use core_memory::*;
 use core_rows::memory::{MemoryCalls, NewRecord, Source, WriteContext, Writer, WriterClass};
 use core_rows::scope::{Axis, Moment, Place, ReaderScope, ScopeValue, Sight, Window, level};
-use core_rows::store::{Batch, Draft, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, KEY_PART, Row, RowKey, View, key_in_parts};
 use core_store::Snapshot;
 use std::collections::BTreeSet;
 

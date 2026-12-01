@@ -92,7 +92,7 @@ pub use life::{
 pub use lineage::{
     DERIVED_ON_ERASE, DerivedOnErase, EraseStatement, ErasedWith, Held, Lineage, Reach, Reached, SealCause, SourceMark, admits,
     band_and_sources, derived_from, erase_statement, erased_with, lineage_for, lineage_held, lineage_key, lineage_of, parts_of,
-    KEY_PART, key_in_parts, plain_row_shown_to, seal_arrival,
+    plain_row_shown_to, seal_arrival,
 };
 pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_case, is_archived, mark_key_of, mark_of, presence, swept_here, swept_record};
 pub use narrowed::{ReaderScope, ScopeSeal};

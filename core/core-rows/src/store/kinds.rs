@@ -104,6 +104,21 @@ pub fn subject_of_key(key: &[u8]) -> Option<core_base::fingerprint::Id> {
     key.get(..33).and_then(core_base::fingerprint::Id::from_stored)
 }
 
+/// The byte that begins a free part of a key: after the stored ids a key starts with, each further part of it
+/// begins with this byte (`<id>/print`, `<id>/print/2`). It begins no stored id.
+pub const KEY_PART: u8 = b'/';
+
+/// True when a key is in parts: one that starts with a stored id is whole stored ids, then nothing or free
+/// parts that each begin with [`KEY_PART`]. A key that starts with no stored id hangs on no row and is free.
+/// Memory takes rows with an erased row by these parts (`KindDecl::erased_with`), so `<id>/10` never goes with `<id>/1`.
+pub fn key_in_parts(key: &[u8]) -> bool {
+    let mut ids = 0;
+    while subject_of_key(&key[ids..]).is_some() {
+        ids += 33;
+    }
+    ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
+}
+
 /// The declaration of one kind of row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDecl {
