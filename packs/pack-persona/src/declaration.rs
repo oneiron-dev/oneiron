@@ -98,7 +98,8 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// preferences and cards; an admin also sets standing claims. The Owner holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET];
-    let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT, verbs::EXPRESSION_PROPOSE, verbs::SNAPSHOT_EXPORT, verbs::SNAPSHOT_EDIT];
+    // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
+    let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT, verbs::SNAPSHOT_EDIT];
     vec![
         RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET].into_iter().chain(reads.clone()).collect() },
         RolePreset { role: MEMBER, powers: member.clone().into_iter().chain(reads.clone()).collect() },
