@@ -2,7 +2,7 @@
 
 ## The three numbers (on the builders' machine, a shared machine under load near 35)
 - Check after a one-line edit: 0.39 s (median of 3, `tools/crate_seconds.sh`, 4 jobs); the workspace check 1.06 s.
-- Tests: 4.18 s for 13 tests (7 pure, 6 through the base host; ONE test binary `tests/call_volume/main.rs`).
+- Tests: 4.18 s measured for 13 tests; 14 after the last commit (7 pure, 7 through the base host; ONE test binary `tests/call_volume/main.rs`).
 - Lines of Rust: 1,234 (`check_budget.py`), of them 957 code and 285 tests by `wc -l`. The code stands for 1,149
   old lines; 98 of the 957 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name.
 
@@ -19,7 +19,8 @@
 | 8 | money: the rule rung takes no hold; the typed question takes its hold below the typed path; the line short. Owner locked out: "a bot" changes no Grant; `volume.on` off: no call treated differently | PART: `s8_with_volume_on_off_no_call_is_treated_differently` PASSED; the money half NOT PASSED with G9; "a bot changes no Grant" holds by construction (the body calls no verb of Grant) and has no test of its own |
 | 9 | a flood of plain reads inside one machine opens a question | NOT PASSED | G189 |
 
-Also: `an_erase_of_a_question_leaves_no_row_of_the_pack`; `an_answer_by_hand_is_refused_and_a_label_past_its_horizon_names_the_key`.
+Also: `an_erase_of_a_question_leaves_no_row_of_the_pack`; `an_answer_by_hand_is_refused_and_a_label_past_its_horizon_names_the_key`;
+`a_sweep_takes_at_most_its_page_of_open_questions` (the cut, and a sweep by hand cut to the call's place).
 
 ## The old lines
 | piece | old file (lines) | new | how |

@@ -160,3 +160,19 @@ fn an_answer_by_hand_is_refused_and_a_label_past_its_horizon_names_the_key() {
     assert_eq!(late.word, pack_call_volume::words::PAST_HORIZON);
     assert!(late.why.contains(keys::OUTCOME_HORIZON_SECONDS.as_str()), "the refusal names the key: {}", late.why);
 }
+
+/// The sweep's cut: one sweep takes at most `volume.sweep.page` open questions (old `CHECK_PAGE`, 256), and a
+/// sweep called by hand is cut to the call's place.
+#[test]
+fn a_sweep_takes_at_most_its_page_of_open_questions() {
+    let mut vault = installed();
+    for label in ["first", "second", "third"] {
+        let _: Reported = vault.owner(verbs::REPORT, &crossing(a_caller(label), 1_000_000), place());
+    }
+    assert!(is_done(&vault.set(None, keys::SWEEP_PAGE, Value::Int(2))));
+    let swept: pack_call_volume::forms::Swept = vault.owner(verbs::SWEEP, &pack_call_volume::forms::SweepArgs {}, place());
+    assert_eq!(swept, pack_call_volume::forms::Swept { passed_by_rule: 0, asked: 0, answered: 0, left_open: 2 }, "two of three taken; nobody can be named yet (VOL-ROLE-HOLDERS)");
+    let elsewhere = Place::whole_world(Id::of(TEST, &[b"another world"]));
+    let swept_elsewhere: pack_call_volume::forms::Swept = vault.owner(verbs::SWEEP, &pack_call_volume::forms::SweepArgs {}, elsewhere);
+    assert_eq!(swept_elsewhere.left_open, 0, "no question stands at that place");
+}
