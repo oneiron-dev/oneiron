@@ -17,7 +17,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, claim_key};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, Filter, claim_key};
 use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, NewRecord, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
@@ -65,6 +65,8 @@ pub mod verbs {
     pub const ACCEPT_FACT: Name = Name::new("library.fact.accept");
     /// A fact is withdrawn by its key.
     pub const WITHDRAW_FACT: Name = Name::new("library.fact.withdraw");
+    /// The read of every fact about one topic that the caller is shown: its value and whether it is believed.
+    pub const FACTS_ABOUT: Name = Name::new("library.fact.about");
     /// The read of how a card's sources stand to the caller: shown, withheld, gone.
     pub const CARD_SOURCES: Name = Name::new("library.card.sources");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
@@ -152,7 +154,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -281,6 +283,13 @@ impl CompiledBody for LibraryBody {
             // A Claim is withdrawn by its key: it is closed and stays as history.
             let (topic, fact): (Id, Id) = args(input)?;
             done(&(), memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?)
+        } else if name == &verbs::FACTS_ABOUT {
+            // The claims of my kind about one subject, as this act's view shows them: one read by kind, kept by subject.
+            let topic: Id = args(input)?;
+            let of_my_kind = Filter { kinds: vec![kinds::FACT], ..Filter::default() };
+            let facts = memory.read_rows(view, &TABLE_CLAIM, &of_my_kind, 0).into_iter().filter_map(|seen| seen.row.read::<ClaimBody>());
+            let about: Vec<(String, bool)> = facts.filter(|claim| claim.subject == EntityId(topic)).map(|claim| (claim.value.clone(), claim.believed_at(cx.at))).collect();
+            done(&about, Batch::new())
         } else if name == &verbs::CARD_SOURCES {
             // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
             let of: Id = args(input)?;
