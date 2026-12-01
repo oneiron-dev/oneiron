@@ -73,6 +73,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::BUDGET_SECTION, none(), none(), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::ROWS_SECTION, map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::COLLAPSE_ORDER, order.clone(), order, CompareRule::NotComparable),
+        KeyDecl::new(keys::LAYOUT_DEFAULT, none(), none(), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        KeyDecl::new(keys::LAYOUT_OVERRIDE, none(), none(), CompareRule::NotComparable).at(&people_places),
         KeyDecl::new(keys::FOLD_ATTENTION_ROWS, Value::Int(FOLD_ATTENTION_ROWS), Value::Int(FOLD_ATTENTION_ROWS), CompareRule::NotComparable),
         // RISKY: outside text steering an agent. True is the stricter value.
         KeyDecl::new(keys::OUTSIDE_TEXT_FENCED_AS_DATA, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),

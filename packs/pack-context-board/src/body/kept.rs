@@ -27,6 +27,10 @@ pub(crate) struct KeptFrame {
     pub reader: Id,
     pub part: Part,
     pub folded: bool,
+    /// Every row the build was served for this frame, shown or not (a folded, collapsed or cut section was still
+    /// read): with the step's turn, the sources the row names. Keys, no content; they stay through a fold so
+    /// that the row keeps its reader rule and still goes with an erase of any of them.
+    pub served: Vec<RowKey>,
     pub frame: Frame,
 }
 
@@ -62,17 +66,18 @@ fn frames_here(call: &Call<'_>) -> Vec<(Row, KeptFrame)> {
     call.own_rows(&kinds::FRAME, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<KeptFrame>().ok().map(|kept| (row, kept))).collect()
 }
 
-/// The rows a frame names as its sources: every row a line shows, and the step's turn.
-pub(crate) fn sources(frame: &Frame, turn: &Option<RowKey>) -> Vec<RowKey> {
-    let lines = frame.sections.iter().flat_map(|section| &section.lines).filter_map(|line| line.row.clone());
-    lines.chain(turn.clone()).collect::<BTreeSet<_>>().into_iter().collect()
+/// The rows a frame shows: one per line that has an address.
+fn shown(frame: &Frame) -> Vec<RowKey> {
+    frame.sections.iter().flat_map(|section| &section.lines).filter_map(|line| line.row.clone()).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// The batch that keeps the frame: the row and its lineage, by Memory's move.
-pub(crate) fn put(call: &Call<'_>, kept: &KeptFrame, sources: &[RowKey]) -> Result<Batch, Refusal> {
+/// The batch that keeps the frame: the row and its lineage, by Memory's move. Its sources are every row the build
+/// was served and the step's turn.
+pub(crate) fn put(call: &Call<'_>, kept: &KeptFrame) -> Result<Batch, Refusal> {
     let id = kept.frame.frame.unwrap_or_else(|| id_of(kept.reader, kept.run, kept.step));
+    let sources: Vec<RowKey> = kept.served.iter().cloned().chain(kept.turn.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     let draft = Draft::in_form(key(id), kinds::FRAME, call.cx.place, kept).map_err(|_| unreadable("the frame row"))?;
-    call.core.memory().put_table_row(call.view, call.kind(&kinds::FRAME), &call.writer(), draft, sources)
+    call.core.memory().put_table_row(call.view, call.kind(&kinds::FRAME), &call.writer(), draft, &sources)
 }
 
 /// `board.frame.read`: the kept frame at the served versions, whole or not at all.
@@ -81,7 +86,7 @@ pub(crate) fn read(call: &Call<'_>, asked: FrameRef) -> Result<Frame, Refusal> {
     if kept.folded {
         return Err(Refusal::new(words::BEYOND_FOLD, "the frame's turn was folded: its hash stands, its lines are gone"));
     }
-    if sources(&kept.frame, &None).iter().any(|source| call.view.get(source).is_none()) {
+    if shown(&kept.frame).iter().any(|source| call.view.get(source).is_none()) {
         return Err(Refusal::new(words::SOURCE_HIDDEN, "a row this frame showed is gone or hidden from today's reader"));
     }
     Ok(kept.frame)
@@ -104,9 +109,8 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
         if kept.folded || !kept.turn.as_ref().is_some_and(|turn| asked.turns.contains(turn)) {
             continue;
         }
-        let named = sources(&kept.frame, &kept.turn);
         let frame = Frame { sections: Vec::new(), state_text: String::new(), query_text: None, delta: None, ..kept.frame };
-        batch = batch.and(put(call, &KeptFrame { folded: true, frame, ..kept }, &named)?);
+        batch = batch.and(put(call, &KeptFrame { folded: true, frame, ..kept })?);
         frames += 1;
     }
     Ok((Folded { frames }, batch))

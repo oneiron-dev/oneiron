@@ -2,7 +2,8 @@
 
 use super::{Call, kept, unreadable};
 use crate::forms::{LayoutEdit, LayoutEdits, LayoutStaged};
-use crate::layout::{FoldCounts, Layout};
+use crate::layout::{FoldCounts, Layout, SectionFold, SectionLayout};
+use core_pack_api::decls::setting::Value;
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
@@ -33,8 +34,32 @@ fn key(call: &Call<'_>) -> RowKey {
     RowKey::by_id(kinds::LAYOUT, Id::of(PURPOSE_LAYOUT, &[&call.cx.for_whom.id.to_stored(), &place]))
 }
 
-pub(crate) fn row(call: &Call<'_>) -> LayoutRow {
-    call.own_row(&key(call)).and_then(|row| row.read_in_form::<LayoutRow>().ok()).unwrap_or_default()
+/// The reader's own layout row; `None`: the reader has set no layout, and renders under the Owner's default.
+pub(crate) fn row(call: &Call<'_>) -> Option<LayoutRow> {
+    call.own_row(&key(call)).and_then(|row| row.read_in_form::<LayoutRow>().ok())
+}
+
+/// A layout as a Setting holds it (`board.layout.default`, `board.layout.override`): a Map from a section key to
+/// a Map with `share` (percent) and `folded`. A value that breaks a rule of the layout reads as no layout.
+pub(crate) fn of_setting(value: Option<&Value>) -> Layout {
+    let mut layout = Layout::default();
+    for (key, section) in value.and_then(Value::as_map).into_iter().flatten() {
+        let Some(section) = section.as_map() else { continue };
+        let share_pct = section.get("share").and_then(Value::as_int).map(|share| share.clamp(0, 255) as u8);
+        let fold = section.get("folded").and_then(Value::as_bool).unwrap_or(false).then(SectionFold::default);
+        if share_pct.is_some() || fold.is_some() {
+            layout.sections.insert(key.clone(), SectionLayout { share_pct, fold, filter: None });
+        }
+    }
+    if layout.validate().is_ok() { layout } else { Layout::default() }
+}
+
+/// The layout a frame renders under: the Owner's override laid, section by section, over the reader's own layout
+/// (or over the Owner's default when the reader has set none).
+pub(crate) fn rendered_under(own: Layout, laid_over: &Layout) -> Layout {
+    let mut layout = own;
+    layout.sections.extend(laid_over.sections.iter().map(|(key, section)| (key.clone(), section.clone())));
+    layout
 }
 
 fn refused(why: impl std::fmt::Debug) -> Refusal {
@@ -54,7 +79,7 @@ fn put(call: &Call<'_>, row: &LayoutRow) -> Result<Batch, Refusal> {
 
 /// `board.layout.set`: the edits wait; nothing of the layout in force changes.
 pub(crate) fn stage(call: &Call<'_>, edits: LayoutEdits) -> Result<(LayoutStaged, Batch), Refusal> {
-    let mut row = row(call);
+    let mut row = row(call).unwrap_or_default();
     if edits.edits.len() > EDITS_PER_CALL_MAX || row.staged.len() + edits.edits.len() > EDITS_STAGED_MAX {
         return Err(refused("more edits than one call stages (64) or than may wait (256)"));
     }

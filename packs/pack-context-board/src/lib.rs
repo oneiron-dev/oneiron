@@ -67,6 +67,11 @@ pub mod keys {
     pub const ROWS_SECTION: Name = Name::new("board.rows.section");
     /// The order in which sections collapse under the cap.
     pub const COLLAPSE_ORDER: Name = Name::new("board.collapse_order");
+    /// The Owner's default layout: the layout of a reader who has set none. A Map from a section key to a Map
+    /// with `share` (Int, percent) and `folded` (Bool).
+    pub const LAYOUT_DEFAULT: Name = Name::new("board.layout.default");
+    /// The Owner's override: its sections are laid over a reader's own layout. The same Map.
+    pub const LAYOUT_OVERRIDE: Name = Name::new("board.layout.override");
     /// The rows a fold line names beside one count before it adds `+N`.
     pub const FOLD_ATTENTION_ROWS: Name = Name::new("board.fold.attention_rows");
     /// RISKY. True: the text of a row is escaped, quoted data inside a fence.

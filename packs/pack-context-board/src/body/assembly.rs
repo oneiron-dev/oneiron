@@ -12,7 +12,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Ceilings in code on what a caller or a filler can hand in.
 pub const MESSAGE_MAX_BYTES: usize = 64 * 1024;
@@ -222,16 +222,22 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     let settings = Settings::read(call);
     let count = |text: &str| count_tokens(text);
     let rules = RenderRules { order: &settings.order, fenced_as_data: settings.fenced, count_tokens: &count };
+    // The reader's own layout (with its waiting edits when this build applies them), or the Owner's default for a
+    // reader who has set none; the Owner's override is laid over it for the render and is never stored with it.
     let layout_row = layout_rows::row(call);
-    let (stored_layout, applies) = layout_rows::in_force(&layout_row, keeps, &args.turn);
+    let (stored_layout, applies) = match &layout_row {
+        Some(row) => layout_rows::in_force(row, keeps, &args.turn),
+        None => (layout_rows::of_setting(call.cx.settings.get(&keys::LAYOUT_DEFAULT)), false),
+    };
+    let rendered_under = layout_rows::rendered_under(stored_layout.clone(), &layout_rows::of_setting(call.cx.settings.get(&keys::LAYOUT_OVERRIDE)));
     let request = BudgetRequest { default_tokens: settings.total, caller_limit_tokens: args.budget_tokens.map(|tokens| tokens as usize) };
     let cap = frame::resolve_budget(request).cap_tokens;
 
     // The shares of the Setting stand where the reader's own layout names none; past the cap they are scaled.
     let mut shares = settings.shares.clone();
-    shares.extend(stored_layout.sections.iter().filter_map(|(key, section)| Some((key.clone(), u32::from(section.share_pct?)))));
+    shares.extend(rendered_under.sections.iter().filter_map(|(key, section)| Some((key.clone(), u32::from(section.share_pct?)))));
     let (scaled, shares_scaled) = layout::scaled_shares(&shares);
-    let mut layout = stored_layout.clone();
+    let mut layout = rendered_under;
     for (key, share) in scaled {
         layout.sections.entry(key).or_default().share_pct = Some(share);
     }
@@ -306,16 +312,16 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
         rendered_tokens: settled.rendered_tokens as u32,
         cut,
     };
-    let named = kept::sources(&built, &None);
-    if named.is_empty() {
+    // What this build was served: every row a drafted section holds, shown in the end or folded, collapsed or cut.
+    let served: Vec<RowKey> = drafted.iter().flat_map(|draft| &draft.lines).filter_map(|line| line.row.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    if served.is_empty() {
         // Nothing to read: no frame, no row, and the step's record says `board.none`.
         let cut = Cut { sections_left_out: built.cut.sections_left_out, ..Cut::default() };
         return done(&Frame { frame: None, none: true, sections: Vec::new(), state_text: String::new(), query_text: None, text_hash: Id::of(PURPOSE_TEXT, &[b""]), delta: None, cut, ..built }, Batch::new());
     }
     let mut batch = Batch::new();
     if keeps {
-        let named = kept::sources(&built, &args.turn);
-        batch = kept::put(call, &kept::KeptFrame { run: args.run, step: args.step, turn: args.turn.clone(), reader, part: args.part, folded: false, frame: built.clone() }, &named)?;
+        batch = kept::put(call, &kept::KeptFrame { run: args.run, step: args.step, turn: args.turn.clone(), reader, part: args.part, folded: false, served, frame: built.clone() })?;
         if applies {
             batch = batch.and(layout_rows::applied(call, stored_layout, &laid.fold_counts)?);
         }

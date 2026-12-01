@@ -198,6 +198,28 @@ fn a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_pe
     assert!(folded(&next_turn), "the first keeping build of the next turn applies it");
 }
 
+/// The Owner's two layouts: the default of a reader who has set none, and the override laid over a reader's own.
+#[test]
+fn a_reader_who_set_no_layout_renders_under_the_owners_default_and_the_owners_override_is_laid_over_a_readers_own_layout() {
+    use std::collections::BTreeMap;
+    let folded_shelf = || Value::Map(BTreeMap::from([("shelf".to_string(), Value::Map(BTreeMap::from([("folded".to_string(), Value::Bool(true))])))]));
+    let shelf_view = |frame: &Frame| frame.sections.iter().find(|section| section.key == "shelf").map(|section| section.view);
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    note(&mut vault, "buy seeds for the tomatoes", home());
+    let plain: Frame = vault.owner(verbs::FRAME_PEEK, &step("plain", Part::State, Some(SHELF)), home());
+    assert_eq!(shelf_view(&plain), Some(SectionView::Full), "with no layout anywhere the section is shown in full");
+    owner_sets(&mut vault, keys::LAYOUT_DEFAULT, folded_shelf());
+    let by_default: Frame = vault.owner(verbs::FRAME_PEEK, &step("default", Part::State, Some(SHELF)), home());
+    assert_eq!(shelf_view(&by_default), Some(SectionView::Folded), "a reader who set no layout renders under the Owner's default");
+    // The reader sets a layout of its own: a share. From the build that applies it, the default no longer holds.
+    let _: LayoutStaged = vault.owner(verbs::LAYOUT_SET, &LayoutEdits { edits: vec![LayoutEdit::Share { section: "shelf".into(), percent: Some(90) }] }, home());
+    let own: Frame = vault.owner(verbs::FRAME_BUILD, &step("own", Part::State, Some(SHELF)), home());
+    assert_eq!(shelf_view(&own), Some(SectionView::Full), "the reader's own layout stands in the default's place");
+    owner_sets(&mut vault, keys::LAYOUT_OVERRIDE, folded_shelf());
+    let overridden: Frame = vault.owner(verbs::FRAME_PEEK, &step("override", Part::State, Some(SHELF)), home());
+    assert_eq!(shelf_view(&overridden), Some(SectionView::Folded), "the Owner's override is laid over the reader's own layout");
+}
+
 /// The check of a filler's rows: a line names a verb of the filler's own pack and of no other.
 #[test]
 fn a_section_whose_line_names_a_verb_of_another_pack_is_left_out_whole_and_the_frame_is_still_built() {
