@@ -99,10 +99,6 @@ impl CompiledBody for AffectBody {
             self.coping_record(cx, view, input, core)
         } else if is(&verbs::COPING_LOOKUP) {
             self.coping_lookup(cx, view, input, core)
-        } else if is(&verbs::COPING_UPDATE) || is(&verbs::COPING_WITHDRAW) {
-            Err(refuse(words::NOT_BUILT, format!("{name}: NEED[G45] Memory's supersede and withdraw of a claim are no moves of MemoryCalls")))
-        } else if is(&verbs::STATE_DERIVE) || is(&verbs::STATE_GET) {
-            Err(refuse(words::NOT_BUILT, format!("{name}: NAMES[talk] and the tasks' completion are not readable by this pack yet")))
         } else {
             Err(no_entry(name))
         }

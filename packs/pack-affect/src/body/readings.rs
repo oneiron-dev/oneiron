@@ -44,7 +44,7 @@ impl AffectBody {
         if let Some(part) = out_of_range(&a.vad) {
             return Err(refuse(words::READING_OUT_OF_RANGE, format!("the {part} of the reading is off the page's scale")));
         }
-        let target = core.memory().read_row(view, &a.target).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the target is not shown to this act".into()))?;
+        let target = view.get(&a.target).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the target is not shown to this act".into()))?;
         if !TARGET_KINDS.contains(&target.kind) {
             return Err(refuse(words::NOT_A_TURN, format!("a reading is on a turn or a message, not a row of {}", target.kind)));
         }
@@ -87,8 +87,8 @@ pub fn tag_read(core: &dyn CoreCalls, turns: &[RowKey]) -> Result<Vec<(RowKey, R
     let args = postcard::to_allocvec(&TagReadArgs { turns: turns.to_vec() }).expect("plain data");
     let bytes = match core.call_verb(&tagging::READ, &ActInput { args, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => bytes,
-        // A read is never held and never done before; anything else is no reading.
-        InnerCall::Refused(refusal) => return Err(refusal),
+        // A refused read (the caller holds no `tag.read`, or no tagger is on this machine) shows no reading, as a
+        // turn the caller may not read; a read is never held.
         _ => return Ok(Vec::new()),
     };
     let out: TagReadOutput = postcard::from_bytes(&bytes).map_err(|_| refuse(words::INPUT_UNREADABLE, "the answer of tag.read".into()))?;

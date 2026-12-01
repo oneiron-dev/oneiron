@@ -97,7 +97,6 @@ pub mod effects {
     pub const VAD_ROWS: Name = Name::new("affect.vad_rows");
     pub const RATING_ROWS: Name = Name::new("affect.rating_rows");
     pub const COPING_CLAIMS: Name = Name::new("affect.coping_claims");
-    pub const STATE_CLAIMS: Name = Name::new("affect.state_claims");
 }
 
 /// The words a refusal of this pack can end in.
@@ -121,10 +120,8 @@ pub mod words {
     pub const NOT_A_TURN: Name = Name::new("affect.not_a_turn");
     /// A claim's evidence (its sources) cannot be read on the core as it is (NEED[AFFECT-N2]).
     pub const EVIDENCE_UNREADABLE: Name = Name::new("affect.evidence_unreadable");
-    /// The verb is declared and its body waits on the core or on another pack's names (NOTES.md says which).
-    pub const NOT_BUILT: Name = Name::new("affect.not_built");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, READING_OUT_OF_RANGE, NO_SUCH_ROW, NOT_A_CLAIM, TOO_MANY, NO_READING, NOT_A_TURN, EVIDENCE_UNREADABLE, NOT_BUILT];
+    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, READING_OUT_OF_RANGE, NO_SUCH_ROW, NOT_A_CLAIM, TOO_MANY, NO_READING, NOT_A_TURN, EVIDENCE_UNREADABLE];
 }
 
 /// The compiled body a host adds beside [`declaration`].
