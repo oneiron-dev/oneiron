@@ -1,7 +1,13 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.24 s | tests: 0.61 s | lines of Rust: 3,570
+Check after a one-line edit: 0.44 s | tests: 1.08 s | lines of Rust: 3,666
 (`tools/crate_seconds.sh core-vault` on the builders' host, 5 jobs, 1 Dec 2026, the second core wave; the whole workspace checks again in 2.69 s.)
+
+## Second core wave (1 Dec 2026): the mend after the second reading of card T23, one point per line
+
+cw2p2-v1 | TYPE-GAP | medium | The act's row (`log::act_row_body`, `log::read_act`, the row `append` writes) and an act held aside are kept in a stored form of their own (`stored::Act`): the frame's fields by name, `actor` left out when the act names none. A row written before the frame could name an actor reads back through the strict reader, and an act that names no actor is stored byte for byte as it was. This replaces cw2p1-v2 below for the named form; the positional copy still always writes the entry.
+cw2p2-v2 | CONTRACT-GAP | light | A row written between the commit that added the field and this one, with the entry spelled out as "no actor", does not read: the strict reader takes one run of bytes for one value. Such rows exist only in a builder's scratch vaults.
+cw2p2-v3 | CROSS-NOTION | light | A stored form of another crate that holds a `SignedAct` uses `#[serde(with = "core_vault::stored::Act")]` (or `stored::opt`); People's invitation row does. A list of acts in a stored form has no such form yet; none is stored today.
 
 ## Second core wave (1 Dec 2026): the frame names its actor (card T23), one point per line
 

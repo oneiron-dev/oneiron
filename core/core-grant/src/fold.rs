@@ -487,6 +487,8 @@ pub(crate) struct Decided<'a> {
     /// Vault's: the person who holds the root, when the Gate hands it (ruling 8 of the flags: of
     /// two Owners who remove each other at one moment, the holder of the root stays).
     pub(crate) root_holder: Option<PersonId>,
+    /// People's: whether the signer's proof stands for an Owner's OWNING ([`SignerProves::carries_owning`]).
+    pub(crate) owning: bool,
 }
 
 /// Folds one signed act of Grant's kinds into the part. On a refusal the part is unchanged and the
@@ -509,7 +511,7 @@ pub fn fold_act(
     history: &BTreeSet<ActId>,
 ) -> Result<(), Refusal> {
     let signer = people.person_of_key(&act.body.signer).ok_or_else(signer_unknown);
-    fold_signed(part, act, signer, people, role_table, parents, history, None)
+    fold_signed(part, act, signer, true, people, role_table, parents, history, None)
 }
 
 /// The values the Gate hands to [`fold_act_handed`]: those of [`fold_act`], and how the vault is
@@ -537,7 +539,7 @@ pub struct Handed<'a> {
 // Grant's own rules (the giver holds what is given, the maker of a pass holds its power) judge on the part as the act's own ancestors knew it (`GrantPart::as_known`), carried by `history`.
 pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
     let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer);
-    fold_signed(part, act, signer, handed.people, handed.role_table, handed.chain, handed.history, None)
+    fold_signed(part, act, signer, true, handed.people, handed.role_table, handed.chain, handed.history, None)
 }
 
 /// The person an act signed by `key` counts for (DESIGN.md 3.6; step 2, 4.5 start B).
@@ -586,8 +588,11 @@ pub use core_people::HowProved as ProvedBy;
 pub enum SignerProves {
     /// The signer proves this person, the act's actor. The act counts for everything the actor's
     /// Grants cover, however the actor was proved: a key of their own, their kit, or the word of a
-    /// machine that signs people in. Grant reads no more of the proof than the person.
-    Person { actor: PersonId, by: core_people::HowProved },
+    /// machine that signs people in. `owner_grade` is People's own fact
+    /// (`core_people::SignerProves::owner_grade`), never read off `by`: "the machine's word" is the
+    /// first Owner's sign-in while the vault holds no owner key, which is owner-grade, and a
+    /// member's sign-in at a machine that signs people in, which is not.
+    Person { actor: PersonId, by: core_people::HowProved, owner_grade: bool },
     /// The signer proves nobody; the word says why.
     Nobody(Refusal),
 }
@@ -597,9 +602,25 @@ impl SignerProves {
     /// the refusal an act carries when its signer proves nobody.
     pub fn of(people: Option<core_people::SignerProves>, nobody: impl FnOnce() -> Refusal) -> SignerProves {
         match people {
-            Some(p) => SignerProves::Person { actor: p.person, by: p.how() },
+            Some(p) => SignerProves::Person { actor: p.person, by: p.how(), owner_grade: p.owner_grade() },
             None => SignerProves::Nobody(nobody()),
         }
+    }
+    /// The actor, or why the act is nobody's.
+    fn actor(&self) -> Result<PersonId, Refusal> {
+        match self {
+            SignerProves::Person { actor, .. } => Ok(*actor),
+            SignerProves::Nobody(why) => Err(why.clone()),
+        }
+    }
+    /// False when People says the proof is not owner-grade: a sign-in at a machine that signs
+    /// people in, and a key that is no owner key. Such an act counts for everything the actor's
+    /// Grants cover and for no OWNING act (card T23: the word "does not stand for an Owner's
+    /// owning"). It reads People's one fact and never `by`, so no mapping of how the actor was
+    /// proved can let a sign-in through.
+    // CHOICE[T23]: in Grant, OWNING is a give of the Owner's role and every taking of one (a take-back, the holder's own giving up); the three other acts only an Owner makes (a support Grant, a pact, a guest Grant) are USING and ride the sign-in, by the owner's words on the card ("otherwise ok for now").
+    fn carries_owning(&self) -> bool {
+        !matches!(self, SignerProves::Person { owner_grade: false, .. })
     }
 }
 
@@ -622,11 +643,7 @@ pub fn fold_act_proved_rooted(
     handed: &Handed<'_>,
     root_holder: Option<PersonId>,
 ) -> Result<(), Refusal> {
-    let signer = match proves {
-        SignerProves::Person { actor, .. } => Ok(*actor),
-        SignerProves::Nobody(why) => Err(why.clone()),
-    };
-    fold_signed(part, act, signer, handed.people, handed.role_table, handed.chain, handed.history, root_holder)
+    fold_signed(part, act, proves.actor(), proves.carries_owning(), handed.people, handed.role_table, handed.chain, handed.history, root_holder)
 }
 
 fn signer_unknown() -> Refusal {
@@ -637,11 +654,7 @@ fn signer_unknown() -> Refusal {
 /// T1), which Vault hands on only once it has verified the signature: the rule of
 /// [`crate::rule::GrantRule`].
 pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, proves: &SignerProves, handed: &Handed<'_>) -> Result<(), Refusal> {
-    let signer = match proves {
-        SignerProves::Person { actor, .. } => Ok(*actor),
-        SignerProves::Nobody(why) => Err(why.clone()),
-    };
-    fold_decided(part, &act.kind, &act.payload, ActId(act.id), act.at, signer, handed.people, handed.role_table, handed.chain, handed.history, None)
+    fold_decided(part, &act.kind, &act.payload, ActId(act.id), act.at, proves.actor(), proves.carries_owning(), handed.people, handed.role_table, handed.chain, handed.history, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -649,13 +662,14 @@ fn fold_signed(
     part: &mut GrantPart,
     act: &SignedAct,
     signer: Result<PersonId, Refusal>,
+    owning: bool,
     people: &PeoplePart,
     role_table: &Value,
     parents: &ParentChain,
     history: &BTreeSet<ActId>,
     root_holder: Option<PersonId>,
 ) -> Result<(), Refusal> {
-    fold_decided(part, &act.body.kind, &act.body.payload, act.id(), act.body.at, signer, people, role_table, parents, history, root_holder)
+    fold_decided(part, &act.body.kind, &act.body.payload, act.id(), act.body.at, signer, owning, people, role_table, parents, history, root_holder)
 }
 
 /// One signed act, from either carrier, applied on a copy of the part that replaces it only on a yes.
@@ -667,6 +681,7 @@ fn fold_decided(
     id: ActId,
     at: Moment,
     signer: Result<PersonId, Refusal>,
+    owning: bool,
     people: &PeoplePart,
     role_table: &Value,
     chain: &ParentChain,
@@ -677,7 +692,7 @@ fn fold_decided(
         Ok(p) => (Some(p), None),
         Err(r) => (None, Some(r)),
     };
-    let decided = Decided { signer, unsigned, seed: id.0, act_id: Some(id), at, history: History::Ancestors(history), root_holder };
+    let decided = Decided { signer, unsigned, seed: id.0, act_id: Some(id), at, history: History::Ancestors(history), root_holder, owning };
     let mut next = part.clone();
     apply(&mut next, kind, payload, &decided, people, role_table, chain)?;
     *part = next;
@@ -711,6 +726,22 @@ fn refuse(word: Name, why: impl Into<String>) -> Refusal {
 
 fn signer(d: &Decided) -> Result<PersonId, Refusal> {
     d.signer.ok_or_else(|| d.unsigned.clone().unwrap_or_else(signer_unknown))
+}
+
+/// Card T23: an OWNING act (a give of the Owner's role, a taking of one) by an actor whose proof is
+/// not owner-grade (a sign-in at a machine that signs people in; a key that is no owner key) is
+/// refused, with the word that names the Owner's key.
+fn owning(d: &Decided) -> Result<(), Refusal> {
+    if d.owning {
+        return Ok(());
+    }
+    Err(refuse(words::OWNER_KEY_REQUIRED, "a sign-in, or a key that is no owner key, gives and takes no Owner's role: the Owner's key on a device signs this act"))
+}
+
+/// Card T23, "An invitation to be an Owner asks for a key": true when a key of the person's own
+/// is bound, by an act this act had seen.
+fn holds_a_key(person: &PersonId, people: &PeoplePart, d: &Decided) -> bool {
+    people.keys_of(person).iter().any(|key| people.key_bound_by(key).is_none_or(|bound| d.history.knows(&bound)))
 }
 
 /// The part on which the signer's authority for this act is judged: as the act's own ancestors
@@ -896,8 +927,13 @@ fn give(
             if owner_grant_of(by, &auth, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner makes another Owner"));
             }
+            owning(d)?;
             if p.reach != Reach::Vault || p.kind != GrantKind::Ordinary || p.holder.kind != HolderKind::Person {
                 return Err(refuse(words::OWNER_BY_STRUCTURE, "an Owner is a person who holds the whole vault, with no end"));
+            }
+            // TRIAL[cw2-p1-people-2]: the card's rule is "a person who holds no key". Three tests of the Gate's crates make a person with no key and no account an Owner, so until their set-up binds a key the refusal is held to the keyless person a signer can prove: one whose record binds an account.
+            if p.holder.as_person().is_some_and(|person| people.account_of(&person).is_some() && !holds_a_key(&person, people, d)) {
+                return Err(refuse(words::OWNER_KEY_REQUIRED, "the Owner's role is given to a person who holds a key of their own: they enrol one first"));
             }
             BTreeSet::new()
         }
@@ -1165,6 +1201,9 @@ fn take_back(
     }
     let by = signer(d)?;
     may_restrict(&target, by, &auth, people, table, chain, d.at)?;
+    if is_owner_grant(&target) {
+        owning(d)?;
+    }
     drop(auth);
     let had_owner = !owners(part, people).is_empty();
     let holder = target.holder;

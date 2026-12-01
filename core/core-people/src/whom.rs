@@ -140,6 +140,10 @@ pub struct SignerSeen<'a> {
     /// when that machine holds the power to sign people in at the act's parents. `None`: any other
     /// signer; its word proves nobody.
     pub signs_people_in: Option<Id>,
+    /// Vault's ends, handed in by the Gate as it proved them on their own branches (card T2): every
+    /// proved put-out of the actor. An act a machine made for the actor that had not seen one of
+    /// them is nobody's, whichever of the two the fold met first.
+    pub actor_put_out_by: &'a [ActId],
 }
 
 impl<'a> SignerSeen<'a> {
@@ -152,16 +156,21 @@ impl<'a> SignerSeen<'a> {
             at: At::Parents { parents: &body.parents, ancestry },
             actor: body.actor.map(PersonId),
             signs_people_in: None,
+            actor_put_out_by: &[],
         }
     }
     /// A key as the part stands now, for what is not an act of the log: no kit, no actor named.
     pub fn key_now(key: PublicKey) -> SignerSeen<'static> {
-        SignerSeen { key, kit_second: false, at: At::Now, actor: None, signs_people_in: None }
+        SignerSeen { key, kit_second: false, at: At::Now, actor: None, signs_people_in: None, actor_put_out_by: &[] }
     }
     /// The same signer, with the machine whose key it is when that machine holds the power to sign
     /// people in at the act's parents (Machine's and Grant's answers).
     pub fn signing_people_in(self, machine: Option<Id>) -> SignerSeen<'a> {
         SignerSeen { signs_people_in: machine, ..self }
+    }
+    /// The same signer, with every put-out of the actor that the Gate holds proved (card T2).
+    pub fn put_out_by(self, ends: &'a [ActId]) -> SignerSeen<'a> {
+        SignerSeen { actor_put_out_by: ends, ..self }
     }
 }
 
@@ -178,6 +187,7 @@ impl<'a> SignerSeen<'a> {
 ///   key (PE-7). Whether they are an Owner still is Grant's.
 /// - A machine that holds the power to sign people in proves the actor the act names, when that
 ///   person is in and their record binds an account at that machine, by an act this one had seen.
+///   A put-out of that person which the act had not seen reaches it: the act is nobody's.
 /// - Any other signer proves nobody: a machine without that power, a machine's act that names no
 ///   actor or one with no account there, a key enrolled on our host's word and not yet bound by
 ///   the person (PE-6), a removed key, a key of a person who is out.
@@ -214,8 +224,11 @@ pub fn whom_signer_proves(part: &PeoplePart, rooting: &Rooting, seen: &SignerSee
     // roster ever held for a person is no machine's key (PE-13), whatever is handed in.
     let (actor, machine) = (seen.actor?, seen.signs_people_in.filter(|_| part.key_record(key).is_none())?);
     let account = part.account_of(&actor).filter(|a| a.machine == machine && part.is_in(&actor))?;
+    // Card T2: the act had seen the binding, and every put-out of the actor that is held proved
+    // (in the part, or handed in by the Gate): an end reaches every act that had not seen it.
     if let At::Parents { parents, ancestry } = seen.at
-        && !account.by.is_some_and(|bound| had_seen(&bound, parents, ancestry))
+        && (!account.by.is_some_and(|bound| had_seen(&bound, parents, ancestry))
+            || part.erased_by(&actor).iter().chain(seen.actor_put_out_by).any(|end| !had_seen(end, parents, ancestry)))
     {
         return None;
     }

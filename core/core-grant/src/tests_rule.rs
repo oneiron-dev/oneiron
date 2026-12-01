@@ -44,7 +44,7 @@ fn t1_an_act_folded_through_the_seam_moves_the_part_as_grants_own_entry_does() {
     let act = v.sign("alice", act_kinds::GIVE, payload(&g), vec![v.root]);
     v.ancestry.add(&act);
     let history = v.ancestry.ancestors(&act.id());
-    let proves = SignerProves::Person { actor: v.person("alice"), by: ProvedBy::OwnKey };
+    let proves = SignerProves::Person { actor: v.person("alice"), by: ProvedBy::OwnKey, owner_grade: true };
     let chain = no_chain();
     let handed = Handed { people: &v.people, role_table: &v.table, chain: &chain, history: &history, rooting: Rooting::None };
     let mut through_seam = v.part.clone();

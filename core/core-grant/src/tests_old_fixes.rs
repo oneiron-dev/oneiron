@@ -48,7 +48,7 @@ fn gr18_two_owners_who_remove_each_other_at_one_moment_leave_one_owner_in_both_o
                     let history = v.ancestry.ancestors(&act.id());
                     let handed = Handed { people: &v.people, role_table: &v.table, chain: &no_chain(), history: &history, rooting: Rooting::None };
                     let actor = v.people.person_of_key(&act.body.signer).expect("a signer who is in");
-                    let proves = SignerProves::Person { actor, by: ProvedBy::OwnKey };
+                    let proves = SignerProves::Person { actor, by: ProvedBy::OwnKey, owner_grade: true };
                     let _ = fold_act_proved_rooted(&mut part, act, &proves, &handed, root_holder);
                 }
                 part
