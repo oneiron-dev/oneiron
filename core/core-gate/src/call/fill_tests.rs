@@ -906,11 +906,11 @@ fn g1_a_called_verbs_origin_keeps_its_audience_and_its_depth_through_the_frozen_
     use crate::types::Origin;
     let outer = CallId::of(&[b"the outer act"]);
     let audience = vec![core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact"]))];
-    let carrying = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 3, audience: audience.clone() };
+    let carrying = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 3, audience: audience.clone(), bound: Vec::new() };
     let stored = postcard::to_allocvec(&FrozenOrigin::freeze(&carrying)).expect("the frozen origin encodes");
     let thawed = postcard::from_bytes::<FrozenOrigin>(&stored).expect("and reads").thaw();
     assert!(matches!(&thawed, Origin::Nested { outer: o, fills: None, in_fill: 3, audience: a, .. } if *o == outer && *a == audience), "{thawed:?}");
-    let plain = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() };
+    let plain = Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new() };
     assert_eq!(FrozenOrigin::freeze(&plain), FrozenOrigin::Nested { outer, chain: Vec::new() }, "nothing carried: the case that stood before");
 }
 

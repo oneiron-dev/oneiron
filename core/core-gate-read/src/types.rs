@@ -65,10 +65,6 @@ pub struct Fill {
     pub depth: u8,
     /// Who was asked, and for what, when the port was first called on this way.
     pub on_the_way: OnTheWay,
-    /// The row the fill is bound to and the version of it the fill was admitted at, when the body that called the
-    /// port handed an envelope (`core_pack_api::BoundEnvelope`): a held fill does not resume once that row is gone
-    /// or changed, and the row's erase takes what the Gate kept of the fill with it.
-    pub bound: Option<(core_rows::store::RowKey, core_base::fingerprint::Id)>,
 }
 
 /// The holders the act that called a port was judged under, with the power and the level it was judged at (for a
@@ -100,7 +96,12 @@ pub enum Origin {
     /// act carried from further out, as ids. Their readers are made again at EVERY judgement of the inner act
     /// (`judge::readers_of`) and narrow its view as they narrowed the caller's: at the call, when a held inner act
     /// resumes with no act waiting on it, when one that waited is run again, and when one that is done is found again.
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience> },
+    /// `bound`: the rows the act is bound to, each with the version it was admitted at: the row of its own fill
+    /// when the body that called the port handed an envelope (`core_pack_api::BoundEnvelope`), after the rows of
+    /// the act whose body started it. So every act started under a bound fill, at any depth, carries that fill's
+    /// row: held, it does not resume once one of them is gone or changed, and a row's erase takes what the Gate
+    /// kept of the act with it.
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

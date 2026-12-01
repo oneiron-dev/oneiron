@@ -88,43 +88,47 @@ pub enum FrozenOrigin {
     /// (`Origin::Nested::in_fill`) and the outer audience that narrows its view (`Origin::Nested::audience`). A
     /// case of its own, the last, written only when one of the two is there: a row written before it reads as before.
     NestedCarrying { outer: CallId, chain: Vec<Holder>, in_fill: u8, audience: Vec<core_pack_api::Audience> },
-    /// A fill that is bound to a row (`types::Fill::bound`): the fill as [`FrozenOrigin::Fills`] keeps it, the row,
-    /// and the version of the row the fill was admitted at. A case of its own, the last, for the same reason.
+    /// An act that is bound to a row (`Origin::Nested::bound`): the act as one of the cases above keeps it (`fill`: a
+    /// fill, a verb called under one, or this case again for one more row), the row, and the version of the row the
+    /// act was admitted at. A case of its own, the last, for the same reason.
     BoundFill { fill: Box<FrozenOrigin>, row: RowKey, revision: Id },
 }
 
 impl FrozenOrigin {
     pub(crate) fn freeze(origin: &Origin) -> FrozenOrigin {
-        match origin {
+        let act = match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            Origin::Nested { outer, chain, fills: None, in_fill: 0, audience } if audience.is_empty() => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
-            Origin::Nested { outer, chain, fills: None, in_fill, audience } => FrozenOrigin::NestedCarrying { outer: *outer, chain: chain.clone(), in_fill: *in_fill, audience: audience.clone() },
-            Origin::Nested { outer, chain, fills: Some(fill), audience, .. } => {
-                let fills = FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth, asked: fill.on_the_way.asked.clone(), power: fill.on_the_way.power.clone(), reach: fill.on_the_way.reach, audience: audience.clone() };
-                match &fill.bound {
-                    Some((row, revision)) => FrozenOrigin::BoundFill { fill: Box::new(fills), row: row.clone(), revision: *revision },
-                    None => fills,
-                }
-            }
+            Origin::Nested { outer, chain, fills: None, in_fill: 0, audience, .. } if audience.is_empty() => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
+            Origin::Nested { outer, chain, fills: None, in_fill, audience, .. } => FrozenOrigin::NestedCarrying { outer: *outer, chain: chain.clone(), in_fill: *in_fill, audience: audience.clone() },
+            Origin::Nested { outer, chain, fills: Some(fill), audience, .. } => FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth, asked: fill.on_the_way.asked.clone(), power: fill.on_the_way.power.clone(), reach: fill.on_the_way.reach, audience: audience.clone() },
             // An outcome told is never held: its judgement (`outcome_is_told`) is never handed to Check-in and answers go or a refusal.
             // Nor is a try of a pack's work (need G4): its entry is judged as the entry that hears is, and is refused where an act would be held.
             Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::Work { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
-        }
+        };
+        // One case around the act for each row it is bound to, the first row innermost.
+        let bound = match origin {
+            Origin::Nested { bound, .. } => &bound[..],
+            _ => &[],
+        };
+        bound.iter().fold(act, |fill, (row, revision)| FrozenOrigin::BoundFill { fill: Box::new(fill), row: row.clone(), revision: *revision })
     }
 
     pub(crate) fn thaw(&self) -> Origin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new() },
-            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone() },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new() },
+            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new() },
             FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth, asked, power, reach, audience } => {
                 let on_the_way = crate::types::OnTheWay { asked: asked.clone(), power: power.clone(), reach: *reach };
-                let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way, bound: None };
-                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone() }
+                let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
+                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new() }
             }
             FrozenOrigin::BoundFill { fill, row, revision } => match fill.thaw() {
-                Origin::Nested { outer, chain, fills: Some(fills), in_fill, audience } => Origin::Nested { outer, chain, fills: Some(crate::types::Fill { bound: Some((row.clone(), *revision)), ..fills }), in_fill, audience },
+                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound } => {
+                    bound.push((row.clone(), *revision));
+                    Origin::Nested { outer, chain, fills, in_fill, audience, bound }
+                }
                 other => other,
             },
         }
@@ -139,14 +143,20 @@ impl FrozenOrigin {
         }
     }
 
-    /// False when the act is a fill bound to a row that is gone, or that no longer stands at the version the fill
-    /// was admitted at (the packs' need CHAN-R5): such an act is not resumed, it ends refused.
+    /// False when the act is bound to a row that is gone, or that no longer stands at the version the act was
+    /// admitted at (the packs' need CHAN-R5): its own fill's row, or the row of a fill it was started under, at any
+    /// depth. Such an act is not resumed, it ends refused.
     pub(crate) fn bound_row_stands(&self, view: &dyn View) -> bool {
         match self {
-            FrozenOrigin::BoundFill { row, revision, .. } => view.get(row).is_some_and(|stands| stands.version() == *revision),
+            FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.bound_row_stands(view),
             _ => true,
         }
     }
+}
+
+/// The one judgement of a bound row: it is there, at the version the act was admitted at.
+pub(crate) fn stands_at(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
+    view.get(row).is_some_and(|stands| stands.version() == *revision)
 }
 
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).

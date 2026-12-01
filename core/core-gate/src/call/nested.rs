@@ -166,7 +166,8 @@ impl<'g> GateCalls<'g> {
 
     /// One inner act of this body: a verb it called (`fills` is `None`), or the entry of the filler of a port
     /// operation it called, with the slot that call took. `chain`: the holders the inner act is judged under.
-    /// `bound`: the row a fill is bound to, at the version this act's own view gave ([`Self::bound_row`]).
+    /// `bound`: the row a fill is bound to, at the version this act's own view gave ([`Self::bound_row`]). The inner
+    /// act carries it after every row THIS act is bound to, whether it is a fill or a verb this body called.
     fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>) -> InnerCall {
         let (fills, slot) = fills.unzip();
         let req = CallReq {
@@ -201,8 +202,13 @@ impl<'g> GateCalls<'g> {
         if fills.is_some() && depth > MAX_NESTED {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
         }
-        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone(), bound });
-        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone() }, self.of_first, from_outer, self.times) {
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
+        let above = match &self.header.act.origin {
+            Origin::Nested { bound, .. } => bound.clone(),
+            _ => Vec::new(),
+        };
+        let bound = above.into_iter().chain(bound).collect();
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound }, self.of_first, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.
@@ -279,27 +285,28 @@ fn route_open_now(gate: &Gate, caller: &Name, port: &Name, filler: Option<&Name>
 
 /// The door of a fresh port call, passed again by a fill that was held or that waited (need G1): the caller's
 /// verb is still in the table and still lists the operation, the port is still declared, and the calling pack, the
-/// port's pack and the `filler` are in force. An act that is no fill passes. That the entry still fills the
-/// operation is the check of who may call it (`callers_admit`).
+/// port's pack and the `filler` are in force. An act that is no fill passes that part. That the entry still fills
+/// the operation is the check of who may call it (`callers_admit`).
+/// The packs' need CHAN-R5, for a fill and for every act started under one: it passes only while each row it is
+/// bound to stands as it was admitted.
 pub(crate) fn port_door_again(gate: &Gate, read: &crate::types::ReadState, origin: &Origin, filler: &Name) -> Result<(), Refusal> {
+    if let Origin::Nested { bound, .. } = origin
+        && !bound.iter().all(|(row, revision)| super::held::stands_at(&read.snapshot, row, revision))
+    {
+        return Err(bound_row_changed());
+    }
     let Origin::Nested { fills: Some(fill), .. } = origin else { return Ok(()) };
     let listed = read.verbs.get(&fill.by_verb).is_some_and(|v| v.owner == fill.by_pack && v.entry.decl.ports.contains(&fill.line));
     if !listed || gate.tables.ports.get(&fill.line.port).is_none() {
         let why = format!("the verb {} of {} no longer lists the operation {} of the port {}, or the port is no longer declared: the held fill does not resume", fill.by_verb, fill.by_pack, fill.line.operation, fill.line.port);
         return Err(Refusal::new(crate::effect::words::OPERATION_NOT_DECLARED, why));
     }
-    // The packs' need CHAN-R5: a fill bound to a row passes only while that row stands as it was admitted.
-    if let Some((row, revision)) = &fill.bound
-        && read.snapshot.get(row).is_none_or(|stands| stands.version() != *revision)
-    {
-        return Err(bound_row_changed(&fill.line));
-    }
     route_open_now(gate, &fill.by_pack, &fill.line.port, Some(filler)).map(|_| ())
 }
 
-/// The refusal of a fill whose bound row is gone or changed: the word of a send whose envelope changed.
-pub(crate) fn bound_row_changed(line: &PortCall) -> Refusal {
-    Refusal::new(crate::effect::words::ENVELOPE_CHANGED, format!("the fill of the operation {} of the port {} was bound to a row that is gone or was changed since: it is not done under the request made from that row", line.operation, line.port))
+/// The refusal of an act whose bound row is gone or changed: the word of a send whose envelope changed.
+pub(crate) fn bound_row_changed() -> Refusal {
+    Refusal::new(crate::effect::words::ENVELOPE_CHANGED, "the act is the fill of a port operation that was bound to a row, or was started under such a fill, and that row is gone or was changed since: it is not done under the request made from that row")
 }
 
 impl CoreCalls for GateCalls<'_> {
@@ -407,11 +414,11 @@ impl GateCalls<'_> {
     /// through this act's OWN view (a row the act is not shown binds nothing and answers as a row that is gone).
     /// Only the envelope's row and revision are read here: its recipients, account and attachments say nothing for
     /// a fill inside the vault. A fill that is held keeps the pair ([`crate::types::Fill::bound`]).
-    fn bound_row(&self, call: &PortCall, bound: Option<&BoundEnvelope>) -> Result<Option<(RowKey, core_base::fingerprint::Id)>, Refusal> {
+    fn bound_row(&self, bound: Option<&BoundEnvelope>) -> Result<Option<(RowKey, core_base::fingerprint::Id)>, Refusal> {
         let Some(envelope) = bound else { return Ok(None) };
-        match self.header.memory.act_view().get(&envelope.row) {
-            Some(row) if row.version() == envelope.revision => Ok(Some((envelope.row.clone(), envelope.revision))),
-            _ => Err(bound_row_changed(&call.line())),
+        match super::held::stands_at(self.header.memory.act_view(), &envelope.row, &envelope.revision) {
+            true => Ok(Some((envelope.row.clone(), envelope.revision))),
+            false => Err(bound_row_changed()),
         }
     }
 
@@ -447,7 +454,7 @@ impl GateCalls<'_> {
                 // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
                 let (filler, entry) = self.filler_entry(&gate, call)?;
                 drop(gate);
-                return Ok(self.fill(call, slot, filler, &entry, request, self.bound_row(call, bound)?));
+                return Ok(self.fill(call, slot, filler, &entry, request, self.bound_row(bound)?));
             }
             if let Some(filler) = &call.filler {
                 return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("the operation {} of the port {} leaves the vault: a host fills it, and the call names the pack {filler} as its filler", call.operation, call.port)));
