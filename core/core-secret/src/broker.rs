@@ -567,8 +567,9 @@ fn answer_withheld(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8
 }
 
 /// THE FINAL CHECK, the one place that judges bytes that would leave: true when `bytes`, as they are or under
-/// the escapes the strip reads (JSON, percent, up to [`NESTED_DEPTH`] layers), hold a form of a value handed in
-/// plain (`forms`; `b64` also where blanks wrap it) or, at any byte, a value the keystore knows.
+/// the escapes the strip reads (JSON, percent, up to [`NESTED_DEPTH`] layers; each layer also read per byte,
+/// [`layer_or_its_bytes_hold`]), hold a form of a value handed in plain (`forms`; `b64` also where blanks wrap
+/// it) or, at any byte, a value the keystore knows.
 fn holds_a_value(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8>], bytes: &[u8]) -> bool {
     (!forms.is_empty() && some_layer_holds(bytes, &|layer| holds_a_form(layer, forms, b64)))
         || keystore.is_some_and(|keystore| keystore.knows_a_value() && some_layer_holds(bytes, &|layer| keystore.holds_known_bytes(layer)))
@@ -578,7 +579,7 @@ fn holds_a_value(keystore: Option<&Keystore>, forms: &[Vec<u8>], b64: &[Vec<u8>]
 /// [`NESTED_DEPTH`] layers; each layer made here is wiped.
 fn some_layer_holds(bytes: &[u8], holds: &dyn Fn(&[u8]) -> bool) -> bool {
     let mut layer = bytes.to_vec();
-    let mut held = holds(&layer);
+    let mut held = layer_or_its_bytes_hold(&layer, holds);
     for _ in 0..NESTED_DEPTH {
         if held {
             break;
@@ -590,9 +591,32 @@ fn some_layer_holds(bytes: &[u8], holds: &dyn Fn(&[u8]) -> bool) -> bool {
         if unchanged {
             break;
         }
-        held = holds(&layer);
+        held = layer_or_its_bytes_hold(&layer, holds);
     }
     wipe_vec(&mut layer);
+    held
+}
+
+/// True when `holds` says so of `layer`, or of `layer` read PER BYTE: each character up to U+00FF that stands in
+/// it as two bytes of UTF-8, taken as its one byte. A far side that writes a value that is no text into JSON byte
+/// by byte spells it so, with escapes (which the decoder reads to those characters) or without. The copy is wiped.
+fn layer_or_its_bytes_hold(layer: &[u8], holds: &dyn Fn(&[u8]) -> bool) -> bool {
+    if holds(layer) {
+        return true;
+    }
+    let two = |i: usize| matches!(layer[i], 0xc2 | 0xc3) && layer.get(i + 1).is_some_and(|b| b & 0xc0 == 0x80);
+    if !(0..layer.len()).any(two) {
+        return false;
+    }
+    let mut per_byte = Vec::with_capacity(layer.len());
+    let mut i = 0;
+    while i < layer.len() {
+        let wide = two(i);
+        per_byte.push(if wide { (layer[i] & 0x03) << 6 | (layer[i + 1] & 0x3f) } else { layer[i] });
+        i += if wide { 2 } else { 1 };
+    }
+    let held = holds(&per_byte);
+    wipe_vec(&mut per_byte);
     held
 }
 
