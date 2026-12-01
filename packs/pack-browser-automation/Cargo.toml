@@ -18,3 +18,5 @@ postcard = { workspace = true }
 # A page's address parsed for its path (the class of a control on a payment page), as the old crate did; the version
 # of the workspace's lock file, which the old crate's `url = "2"` also resolves to.
 url = "2"
+# The page twin of the field classifier is built as JSON (`page_predicate`), as the old crate built it.
+serde_json = { workspace = true }
