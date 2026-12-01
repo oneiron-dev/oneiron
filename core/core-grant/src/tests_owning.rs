@@ -49,6 +49,10 @@ fn t23_a_hosted_sign_in_gives_and_takes_no_owners_role_in_either_order() {
         let mut part = v.part.clone();
         assert_eq!(fold_proved(&v, &mut part, act, &signed_in), Err(words::OWNER_KEY_REQUIRED), "the word names the Owner's key");
         assert_eq!(part, v.part, "a refused act changes nothing");
+        // Grant reads People's owner-grade and never how the actor was proved: called a key, a proof
+        // that is not owner-grade carries no owning act either.
+        let not_an_owner_key = proved(bob, PeoplesProof::Key { class: KeyClass::Device, owner_grade: false, limited: false });
+        assert_eq!(fold_proved(&v, &mut part, act, &not_an_owner_key), Err(words::OWNER_KEY_REQUIRED));
         // Beside an act of Alice's key that it had not seen: one answer and one state in both orders.
         let fold_in = |order: [(&SignedAct, &SignerProves); 2]| {
             let mut part = v.part.clone();

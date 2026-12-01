@@ -613,12 +613,14 @@ impl SignerProves {
             SignerProves::Nobody(why) => Err(why.clone()),
         }
     }
-    /// False for an actor proved by a machine's word that is not owner-grade: a sign-in at a
-    /// machine that signs people in. Such an act counts for everything the actor's Grants cover
-    /// and for no OWNING act (card T23: the word "does not stand for an Owner's owning").
-    // CHOICE[T23]: in Grant, OWNING is a give of the Owner's role and every taking of one (a take-back, the holder's own giving up); the three other acts only an Owner makes (a support Grant, a pact, a guest Grant) are USING and ride the sign-in, by the owner's words on the card ("otherwise ok for now"). A key's own grade stays People's to judge.
+    /// False when People says the proof is not owner-grade: a sign-in at a machine that signs
+    /// people in, and a key that is no owner key. Such an act counts for everything the actor's
+    /// Grants cover and for no OWNING act (card T23: the word "does not stand for an Owner's
+    /// owning"). It reads People's one fact and never `by`, so no mapping of how the actor was
+    /// proved can let a sign-in through.
+    // CHOICE[T23]: in Grant, OWNING is a give of the Owner's role and every taking of one (a take-back, the holder's own giving up); the three other acts only an Owner makes (a support Grant, a pact, a guest Grant) are USING and ride the sign-in, by the owner's words on the card ("otherwise ok for now").
     fn carries_owning(&self) -> bool {
-        !matches!(self, SignerProves::Person { by: core_people::HowProved::MachineWord, owner_grade: false, .. })
+        !matches!(self, SignerProves::Person { owner_grade: false, .. })
     }
 }
 
@@ -726,13 +728,14 @@ fn signer(d: &Decided) -> Result<PersonId, Refusal> {
     d.signer.ok_or_else(|| d.unsigned.clone().unwrap_or_else(signer_unknown))
 }
 
-/// Card T23: an OWNING act (a give of the Owner's role, a taking of one) by an actor who only
-/// signed in at a machine that signs people in is refused, with the word that names the Owner's key.
+/// Card T23: an OWNING act (a give of the Owner's role, a taking of one) by an actor whose proof is
+/// not owner-grade (a sign-in at a machine that signs people in; a key that is no owner key) is
+/// refused, with the word that names the Owner's key.
 fn owning(d: &Decided) -> Result<(), Refusal> {
     if d.owning {
         return Ok(());
     }
-    Err(refuse(words::OWNER_KEY_REQUIRED, "a sign-in alone gives and takes no Owner's role: the Owner's key on a device signs this act"))
+    Err(refuse(words::OWNER_KEY_REQUIRED, "a sign-in, or a key that is no owner key, gives and takes no Owner's role: the Owner's key on a device signs this act"))
 }
 
 /// Card T23, "An invitation to be an Owner asks for a key": true when a key of the person's own
