@@ -163,7 +163,7 @@ pub struct SegmentTold {
     pub told: ToldBy,
 }
 
-/// What `speaker.match` answers: every segment told, in the order given.
+/// What `speaker.match` answers: every segment told, in the order `(start_ms, segment_id)` whatever order was given.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Matched {
     pub segments: Vec<SegmentTold>,
@@ -193,6 +193,9 @@ pub struct FirstEntry {
 pub struct RosterPutArgs {
     /// The session or the recording the roster is of.
     pub session: Id,
+    /// The purpose and the space the segments were matched for: every print a segment is told by is checked again.
+    pub purpose: Purpose,
+    pub space: EmbeddingSpace,
     pub coverage: Coverage,
     pub segments: Vec<SegmentTold>,
     /// Speakers that entered a container in this run.

@@ -38,7 +38,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // The job runs once per vault, on the home machine; a run whose lease ran out may be taken again.
     d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::Setting(keys::EXPIRE_EVERY)).on_the_home_machine().may_be_taken_again()];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: vec![Name::new(crate::print::SPACE_PURPOSE.as_str())], receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The job's own power, and the core's read so that its view shows the prints it judges.
     d.grant_asked = GrantAsked { powers: [verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -72,8 +72,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 /// The Setting keys. Every number of the old code is a key whose default is today's value.
 fn declared_keys() -> Vec<KeyDecl> {
-    // CHOICE[SPKR-4]: only the Owner's own print by default.
-    let who = KeyDecl::new(keys::ENROLL_WHO, Value::Name(keys::who::OWNER), Value::Name(keys::who::OWNER), CompareRule::NotComparable);
     // Risky: the accepted page gives this switch to the Owner of a vault he hosts himself, and to nobody else.
     let needs_yes = KeyDecl::new(keys::ENROLL_NEEDS_YES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky();
     // CHOICE[SPKR-3]: no default keeping time; with none set no print is dropped by a clock.
@@ -91,12 +89,14 @@ fn declared_keys() -> Vec<KeyDecl> {
     let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
     let every = KeyDecl::new(keys::EXPIRE_EVERY, daily.clone(), daily, CompareRule::NotComparable)
         .on_change(ChangeHook { jobs_armed_again: vec![verbs::EXPIRE], waits_cleared: Vec::new() });
-    vec![who, needs_yes, keep, known, link, languages, every]
+    vec![needs_yes, keep, known, link, languages, every]
 }
 
-/// A member holds the four verbs a person calls.
+/// A member holds forget, match and the roster's put. CHOICE[SPKR-4]: only the Owner's own print by default, so
+/// `speaker.enroll` is the Owner's until he gives it by a Grant; the key `speaker.enroll.who` of the brief is not
+/// declared, because a body cannot tell the Owner (need SPKR-N1 in CORE-CHANGE-REQUESTS.md).
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
-    let powers: Vec<Name> = vec![verbs::ENROLL, verbs::FORGET, verbs::MATCH, verbs::ROSTER_PUT];
+    let powers: Vec<Name> = vec![verbs::FORGET, verbs::MATCH, verbs::ROSTER_PUT];
     vec![RolePreset { role: MEMBER, powers: powers.into_iter().collect() }]
 }

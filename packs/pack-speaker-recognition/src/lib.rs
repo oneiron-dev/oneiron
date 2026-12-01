@@ -7,6 +7,7 @@
 mod body;
 mod declaration;
 pub mod forms;
+mod match_work;
 pub mod matching;
 pub mod print;
 pub mod roster;
@@ -47,8 +48,6 @@ pub mod verbs {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// Whose print may be enrolled: [`who::OWNER`] (default), [`who::MEMBERS`].
-    pub const ENROLL_WHO: Name = Name::new("speaker.enroll.who");
     /// On: no print without the subject's standing yes. Risky.
     pub const ENROLL_NEEDS_YES: Name = Name::new("speaker.enroll.needs_yes");
     /// Milliseconds a print stays after it was enrolled; absent: no clock drops a print.
@@ -61,15 +60,6 @@ pub mod keys {
     pub const CALIBRATION_MIN_LANGUAGES: Name = Name::new("speaker.calibration.min_languages");
     /// The cadence of the expiry job (default one day).
     pub const EXPIRE_EVERY: Name = Name::new("speaker.expire.every");
-
-    /// The values of [`ENROLL_WHO`].
-    pub mod who {
-        use core_pack_api::base::register::Name;
-        /// The Owner's own voice only.
-        pub const OWNER: Name = Name::new("speaker.enroll.who.owner");
-        /// Every member, each for their own voice.
-        pub const MEMBERS: Name = Name::new("speaker.enroll.who.members");
-    }
 }
 
 /// The effects its writes reach. Unguarded.
@@ -94,16 +84,19 @@ pub mod words {
     /// The subject named is not the caller: enrolling or forgetting another person's print needs the core to judge
     /// that person's own-data Grant (need G116, G82).
     pub const SUBJECT_NOT_CALLER: Name = Name::new("speaker.subject_not_caller");
-    /// The caller may not enrol under `speaker.enroll.who`.
-    pub const NOT_ENROLLED_BY_WHO: Name = Name::new("speaker.not_enrolled_by_who");
     /// The place's law asks a written release for a third party's voice and none is shown for this enrolment.
     pub const RELEASE_OWED: Name = Name::new("speaker.release_owed");
     /// A Setting's value is outside what the pack can read (`speaker.match.known` outside 550 to 750).
     pub const SETTING_OUT_OF_RANGE: Name = Name::new("speaker.setting_out_of_range");
+    /// A segment of a roster is told by a print that is not the subject's print at that generation, in that space,
+    /// for that purpose, now (withdrawn, erased or enrolled again while the match ran): the roster is not kept.
+    pub const PRINT_CHANGED: Name = Name::new("speaker.print_changed");
+    /// A roster's segments do not hold together (ids, spans, speaker keys).
+    pub const BAD_ROSTER: Name = Name::new("speaker.bad_roster");
 
     pub const ALL: &[Name] = &[
         NO_YES, FORGOTTEN, UNKNOWN, INPUT_UNREADABLE, NO_SUCH_ENTRY, BAD_VECTORS, SUBJECT_NOT_CALLER,
-        NOT_ENROLLED_BY_WHO, RELEASE_OWED, SETTING_OUT_OF_RANGE,
+        RELEASE_OWED, SETTING_OUT_OF_RANGE, PRINT_CHANGED, BAD_ROSTER,
     ];
 }
 
