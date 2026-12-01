@@ -52,12 +52,13 @@ with `fastrand`; nothing here calls it.
   Owner's set (the rules are the Setting `git.lfs.needed_to_build`; the Setting keeps its revision); the archive
   landing and its hold-backs (lines 95-271: rows and the restore); a rule text in git wire's byte escape for a path
   outside UTF-8 is matched as its UTF-8 bytes (git wire's path text is not in this pack's rows). Added: `RULES_CEILING`.
-- `http_backend_invocation` | `SH/serve_cmd.rs` 1-222 and its store half `crates/oneiron-store/src/origin/smart_http/serve_cmd.rs` 1-126 |
+- `http_backend_invocation` | `SH/serve_cmd.rs` 1-377 and its store half `crates/oneiron-store/src/origin/smart_http/serve_cmd.rs` 1-126 |
   `http_backend_argv(&str, &str) -> Vec<String>`, `http_backend_read_only_argv(&str) -> Vec<String>`,
   `serve_base_env(&str, &str, &str) -> BTreeMap<String, String>`, `ServeRequest::{is_receive_pack, is_push, is_ref_advertisement}(&self) -> bool`,
   `ServeRequest::advertised_service(&self) -> Option<&'static str>`, `ServeRequest::env_pairs(&self) -> Vec<(String, String)>`,
-  `child_env(&BTreeMap<String, String>, &ServeRequest) -> BTreeMap<String, String>` | not kept: the spawn with a cleared
-  environment as a process group leader, the end, the reap and its 30 s, the note of quarantine folders
+  `child_env(&BTreeMap<String, String>, &ServeRequest) -> BTreeMap<String, String>`,
+  `quarantines_to_sweep(&BTreeSet<Vec<u8>>, &[Vec<u8>], bool) -> Vec<&[u8]>` | not kept: the spawn with a cleared
+  environment as a process group leader, the end, the reap and its 30 s, listing and removing the quarantine folders
   (`SH/serve_cmd.rs` 222-377): the organ's host's; a path that is not UTF-8 is refused by the host before it calls.
 - `cgi_response_head` | `SH/cgi_finish.rs` 1-174, with `landing_pin` of `SH/evidence.rs` 140-145 |
   `CgiHeadReader::feed(&mut self, &[u8]) -> Result<Option<CgiHead>, CgiRefusal>`, `CgiHeadReader::end(&self) -> CgiRefusal`,

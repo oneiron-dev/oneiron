@@ -140,9 +140,40 @@ pub fn child_env(base: &BTreeMap<String, String>, request: &ServeRequest) -> BTr
     env
 }
 
+/// The name every quarantine folder of a receive-pack starts with, in the repository's objects folder.
+pub const QUARANTINE_PREFIX: &[u8] = b"tmp_objdir-incoming-";
+
+/// The quarantine folders to remove after a receive-pack: git removes its own as it exits, but not when it is
+/// killed. Nothing when the backend exited by itself; else every quarantine name in `present` that was not in
+/// `before` (noted before the backend started, under the repository's lock, so none is another push's). The host
+/// removes only what is a folder.
+#[must_use]
+pub fn quarantines_to_sweep<'a>(
+    before: &std::collections::BTreeSet<Vec<u8>>,
+    present: &'a [Vec<u8>],
+    exited_by_itself: bool,
+) -> Vec<&'a [u8]> {
+    if exited_by_itself {
+        return Vec::new();
+    }
+    present
+        .iter()
+        .filter(|name| name.starts_with(QUARANTINE_PREFIX) && !before.contains(*name))
+        .map(Vec::as_slice)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_new_quarantines_of_a_killed_backend_are_swept() {
+        let before: std::collections::BTreeSet<Vec<u8>> = [b"tmp_objdir-incoming-old".to_vec()].into_iter().collect();
+        let present = vec![b"tmp_objdir-incoming-old".to_vec(), b"tmp_objdir-incoming-new".to_vec(), b"pack".to_vec()];
+        assert_eq!(quarantines_to_sweep(&before, &present, false), vec![b"tmp_objdir-incoming-new".as_slice()]);
+        assert!(quarantines_to_sweep(&before, &present, true).is_empty());
+    }
 
     #[test]
     fn the_served_argv_is_frozen_with_the_door_hooks_and_maintenance_off() {
