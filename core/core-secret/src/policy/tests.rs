@@ -268,7 +268,7 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
     assert_eq!(ks.open_sealed_for_this_machine(&read, T, b"thing", &sealed).unwrap(), b"plain");
     // A capsule of another class than its purpose's is not written in the form that carries no class.
     for (by_role, declared) in [(CapsuleClass::BetweenYourMachines, years), (CapsuleClass::KeptForYears, years), (CapsuleClass::ToSomeoneElse, years)] {
-        assert_eq!(seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
     }
 }
 
@@ -305,8 +305,8 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
     ];
     for (read, why) in waits {
         let (role, years) = (CapsuleClass::KeptForYears, Some(CapsuleClass::KeptForYears));
-        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
-        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
+        assert_eq!(seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(why), "{why:?}");
+        let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
         assert!(refusal.word == words::SEAL_WAITS_FOR_POLICY && refusal.why.contains("vault.crypto_policy"), "a caller that cannot wait is told the key");
     }
     // The window is open in "kept for years" only: between machines today's list is still written, at epoch 2.
@@ -801,7 +801,7 @@ fn a_capsule_is_read_under_the_class_its_seal_wrote_it_under() {
     // the recipient's role and by what the purpose declares alike.
     let years = Some(CapsuleClass::KeptForYears);
     for (by_role, declared) in [(CapsuleClass::KeptForYears, None), (CapsuleClass::ToSomeoneElse, None), (CapsuleClass::BetweenYourMachines, years)] {
-        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared, protects: Protects::Payload }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
+        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: &[] }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
     }
     // Every purpose maps to the one class of the unstamped form, and a capsule between machines is read under it:
     // it opens where that class reads its point (A@1 at revision 3).

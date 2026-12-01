@@ -25,7 +25,6 @@
 //! capsule: it uses no public key, has no point for the policy, and is not registered.
 
 use crate::envelope::{Envelope, ReceivingKey};
-use crate::keystore::part_keys::handle_of;
 use crate::policy::{CapsuleClass, SealUnder};
 use crate::words;
 use core_base::fingerprint::{Id, Purpose};
@@ -79,20 +78,33 @@ pub enum StoredKind {
     InContainer,
 }
 
+/// A signed key record of the recipient, as the caller read it from the notion that holds key records (Machine,
+/// above Secret): the record's id, and the algorithm and the public bytes the record states. Secret cannot make
+/// such an id (it binds the vault, the recipient, the purpose and the generation); it takes one only for the part
+/// of the recipient's key whose algorithm and bytes the record states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandedKeyRecord<'a> {
+    pub id: Id,
+    pub algorithm: crate::AlgorithmId,
+    pub public: &'a [u8],
+}
+
 /// What a seal to a public key is told of its capsule besides the bytes: the class the recipient's role in its
 /// signed key record gives, what the purpose or a pack's declaration of the sealed format states
-/// ([`declared_class`]), and what the capsule protects.
+/// ([`declared_class`]), what the capsule protects, and the recipient's signed key records in force.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CapsuleContext {
+pub struct CapsuleContext<'a> {
     pub by_role: CapsuleClass,
     pub declared: Option<CapsuleClass>,
     pub protects: Protects,
+    /// The recipient's signed key records in force, as the caller read them; empty when it read none.
+    pub key_records: &'a [HandedKeyRecord<'a>],
 }
 
-impl CapsuleContext {
-    /// A capsule for a machine of the same Owner, under a purpose that declares no class.
-    pub const fn between_machines(protects: Protects) -> CapsuleContext {
-        CapsuleContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, protects }
+impl CapsuleContext<'static> {
+    /// A capsule for a machine of the same Owner, under a purpose that declares no class, with no key record handed in.
+    pub const fn between_machines(protects: Protects) -> CapsuleContext<'static> {
+        CapsuleContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, protects, key_records: &[] }
     }
 }
 
@@ -114,8 +126,9 @@ pub struct Registration {
     pub cipher: u16,
     /// The recipient's key, by its id.
     pub recipient: Id,
-    /// The key record of each part of the list, in the list's order: the handle under which the holder of the
-    /// private half finds it (`Keystore::part_key`).
+    /// The id of the recipient's signed key record of each part of the list, in the list's order, as the caller
+    /// of the seal handed them in ([`HandedKeyRecord`]). EMPTY when no record was handed for every part: "no
+    /// record handed" is its own case. It never holds a keystore's handle, which is no record's id.
     pub key_records: Vec<Id>,
     /// Where it lives: the purpose it is sealed for, and a digest of that purpose and of what it is bound to.
     pub purpose: String,
@@ -147,12 +160,16 @@ fn ids(list: &[crate::AlgorithmId]) -> Vec<u16> {
     list.iter().map(|algorithm| algorithm.0).collect()
 }
 
-/// Registers the capsule the one seal just made. `under` is what it was written under; the recipient's key records
-/// are those of `to`'s parts that the list names.
+/// Registers the capsule the one seal just made. `under` is what it was written under. The recipient's key records
+/// are the ids handed in with `context`, one for each part the list names: a record counts for a part only when it
+/// states that part's algorithm and the public bytes of `to`. Where a part has none, the registration holds none.
 pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: CapsuleClass, under: &SealUnder, to: &ReceivingKey, purpose: Purpose, binding: &[u8]) -> Registered {
     let list = leaf_crypto::parts_of(under.exchange).expect("the seal was written in an exchange whose parts are known");
     let parts = to.parts();
-    let key_record = |algorithm: &crate::AlgorithmId| parts.iter().find(|(id, _)| id == algorithm).map(|(id, public)| handle_of(*id, public).0);
+    let key_record = |algorithm: &crate::AlgorithmId| {
+        let (_, public) = parts.iter().find(|(id, _)| id == algorithm)?;
+        context.key_records.iter().find(|record| record.algorithm == *algorithm && record.public == &public[..]).map(|record| record.id)
+    };
     let id = capsule_id(&capsule);
     let (key, kind) = match context.protects {
         Protects::Key(key) => (key, StoredKind::KeyWrap),
@@ -168,7 +185,7 @@ pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: Capsu
         epoch: under.epoch,
         cipher: under.cipher.0,
         recipient: to.id(),
-        key_records: list.iter().filter_map(key_record).collect(),
+        key_records: list.iter().map(key_record).collect::<Option<Vec<Id>>>().unwrap_or_default(),
         purpose: purpose.as_str().to_string(),
         bound_to: Id::of(PURPOSE_CAPSULE_BOUND_TO, &[purpose.as_str().as_bytes(), binding]),
     };

@@ -54,7 +54,8 @@ fn every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registrati
         assert_eq!(registration.capsule, Id::of(PURPOSE_CAPSULE, &[capsule.as_bytes()]), "{door}");
         assert_eq!((registration.kind, registration.class, registration.purpose.as_str()), (*kind, *class, *purpose), "{door}");
         assert_eq!((&registration.list[..], registration.epoch, registration.cipher), (&[0x0301, 0x0302][..], 1, 0x0001), "{door}: its point and its payload cipher");
-        assert_eq!((registration.recipient, &registration.key_records), (to.id(), &records), "{door}: its recipient and key records");
+        assert_eq!(registration.recipient, to.id(), "{door}: its recipient");
+        assert!(registration.key_records.is_empty() && records.len() == 2, "{door}: no signed key record was handed in, and that is its own case: never the keystore's handle in an id's place");
         let key_of = if *kind == StoredKind::Payload { KeyCommitment(registration.capsule) } else { key.key_commitment() };
         assert_eq!(registration.key, key_of, "{door}: a wrap stands under its key, a payload under its own capsule");
         assert!(matches!(in_inventory(capsule, Some(registration)), Ok(InInventory::Registered(found)) if found == registration), "{door}");
@@ -149,6 +150,35 @@ fn a_capsule_made_before_the_inventory_is_read_as_made_before_and_opens_as_it_di
     let of_another_cipher = Registration { cipher: registration.cipher + 1, ..registration.clone() };
     for wrong in [&of_another, &of_another_point, &of_another_cipher] {
         assert_eq!(in_inventory(&stored, Some(wrong)).unwrap_err().word, words::REGISTRATION_OF_ANOTHER_CAPSULE);
+    }
+}
+
+/// The reading of the inventory's hand-in, HIGH: a registration's key records are the ids of the recipient's SIGNED
+/// key records, which the caller of the seal reads above Secret and hands in. A record counts only for the part
+/// whose algorithm and public bytes it states. Where a part has none, "no record handed" is registered as its own
+/// case: the list is empty, and no handle of a keystore stands in an id's place.
+#[test]
+fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_handle() {
+    let mut ks = Keystore::in_memory();
+    let to = ks.receiving_key().unwrap();
+    let policy = PolicyRead::never_changed();
+    let parts = to.parts();
+    let record_id = |name: &str| Id::of(PURPOSE_CAPSULE_BOUND_TO, &[name.as_bytes()]);
+    let handed: Vec<HandedKeyRecord> = parts.iter().zip(["the record of the first part", "the record of the second part"]).map(|((algorithm, public), name)| HandedKeyRecord { id: record_id(name), algorithm: *algorithm, public: &public[..] }).collect();
+    let registered = |records: &[HandedKeyRecord]| made(seal_for(&policy, &CapsuleContext { key_records: records, ..CapsuleContext::between_machines(Protects::Payload) }, &to, HAND_OVER, b"thing", b"plain")).1;
+    let handles: Vec<Id> = parts.iter().map(|(algorithm, public)| ks.part_key(*algorithm, public).expect("this keystore holds the part").0).collect();
+
+    // Every part's record handed in, in any order: their ids, in the list's order.
+    let in_the_lists_order = vec![handed[0].id, handed[1].id];
+    assert_eq!(registered(&handed).key_records, in_the_lists_order);
+    assert_eq!(registered(&[handed[1], handed[0]]).key_records, in_the_lists_order);
+    assert!(in_the_lists_order.iter().all(|id| !handles.contains(id)));
+    // None handed, one part's alone, or a record that states another key's bytes or another algorithm: none registered.
+    let other_bytes = vec![0x5a; handed[0].public.len()];
+    let of_another_key = HandedKeyRecord { public: &other_bytes, ..handed[0] };
+    let of_another_algorithm = HandedKeyRecord { algorithm: handed[1].algorithm, ..handed[0] };
+    for short in [&[][..], &handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]]] {
+        assert!(registered(short).key_records.is_empty(), "{short:?}");
     }
 }
 

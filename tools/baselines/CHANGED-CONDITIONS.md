@@ -100,3 +100,7 @@ Each test below proves the same promise at the door that hands to a port, with a
   one class its purpose maps to in this build, "between your machines" for every purpose, and no open takes a class
   from its caller (`Keystore::open_sealed_as` is gone). A purpose declared "kept for years" made such a capsule
   before; now its seal waits for the list form (the reading of the inventory's hand-in, HIGH on `keystore.rs`).
+- core-secret `every_door_that_seals_to_a_public_key_answers_the_capsule_with_its_registration`: a registration's
+  `key_records` are the ids of the recipient's signed key records that the seal's caller hands in; with none handed
+  the list is empty. It held the keystore's handles of the parts before, which are no record's id (the reading of
+  the inventory's hand-in, HIGH on `inventory.rs`).
