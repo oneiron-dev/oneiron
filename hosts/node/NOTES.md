@@ -1,6 +1,6 @@
 # host-node: notes of the base host (builder b26-host-1, core wave; builder p2-host-1, mail wave, Tue 1 Dec 2026)
 
-Three numbers: `cargo check -p host-node` after a warm one-line edit **0.27 s** | `cargo test -p host-node` **1.82 s** | **1,256** lines of Rust (592 without tests).
+Three numbers: `cargo check -p host-node` after a warm one-line edit **0.27 s** | `cargo test -p host-node` **1.82 s** | **1,268** lines of Rust (592 without tests).
 Measured with `JOBS=6 tools/crate_seconds.sh host-node` on the builders' host, other builders building beside it; the same edit costs `cargo check --workspace` 0.28 s. Twenty runs of the tests in a row: 20 of 20 green. The first run of this crate measured 0.20 s, 2.07 s and 594 lines.
 
 What this crate is: the one program that carries calls to the Gate (the design, chapter 2, "Ports the core declares and works
