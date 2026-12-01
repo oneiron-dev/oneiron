@@ -5,29 +5,12 @@
 use core_base::register::{Invariant, Life, Row as LifeRow};
 use serde::{Deserialize, Serialize};
 
-/// Whether a claim is still believed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BeliefState {
-    Believed,
-    Replaced,
-    Withdrawn,
-}
+pub use core_rows::memory::{ApprovalState, BeliefState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BeliefMove {
     Replace,
     Withdraw,
-}
-
-/// Whether a claim is approved. `Written` is the table's "(a claim is written)": the moment of
-/// birth, never stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ApprovalState {
-    Written,
-    Approved,
-    /// Read for review and not built on.
-    Proposed,
-    Rejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -359,6 +359,18 @@ fn a_reference_nobody_declares_is_refused() {
     put_together(&core(), &[d, notes()]).expect("it hears a kind another pack of the build declares");
 }
 
+/// A kind that says its rows go with the rows of another kind names a kind of the build, as `erased_with` does: a
+/// name nobody declares is refused at the build, and is not taken as a line that takes nothing with it.
+#[test]
+fn a_kind_that_goes_with_a_kind_nobody_declares_is_refused() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds[0].goes_with = vec![n("notes.nobody")];
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    d.kinds[0].goes_with = vec![n("notes.note")];
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d, notes()]).expect("it goes with a kind another pack of the build declares");
+}
+
 #[test]
 fn an_install_while_the_vault_runs_brings_values_not_keys() {
     let tables = put_together(&core(), &[mail(Version::new(1, 0, 0))]).expect("a build");

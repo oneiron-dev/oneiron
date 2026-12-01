@@ -52,13 +52,15 @@ mod check;
 mod hook;
 mod receipt;
 #[cfg(test)]
+mod place_tests;
+#[cfg(test)]
 mod tests;
 
 pub use call_key::KeptCall;
 pub(crate) use call_key::{find_call, request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
-pub(crate) use check::check_side_rows_over;
+pub(crate) use check::{Within, check_side_rows_over};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 
@@ -90,9 +92,11 @@ pub mod words {
     /// A signed act this machine made waits for a parent or a signer, or its frame set it aside,
     /// so it does not count, and its rule gave no word of its own: nothing of the plan lands.
     pub const ACT_NOT_COUNTED: Name = Name::new("gate.act_not_counted");
+    /// A pack's body put or deleted a row outside the place its act was judged at.
+    pub const OUTSIDE_THE_PLACE: Name = Name::new("gate.outside_the_place");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED]
+        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE]
     }
 }
 
