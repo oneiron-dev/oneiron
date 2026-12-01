@@ -1,7 +1,11 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.44 s | tests: 1.08 s | lines of Rust: 3,666
-(`tools/crate_seconds.sh core-vault` on the builders' host, 5 jobs, 1 Dec 2026, the second core wave; the whole workspace checks again in 2.69 s.)
+Check after a one-line edit: 0.25 s | tests: 0.67 s | lines of Rust: 3,755
+(`tools/crate_seconds.sh core-vault` on the builders' host, 5 jobs, 1 Dec 2026, the second core wave; the whole workspace checks again in 2.72 s.)
+
+## Second core wave (1 Dec 2026): the third mend of card T23, one point per line
+
+cw2p3-v1 | FAULT | light | Storing an act cloned the whole of it, payload included, to wrap it for the stored form (`log::append`, `log::act_row_body`, `stored::opt`). A borrowing wrapper (`stored::RowOf`) writes the same bytes.
 
 ## Second core wave (1 Dec 2026): the mend after the second reading of card T23, one point per line
 

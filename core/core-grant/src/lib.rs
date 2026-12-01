@@ -43,6 +43,8 @@ mod types;
 mod tests;
 #[cfg(test)]
 mod tests_second;
+#[cfg(test)]
+mod tests_merged;
 
 pub use fold::{
     ACT_KINDS, GrantPart, Handed, ProvedBy, SignerProves, act_kinds, chain_to_owner, default_grants_digest, fold_act, fold_act_handed, fold_act_proved, grants_of_holder, lapse_due, pack_give,

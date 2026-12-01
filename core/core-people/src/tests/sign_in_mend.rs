@@ -12,39 +12,91 @@ fn t23_put_out_and_admitted_again_the_machines_word_proves_nobody() {
     let here = v.signed_in_here();
     let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
     let power = v.with_power();
-    v.fold(&hh, remove(member), &power).unwrap();
+    let put_out = v.fold(&hh, remove(member), &power).unwrap();
     assert_eq!(v.part.account_of(&member), None, "the bound account ends with the put-out");
     // Back in with no new accept and no new yes for an account (the signed admission knows no
     // move from out to in today; the part's own `admit` is the value that lets a person back in).
     v.part.admit(member, PersonKind::Human);
     assert!(v.part.is_in(&member));
-    let hers = v.act_for(&hh, member, vec![accept.id()]);
-    assert_eq!(proves(&v, &hers, &Ancestry::of([&accept, &hers]), Some(machine("here"))), None);
+    // An act written after she is back in: it had seen the accept and the put-out.
+    let hers = v.act_for(&hh, member, vec![accept.id(), put_out.id()]);
+    assert_eq!(proves(&v, &hers, &Ancestry::of([&accept, &put_out, &hers]), Some(machine("here"))), None);
 }
 
+/// Card T2, the relation the right way round: a proved put-out reaches every act IT had not seen
+/// (an act of its moment, an act written after it) and leaves an act it had seen with the person.
+/// The answer for each act is one, whichever of the act and the put-out a machine met first.
 #[test]
 fn t23_a_put_out_reaches_an_act_made_for_the_person_that_had_not_seen_it() {
     let (mut v, hh, id) = hosted_with_account_invitation();
     let here = v.signed_in_here();
     let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
-    // On another machine the member is put out. The machine that signs people in had not seen it
-    // and signs an act for her; the fold meets her act first, the put-out held proved by the Gate.
-    let hers = v.act_for(&hh, member, vec![accept.id()]);
-    let put_out = v.w.sign_after(&hh, remove(member), vec![accept.id()], 30);
+    // The machine that signs people in signs an act for her. The Owner, who had seen it, puts her
+    // out. Of the same moment, on a machine that had not seen the put-out, a second act for her;
+    // and a third written after the put-out.
+    let seen_by_the_end = v.act_for(&hh, member, vec![accept.id()]);
+    let put_out = v.w.sign_after(&hh, remove(member), vec![seen_by_the_end.id()], 30);
+    let same_moment = v.act_for(&hh, member, vec![accept.id()]);
     let after = v.act_for(&hh, member, vec![put_out.id()]);
-    let ancestry = Ancestry::of([&accept, &hers, &put_out, &after]);
+    let ancestry = Ancestry::of([&accept, &seen_by_the_end, &put_out, &same_moment, &after]);
     let ends = [put_out.id()];
     let answer = |act: &SignedAct, ends| {
-        let seen = SignerSeen::of(&v.part, &act.body, &ancestry).signing_people_in(Some(machine("here"))).put_out_by(ends);
+        let seen = SignerSeen::of(&v.part, &act.body, &ancestry).signing_people_in(Some(machine("here"))).put_out_by(act.id(), ends);
         whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person)
     };
-    assert_eq!(answer(&hers, &[]), Some(member), "with no put-out proved her act is hers");
-    assert_eq!(answer(&hers, &ends), None, "the put-out reaches the act that had not seen it");
-    // An act written after the put-out is judged where the put-out is folded: she is out there.
-    assert_eq!(answer(&after, &ends), Some(member));
+    for act in [&seen_by_the_end, &same_moment, &after] {
+        assert_eq!(answer(act, &[]), Some(member), "with no put-out proved the act is hers");
+    }
+    assert_eq!(answer(&seen_by_the_end, &ends), Some(member), "the put-out had seen this act: it stays hers");
+    assert_eq!(answer(&same_moment, &ends), None, "the put-out reaches the act of its moment");
+    assert_eq!(answer(&after, &ends), None, "and every act written after it");
+    // Folded, the put-out gives the same answer for an act written after it.
     let power = v.with_power();
     fold_act(&mut v.part, &put_out, &power).unwrap();
     assert_eq!(proves(&v, &after, &ancestry, Some(machine("here"))), None);
+}
+
+/// Card T2, "only a new give that has the end among its ancestors starts the power again": a
+/// put-out the binding of the account had itself seen ended an earlier standing, not this one.
+#[test]
+fn t23_a_put_out_the_binding_had_seen_does_not_end_the_new_binding() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let person = account_accept(&v, id).1.person;
+    let earlier = v.w.sign_after(&hh, remove(person), vec![], 15);
+    v.w.after = vec![earlier.id()];
+    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
+    let hers = v.act_for(&hh, member, vec![accept.id()]);
+    let ancestry = Ancestry::of([&earlier, &accept, &hers]);
+    let ends = [earlier.id()];
+    let seen = SignerSeen::of(&v.part, &hers.body, &ancestry).signing_people_in(Some(machine("here"))).put_out_by(hers.id(), &ends);
+    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person), Some(member));
+}
+
+/// Card T23, "an invitation to be an Owner asks for a key", People's fact for it: whether a person
+/// held a key of their own as an act knew it. A removal the act had not seen changes nothing, in
+/// whichever order the fold meets the two; a removal the act had seen ends the key for it.
+#[test]
+fn t23_a_key_held_as_an_act_knew_it_is_one_answer_beside_the_keys_removal() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
+    assert!(!v.part.held_a_key(&member, |_| true), "she holds no key yet");
+    let h = v.handed();
+    let (kh, key) = v.enrol(&hh, member, KeyClass::Device, &h).unwrap();
+    assert!(!v.part.held_a_key(&member, |_| true), "a key our host enrolled is not hers before her own binding (PE-6)");
+    let bound = v.fold(&kh, bind_own_key(&v.part, member, key).unwrap(), &h).unwrap();
+    let before_the_removal = v.part.clone();
+    let removed = v.fold(&kh, remove_key(&v.part, member, key).unwrap(), &h).unwrap();
+    // An act that had seen the binding and not the removal, on a part that has folded the removal
+    // and on one that has not.
+    let saw_the_binding = |act: &core_vault::ActId| *act == bound.id();
+    for part in [&before_the_removal, &v.part] {
+        assert!(part.held_a_key(&member, saw_the_binding));
+        assert!(!part.held_a_key(&member, |_| false), "an act that had not seen the binding");
+    }
+    assert!(!v.part.held_a_key(&member, |act| *act == bound.id() || *act == removed.id()), "an act that had seen the removal");
+    assert!(!v.part.held_a_key(&v.first, |_| true), "a key is its own person's");
 }
 
 #[test]

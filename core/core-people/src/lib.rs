@@ -325,6 +325,20 @@ impl PeoplePart {
     pub fn key_bound_by(&self, key: &PublicKey) -> Option<ActId> {
         self.bound_acts.get(key).copied()
     }
+    /// Whether `person` held a key of their own as an act knew it (card T23, "an invitation to be
+    /// an Owner asks for a key"): a key bound to them by an act the act had seen (`knows`), with
+    /// no end of that key's standing among the acts it had seen. It reads the roster's memory and
+    /// never the keys as folded so far, so the answer is one whichever of the act and a removal of
+    /// its moment the fold meets first. A key no act of the log bound (a part read from the rows
+    /// of one machine) counts while it is bound.
+    pub fn held_a_key(&self, person: &PersonId, knows: impl Fn(&ActId) -> bool) -> bool {
+        let theirs = |key: &&PublicKey| self.keys.get(*key) == Some(person) || self.roster.get(*key).is_some_and(|r| r.person == *person);
+        self.keys.keys().chain(self.roster.keys()).filter(theirs).any(|key| {
+            let bound = self.bound_acts.get(key).map_or(self.keys.contains_key(key), &knows);
+            bound && self.key_standing_acts(key).1.is_none_or(|end| !knows(&end))
+        })
+    }
+
     /// Card T2's form of VA-11 for a person's key, for a fold that has proved the ends first: the
     /// key's start is among the act's ancestors, and the end of its standing, if one is held
     /// here, had seen the act. An end reaches every act it had not seen, whichever sorts first.

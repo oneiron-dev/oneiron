@@ -137,18 +137,27 @@ pub mod stored {
         signature: Signature,
     }
 
-    /// One act as the whole body of a row.
+    /// One act as the whole body of a row, as it is read back.
     #[derive(Serialize, Deserialize)]
     #[serde(transparent)]
     pub(crate) struct Row(#[serde(with = "Act")] pub(crate) SignedAct);
 
+    /// The same body to write, from a borrowed act: storing an act copies none of it.
+    pub(crate) struct RowOf<'a>(pub(crate) &'a SignedAct);
+
+    impl Serialize for RowOf<'_> {
+        fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            Act::serialize(self.0, to)
+        }
+    }
+
     /// The same form for a field that holds an act or none.
     pub mod opt {
-        use super::{Row, SignedAct};
+        use super::{Row, RowOf, SignedAct};
         use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
         pub fn serialize<S: Serializer>(act: &Option<SignedAct>, to: S) -> Result<S::Ok, S::Error> {
-            act.clone().map(Row).serialize(to)
+            act.as_ref().map(RowOf).serialize(to)
         }
         pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<SignedAct>, D::Error> {
             Ok(Option::<Row>::deserialize(from)?.map(|row| row.0))
