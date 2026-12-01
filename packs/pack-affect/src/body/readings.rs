@@ -96,8 +96,8 @@ pub fn tag_read(core: &dyn CoreCalls, turns: &[RowKey]) -> Result<Vec<(RowKey, R
         .turns
         .into_iter()
         .filter_map(|t| {
-            let vad: Vad = t.observation.mood.reading().filter(|v| out_of_range(v).is_none())?;
-            Some((t.turn, Reading { vad, stale: t.state == Freshness::Stale }))
+            let (vad, carried): (Vad, bool) = t.observation.mood.reading().filter(|(v, _)| out_of_range(v).is_none())?;
+            Some((t.turn, Reading { vad, stale: carried || t.state == Freshness::Stale }))
         })
         .collect())
 }

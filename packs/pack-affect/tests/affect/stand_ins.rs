@@ -90,10 +90,10 @@ fn answer<T: Serialize>(out: &T, batch: Batch) -> Result<Answer, Refusal> {
 fn observation(vad: Vad) -> Observation {
     let zero = Id::of(core_pack_api::base::fingerprint::Purpose::new("tag.stand_in"), &[b"none"]);
     Observation {
-        envelope: Envelope { input_hash: zero, text_hash: zero, reading: Reading::First, made_by: MadeBy::Held, model: "stand-in".into(), stack: None, labels_hash: zero },
+        envelope: Envelope { input_hash: zero, text_hash: None, reading: Reading::First, made_by: MadeBy::Held, model: "stand-in".into(), stack: None, labels_hash: zero },
         mentions: Vec::new(),
         relations: None,
-        mood: Mood::Whole(vad),
+        mood: Mood { whole: Some(vad), carried: false, parts: Vec::new() },
         context_links: Vec::new(),
         speaker_links: Vec::new(),
         observed_at: core_pack_api::rows::scope::Moment(0),

@@ -12,10 +12,10 @@
 | # | sentence | state | test or need |
 |---|---|---|---|
 | 1 | approve a claim with two evidence turns: one live rating, mean and count 2, both turns among its sources, no ask | NOT PASSED | AFFECT-N1 (an approval of a claim of another pack's kind is not heard), AFFECT-N2 (a claim's sources cannot be read) |
-| 2 | a new reading makes generation 2, supersedes 1; `affect.read` answers 2 with its age, writes nothing | NOT PASSED | AFFECT-N2, AFFECT-N3 (= G205: the rows written from a source). The generations are a property: `a_new_rating_supersedes_and_the_same_one_writes_nothing` |
+| 2 | a new reading makes generation 2, supersedes 1; `affect.read` answers 2 with its age, writes nothing | NOT PASSED | AFFECT-N2, AFFECT-N3 (= G205: the rows written from a source), C-2 (a heard row of another pack's plain table is not told yet, `shared/core/07`). The generations are a property: `a_new_rating_supersedes_and_the_same_one_writes_nothing` |
 | 3 | close, reopen, tick: a claim armed before the close is rated once; paid twice, the same generation | NOT PASSED | AFFECT-N1, AFFECT-N2 |
 | 4 | an evidence turn a reader of the claim may not read is not in the mean; a reader who may not read the claim gets nothing | NOT PASSED | AFFECT-N2 (and the same need answering only sources every reader of the claim reads, FIX 9553/11251) |
-| 5 | erase one evidence turn: rated again from the other; erase both or the claim: no row of `affect.claim_vad` or `affect.processed` names it | NOT PASSED | AFFECT-N2, AFFECT-N3. The half of `affect.processed` PASSES: `erase_the_claim_and_no_row_of_affect_processed_names_it` |
+| 5 | erase one evidence turn: rated again from the other; erase both or the claim: no row of `affect.claim_vad` or `affect.processed` names it | NOT PASSED | AFFECT-N2, AFFECT-N3, C-2. The half of `affect.processed` PASSES: `erase_the_claim_and_no_row_of_affect_processed_names_it` |
 | 6 | `affect.coping.record` writes one claim about the person; `.update` supersedes it with the count raised; below `affect.coping.cold_start` the lookup also offers the six general ways | PASSED against test packs in the place of tagging and talk | `coping_record_with_two_turns_writes_one_claim_about_the_person`, `coping_update_supersedes_the_claim_with_the_count_raised`, `with_fewer_outcomes_than_the_cold_start_count_the_lookup_also_offers_the_six_general_ways` |
 | 7 | `affect.state.derive` writes one state for a person with readings and none without; `affect.state.get` hides it from a reader of not every source | NOT PASSED | NAMES[talk] (who spoke a turn; the days a person spoke) and the tasks' completion; not declared in this build |
 | 8 | the four losses: no money, outside request or secret; a batch touching a core row, a Grant or a confidence is refused; it deletes only its own rows | PART | the declared half PASSES: `the_declaration_names_no_money_no_outside_request_and_no_secret`; the only deletes are of keys of its own tables (`affect.annotate.remove`, `affect.rate.pay`'s clearing); no test yet makes the Gate refuse a batch of this pack |
@@ -26,7 +26,10 @@ The four every pack owes, through the base host: `installed_and_used_with_no_ste
 
 Test packs: `tests/affect/stand_ins.rs` holds a pack `talk` (a turn is a RECORD of Memory's, kind `talk.turn`; a
 person an entity) and a pack `tag` (one observation per turn, read by the readers of the turn, answered by `tag.read`
-in exactly the published form of `shared/names/tagging.md`). A pack's body is shown Memory's rows and its own tables
+in exactly the published form of `shared/names/tagging.md`, forms as of tagging's commit 76815538: `Mood { whole,
+carried, parts }`, a carried mood read as stale). The stand-in keeps the observation as the names file publishes it
+today (a plain table of `tag`); affect reads it only through `tag.read`, so tagging's move of the kind to a derived
+Record of Memory's changes the stand-in alone. A pack's body is shown Memory's rows and its own tables
 only, so a turn another pack reads must be a row of Memory's: one line for `talk`'s builder.
 
 ## The table of old lines

@@ -1,5 +1,6 @@
 //! The forms of `tag.read`, spelt again EXACTLY from the published names file of the pack `tag`
-//! (`shared/names/tagging.md`, names commit 68efccbf): a pack's crate cannot name another pack's crate.
+//! (`shared/names/tagging.md`, names commit 68efccbf, forms as of its commit 76815538): a pack's crate cannot name
+//! another pack's crate.
 //! NAMES[tagging]: postcard, fields in the order written there. Only `tag.read` is called; no other form of
 //! an observation is defined here, and nothing of it is stored by this pack: only its mood is read.
 
@@ -46,7 +47,7 @@ pub struct Observation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub input_hash: Id,
-    pub text_hash: Id,
+    pub text_hash: Option<Id>,
     pub reading: Reading,
     pub made_by: MadeBy,
     pub model: String,
@@ -90,11 +91,13 @@ pub struct Relation {
     pub confidence: f32,
 }
 
+/// `whole`: the mood of the whole turn; `carried`: `whole` is the EARLIER observation's (read it as stale);
+/// `parts`: the windows' own moods.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Mood {
-    None,
-    Whole(Vad),
-    Parts(Vec<MoodPart>),
+pub struct Mood {
+    pub whole: Option<Vad>,
+    pub carried: bool,
+    pub parts: Vec<MoodPart>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,12 +133,12 @@ pub struct SpeakerLink {
 }
 
 impl Mood {
-    /// The turn's one reading: the whole turn's, or the mean of its parts; `None` when the tagger read no mood.
-    pub fn reading(&self) -> Option<Vad> {
-        match self {
-            Mood::None => None,
-            Mood::Whole(vad) => Some(*vad),
-            Mood::Parts(parts) => crate::sums::mean(&parts.iter().map(|p| p.vad).collect::<Vec<_>>()),
+    /// The turn's one reading and whether it is stale: the whole turn's (stale when carried from the earlier
+    /// observation), else the mean of its windows; `None` when the tagger read no mood.
+    pub fn reading(&self) -> Option<(Vad, bool)> {
+        match self.whole {
+            Some(vad) => Some((vad, self.carried)),
+            None => crate::sums::mean(&self.parts.iter().map(|p| p.vad).collect::<Vec<_>>()).map(|vad| (vad, false)),
         }
     }
 }
