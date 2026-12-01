@@ -1,11 +1,11 @@
 # The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build
 
-- Lines of Rust: about 3,090 code (of them about 200 the three signature files of the contract check and the plan,
-  whose bodies are ported on another branch) and about 1,590 tests (730 beside the code, 860 through the base host);
-  4,680 in all. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
+- Lines of Rust: about 3,150 code (of them about 200 the three signature files of the contract check and the plan,
+  whose bodies are ported on another branch) and about 1,710 tests (720 beside the code, 990 through the base host);
+  4,830 in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
 - `cargo check -p pack-merge-queue` after a one-line edit: 0.49 to 0.56 s (three runs of `tools/crate_seconds.sh`
-  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build, 49 tests, about 5 s of running.
+  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build (49 tests; 2.7 to 6.5 s of running by `tools/test_change.py`).
   The first check with the outside crate `similar` 2.7.0: 1.8 s; the first build of the tests with it: 9.7 s.
 - Files opened outside the crate: about 75 (the guide and the rules, the brief and four other briefs, three
   published names files, the core's news pages, two landed packs and the example packs, the files of
