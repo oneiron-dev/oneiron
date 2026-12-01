@@ -4,13 +4,14 @@
 Usage (on the measuring machine, inside nothing else's build):
     python3 -I tools/price_cut.py <workspace dir> <changes_core_sets.tsv> <out json>
         [--cargo PATH] [--check-runs 3] [--test-runs-top 3] [--cold-runs 3] [--pack-runs 3]
-        [--skip-tests] [--sets-limit N] [--pack-probes "store grant memory gate ..."] [--online]
+        [--skip-tests] [--sets-limit N] [--pack-probes "store grant memory gate ..."] [--online] [--every-dependent]
 
 The change sets are `tools/timing/changes_core_sets.tsv`: the 118 real changes of the fortnight 14 to 28 Nov 2026
 that touched the core, each placed on the crates of this cut (a set is a list of crates without the `core-` prefix).
 A timing edit goes to the root file of each crate of the set (`<crate folder>/src/lib.rs`): one private const with a
-new name. Nothing else names the crates: the members and their graph are read from `cargo metadata`, the pack is the
-first member whose manifest says `layer = "pack"`. CARGO_BUILD_JOBS is removed from the environment (cargo uses
+new name. Nothing else names the crates: the members and their graph are read from `cargo metadata`, a pack is a
+member whose manifest says `layer = "pack"`, and "the pack" of pack_check and pack_test_own is the first canary pack by
+name (the first pack by name when no canary is named), so that the figure stays one pack's as packs are added. CARGO_BUILD_JOBS is removed from the environment (cargo uses
 every thread); every cargo command runs with --offline unless --online is given. Wall seconds, time.monotonic().
 
 Measures, in this order:
@@ -24,9 +25,13 @@ Measures, in this order:
                    each crate of --pack-probes (once each), with the crates checked again
   pack_test_own    cargo test -p <pack> after an edit in the pack (median of --pack-runs)
   test_sets        after one untimed cargo test --workspace (its counts are recorded): for every set, the same kind
-                   of edit, then cargo test -p <each edited crate and every member that depends on it, directly or
-                   not, by normal or dev dependency> (build and run together); median of --test-runs-top for the
-                   sets of one crate that are changed most, once for every other set
+                   of edit, then cargo test -p <the members `tools/test_change.py` runs for that change: each edited
+                   crate and every member that depends on it, directly or not, by normal or dev dependency, and of
+                   the packs only the canaries of the root manifest> (build and run together); median of
+                   --test-runs-top for the sets of one crate that are changed most, once for every other set
+  test_sets_every_dependent   only with --every-dependent: the old reading as well, where a set reaches every pack
+                   that depends on it. A set that reaches the same members under both readings is measured once
+                   and its figure stands in both (`measured_once`)
 Edits accumulate during the run (so no earlier edit is re-checked by a later set) and every edited file is put
 back byte for byte, with its old modification time, at the end (also on an interrupt). It records uptime before and
 after each phase, the CPU model, nproc and versions.
@@ -42,6 +47,9 @@ import statistics
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_change import graph_of, tests_reached  # noqa: E402  (the one place of the rule: what a change's tests reach)
 
 TOP_SETS = ["gate", "gate-read", "gate-bodies", "grant", "scope", "setting", "replica", "memory", "run", "secret", "store"]
 PACK_PROBES = "store grant memory gate gate-read gate-bodies scope rows"
@@ -157,7 +165,7 @@ def parse_timings(ws):
 def main(argv):
     a = argv[1:]
     opts = {"--cargo": "cargo", "--check-runs": "3", "--test-runs-top": "3", "--cold-runs": "3", "--pack-runs": "3", "--sets-limit": "0", "--pack-probes": PACK_PROBES}
-    flags = {"--skip-tests": False, "--online": False}
+    flags = {"--skip-tests": False, "--online": False, "--every-dependent": False}
     pos = []
     i = 0
     while i < len(a):
@@ -232,16 +240,8 @@ def main(argv):
         "all_deps": anydep,
     }
 
-    def reach_up(start):
-        seen = set(start)
-        changed = True
-        while changed:
-            changed = False
-            for n in names:
-                if n not in seen and any(d in seen for d in anydep[n]):
-                    seen.add(n)
-                    changed = True
-        return sorted(seen)
+    layers, deps, _folders, canaries = graph_of(md)
+    res["canary_packs"] = sorted(canaries)
 
     # ---- the sets
     sets = []
@@ -270,7 +270,7 @@ def main(argv):
     packs = [n for n in names if ((pkgs[n].get("metadata") or {}).get("order") or {}).get("layer") == "pack"]
     if not packs:
         raise SystemExit("no member says layer = \"pack\" in [package.metadata.order]")
-    pack_pkg = packs[0]
+    pack_pkg = min(canaries, default=packs[0])
     pack_file = crate_of(pack_pkg)["edit_file"]
     res["pack"] = pack_pkg
 
@@ -353,22 +353,32 @@ def main(argv):
                 r, _ = R.run(["test", "-p", pack_pkg], f"pack test own {k + 1}")
                 runs.append(r)
             res["pack_test_own"] = {"runs": runs, "median_seconds": median([x["seconds"] for x in runs])}
-            ts = []
-            for setname, changes in sets:
-                pk = set_packages(setname)
-                reach = reach_up(pk)
-                nrun = test_top if ("," not in setname and setname in TOP_SETS) else 1
-                runs = []
-                for k in range(nrun):
-                    edit_set(setname)
-                    args = ["test"]
-                    for n in reach:
-                        args += ["-p", n]
-                    r, _ = R.run(args, f"test {setname} {k + 1}")
-                    runs.append(r)
-                ts.append({"set": setname, "changes": changes, "packages": pk, "reachable": reach, "runs": runs,
-                           "median_seconds": median([x["seconds"] for x in runs])})
-            res["test_sets"] = ts
+
+            def measure_test_sets(every_dependent):
+                ts = []
+                for setname, changes in sets:
+                    pk = set_packages(setname)
+                    reach = tests_reached(pk, deps, layers, canaries, every_dependent)
+                    same = [s for s in res.get("test_sets", []) if s["set"] == setname and s["reachable"] == reach]
+                    if same:
+                        ts.append(dict(same[0], measured_once=True))
+                        continue
+                    nrun = test_top if ("," not in setname and setname in TOP_SETS) else 1
+                    runs = []
+                    for k in range(nrun):
+                        edit_set(setname)
+                        args = ["test"]
+                        for n in reach:
+                            args += ["-p", n]
+                        r, _ = R.run(args, f"test {setname} {k + 1}" + (" every dependent" if every_dependent else ""))
+                        runs.append(r)
+                    ts.append({"set": setname, "changes": changes, "packages": pk, "reachable": reach, "runs": runs,
+                               "median_seconds": median([x["seconds"] for x in runs])})
+                return ts
+
+            res["test_sets"] = measure_test_sets(False)
+            if flags["--every-dependent"]:
+                res["test_sets_every_dependent"] = measure_test_sets(True)
     finally:
         E.restore()
         res["uptime"]["end"] = uptime()
