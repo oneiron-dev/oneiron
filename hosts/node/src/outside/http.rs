@@ -163,7 +163,7 @@ impl OutsidePort for HttpPort {
         }
     }
 
-    fn look_up(&self, act: Id) -> LookUp {
+    fn look_up(&self, act: Id, _request: &[u8]) -> LookUp {
         let sent_to = self.sent_to.lock().unwrap_or_else(PoisonError::into_inner).get(&act).cloned();
         let asked = sent_to.and_then(|name| self.network.leads_to.get(&name).and_then(|r| Some((r.address, r.look_up.clone()?, name))));
         let Some((address, path, name)) = asked else { return LookUp::CannotTell };
