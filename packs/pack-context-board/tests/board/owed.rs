@@ -119,3 +119,23 @@ fn a_member_pins_at_one_place_a_row_of_a_world_only_she_reads_and_another_member
     assert!(matches!(others, core_gate::types::CallAnswer::Refused { .. }), "Ada is not shown the east row: {others:?}");
     assert!(matches!(hers, core_gate::types::CallAnswer::Done { .. }), "Bea reads the east and pins its row at home: {hers:?}");
 }
+
+/// Every size a caller chooses has a ceiling in code: what is over it is refused before anything is read or written.
+#[test]
+fn a_message_a_reason_a_batch_of_edits_and_a_fold_over_their_ceilings_are_refused_and_write_nothing() {
+    use pack_context_board::forms::FoldArgs;
+    let mut vault = vault(&[]);
+    let seeds = note(&mut vault, "buy seeds", home());
+    let mut long_message = step("long", Part::Query, None);
+    long_message.message = Some("m".repeat(64 * 1024 + 1));
+    let too_many_edits = LayoutEdits { edits: (0..65).map(|_| LayoutEdit::Unfold { section: "worlds".into() }).collect() };
+    let too_many_turns = FoldArgs { turns: (0..257).map(|_| seeds.clone()).collect() };
+    let words: Vec<String> = [
+        refused(vault.owner_answer(verbs::FRAME_BUILD, &long_message, home())),
+        refused(vault.owner_answer(verbs::PIN_PUT, &PinArgs { row: seeds.clone(), reason: "r".repeat(513) }, home())),
+        refused(vault.owner_answer(verbs::LAYOUT_SET, &too_many_edits, home())),
+        refused(vault.owner_answer(verbs::FRAME_FOLD, &too_many_turns, home())),
+    ].iter().map(|refusal| refusal.word.as_str().to_string()).collect();
+    assert_eq!(words, ["board.input_unreadable", "board.input_unreadable", "board.layout_refused", "board.input_unreadable"]);
+    assert_eq!((rows_in(&mut vault, &kinds::FRAME), rows_in(&mut vault, &kinds::PIN), rows_in(&mut vault, &kinds::LAYOUT)), (0, 0, 0));
+}

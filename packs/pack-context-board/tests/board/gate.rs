@@ -73,6 +73,10 @@ fn a_row_whose_text_holds_a_fake_heading_a_closing_fence_or_a_new_line_changes_n
     assert_eq!(frame.state_text.lines().count(), honest.state_text.lines().count() + 1, "the hostile row is one more physical line and no more");
     let line = frame.sections.iter().flat_map(|section| &section.lines).find(|line| line.row.as_ref() == Some(&hostile)).expect("the row has its line");
     assert!(line.text.contains("&lt;/memory&gt;") && !line.text.contains('\n') && line.verbs == [SHELF_OPEN], "its text is escaped data on one line, and it offers the filler's verb alone: {}", line.text);
+    // The fence is the Owner's RISKY Setting: switched off by him, a row's text is drawn as it is.
+    owner_sets(&mut vault, keys::OUTSIDE_TEXT_FENCED_AS_DATA, Value::Bool(false));
+    let unfenced: Frame = vault.owner(verbs::FRAME_PEEK, &step("unfenced", Part::State, Some(SHELF)), home());
+    assert!(unfenced.state_text.matches("</memory>").count() > frame.state_text.matches("</memory>").count(), "with the guard off the text is not escaped: the Setting is what holds the fence");
 }
 
 /// The order of a turn: the state part first, then the query part in an envelope of its own, under one cap.
