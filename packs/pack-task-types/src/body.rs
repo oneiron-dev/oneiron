@@ -381,10 +381,16 @@ fn read_version(number: u64, row: &Row, fork: bool) -> Option<Tree> {
     Some(tree)
 }
 
-/// The fork a place belongs to: the narrowest place that holds it and holds a fork's rows. Read from the rows'
-/// places alone.
+/// The places that hold a fork's rows, each once. Read from the rows' places alone: no row is decoded.
+fn fork_places(view: &dyn View) -> Vec<Place> {
+    let mut places: Vec<Place> = view.scan(&kinds::TREE, b"p").into_iter().map(|(_, row)| row.place).collect();
+    places.dedup();
+    places
+}
+
+/// The fork a place belongs to: the narrowest place that holds it and holds a fork's rows.
 fn fork_holding(view: &dyn View, place: &Place) -> Option<Place> {
-    view.scan(&kinds::TREE, b"p").into_iter().map(|(_, row)| row.place).filter(|at| place.is_inside(at)).reduce(|a, b| if b.is_inside(&a) { b } else { a })
+    fork_places(view).into_iter().filter(|at| place.is_inside(at)).reduce(|a, b| if b.is_inside(&a) { b } else { a })
 }
 
 /// The tree in force at a place: the newest version of the fork the place belongs to, else the newest version of
@@ -441,11 +447,12 @@ fn pin_in_force(view: &dyn View, cx: &ActContext, placed: &RowKey, lifted_now: O
 /// holds the place, else the vault's) stands before one made in the other tree, whatever their numbers: a fork's
 /// versions and the vault's are two countings. Then the highest version, the later stamp, the key.
 fn newest_judgment(view: &dyn View, cx: &ActContext, placed: &RowKey) -> Option<Placed> {
+    let forks = fork_places(view);
     placement_rows(view, cx, placed, b"/judged/")
         .into_iter()
         .filter_map(|(end, row, p)| {
             let stamp = p.type_ref.filter(|_| p.by != PlacedBy::Pin)?;
-            let of_its_tree = p.forked == fork_holding(view, &row.place).is_some();
+            let of_its_tree = p.forked == forks.iter().any(|at| row.place.is_inside(at));
             Some(((of_its_tree, stamp.version, row.stamp.when, end), placed_of(stamp, p.forked, p.by)))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
