@@ -256,7 +256,7 @@ impl CompiledBody for Body {
 // The host: a folder, `open`, and a call the Owner's key proves
 // ---------------------------------------------------------------------------------------------
 
-fn at(ms: u64) -> Times {
+pub(crate) fn at(ms: u64) -> Times {
     Times { recording: Moment(ms), authority: Moment(ms) }
 }
 
@@ -283,7 +283,7 @@ fn open(dir: &tempfile::TempDir, t: Times, ports: Ports) -> Gate {
 }
 
 /// One call by the Owner: the Gate's challenge signed through the door a host has.
-fn call_framed(gate: &mut Gate, name: &str, verb: &Name, mut frame: ActInput, place: Place, t: Times) -> CallAnswer {
+pub(crate) fn call_framed(gate: &mut Gate, name: &str, verb: &Name, mut frame: ActInput, place: Place, t: Times) -> CallAnswer {
     let call = CallId::of(&[name.as_bytes()]);
     if gate.tables.verbs.get(verb).is_some_and(|e| e.decl.place == core_pack_api::PlaceFrom::Input) {
         frame.place = Some(place);
@@ -292,12 +292,12 @@ fn call_framed(gate: &mut Gate, name: &str, verb: &Name, mut frame: ActInput, pl
     gate.call(CallReq { call, verb: verb.clone(), input: frame.encode(), presented, for_whom: None, place }, t)
 }
 
-fn call<T: Serialize>(gate: &mut Gate, name: &str, verb: &str, form: &T, place: Place, t: Times) -> CallAnswer {
+pub(crate) fn call<T: Serialize>(gate: &mut Gate, name: &str, verb: &str, form: &T, place: Place, t: Times) -> CallAnswer {
     let args = postcard::to_allocvec(form).expect("a test value encodes");
     call_framed(gate, name, &Name::parse(verb).expect("a verb name"), ActInput { args, ..ActInput::default() }, place, t)
 }
 
-fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+pub(crate) fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
     match answer {
         CallAnswer::Done { output, receipt } => (output, receipt),
         other => panic!("the act was not applied: {other:?}"),

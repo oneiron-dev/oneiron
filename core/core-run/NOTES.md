@@ -508,7 +508,8 @@ parts of `crates/oneiron/src/run_tree/ask_wait.rs` and `signal.rs` were read for
 run-23 | TABLE-GAP | medium | Read coverage counts bytes of one row only. "Items of a set in key order" needs the view to witness an item's number in the set as it was listed; a served entry does not carry it.
 run-24 | CROSS-NOTION | heavy | `wake` keeps the worker that parked the try; the Gate asks `after_restart` at every tick, so a try woken after a reopen was taken for an earlier boot's. `wake_held_by` mends it on Run's side; the Gate's two calls of `wake` still have to move (`TRIAL[join-run-24]`).
 run-18 | TYPE-GAP | light | Resolved in the core wave: a job's declaration can say that money may leave for it, and the claim of a due row reads it there; the mark in `paid.rs` is gone.
-run-25 | CROSS-NOTION | medium | `DueStart.paid` is still filled by the Gate; the claim reads the job's declaration as well. A job declared paid is refused `run.hold_not_held` until the Gate's tick takes its hold (`TRIAL[join-run-25]`).
+run-25 | CROSS-NOTION | medium | Resolved in the mail wave: `DueStart.paid` is gone and the claim reads the job's declaration alone (`JobDecl.paid`); the Gate's tick takes the hold of a job declared paid before the claim (`TRIAL[join-run-25]` is out).
+run-p3-1 | CROSS-NOTION | medium | The repeat of a landed act (`paid.rs`, `landed`): work the Schedule tries again is claimed with the SPENT hold of its try's own act, because an occurrence has one act and an act's commit spends its hold, so the try can only repeat the landed act and close. Every other paid work is still claimed and started only with a hold that is held; whether the same holds for a try of other work under an act that landed is the lead's to say.
 run-26 | CONTRACT-GAP | heavy | Nothing outside this crate calls `record_served`, so through the Gate no try has a record of what it was served and every read coverage row would say "nothing read". A lens must read an empty `read` as "not known" until the Gate hands its view's served rows over.
 run-27 | CONTRACT-GAP | medium | `asked` is a value handed at the close. For a close nobody is there for (a lapse, a cancel, a take-back at tick) the Gate has to hold it meanwhile; Run keeps no list of what a try was asked to read.
 run-28 | TYPE-GAP | medium | A result row is joined to its work, not to its try: its stamp names its receipt, the receipt names the call, and the call is the act every try of the work carries. No index goes from an act to its work. The try's id on the receipt would make the join exact.
@@ -746,7 +747,7 @@ again in this run against the seams, the Gate and the design text, and still gap
 `owned_rows`), run-7 (`JobDecl` has no list of causes), run-8 (`Expected` is absent, present or a whole row's version),
 run-9 (`KindDecl` has no merge rule), run-10 (the design names no boot id), run-16 (the due row keeps `started_at`),
 run-17 (the design gives the lease no key and no default), run-19 (the Gate's mark gate-g7-tick-18 stands), join-run-25
-(the Gate's tick still hands `paid: false`; its mark gate-g7-tick-17 stands), run-22 (choice C70 says what the record
+(resolved in the mail wave: the tick takes a paid job's hold and `DueStart.paid` is gone), run-22 (choice C70 says what the record
 holds, not until when). Kept on the earlier runs' reading: run-1, run-11 and run-23 (a search of the design text for
 their subjects found no new sentence; step 3's tables were not read again), run-14 and run-15 (not checked again).
 

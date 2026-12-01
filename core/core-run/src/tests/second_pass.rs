@@ -299,10 +299,10 @@ fn runs_keys_are_valid_declarations_that_refuse_no_work_and_the_home_goes_first(
 #[test]
 fn ln_4_a_paid_firing_is_claimed_only_with_a_hold_that_is_held_for_it() {
     let mut a = Bench::a();
-    let job = job("test.paid_upkeep");
+    let job = job("test.paid_upkeep").paid();
     arm_job(&mut a, &job, 0);
     let item = due_now(&a, 1_000).remove(0);
-    let unpaid = DueStart { paid: true, ..due_start(ma()) };
+    let unpaid = due_start(ma());
     let refused = claim_due_and_start(&a.view(), &a.here(1_000), &item, &job, &MachinePart::default(), unpaid, true);
     assert_eq!(word(refused), words::HOLD_NOT_HELD);
     // The rule on ids alone, before any try exists: a hold for the firing's act.

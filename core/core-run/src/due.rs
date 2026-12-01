@@ -119,9 +119,6 @@ pub struct DueStart<'a> {
     pub act: Id,
     pub holder: Holder,
     pub lease_ms: u64,
-    /// Money may leave for this job.
-    // TRIAL[join-run-25]: the job's declaration says it now (`JobDecl.paid`, card T17) and the claim reads it there; the Gate's tick still fills this field. It goes when the tick takes the hold of a job declared paid.
-    pub paid: bool,
     pub hold: Option<&'a HoldSummary>,
     /// Whether this machine is the home in force, as the Gate's tick answers it (card T13).
     pub home: Home,
@@ -222,7 +219,7 @@ fn claimed_due(
                 },
                 place,
                 // CHOICE[T17]: money may leave for a job when its declaration says so; no host says it by hand.
-                paid: job.paid || start.paid,
+                paid: job.paid,
                 named: BTreeSet::from([here.machine]),
                 root: None,
                 started_under: StartedUnder { act: start.act, grant: item.armed_by.and_then(|a| a.grant) },

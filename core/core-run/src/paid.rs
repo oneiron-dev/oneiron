@@ -8,7 +8,7 @@
 //! Whether a firing of a job is paid is said by the job's declaration (`JobDecl.paid`, card T17).
 
 use crate::rows::{TryRow, WorkRow};
-use crate::{TryId, WorkId, words};
+use crate::{TriedAgain, TryId, WorkId, words};
 use core_base::fingerprint::Id;
 use core_line::{HoldId, HoldState, HoldSummary};
 use core_base::register::Refusal;
@@ -23,7 +23,19 @@ pub fn may_claim_paid(work: &WorkRow, tr: &TryRow, hold: Option<&HoldSummary>) -
     if !work.paid() {
         return Ok(tr.record().hold);
     }
-    hold_for(PaidTry { try_id: tr.id(), work: work.work(), act: tr.record().act, named: tr.record().hold }, hold)
+    let paid = PaidTry { try_id: tr.id(), work: work.work(), act: tr.record().act, named: tr.record().hold };
+    if let Some(spent) = hold.filter(|h| work.kind().tried_again == TriedAgain::ByTheSchedule && landed(&paid, h)) {
+        return Ok(Some(spent.hold));
+    }
+    hold_for(paid, hold)
+}
+
+/// A job's occurrence fired again under the act whose own hold is spent: the act landed before the machine stopped
+/// (an act's commit spends its hold; an occurrence has one act, whatever the try), so this try is the repeat of a
+/// landed act (GA-3). It starts no effect and makes no money leave: it is claimed with the spent hold, takes no
+/// second one, and the repeat's first answer closes it.
+fn landed(paid: &PaidTry, hold: &HoldSummary) -> bool {
+    hold.state == HoldState::Spent && hold.held_for == paid.act && paid.named.is_none_or(|named| named == hold.hold)
 }
 
 /// What the rule reads of a paid try: its ids, and the hold it names already, if any.

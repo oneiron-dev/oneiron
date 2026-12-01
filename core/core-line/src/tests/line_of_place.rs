@@ -5,6 +5,7 @@
 use super::*;
 use crate::place::nearest_line;
 use core_rows::scope::Axis;
+use core_rows::store::Draft;
 use proptest::prelude::*;
 
 fn project(name: &str) -> Place {
@@ -89,12 +90,17 @@ proptest! {
         amount in 1u64..60,
         maximum in proptest::option::of(1u64..60),
         permitted in any::<bool>(),
+        // Where the two lines sit, as places of [`places`]: the other payer's line always the nearer of the two.
+        (near, far) in prop_oneof![Just((0usize, 1usize)), Just((0, 2)), Just((0, 3)), Just((1, 2)), Just((1, 3))],
     ) {
         let mut w = World::new();
         let (me, other) = (id("me"), id("someone else"));
-        let mine = w.open_at(me, usd(), project("parent"));
-        let theirs = w.open_at(other, usd(), project("here"));
-        prop_assert_eq!(w.line_of(&usd()), Ok(Some(theirs)), "the nearest line is the other payer's");
+        let mine = w.open_at(me, usd(), places()[far]);
+        let theirs = w.open_at(other, usd(), places()[near]);
+        // The hold is asked for on the line the lookup returned, wherever the two sit.
+        let found = w.line_of(&usd());
+        prop_assert_eq!(&found, &Ok(Some(theirs)), "the nearest line is the other payer's");
+        let theirs = found.expect("found").expect("a line");
         let maxima: BTreeMap<Id, u64> = maximum.map(|m| (theirs.0, m)).into_iter().collect();
         let permission = if permitted { PayerPermission::from([(theirs, other)]) } else { PayerPermission::new() };
         let caller = Caller { person: me, permission: &permission, maxima: &maxima };
@@ -135,4 +141,20 @@ fn the_nearest_line_of_the_unit_is_read_from_the_store_and_two_at_one_place_are_
     let refused = w.line_of(&usd()).expect_err("two lines of one unit at one place");
     assert_eq!(refused.word, words::TWO_LINES_OF_PLACE);
     assert!(refused.why.contains(&at.0.to_string()) && refused.why.contains(&second.0.to_string()), "{}", refused.why);
+}
+
+/// The reach of the lookup's refusal for a row that does not read: the lookup reads every line row of the machine,
+/// so one line row that cannot be read, of whatever unit and wherever it sits, refuses the lookup for every place
+/// (its unit and place cannot be told, so it may be the nearest). A line that is named is read by its own row alone
+/// and still reads.
+#[test]
+fn one_line_row_that_does_not_read_refuses_the_lookup_of_every_place_and_a_named_line_still_reads() {
+    let mut w = World::new();
+    let at = w.open_at(id("payer"), usd(), project("here"));
+    assert_eq!(w.line_of(&usd()), Ok(Some(at)));
+    let a = w.a;
+    let garbage = Draft::new(line_key(&LineId::of(&[b"a line row that does not read"])), KIND_LINE, project("elsewhere"), b"not a line".to_vec());
+    w.apply(Batch::new().put(garbage), a).expect("lands");
+    assert_eq!(word(w.line_of(&usd())), words::ROW_UNREADABLE, "one row that does not read, at a place that is not above the act's");
+    assert_eq!(read_line(&w.view(), &at).expect("the named line still reads").line, at);
 }
