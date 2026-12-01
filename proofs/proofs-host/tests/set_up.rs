@@ -7,7 +7,9 @@ use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::rows::scope::Place;
 use core_people::{PersonId, PersonKind};
 use proofs_host::calling_pack::{self, Called, calling};
-use proofs_host::{Answer, Build, Route, Service, Vault, refused};
+use core_gate::core_body::part_a::memory::SearchQuery;
+use core_pack_api::rows::memory::TABLE_RECORD;
+use proofs_host::{Answer, Build, Route, Service, Vault, done, refused};
 
 fn vault_place() -> Place {
     core_vault::log::log_place()
@@ -56,16 +58,13 @@ fn a_second_paired_machine_holds_the_vault_and_calls_as_itself() {
         CallAnswer::Refused { receipt, refusal } => receipt.unwrap_or_else(|| panic!("the machine is proved before its call is judged: {refusal}")),
     };
     assert_eq!(receipt.actor, paired, "the call is the paired machine's");
-    // A person's device is no machine of the vault: a person let in on the first machine calls the second one
-    // with the same key, and is proved there once the copies rest.
-    let ben = vault.let_in("Ben", None);
+    // A person's device is no machine of the vault: a member let in on the first machine calls the second one
+    // with the same key, and is answered there under their own Grant once the copies rest.
+    let ben = vault.let_in("Ben", Some(a_world()));
     vault.exchange_with(&mut second);
-    let answer = second.call_as(&ben.key, Name::new("people.read"), &(), vault_place());
-    let receipt = match answer {
-        CallAnswer::Done { receipt, .. } | CallAnswer::Held { receipt, .. } => receipt,
-        CallAnswer::Refused { receipt, refusal } => receipt.unwrap_or_else(|| panic!("the person is proved on the second machine before the call is judged: {refusal}")),
-    };
+    let (_, receipt) = done(second.call_as(&ben.key, Name::new("memory.search"), &SearchQuery { words: Some("seeds".into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 }, a_world()), &Name::new("memory.search"));
     assert_eq!(receipt.actor, Holder::person(ben.person), "the call on the second machine is the person's");
+    assert!(!receipt.under.is_empty(), "and their Grant is in force there");
 }
 
 /// The door of the calling pack: installed with no step by hand, its job fires at the install's tick as the pack
