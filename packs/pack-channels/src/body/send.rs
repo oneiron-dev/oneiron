@@ -7,6 +7,7 @@
 //! act, however often this body runs.
 
 use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, thread_at, unreadable, writer};
+use crate::event_check::MAX_OUTSIDE_ID_BYTES;
 use crate::forms::{Delivery, DeliveryRef, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
 use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::Refusal;
@@ -25,9 +26,29 @@ enum Outcome {
     Waits(Answer),
 }
 
-/// The most bytes of a word of the vocabulary and of a mark. Ceilings that keep a row small: no policy.
+/// The reason of a waiting delivery whose thread no longer stands when its window closes.
+const NO_ROUTE: &str = "no_route";
+
+/// The most bytes of a word of the vocabulary, of a mark, and of the reason a platform gives. Ceilings that keep
+/// a row small: no policy.
 const MAX_WORD_BYTES: usize = 64;
 const MAX_MARK_BYTES: usize = 4 * crate::reaction_chain::MAX_MARK_SCALARS;
+const MAX_REASON_BYTES: usize = 128;
+
+/// A service's id of a message proves a delivery only when it reads as an id: not empty, within the ceiling of an
+/// outside id, no control character. What a platform pack answers came from outside.
+fn proves(service_id: &str) -> bool {
+    !service_id.is_empty() && service_id.len() <= MAX_OUTSIDE_ID_BYTES && !service_id.chars().any(char::is_control)
+}
+
+/// A platform's reason, cut to its ceiling at a character's edge, with no control character.
+fn reason_of(reason: String) -> String {
+    let mut end = reason.len().min(MAX_REASON_BYTES);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].chars().filter(|c| !c.is_control()).collect()
+}
 
 /// The words of the turn at `key`: a record of Memory's that this act's view gives and that sits inside the
 /// act's place. A turn of another place is not sent from here: it answers as a turn that is not there.
@@ -59,10 +80,10 @@ fn carry(core: &dyn CoreCalls, thread: &Thread, request: &EncodeRequest) -> Resu
     Ok(match core.call_port(&platform_call(port::ENCODE, &thread.platform), &encode(request), None) {
         PortAnswer::Answered(bytes) => match decode::<Encoded>(&bytes, "the platform's answer to a send")? {
             // "Delivered" only from the platform's answer with the service's id of the message.
-            Encoded::Delivered { service_id } if !service_id.is_empty() => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
+            Encoded::Delivered { service_id } if proves(&service_id) => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
             Encoded::Delivered { .. } | Encoded::Unknown => Outcome::Is(DeliveryState::Unknown, None, None),
             Encoded::Leaving => Outcome::Is(DeliveryState::Sending, None, None),
-            Encoded::Failed { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason)),
+            Encoded::Failed { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason_of(reason))),
         },
         PortAnswer::Held(held) => Outcome::Waits(Answer::waiting_on(held)),
         // The platform's act was applied before and its answer is not at hand: it is looked up, never sent again.
@@ -98,6 +119,12 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 /// The request of the word for the platform, from the delivery and what this act's view gives.
 fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
     let text = if vocabulary::carries_text(&delivery.word) { words_of_turn(cx, view, &delivery.turn)? } else { String::new() };
+    // A word about a message names the service's id of that message in this thread. A message the platform was
+    // never given cannot be answered, marked, edited or taken back there: the word is refused, not sent bare.
+    let about = match &delivery.about {
+        None => None,
+        Some(about) => Some(service_id_of(cx, view, &delivery.thread, about).ok_or_else(|| Refusal::new(words::NO_SUCH_DELIVERY, format!("the turn the word {:?} is about was not delivered into this thread", delivery.word)))?),
+    };
     Ok(EncodeRequest {
         word: delivery.word.clone(),
         key: send_key(key)?,
@@ -105,7 +132,7 @@ fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, d
         from: thread.from.clone(),
         thread: thread.outside.clone(),
         text,
-        about: delivery.about.as_ref().and_then(|about| service_id_of(cx, view, &delivery.thread, about)),
+        about,
         mark,
         take_back,
     })
@@ -172,7 +199,11 @@ pub(super) fn release(body: &ChannelsBody, cx: &ActContext, view: &dyn View, cor
     if delivery.state != DeliveryState::Waiting {
         return Ok(unchanged(key, &delivery));
     }
-    let thread = thread_at(cx, view, &delivery.thread)?;
+    // A thread that no longer stands (erased, or archived) will not come back: the delivery fails with no route
+    // and nothing is sent. Any other refusal ends this firing, and the Gate fires it again after its back-off.
+    let Ok(thread) = thread_at(cx, view, &delivery.thread) else {
+        return settled(body, cx, view, core, &key, delivery, was, Outcome::Is(DeliveryState::Failed, None, Some(NO_ROUTE.to_string())));
+    };
     let request = request_of(cx, view, &key, &thread, &delivery, None, false)?;
     let outcome = carry(core, &thread, &request)?;
     carried(body, cx, view, core, key, delivery, was, outcome)
@@ -190,12 +221,35 @@ pub(super) fn settle(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core
     let request = LookupRequest { identity: delivery.identity, key: send_key(&key)? };
     let looked_up: LookedUp = decode(&core.call_port(&platform_call(port::LOOKUP, &delivery.platform), &encode(&request), None).answered()?, "the platform's answer to a look-up")?;
     let outcome = match looked_up {
-        LookedUp::Taken { service_id } if !service_id.is_empty() => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
-        LookedUp::Refused { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason)),
+        LookedUp::Taken { service_id } if proves(&service_id) => Outcome::Is(DeliveryState::Delivered, Some(service_id), None),
+        LookedUp::Refused { reason } => Outcome::Is(DeliveryState::Failed, None, Some(reason_of(reason))),
         LookedUp::NotThere => Outcome::Is(DeliveryState::Failed, None, Some(NOT_THERE.to_string())),
         LookedUp::StillLeaving => return Ok(looked_up_later(body, cx, key.clone(), unchanged(key, &delivery))),
         LookedUp::Taken { .. } | LookedUp::CannotTell if delivery.state == DeliveryState::Unknown => return Ok(unchanged(key, &delivery)),
         LookedUp::Taken { .. } | LookedUp::CannotTell => Outcome::Is(DeliveryState::Unknown, None, None),
     };
     settled(body, cx, view, core, &key, delivery, was, outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// What a platform pack answers came from outside: a reason is kept within its ceiling, whole characters
+        /// only and none of them a control character, whatever was handed in; a service's id proves a delivery
+        /// only when it reads as an id.
+        #[test]
+        fn a_platforms_reason_is_cut_to_its_ceiling_and_its_id_proves_only_when_it_reads_as_one(reason in "\\PC{0,300}", control in any::<bool>(), id in "[ -~]{0,8}", long in 0usize..3) {
+            let handed = if control { format!("{reason}\u{7}\n") } else { reason.clone() };
+            let kept = reason_of(handed.clone());
+            prop_assert!(kept.len() <= MAX_REASON_BYTES && !kept.chars().any(char::is_control));
+            prop_assert!(handed.starts_with(&kept) || control, "a reason is cut, never rewritten");
+            let id = id.repeat(long * 200);
+            prop_assert_eq!(proves(&id), !id.is_empty() && id.len() <= MAX_OUTSIDE_ID_BYTES);
+            let with_control = format!("{}{}", id, char::from(0));
+            prop_assert!(!proves(&with_control));
+        }
+    }
 }

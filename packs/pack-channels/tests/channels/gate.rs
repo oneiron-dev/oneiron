@@ -241,11 +241,36 @@ fn an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thre
     let first = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
     let edit = |thread: &RowKey| SendArgs { about: Some(turn.clone()), ..send_args("edit", thread, &turn) };
     send_under(&mut vault, "its edit", &edit(&thread));
-    send_under(&mut vault, "an edit elsewhere", &edit(&other));
+    // The same turn was never delivered into the other thread: an edit there has no message to name. It is
+    // refused before anything leaves, and never sent bare or with a message of another conversation.
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&edit(&other), home()), home()));
+    assert_eq!(refusal.word, words::NO_SUCH_DELIVERY, "{refusal}");
     let at_the_service = taken(&mut vault, "test-platform");
-    let about_of = |conversation: &str| at_the_service.iter().find(|taken| taken.word == "edit" && taken.conversation == conversation).expect("the edit reached the platform").about.clone();
-    assert_eq!(about_of("chat-42"), first.service_id, "the edit names the message the turn became");
-    assert_eq!(about_of("chat-43"), None, "a message of another conversation is not named");
+    let edits: Vec<_> = at_the_service.iter().filter(|taken| taken.word == "edit").collect();
+    assert_eq!((edits.len(), edits[0].conversation.as_str(), &edits[0].about), (1, "chat-42", &first.service_id), "one edit left, into the message's own conversation, naming the message");
+}
+
+/// A waiting delivery whose thread was erased before its window closed fails with no route: nothing is sent,
+/// and the delivery rests failed.
+#[test]
+fn a_waiting_send_whose_thread_was_erased_fails_with_no_route_and_nothing_is_sent() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    done(vault.set(None, keys::UNDO_WINDOW, Value::Int(60)), &name("setting.set"));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
+    assert_eq!(sent.state, DeliveryState::Waiting);
+    vault.erase(&thread, home());
+    vault.tick_after(61_000);
+    let mut asks = 0;
+    while !vault.open_asks().is_empty() && asks < 4 {
+        vault.answer_the_one_open_ask();
+        vault.ticks(4);
+        asks += 1;
+    }
+    vault.ticks(4);
+    assert!(taken(&mut vault, "test-platform").is_empty(), "nothing reached the platform");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, rows[0].reason.as_deref()), (1, DeliveryState::Failed, Some("no_route")), "{rows:?}");
 }
 
 /// A word that waited inside the undo window still names the message it is about when it leaves.

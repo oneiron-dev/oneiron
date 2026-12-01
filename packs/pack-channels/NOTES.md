@@ -55,7 +55,9 @@ Beside the gate, 43 tests in all (18 through the base host, 25 of the pure parts
    writes the row; a release that fires again reaches the platform under the same key, and a platform pack sends
    once under one key (the rule is in the port's forms; the tests' wire platform keeps it; no door of the tests
    makes a second call under one key, so it is not proved by a count).
-5. The reads scan the delivery table whole and filter by turn. Nothing is built for speed.
+5. The reads scan the delivery table whole and filter by turn. Nothing is built for speed. Two of the eight
+   states of a delivery are written by no code today: `held` (the Gate holds the act itself, and no row is
+   written while it waits) and `suppressed` (every thread names a platform).
 6. `channels.thread.bind` names no undo (a thread is a record: Memory's archive or erase takes it back), so a
    member's binding is asked.
 
