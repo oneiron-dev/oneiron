@@ -1,9 +1,9 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.68 s. `cargo test -p pack-tasks`: 4.4 s (58 tests: 34 of the
-declaration and the pure parts, 24 through the base host). Lines of Rust: 5,065, of which 3,365 are code and 1,700
-tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`, once at the end of the second run,
-while many other builds ran (load about 40).
+`cargo check -p pack-tasks` after a one-line edit: 0.59 to 0.68 s. `cargo test -p pack-tasks`: 4.4 s (58 tests: 34 of
+the declaration and the pure parts, 24 through the base host). Lines of Rust: 5,174, of which 3,409 are code and 1,765
+tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` and `tools/check_budget.py`, at the
+end of the second run, while many other builds ran (load about 45).
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
@@ -57,7 +57,7 @@ Old paths are in the old repository; `TV/` is `crates/oneiron/src/task_verb/`. L
 | The ask as a child task (REWRITE) | `TV/ask_facade*`, `ask_record*`, `ask_effect.rs`, `ask_intent.rs`, `ask_policy.rs`, `ask_preflight.rs`, `project_ask.rs`, `attendee_answer.rs` | 5,072 | `src/body/ask.rs` | 150 | done: one answer row for each word, one settlement expecting none, the cutoff as one armed job |
 | The consult as an ask between agents (REWRITE) | `TV/consult_ladder_facade*`, `consult_assignee_wait.rs`, `consult_fanout_facade.rs`, `context_board/consult_result.rs` | 1,538 | `ask.rs` (`consult`), `src/consult.rs` | about 10 | done: an ask with two options, an answer with evidence or "I cannot tell", "no answer came" at the cutoff |
 | The TASKS section (REWRITE) | `TV/presence_*.rs`, `board_task.rs`, `room_thread.rs`, `context_board/tasks/`, `task_kind.rs` | 3,294 | `src/body/section.rs` | 180 | PART: typed rows, counts, the layout's filters; the cases of `presence_scan.rs` were not walked |
-| In all | | 29,890 | the crate, tests apart | 3,365 | |
+| In all | | 29,890 | the crate, tests apart | 3,409 | |
 
 ### The numbered fixes of the old move files (an inventory for the second reading)
 
