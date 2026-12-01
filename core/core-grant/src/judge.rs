@@ -88,6 +88,19 @@ pub enum Verdict {
 }
 
 impl Allowed {
+    /// This yes together with `other`, for an act that stands on both (a filler's entry with the
+    /// holders on the way before it): every Grant of either is cited once, this yes's first, and on
+    /// each line the lowest maximum holds. It can NOT widen: no maximum rises, a line that either
+    /// yes limits stays limited, and no Grant is cited that neither yes stands under.
+    pub fn merged_with(mut self, other: Allowed) -> Allowed {
+        for under in other.under {
+            if !self.under.contains(&under) {
+                self.under.push(under);
+            }
+        }
+        crate::fold::merge_min(&mut self.line_maxima, other.line_maxima);
+        self
+    }
     /// Who GAVE the Grant that sets each line's maximum here (the Line join): the giver of the Grant
     /// under this yes whose maximum on the line is the strictest. The Gate builds the payer's
     /// permission (`core_line::PayerPermission`) for the proved caller from it.
