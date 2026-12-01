@@ -419,9 +419,11 @@ pub(crate) fn run_nested(gate: &mut Gate, req: CallReq, origin: Origin, owner_gr
         Err(turned) => {
             // A repeat of an applied inner act whose kept answer is at hand: it was made from the rows its measurement
             // recorded, each judged served and proved again just now (`kept_answer_now`).
+            // The sources are those today's view proved of the recorded rows: the outer act binds its audience over
+            // them exactly as when the inner act ran inside it.
             if matches!(turned.answer, CallAnswer::Done { .. }) && turned.not_at_hand.is_none() {
                 let served = read_measurement(&gate.store.snapshot(), &call).map(|m| m.served).unwrap_or_default();
-                gate.read_inside = Some(InnerRead { served, sources: core_scope::reader::Sources::Proved(Vec::new()) });
+                gate.read_inside = Some(InnerRead { served, sources: turned.sources.unwrap_or(core_scope::reader::Sources::Proved(Vec::new())) });
             }
             (turned.answer, turned.not_at_hand)
         }
@@ -487,11 +489,14 @@ fn unstored(refusal: Refusal) -> CallAnswer {
 pub(crate) struct Turned {
     pub(crate) answer: CallAnswer,
     pub(crate) not_at_hand: Option<AnswerNotAtHand>,
+    /// For a repeat of an applied act whose kept answer is at hand: what today's view proved of the sources of the
+    /// rows that answer was made from. A body that finds its inner act done is handed them with the bytes.
+    pub(crate) sources: Option<core_scope::reader::Sources>,
 }
 
 impl From<CallAnswer> for Turned {
     fn from(answer: CallAnswer) -> Turned {
-        Turned { answer, not_at_hand: None }
+        Turned { answer, not_at_hand: None, sources: None }
     }
 }
 
@@ -631,10 +636,10 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into(),
         // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
         // kept answer the caller may not read today. A body that called the act is told which of the two it is.
-        _ => {
-            let kept_now = kept_answer_now(gate, read, kept, f);
-            Turned { not_at_hand: kept_now.as_ref().err().copied(), answer: CallAnswer::Done { output: kept_now.unwrap_or_default(), receipt } }
-        }
+        _ => match kept_answer_now(gate, read, kept, f) {
+            Ok((output, sources)) => Turned { not_at_hand: None, sources: Some(sources), answer: CallAnswer::Done { output, receipt } },
+            Err(why) => Turned { not_at_hand: Some(why), sources: None, answer: CallAnswer::Done { output: Vec::new(), receipt } },
+        },
     }
 }
 
@@ -644,13 +649,14 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
 /// whose power ended reads nothing); each row is read again through today's narrowed view, so a row
 /// erased, moved out of the caller's sight or left with an unproved source withholds the answer.
 /// An act with no such record was served no row: its answer was made from its input alone.
-fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Result<Vec<u8>, AnswerNotAtHand> {
+/// With the answer: what today's view proved of the sources of the recorded rows (for an act that read none: nothing).
+fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Result<(Vec<u8>, core_scope::reader::Sources), AnswerNotAtHand> {
     use core_scope::reader::{Asked, Sources, kept_result};
     let withheld = AnswerNotAtHand::Withheld;
     let answer = kept.answer.clone().ok_or(AnswerNotAtHand::NotKept)?;
     let recorded = read_measurement(&read.snapshot, &kept.call).map(|m| m.served).unwrap_or_default();
     if recorded.is_empty() {
-        return Ok(answer);
+        return Ok((answer, Sources::Proved(Vec::new())));
     }
     let judged = judge_flight(gate, read, f, false).map_err(|_| withheld)?;
     let view = judged.view(read);
@@ -668,18 +674,19 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
     // and a kept answer made from them would be withheld from every caller that is a pack or holds no read.
     // CHOICE[G1-kept-inner]: an inner act whose verb says its answer is not kept, or whose kept answer the view's rule withholds today, is done and its answer is not at hand: the outer body is told which (`InnerCall::DoneNotAtHand`), never handed empty bytes in its place.
     if matches!(f.origin, Origin::Nested { .. }) {
-        return proved.then_some(answer).ok_or(withheld);
+        return proved.then(|| (answer, view.sources())).ok_or(withheld);
     }
     let shown = view.shown();
     if shown.is_empty() {
         // Every recorded row is a plain row an inner act read in its own pack's tables, and each is still there:
         // this act's view gave none, so there is no band or place to ask the reader's sights about.
-        return proved.then_some(answer).ok_or(withheld);
+        return proved.then(|| (answer, view.sources())).ok_or(withheld);
     }
     let worlds = shown.iter().map(|s| s.place.world).collect();
     let reader = judged.readers.first().ok_or(withheld)?.value_over(&worlds);
     let asked = shown.into_iter().map(|row| Asked { row, sources: if proved { Sources::Proved(Vec::new()) } else { Sources::Unproved }, body: () });
-    kept_result(&reader, asked, answer).map(|r| r.into_body()).ok_or(withheld)
+    let sources = view.sources();
+    kept_result(&reader, asked, answer).map(|r| (r.into_body(), sources)).ok_or(withheld)
 }
 
 /// The judgement of one act after its proof: G3's steps (a), (c) to (i) in G3's order, with the

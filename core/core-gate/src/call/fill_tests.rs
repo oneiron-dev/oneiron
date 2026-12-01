@@ -754,6 +754,36 @@ fn g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience() 
     assert_eq!(kept_answer(&gate, &middle), "0 records", "the middle fill that ran again was narrowed by the outer audience");
 }
 
+/// The second reading of the mend of need G1, its HIGH line, the third path: a fill that is DONE and found again.
+/// The Owner's act is shown to a second person who may read a record; the filler's answer is made from it, and
+/// the calling body ends refused after the answer. The Owner takes back the second person's Grants and calls the
+/// act again: the body runs again and finds the fill done. The kept answer is judged with the outer audience as
+/// it stands NOW (the people kept in the fill's origin, their readers made again): the second person may no
+/// longer see the record, so the answer is not at hand, and no byte of it goes into an answer shown to him.
+#[test]
+fn g1_a_done_fill_found_again_is_judged_with_the_outer_audience_as_it_stands_now() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let (second, _, _) = crate::g1::second_person(&mut gate);
+    give(&mut gate, second, "the second person may read", &[&core_decls::grant::powers::READ], 1_500);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the two of us".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_550)));
+    let shown = |gate: &mut Gate, ms: u64| {
+        let args = postcard::to_allocvec(&("alpha".to_string(), "then refuse, count the records".to_string())).expect("a test value encodes");
+        call_framed(gate, "shown to the second person", &SHOW_ENCODE, ActInput { audience: vec![core_pack_api::Audience::Person(second.0)], args, ..ActInput::default() }, home(), at(ms))
+    };
+    let first = refused(shown(&mut gate, 2_000));
+    assert!(first.why.ends_with("1 records"), "the second person may see the record, and the filler's answer was made from it: {first}");
+
+    let list: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(2_040))).0).expect("Grant's own list");
+    let person = core_decls::grant::Holder::person(second);
+    for (grant, _) in list.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
+    }
+    let again = said(shown(&mut gate, 2_100));
+    assert!(again.contains("not at hand"), "the done fill's answer was handed into an answer shown to someone who may no longer see what it was made from: {again}");
+}
+
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
 /// at the filler's entry; the Owner then takes back the Grant that person called under, and says go to the ask. The
 /// held fill is judged again with the act that waits on it: that act no longer stands, so the entry does not run.
