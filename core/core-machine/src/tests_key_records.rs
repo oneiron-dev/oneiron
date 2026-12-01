@@ -151,7 +151,7 @@ fn during_a_window_a_recipient_holds_an_active_generation_and_an_older_one_that_
     assert_eq!((chosen.id, chosen.state), (next.id(), KeyRecordState::Active));
     let older = w.part.key_record(&old.id).unwrap();
     assert_eq!(older.state, KeyRecordState::OpeningOnly);
-    assert!(older.opens() && chosen.opens());
+    assert!(older.opens(&LiveCapsules::default()) && chosen.opens(&LiveCapsules::default()));
     assert_eq!(w.part.active_key_record(&me, &PURPOSE_RECEIVES_SEALED, AlgorithmId::X25519).map(|r| r.stated.generation), Some(1));
     assert_eq!(w.part.receiving_key(&laptop), None, "the stated key is no longer what a sender takes as one key");
     // The older generation does not come back, and an active record is not made active again.
@@ -191,7 +191,7 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     // Wrapped again and proven: no live capsule names it, and it is retired. It opens nothing more.
     fold_with_live(&mut w, &retire, &[two.id()]).unwrap();
     let gone = w.part.key_record(&one.id()).unwrap();
-    assert!(gone.state == KeyRecordState::Retired && !gone.opens());
+    assert!(gone.state == KeyRecordState::Retired && !gone.opens(&LiveCapsules::default()));
     assert_eq!(w.part.active_key_record(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
     let back = w.sign_next(&owner, key_activation_draft(one.id()));
     assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_RECORD_NOT_STAGED);

@@ -145,3 +145,52 @@ fn a_machines_own_key_makes_no_generation_after_the_first_active_in_any_order() 
     assert!(refused.is_empty());
     assert_eq!(part.active_key_record(&me, &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
 }
+
+/// The second reader's first line. A retirement is judged where it was written, so a capsule that
+/// another machine sealed apart from it, to the record that machine still saw as active, arrives
+/// under a record that is already retired. It opens all the same, in both orders (the capsule
+/// after the retirement on the machine that retired; the retirement after the capsule on the
+/// machine that sealed), until it is wrapped again: a reader asks `opens` with the inventory's
+/// answer at its own head, and nothing answers by the state alone.
+#[test]
+fn a_capsule_sealed_apart_from_a_retirement_opens_under_the_retired_record_until_it_is_wrapped_again() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (one, two) = (stated(&w, escrow(), THIRD_PART, 1, b"key one"), stated(&w, escrow(), THIRD_PART, 2, b"key two"));
+    for draft in [key_record_draft(&one), key_activation_draft(one.id())] {
+        let a = w.sign_next(&owner, draft);
+        w.fold(&a, PLAIN).unwrap();
+    }
+    let base = w.head.unwrap();
+    let stage = w.sign(&owner, key_record_draft(&two), vec![base], 20);
+    let open = w.sign(&owner, key_activation_draft(two.id()), vec![stage.id()], 21);
+    let retire = w.sign(&owner, key_retirement_draft(one.id()), vec![open.id()], 22);
+    let in_force = |records: &[KeyRecordId]| LiveCapsules { at: BTreeSet::from([retire.id()]), records: records.iter().copied().collect() };
+    // The sealing machine has not seen generation 2: it takes the active record, generation 1.
+    let sealing = w.part.clone();
+    let sealed_to = sealing.active_key_record(&escrow(), &kept(), THIRD_PART).unwrap();
+    assert_eq!(sealed_to.id, one.id());
+    // The retiring machine: the three acts, the retirement judged at its own parents, where no
+    // capsule named generation 1. Then the capsule arrives.
+    let (retiring, refused, _) = fold_in_every_order(&w, &[&stage, &open, &retire]);
+    assert!(refused.is_empty());
+    let retired = retiring.key_record(&one.id()).unwrap();
+    assert_eq!(retired.state, KeyRecordState::Retired);
+    assert!(retired.opens(&in_force(&[one.id()])), "the capsule that arrived after the retirement opens");
+    // The sealing machine: the capsule first, then the same three acts. The retirement's answer is
+    // the one of its parents on every machine, so it counts here too, and the parts are equal.
+    assert!(sealed_to.opens(&in_force(&[one.id()])));
+    w.part = sealing;
+    let (caught_up, refused, _) = fold_in_every_order(&w, &[&stage, &open, &retire]);
+    assert!(refused.is_empty());
+    assert_eq!(caught_up, retiring, "one part on both machines");
+    assert!(caught_up.key_record(&one.id()).unwrap().opens(&in_force(&[one.id()])), "and the capsule opens after the retirement was folded");
+    // Wrapped again to the active record: no live capsule names generation 1, and nothing opens under it.
+    assert!(!retired.opens(&in_force(&[two.id()])) && !retired.opens(&in_force(&[])));
+    let active = retiring.key_record(&two.id()).unwrap();
+    assert!(active.opens(&in_force(&[])), "an active record opens whatever the inventory says");
+    // A staged record opens nothing, named or not: no sender takes a staged key.
+    let three = stated(&w, escrow(), AlgorithmId::X25519, 1, b"a staged key");
+    let staged = KeyRecord { id: three.id(), stated: three.clone(), state: KeyRecordState::Staged, authorised_by: retire.id() };
+    assert!(!staged.opens(&in_force(&[three.id()])));
+}

@@ -185,7 +185,12 @@ pub enum KeyRecordState {
     Active,
     /// No sender seals to it; what was sealed to it still opens.
     OpeningOnly,
-    /// No live capsule names it; nothing is sealed to it and nothing opens under it.
+    /// No live capsule named it where its retirement was written, and nothing is sealed to it. It
+    /// still opens a capsule that was sealed apart from the retirement, for as long as the
+    /// inventory in force names it ([`KeyRecord::opens`]). Machine does not say when the private
+    /// half may be erased: that needs the inventory in force AND the fence of piece 9 (every
+    /// machine that could still take this record as active has acknowledged a head that holds the
+    /// retirement, or its lease ran out). Until both hold, Secret keeps the key handle.
     Retired,
 }
 
@@ -224,7 +229,7 @@ pub const KEY_RECORD_INVARIANTS: &[Invariant] = &[
     Invariant { id: "KR-1", says: "At most one record is active per recipient, algorithm and purpose" },
     Invariant { id: "KR-2", says: "A sender takes the active record; a staged record is never chosen" },
     Invariant { id: "KR-3", says: "A record leaves active when its successor becomes active, another record claims its generation or it is retired, and never returns" },
-    Invariant { id: "KR-4", says: "A record is retired only when no live capsule names it" },
+    Invariant { id: "KR-4", says: "A record is retired only when no live capsule names it where the retirement is written, and a retired record opens what a live capsule sealed apart still names" },
     Invariant { id: "KR-5", says: "The records are the same in every order the acts are folded in" },
 ];
 
@@ -263,17 +268,29 @@ impl KeyRecord {
             Ok(())
         }
     }
-    /// True while what was sealed to this record may still be opened under it.
-    pub fn opens(&self) -> bool {
-        matches!(self.state, KeyRecordState::Active | KeyRecordState::OpeningOnly)
+    /// True while what was sealed to this record may be opened under it. `live` is the inventory's
+    /// answer at the head the READER stands at (Secret's, piece 7), never the answer a retirement
+    /// was judged with. An active record and one that only opens always open; a staged record
+    /// opens nothing. A RETIRED record opens for as long as a live capsule names it: a retirement
+    /// is judged where it was written, so a capsule that another machine sealed apart from it, to
+    /// the record it still saw as active, arrives under a record that is already retired, and it
+    /// opens until it is wrapped again (R3: "retired only when no live capsule names it"). No
+    /// reader answers "may this open" from the state alone.
+    pub fn opens(&self, live: &LiveCapsules) -> bool {
+        match self.state {
+            KeyRecordState::Active | KeyRecordState::OpeningOnly => true,
+            KeyRecordState::Retired => live.records.contains(&self.id),
+            KeyRecordState::NotPublished | KeyRecordState::Staged => false,
+        }
     }
 }
 
 /// The inventory's answer, handed in: the key records that a live capsule names, judged at the
-/// parents `at` (the inventory is Secret's). The fold reads it only for a retirement.
+/// parents `at` (the inventory is Secret's). The fold reads it for a retirement, judged at the
+/// retirement's parents; a reader hands the answer at its own head to [`KeyRecord::opens`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveCapsules {
-    /// The parents the answer was judged at: the retirement's parents.
+    /// The parents the answer was judged at: the retirement's parents, or the reader's head.
     pub at: BTreeSet<ActId>,
     pub records: BTreeSet<KeyRecordId>,
 }
