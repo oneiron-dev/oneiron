@@ -41,7 +41,7 @@ pub(super) fn cursor_key(account: Id) -> RowKey {
 
 /// The state row of a message, found by the id its service names it by.
 pub(super) fn by_service_id(account: Id, id: &str) -> RowKey {
-    RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"p", id.as_bytes()].concat())
+    RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"/p", id.as_bytes()].concat())
 }
 
 /// The state row of a message, found by what two copies of it share (old `landing.rs`: the exact Message-ID and
@@ -59,7 +59,7 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
     let (reply_to, answers, chain) = (message.reply_to.join(","), message.in_reply_to.join(" "), message.references.join(" "));
     let parts: [&[u8]; 11] = [message.message_id.as_deref().unwrap_or_default().as_bytes(), from.as_bytes(), to.as_bytes(), cc.as_bytes(), message.subject.as_bytes(), &date, message.text.as_bytes(), &attached, reply_to.as_bytes(), answers.as_bytes(), chain.as_bytes()];
     let content = Id::of(purposes::CONTENT, &[&account.to_stored()[..], &Id::of(purposes::CONTENT, &parts).to_stored()]);
-    RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"c", &content.to_stored()].concat())
+    RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"/c", &content.to_stored()].concat())
 }
 
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
@@ -313,7 +313,7 @@ impl<'a> Landing<'a> {
 
     /// The start of the keys of the account's state rows by the service's ids: one row an occurrence.
     fn occurrences(&self) -> Vec<u8> {
-        [&self.account.to_stored()[..], b"p"].concat()
+        [&self.account.to_stored()[..], b"/p"].concat()
     }
 
     fn skips(&self, labels: &[String]) -> bool {
