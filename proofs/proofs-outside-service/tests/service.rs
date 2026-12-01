@@ -1,11 +1,14 @@
 //! The service's own doors, each through a plain socket of the standard library: what a route answers and what is
 //! recorded, and the three ways a test tells it to fail.
 
-use proofs_outside_service::{Answer, Mode, Route, Service};
+use proofs_outside_service::{Answer, Authority, Mode, Route, Service};
+use rustls::pki_types::CertificateDer;
+use rustls::{ClientConfig, ClientConnection, RootCertStore};
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// A client that waits long for an answer that comes, and a tenth of a second for one that never does.
@@ -82,4 +85,53 @@ fn an_answer_written_too_late_ran_its_route_and_the_client_reads_nothing() {
     assert!(ask(&service, POST, GIVEN_UP).is_err(), "the client gives up with nothing read");
     drop(service);
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the route ran");
+}
+
+const NAME: &str = "service.example";
+
+/// A client's side of a TLS session with `service` that trusts `authority`, after its handshake: `Err` when the
+/// handshake did not end well.
+fn session_with(service: &Service, authority: &Authority) -> std::io::Result<(ClientConnection, TcpStream)> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(authority.root())).expect("the authority's certificate");
+    let builder = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().expect("the provider's protocol versions");
+    let settings = Arc::new(builder.with_root_certificates(roots).with_no_client_auth());
+    let mut session = ClientConnection::new(settings, NAME.try_into().expect("a host's name")).expect("a client's side of a session");
+    let mut socket = TcpStream::connect(service.address())?;
+    socket.set_read_timeout(Some(ANSWERED))?;
+    while session.is_handshaking() {
+        session.complete_io(&mut socket)?;
+    }
+    Ok((session, socket))
+}
+
+/// Stops `service` on a thread of its own; true when it has stopped within the time a client waits for an answer.
+fn stops(mut service: Service) -> bool {
+    let (stopped, told) = mpsc::channel();
+    std::thread::spawn(move || {
+        service.refuse_connections();
+        let _ = stopped.send(());
+    });
+    told.recv_timeout(ANSWERED).is_ok()
+}
+
+/// A door: stopping does not wait for a client. A client that is still connected (its request taken and never
+/// answered; over TLS, its session made and no request sent) is cut off, and the service stops.
+#[test]
+fn stopping_cuts_off_a_client_that_is_still_connected() {
+    let service = Service::start(Vec::new());
+    service.set(Mode::NeverAnswer);
+    let mut client = TcpStream::connect(service.address()).expect("a connection");
+    client.write_all(POST.as_bytes()).expect("the request is written");
+    while service.seen().is_empty() {
+        std::thread::yield_now();
+    }
+    assert!(stops(service), "in the clear: the service stops while its client is connected");
+    drop(client);
+
+    let authority = Authority::new();
+    let service = Service::start_over_tls(Vec::new(), authority.certificate_for(NAME));
+    let client = session_with(&service, &authority).expect("a session");
+    assert!(stops(service), "over TLS: the service stops while its client is connected");
+    drop(client);
 }

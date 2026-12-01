@@ -167,6 +167,9 @@ struct Shared {
     /// The raw bytes of each connection over TLS whose handshake did not end well. The service's thread holds
     /// this from the moment it takes such a connection until it let it go.
     without_a_session: Mutex<Vec<Vec<u8>>>,
+    /// The connection the service's thread took last, kept where stopping finds it: stopping shuts it down, so
+    /// that a client that is still connected holds no stop.
+    taken: Mutex<Option<TcpStream>>,
 }
 
 /// The running service. Dropping it stops the thread and frees the port.
@@ -195,10 +198,13 @@ impl Service {
     fn listen(routes: Vec<Route>, tls: Option<Arc<ServerConfig>>) -> Service {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
         let address = listener.local_addr().expect("the port the system picked");
-        let shared = Arc::new(Shared { seen: Mutex::new(Vec::new()), mode: Mutex::new((Mode::Answer, None)), closed: AtomicBool::new(false), without_a_session: Mutex::new(Vec::new()) });
+        let shared = Arc::new(Shared { seen: Mutex::new(Vec::new()), mode: Mutex::new((Mode::Answer, None)), closed: AtomicBool::new(false), without_a_session: Mutex::new(Vec::new()), taken: Mutex::new(None) });
         let (theirs, over_tls) = (shared.clone(), tls.is_some());
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
+                // The connection is kept for a stop BEFORE the look at `closed`: a stop that did not find it
+                // there has set `closed` already.
+                *theirs.taken.lock().unwrap_or_else(PoisonError::into_inner) = stream.as_ref().ok().and_then(|stream| stream.try_clone().ok());
                 if theirs.closed.load(Ordering::SeqCst) {
                     return;
                 }
@@ -210,6 +216,8 @@ impl Service {
                     (Ok(stream), Some(settings)) => serve_over_tls(stream, settings, &routes, &theirs),
                     (Err(_), _) => {}
                 }
+                // The connection is let go: no second handle keeps it open towards the client.
+                theirs.taken.lock().unwrap_or_else(PoisonError::into_inner).take();
             }
         });
         Service { address, shared, thread: Some(thread), over_tls }
@@ -250,12 +258,16 @@ impl Service {
     }
 
     /// Stops listening: from now on a connection to [`Service::address`] is refused. What was seen stays readable.
+    /// A client that is still connected is cut off: stopping waits for no client.
     /// The port is free again, and the system may hand it to another socket of this machine (another test's
     /// service) before a test connects: a test whose promise is "a refused connection" leads its destination to
     /// [`an_address_that_refuses`].
     pub fn refuse_connections(&mut self) {
         let Some(thread) = self.thread.take() else { return };
         self.shared.closed.store(true, Ordering::SeqCst);
+        if let Some(taken) = self.shared.taken.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = taken.shutdown(Shutdown::Both);
+        }
         // The thread waits in `accept`: one connection of our own wakes it, and it lets the listener go.
         drop(TcpStream::connect(self.address));
         thread.join().expect("the service's thread ends");
