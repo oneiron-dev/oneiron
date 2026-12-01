@@ -293,10 +293,6 @@ impl Within<'_> {
 /// Grant: it is held to the places its act read. Only a body of the core's own is held to no place (the early
 /// return below): its verbs write the vault's own rows, at the places their notions give them.
 ///
-/// And the expectations of a pack's batch: each names a key the batch writes, a row the act's view gave, a key of
-/// the pack's own tables, or Memory's index entry of a row the batch hangs from. Of any other key (another pack's table, a table of the core) the commit would answer
-/// whether a row stands there, so the act is refused before the commit, with one word whatever stands.
-///
 /// A refusal over a row that stands outside tells the caller that a row stands at that key (the same call at a
 /// free key lands): its existence, nothing of its content.
 ///
@@ -329,14 +325,6 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         }
     }
     let side = MemorySide::of(owner, batch, tables);
-    // An expectation is a question about a row, and the commit's answer tells whether the row stands: a pack's body
-    // asks it only of a key its batch writes, of a row its act's view gave, of a key of its own tables, or of
-    // Memory's index entry of a row its batch hangs from (Memory's moves expect those).
-    let written = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
-    let own_entry = |key: &RowKey| is_index_table(&key.table) && side.rows().any(|row| key.key.ends_with(&encode_row_key(row)));
-    if let Some(asked) = batch.expects.iter().find(|e| !(e.key.table.is_under(owner) || written(&e.key) || given(&e.key) || own_entry(&e.key))) {
-        return refuse(NOT_YOUR_TABLE, format!("{} expects a row of {} that its batch does not write and its act's view did not give: a body asks the commit only about its own rows", verb.name, asked.key.table));
-    }
     for row in side.named.iter().filter(|r| !side.own.contains(*r)) {
         let kind = view.get(row).map(|r| r.kind);
         if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) {
