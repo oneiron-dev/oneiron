@@ -1,0 +1,19 @@
+[package]
+name = "pack-outcome-attribution"
+description = "Attribution of outcomes: to what the outcome of a piece of work, or a correction of it, is credited, and what each share updates."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first run ports the pure modules only (values in,
+# values out); the declaration and the body come with the pack's spine.
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
