@@ -106,7 +106,7 @@ pub use moves::{
 pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_page, succession,
-    read_claim, read_document, read_entity_seen, read_record, read_row, read_rows,
+    read_claim, read_document, read_entity_seen, read_record, read_row, read_row_ignoring_archive, read_rows,
 };
 pub use stored::Body;
 pub use shapes::{

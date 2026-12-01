@@ -324,6 +324,8 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// register in force (its pack removed, the kind renamed), it is what EVERY kind in force of its table declares, so
 /// a row written under a deleted row's key does not outlive that row's erase: too much rather than too little. For a
 /// delete a gone row takes nothing declared: a delete already applied changes nothing when it is heard again (ME-10).
+/// A row that is HELD and whose kind is not in the register in force is, for an erase, as a gone row with no kind
+/// kept: what every kind in force of its table declares goes with it. For a delete such a row takes nothing declared.
 /// `said` is the kind an ARRIVING erase's mark carries for `row`: read where this machine holds neither the row nor
 /// a mark that kept its kind.
 fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_an_erase: bool, said: Option<&Name>) -> Vec<(RowKey, Reach)> {
@@ -331,13 +333,12 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_
         kinds.get(kind).into_iter().flat_map(|kind| &kind.erased_with).collect()
     }
     let kept = || mark_of(view, row).and_then(|mark| mark.kept_kind().cloned()).or_else(|| said.cloned());
-    let named: BTreeSet<&Name> = match view.get(row) {
-        Some(held) => named_by(kinds, &held.kind),
-        None if for_an_erase => match kept() {
-            Some(kept) if kinds.get(&kept).is_some() => named_by(kinds, &kept),
-            _ => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
-        },
-        None => BTreeSet::new(),
+    // The row's kind: read from the row while it is held; for an erase of a gone row, the kind its mark kept.
+    let kind = view.get(row).map(|held| held.kind).or_else(|| for_an_erase.then(kept).flatten());
+    let named: BTreeSet<&Name> = match kind {
+        Some(kind) if !for_an_erase || kinds.get(&kind).is_some() => named_by(kinds, &kind),
+        _ if for_an_erase => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+        _ => BTreeSet::new(),
     };
     let derived = if named.is_empty() { Vec::new() } else { derived_from(view, &BTreeSet::from([row.clone()])) };
     let by_prefix = subject_of_key(&row.key).is_some();
