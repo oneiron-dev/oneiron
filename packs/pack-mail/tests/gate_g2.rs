@@ -291,3 +291,18 @@ fn the_whole_path_in_one_vault_in_order() {
     let holding = vault.tables_holding(b"fourteen herons");
     assert!(holding.is_empty(), "rows that still hold the erased message's words: {holding:?}");
 }
+
+/// "IMAP and SMTP are reported as not passed until the seams carry an account-bound session": the pack carries no
+/// wire for them and opens no socket of its own; an account of another service than the one wire built is refused
+/// with the pack's word, and nothing is asked of any far side.
+#[test]
+fn imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused() {
+    use core_pack_api::base::register::Name;
+    use pack_mail::forms::ConnectArgs;
+    let mut vault = installed();
+    let imap = ConnectArgs { address: ADDRESS.into(), service: Name::new("mail.imap"), login: Vault::account() };
+    let refusal = refused(vault.owner_answer(verbs::ACCOUNT_CONNECT, &imap, home()));
+    assert_eq!(refusal.word, pack_mail::words::WIRE_NOT_CARRIED, "{}", refusal.why);
+    vault.fetch();
+    assert!(vault.service.seen().is_empty(), "no account, no request");
+}
