@@ -16,7 +16,10 @@
 //!
 //! Every rule is a join: it gives the same row whichever row is held and whichever arrives, and
 //! the same row again when one of them arrives twice (RP-2). The stamp of a merged row is the
-//! later of the two, so the row is the same on every machine, stamp included.
+//! later of the two, so the row is the same on every machine, stamp included. One limit is known
+//! in the rule by identity: the same content under two stamps and another content whose version
+//! lies between those two give a standing row that depends on the order of arrival while the
+//! earlier stamp is still held somewhere (`NOTES.md`, cw2-b3-4).
 
 use crate::{TABLE_DELETE_MARK, words};
 use core_base::fingerprint::Id;
