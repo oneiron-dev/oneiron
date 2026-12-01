@@ -299,18 +299,14 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
                     wrap: WrapType::HybridCapsule,
                 });
             }
-            let capsule = hybrid::encapsulate(recipient, rng)?;
+            let mut secret = WrapSecret::default();
+            let capsule = hybrid::encapsulate(recipient, rng, &mut secret)?;
             let wrap_params = WrapParams::Hybrid {
                 kem_suite,
                 x25519_ephemeral: capsule.x25519_ephemeral,
                 mlkem_ciphertext: capsule.mlkem_ciphertext,
             };
-            (
-                WrapType::HybridCapsule,
-                hkdf(salt),
-                wrap_params,
-                Box::new(capsule.secret),
-            )
+            (WrapType::HybridCapsule, hkdf(salt), wrap_params, secret)
         }
         SealKey::Parts { class, recipients } => {
             Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], params.epoch)?;
@@ -457,11 +453,11 @@ impl Envelope {
                     mlkem_ciphertext,
                     ..
                 },
-            ) => Box::new(hybrid::decapsulate(
-                secret_key,
-                x25519_ephemeral,
-                mlkem_ciphertext,
-            )?),
+            ) => {
+                let mut secret = WrapSecret::default();
+                hybrid::decapsulate(secret_key, x25519_ephemeral, mlkem_ciphertext, &mut secret)?;
+                secret
+            }
             (OpenKey::Parts { class, keys }, _, WrapParams::Parts(list)) => {
                 // Read with no class: the class handed in here was never judged on
                 // the bytes, so nothing of the list reaches a key.
@@ -493,7 +489,8 @@ fn hkdf(salt: [u8; 32]) -> Kdf {
 
 /// Where a wrap secret is held until the key schedule has read it: 32 bytes on the
 /// heap, wiped there when dropped. Moving the holder moves a pointer, never the
-/// bytes; the combine of a list writes into it by reference (`parts`).
+/// bytes; the pair's combine (`hybrid`) and the combine of a list (`parts`) write
+/// into it by reference.
 type WrapSecret = Box<Zeroizing<[u8; 32]>>;
 
 fn copy(bytes: &[u8; 32]) -> WrapSecret {

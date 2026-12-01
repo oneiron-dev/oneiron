@@ -1,9 +1,25 @@
-// COPIED FROM crates/oneiron-crypto/src/envelope/hybrid/tests.rs @ fc850abbb26
+// PORTED FROM crates/oneiron-crypto/src/envelope/hybrid/tests.rs @ fc850abbb26
 //! Every combiner input reaches the output: changing any one of them alone changes
 //! the wrap secret (the transcript binding the hybrid acceptance asks for).
 
-use super::combine;
-use crate::keys::{HybridSecretKey, MLKEM1024_CIPHERTEXT_LEN};
+use super::{PAIR_STACK_WIPE, decapsulate, decapsulate_inner, encapsulate};
+use crate::catalogue::{ml_kem_decapsulate, x25519_exchange};
+use crate::keys::{HybridPublicKey, HybridSecretKey, MLKEM1024_CIPHERTEXT_LEN};
+use crate::stack_probe;
+use zeroize::Zeroizing;
+
+/// The combine's wrap secret as a value, for the comparisons of this file.
+fn combine(
+    ss_m: &[u8],
+    ss_x: &[u8; 32],
+    ct_m: &[u8; MLKEM1024_CIPHERTEXT_LEN],
+    ct_x: &[u8; 32],
+    recipient: &HybridPublicKey,
+) -> Zeroizing<[u8; 32]> {
+    let mut wrap_secret = Zeroizing::new([0u8; 32]);
+    super::combine(ss_m, ss_x, ct_m, ct_x, recipient, &mut wrap_secret);
+    wrap_secret
+}
 
 #[test]
 fn changing_any_single_combiner_input_changes_the_wrap_secret() {
@@ -63,4 +79,85 @@ fn changing_any_single_combiner_input_changes_the_wrap_secret() {
     for (input, secret) in variants {
         assert_ne!(*secret, *base, "{input} does not reach the wrap secret");
     }
+}
+
+/// The promise: sealing to the pair and opening it copy no part's secret and no
+/// wrap secret to the stack, in the build this test is compiled in, whatever its
+/// optimization. Stack painting finds none of the three in the 64 KB below the
+/// caller of the combine alone, probed bare, with no wipe after it: the hash state
+/// is on the heap and the wrap secret is written by reference into the caller's
+/// wiped heap storage, never returned by value. It finds none below the caller of
+/// the seal and of the open either, to 64 KB past their wipe: the two steps, which
+/// do leave both parts' secrets behind (asserted on the open's bare steps, so the
+/// probe is shown to see them), are wiped on every path. The test asserts no depth
+/// that a build's frame layout decides but the one bound the wipe needs, so it
+/// holds or fails for the build it runs in: run it with the crate at each
+/// `opt-level` to show each.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+#[test]
+fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
+    let key = HybridSecretKey::from_seeds(&[4; 64], &[5; 32]);
+    let recipient = key.public_key();
+    let mut wrap = Box::new(Zeroizing::new([0u8; 32]));
+
+    let ss_m: [u8; 32] = core::array::from_fn(|i| (i * 7 + 3) as u8);
+    let ss_x: [u8; 32] = core::array::from_fn(|i| (i * 11 + 90) as u8);
+    let (ct_m, ct_x) = (Box::new([3u8; MLKEM1024_CIPHERTEXT_LEN]), [4u8; 32]);
+    let combined = stack_probe::run(64 * 1024, &mut || {
+        super::combine(&ss_m, &ss_x, &ct_m, &ct_x, recipient, &mut wrap);
+    });
+    assert_eq!(**wrap, *combine(&ss_m, &ss_x, &ct_m, &ct_x, recipient));
+    let secrets = [("ML-KEM", ss_m), ("X25519", ss_x), ("wrap", **wrap)];
+    let mut left = Vec::new();
+    for (name, secret) in &secrets {
+        if let Some(depth) = combined.depth_of(secret) {
+            left.push(format!("the combine: the {name} secret, {depth} bytes down"));
+        }
+    }
+
+    let span = PAIR_STACK_WIPE + 64 * 1024;
+    let mut capsule = None;
+    let sealed = stack_probe::run(span, &mut || {
+        capsule = Some(encapsulate(recipient, &mut getrandom::SysRng, &mut wrap).expect("seal"));
+    });
+    let capsule = capsule.expect("sealed");
+    let (ct_x, ct_m) = (&capsule.x25519_ephemeral, &*capsule.mlkem_ciphertext);
+    let sealed_secret = **wrap;
+    let bare = stack_probe::run(span, &mut || {
+        decapsulate_inner(&key, ct_x, ct_m, &mut wrap).expect("open");
+    });
+    let opened = stack_probe::run(span, &mut || {
+        decapsulate(&key, ct_x, ct_m, &mut wrap).expect("open");
+    });
+    assert_eq!(**wrap, sealed_secret, "the open gives the seal's wrap secret");
+
+    let ss_m = ml_kem_decapsulate(key.mlkem(), ct_m).expect("ml-kem");
+    let ss_x = x25519_exchange(key.x25519(), &x25519_dalek::PublicKey::from(*ct_x)).expect("x");
+    let secrets = [("ML-KEM", *ss_m), ("X25519", *ss_x.as_bytes()), ("wrap", **wrap)];
+    eprintln!(
+        "pair: the combine alone reached {} bytes below its caller, the open's steps and combine {}; the wipe covers {PAIR_STACK_WIPE}",
+        combined.depth(),
+        bare.depth()
+    );
+    assert!(bare.depth() <= PAIR_STACK_WIPE, "deeper than the pair's wipe");
+    assert!(
+        secrets.iter().any(|(_, s)| bare.depth_of(s).is_some()),
+        "the probe must see what the bare steps leave"
+    );
+    for (step, after) in [("seal", &sealed), ("open", &opened)] {
+        for (name, secret) in &secrets {
+            eprintln!(
+                "pair: the {name} secret: bare open {:?}, {step} {:?}",
+                bare.depth_of(secret),
+                after.depth_of(secret)
+            );
+            if let Some(depth) = after.depth_of(secret) {
+                left.push(format!("the {step}: the {name} secret, {depth} bytes down"));
+            }
+        }
+    }
+    assert!(left.is_empty(), "left on the stack: {left:?}");
 }
