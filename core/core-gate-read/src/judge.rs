@@ -327,9 +327,10 @@ pub struct Power {
     /// the filler pack alone. The declared port line lets the others reach that ONE entry; they stay in `holders`,
     /// so their sights narrow its view and every onward call of its body is judged under each of them.
     pub asked: Vec<Holder>,
-    /// For a filler's entry: the yes of the act whose body called the port (the Grants its holders stand under, and
-    /// their line maxima), kept beside the filler's own in `allowed`, so the limits on the way travel with the fill.
-    pub carried: Option<Allowed>,
+    /// For a filler's entry: who was asked, and for what, when the port was called (`types::OnTheWay`). Their yes,
+    /// judged again now, is kept beside the filler's own in `allowed`: the Grants on the way are cited and the
+    /// lowest line maximum holds.
+    pub on_the_way: Option<crate::types::OnTheWay>,
     pub place: Place,
     /// Where the power must reach: the act's place, or the vault's own level for a firing of a job
     /// about nothing (the two are disjoint: a Grant at one place does not cover the vault's level).
@@ -423,12 +424,20 @@ pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach:
 /// operation, the entry says it fills it, and the port's pack and the filler are in force (the Gate's port call
 /// checked all three). That port line is the leave to reach THIS entry, so the entry's power is asked of the
 /// `filler` pack's own Grant alone. It opens nothing else: every holder on the way stays a holder of the act.
-/// `outer`: the yes the calling act was judged with; a fill resumed from a hold has none at hand and cites the filler's.
-pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, outer: Option<Allowed>, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+/// `on_the_way`: the holders the act that called the port was judged under, asked again here for that same power.
+pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_the_way: &crate::types::OnTheWay, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
     let mut power = judge_power_asking(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place, Some(filler))?;
-    power.allowed = with_carried(power.allowed, outer.as_ref());
-    power.carried = outer;
+    let way = judge_on_the_way(read, actor, on_the_way, &power.role_table, &power.chain)?;
+    power.allowed = with_way(power.allowed, way);
+    power.on_the_way = Some(on_the_way.clone());
     Ok(power)
+}
+
+/// The yes of the holders on the way of a fill, for the power and at the level they called the port under: Grant's
+/// judgement of each, and card T13's rule for a pack's Grant, as for every act.
+fn judge_on_the_way(read: &ReadState, actor: &ProvedActor, way: &crate::types::OnTheWay, role_table: &Value, chain: &ParentChain) -> Result<Allowed, Refusal> {
+    let allowed = judge_all(&way.asked, &way.power, &way.reach, &read.folded.grant, role_table, &read.folded.people, chain, read.times.authority).into_result()?;
+    packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)
 }
 
 /// The design's A16 at a fill, for the place: the port line stands for the entry's POWER, never for a place. A
@@ -448,16 +457,18 @@ fn packs_on_the_way_reach(read: &ReadState, holders: &[Holder], filler: &Holder,
     Ok(())
 }
 
-/// The yes of a filler's entry with the yes of the act that called the port before it: every Grant on the way is
-/// cited, and on each line the lowest maximum holds.
-fn with_carried(own: Allowed, carried: Option<&Allowed>) -> Allowed {
-    let Some(outer) = carried else { return own };
-    let mut all = outer.clone();
-    all.under.extend(own.under.into_iter().filter(|u| !outer.under.contains(u)));
-    for (line, most) in own.line_maxima {
-        all.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+/// The yes of a filler's entry with the yes of the holders on the way before it: every Grant on the way is cited,
+/// and on each line the lowest maximum holds.
+fn with_way(own: Allowed, mut way: Allowed) -> Allowed {
+    for under in own.under {
+        if !way.under.contains(&under) {
+            way.under.push(under);
+        }
     }
-    all
+    for (line, most) in own.line_maxima {
+        way.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+    }
+    way
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,7 +482,7 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     let role_table = role_table_in_force(read, &chain)?;
     if let ProvedActor::Invitee { invitation, .. } = actor {
         let allowed = invitation_power(read, verb, invitation, actor.holder())?;
-        return Ok(Power { power: verb.power.clone(), holders, asked, carried: None, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
+        return Ok(Power { power: verb.power.clone(), holders, asked, on_the_way: None, place: *place, reach, chain, role_table, allowed, agent: AgentReach::Acts });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
     let allowed = judge_all(
@@ -490,7 +501,7 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
     }
     let agent = agent_reach_of(read, &holders);
-    Ok(Power { power: power.clone(), holders, asked, carried: None, place: *place, reach, chain, role_table, allowed, agent })
+    Ok(Power { power: power.clone(), holders, asked, on_the_way: None, place: *place, reach, chain, role_table, allowed, agent })
 }
 
 /// The pack a holder on the way is: the acting pack by its name, another by the packs whose verbs are in force.
@@ -1434,7 +1445,11 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     {
         packs_on_the_way_reach(read, &judged.power.holders, filler, &judged.power.reach, &role_table, &chain).map_err(|r| ended(r.why))?;
     }
-    Ok(with_carried(allowed, judged.power.carried.as_ref()))
+    match &judged.power.on_the_way {
+        // A fill: the holders on the way hold, at the write too, the power they called the port under.
+        Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain).map(|way| with_way(allowed, way)).map_err(|r| ended(format!("the power of a holder on the way was not live at the write ({}): {}", r.word, r.why))),
+        None => Ok(allowed),
+    }
 }
 
 

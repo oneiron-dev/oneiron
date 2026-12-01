@@ -323,8 +323,6 @@ impl Flight {
 pub(crate) struct FromOuter {
     /// The call is a fill and the outer act went with no ask as a pack's own work.
     pub(crate) inside_own_work: bool,
-    /// For a fill (need G1): the yes the outer act was judged with, cited beside the filler's own.
-    pub(crate) allowed: Option<Allowed>,
     /// For a fill: the readers of the outer act's audience, and those that act carried itself. They narrow the
     /// filler's view as they narrowed the caller's, so its answer holds nothing the audience may not see.
     pub(crate) readers: Vec<crate::view::Reader>,
@@ -681,7 +679,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let power = match (&firing, &f.origin) {
         (Some(fp), _) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
         // Need G1: the port line lets the holders on the way reach this one entry; its power is the filler's to hold.
-        (None, Origin::Nested { fills: Some(_), .. }) => judge::judge_fill_power(read, &verb, judge::pack_holder(&f.row.owner), f.from_outer.allowed.clone(), &f.actor, f.for_whom, &input.place)?,
+        (None, Origin::Nested { fills: Some(fill), .. }) => judge::judge_fill_power(read, &verb, judge::pack_holder(&f.row.owner), &fill.on_the_way, &f.actor, f.for_whom, &input.place)?,
         (None, _) => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
     };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
@@ -1084,7 +1082,13 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
             // route the act was judged on, the rows its view served so far, and the act as its commits name it.
             let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, allowed: judged.power.allowed.clone(), readers: judged.audience.readers.iter().chain(&f.from_outer.readers).cloned().collect() };
+            // Who a fill started by this body asks again, and for what: the holders this act was judged under and its
+            // power; an act that is itself a fill hands on what it was handed (its own power is its filler's alone).
+            let on_the_way = match &f.origin {
+                Origin::Nested { fills: Some(fill), .. } => fill.on_the_way.clone(),
+                _ => crate::types::OnTheWay { asked: judged.power.asked.clone(), power: judged.power.power.clone(), reach: judged.power.reach },
+            };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, on_the_way, readers: judged.audience.readers.iter().chain(&f.from_outer.readers).cloned().collect() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
@@ -1489,11 +1493,11 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     }
 }
 
-/// What a fill carries of its outer act ([`FromOuter`]) is handed over while that act's body runs and is stored
-/// nowhere. For a held fill that resumes it is made again from the act that WAITS on the fill, judged on today's
-/// state: the limits on the way travel across the hold. When that act no longer stands (a Grant on the way was
-/// taken back, its verb left the table) the fill is refused with the word and does no work. A held fill no act
-/// waits on carries nothing: it cites the filler's Grant alone.
+/// The readers of the outer audience are handed to a fill while the outer body runs and are stored nowhere. For a
+/// held fill that resumes they are made again from the act that WAITS on the fill, judged on today's state; when
+/// that act no longer stands (its verb left the table, a power on its way ended) the fill is refused with the
+/// word. A held fill no act waits on has no audience to be narrowed by: its outer act did not take its answer.
+/// (The limits of the holders on the way do not depend on this: the fill's origin keeps who is asked again.)
 fn from_the_waiting_outer(gate: &Gate, read: &ReadState, fill: &Flight, inner: &HeldId) -> Result<FromOuter, Refusal> {
     if !matches!(fill.origin, Origin::Nested { fills: Some(_), .. }) {
         return Ok(FromOuter::default());
@@ -1503,7 +1507,7 @@ fn from_the_waiting_outer(gate: &Gate, read: &ReadState, fill: &Flight, inner: &
     let verb = read.verbs.get(&row.verb).cloned().ok_or_else(gone)?;
     let outer = Flight { call: row.call, row: verb, origin: row.origin.thaw(), actor: row.actor.thaw(), request: row.request, input: row.input, place: row.place, for_whom: row.for_whom, resumed: None, hold: None, clear: Vec::new(), waited: None, notes: Vec::new(), from_outer: FromOuter::default(), heard: None };
     let judged = judge_flight(gate, read, &outer, false)?;
-    Ok(FromOuter { inside_own_work: false, allowed: Some(judged.power.allowed), readers: judged.audience.readers })
+    Ok(FromOuter { inside_own_work: false, readers: judged.audience.readers })
 }
 
 /// The act that waits on the held act `inner`, now that `inner` is decided: its body runs again, as

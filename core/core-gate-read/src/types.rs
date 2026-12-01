@@ -63,6 +63,19 @@ pub struct Fill {
     /// How many fills deep this one is: one, or one more than the fill whose body called the port. It travels with
     /// a held fill, so the bound on calls inside calls also holds for a chain of fills that is held at each hop.
     pub depth: u8,
+    /// Who was asked, and for what, when the port was first called on this way.
+    pub on_the_way: OnTheWay,
+}
+
+/// The holders the act that called a port was judged under, with the power and the level it was judged at (for a
+/// fill inside a fill: those of the first act on the way that was no fill). They are asked for that power again at
+/// EVERY judgement of the fill, at the call, at the write and when a held fill resumes, so the limits of the first
+/// caller and of every pack on the way travel with the fill (the design's A16), also across a hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnTheWay {
+    pub asked: Vec<Holder>,
+    pub power: Name,
+    pub reach: core_grant::Reach,
 }
 
 /// Where a piece of work at the Gate came from. A host can make only `Host`.

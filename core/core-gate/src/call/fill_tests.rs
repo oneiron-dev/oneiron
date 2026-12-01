@@ -173,6 +173,8 @@ impl CompiledBody for BoardBody {
             PortAnswer::Answered(answer) if text.starts_with("then refuse") => Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("the caller's own act ends refused after its filler answered: {}", String::from_utf8_lossy(&answer)))),
             PortAnswer::Answered(answer) if describes => Ok(Answer { output: answer, ..Answer::default() }),
             PortAnswer::Answered(answer) => Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(NOTE, text.clone().into_bytes()), NOTE, cx.place, &text)), output: answer, ..Answer::default() }),
+            // A body that does not wait on its held filler: its act ends refused and the fill stays held on its own.
+            PortAnswer::Held(_) if text.starts_with("do not wait") => Err(Refusal::new(Name::new("board.would_not_wait"), "the filler is held and this act does not wait on it")),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             PortAnswer::DoneNotAtHand(why) => Ok(Answer { output: format!("the filler's act is done and its answer is not at hand: {why:?}").into_bytes(), ..Answer::default() }),
             PortAnswer::Refused(refusal) => Err(refusal),
@@ -805,4 +807,36 @@ fn g1_a_calling_pack_limited_to_one_place_cannot_have_a_filler_act_at_another() 
     let not_there = refused(call(&mut gate, "at another place", SEND.as_str(), &("alpha".to_string(), "at another place".to_string()), elsewhere, at(2_100)));
     assert_eq!(not_there.word, core_grant::words::MISSING_POWER, "{not_there}");
     assert_eq!(marks(&gate, "alpha"), 1, "the filler did not act at the place the calling pack's Grant does not reach");
+}
+
+/// The same limits for a held fill that NO act waits on: the calling body did not wait on its held filler and ended
+/// refused, so the fill is held on its own. The Owner takes back the Grant the second person called under and says
+/// go. The fill asks the holders on the way again for the power they called under: it does not run.
+#[test]
+fn g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_taken_back() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let entry = of("alpha", "post");
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "do not wait for it".to_string())).expect("a test value encodes");
+    let not_waiting = refused(crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)));
+    assert_eq!(not_waiting.word, Name::new("board.would_not_wait"));
+    let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).collect();
+    let inner = held[0].call;
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "no act waits on the held fill");
+
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut gate, "show", "grant.show", &(), vault_place(), at(2_040))).0).expect("Grant's own list");
+    let person = core_decls::grant::Holder::person(second);
+    for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
+        done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
+    }
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+
+    assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run for a caller whose Grant was taken back");
+    let ends: Vec<ReceiptEnd> = receipts_of(&gate, &entry).into_iter().map(|r| r.end).collect();
+    assert!(!ends.contains(&ReceiptEnd::Applied), "the held fill was not applied: {ends:?}");
 }

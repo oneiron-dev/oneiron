@@ -76,8 +76,9 @@ pub enum FrozenOrigin {
     /// A nested act that fills this operation of this port (`Origin::Nested::fills`, need G1). The row is written
     /// positionally and cannot grow, so this is a case of its own, the last: a row written before it reads as before.
     /// `by_pack`, `by_verb`: the pack whose body called the port and its verb that lists the operation. `depth`:
-    /// how many fills deep (`types::Fill::depth`).
-    Fills { outer: CallId, chain: Vec<Holder>, port: Name, operation: Name, by_pack: Name, by_verb: Name, depth: u8 },
+    /// how many fills deep (`types::Fill::depth`). `asked`, `power`, `reach`: who is asked again, and for what, when
+    /// the fill resumes (`types::OnTheWay`).
+    Fills { outer: CallId, chain: Vec<Holder>, port: Name, operation: Name, by_pack: Name, by_verb: Name, depth: u8, asked: Vec<Holder>, power: Name, reach: core_grant::Reach },
 }
 
 impl FrozenOrigin {
@@ -85,7 +86,7 @@ impl FrozenOrigin {
         match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
             Origin::Nested { outer, chain, fills: None } => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
-            Origin::Nested { outer, chain, fills: Some(fill) } => FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth },
+            Origin::Nested { outer, chain, fills: Some(fill) } => FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth, asked: fill.on_the_way.asked.clone(), power: fill.on_the_way.power.clone(), reach: fill.on_the_way.reach },
             // An outcome told is never held: its judgement (`outcome_is_told`) is never handed to Check-in and answers go or a refusal.
             Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
         }
@@ -96,8 +97,9 @@ impl FrozenOrigin {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
             FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None },
-            FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth } => {
-                let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth };
+            FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth, asked, power, reach } => {
+                let on_the_way = crate::types::OnTheWay { asked: asked.clone(), power: power.clone(), reach: *reach };
+                let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
                 Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill) }
             }
         }

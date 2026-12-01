@@ -54,8 +54,8 @@ pub(crate) struct PortFacts<'g> {
     /// The act went with no ask as a pack's own work under its standing Grant (a firing of its job, the hearing
     /// of an outcome, or a fill inside one): a fill it starts is judged by the same rule, on the filler's entry.
     pub own_work: bool,
-    /// The yes the act was judged with: a fill it starts cites these Grants beside the filler's own.
-    pub allowed: core_grant::Allowed,
+    /// Who a fill started by this body asks again, and for what (`types::OnTheWay`).
+    pub on_the_way: crate::types::OnTheWay,
     /// The readers of the act's audience and those it carried from further out: a fill's view is narrowed by them.
     pub readers: Vec<crate::view::Reader>,
 }
@@ -170,7 +170,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()), readers: fills.as_ref().map(|_| self.header.readers.clone()).unwrap_or_default() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), readers: fills.as_ref().map(|_| self.header.readers.clone()).unwrap_or_default() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         let depth = match &self.header.act.origin {
@@ -180,7 +180,7 @@ impl<'g> GateCalls<'g> {
         if fills.is_some() && depth > MAX_NESTED {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
         }
-        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth });
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
@@ -209,7 +209,7 @@ impl<'g> GateCalls<'g> {
         })
     }
 
-    // CHOICE[G1-grant]: the first caller and every pack on the way STAY holders of the fill, each with its limits (the design's A16), and the filler is added. The entry's power is asked of the filler pack's own Grant alone (`judge::judge_fill_power`): what lets the others reach it is the port line (the caller's verb lists the operation, the entry fills it, the port's pack and the filler are in force), a leave for this ONE entry. It opens nothing else: the sights of every holder narrow the entry's view, and each onward call of its body, a verb or another port, is judged under all of them.
+    // CHOICE[G1-grant]: the first caller and every pack on the way STAY holders of the fill, each with its limits (the design's A16), and the filler is added. The entry's power is asked of the filler pack's own Grant alone (`judge::judge_fill_power`): what lets the others reach it is the port line (the caller's verb lists the operation, the entry fills it, the port's pack and the filler are in force), a leave for this ONE entry. It opens nothing else: the holders the calling act was judged under are asked again, at every judgement of the fill, for the power they called under (`types::OnTheWay`); the sights of every holder narrow the entry's view; and each onward call of its body, a verb or another port, is judged under all of them.
     /// Runs the filler's entry as an inner act of this one. The entry is handed the request as the arguments of a
     /// frame made here: no place, audience, payer, amount or recipient of the caller's reaches it.
     fn fill(&self, call: &PortCall, filler: Holder, entry: &Name, request: &[u8]) -> PortAnswer {
