@@ -172,6 +172,8 @@ fn keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_
     let occurrence = made.occurrence.expect("a first occurrence");
     let no_reference = refused(vault.owner_answer(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence, reference: None }, home()));
     assert_eq!(no_reference.word, words::NO_EVIDENCE);
+    let itself = refused(vault.owner_answer(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence, reference: Some(record_key(RecordId(made.promise))) }, home()));
+    assert_eq!(itself.word, words::NO_EVIDENCE, "the promise is no evidence of itself");
     // The Owner owes it; a row the Owner wrote is the debtor's own word.
     let own_word = turn(&mut vault, "I release myself");
     let release = refused(vault.owner_answer(verbs::RELEASE, &ReleaseArgs { promise: made.promise, word: Some(own_word) }, home()));
