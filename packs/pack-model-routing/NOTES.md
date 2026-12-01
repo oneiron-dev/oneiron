@@ -69,6 +69,13 @@ answer holds the model's words.
 
 ## Not done, each with its reason
 - The pure rules' bodies: two other builders'; merged by the lead's word.
+- A FILLER WHOSE ENTRY IS HELD (declared a send, or asked about for another reason) does not serve a call today, for
+  two reasons found with a filler declared as a send (the trial is in no test). The walk waits on its attempt, which
+  waits on the held filler: the Gate refuses a wait two deep (`gate.nested_act_held`), so the call is refused while
+  the filler's ask stays open: MR-5. And after the Owner's yes the filler runs and its request leaves, but its answer
+  is not kept, so the attempt that waited is told "done, not at hand" and ends `model.not_confirmed`: MR-6. Nothing is
+  sent twice; one request is sent for nothing. A filler that is never held (a read outside answered inside the act)
+  is not touched by this.
 - `model.retire.notify` counts the notices that are due and tells nobody: MR-2.
 - The pack does not fill `memory.index.embedder`: MR-3. `model.embed` is there for callers.
 - `model.choose` asks the role `choose` through `model.generate` and reads the reply as the ported rule says (only a
