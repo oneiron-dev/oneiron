@@ -1,0 +1,67 @@
+# Tests whose condition changed under a kept name
+
+`trial-tests.tsv` holds every test of the trial core by name and state, and `tools/check_test_names.py` checks that
+each is still there in the same state. That check cannot see a test whose NAME stayed while the CONDITION it asserts
+changed. This page lists those, by the change of the design that moved the condition. One line per test: the crate, the
+test, what it asserts now. A test that is renamed moves in `trial-tests.tsv` and is listed here with both names.
+
+## Card T12: an effect outside the vault is declared on a port's operations (the mail wave, Dec 2026)
+
+A verb declares the port operations it may call; "leaves the vault" and "safe to repeat" are read from them. A port
+call answers three ways. The far side's answer is one form of the pack contract. An intent keeps the request and the
+answer only until the outcome's mark has ended, unless the Setting `gate.keep_what_was_sent` is on.
+
+- core-pack-api `t16_the_golden_declaration_of_version_1_keeps_its_bytes_and_its_pin`: frozen again; the item
+  `leaves_store` left the bytes of a declaration.
+- core-pack-api `t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_caller_can_name`: reads the
+  verb's port operations and the operation's reach.
+- core-pack-api `t16_an_item_that_says_nothing_is_not_in_the_bytes_so_older_bytes_keep_their_pin`: the item
+  `leaves_store` is gone from its list.
+- core-pack-api `a_send_names_its_recipients_in_the_frame_and_leaves_bound_to_the_envelope_that_was_admitted`: the one
+  port call in place of the separate send.
+- core-pack `t12_the_outcome_entry_is_a_verb_only_the_core_calls_and_a_port_call_names_a_declared_operation`: the case
+  "settled by a verb" went with the field it read.
+- core-gate-read `ga_10_a_copy_that_has_not_joined_may_read_and_write_inside_and_may_not_send`: its send verb declares
+  an operation that leaves (no guess from the class), and a hand-over of a kept value by the core is refused too.
+- core-gate `effect::tests::ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit`,
+  `effect::tests::ga_5_an_idempotent_verb_is_sent_again_under_the_same_id`,
+  `effect::tests::ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send`,
+  `effect::tests::ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go`,
+  `tick::joined::an_intents_unknown_send_asks_the_owner_and_the_go_routed_at_tick_sends_it_once_more_under_the_same_id`,
+  `call::tests_joins::ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once`: with no entry to
+  hear the outcome, the far side's body leaves the intent in the commit that records the outcome; these expect the
+  outcome and the far side's status alone.
+- core-gate `effect::tests::ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept`: holds with the Setting
+  `gate.keep_what_was_sent` on; its first assertions are kept.
+- core-gate `walk::ga_across_entries::ga_5_a_send_with_an_unknown_outcome_is_looked_up_then_asked_about_and_never_sent_again_blindly`:
+  its test pack's operation declares a look-up; a port is asked only where one is declared.
+
+## A kept value is handed to a port, never to the caller (the mail wave, Dec 2026)
+
+A lend's bytes go to the host's sandbox port and a reveal's bytes to its recipient port. The two older doors that
+handed the bytes back to the caller, and the check that believed a proof of a commit with no witness, are deleted.
+Each test below proves the same promise at the door that hands to a port, with a witnessed commit and a recording port.
+
+- core-gate `call::tests_joins::se_7_a_lend_and_a_reveal_hand_bytes_over_only_after_their_commit_against_its_proof`
+  and `an_erase_whose_commit_is_refused_leaves_the_value_usable_and_one_that_lands_retires_its_keys`: the bytes are
+  read at the port; the call's output holds none.
+- core-store `trial_store_15_a_proof_made_by_a_type_outside_the_store_hands_no_byte_over` (was
+  `trial_store_15_hand_over_believes_any_type_that_implements_commit_proof`): the old door believed a proof made
+  outside the store; the door that is left refuses it and no byte leaves. Renamed, because the old name said the
+  opposite of what the test holds.
+- core-store `se_7_the_bytes_of_a_lend_are_handed_over_only_against_the_proof_of_the_commit_that_put_its_row`,
+  `se_7_store_15_a_witnessed_proof_hands_over_a_lend_and_finishes_an_erase_on_each_engine`,
+  `se_7_store_15_a_proof_from_another_store_with_the_same_rows_is_refused`,
+  `se_7_store_15_a_proof_made_by_a_type_outside_the_store_is_refused`.
+- core-secret `se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them`,
+  `se_5_a_take_back_ends_every_open_lend_and_a_rotation_reaches_a_holder_only_on_renew`,
+  `se_7_the_lend_and_its_receipt_come_before_the_bytes`,
+  `se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit`.
+- core-gate-bodies `a_lend_writes_its_rows_before_any_byte_and_the_proof_of_the_commit_hands_them_over`.
+
+## A paid job takes its hold on the line of its place (the mail wave, Dec 2026)
+
+- core-run `ln_4_a_paid_firing_is_claimed_only_with_a_hold_that_is_held_for_it`: set-up only; the job says "paid" in
+  its declaration, the field that said it at the claim is gone.
+- core-line `the_tables_have_no_faults_and_name_every_invariant_they_keep`: the table of a hold has eight rows; a hold
+  that was given back is no end: the same act run again takes its hold again (choice C75).
