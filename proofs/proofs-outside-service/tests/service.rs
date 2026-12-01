@@ -161,6 +161,39 @@ fn stopping_cuts_off_a_client_that_was_taken_after_the_stop_began() {
     assert_eq!(service.seen().len(), 1, "its request was never read");
 }
 
+/// A door, and its limit: at its start a stop shuts down the one connection the service is serving, and nothing
+/// else. The client being served reads the close while its route still runs; a client that waits behind it, not
+/// yet taken, reads none for as long as the route runs (its read gives up), and reads its close when the stop has
+/// returned.
+#[test]
+fn a_stop_shuts_the_connection_being_served_at_once_and_closes_a_client_that_waits_when_it_returns() {
+    let ((release, held), (running, began)) = (mpsc::channel::<()>(), mpsc::channel());
+    let route = Route::new("GET", "/held", move |_| {
+        let _ = running.send(());
+        let _ = held.recv_timeout(ANSWERED);
+        Answer::new(200, "late")
+    });
+    let mut service = Service::start(vec![route]);
+    let mut served = TcpStream::connect(service.address()).expect("a connection");
+    served.write_all(b"GET /held HTTP/1.1\r\n\r\n").expect("the request is written");
+    began.recv_timeout(ANSWERED).expect("the route runs");
+    let mut waiting = TcpStream::connect(service.address()).expect("a second connection, not yet taken");
+    let stopping = std::thread::spawn(move || {
+        service.refuse_connections();
+        service
+    });
+    served.set_read_timeout(Some(ANSWERED)).expect("a patience");
+    assert_eq!(served.read(&mut [0u8; 1]).ok(), Some(0), "the client being served reads the close while its route runs");
+    waiting.set_read_timeout(Some(GIVEN_UP)).expect("a patience");
+    let while_the_route_runs = waiting.read(&mut [0u8; 1]).map_err(|gave_up| gave_up.kind());
+    assert!(matches!(while_the_route_runs, Err(ErrorKind::WouldBlock | ErrorKind::TimedOut)), "the client that waits is not closed yet: {while_the_route_runs:?}");
+    release.send(()).expect("the route is let go");
+    let service = stopping.join().expect("the stop returns");
+    waiting.set_read_timeout(Some(ANSWERED)).expect("a patience");
+    assert_eq!(waiting.read(&mut [0u8; 1]).ok(), Some(0), "the client that waits reads the close when the stop has returned");
+    assert_eq!(service.seen().len(), 1, "its request was never read");
+}
+
 /// A door: "close in the handshake" for the next request alone is spent by the next handshake, never by a request
 /// of a session that was already made when the test said so; and it is spent: the handshake after it ends well.
 #[test]

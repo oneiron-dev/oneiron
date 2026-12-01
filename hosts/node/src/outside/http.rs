@@ -536,12 +536,13 @@ struct AnswerHead {
 /// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
 /// chunk's extension and every trailer are read and dropped; a size line that holds anything but a size and
 /// extensions as the grammar writes them, and a line after the last chunk that is no field, make the bytes no
-/// chunked body. `room` is what the largest answer leaves for the
+/// chunked body. One thing is read that the grammar does not write: blanks and tabs that end a size line, behind
+/// the size or behind its last extension, as far sides pad a size with them. `room` is what the largest answer leaves for the
 /// coded body: a chunk whose size line says that it ends beyond it is refused at its size line, and the port
 /// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
 /// Nothing is copied before the body is whole.
 fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str> {
-    let line = |from: usize| line_of(&coded[from..]).map(|(line, _)| (line, from + line.len() + 2));
+    let line = |from: usize| line_of(&coded[from..]).map(|(line, after)| (line, coded.len() - after.len()));
     let (mut chunks, mut at) = (Vec::new(), 0);
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
@@ -635,28 +636,32 @@ fn after_token(bytes: &[u8]) -> Option<&[u8]> {
 impl AnswerHead {
     /// `None`: not the head of an HTTP answer (its first line is read by [`status_of`] before any rule of the
     /// answer's end is applied), a line behind the first that is no field ([`field`]: a length or a coding
-    /// written as this port does not read it is never passed over), a body in a transfer coding other than "chunked" alone or in a
-    /// content coding (this port decodes neither, and the broker strips a login from the bytes as they are), a
-    /// length that is no number this machine counts to, or two lengths that differ. The length is the far
-    /// side's number: no sum is made of it unchecked. "chunked" wins over a length named beside it (RFC 9112,
-    /// 6.3), and no length is read then.
+    /// written as this port does not read it is never passed over; a folded line is such a line and is not
+    /// unfolded, as this port sends to services and not through proxies), a body in a transfer coding other than
+    /// "chunked" alone or in a content coding (this port decodes neither, and the broker strips a login from the
+    /// bytes as they are), a length that is no number this machine counts to, or two lengths that differ. The
+    /// length is the far side's number: no sum is made of it unchecked. "chunked" wins over a length named beside
+    /// it (RFC 9112, 6.3): what that length says counts for nothing then, and refuses nothing.
     ///
-    /// The head is read as bytes. The status is three decimal digits and a length is decimal digits and nothing else; the names and
-    /// the values that say where the answer ends are compared as ASCII; no other field is decoded as text, so a
-    /// value that is no text refuses no answer.
+    /// The head is read as bytes, in one pass and with no list kept. The status is three decimal digits from 100
+    /// to 599 and a length is decimal digits and nothing else; the names and the values that say where the answer
+    /// ends are compared as ASCII; no other field is decoded as text, so a value that is no text refuses no answer.
     ///
     /// `method` is the request's. HTTP's answers with no body end with their head, whatever length or coding
     /// their headers name: every answer to HEAD, and every answer 1xx, 204 or 304 (RFC 9112, 6.3).
     fn read(method: &str, head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let mut lines = lines(head);
         let status = status_of(lines.next()?)?;
-        // Every line behind the first is a field, in an answer with no body too.
-        let fields = lines.map(field).collect::<Option<Vec<_>>>()?;
-        if method == "HEAD" || matches!(status, 100..=199 | 204 | 304) {
-            return Some(AnswerHead { status, body_at, ends: Ends::At(body_at) });
-        }
-        let (mut lengths, mut chunked) = (Vec::new(), false);
-        for (name, value) in fields {
+        let no_body = method == "HEAD" || matches!(status, 100..=199 | 204 | 304);
+        // What the lengths named so far say: `None`, no length is named; `Some(None)`, they name no one end (a
+        // length that is no number this machine counts to, or two that differ: neither is taken).
+        let (mut length, mut chunked) = (None, false);
+        for line in lines {
+            // Every line behind the first is a field, in an answer with no body too, where it ends nothing.
+            let (name, value) = field(line)?;
+            if no_body {
+                continue;
+            }
             let coded = name.eq_ignore_ascii_case(b"content-encoding") && !value.eq_ignore_ascii_case(b"identity");
             // One line that says "chunked" and nothing else is the one transfer coding read.
             let other_coding = name.eq_ignore_ascii_case(b"transfer-encoding") && (chunked || !value.eq_ignore_ascii_case(b"chunked"));
@@ -665,31 +670,34 @@ impl AnswerHead {
             }
             chunked |= name.eq_ignore_ascii_case(b"transfer-encoding");
             if name.eq_ignore_ascii_case(b"content-length") {
-                lengths.push(value);
+                let ends_at = number(value).and_then(|length| body_at.checked_add(length));
+                length = Some(ends_at.filter(|ends_at| length.is_none_or(|first| first == Some(*ends_at))));
             }
         }
-        // The transfer coding is decided before a length is read: beside "chunked" a length ends nothing,
-        // whatever it says.
-        let mut ends = if chunked { Ends::AfterTheLastChunk } else { Ends::WhereTheFarSideCloses };
-        for length in lengths.into_iter().filter(|_| !chunked) {
-            let ends_at = body_at.checked_add(number(length)?)?;
-            // Two lengths that differ name two ends: neither is taken.
-            if matches!(ends, Ends::At(first) if first != ends_at) {
-                return None;
-            }
-            ends = Ends::At(ends_at);
-        }
+        // The transfer coding is decided before a length counts: beside "chunked" a length ends nothing and
+        // refuses nothing, whatever it says.
+        let ends = match (no_body, chunked, length) {
+            (true, ..) => Ends::At(body_at),
+            (false, true, _) => Ends::AfterTheLastChunk,
+            (false, false, None) => Ends::WhereTheFarSideCloses,
+            (false, false, Some(ends_at)) => Ends::At(ends_at?),
+        };
         Some(AnswerHead { status, body_at, ends })
     }
 }
 
-/// The status the first line of an answer names (RFC 9112, 4): the version `HTTP/`, a digit, a dot and a digit,
-/// then a blank and three decimal digits, which end the line or stand before a blank. The reason behind them is
-/// bytes. `None`: the line starts no HTTP answer, and nothing else of its head is read.
+/// The status the first line of an answer names (RFC 9112, 4): the version, `HTTP/1.0` or `HTTP/1.1` and no other
+/// (this port writes HTTP/1.1; an answer that names another version on its wire is no answer to it), then a blank
+/// and three decimal digits that write a number from 100 to 599 (RFC 9110, 15), which end the line or stand
+/// before a blank. The reason behind that blank is dropped unread, and holds only tabs, blanks, visible
+/// characters and bytes above ASCII: a carriage return alone, or any other control byte, in it makes the line no
+/// answer's. `None`: the line starts no HTTP answer, and nothing else of its head is read.
 fn status_of(first_line: &[u8]) -> Option<u16> {
-    let [major, b'.', minor, b' ', hundreds, tens, ones, after @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
-    let as_written = [major, minor, hundreds, tens, ones].iter().all(|b| b.is_ascii_digit()) && matches!(after, [] | [b' ', ..]);
-    as_written.then(|| [hundreds, tens, ones].iter().fold(0, |status, digit| status * 10 + u16::from(**digit - b'0')))
+    let [b'1', b'.', b'0' | b'1', b' ', behind_the_version @ ..] = first_line.strip_prefix(b"HTTP/")? else { return None };
+    let (digits, reason) = behind_the_version.split_at_checked(3)?;
+    let reason_as_written = matches!(reason, [] | [b' ', ..]) && reason.iter().all(|b| matches!(b, b'\t' | b' '..=b'~' | 0x80..));
+    let status = number(digits).filter(|status| reason_as_written && (100..=599).contains(status))?;
+    u16::try_from(status).ok()
 }
 
 /// The one split of a line: what stands before the first CR LF of `bytes`, and what stands after it. `None`: no
@@ -955,18 +963,55 @@ mod tests {
 
     /// The door "what is no HTTP answer is no answer": a head whose first line is not an HTTP version, a blank and
     /// a status of three digits is read as nothing, whatever the lines after it say and whatever the request's
-    /// method; no framing rule is applied to it. The reason after the status is bytes, and may be left out.
+    /// method; no framing rule is applied to it. The reason after the status may be left out.
+    ///
+    /// The versions the reader takes are exactly two, `HTTP/1.0` and `HTTP/1.1`: the port writes HTTP/1.1 on a
+    /// connection it closes after one request, and an answer that names any other version on that wire
+    /// (`HTTP/0.9`, `HTTP/1.2`, `HTTP/2.0`, `HTTP/3.0`) is no answer to it. Tolerated beyond the grammar of RFC
+    /// 9112, 4: the blank behind the status may be left out when no reason follows.
     #[test]
     fn a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer() {
-        for first_line in ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"] {
+        let other_versions = ["HTTP/0.9 200 -", "HTTP/1.2 200 -", "HTTP/2.0 200 ", "HTTP/2 200", "HTTP/3.0 200 -", "HTTP/9.9 200 -", "HTTP/11.1 200 -"];
+        let no_first_line = ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"];
+        for first_line in no_first_line.into_iter().chain(other_versions) {
             for method in ["GET", "HEAD"] {
                 let written = [first_line.as_bytes(), b"\r\nContent-Length: 0\r\n\r\n"].concat();
                 assert_eq!(read_as_the_answer_to(method, written), None, "{first_line:?} to {method}");
             }
         }
         assert_eq!(read_as_the_answer_to("GET", b"\xff 200 -\r\nContent-Length: 0\r\n\r\n"), None, "a first line that is no text");
-        for first_line in ["HTTP/1.1 200 -", "HTTP/1.0 200", "HTTP/2.0 200 "] {
+        for first_line in ["HTTP/1.1 200 -", "HTTP/1.1 200 ", "HTTP/1.1 200", "HTTP/1.0 200 OK", "HTTP/1.0 200"] {
             assert_eq!(read_as_the_answer_to("GET", format!("{first_line}\r\nContent-Length: 0\r\n\r\n")), Some((200, Vec::new())), "{first_line:?}");
+        }
+    }
+
+    /// The door "a reason is a tab, a blank, a visible character or a byte above ASCII" (RFC 9112, 4): a carriage
+    /// return alone, or any other control byte, in the reason behind the status makes the head no answer, though
+    /// the reason is dropped unread. A reason of the bytes the grammar allows, and no reason, are read.
+    #[test]
+    fn a_control_byte_in_the_reason_behind_the_status_makes_the_head_no_answer() {
+        assert_eq!(status_of(b"HTTP/1.1 200 a\rb"), None, "a carriage return alone");
+        for other in [b'\r', b'\n', 0, 0x0b, 0x0c, 0x1b, 0x7f] {
+            let written = [b"HTTP/1.1 200 a".as_slice(), &[other], b"b\r\nContent-Length: 0\r\n\r\n"].concat();
+            assert_eq!(read_as_the_answer_to("GET", written), None, "the byte {other:#04x} in the reason");
+        }
+        for reason in [b"".as_slice(), b" ", b" Not\tFound ~!", b" \x80\xfc\xff"] {
+            assert_eq!(status_of(&[b"HTTP/1.1 404".as_slice(), reason].concat()), Some(404), "{reason:?}");
+        }
+    }
+
+    /// The door "a status is a number from 100 to 599" (RFC 9110, 15): three digits that write a number below 100
+    /// or above 599 name no status, and the head is no answer, for every method.
+    #[test]
+    fn a_status_below_100_or_above_599_makes_the_head_no_answer() {
+        assert_eq!(read_as_the_answer_to("HEAD", "HTTP/1.1 099 -\r\n\r\n"), None);
+        for status in ["000", "099", "600", "999"] {
+            for method in ["GET", "HEAD"] {
+                assert_eq!(read_as_the_answer_to(method, format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n")), None, "{status} to {method}");
+            }
+        }
+        for status in [200, 599] {
+            assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n")), Some((status, Vec::new())));
         }
     }
 
@@ -989,6 +1034,10 @@ mod tests {
     /// colon, a name that is no token, a folded line, a control byte in the value) makes the head no answer, as a
     /// line after a last chunk does; so no length or coding written in a way this port does not read is passed
     /// over unseen. It holds for an answer with no body and for an interim answer too.
+    ///
+    /// A folded line (a line that goes on behind a line end and a blank or a tab) is refused knowingly, short of
+    /// RFC 9112, 5.2, which asks a reader to take the fold as blanks: this port sends to services, not through
+    /// proxies, and no sender may fold since RFC 7230. A far side that folds is "unknown".
     #[test]
     fn a_line_of_an_answers_head_that_is_no_field_makes_it_no_answer() {
         for line in ["not-a-field", "Content-Length : 0", " Content-Length: 0", "\u{c}Content-Length: 0", ": one", "X Made Up: one", "X-Made-Up: o\u{0}ne", "X-Made-Up: one\r\n folded"] {
@@ -997,13 +1046,18 @@ mod tests {
             }
             assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 100 Continue\r\n{line}\r\n\r\nHTTP/1.1 200 -\r\nContent-Length: 0\r\n\r\n")), None, "{line:?} in an interim answer");
         }
+        for folded in ["HTTP/1.1 200 OK\r\nX: a\r\n b\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX: a\r\n\tb\r\n\r\n"] {
+            assert_eq!(read_as_the_answer_to("HEAD", folded), None, "a folded line is not unfolded: {folded:?}");
+        }
         assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nX-Made-Up:\r\nContent-Length: 0\r\n\r\n"), Some((200, Vec::new())), "an empty value is a field's");
     }
 
     /// The door "a chunk's extension is read as the grammar writes it" (RFC 9112, 7.1.1): behind a chunk's size
     /// stand extensions, each a ";", a name that is a token and, behind a "=", a value that is a token or a quoted
     /// string, with blanks and tabs around the ";" and the "="; anything else on the size line makes the bytes no
-    /// chunked body. A ";" inside a quoted value ends nothing.
+    /// chunked body, with ONE exception that is kept knowingly: blanks and tabs that end the size line, behind the
+    /// size or behind its last extension, are passed over, as far sides pad a size with them (the grammar writes
+    /// none there). A ";" inside a quoted value ends nothing.
     #[test]
     fn a_chunks_extension_is_read_past_as_the_grammar_allows_and_nothing_else() {
         for as_allowed in ["6;made-up", "6;made-up=1", "6 ;\tmade-up = one;second", "6;made-up=\"a;b \\\" c\" ; second=2 ", "6;a=\"\";b"] {
@@ -1014,6 +1068,9 @@ mod tests {
             assert_eq!(read_as_the_answer_to("POST", chunked(&format!("{other}\r\nqueued\r\n0\r\n\r\n"))), None, "{other:?}");
         }
         assert_eq!(unchunked(b"6\r\nqueued\r\n0;made-up=\x01\r\n\r\n", 1_000), Err(NO_CHUNK_EXTENSION), "the last chunk's extension is read the same way");
+        for padded in [b"0;a=1 \r\n\r\n".as_slice(), b"0 \t\r\n\r\n", b"0;a \t\r\n\r\n", b"0;a=\"b\"\t\r\n\r\n"] {
+            assert_eq!(unchunked(padded, 1_000), Ok(Some(Vec::new())), "blanks and tabs that end a size line are passed over");
+        }
     }
 
     fn chunked(coded: &str) -> String {

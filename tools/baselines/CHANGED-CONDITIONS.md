@@ -159,3 +159,9 @@ Each test below proves the same promise at the door that hands to a port, with a
   and his call is proved by that key. The read is asked at the place his role reaches (it was asked at the place
   of the vault's own rows, which a role at one world does not reach), and the test also holds that the act runs
   under a Grant.
+
+## The reader of an answer takes two versions (the second core wave, Dec 2026)
+
+- host-node `outside::http::tests::a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer`: a
+  first line that names a version other than `HTTP/1.0` or `HTTP/1.1` is no answer (it asserted that `HTTP/2.0 200 `
+  is read as 200); `HTTP/1.0 200` and `HTTP/1.1 200`, with no blank and no reason, are still read.
