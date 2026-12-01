@@ -616,11 +616,12 @@ fn removed(p: &mut MachinePart, act: &Seen<'_>, x: Removal, h: &Handed<'_>) -> R
     let Some(record) = p.record(&x.machine) else {
         return refuse(words::UNKNOWN_MACHINE, "no such machine in the vault");
     };
-    if record.standing != MachineStanding::Removed {
+    let first = record.standing != MachineStanding::Removed;
+    if first {
         MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
-        if !judge_the_moment(p, &x.machine, act, h)? {
-            return Ok(());
-        }
+    }
+    if !judge_the_moment(p, &x.machine, act, h, first)? {
+        return Ok(());
     }
     end_standing(p, &x.machine, act, h);
     Ok(())
@@ -635,20 +636,26 @@ fn removed(p: &mut MachinePart, act: &Seen<'_>, x: Removal, h: &Handed<'_>) -> R
 /// such ([`MachinePart::end_counts_for_nothing_because`]): false, and the caller ends nothing. An end
 /// of the moment taken in before that now counts for nothing is turned into the same state, so the
 /// part is the same in every order and nothing is changed on the way to a refusal.
-fn judge_the_moment(p: &mut MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>) -> Result<bool, Refusal> {
+fn judge_the_moment(p: &mut MachinePart, machine: &MachineId, act: &Seen<'_>, h: &Handed<'_>, guard: bool) -> Result<bool, Refusal> {
     let nothing = ProvedFullCopies::default();
     let copies = h.full_copies.unwrap_or(&nothing);
-    let mut moment: BTreeMap<ActId, EndTaken> =
-        p.ends_taken().filter(|(end, _)| !saw(act.parents, h.ancestry, end)).map(|(end, t)| (*end, t.clone())).collect();
+    let unseen = |end: &ActId| !saw(act.parents, h.ancestry, end);
+    let taken: BTreeMap<ActId, EndTaken> = p.ends_taken().filter(|(end, _)| unseen(end)).map(|(end, t)| (*end, t.clone())).collect();
+    let lost: BTreeMap<ActId, EndTaken> = p.ends_lost().filter(|(end, _)| unseen(end)).map(|(end, (t, _))| (*end, t.clone())).collect();
     let mut before = p.clone();
-    moment.keys().for_each(|end| before.undo_end(end));
-    if !proved_end(p, machine, act) {
+    taken.keys().for_each(|end| before.undo_end(end));
+    if guard && !proved_end(p, machine, act) {
         removal_leaves_a_full_copy(&before, copies, act.parents, h.last_copy_allowed, machine)?;
     }
+    let mut moment = taken.clone();
+    moment.extend(lost.iter().map(|(end, t)| (*end, t.clone())));
     moment.insert(act.id, end_taken(machine, act, h));
-    let lost = ends_that_count_for_nothing(&before, &in_vaults_order(moment, h.order, h.ancestry));
-    lost.iter().for_each(|(end, because)| p.count_for_nothing(*end, *because));
-    Ok(!lost.contains_key(&act.id))
+    let verdicts = ends_that_count_for_nothing(&before, &in_vaults_order(moment.clone(), h.order, h.ancestry));
+    lost.keys().filter(|end| !verdicts.contains_key(end)).for_each(|end| p.take_again(*end));
+    for (end, because) in &verdicts {
+        p.count_for_nothing(*end, moment[end].clone(), *because);
+    }
+    Ok(!verdicts.contains_key(&act.id))
 }
 
 /// The end as Machine takes it in: its machine, Replica's proof if it was judged at the act's parents, Setting's switch.
@@ -703,11 +710,12 @@ fn job_ended(p: &mut MachinePart, act: &Seen<'_>, x: JobEnded, h: &Handed<'_>) -
     if temporary.job != x.job {
         return refuse(words::NOT_ITS_JOB, "the job named is not the job the machine was paired for");
     }
-    if record.standing != MachineStanding::Removed {
+    let first = record.standing != MachineStanding::Removed;
+    if first {
         MACHINE_LIFE.go(p.state(&x.machine), MachineMove::Remove, MachineState::Removed)?;
-        if !judge_the_moment(p, &x.machine, act, h)? {
-            return Ok(());
-        }
+    }
+    if !judge_the_moment(p, &x.machine, act, h, first)? {
+        return Ok(());
     }
     if end_standing(p, &x.machine, act, h)
         && let Some(f) = p.facts.get_mut(&x.machine)

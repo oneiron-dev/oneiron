@@ -317,7 +317,7 @@ pub struct MachinePart {
     /// The ends that count for nothing at their moment (the last full copy), each with the end of
     /// the same moment because of which. They fold `Ok`, end nothing and are not held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    ends_lost: BTreeMap<ActId, ActId>,
+    ends_lost: BTreeMap<ActId, (removal::EndTaken, ActId)>,
 }
 
 impl MachinePart {
@@ -542,17 +542,36 @@ impl MachinePart {
     /// The lead's moment rule: `end` counts for nothing because of `because`, an end of the same
     /// moment earlier in Vault's order. Taken in before, it is undone; held, it is let go. Reached
     /// only from an `Ok` fold, so every order of meeting the ends gives one part.
-    pub(crate) fn count_for_nothing(&mut self, end: ActId, because: ActId) {
+    pub(crate) fn count_for_nothing(&mut self, end: ActId, taken: removal::EndTaken, because: ActId) {
         self.undo_end(&end);
         self.release_end(&end);
-        self.ends_lost.insert(end, because);
+        self.ends_lost.insert(end, (taken, because));
+    }
+
+    /// The ends that count for nothing at their moment, each as taken and with the end because of which.
+    pub(crate) fn ends_lost(&self) -> impl Iterator<Item = (&ActId, &(removal::EndTaken, ActId))> {
+        self.ends_lost.iter()
+    }
+
+    /// An end that counted for nothing counts again (its moment, judged with an end met later, no
+    /// longer loses it): its machine is removed, the end held and taken in, as at its own fold.
+    pub(crate) fn take_again(&mut self, end: ActId) {
+        let Some((taken, _)) = self.ends_lost.remove(&end) else { return };
+        self.remove(&taken.machine);
+        self.hold_end(taken.machine, end);
+        let machine = taken.machine;
+        self.ends_taken.insert(end, taken);
+        let least = self.ends_held(&machine).next().copied();
+        if let Some(f) = self.facts.get_mut(&machine) {
+            f.ended_by = least;
+        }
     }
 
     /// The value the Gate acts on after a fold: when `end` counts for nothing at its moment, the end
     /// of the same moment because of which. The Gate drops such an end from the ends it holds for
     /// its other parts (the end's commit counts for nothing).
     pub fn end_counts_for_nothing_because(&self, end: &ActId) -> Option<ActId> {
-        self.ends_lost.get(end).copied()
+        self.ends_lost.get(end).map(|(_, because)| *because)
     }
 
     /// The proved ends of a machine's standing held here, in id order.
