@@ -1006,7 +1006,7 @@ pack_notes	tests::the_job_counts_the_notes_written_since_the_last_digest	ok
 pack_notes	tests::put_refuses_an_empty_note_and_a_note_over_the_cap_in_force	ok	
 real_vault[tests/real_vault.rs]	installed_code_becomes_active_when_its_test_passes	ok	
 real_vault[tests/real_vault.rs]	the_hook_after_put_annotates_the_receipt	ok	
-real_vault[tests/real_vault.rs]	the_job_fires_at_tick_with_no_step_of_the_host_after_the_install	ignored	JOIN run is_home x tick arm_jobs_in_force (no home picked: armed, never claimed, silent); GAP install gives no Grant (gate-j2-13); DESIGN a pack's act always asks (gate-j2-14)
+real_vault[tests/real_vault.rs]	the_job_fires_at_tick_with_no_step_of_the_host_after_the_install	ok	
 real_vault[tests/real_vault.rs]	the_packs_verbs_are_not_callable_before_it_is_installed	ok	
 real_vault[tests/real_vault.rs]	it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_lifts_the_hold	ok	
 real_vault[tests/real_vault.rs]	as_the_owner_put_then_list_gives_the_note_back	ok	
