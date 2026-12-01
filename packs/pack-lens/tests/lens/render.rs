@@ -1,7 +1,7 @@
 //! The drawing of a lens through the base host: sentences 1, 2 and 5 of the gate.
 
 use crate::live_filler;
-use crate::set_up::{bound, encoded, file, home, note, notes_read, project, propose, section, text, tree, vault, words};
+use crate::set_up::{bound, encoded, facet, file, home, note, notes_read, propose, section, text, tree, vault, words};
 use core_gate::core_body::part_a::memory::{SeenRow, TableSelection};
 use core_grant::Reach;
 use core_pack_api::ActInput;
@@ -39,31 +39,31 @@ fn render_version(version: core_pack_api::base::fingerprint::Id) -> RenderArgs {
 fn one_lens_over_two_read_verbs_rendered_for_two_viewers_shows_each_only_their_own_rows_the_counts_differ_and_no_row_id_comes_from_the_tree() {
     let mut vault = vault();
     let at_home = [note(&mut vault, None, home(), "seeds for the tomatoes"), note(&mut vault, None, home(), "a letter to the bank")];
-    let in_project = note(&mut vault, None, project(), "the plan of the project");
+    let in_facet = note(&mut vault, None, facet(), "the plan of the garden");
     let by_place = ReadDecl { handle: "records".into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_place"), args: encoded(&TableSelection { table: TABLE_RECORD, limit: 0 }) };
     let lens = file("ledger", tree(section("root", "Notes", vec![bound(words("kind", "by kind"), "notes"), bound(words("place", "by place"), "records")])), vec![notes_read("notes", 0), by_place], Vec::new());
-    let version = propose(&mut vault, project(), &lens).version;
-    let ben = vault.let_in("Ben", Some(project()));
+    let version = propose(&mut vault, facet(), &lens).version;
+    let ben = vault.let_in("Ben", Some(facet()));
 
     let for_owner: Rendered = vault.owner(verbs::RENDER, &render_version(version), home());
-    let for_ben: Rendered = decode(&done(vault.call_as(&ben.key, verbs::RENDER, &render_version(version), project()), &verbs::RENDER).0);
-    // The Owner at the world sees the three notes by both reads; Ben in the project sees its one note.
+    let for_ben: Rendered = decode(&done(vault.call_as(&ben.key, verbs::RENDER, &render_version(version), facet()), &verbs::RENDER).0);
+    // The Owner at the world sees the three notes by both reads; Ben in the facet sees its one note.
     for handle in ["notes", "records"] {
         let (owner, his) = (rows_of(&for_owner, handle), rows_of(&for_ben, handle));
         assert_eq!(owner.len(), 3, "{handle}: {owner:?}");
-        assert!(at_home.iter().chain([&in_project]).all(|key| owner.contains(key)));
-        assert_eq!(his, [in_project.clone()], "{handle}: Ben is answered the project's note alone");
+        assert!(at_home.iter().chain([&in_facet]).all(|key| owner.contains(key)));
+        assert_eq!(his, [in_facet.clone()], "{handle}: Ben is answered the facet's note alone");
     }
     assert_eq!((for_owner.withheld, for_ben.withheld), (0, 0));
     // No row id comes from the tree: neither the file's tree nor what is drawn holds a note's id; the reads do.
-    for key in at_home.iter().chain([&in_project]) {
+    for key in at_home.iter().chain([&in_facet]) {
         let id = hex(&key.key);
         for drawn in [&lens.tree, &for_owner.render, &for_ben.render] {
             assert!(!drawn.to_lowercase().contains(&id), "a tree holds no row id");
         }
     }
     assert_eq!(for_owner.fingerprint, for_ben.fingerprint, "one lens, one fingerprint");
-    // Outside his project Ben holds no power: the Gate refuses him before this pack runs.
+    // Outside his facet Ben holds no power: the Gate refuses him before this pack runs.
     assert_eq!(refused(vault.call_as(&ben.key, verbs::RENDER, &render_version(version), home())).word, core_grant::words::MISSING_POWER);
 }
 
@@ -143,17 +143,17 @@ fn a_slot_whose_filler_of_lens_live_names_a_version_draws_that_version_and_a_ver
 #[test]
 fn a_slot_with_no_version_and_no_shipped_file_draws_the_default_view_from_the_viewers_own_rows_each_with_its_reference() {
     let mut vault = vault();
-    let seen = note(&mut vault, None, project(), "the plan of the project");
+    let seen = note(&mut vault, None, facet(), "the plan of the garden");
     let hidden = note(&mut vault, None, home(), "a letter to the bank");
-    let ben = vault.let_in("Ben", Some(project()));
+    let ben = vault.let_in("Ben", Some(facet()));
     let slot = RenderArgs { what: RenderWhat::Slot(Slot { pack: Name::new("pages"), view: "overview".into() }), surface: String::new() };
-    let for_ben: Rendered = decode(&done(vault.call_as(&ben.key, verbs::RENDER, &slot, project()), &verbs::RENDER).0);
+    let for_ben: Rendered = decode(&done(vault.call_as(&ben.key, verbs::RENDER, &slot, facet()), &verbs::RENDER).0);
     assert_eq!(for_ben.source, RenderSource::Default);
-    assert!(for_ben.render.contains("the plan of the project") && !for_ben.render.contains("a letter to the bank"), "{}", for_ben.render);
+    assert!(for_ben.render.contains("the plan of the garden") && !for_ben.render.contains("a letter to the bank"), "{}", for_ben.render);
     assert_eq!(for_ben.refs.iter().map(|atom| atom.reference.row.clone()).collect::<Vec<_>>(), [seen.clone()], "one atom, tied to the row he is shown");
     // The reference of an atom resolves for him, under his own view.
-    let resolved: pack_lens::forms::RefResolved = decode(&done(vault.call_as(&ben.key, verbs::REF_RESOLVE, &for_ben.refs[0].reference, project()), &verbs::REF_RESOLVE).0);
-    assert_eq!(resolved.snippet, "the plan of the project");
+    let resolved: pack_lens::forms::RefResolved = decode(&done(vault.call_as(&ben.key, verbs::REF_RESOLVE, &for_ben.refs[0].reference, facet()), &verbs::REF_RESOLVE).0);
+    assert_eq!(resolved.snippet, "the plan of the garden");
     let for_owner: Rendered = vault.owner(verbs::RENDER, &slot, home());
     let rows: Vec<RowKey> = for_owner.refs.iter().map(|atom| atom.reference.row.clone()).collect();
     assert!(rows.contains(&seen) && rows.contains(&hidden), "the Owner at the world is shown both: {rows:?}");

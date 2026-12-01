@@ -53,9 +53,9 @@ pub fn note(vault: &mut Vault, who: Option<KeyHandle>, place: Place, text: &str)
     record_key(RecordId(put.note))
 }
 
-/// One project of the home world: a person who reaches it alone does not reach the rest of the world.
-pub fn project() -> Place {
-    Place { project: Axis::One(Id::of(TEST, &[b"a project"])), ..home() }
+/// One facet of the home world: a person who reaches it alone does not reach the rest of the world.
+pub fn facet() -> Place {
+    Place { facet: Axis::One(Id::of(TEST, &[b"a facet"])), ..home() }
 }
 
 pub fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
