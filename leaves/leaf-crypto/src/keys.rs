@@ -122,6 +122,20 @@ impl PartSecret {
     }
 }
 
+/// The 32 bytes a passphrase stretches to (`stretch_passphrase`): held on the heap
+/// and wiped there when dropped. Moving the holder moves a pointer, never the
+/// bytes, and `Debug` is redacted; the bytes are read only through
+/// [`StretchedPassphrase::expose`].
+pub struct StretchedPassphrase(pub(crate) Box<Zeroizing<[u8; 32]>>);
+redacted_debug!(StretchedPassphrase);
+
+impl StretchedPassphrase {
+    /// The key material, for the construction that takes it. Never print or log it.
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
 /// Argon2id cost parameters (RFC 9106). The format bounds them on both sides; a reader
 /// also states its own budget in `OpenPolicy::argon2_max`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

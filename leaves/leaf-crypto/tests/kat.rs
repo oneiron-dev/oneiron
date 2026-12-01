@@ -115,7 +115,7 @@ fn stretch_passphrase_matches_reference_argon2id() {
     let out =
         leaf_crypto::stretch_passphrase(&passphrase, &cost, &arr32(&hex_field(&v, n, "salt")))
             .expect("stretch");
-    assert_eq!(out.to_vec(), hex_field(&v, n, "tag"));
+    assert_eq!(out.expose().to_vec(), hex_field(&v, n, "tag"));
 }
 
 #[test]

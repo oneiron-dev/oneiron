@@ -20,6 +20,7 @@
 
 use crate::error::{Error, Result};
 use crate::keys::PartSecret;
+use crate::stack_wipe::WipeBelowOnDrop;
 use crate::suite::SuiteId;
 
 mod known_answers;
@@ -342,11 +343,17 @@ impl<'a> Algorithm<'a> {
         }
     }
 
+    /// One step of the provider, then the row's stack wipe, on a guard: it runs when
+    /// the step returns and when a draw or the provider unwinds. The provider's steps
+    /// are out of line (a call through its table), so their frames lie below this one.
+    fn step<T>(&self, step: impl FnOnce(&dyn PartProvider) -> T) -> T {
+        let _wipe = WipeBelowOnDrop(self.wipe.run);
+        step(self.provider)
+    }
+
     /// Makes a recipient's key pair for this part.
     pub fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
-        let keys = self.provider.generate_key(draw);
-        (self.wipe.run)();
-        let keys = keys?;
+        let keys = self.step(|provider| provider.generate_key(draw))?;
         made(keys.public_key.len(), self.facts.sizes.public_key)?;
         made(keys.secret_key.expose().len(), self.facts.sizes.secret_key)?;
         Ok(keys)
@@ -357,9 +364,7 @@ impl<'a> Algorithm<'a> {
     pub fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let sizes = self.facts.sizes;
         self.facts.check_public_key(public_key.len())?;
-        let sealed = self.provider.encapsulate(public_key, draw);
-        (self.wipe.run)();
-        let sealed = sealed?;
+        let sealed = self.step(|provider| provider.encapsulate(public_key, draw))?;
         made(sealed.encapsulation.len(), sizes.encapsulation)?;
         made(sealed.shared_secret.expose().len(), sizes.shared_secret)?;
         Ok(sealed)
@@ -371,9 +376,8 @@ impl<'a> Algorithm<'a> {
         let sizes = self.facts.sizes;
         self.facts.check_secret_key(secret_key.len())?;
         self.facts.check_encapsulation(encapsulation.len())?;
-        let shared_secret = self.provider.decapsulate(secret_key, encapsulation);
-        (self.wipe.run)();
-        let shared_secret = shared_secret?;
+        let shared_secret =
+            self.step(|provider| provider.decapsulate(secret_key, encapsulation))?;
         made(shared_secret.expose().len(), sizes.shared_secret)?;
         Ok(shared_secret)
     }

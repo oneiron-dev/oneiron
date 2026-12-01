@@ -36,6 +36,7 @@ use super::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, Pu
 use crate::catalogue::{Algorithm, AlgorithmFacts, CombinerKey, Draw};
 use crate::error::{Error, Result};
 use crate::keys::PartSecret;
+use crate::stack_wipe::WipeBelowOnDrop;
 
 /// The label and version of this construction: the first field of every transcript.
 const LABEL: &[u8] = b"oneiron-crypto/kem-part-list-v1";
@@ -144,18 +145,8 @@ fn run(
     step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
     wrap_secret: &mut [u8; 32],
 ) -> Result<()> {
-    let _wipe = WipeBelowOnDrop;
+    let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<COMBINE_STACK_WIPE>);
     run_inner(count, bound, refusal, step, wrap_secret)
-}
-
-/// Wipes the stack below the frame that holds it when that frame ends, by a return
-/// or by an unwind through it.
-struct WipeBelowOnDrop;
-
-impl Drop for WipeBelowOnDrop {
-    fn drop(&mut self) {
-        zeroize::zeroize_stack::<COMBINE_STACK_WIPE>();
-    }
 }
 
 /// Out of line, so its frames sit below [`run`]'s and the wipe after it covers them.
