@@ -4,6 +4,7 @@
 pub mod amendment;
 pub mod labels;
 pub mod patterns;
+pub mod persistent_failure;
 pub mod reliability_estimate;
 pub mod rule_tier;
 pub mod split;
