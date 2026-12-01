@@ -1,7 +1,7 @@
 # compliance: notes of the first build and of the two mend runs after its second readings
 
-- Lines of Rust: 1,834 of code (`src/` without `src/tests.rs`), 1,073 of tests (`src/tests.rs` and `tests/compliance/`).
-- `cargo check -p pack-compliance` after a one-line edit and `cargo test -p pack-compliance` (37 tests: 22 pure, 4 of
+- Lines of Rust: 1,832 of code (`src/` without `src/tests.rs`), 1,104 of tests (`src/tests.rs` and `tests/compliance/`).
+- `cargo check -p pack-compliance` after a one-line edit and `cargo test -p pack-compliance` (38 tests: 23 pure, 4 of
   them properties, and 15 in a vault): see the hand-in for the seconds of this run, measured with
   `tools/crate_seconds.sh pack-compliance` on the builders' machine while other builds ran.
 - The judge and the coverage read the rows in force alone: one scan of the pack's own table and no record of
@@ -141,8 +141,10 @@ Changed in the port, and why:
   person a claim is about (G79, G87).
 - The Grant the pack asks for itself names `mail.message.send`, because the core runs a blocking hook only for an
   act its pack's own Grant reaches (and refuses the install of a blocking hook whose pack does not ask the verb's
-  power). The pack sends nothing: no code of it calls a send. One test asserts that the body calls no send verb
-  and no port, and that the one verb it calls is `memory.withdraw_claim`.
+  power). The pack sends nothing: no code of it calls a send. One test asserts that the body calls no send verb,
+  no other verb and no port. For Memory it asks `memory.read` alone: a claim is withdrawn by Memory's own move
+  (`MemoryCalls::withdraw_claim`) inside the caller's act, so the pack's Grant names nothing that writes (the
+  brief's section 2), and the body calls no verb of the core.
 - The send verbs need declare nothing for it. `crm` marks whom it works with `compliance.governed.mark`
   (`worked_by: "crm"`).
 - `compliance.complaint_pause_ppm` is declared here and read by `crm` alone: nothing in this pack reads it, and the
@@ -155,10 +157,7 @@ See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compli
 `Verdicts`), `compliance.rules.read`, `compliance.coverage`, `compliance.rules.tighten`, `.loosen` (`RulesChange` to
 `Changed`), `compliance.rules.verify` (`VerifyArgs` of `RowVerification` to `Verified`), `compliance.governed.mark` (`MarkArgs`),
 `.unmark` (`UnmarkArgs`: the subject and the claim `mark` answered), `compliance.basis.put` (`BasisArgs`), `compliance.place.observe` (`PlaceArgs`), each to
-`Claimed`; the Grant the pack asks for itself: `memory.read` (the claims it reads), `memory.write` (the power of
-`memory.withdraw_claim`, the ONE core verb the body calls: a Grant names powers, and that verb's power is Memory's
-write power, so it cannot be named alone; the brief's "nothing that writes" was written before the withdraw
-existed) and `mail.message.send` (so that the Gate runs the hook; never called); the word `compliance.no_such_claim`; the kind `compliance.rule` (a Record of Memory's: a rule's words, `RuleWords`) and the kind and table `compliance.rule_in_force` (`RuleInForce`: what decides a send, no words); `Rules.words_not_shown`; the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
+`Claimed`; the Grant the pack asks for itself: `memory.read` (the claims it reads) and `mail.message.send` (so that the Gate runs the hook; never called), nothing that writes; the word `compliance.no_such_claim`; the kind `compliance.rule` (a Record of Memory's: a rule's words, `RuleWords`) and the kind and table `compliance.rule_in_force` (`RuleInForce`: what decides a send, no words); `Rules.words_not_shown`; the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
 `GovernedValue`, `BasisValue`, `PlaceValue`; the key `compliance.complaint_pause_ppm`.
 
 ## What stays after an erase
@@ -177,11 +176,13 @@ other row.
 - One standing claim per person and WORKER for `compliance.governed` (two packs that work one person hold two
   marks; a person is governed while any stands; a second pack's mark or unmark leaves the first one's standing),
   and per person and channel for `compliance.basis`: the same value again writes nothing and answers the standing claim's id; a changed value
-  withdraws the standing claim (Memory's `memory.withdraw_claim`, inside the act) and states the new one.
+  withdraws the standing claim (Memory's own move, in the same act and batch) and states the new one.
   `compliance.place` observations add up: the newest decides.
 - `compliance.governed.unmark` withdraws only a believed claim of kind `compliance.governed` on the person named,
   read through the act's view; anything else answers `compliance.no_such_claim`.
-- A claim a person states is recorded as the person's statement; one a machine or a pack writes as inferred.
+- The writer of a claim and of a rule's record is the writer the Gate proved (`MemoryCalls::writer`). A human's
+  claim is recorded as the person's statement; an agent's, a machine's or a pack's as inferred. An agent's call has
+  no test in a vault.
 - The undo each verb names: `mark` by `unmark`, `unmark` by `mark`, `basis.put` and `place.observe` by
   `memory.withdraw_claim`. That undo closes the NEW claim; it does not bring back a standing basis the put withdrew.
 
@@ -193,13 +194,10 @@ other row.
 - "The next governed send asks" after an erase (sentence 8), and "the stop" (sentence 9): not proved, see the gate.
 - No verb removes a rule: the Owner replaces one through `compliance.rules.loosen`. Memory's delete or erase of a
   rule's record removes its words and leaves the rule in force.
-- The nested withdraw of `governed.unmark` and of a changed basis is tried for the Owner only: whether a member's
-  call also needs the member's own `memory.write` is not checked.
 - A source row of a claim written by a machine or a pack (`Inferred`) has no test in a vault: no pack calls the verb.
 - The seed is read once for every call that reads the rows in force (it fills the identities no stored row names);
   its cost was not measured.
 - The seed in the build decides for identities with no stored row, so a new build's seed changes those verdicts
   until G93 lands the seed as rows at the install.
-- `memory.withdraw_claim`'s input form is not in the contract: the pack writes the pair (subject, claim) by
-  position (COMP-CC1).
+- COMP-CC1 (the input form of `memory.withdraw_claim`) is no longer needed: the body calls no verb.
 - No outside service: the pack has no wire and no stand-in.

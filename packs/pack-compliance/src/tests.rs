@@ -70,20 +70,20 @@ fn the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_
     assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "no key is risky: the pack reaches none of the four losses");
     // The Grant it asks for itself. The power of the send it stands before: the core runs a blocking hook only for
     // an act its pack's own Grant reaches; the pack sends nothing: no code of it calls a send (the next test).
-    // Memory's read and write: the claims it reads, and the one core verb it calls, `memory.withdraw_claim`, whose
-    // power is Memory's write (a Grant's form names powers, not one verb). No power of Grant's own.
+    // Memory's read: the claims it reads. Nothing that writes, and no power of Grant's own.
     let asked: Vec<&str> = d.grant_asked.powers.iter().map(|p| p.as_str()).collect();
-    assert_eq!(asked, ["mail.message.send", "memory.read", "memory.write"]);
+    assert_eq!(asked, ["mail.message.send", "memory.read"]);
 }
 
-/// The pack sends nothing: no code of it calls a send. The one verb its body calls is Memory's withdraw of a claim.
+/// The pack sends nothing: no code of it calls a send. Its body calls no verb at all and no port: a claim is
+/// withdrawn by Memory's own move, inside the caller's act.
 #[test]
-fn the_body_calls_no_send_verb_and_no_port_the_one_verb_it_calls_is_memorys_withdraw_of_a_claim() {
+fn the_body_calls_no_send_verb_no_other_verb_and_no_port() {
     let sources = [include_str!("body.rs"), include_str!("judge.rs"), include_str!("direction.rs"), include_str!("seed.rs"), include_str!("forms.rs")];
     let count = |text: &str| sources.iter().map(|source| source.matches(text).count()).sum::<usize>();
-    assert_eq!((count("call_verb("), count("call_verb(&WITHDRAW_CLAIM")), (1, 1), "one nested call, and it is the withdraw");
-    assert_eq!(crate::declaration::WITHDRAW_CLAIM.as_str(), "memory.withdraw_claim");
-    assert_eq!(count("call_port(") + count("sends::") + count("MAIL_SEND") + count("CHANNELS_SEND"), 0, "no port is called and no send verb is named outside the declaration");
+    assert_eq!(count("call_verb(") + count("call_port("), 0, "no nested call and no port");
+    assert_eq!(count("sends::") + count("MAIL_SEND") + count("CHANNELS_SEND"), 0, "no send verb is named outside the declaration");
+    assert_eq!(count(".withdraw_claim("), 2, "Memory's move withdraws a claim: a changed basis and an unmark");
 }
 
 #[test]

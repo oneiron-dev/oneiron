@@ -122,6 +122,13 @@ fn a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_cl
     assert_eq!((belief(&mut c, governed), belief(&mut c, other)), (Some(BeliefState::Believed), Some(BeliefState::Believed)), "one standing mark per person and worker");
     done(unmark(&mut c, person, other), &verbs::GOVERNED_UNMARK);
     assert_eq!((belief(&mut c, governed), belief(&mut c, other)), (Some(BeliefState::Believed), Some(BeliefState::Withdrawn)), "the first worker's mark stands");
+    // A member's own mark and unmark: the withdraw is Memory's move inside the member's act, under the power of
+    // the pack's verb alone (the member's role gives no power of Memory's by name).
+    let member = c.vault.let_in("a member", Some(home())).key;
+    let by_member = MarkArgs { subject: person, worked_by: "stand-in-member-3d5e".into() };
+    let theirs = decode::<Claimed>(&done(c.call(Some(&member), verbs::GOVERNED_MARK, &by_member, home()), &verbs::GOVERNED_MARK).0).claim;
+    done(c.call(Some(&member), verbs::GOVERNED_UNMARK, &UnmarkArgs { subject: person, claim: theirs }, home()), &verbs::GOVERNED_UNMARK);
+    assert_eq!((belief(&mut c, theirs), belief(&mut c, governed)), (Some(BeliefState::Withdrawn), Some(BeliefState::Believed)), "the member's mark is withdrawn, the first worker's stands");
     done(unmark(&mut c, person, governed), &verbs::GOVERNED_UNMARK);
     assert_eq!(belief(&mut c, governed), Some(BeliefState::Withdrawn));
     assert_eq!(refused(unmark(&mut c, person, governed)).word, words::NO_SUCH_CLAIM, "a withdrawn claim does not stand");

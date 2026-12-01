@@ -24,7 +24,8 @@ pub const PLACE_FLOOR_DEFAULT: i64 = 700;
 pub const VERIFIED_MAX_AGE_SECS_DEFAULT: i64 = 31_536_000;
 pub const COMPLAINT_PAUSE_PPM_DEFAULT: i64 = 3_000;
 
-/// Memory's own verb that closes a claim (the core's verbs for Memory, `memory.withdraw_claim`).
+/// Memory's own verb that closes a claim (`memory.withdraw_claim`): named as the undo of a stated claim. The body
+/// does not call it: it withdraws by Memory's move of the same name.
 pub(crate) const WITHDRAW_CLAIM: Name = Name::new("memory.withdraw_claim");
 
 /// The pack's declaration.
@@ -39,12 +40,10 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // What the pack asks for itself, and why. `mail.message.send`: the core runs a blocking hook only for an act
     // its pack's own Grant reaches, and refuses the install of one that does not ask the verb's power. The pack
-    // sends nothing: no code of it calls a send (a test holds this). `memory.read`: the claim verbs read the
-    // claims that stand on a person. `memory.write`: the power of Memory's `memory.withdraw_claim`, the one core
-    // verb the body calls (a Grant's form names powers, and that verb's power is Memory's write power: it cannot
-    // be named alone).
-    use core_pack_api::decls::grant::powers::{READ, WORK};
-    d.grant_asked = GrantAsked { powers: [READ, WORK, sends::MAIL_SEND].into_iter().collect() };
+    // sends nothing: no code of it calls a send (a test holds this). `memory.read`: the claims that stand on a
+    // person. Nothing that writes: a claim is withdrawn by Memory's own move inside the caller's act, and the
+    // body calls no verb of the core.
+    d.grant_asked = GrantAsked { powers: [core_pack_api::decls::grant::powers::READ, sends::MAIL_SEND].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("seed_v1.json", SEED_JSON)];
     d
 }
@@ -80,7 +79,7 @@ pub(crate) fn declared_verbs() -> Vec<VerbDecl> {
         // Verifying again with the earlier date puts the row back as it was.
         work(verbs::RULES_VERIFY, form::VERIFY_ARGS, form::VERIFIED, Undo::ByVerb { verb: verbs::RULES_VERIFY }),
         work(verbs::GOVERNED_MARK, form::MARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_UNMARK }),
-        // Unmark withdraws the claim with Memory's own verb, called inside its act.
+        // Unmark withdraws the claim by Memory's own move, inside its act.
         work(verbs::GOVERNED_UNMARK, form::UNMARK_ARGS, form::CLAIMED, Undo::ByVerb { verb: verbs::GOVERNED_MARK }),
         // A basis and an observed place are taken back by Memory's own verb that closes a claim. That undo closes
         // the NEW claim; it does not bring back a standing claim the put withdrew (put that basis again).

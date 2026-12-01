@@ -1,6 +1,5 @@
 //! The body: one entry per verb and the hook. It writes nothing itself: it answers a batch the Gate applies whole.
 
-use crate::declaration::WITHDRAW_CLAIM;
 use crate::direction::{classify, replaces, with_change};
 use crate::forms::{
     BasisArgs, BasisValue, ChangeClass, Changed, Claimed, Coverage, FIELD_WORDS, GovernedValue, JudgeArgs, MarkArgs, PlaceArgs, RuleInForce, RuleRef, RuleRow, RuleWords, Rules, RulesChange, RulesReadArgs, UnmarkArgs, Verdict,
@@ -12,11 +11,11 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
-    BeliefState, ClaimBody, ClaimId, EntityId, NewClaim, NewRecord, RecordBody, Source, Stake, TABLE_CLAIM, WriteContext, Writer, WriterClass, claim_of_key, record_key,
+    BeliefState, ClaimBody, ClaimId, EntityId, NewClaim, NewRecord, RecordBody, Source, Stake, TABLE_CLAIM, WriteContext, Writer, WriterClass, claim_key, claim_of_key, record_key,
 };
 use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,7 +230,7 @@ fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InFor
             written_from: at_place.filter(|stands| stands.words.is_some()).map(|stands| record_key(stands.names.record)).into_iter().collect(),
             origin,
         };
-        let (record, put) = core.memory().put_record(view, record_kind, &writer(cx), new)?;
+        let (record, put) = core.memory().put_record(view, record_kind, &writer(cx, core), new)?;
         batch = batch.and(put);
         let key = RowKey::by_id(kinds::TABLE_RULE_IN_FORCE, rule_row_id(&cx.place, &rule_ref));
         if expected.insert(key.clone()) {
@@ -243,13 +242,14 @@ fn put_rows(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &InFor
     Ok(batch)
 }
 
-/// Who writes in this act, as Memory records it.
-fn writer(cx: &ActContext) -> WriteContext {
+/// Who writes in this act, as Memory records it: the writer the Gate proved (a human, an agent, the outside);
+/// where the core hands none, a person as a human and a machine or a pack as an agent.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     let class = match cx.actor.kind {
         HolderKind::Person => WriterClass::Human,
         HolderKind::Machine | HolderKind::Pack => WriterClass::Agent,
     };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class }), at: cx.at }
 }
 
 fn change(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, dials: &Dials, change: RulesChange) -> Result<Answer, Refusal> {
@@ -330,11 +330,10 @@ fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
     if name == &verbs::GOVERNED_UNMARK {
         return unmark(cx, view, core, decode(args)?);
     }
-    // A person's own statement, or what a machine or a pack reasoned from the rows it holds.
-    let stated = match cx.actor.kind {
-        HolderKind::Person => Source::UserStated,
-        HolderKind::Machine | HolderKind::Pack => Source::Inferred,
-    };
+    // A human's own statement, or what an agent, a machine or a pack reasoned from the rows it holds: the source
+    // follows the proved writer's class (Memory refuses a person's statement from an act no human made).
+    let writer = writer(cx, core);
+    let stated = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Inferred };
     // `one_per`: the part of the value that, with the subject and the kind, names the ONE standing claim: a mark's
     // worker (two packs that work one person hold two marks), a basis's channel.
     let (kind, subject, value, one_per, source, written_from) = if name == &verbs::GOVERNED_MARK {
@@ -354,6 +353,7 @@ fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
     };
     // One standing claim per person, kind and lane (a mark: per worker; a basis: per channel). The same value
     // again writes nothing; a changed one withdraws the standing claim, and the new one is stated in the same act.
+    let mut batch = Batch::new();
     if let Some(lane) = one_per {
         for (standing, body) in standing_claims(view, cx, subject, &kind) {
             let same_lane = if kind == kinds::GOVERNED {
@@ -364,8 +364,8 @@ fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
             if same_lane && body.value == value {
                 return answer(&Claimed { claim: standing }, Batch::new());
             }
-            if same_lane && let Some(waits) = withdraw(cx, core, subject, standing)? {
-                return Ok(waits);
+            if same_lane {
+                batch = batch.and(core.memory().withdraw_claim(view, &writer, &claim_key(subject, standing))?);
             }
         }
     }
@@ -383,8 +383,8 @@ fn claim(name: &Name, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ar
         written_from,
         origin: cx.act.to_stored().to_vec(),
     };
-    let (claim, batch) = core.memory().state_claim(view, kind_decl, &writer(cx), new)?;
-    answer(&Claimed { claim }, batch)
+    let (claim, stated) = core.memory().state_claim(view, kind_decl, &writer, new)?;
+    answer(&Claimed { claim }, batch.and(stated))
 }
 
 /// The believed claims of `kind` on `subject` that the act's view shows (a claim's key starts with its subject).
@@ -395,28 +395,14 @@ fn standing_claims(view: &dyn View, cx: &ActContext, subject: EntityId, kind: &N
     read.filter(|(_, body)| body.subject == subject && body.belief == BeliefState::Believed).collect()
 }
 
-/// Withdraws one claim by Memory's own verb at the act's place; `Some` when the act waits on a held withdraw.
-fn withdraw(cx: &ActContext, core: &dyn CoreCalls, subject: EntityId, claim: ClaimId) -> Result<Option<Answer>, Refusal> {
-    // The verb's input is Memory's claim reference, the subject and then the claim's id; its form is not in
-    // `core-pack-api`, so the pair is written in that order (COMP-CC1).
-    let args = postcard::to_allocvec(&(subject, claim)).expect("two ids encode");
-    match core.call_verb(&WITHDRAW_CLAIM, &ActInput { place: Some(cx.place), args, ..ActInput::default() }.encode()) {
-        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(None),
-        InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
-        InnerCall::Refused(refusal) => Err(refusal),
-    }
-}
-
-/// Withdraws the claim `mark` stated: only a believed claim of kind `compliance.governed` on the person named,
-/// read through the act's view. Anything else answers the one word of a claim that is not there.
+/// Withdraws the claim `mark` stated, by Memory's own move in this act: only a believed claim of kind
+/// `compliance.governed` on the person named, read through the act's view. Anything else answers the one word of
+/// a claim that is not there.
 fn unmark(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: UnmarkArgs) -> Result<Answer, Refusal> {
     if !standing_claims(view, cx, a.subject, &kinds::GOVERNED).iter().any(|(standing, body)| standing == &a.claim && body.predicate == kinds::GOVERNED) {
         return Err(Refusal::new(words::NO_SUCH_CLAIM, "no governed claim of that id stands on that person here".to_string()));
     }
-    match withdraw(cx, core, a.subject, a.claim)? {
-        Some(waits) => Ok(waits),
-        None => answer(&Claimed { claim: a.claim }, Batch::new()),
-    }
+    answer(&Claimed { claim: a.claim }, core.memory().withdraw_claim(view, &writer(cx, core), &claim_key(a.subject, a.claim))?)
 }
 
 /// The Setting values a verdict reads, from the values in force for the act (defaults when absent).
