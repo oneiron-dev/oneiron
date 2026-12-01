@@ -913,6 +913,8 @@ fn no_registration_present_absent_or_changed_moves_the_class_an_unstamped_capsul
     let read_as = |class| capsule.every_capsule_point(&|point| third.reads(class, point));
     assert_eq!((read_as(CapsuleClass::KeptForYears), read_as(CapsuleClass::BetweenYourMachines)), (Some(false), Some(true)));
     assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"thing", &capsule).unwrap(), b"plain");
+    // The open is handed no row, and still opens for the capsule's own binding alone.
+    assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"another thing", &capsule).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     // The relabelled row, as stored, is no registration of this capsule; the true row is, and no row is no fault.
     let relabelled = |class| -> crate::Registration { core_rows::form::decode(&core_rows::form::encode(&crate::Registration { class, ..between.clone() }).unwrap()).unwrap() };
     for class in [Declared::KeptForYears, Declared::ToSomeoneElse] {
