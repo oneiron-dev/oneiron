@@ -319,8 +319,9 @@ impl Keystore {
     /// registration either, which nothing authenticates. A capsule whose point (list, object epoch)
     /// the policy does not read for that class is refused with `secret.capsule_point_not_read`
     /// BEFORE the private key is derived, and is not consumed. Refused with
-    /// `secret.not_sealed_for_this_machine` when this keystore has no receiving key, or the envelope
-    /// was sealed for another machine, purpose or thing, or was changed.
+    /// `secret.not_sealed_for_this_machine` when a part's header is not one this build's open takes
+    /// (its payload cipher among the conditions; asked before the key too), when this keystore has no
+    /// receiving key, or the envelope was sealed for another machine, purpose or thing, or was changed.
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's receiving key for this purpose and thing");
         let class = crate::policy::unstamped_class(purpose);
@@ -329,6 +330,10 @@ impl Keystore {
         if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
+        }
+        // Still before the key: what the leaf's open holds each header to (the cipher this build opens among them).
+        if !sealed.opens_as_a_capsule() {
+            return Err(not_for_this_machine());
         }
         self.receiving_secret().and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes())).ok_or_else(not_for_this_machine)
     }
