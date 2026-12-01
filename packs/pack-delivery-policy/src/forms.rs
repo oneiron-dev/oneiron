@@ -70,7 +70,7 @@ pub enum Judged {
 /// The field names of one member of `delivery.window` (a `Value::Map`).
 /// `from`, `to`: Int, minutes of the day 0 to 1439 in the person's zone, `from != to`; `to < from` wraps over midnight.
 /// Both absent: the member holds while one of its states is active, with no known end.
-/// `zone`: Text, an IANA zone name (`Asia/Tokyo`), a fixed offset (`+09:00`, `-05:30`) or `UTC`. `states`: List of Text, any of
+/// `zone`: Text, an IANA zone name (`Asia/Tokyo`), a fixed offset (`+09:00`, `-05:30`) or `UTC`; absent: `UTC`. `states`: List of Text, any of
 /// `busy`, `focus`, `driving`, `asleep`; empty: by the clock alone. `platform`: Text, optional: the member holds
 /// only sends on that platform. `stated`: Bool, default true; false: an inferred row. `reason`: Text, optional.
 pub mod window_fields {
