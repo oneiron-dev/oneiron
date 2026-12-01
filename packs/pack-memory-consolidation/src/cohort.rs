@@ -169,19 +169,23 @@ fn partition_of(claim: &CohortClaim) -> CohortPartition {
     }
 }
 
-/// The fingerprint of the partition and the ascending members. A whole axis is an empty part, a narrowed one
-/// its 33 stored bytes: the core frames every part's length, so the two never meet.
-fn cohort_id(partition: &CohortPartition, members: &[ClaimId]) -> Id {
+/// The parts a fingerprint takes of a subject, a predicate root and a place: a whole axis is an empty part, a
+/// narrowed one its 33 stored bytes; the core frames every part's length, so the two never meet.
+pub fn key_parts(subject: EntityId, predicate_root: &str, place: &Place) -> Vec<Vec<u8>> {
     let axis = |a: Axis| match a {
         Axis::Whole => Vec::new(),
         Axis::One(id) => id.to_stored().to_vec(),
     };
-    let Place { world, facet, relationship, project } = partition.place;
-    let (subject, world) = (partition.subject.0.to_stored(), world.to_stored());
-    let (facet, relationship, project) = (axis(facet), axis(relationship), axis(project));
+    let Place { world, facet, relationship, project } = *place;
+    let (subject, world) = (subject.0.to_stored().to_vec(), world.to_stored().to_vec());
+    vec![subject, predicate_root.as_bytes().to_vec(), world, axis(facet), axis(relationship), axis(project)]
+}
+
+/// The fingerprint of the partition and the ascending members.
+fn cohort_id(partition: &CohortPartition, members: &[ClaimId]) -> Id {
+    let key = key_parts(partition.subject, &partition.predicate_root, &partition.place);
     let member_bytes: Vec<[u8; 33]> = members.iter().map(|m| m.0.to_stored()).collect();
-    let mut parts: Vec<&[u8]> = vec![&subject, partition.predicate_root.as_bytes(), &world, &facet, &relationship, &project];
-    parts.extend(member_bytes.iter().map(|m| m.as_slice()));
+    let parts: Vec<&[u8]> = key.iter().map(Vec::as_slice).chain(member_bytes.iter().map(|m| m.as_slice())).collect();
     Id::of(COHORT_PURPOSE, &parts)
 }
 

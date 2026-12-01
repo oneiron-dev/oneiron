@@ -4,6 +4,7 @@
 
 pub mod cohort;
 pub mod demotion;
+pub mod evidence;
 pub mod heads;
 pub mod lanes;
 pub mod preference;
