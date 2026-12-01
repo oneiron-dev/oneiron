@@ -1455,6 +1455,8 @@ mod tests {
     use serde::Serialize;
     use std::sync::Arc;
 
+    mod owner_reach;
+
     const P: Purpose = Purpose::new("test.gate_fold");
 
     fn id(name: &str) -> Id {
