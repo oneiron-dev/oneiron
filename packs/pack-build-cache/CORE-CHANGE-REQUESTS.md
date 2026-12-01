@@ -1,0 +1,11 @@
+# Needs of the core (`id | the signature or behaviour needed | why, in ten words | which sentence it blocks`)
+
+Needs the brief already lists are not filed again: G3 (large bytes: built, used), G4 (one run for one key: not needed,
+the pack runs nothing), G108 (bytes fetched at the first use: `buildcache.bytes_not_here` until then), MARK (built:
+`KeyDecl::risky`).
+
+BCACHE-N1 | a READ's answer can name an id in the caller's receipt (a word and an id the body gives, e.g. `buildcache.hit` and the run) | a hit must name its producing run in the receipt | sentence 1 (the receipt half; the output names the run)
+BCACHE-N2 | a body can tell whether Secret marked the large bytes a row uses (or `read_blob` refuses marked bytes with Secret's own word) | a result whose bytes Secret marked must not be served | sentence 6 (second half)
+BCACHE-N3 | the Store reads a per-machine share of the disk for local copies of a pack's large bytes (a key `buildcache.disk.share`, per mille) | a key no code reads is a promise not kept | none (the key is not declared until then)
+BCACHE-N4 | `ActContext` names the run tree of the act (Run's id), proved by the core, not the caller | reuse by its own run tree rests on the caller's word | none (sentence 7 passes on the caller's word: a lie only hurts the liar's own build)
+BCACHE-N5 | a compare rule for a Name key with a declared order (`vault` stricter than `account`) | a risky key's change has no direction today | none
