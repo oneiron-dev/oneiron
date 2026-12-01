@@ -164,6 +164,9 @@ pub mod words {
     /// A kind declares a reader rule that does not fit its shape (`KindDecl::reader_rule_fits`): only a plain
     /// table declares one, and the rule "the subject and the Owner" fits no kind yet.
     pub const READER_RULE_UNFIT: Name = Name::new("pack.reader_rule_unfit");
+    /// A Setting key that takes a value at a row (`KeyDecl::rows_of`) is not declared `sync: install`, or is the
+    /// core's own: a value at a row is kept on the machine it was set on and is never signed (need G80).
+    pub const KEY_AT_ROW_UNFIT: Name = Name::new("pack.key_at_row_unfit");
     /// Two request shapes of one pack can match one request and give it two classes.
     pub const REQUEST_AMBIGUOUS: Name = Name::new("pack.request_ambiguous");
     /// A pack's declaration in force lists no file at that path.
@@ -185,7 +188,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
-        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT,
+        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
     ];
 }
 

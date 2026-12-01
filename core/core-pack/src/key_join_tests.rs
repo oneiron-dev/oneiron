@@ -37,7 +37,8 @@ fn a_key_that_names_a_supplied_rule_builds_only_when_the_rule_is_handed_in() {
 /// A key takes a value at a row of a kind the SAME pack declares: a kind of another pack, or of nobody, is refused.
 #[test]
 fn a_key_at_a_row_names_a_kind_its_own_pack_declares() {
-    let at_rows = |kind: &'static str| KeyDecl::new(n("rooms.posture"), Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[n(kind)]);
+    let travels = |kind: &'static str| KeyDecl::new(n("rooms.posture"), Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[n(kind)]);
+    let at_rows = |kind: &'static str| travels(kind).sync(core_decls::setting::Sync::Install);
     let mut own = pack("rooms", at_rows("rooms.room"));
     own.kinds = vec![KindDecl::new(n("rooms.room"), n("rooms.room"), Shape::Table)];
     put_together(&core(), &[own]).expect("a kind of the key's own pack");
@@ -46,4 +47,8 @@ fn a_key_at_a_row_names_a_kind_its_own_pack_declares() {
     let word = |decls: &[Declaration]| put_together(&core(), decls).err().map(|r| r.word);
     assert_eq!(word(&[pack("rooms", at_rows("halls.hall")), halls]), Some(words::UNKNOWN_REFERENCE), "a kind of another pack");
     assert_eq!(word(&[pack("rooms", at_rows("rooms.nowhere"))]), Some(words::UNKNOWN_REFERENCE), "a kind nobody declares");
+    // A value at a pack's row is kept on the machine it was set on: a key that says its values travel is refused.
+    let mut says_it_travels = pack("rooms", travels("rooms.room"));
+    says_it_travels.kinds = vec![KindDecl::new(n("rooms.room"), n("rooms.room"), Shape::Table)];
+    assert_eq!(word(&[says_it_travels]), Some(words::KEY_AT_ROW_UNFIT), "a key at a row that is not `sync: install`");
 }
