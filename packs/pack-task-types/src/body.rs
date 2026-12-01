@@ -159,6 +159,9 @@ impl TaskTypesBody {
         let vault_place = Place::whole_world(cx.place.world);
         if let Change::Promote { fork, node, held_out_runs, held_out_wins, .. } = &args.change {
             // The fork's leaf is read at the fork's place, through the view; the vault's tree is written here.
+            if is_fork(&current) {
+                return Err(refused_change("a promotion goes into the vault's tree: call it where no fork is in force", None));
+            }
             if current.version != args.based_on {
                 return Err(moved(&current, args.based_on));
             }

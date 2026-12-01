@@ -213,6 +213,8 @@ fn a_forks_leaf_that_held_up_takes_the_upstream_name_and_one_that_did_not_stays_
     let leaf = split.types[0].node.clone();
     assert_eq!(tree_here(&mut vault, home()).tree.version, 1, "a split of the fork leaves the vault's tree");
     let promote = |runs, wins| ProposeArgs { based_on: 1, change: Change::Promote { fork: garden, node: leaf.clone(), held_out_runs: runs, held_out_wins: wins, rests_on: Vec::new() } };
+    let inside: ProposeArgs = ProposeArgs { based_on: 3, ..promote(8, 8) };
+    assert_eq!(refused(here(&mut vault, None, &verbs::PROPOSE, &inside, garden)).word, words::CHANGE_REFUSED, "not into the fork itself");
     let thin: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &promote(7, 7), home()), &verbs::PROPOSE);
     assert_eq!((thin.version, thin.promotion), (None, Some(Promotion::HeldOutInsufficient)));
     let held: Proposed = done_as(here(&mut vault, None, &verbs::PROPOSE, &promote(8, 6), home()), &verbs::PROPOSE);
