@@ -13,6 +13,9 @@ pub mod input;
 pub mod slot;
 pub mod talk;
 
+#[cfg(test)]
+mod tests;
+
 pub use body::TagBody;
 pub use declaration::declaration;
 

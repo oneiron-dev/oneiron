@@ -50,11 +50,13 @@ fn entity(view: &dyn View, key: &RowKey, kind: &core_pack_api::base::register::N
     Some((row.place, row.read::<EntityBody>()?))
 }
 
-/// The turn at `key`; `None` for a row that is gone, archived out of the view, not shown, or no turn.
-pub fn read_turn(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey) -> Option<TurnSeen> {
+/// The turn at `key`; `None` for a row that is gone, archived out of the view, not shown, or no turn. A turn
+/// that names more than `at_most` messages is answered with none of them read: the work is bounded by what the
+/// caller keeps of it, not by the turn.
+pub fn read_turn(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, at_most: usize) -> Option<TurnSeen> {
     let (place, body) = entity(view, key, &theirs::TURN)?;
     let named: Vec<RowKey> = body.fields.get("messages").map(|all| all.split(' ').filter_map(key_of_hex).collect()).unwrap_or_default();
-    let messages = named.iter().filter_map(|message| {
+    let messages = named.iter().take(if named.len() > at_most { 0 } else { named.len() }).filter_map(|message| {
         entity(view, message, &theirs::MESSAGE)?;
         let text = memory.read_document(view, EntityId(Id::from_stored(&message.key)?))?;
         (!text.is_empty()).then(|| MessageSeen { key: message.clone(), text })

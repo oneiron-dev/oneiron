@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 
 pub struct TagBody(Declaration);
 
+/// The most turns one call of `tag.read` or `tag.status` may name. It keeps one call's work bounded (each turn
+/// asked is read with its window); it is no policy, and a caller with more turns asks again.
+pub const TURNS_ASKED_CEILING: usize = 4_096;
+
 impl TagBody {
     pub fn new() -> TagBody {
         TagBody(declaration())
@@ -100,6 +104,13 @@ impl Act<'_> {
         postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
     }
 
+    fn within_ceiling(&self, asked: usize) -> Result<(), Refusal> {
+        if asked <= TURNS_ASKED_CEILING {
+            return Ok(());
+        }
+        Err(Refusal::new(words::INPUT_UNREADABLE, format!("one call names at most {TURNS_ASKED_CEILING} turns (the ceiling of one call); {asked} were named")))
+    }
+
     fn kind(&self, name: &Name) -> &KindDecl {
         self.decl.kinds.iter().find(|kind| kind.name == *name).expect("a kind of the declaration")
     }
@@ -136,17 +147,17 @@ impl Act<'_> {
     /// `None` for a turn that is gone, not shown to this act, or has no text.
     fn shown(&self, turn: &RowKey, later: &[RowKey], with_window: bool) -> Option<Shown> {
         let memory = self.core.memory();
-        let seen = read_turn(self.view, memory, turn)?;
+        let seen = read_turn(self.view, memory, turn, usize::MAX)?;
         let tokens = if with_window { self.int(&keys::CONTEXT, defaults::CONTEXT) } else { 0 };
         let bounds = WindowBounds { tokens, messages_per_turn: self.int(&keys::CONTEXT_MESSAGES_PER_TURN, defaults::CONTEXT_MESSAGES_PER_TURN) };
         let mut next = seen.follows.clone();
         let earlier = std::iter::from_fn(|| {
-            let turn = read_turn(self.view, memory, next.as_ref()?)?;
+            let turn = read_turn(self.view, memory, next.as_ref()?, bounds.messages_per_turn)?;
             next = turn.follows.clone();
             Some(turn)
         });
         let context = live_window(earlier.take(bounds.tokens), bounds);
-        let following = later.iter().filter_map(|key| read_turn(self.view, memory, key)).filter(|turn| !turn.messages.is_empty());
+        let following = later.iter().filter_map(|key| read_turn(self.view, memory, key, bounds.messages_per_turn)).filter(|turn| !turn.messages.is_empty());
         Shown::of(seen, context, following.collect())
     }
 
@@ -253,7 +264,7 @@ impl Act<'_> {
     /// `tag.turn`: a person tags one turn now, at the call's place; held tags land with no model call, checked
     /// against the turn's own text exactly as a model's answer is.
     fn turn(&self, args: TurnArgs) -> Result<Answer, Refusal> {
-        let seen = read_turn(self.view, self.core.memory(), &args.turn).filter(|turn| turn.place.is_inside(&self.cx.place));
+        let seen = read_turn(self.view, self.core.memory(), &args.turn, 0).filter(|turn| turn.place.is_inside(&self.cx.place));
         if seen.is_none() {
             return Err(Refusal::new(words::NO_SUCH_TURN, "no turn with that key is shown to you at this place"));
         }
@@ -297,7 +308,7 @@ impl Act<'_> {
             let turn = if change.kind == theirs::MESSAGE { turn_of_message(self.view, &change.key) } else { Some(change.key.clone()) };
             let Some(turn) = turn else { continue };
             let written = matches!(change.how, HeardHow::Written | HeardHow::Changed);
-            let Some(seen) = read_turn(self.view, memory, &turn).filter(|_| written) else {
+            let Some(seen) = read_turn(self.view, memory, &turn, 0).filter(|_| written) else {
                 let dropped = self.owes_nothing(&turn).batch;
                 marked.dropped += u32::from(!dropped.is_empty());
                 answer.batch = answer.batch.and(dropped);
@@ -314,7 +325,7 @@ impl Act<'_> {
             if change.kind == theirs::TURN && change.how == HeardHow::Written && again_after > 0 {
                 // Walk back `again_after` turns: the turn found there has that many later turns now.
                 let mut later = vec![turn.clone()];
-                let mut at = seen.follows.clone().and_then(|key| read_turn(self.view, memory, &key));
+                let mut at = seen.follows.clone().and_then(|key| read_turn(self.view, memory, &key, 0));
                 while let Some(earlier) = at.take() {
                     if later.len() == again_after {
                         let read_twice = self.observation(&earlier.key).is_some_and(|(_, held)| held.envelope.reading == Reading::Second);
@@ -325,7 +336,7 @@ impl Act<'_> {
                         break;
                     }
                     later.insert(0, earlier.key.clone());
-                    at = earlier.follows.and_then(|key| read_turn(self.view, memory, &key));
+                    at = earlier.follows.and_then(|key| read_turn(self.view, memory, &key, 0));
                 }
             }
         }
@@ -378,6 +389,7 @@ impl Act<'_> {
     /// `tag.read`: the observations of the asked turns that the view gives this caller at the call's place. One
     /// whose input no longer matches what the turn reads as now is answered as stale, never withheld for it.
     fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
+        self.within_ceiling(args.turns.len())?;
         let mut turns = Vec::new();
         for turn in args.turns {
             let Some((place, observation)) = self.observation(&turn) else { continue };
@@ -398,6 +410,7 @@ impl Act<'_> {
 
     /// `tag.status`: the turns that wait for a reading on this machine, of those the view gives this caller.
     fn status(&self, args: StatusArgs) -> Result<Answer, Refusal> {
+        self.within_ceiling(args.turns.len())?;
         let keys: Vec<RowKey> = if args.turns.is_empty() {
             self.view.scan(&kinds::ARMED, &[]).into_iter().map(|(key, _)| RowKey::new(TABLE_ENTITY, key)).collect()
         } else {
