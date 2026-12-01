@@ -47,7 +47,9 @@ pub fn isotonic(points: &[Point]) -> Vec<Knot> {
         yes: f64,
     }
     let mut sorted: Vec<Point> = points.iter().copied().filter(|&(_, _, w)| w > 0.0).collect();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The whole point orders the sum, not only its chance: the same rows give the same knots, bit for bit, whatever
+    // the order they were read in (rule 3 of the core page; the old code sorted by the chance alone).
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
     let mut levels: Vec<Block> = Vec::new();
     for (p, label, w) in sorted {
         let yes = if label { w } else { 0.0 };
@@ -286,4 +288,15 @@ pub fn fit_all(pairs: &[LabelledAnswer], enough: usize, made_at: Moment) -> Vec<
         rows.extend(groups.into_iter().filter_map(|(key, members)| fit_group(key, &members, made_at)));
     }
     rows
+}
+
+/// The chance the walk answers with: the raw chance while `judge.fit.use` is false or no fit stands for the answer's
+/// key; the fitted chance otherwise (CHOICE[fit-shadow]: a fit is made and shown, and used only when an Owner sets
+/// `judge.fit.use`). A fitted chance lets no guarded act through: the core asks for a guarded effect whatever the
+/// chance (sentence 9 is the core's).
+pub fn chance_in_use(fit_use: bool, fit: Option<&FitRow>, raw_permille: u16) -> u16 {
+    match fit {
+        Some(row) if fit_use => apply_permille(&row.knots, raw_permille),
+        _ => raw_permille,
+    }
 }

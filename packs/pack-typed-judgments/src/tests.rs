@@ -11,6 +11,7 @@ use crate::tournament::{chunks, round_sizes, tournament};
 use crate::values::*;
 use crate::walk::{AbstainWhy, Clock, Policy, Read, Reader, RungAnswer, walk};
 use crate::{keys, verbs};
+use crate::note::note;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
@@ -289,7 +290,26 @@ fn points() -> impl Strategy<Value = Vec<Point>> {
         .prop_map(|v| v.into_iter().map(|(p, l, w)| (f64::from(p) / 1000.0, l, f64::from(w) / 1000.0)).collect())
 }
 
+#[test]
+fn a_note_is_the_templates_when_its_budget_does_not_fit_or_the_model_writes_nothing() {
+    let template = || "the template's words".to_string();
+    assert_eq!(note(template(), 2_999, 3_000, |_| Some("a model's note".into())), "the template's words");
+    assert_eq!(note(template(), 3_000, 3_000, |_| Some("a model's note".into())), "a model's note");
+    assert_eq!(note(template(), 9_000, 3_000, |_| Some("  ".into())), "the template's words");
+    assert_eq!(note(template(), 9_000, 3_000, |_| None), "the template's words");
+}
+
 proptest! {
+    /// CHOICE[fit-shadow]: scores do not change until `judge.fit.use` is true.
+    #[test]
+    fn a_fit_changes_no_chance_until_its_use_is_switched_on(raw in 0u16..=1000, seed in 0u32..50) {
+        let pairs: Vec<_> = (0..120u32).map(|i| labelled(i + seed, (i * 7 + seed) % 3 != 0, ((i * 9) % 1001) as u16)).collect();
+        let rows = fit::fit_all(&pairs, FIT_PAIRS_ENOUGH, Moment(5));
+        prop_assert_eq!(fit::chance_in_use(false, rows.first(), raw), raw);
+        let used = fit::chance_in_use(true, rows.first(), raw);
+        prop_assert!(used <= 1000);
+    }
+
     #[test]
     fn the_isotonic_map_does_not_decrease_and_stays_a_chance(points in points()) {
         let knots = fit::isotonic(&points);
