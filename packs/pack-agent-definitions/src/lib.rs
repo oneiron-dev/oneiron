@@ -37,7 +37,7 @@ pub mod kinds {
     /// version stands beside the old one; none is changed in place (ADEF-I4).
     pub const DEFINITION: Name = Name::new("agentdef.definition");
     /// The structured fields of one version (skills, models, bound, dials, ...). Keyed `<version's stored id>/form`,
-    /// read by the readers of the version, erased with it.
+    /// erased with it; read only by this body, cut to the call's place.
     pub const FORM: Name = Name::new("agentdef.form");
     pub const TABLE_FORM: Name = Name::new("agentdef.form");
     /// One row per definition: on or off, retired, its newest version. Ids, numbers and states only.
@@ -69,13 +69,14 @@ pub mod powers {
     use core_pack_api::base::register::Name;
     /// save, fork, set_off, retire.
     pub const SAVE: Name = Name::new("agentdef.save");
-    /// set_on, and a save that widens the model list (#8850). The Owner holds it by his own proof; he hands it on
-    /// by a Grant that names it.
-    pub const ENABLE: Name = Name::new("agentdef.enable");
+    /// set_on (#8850: a model list that leaves what the version before names also waits for it). The Owner holds
+    /// it by his own proof; he hands it on by a Grant that names it. The brief's `agentdef.enable`: the core resolves
+    /// a power only to a verb's name, so it is the verb's own.
+    pub const ENABLE: Name = Name::new("agentdef.set_on");
     /// admit a resident.
     pub const ADMIT: Name = Name::new("agentdef.admit");
-    /// get, list, made_from.
-    pub const READ: Name = Name::new("agentdef.read");
+    /// get, list, made_from. The brief's `agentdef.read`: a power is a verb's name in the core, so it is `get`'s.
+    pub const READ: Name = Name::new("agentdef.get");
 }
 
 /// Its Setting keys: the default seat, and one byte bound per field (lead's ruling on section 9; today's values are

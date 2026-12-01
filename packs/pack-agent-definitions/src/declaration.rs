@@ -7,8 +7,8 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
-use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -61,7 +61,10 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut definition = KindDecl::new(kinds::DEFINITION, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     definition.indexed = Indexed { words: true, vector: false, graph: false };
     definition.erased_with = vec![kinds::FORM, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let form = KindDecl::new(kinds::FORM, kinds::TABLE_FORM, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    // The version's fields: a derived row keyed by the version's stored id, so an erase of the version takes it. It
+    // cannot name the version as its source (the version is put in the same batch and is not yet shown), so it has
+    // no reader rule: only this body reads it, cut to the call's place.
+    let form = KindDecl::new(kinds::FORM, kinds::TABLE_FORM, Shape::Table);
     // Ids, numbers and states only: no word of a definition. Cut to the call's place by the body.
     let state = KindDecl::new(kinds::STATE, kinds::TABLE_STATE, Shape::Table);
     let made = KindDecl::new(kinds::MADE, kinds::TABLE_MADE, Shape::Table);
@@ -91,7 +94,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // People's invitation of an agent: withdrawn before the accept, removed after it; neither is a verb of this pack.
     let mut admit = VerbDecl::write(verbs::ADMIT, form::ADMIT_ARGS, form::ADMITTED, classes::MEMBER_ADD, Undo::Unstated, &fx);
     admit.power = powers::ADMIT;
-    admit.place = PlaceFrom::Input;
+    // Called at the project it admits into: an act stays where it was judged (the chief's five rules, 4).
     admit.shows_to = ShownTo::Input { people: true, contacts: false };
     // NAMES[hubs]: the filler's entry of `hubs.taker`; fetched bytes land as a saved version that is off.
     let take = VerbDecl::write(verbs::TAKE_FETCHED, form::FETCHED, form::TAKEN, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::RETIRE }, &fx)

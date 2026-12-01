@@ -1,0 +1,158 @@
+//! The sentences of the gate (the pack brief, section 6) that the core as it stands lets pass, and the four every
+//! pack owes (the guide, part 6). A sentence that cannot pass is NOT PASSED in `NOTES.md`, with its need.
+
+use crate::harness::{INSTRUCTIONS, Vault, elsewhere, heron_counter, home, refusal_of, word_of};
+use core_gate::types::CallAnswer;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::RowKey;
+use pack_agent_definitions::forms::{DefinitionListed, DefinitionSeen, ForkArgs, GetArgs, ListArgs, MadeFromArgs, SaveArgs, Saved, SwitchArgs, Switched};
+use pack_agent_definitions::{keys, verbs, words};
+use proofs_host::decode;
+
+fn done_as<T: serde::de::DeserializeOwned>(answer: CallAnswer) -> T {
+    match answer {
+        CallAnswer::Done { output, .. } => decode(&output),
+        other => panic!("the act was not applied: {other:?}"),
+    }
+}
+
+/// Owed 1: installed by the core's verb and one tick, and used: a saved definition reads back whole.
+#[test]
+fn installed_and_used_with_no_step_by_hand_a_saved_definition_reads_back_whole() {
+    let mut vault = Vault::installed();
+    let saved = vault.save_new(heron_counter());
+    assert_eq!((saved.made.version, saved.widened, saved.tightened), (1, false, false));
+    let seen = vault.get(saved.made.definition);
+    assert_eq!(seen.fields, heron_counter(), "every field reads back as saved");
+    assert_eq!((seen.made, seen.version_id, seen.newest, seen.on, seen.retired, seen.forked_from), (saved.made, saved.version_id, 1, true, false, None));
+    let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs { words: Some("heron".into()), with_retired: false }, home());
+    assert_eq!(listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Heron counter"]);
+}
+
+/// Owed 2: closed, reopened and ticked, the same definition reads back, once.
+#[test]
+fn close_reopen_and_tick_give_the_same_definition_once() {
+    let mut vault = Vault::installed();
+    let saved = vault.save_new(heron_counter());
+    let before = vault.get(saved.made.definition);
+    vault.reopen();
+    vault.ticks(3);
+    assert_eq!(vault.get(saved.made.definition), before);
+    let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs::default(), home());
+    assert_eq!(listed.len(), 1, "one definition, not one per open");
+}
+
+/// Sentence 6 (and owed 3): a second reader with no Grant at the definition's place gets nothing from
+/// `agentdef.get`, `agentdef.list` or `agentdef.made_from`: tried at that place with no power, and at his own place
+/// where he holds it.
+#[test]
+fn a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from() {
+    let mut vault = Vault::installed();
+    let saved = vault.save_new(heron_counter());
+    let definition = saved.made.definition;
+    // First: a member AT the place reads it, so the refusals below are for the reach and not for a broken read.
+    let at_home = vault.let_in("member at home", Some(home()));
+    let seen: DefinitionSeen = done_as(vault.call_as(&at_home.key, verbs::GET, &GetArgs { definition, version: None }, home()));
+    assert_eq!(seen.fields.instructions, INSTRUCTIONS);
+
+    let elsewhere_reader = vault.let_in("member elsewhere", Some(elsewhere()));
+    for place in [home(), elsewhere()] {
+        let get = vault.call_as(&elsewhere_reader.key, verbs::GET, &GetArgs { definition, version: None }, place);
+        assert!(matches!(get, CallAnswer::Refused { .. }), "get at {place:?} gives nothing: {get:?}");
+        let made = vault.call_as(&elsewhere_reader.key, verbs::MADE_FROM, &MadeFromArgs { definition }, place);
+        assert!(matches!(made, CallAnswer::Refused { .. }), "made_from at {place:?} gives nothing: {made:?}");
+    }
+    let listed: Vec<DefinitionListed> = done_as(vault.call_as(&elsewhere_reader.key, verbs::LIST, &ListArgs { words: None, with_retired: true }, elsewhere()));
+    assert!(listed.is_empty(), "list at his own place gives nothing of the home world: {listed:?}");
+    assert_eq!(word_of(vault.call_as(&elsewhere_reader.key, verbs::GET, &GetArgs { definition, version: None }, elsewhere())), words::NO_SUCH_DEFINITION.as_str());
+
+    let no_grant = vault.let_in("no grant", None);
+    let get = vault.call_as(&no_grant.key, verbs::GET, &GetArgs { definition, version: None }, home());
+    assert!(matches!(get, CallAnswer::Refused { .. }), "a person with no Grant gets nothing: {get:?}");
+}
+
+/// Sentence 7, its first half (and owed 4): erasing a version erases its instructions' document, its name and its
+/// fields, with the pack's body switched off. (Its second half, a resident's `made` row, needs an admit: NOT PASSED.)
+#[test]
+fn erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off() {
+    let mut vault = Vault::installed();
+    let saved = vault.save_new(heron_counter());
+    assert!(!vault.core_search("herons").is_empty(), "the core's own search finds the version's document");
+    let holding = vault.tables_holding(INSTRUCTIONS.as_bytes());
+    assert!(holding.iter().any(|t| t.contains("agentdef.form")) && !holding.is_empty(), "the words sit in the stored rows before: {holding:?}");
+    vault.reopen();
+    vault.switch_the_pack_off();
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, saved.version_id), home());
+    assert!(vault.core_search("herons").is_empty(), "after the erase the core's search finds nothing");
+    for words in [INSTRUCTIONS.as_bytes(), b"Heron counter".as_slice(), b"naturalist".as_slice()] {
+        let holding = vault.tables_holding(words);
+        assert!(holding.is_empty(), "rows that still hold {:?}: {holding:?}", String::from_utf8_lossy(words));
+    }
+}
+
+/// Sentence 5, the half the core lets pass: a Member cannot switch a definition on, and an Owner can. (A spawn
+/// refused `agentdef.off` is `agent-dispatch`'s, need G31; an arriving copy of the switch: NOT PASSED.)
+#[test]
+fn a_member_cannot_switch_a_definition_on_and_an_owner_can() {
+    let mut vault = Vault::installed();
+    let definition = vault.save_new(heron_counter()).made.definition;
+    let member = vault.let_in("member at home", Some(home()));
+    let off: Switched = done_as(vault.call_as(&member.key, verbs::SET_OFF, &SwitchArgs { definition }, home()));
+    assert!(!off.on, "a member who may save switches it off");
+    let refused = refusal_of(vault.call_as(&member.key, verbs::SET_ON, &SwitchArgs { definition }, home()));
+    assert!(refused.why.contains(pack_agent_definitions::powers::ENABLE.as_str()), "refused for the power that switches on: {refused:?}");
+    assert!(!vault.get(definition).on, "still off");
+    let on: Switched = vault.owner(verbs::SET_ON, &SwitchArgs { definition }, home());
+    assert!(on.on && vault.get(definition).on, "the Owner switches it on");
+}
+
+/// The lead's ruling on the byte bounds: a save over a bound is refused with a word that names the key.
+#[test]
+fn a_save_over_a_bound_is_refused_with_a_word_that_names_the_key() {
+    let mut vault = Vault::installed();
+    let mut long = heron_counter();
+    long.name = "n".repeat(257);
+    let refused = refusal_of(vault.owner_answer(verbs::SAVE, &SaveArgs { definition: None, after: None, fields: long.clone() }, home()));
+    assert_eq!(refused.word, words::OVER_BOUND);
+    assert!(refused.why.contains(keys::NAME_MAX_BYTES.as_str()), "the refusal names the key: {}", refused.why);
+    long.name.truncate(256);
+    let saved = vault.save_new(long);
+    assert_eq!(saved.made.version, 1, "256 bytes, today's bound, is saved");
+}
+
+/// ADEF-I4 and #8850: a save makes a new version and changes none in place; a save after another save is refused;
+/// a model list that leaves what the version before names switches the definition off until the Owner's act.
+#[test]
+fn a_save_makes_a_new_version_and_a_widened_model_list_leaves_the_definition_off() {
+    let mut vault = Vault::installed();
+    let first = vault.save_new(heron_counter());
+    let definition = first.made.definition;
+    let mut narrower = heron_counter();
+    narrower.models = vec!["model-a".into()];
+    narrower.bound.verbs.pop();
+    let second: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: narrower.clone() }, home());
+    assert_eq!((second.made.version, second.widened, second.tightened), (2, false, true));
+    assert!(vault.get(definition).on, "a narrower model list leaves it on");
+    let stale = vault.owner_answer(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(1), fields: heron_counter() }, home());
+    assert_eq!(word_of(stale), words::NOT_THE_NEWEST.as_str());
+    let first_again: DefinitionSeen = vault.owner(verbs::GET, &GetArgs { definition, version: Some(1) }, home());
+    assert_eq!(first_again.fields, heron_counter(), "version 1 is unchanged");
+    let mut wider = narrower;
+    wider.models.push("model-c".into());
+    let third: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(definition), after: Some(2), fields: wider }, home());
+    assert!(third.widened);
+    assert!(!vault.get(definition).on, "a model outside the list before switches it off");
+}
+
+/// A fork is a copy under a new name that names the version it came from, and it switches nothing on.
+#[test]
+fn a_fork_names_the_version_it_came_from() {
+    let mut vault = Vault::installed();
+    let origin = vault.save_new(heron_counter()).made;
+    let fork: Saved = vault.owner(verbs::FORK, &ForkArgs { from: origin.definition, version: None, name: "Heron counter, south shore".into() }, home());
+    assert_ne!(fork.made.definition, origin.definition);
+    let seen = vault.get(fork.made.definition);
+    assert_eq!(seen.forked_from, Some(origin));
+    assert_eq!(seen.fields.instructions, INSTRUCTIONS);
+    assert_eq!(seen.fields.name, "Heron counter, south shore");
+}
