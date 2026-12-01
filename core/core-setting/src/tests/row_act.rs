@@ -2,7 +2,7 @@
 //! writes a row's slot only from the row's own place, a row out of the caller's reach gives no place, and a removed
 //! row's values are the only ones ended with it. The stored bytes of the acts of before are held by fixed bytes.
 
-use super::row_place::{ACCOUNT, KEEP, ROOM, ROOM_HOST, ROW_CAP, key_of, make_row, opened_with_rows, reader, row_keys, standing};
+use super::row_place::{ACCOUNT, KEEP, ROOM, ROOM_HOST, ROW_CAP, key_of, made, make_row, opened_with_rows, reader, row_keys, standing};
 use super::*;
 use core_rows::act::FoldRule;
 use core_rows::store::RowKey;
@@ -12,7 +12,7 @@ fn hex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("two hex digits")).collect()
 }
 
-fn signed(name: &str, write: &RowWrite) -> core_rows::act::ActParts {
+pub(super) fn signed(name: &str, write: &RowWrite) -> core_rows::act::ActParts {
     parts(name, ACT_SET_AT_ROW, write.encode())
 }
 
@@ -54,17 +54,18 @@ fn the_stored_bytes_of_a_set_act_and_a_batch_act_are_those_of_before_the_act_at_
 fn a_signed_write_at_a_row_names_the_row_in_clear_and_counts_only_at_a_row_the_signer_reached() {
     let keys = row_keys();
     let (a, b) = (key_of(&ACCOUNT, "a"), key_of(&ACCOUNT, "b"));
-    let at_a = SettingPlace::Row(row_place_id(&ACCOUNT, &a));
+    let at_a = SettingPlace::Row(row_place_id(&ACCOUNT, &a, Some(&made())));
     let slot = SlotId { key: ROW_CAP, place: at_a };
     let write = |value: i64| SlotWrite::set(ROW_CAP, at_a, &Value::Int(value), vec![]);
-    assert_eq!(RowWrite::naming(&ACCOUNT, &b, write(5)), None, "another row");
-    assert_eq!(RowWrite::naming(&ROOM, &a, write(5)), None, "another kind at the same key");
-    assert_eq!(RowWrite::naming(&ACCOUNT, &a, SlotWrite::set(ROW_CAP, SettingPlace::Vault, &Value::Int(5), vec![])), None, "no row");
-    let (five, three) = (RowWrite::naming(&ACCOUNT, &a, write(5)).unwrap(), RowWrite::naming(&ACCOUNT, &a, write(3)).unwrap());
+    assert_eq!(RowWrite::naming(&ACCOUNT, &b, &made(), write(5)), None, "another row");
+    assert_eq!(RowWrite::naming(&ACCOUNT, &a, &id("another act made it"), write(5)), None, "another making of the same key");
+    assert_eq!(RowWrite::naming(&ROOM, &a, &made(), write(5)), None, "another kind at the same key");
+    assert_eq!(RowWrite::naming(&ACCOUNT, &a, &made(), SlotWrite::set(ROW_CAP, SettingPlace::Vault, &Value::Int(5), vec![])), None, "no row");
+    let (five, three) = (RowWrite::naming(&ACCOUNT, &a, &made(), write(5)).unwrap(), RowWrite::naming(&ACCOUNT, &a, &made(), write(3)).unwrap());
     assert_eq!(RowWrite::decode(&five.encode()), Some(five.clone()));
-    assert_eq!(row_named(&ACT_SET_AT_ROW, &five.encode()), Some((ACCOUNT, a.clone())));
+    assert_eq!(row_named(&ACT_SET_AT_ROW, &five.encode()), Some((ACCOUNT, a.clone(), made())));
     let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
-    let (proved, no_rows) = (BTreeMap::from([(row_place_id(&ACCOUNT, &a), ACCOUNT)]), BTreeMap::new());
+    let (proved, no_rows) = (BTreeMap::from([(row_place_id(&ACCOUNT, &a, Some(&made())), ACCOUNT)]), BTreeMap::new());
     let reaches = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
     let read = |part: &SettingPart| part.read(&slot, &keys, &SlotRead::NoRow).unwrap();
     // A payload that names the row b and writes at the place of a: refused, a set and a clear alike, and nothing is kept.
@@ -85,7 +86,7 @@ fn a_signed_write_at_a_row_names_the_row_in_clear_and_counts_only_at_a_row_the_s
         let mut part = SettingPart::new();
         order.iter().for_each(|(name, payload)| SettingFold.fold_act(&mut part, &signed(name, payload), &reaches).unwrap());
         assert_eq!(read(&part), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
-        let clear = RowWrite::naming(&ACCOUNT, &a, SlotWrite::clear(ROW_CAP, at_a, part.heads(&slot))).unwrap();
+        let clear = RowWrite::naming(&ACCOUNT, &a, &made(), SlotWrite::clear(ROW_CAP, at_a, part.heads(&slot))).unwrap();
         SettingFold.fold_act(&mut part, &signed("a clear", &clear), &reaches).unwrap();
         assert_eq!(read(&part), (SlotRead::NoRow, SlotStanding::Settled));
     }
@@ -101,13 +102,13 @@ fn a_slot_at_a_row_takes_a_row_within_reach_and_an_act_made_at_the_rows_own_plac
     ["a", "b"].iter().for_each(|name| make_row(&mut w, &ACCOUNT, &ACCOUNT, name));
     let (a, b) = (key_of(&ACCOUNT, "a"), key_of(&ACCOUNT, "b"));
     let (held, held_b) = (store.snapshot().get(&a), store.snapshot().get(&b));
-    let refused = |key: &Name, kind: &Name, held: Option<&core_rows::store::Row>| slot_at_row(&keys, key, kind, &a, held, None).unwrap_err().word;
+    let refused = |key: &Name, kind: &Name, held: Option<&core_rows::store::Row>| slot_at_row(&keys, key, kind, &a, held, Some(&made()), None).unwrap_err().word;
     assert_eq!(refused(&KEEP, &ACCOUNT, None), words::NO_ROW_THERE, "out of the caller's reach");
     assert_eq!(refused(&KEEP, &ROOM, held.as_ref()), words::NO_ROW_THERE, "a row of another kind stands there");
     assert_eq!(refused(&ROOM_HOST, &ACCOUNT, held.as_ref()), words::PLACE_NOT_ADMITTED, "a kind the key did not declare");
-    let (account, at_row) = slot_at_row(&keys, &KEEP, &ACCOUNT, &a, held.as_ref(), None).unwrap();
-    let (_, mine) = slot_at_row(&keys, &KEEP, &ACCOUNT, &a, held.as_ref(), Some(id("agent"))).unwrap();
-    let (other, _) = slot_at_row(&keys, &KEEP, &ACCOUNT, &b, held_b.as_ref(), None).unwrap();
+    let (account, at_row) = slot_at_row(&keys, &KEEP, &ACCOUNT, &a, held.as_ref(), Some(&made()), None).unwrap();
+    let (_, mine) = slot_at_row(&keys, &KEEP, &ACCOUNT, &a, held.as_ref(), Some(&made()), Some(id("agent"))).unwrap();
+    let (other, _) = slot_at_row(&keys, &KEEP, &ACCOUNT, &b, held_b.as_ref(), Some(&made()), None).unwrap();
     let (rows_place, elsewhere) = (Place::whole_world(id("world")), Place::whole_world(id("another world")));
     assert_eq!(account.place(), &rows_place);
     let act = ActAt { place: &rows_place, actor: id("agent"), for_whom: id("agent"), machine: id("m"), row: Some(&account) };
@@ -136,35 +137,38 @@ fn the_values_at_a_removed_row_are_ended_with_it_and_nothing_else_is() {
     let (store, mut w, keys) = opened_with_rows();
     ["a", "b"].iter().for_each(|name| make_row(&mut w, &ACCOUNT, &ACCOUNT, name));
     let (a, b) = (key_of(&ACCOUNT, "a"), key_of(&ACCOUNT, "b"));
-    let slot = |row: &RowKey, key: &Name, person: Option<Id>| slot_at_row(&keys, key, &ACCOUNT, row, store.snapshot().get(row).as_ref(), person).unwrap().1;
+    let slot = |row: &RowKey, key: &Name, person: Option<Id>| slot_at_row(&keys, key, &ACCOUNT, row, store.snapshot().get(row).as_ref(), Some(&made()), person).unwrap().1;
     let at_a = [(KEEP, slot(&a, &KEEP, None), text("the account's")), (KEEP, slot(&a, &KEEP, Some(id("agent"))), text("mine")), (ROW_CAP, slot(&a, &ROW_CAP, None), Value::Int(4))];
     let elsewhere = [(KEEP, slot(&b, &KEEP, None), text("the other account's")), (KEEP, SettingPlace::Vault, text("the vault's"))];
     for (key, place, value) in at_a.iter().chain(&elsewhere) {
         set_now(&store, &mut w, &keys, key, *place, value.clone());
     }
     apply(&mut w, Batch::new().delete(a.clone()), "the account is removed");
-    let named: BTreeSet<SlotId> = values_at_row(&store.snapshot(), &ACCOUNT, &a).into_iter().collect();
+    let named: BTreeSet<SlotId> = values_at_row(&store.snapshot(), &ACCOUNT, &a, Some(&made())).into_iter().collect();
     assert_eq!(named, at_a.iter().map(|(key, place, _)| SlotId { key: key.clone(), place: *place }).collect());
     // Rooted: one clear per slot, each naming the removed row and the heads it saw; folded, no slot gives a value.
     let part = SettingPart::from_rows(&store.snapshot());
-    let (by_hand, clears) = end_values_at_row(&store.snapshot(), &keys, Some(&part), &ACCOUNT, &a);
+    let (by_hand, clears) = end_values_at_row(&store.snapshot(), &keys, Some(&part), &ACCOUNT, &a, Some(&made()), RowLeaves::Removed);
     assert_eq!(by_hand, Batch::new(), "every value at the row travels: the fold takes its row");
     assert_eq!(clears.iter().map(|c| SlotId { key: c.write.key.clone(), place: c.write.place }).collect::<BTreeSet<_>>(), named);
-    assert!(clears.iter().all(|c| c.row_key() == a && c.kind == ACCOUNT && c.write.value == Written::Clear));
-    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row_place_id(&ACCOUNT, &a), ACCOUNT)]));
+    assert!(clears.iter().all(|c| c.row_key() == a && c.kind == ACCOUNT && c.made == made() && c.write.value == Written::Clear));
+    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row_place_id(&ACCOUNT, &a, Some(&made())), ACCOUNT)]));
     let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: false };
     let mut folded = part.clone();
     for (n, clear) in clears.iter().enumerate() {
         SettingFold.fold_act(&mut folded, &signed(&format!("clear {n}"), clear), &handed).unwrap();
     }
     assert!(named.iter().all(|s| folded.read(s, &keys, &SlotRead::NoRow).unwrap().0 == SlotRead::NoRow));
+    // A slot whose counted read is already no row gets no second clear: its stored row is taken by hand.
+    let (leftover, no_more) = end_values_at_row(&store.snapshot(), &keys, Some(&folded), &ACCOUNT, &a, Some(&made()), RowLeaves::Removed);
+    assert!(no_more.is_empty() && leftover.wants.len() == named.len());
     let stays = SlotId { key: KEEP, place: elsewhere[0].1 };
     assert_eq!(folded.read(&stays, &keys, &SlotRead::NoRow).unwrap().0, SlotRead::Value(text("the other account's")));
     // With no root: one batch, and no act to sign.
-    let (batch, no_clears) = end_values_at_row(&store.snapshot(), &keys, None, &ACCOUNT, &a);
+    let (batch, no_clears) = end_values_at_row(&store.snapshot(), &keys, None, &ACCOUNT, &a, Some(&made()), RowLeaves::Removed);
     assert!(no_clears.is_empty());
     apply(&mut w, batch, "the values end with the row");
-    assert!(values_at_row(&store.snapshot(), &ACCOUNT, &a).is_empty());
+    assert!(values_at_row(&store.snapshot(), &ACCOUNT, &a, Some(&made())).is_empty());
     make_row(&mut w, &ACCOUNT, &ACCOUNT, "a");
     let (again, other) = (standing(&store, &ACCOUNT, "a").unwrap(), standing(&store, &ACCOUNT, "b").unwrap());
     let in_force = read(&store, &keys, &KEEP, &reader(Some(again)));
@@ -181,7 +185,7 @@ fn the_rooting_signs_a_value_at_a_row_as_an_act_that_names_the_row() {
     let (store, mut w, keys) = opened_with_rows();
     ["a", "gone"].iter().for_each(|name| make_row(&mut w, &ACCOUNT, &ACCOUNT, name));
     let (a, gone) = (key_of(&ACCOUNT, "a"), key_of(&ACCOUNT, "gone"));
-    let at = |row: &RowKey| SettingPlace::Row(row_place_id(&ACCOUNT, row));
+    let at = |row: &RowKey| SettingPlace::Row(row_place_id(&ACCOUNT, row, Some(&made())));
     for (place, value) in [(SettingPlace::Vault, "the vault's"), (at(&a), "the account's"), (at(&gone), "a removed account's")] {
         set_now(&store, &mut w, &keys, &KEEP, place, text(value));
     }
@@ -189,10 +193,10 @@ fn the_rooting_signs_a_value_at_a_row_as_an_act_that_names_the_row() {
     let view = store.snapshot();
     let batch = rooting_payload(&view, &keys);
     assert_eq!(batch.writes, vec![SlotWrite::set(KEEP, SettingPlace::Vault, &text("the vault's"), vec![])]);
-    let standing = [(ROOM, a.clone()), (ACCOUNT, a.clone())];
+    let standing = [(ROOM, a.clone(), made()), (ACCOUNT, a.clone(), made())];
     let at_rows = rooting_row_writes(&view, &keys, &standing);
-    assert_eq!(at_rows, vec![RowWrite::naming(&ACCOUNT, &a, SlotWrite::set(KEEP, at(&a), &text("the account's"), vec![])).unwrap()]);
-    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row_place_id(&ACCOUNT, &a), ACCOUNT)]));
+    assert_eq!(at_rows, vec![RowWrite::naming(&ACCOUNT, &a, &made(), SlotWrite::set(KEEP, at(&a), &text("the account's"), vec![])).unwrap()]);
+    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row_place_id(&ACCOUNT, &a, Some(&made())), ACCOUNT)]));
     let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved, rootings_batch: true };
     let mut part = SettingPart::new();
     SettingFold.fold_act(&mut part, &parts("the rooting's batch", ACT_BATCH, batch.encode()), &handed).unwrap();

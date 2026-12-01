@@ -16,7 +16,7 @@ use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{SettingPlace, expect_as_seen, store_place};
 use crate::slot::{ActProofs, CountsBy, SettingAct, SettingPart, fold_act_per_key, heads_of};
-use crate::{ACT_KINDS, KIND_MARK, TABLE_MARK, Value, words};
+use crate::{ACT_KINDS, ACT_SET_AT_ROW, KIND_MARK, TABLE_MARK, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, SetBy, SuppliedRule};
@@ -240,13 +240,13 @@ pub struct SettingHanded<'a> {
     /// so every ancestor is already held). A value: at least every held move of a mark, and every held write of a key
     /// that names a supplied rule, that is one; more ids do no harm.
     pub ancestors: &'a BTreeSet<Id>,
-    /// The rows the Gate proved for this act (need G80): for the id of each place at a row the act writes
-    /// ([`crate::row_place_id`]), the kind of the row there, when that row stood at the act's parents and its signer
-    /// reached it then. The row to prove is the one the act names in clear ([`crate::row_named`]: an act of the kind
-    /// [`crate::ACT_SET_AT_ROW`]; an act of another kind names none). The fold reads no row of a pack, so a write at a
-    /// row not named here, or at a row of a kind its key did not declare, is kept and counts for nothing. An entry for a row the act does not write does no
-    /// harm; an entry not proved for THIS act's signer makes its write count, so the Gate hands the rows within this
-    /// signer's reach at the act's parents and never every row that stands.
+    /// The row the Gate proved for this act (need G80): the row the act names in clear with its making
+    /// ([`crate::row_named`]; only an act of the kind [`crate::ACT_SET_AT_ROW`] names one), as the id of its place
+    /// ([`crate::row_place_id`] with that making) and its kind, when at the act's parents that row stood, was made by
+    /// the act named, and the signer reached it. Empty for an act that names no row and for a row not so proved. The
+    /// fold reads no row of a pack: a write at a row not handed here, at a row of a kind its key did not declare, or
+    /// in an act of another kind is kept and counts for nothing. An entry not proved for THIS act's signer makes its
+    /// write count: the Gate hands the one row this act names, never every row that stands.
     pub rows: &'a BTreeMap<Id, Name>,
     /// The Gate proved that this act is the ONE batch act of the vault's rooting: the act of kind
     /// [`crate::ACT_BATCH`] that the rooting install signed, in the chain of the vault's first act, for the rows the
@@ -296,7 +296,7 @@ impl FoldRule for SettingFold {
         let by_key = |key: &Name, place: &SettingPlace| {
             // Need G80: a write at a row counts only for a row the Gate proved, of a kind the key declared.
             let declared = |row: &Id| h.rows.get(row).zip(h.keys.get(key)).is_some_and(|(kind, decl)| decl.row_kinds.contains(kind) && decl.admits(place.kind()));
-            if place.row().is_some_and(|row| !declared(&row)) {
+            if place.row().is_some_and(|row| act.kind != ACT_SET_AT_ROW || !declared(&row)) {
                 return CountsBy::Proposal;
             }
             let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);

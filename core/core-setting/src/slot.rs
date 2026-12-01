@@ -151,9 +151,12 @@ impl SettingActPayload {
 }
 
 /// The payload of [`ACT_SET_AT_ROW`], in the stored form (`core_rows::form`): one write at a row, and the row it is
-/// at in clear, which the one-way id of the write's place ([`crate::row_place_id`]) does not give back. The Gate reads
-/// the row named ([`row_named`]) to prove it for the fold ([`crate::SettingHanded::rows`]); the fold refuses the act
-/// when the row named does not answer the write's place. A clear at a row is this act with [`Written::Clear`].
+/// at in clear with the row's making, which the one-way id of the write's place ([`crate::row_place_id`]) does not
+/// give back. The Gate reads the row named ([`row_named`]) to prove it for the fold ([`crate::SettingHanded::rows`]);
+/// the fold refuses the act when the row and the making named do not answer the write's place. A clear at a row is
+/// this act with [`Written::Clear`]. It is signed only for a row of a kind whose rows travel as signed acts: the
+/// row's key stands in a signed act already (the one that made the row), and a row of another kind has no making to
+/// name, so no payload answers a place there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowWrite {
     pub write: SlotWrite,
@@ -164,12 +167,17 @@ pub struct RowWrite {
     /// The row's key in that table.
     #[serde(with = "core_rows::form::bytes")]
     pub row: Vec<u8>,
+    /// The signed act that made the row as the signer saw it ([`crate::row_place_id`]). A write signed on a machine
+    /// that had not seen the row removed names the old making: it is a write at the old row's place, and the row made
+    /// again never reads it.
+    pub made: Id,
 }
 
 impl RowWrite {
-    /// The payload of `write` at the row `row` of the kind `kind`; `None` when the write's place is not at that row.
-    pub fn naming(kind: &Name, row: &RowKey, write: SlotWrite) -> Option<RowWrite> {
-        let named = RowWrite { write, kind: kind.clone(), table: row.table.clone(), row: row.key.clone() };
+    /// The payload of `write` at the row `row` of the kind `kind` made by the act `made`; `None` when the write's
+    /// place is not at that row as so made.
+    pub fn naming(kind: &Name, row: &RowKey, made: &Id, write: SlotWrite) -> Option<RowWrite> {
+        let named = RowWrite { write, kind: kind.clone(), table: row.table.clone(), row: row.key.clone(), made: *made };
         named.answers().then_some(named)
     }
     /// The row named in clear.
@@ -177,7 +185,7 @@ impl RowWrite {
         RowKey::new(self.table.clone(), self.row.clone())
     }
     fn answers(&self) -> bool {
-        self.write.place.row() == Some(row_place_id(&self.kind, &self.row_key()))
+        self.write.place.row() == Some(row_place_id(&self.kind, &self.row_key(), Some(&self.made)))
     }
     pub fn encode(&self) -> Vec<u8> {
         core_rows::form::encode(self).expect("a write at a row encodes")
@@ -188,12 +196,13 @@ impl RowWrite {
     }
 }
 
-/// The row an act names in clear, with its kind: `None` for an act of every kind but [`ACT_SET_AT_ROW`] and for a
-/// payload the fold refuses. The Gate proves that row for the act (it stood at the act's parents, of that kind, and
-/// the signer reached it then) and hands `(row_place_id(kind, row), kind)` in [`crate::SettingHanded::rows`].
-pub fn row_named(kind: &Name, payload: &[u8]) -> Option<(Name, RowKey)> {
+/// The row an act names in clear, with its kind and the act that made it: `None` for an act of every kind but
+/// [`ACT_SET_AT_ROW`] and for a payload the fold refuses. The Gate proves that row for the act (at the act's parents
+/// it stood, of that kind, made by that act, and the signer reached it then) and hands
+/// `(row_place_id(kind, row, Some(made)), kind)` in [`crate::SettingHanded::rows`].
+pub fn row_named(kind: &Name, payload: &[u8]) -> Option<(Name, RowKey, Id)> {
     let named = RowWrite::decode(payload).filter(|_| *kind == ACT_SET_AT_ROW)?;
-    Some((named.kind.clone(), named.row_key()))
+    Some((named.kind.clone(), named.row_key(), named.made))
 }
 
 pub fn encode_value(value: &Value) -> Vec<u8> {
@@ -835,12 +844,13 @@ pub fn rooting_payload(view: &dyn View, keys: &KeyTable) -> SettingActPayload {
     SettingActPayload { writes: rooting_writes(view, keys).filter(|w| w.place.row().is_none()).collect() }
 }
 
-/// The acts the rooting install signs beside its batch act, one of kind [`ACT_SET_AT_ROW`] for each value the vault
-/// holds at a row that stands. `standing`: the rows that stand, with their kinds, of the kinds the keys name
-/// (`KeyDecl::row_kinds`); the Gate hands them, since Setting reads no table of a pack. A value at a row not handed
-/// is signed nowhere: it stays a row of this machine and no other machine reads it.
-pub fn rooting_row_writes(view: &dyn View, keys: &KeyTable, standing: &[(Name, RowKey)]) -> Vec<RowWrite> {
-    let named = |w: SlotWrite| standing.iter().find_map(|(kind, row)| RowWrite::naming(kind, row, w.clone()));
+/// The acts the rooting install signs after its batch act, one of kind [`ACT_SET_AT_ROW`] for each value the vault
+/// holds at a row that stands and has a making. `standing`: the rows that stand of the kinds the keys name
+/// (`KeyDecl::row_kinds`) whose rows travel as signed acts, each with its kind and the act that made it
+/// ([`crate::row_place_id`]); the Gate hands them, since Setting reads no table of a pack. A value at a row not handed
+/// (a row with no making among them) is signed nowhere: it stays a row of this machine and no other machine reads it.
+pub fn rooting_row_writes(view: &dyn View, keys: &KeyTable, standing: &[(Name, RowKey, Id)]) -> Vec<RowWrite> {
+    let named = |w: SlotWrite| standing.iter().find_map(|(kind, row, made)| RowWrite::naming(kind, row, made, w.clone()));
     rooting_writes(view, keys).filter_map(named).collect()
 }
 
