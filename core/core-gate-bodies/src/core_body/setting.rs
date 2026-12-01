@@ -207,11 +207,18 @@ fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace, row: 
     }
 }
 
-/// The place and the slot a verb at a row names. The row is fetched WITHIN THE CALLER'S REACH for the verb's power
-/// (a body of the core is handed the whole view): a row beyond it is, for Setting, not there, and the refusal is
-/// the one word for both (`setting.no_row_there`). A pack's row has no making: Setting is handed none.
+/// The place and the slot a verb at a row names. A body of the core is handed the whole view, so the row is fetched
+/// as THE CALLER IS SHOWN IT: within the caller's reach for the verb's power, and given by Memory's own read rule
+/// (a row of Memory's content by the caller's scope: its place, band, sources and marks; a row of a plain table by
+/// the reader rule its kind declares). A row the caller is not shown is, for Setting, not there, and the refusal is
+/// the one word for all of it (`setting.no_row_there`): it tells nothing of a row that is sealed, archived or
+/// beyond reach. A pack's row has no making: Setting is handed none.
 fn row_slot(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, at: &RowSlot) -> Result<(core_setting::RowPlace, SettingPlace), Refusal> {
-    let held = crate::core_body::within_reach(cx, view, facts, power).get(&at.row);
+    let shown = |row: &core_rows::store::Row| match at.row.table.is_under(&core_rows::memory::MEMORY) {
+        true => core_memory::read_row(view, &cx.scope, &at.row).is_some(),
+        false => facts.tables.kinds.get(&row.kind).is_some_and(|kind| core_memory::plain_row_shown_to(view, kind, &at.row, row, [&cx.scope])),
+    };
+    let held = crate::core_body::within_reach(cx, view, facts, power).get(&at.row).filter(shown);
     core_setting::slot_at_row(&facts.tables.keys, &at.key, &at.kind, &at.row, held.as_ref(), None, at.person)
 }
 
