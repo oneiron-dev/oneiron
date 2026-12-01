@@ -149,14 +149,15 @@ impl LensBody {
             .reads
             .iter()
             .map(|read| {
-                let output = match core.call_verb(&read.verb, &ActInput { args: read.args.clone(), ..ActInput::default() }.encode()) {
-                    InnerCall::Done(output) => Some(output),
-                    InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Refused(_) => {
-                        withheld += 1;
-                        None
-                    }
+                // The place of a read is the place of the drawing: named in the frame only for a verb that reads it there.
+                let frame = ActInput { place: read.place_in_frame.then_some(cx.place), args: read.args.clone(), ..ActInput::default() };
+                let (output, refused) = match core.call_verb(&read.verb, &frame.encode()) {
+                    InnerCall::Done(output) => (Some(output), None),
+                    InnerCall::Refused(refusal) => (None, Some(refusal.word)),
+                    InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => (None, None),
                 };
-                ReadAnswer { handle: read.handle.clone(), verb: read.verb.clone(), output }
+                withheld += u32::from(output.is_none());
+                ReadAnswer { handle: read.handle.clone(), verb: read.verb.clone(), output, refused }
             })
             .collect();
         let render = serde_json::to_string(&render).map_err(tree_refused)?;

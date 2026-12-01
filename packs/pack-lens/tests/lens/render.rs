@@ -25,7 +25,7 @@ fn hex(bytes: &[u8]) -> String {
 /// The rows one read of a rendering answered its viewer.
 fn rows_of(rendered: &Rendered, handle: &str) -> Vec<RowKey> {
     let read = rendered.reads.iter().find(|read| read.handle == handle).expect("the read is answered by its handle");
-    decode::<Vec<SeenRow>>(read.output.as_ref().expect("the viewer was answered")).into_iter().map(|seen| seen.key).collect()
+    decode::<Vec<SeenRow>>(read.output.as_ref().unwrap_or_else(|| panic!("the viewer was answered: {:?}", read.refused))).into_iter().map(|seen| seen.key).collect()
 }
 
 fn render_version(version: core_pack_api::base::fingerprint::Id) -> RenderArgs {
@@ -40,7 +40,7 @@ fn one_lens_over_two_read_verbs_rendered_for_two_viewers_shows_each_only_their_o
     let mut vault = vault();
     let at_home = [note(&mut vault, None, home(), "seeds for the tomatoes"), note(&mut vault, None, home(), "a letter to the bank")];
     let in_facet = note(&mut vault, None, facet(), "the plan of the garden");
-    let by_place = ReadDecl { handle: "records".into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_place"), args: encoded(&TableSelection { table: TABLE_RECORD, limit: 0 }) };
+    let by_place = ReadDecl { handle: "records".into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_place"), args: encoded(&TableSelection { table: TABLE_RECORD, limit: 0 }), place_in_frame: true };
     let lens = file("ledger", tree(section("root", "Notes", vec![bound(words("kind", "by kind"), "notes"), bound(words("place", "by place"), "records")])), vec![notes_read("notes", 0), by_place], Vec::new());
     let version = propose(&mut vault, facet(), &lens).version;
     let ben = vault.let_in("Ben", Some(facet()));

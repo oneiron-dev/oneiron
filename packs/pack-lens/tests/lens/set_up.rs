@@ -90,7 +90,7 @@ pub fn tree(root: LensNode) -> String {
 
 /// A read of every note the viewer is shown, by the core's own read verb, cut at `limit` (0: no cut).
 pub fn notes_read(handle: &str, limit: u32) -> ReadDecl {
-    ReadDecl { handle: handle.into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_kind"), args: encoded(&KindSelection { kind: pack_notes::kinds::NOTE, limit }) }
+    ReadDecl { handle: handle.into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_kind"), args: encoded(&KindSelection { kind: pack_notes::kinds::NOTE, limit }), place_in_frame: false }
 }
 
 /// A lens file of this test's own pack-less slot `(pages, <view>)`.

@@ -68,6 +68,9 @@ pub struct ReadDecl {
     pub verb: Name,
     /// That verb's arguments, in that verb's own input form.
     pub args: Vec<u8>,
+    /// True for a read verb that reads its place from its input's frame (`PlaceFrom::Input`): the frame of the call
+    /// then names the place of the drawing. False for a verb that acts at the place of the call.
+    pub place_in_frame: bool,
 }
 
 /// One action a lens names: the command of a control, and the ONE verb call it stands for.
@@ -250,6 +253,8 @@ pub struct ReadAnswer {
     pub verb: Name,
     /// The read verb's output, in that verb's own output form; none when the viewer was refused it (or it waits).
     pub output: Option<Vec<u8>>,
+    /// The word the viewer's own call of the read was refused with, when it was.
+    pub refused: Option<Name>,
 }
 
 /// `lens.action.resolve`: what a control of a rendering means.
