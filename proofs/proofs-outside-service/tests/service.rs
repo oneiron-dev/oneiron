@@ -1,7 +1,7 @@
 //! The service's own doors, each through a plain socket of the standard library: what a route answers and what is
 //! recorded, and the three ways a test tells it to fail.
 
-use proofs_outside_service::{Answer, Authority, Mode, Route, Service};
+use proofs_outside_service::{Answer, Authority, Mode, Route, Service, an_address_that_refuses};
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 use std::io::{ErrorKind, Read, Write};
@@ -51,15 +51,17 @@ fn a_route_answers_and_every_request_is_recorded() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
-/// A door: a service told to refuse takes no connection, and what it saw before stays readable.
+/// A door: a service told to refuse has stopped when the call returns (its thread has ended and let the listener
+/// go), and what it saw before stays readable. Its own port is not dialled: the system may have handed it to
+/// another socket by then. The address a test leads a refused connection to refuses one.
 #[test]
-fn a_service_told_to_refuse_refuses_the_connection() {
+fn a_service_told_to_refuse_has_stopped_and_the_address_that_refuses_refuses_a_connection() {
     let mut service = Service::start(Vec::new());
     ask(&service, "GET / HTTP/1.1\r\n\r\n", ANSWERED).expect("an answer while it listens");
     service.refuse_connections();
-    let refused = TcpStream::connect(service.address()).expect_err("nobody listens");
-    assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
     assert_eq!(service.seen().len(), 1);
+    let refused = TcpStream::connect(an_address_that_refuses()).expect_err("nobody listens");
+    assert_eq!(refused.kind(), ErrorKind::ConnectionRefused);
 }
 
 /// A door: a request that is taken and never answered is recorded, its route does not run, and the client reads
