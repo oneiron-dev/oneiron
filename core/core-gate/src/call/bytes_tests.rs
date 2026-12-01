@@ -46,7 +46,7 @@ fn keeper(pack: &'static str) -> Declaration {
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let form = of(pack, "form");
     let work = |item: &str| VerbDecl::write(of(pack, item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, item) }, &[of(pack, "keep")]);
-    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
+    d.verbs = vec![work("keep"), work("stage_only"), work("stage_and_refuse"), work("claim"), work("use_elsewhere"), work("drop"), work("replace"), VerbDecl::read(of(pack, "read"), form.clone(), form.clone())];
     d
 }
 
@@ -90,6 +90,11 @@ impl CompiledBody for Keeper {
                 Ok(Answer { batch: Batch::new().use_blob(key, hash), ..Answer::default() })
             }
             "drop" => Ok(Answer { batch: Batch::new().delete(key), ..Answer::default() }),
+            // New bytes for a file that stands: the row is deleted and put again in ONE batch, with its new use.
+            "replace" => {
+                let hash = core.stage_blob(&ask.bytes)?;
+                Ok(Answer { batch: Batch::new().delete(key.clone()).put(file(hash)).use_blob(key, hash), ..Answer::default() })
+            }
             // A stretch of the bytes the row uses; the hash is the caller's, or the one the row holds.
             _ => {
                 let held = view.get(&key).and_then(|row| row.read::<(BlobHash, u64)>()).map(|(hash, _)| hash);
@@ -298,4 +303,18 @@ fn g3_the_bytes_are_in_no_receipt_no_row_and_no_kept_answer() {
     drop(gate);
     let in_a_file: Vec<String> = files_under(&dir.path().join("vault")).into_iter().filter(|(_, body)| holds(body, marker)).map(|(name, _)| name).collect();
     assert!(in_a_file.is_empty(), "a file of the vault's folder holds a stretch of the bytes in the clear: {in_a_file:?}");
+}
+
+/// A batch drops a use by deleting the row: new bytes for a file that stands are one batch that deletes the row,
+/// puts it again and uses the new bytes. The old bytes leave the Store's folder with that commit.
+#[test]
+fn g3_a_batch_that_puts_a_row_again_with_new_bytes_leaves_no_file_of_the_old() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (old, new) = (b"the first draft of the page".repeat(20), b"the page as it was sent".repeat(20));
+    keep(&mut gate, "shelf", "page", &old, 2_000);
+    done(ask(&mut gate, "new bytes", "shelf", "replace", Ask { bytes: new.clone(), ..named("page") }, 2_100));
+    assert_eq!(done(stretch(&mut gate, "the new bytes", "shelf", "page", 0, 8, 2_200)).0, new[..8]);
+    assert!(!kept_on_disk(&dir, &old) && kept_on_disk(&dir, &new), "the old bytes left with the commit that put the row again");
+    assert_eq!(gate.store.blobs_in_use().len(), 1);
 }

@@ -161,6 +161,36 @@ fn g2_the_erase_of_a_row_takes_the_told_mark_of_a_pack_that_is_off() {
     assert_eq!(told_marks(&a), 0, "the told mark of the erased row outlived the erase");
 }
 
+/// The other side of the erase: a pack that is ACTIVE and hears keeps its told mark until its next stretch tells it
+/// that the row went, and that stretch's commit takes the mark. After it no told mark is left, and no row of the
+/// Gate's marks or of the pack's own tables holds the erased row's key.
+#[test]
+fn g2_an_active_pack_is_told_of_the_erase_once_and_its_mark_leaves_with_that_stretch() {
+    let f = Folders::new();
+    let mut a = opened(open_with(&f, Start::OwnersKey, at(1_000), with_ear));
+    let me = owner(&a);
+    done(call_raw(&mut a, me, "install desk", "pack.install", desk().encode(), vault_place(), at(3_300)));
+    done(call_raw(&mut a, me, "install ear", "pack.install", ear().encode(), vault_place(), at(3_301)));
+    ticks(&mut a, 3_400);
+    done(call(&mut a, me, "a memo", "memory.put_record", &memo("m"), home(), at(3_500)));
+    ticks(&mut a, 3_600);
+    tick_quiet(&mut a, 4_050, 8);
+    let (held_id, _) = held(call(&mut a, me, "erase", "memory.erase", &memo_key("m"), home(), at(4_100)));
+    confirm_own(&mut a, me, "his own confirm", &held_id, at(4_200));
+    tick_quiet(&mut a, 4_300, 8);
+    ticks(&mut a, 4_400);
+    let heard: Vec<String> = log(&a).into_iter().flatten().collect();
+    assert_eq!(heard, ["Written desk.memo a record readable", "Erased desk.memo a record gone"], "told of the erase once");
+    assert_eq!(told_marks(&a), 0, "the mark left with the stretch that told the erase");
+    let key = memo_key("m").key;
+    let snapshot = a.store.snapshot();
+    let holding: Vec<Name> = core_rows::store::WholeView::raw_rows(&snapshot)
+        .filter(|(at, row)| (at.table == crate::kinds::TABLE_HEARD || at.table.is_under(&Name::new("ear"))) && (at.key.windows(key.len()).any(|part| part == key) || row.body.windows(key.len()).any(|part| part == key)))
+        .map(|(at, _)| at.table.clone())
+        .collect();
+    assert!(holding.is_empty(), "a row of the told marks or of the pack holds the erased row's key: {holding:?}");
+}
+
 /// An archive is told once in the vault: A, the home, tells the pack that a memo was archived. The home moves to B
 /// and A is removed. B's feed holds the same archive mark; the told mark says it was told, and B tells nothing again.
 #[test]
