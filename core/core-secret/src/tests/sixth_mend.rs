@@ -42,3 +42,19 @@ fn the_bytes_of_every_decoding_step_are_judged_in_both_orders() {
     let other = format!("{{\"echo\":\"stand-in:p%40ss@h?a=1{b}u0026b=3-0016 {b}n%40\"}}");
     assert_eq!(release_all(&ks, None, &[], other.as_bytes()).unwrap(), other.as_bytes());
 }
+
+/// MED (`broker.rs:992`): a form that starts before the bytes a part may release and may not be cut (it starts
+/// inside a character of a stream that is valid text) withholds at once: no byte of it leaves, wherever the
+/// edge of what is held back falls in it.
+#[test]
+fn a_form_that_may_not_be_cut_withholds_before_a_byte_of_it_leaves() {
+    let kept = [0xa9, b'k', 1, 2, 3, 4, 5, 6];
+    let placed = placed_over(&kept);
+    for tail in 0..96 {
+        let answer = [&b"a line of text before the value \xc3"[..], &kept, &vec![b'.'; tail]].concat();
+        let mut strip = StreamStrip::of(&placed);
+        let out = strip.feed(&answer);
+        assert!(answer.starts_with(&out) && !out.contains(&0xa9), "{tail} bytes after the value: {out:?}");
+        assert_eq!(strip.end().unwrap_err().word, words::ANSWER_WITHHELD, "{tail} bytes after the value");
+    }
+}

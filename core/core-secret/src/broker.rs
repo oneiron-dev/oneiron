@@ -981,7 +981,15 @@ impl StreamStrip {
         while limit > (self.held.len() - self.keep).saturating_sub(3) && !between_characters(&self.held, limit) {
             limit -= 1;
         }
-        let (out, stopped) = strip_forms_before(&self.held, &self.forms, limit, &|at| between_characters(&self.held, at));
+        let uncut = std::cell::Cell::new(false);
+        let (out, stopped) = strip_forms_before(&self.held, &self.forms, limit, &|at| {
+            let may = between_characters(&self.held, at);
+            uncut.set(uncut.get() || !may);
+            may
+        });
+        // A form that starts before the limit and may not be cut is whole in the held bytes: the stream is
+        // withheld at once, before a byte of that form is among the bytes that leave.
+        self.withheld = uncut.get();
         let mut rest = self.held.split_off(stopped);
         std::mem::swap(&mut self.held, &mut rest);
         wipe_vec(&mut rest);
