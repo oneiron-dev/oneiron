@@ -56,4 +56,13 @@ fn a_holds_row_is_a_stored_form_and_a_row_written_before_a_field_was_added_reads
     let stored = w.view().get(&hold_key(&first.hold)).expect("the hold's row");
     let second: HoldRow = stored.read_in_form().expect("the second take reads through the strict reader");
     assert_eq!((second.take, second.stage, second.given_back), (1, HoldStage::Held, None), "a later take writes its number");
+
+    // Every choice a hold's row can carry has a stored form: a try's hold, given back as a loss its machine signed.
+    let of_a_try = HeldFor::Try { work: id("work"), try_id: id("try 1") };
+    let held = w.hold(a, &line, 5, of_a_try).expect("held for a try");
+    let lost = NotHappened::SignedLoss { machine: w.b };
+    let back = w.with(a, |view, here| give_back(view, here, &held.hold, lost)).expect("given back");
+    w.apply(back, a).expect("the give-back lands");
+    let row = read_hold_row(&w.view(), &held.hold).expect("the try's hold reads");
+    assert_eq!((row.held_for, row.stage, row.given_back), (of_a_try, HoldStage::GivenBack, Some(lost)));
 }
