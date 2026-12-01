@@ -512,6 +512,63 @@ fn after_a_health_rest_the_next_attempt_is_the_offers_one_probe_inside_its_own_a
     assert_eq!(rests.iter().map(|rest| (rest.answers, rest.probe_since)).collect::<Vec<_>>(), vec![(1, None)], "the probe's answer is counted: {rests:?}");
 }
 
+/// A provider that is down for the vault's first ten seconds, at whatever place it is asked.
+fn down_for_the_first_ten_seconds(_: u64, at: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    if at.0 < 10_000 { fails_with(FailureClass::ServerError) } else { served_text(ANSWER_WORDS) }
+}
+
+/// A facet of the world `home()`: a place inside it.
+fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(Id::of(Purpose::new("model-routing.tests"), &[b"a-facet"])), ..home() }
+}
+
+// One state an offer, whatever place's row carries its rest (old `models/cooldown/offer_core.rs`): a rest written at
+// a world binds a place inside it that has no row of its own, that place's attempt after the rest is the probe
+// and is counted, and the world's next attempt goes on from the row that counted most.
+#[test]
+fn a_rest_written_at_a_world_binds_a_place_inside_it_that_has_no_row_of_its_own_and_the_recovery_is_counted_on_from_the_row_that_counted_most() {
+    let mut vault = vault_with(&[offered("filler-a", down_for_the_first_ten_seconds), offered("filler-b", serves)]);
+    let first: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(first.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::ServerError))]);
+    let asking = |temperature: &str| {
+        let mut call = chat();
+        call.params.insert("temperature".to_string(), temperature.to_string());
+        call
+    };
+    // While the world's rest runs, the place inside it passes the offer over as well.
+    let inside: CallAnswered = vault.owner(verbs::GENERATE, &asking("0"), a_facet_of_home());
+    assert!(matches!(inside.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { why: CooldownWhy::Unhealthy, .. }, .. }]), "{:?}", inside.served.passed_over);
+    assert!(vault.tick_after(10_000).refused.is_empty());
+    // Past the rest the inner place's attempt is the probe: its answer is counted from the world's row on, in a row
+    // of the inner place's own. The world's next attempt goes on from that row.
+    let probe: CallAnswered = vault.owner(verbs::GENERATE, &asking("1"), a_facet_of_home());
+    let next: CallAnswered = vault.owner(verbs::GENERATE, &asking("2"), home());
+    assert_eq!((probe.served.offer, next.served.offer), (offer_of("filler-a"), offer_of("filler-a")));
+    let mut answers: Vec<u32> = rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).iter().map(|rest| rest.answers).collect();
+    answers.sort_unstable();
+    assert_eq!(answers, vec![1, 2], "the inner place's row counted the first answer, the world's the second");
+}
+
+// The Owner's clear is a put at the place it is called at, and it ends the rests written inside that place: no row
+// of another place is touched (an act stays where it was judged), and none is deleted.
+#[test]
+fn an_owners_clear_at_a_world_ends_a_rest_written_at_a_place_inside_it_with_one_put_and_deletes_no_row() {
+    use pack_model_routing::forms::{Named, RowsChanged};
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", serves)]);
+    let inside: CallAnswered = vault.owner(verbs::GENERATE, &chat(), a_facet_of_home());
+    assert_eq!(inside.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::RateLimited))], "the rest is written at the inner place");
+    let asked = OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate };
+    let resting: OffersShown = vault.owner(verbs::OFFERS, &asked, a_facet_of_home());
+    assert_eq!((resting.able.len(), resting.unable.len()), (1, 1), "{resting:?}");
+    let cleared: RowsChanged = vault.owner(verbs::COOLDOWN_CLEAR, &Named { name: offer_of("filler-a") }, home());
+    assert_eq!((cleared.put, cleared.removed), (1, 0));
+    let back: OffersShown = vault.owner(verbs::OFFERS, &asked, a_facet_of_home());
+    assert_eq!((back.able.len(), back.unable.len()), (2, 0), "the inner place's rest counts no more: {back:?}");
+    let rows: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
+    assert_eq!(rows.iter().map(|row| row.why).collect::<std::collections::BTreeSet<_>>(), [CooldownWhy::RateWindow, CooldownWhy::Cleared].into(), "the rest stands beside the clear: {rows:?}");
+}
+
 // The one deadline of a call binds every attempt, a direct one too (old `models/ladder/sends.rs`).
 #[test]
 fn an_attempt_whose_calls_deadline_has_passed_is_refused_as_a_timeout_and_no_request_leaves() {

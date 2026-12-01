@@ -1,12 +1,12 @@
 # The model routing pack: notes of the first build and of its two mend runs
 
 ## The three numbers (measured on the builders' machine, under load 30 to 53 on 30 threads, at the second mend run's tip)
-- Lines of Rust: 5,198 (4,289 under `src/`, its unit tests included; 909 of tests through the base host). The second
-  mend run added 217 lines of code and took out 229, and added 237 lines of tests and took out 150, over 15 files. The
+- Lines of Rust: 5,255 (4,289 under `src/`, its unit tests included; 966 of tests through the base host). The second
+  mend run added 217 lines of code and took out 229, and added 294 lines of tests and took out 150, over 15 files. The
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.74 s; the test build after an edit of the body: about 10 s
   under load.
-- `cargo test -p pack-model-routing`: 109 tests (83 of the crate, 26 through the base host in one binary); the door
+- `cargo test -p pack-model-routing`: 111 tests (83 of the crate, 28 through the base host in one binary); the door
   tests run in 3 to 7 s under load. `tools/test_change.py`: see the hand-in.
 
 ## How this branch was built
@@ -83,12 +83,14 @@ reader gives it:
   stands ACROSS acts while a probe's request is out (a held fill). A waiting act's answer applies nothing and a
   nested verb needs the first caller's power too, so only a verb no person can call could write it: G213.
   `cooldown::with_probe_out`, `after_cancelled` and `Cooldown::probe_since` are read and have no writer until then;
-  `model.health.probe_hold_longest_secs` bounds a mark nobody writes. No door test with two places: next run.
+  `model.health.probe_hold_longest_secs` bounds a mark nobody writes. With two places:
+  `gate::a_rest_written_at_a_world_binds_a_place_inside_it_that_has_no_row_of_its_own_...`.
 - THE OWNER'S CLEAR IS A PUT: `model.cooldown.clear` puts one row in the state `CooldownWhy::Cleared` at the act's own
   place, under a key of its own beside the place's rest row, and deletes nothing. A rest of the offer written at that
   place or inside it up to the clear's own write counts no more; a later rest stands. A put travels; the same rows
   give the same state on every machine. Known edge: a rest written in the same millisecond as the clear and after it
-  is read as ended (the offer is tried once more). Not proved on two vaults: next run.
+  is read as ended (the offer is tried once more). A clear at a world ends a rest written inside it:
+  `gate::an_owners_clear_at_a_world_ends_a_rest_written_at_a_place_inside_it_...`. Not proved on two vaults: next run.
 - The put and remove verbs state no undo (`Undo::Unstated`): a remove restores no row that a put replaced.
 - `model.here` stays on the machine its report ran on (`KindDecl::stays_on_one_machine`); `model.cooldown` travels
   and its key by machine is MR-1.
