@@ -133,9 +133,10 @@ const COMBINE_STACK_WIPE: usize = 16 * 1024;
 /// the transcript, with every secret in it, is dropped and wiped, and then the
 /// stack the loop, the combine and the steps ran on is wiped here, to
 /// [`COMBINE_STACK_WIPE`] bytes: a refusal returns before the key schedule and
-/// its wipe, so the combine does not lean on it. A row's step wipes its own,
-/// deeper reach itself. Best effort, as every stack wipe: register copies and
-/// spills in this frame are not reached.
+/// its wipe, so the combine does not lean on it. The wipe is on a guard, so a
+/// step that unwinds does not skip it. A row's step wipes its own, deeper reach
+/// itself. Best effort, as every stack wipe: register copies and spills in this
+/// frame are not reached.
 fn run(
     count: usize,
     bound: &Bound<'_>,
@@ -143,9 +144,18 @@ fn run(
     step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
     wrap_secret: &mut [u8; 32],
 ) -> Result<()> {
-    let combined = run_inner(count, bound, refusal, step, wrap_secret);
-    zeroize::zeroize_stack::<COMBINE_STACK_WIPE>();
-    combined
+    let _wipe = WipeBelowOnDrop;
+    run_inner(count, bound, refusal, step, wrap_secret)
+}
+
+/// Wipes the stack below the frame that holds it when that frame ends, by a return
+/// or by an unwind through it.
+struct WipeBelowOnDrop;
+
+impl Drop for WipeBelowOnDrop {
+    fn drop(&mut self) {
+        zeroize::zeroize_stack::<COMBINE_STACK_WIPE>();
+    }
 }
 
 /// Out of line, so its frames sit below [`run`]'s and the wipe after it covers them.

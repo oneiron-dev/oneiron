@@ -452,3 +452,50 @@ mod refusal {
         }
     }
 }
+
+/// The door: a step that unwinds does not skip the combine's stack wipe. A step
+/// that left a copy of its part's secret in its own frame and then panicked leaves
+/// none below the caller of the loop: the wipe is on a guard that the unwind runs.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+#[test]
+fn a_step_that_unwinds_leaves_no_parts_secret_on_the_stack() {
+    use super::run;
+    use crate::stack_probe;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let inputs = Inputs {
+        parts: vec![part(AlgorithmId::X25519, 3)],
+        class: CapsuleClass::KeptForYears,
+        purpose: Purpose::EscrowRecipient,
+        vault_id: b"vault-1".to_vec(),
+        recipient: b"escrow-e".to_vec(),
+        epoch: 5,
+    };
+    let (bound, secret) = (bound_of(&inputs), &inputs.parts[0].secret);
+    // The copy is left 10 KB down, deeper than the panic's own frames write and
+    // inside the wipe: seen there with the guard taken out.
+    #[inline(never)]
+    fn leave_a_copy_deep(secret: &[u8]) {
+        let mut above = [0u8; 10 * 1024];
+        std::hint::black_box(&mut above);
+        leave_a_copy(secret);
+    }
+    #[inline(never)]
+    fn leave_a_copy(secret: &[u8]) {
+        let mut scratch = [0u8; 32];
+        scratch.copy_from_slice(secret);
+        std::hint::black_box(&scratch);
+    }
+    let mut step = |_: usize, _: &mut Transcript| -> crate::error::Result<()> {
+        leave_a_copy_deep(secret);
+        panic!("a provider unwinds");
+    };
+    let mut written = Box::new(Zeroizing::new([0u8; 32]));
+    let after = stack_probe::run(COMBINE_STACK_WIPE + 64 * 1024, &mut || {
+        let combined = AssertUnwindSafe(|| run(1, &bound, Error::OpenFailed, &mut step, &mut written));
+        assert!(catch_unwind(combined).is_err(), "the step unwinds");
+    });
+    assert_eq!(after.depth_of(secret), None, "the part's secret");
+}
