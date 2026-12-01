@@ -20,6 +20,8 @@ mod declaration;
 pub mod forms;
 mod requests;
 
+// The check before a request is built, which the text codecs call.
+pub mod capabilities;
 // The codecs: values in, values out. Text:
 pub mod chat;
 pub mod embed;

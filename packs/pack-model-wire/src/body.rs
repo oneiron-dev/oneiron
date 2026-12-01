@@ -136,7 +136,7 @@ impl WireBody {
     /// The request of the call, shaped by this wire's codec.
     fn build(&self, cx: &ActContext, request: &SlotRequest) -> WireResult<WireRequest> {
         // NAMES[model-routing]: the port's request carries no limits of the model; the walk has checked the kind.
-        let limits = ModelLimits::default();
+        let limits = ModelLimits::not_stated();
         let built = match self.wire {
             Wire::Chat => chat::build_request(request, &limits, false),
             Wire::Messages => messages::build_request(request, &limits, self.number(cx, &keys::MESSAGES_MAX_OUTPUT_TOKENS), false),

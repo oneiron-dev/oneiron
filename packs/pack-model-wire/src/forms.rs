@@ -388,16 +388,27 @@ pub struct WireReply<'a> {
     pub body: &'a [u8],
 }
 
-/// What the model of a call can take: the check a request passes before it is built (old `LlmCatalogEntry`,
-/// `ModelCapabilities`). From the catalogue's `model.model` row as the walk hands it on.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What the model of a call can take: the check a request passes before it is built (old `LlmCatalogEntry` and its
+/// `LlmCapability` list). The port's request carries none yet (a line for the lead, MW-3): the spine hands
+/// [`ModelLimits::not_stated`], which admits everything, and the walk's check of the kind is the only check.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelLimits {
+    pub streaming: bool,
+    pub tool_calling: bool,
+    pub tool_results: bool,
+    pub image_input: bool,
+    pub audio_input: bool,
+    pub json_response: bool,
+    pub reasoning: bool,
     pub context_tokens: u64,
     pub max_output_tokens: u64,
-    pub takes_images: bool,
-    pub takes_audio: bool,
-    pub takes_tools: bool,
-    pub takes_reasoning: bool,
+}
+
+impl ModelLimits {
+    /// No limit stated: every capability is admitted and no bound is drawn.
+    pub fn not_stated() -> ModelLimits {
+        ModelLimits { streaming: true, tool_calling: true, tool_results: true, image_input: true, audio_input: true, json_response: true, reasoning: true, context_tokens: u64::MAX, max_output_tokens: u64::MAX }
+    }
 }
 
 /// The effort a model is asked to reason with (old `oneiron-model/src/llm/catalog.rs` `ReasoningEffort`), read from

@@ -211,3 +211,32 @@ mod openai_image_answer {
         }
     }
 }
+
+mod capabilities {
+    use crate::capabilities::admit;
+    use crate::forms::{CallKind, FailureClass, ImageContent, Message, ModelLimits, Part, ResponseFormat, Role, Route, SlotRequest, ToolSpec};
+    use std::collections::BTreeMap;
+
+    fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
+        let route = Route { provider: "p".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None };
+        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None }
+    }
+
+    fn wav(media_type: &str) -> Option<&'static str> {
+        (media_type == "audio/wav").then_some("wav")
+    }
+
+    #[test]
+    fn a_request_asks_each_capability_its_parts_need_and_not_stated_limits_admit_all() {
+        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://images.example.com/1.png".into() } };
+        let tool = ToolSpec { name: "t".into(), description: String::new(), input_schema: "{}".into() };
+        let asked = request(vec![image, Part::Audio { media_type: "audio/wav".into(), data: String::new() }], vec![tool]);
+        assert_eq!(admit(&asked, &ModelLimits::not_stated(), &ResponseFormat::JsonObject, true, true, wav), Ok(()));
+        let none = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0 };
+        let failure = admit(&asked, &ModelLimits { tool_calling: true, ..none.clone() }, &ResponseFormat::Text, false, false, wav).unwrap_err();
+        assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "image_input"));
+        assert_eq!(admit(&request(Vec::new(), Vec::new()), &none, &ResponseFormat::Text, false, false, wav), Ok(()));
+        let ogg = request(vec![Part::Audio { media_type: "audio/ogg".into(), data: String::new() }], Vec::new());
+        assert_eq!(admit(&ogg, &ModelLimits::not_stated(), &ResponseFormat::Text, false, false, wav).unwrap_err().class, FailureClass::InvalidRequest);
+    }
+}
