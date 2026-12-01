@@ -12,3 +12,4 @@ pub mod next_read_policy;
 pub mod document_ladder;
 pub mod match_rank;
 pub mod turn_fold;
+pub mod empty_reply;
