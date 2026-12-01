@@ -3,8 +3,8 @@
 - Lines of Rust: 1,545 of code, 481 of tests (`src/tests.rs` 316, `tests/share/` 165); the old code it stands for:
   8,417 lines, of which 2,744 are dropped (brief, section 3).
 - `tools/crate_seconds.sh pack-training-share`, three times on the builders' machine on the final code while other
-  builds ran (load near 40): the check after a one-line edit 0.46, 0.81, 2.41 s; the workspace check 0.65 to 4.02 s;
-  the tests 2.58 to 4.50 s. Earlier, on less code: 0.38, 0.58, 0.60 s and 2.91 to 3.96 s.
+  builds ran (load near 35): the check after a one-line edit 0.38, 0.48, 0.61 s; the workspace check 0.62 to 0.72 s;
+  the tests 2.46 to 2.69 s; 2,026 lines (`tools/check_budget.py`: 488 of them tests).
 - Files opened outside the crate: about 60, greps included (the guide, the brief, the rules pages, the example packs, the contract's and the
   set-up's sources, the old files named below).
 
@@ -43,7 +43,8 @@ an erase reaches everything with the body off: NOT DONE, the pack writes no row 
 
 - An outside crate: `chrono =0.4.45` (no default features, `alloc`), the version mail brought from the old lock file,
   for the UTC month of a moment as old `CT/link.rs` read it; already built in the workspace, so its first build here
-  cost nothing measurable (the check stayed near 1 s cold for the crate).
+  cost nothing measurable. `tools/lint_boundaries.py` notes it as a soft finding (h), a clock crate as a normal
+  dependency, as it notes mail's: no feature that reads a clock is on, and the pack reads only `cx.at`.
 
 - `// CHOICE[share-admin]`: `share.on` is RISKY (the Owner, or a Grant of his that names it).
 - `// CHOICE[share-2]`, `[share-4]`, `[share-7]`: one batch a month in preview, the send held and named by the batch;
