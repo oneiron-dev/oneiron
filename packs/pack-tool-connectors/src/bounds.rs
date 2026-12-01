@@ -38,6 +38,12 @@ pub struct ParseBounds {
     pub min_expansion: usize,
     /// Not a key entry yet: the longest text the screen reads in one piece (a name, a description, a literal).
     pub screen_text_bytes: usize,
+    /// Not a key entry yet: the deepest nesting the merged-schema resolver (the compare's) walks.
+    pub merge_depth: usize,
+    /// Not a key entry yet: the most variants one `allOf`, `anyOf`, `oneOf` or `prefixItems` list may hold there.
+    pub variants: usize,
+    /// Not a key entry yet: the longest tool name, permission or trigger of a declaration, in bytes.
+    pub name_bytes: usize,
 }
 
 impl Default for ParseBounds {
@@ -59,6 +65,9 @@ impl Default for ParseBounds {
             ref_expansion_factor: 64,
             min_expansion: 8192,
             screen_text_bytes: 16384,
+            merge_depth: 24,
+            variants: 64,
+            name_bytes: 256,
         }
     }
 }

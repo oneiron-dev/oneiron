@@ -3,6 +3,7 @@
 pub mod bounds;
 pub mod http_call;
 pub mod http_operation;
+pub mod merged_schema;
 pub mod screening;
 pub mod tool_schema;
 pub mod translate;
