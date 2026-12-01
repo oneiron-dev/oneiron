@@ -1,9 +1,9 @@
 # pack-tagging: notes of the first build
 
-Three numbers, on the builders' machine: `cargo check -p pack-tagging` after a one-line edit 0.40 to 0.48 s (three
-runs of `tools/crate_seconds.sh`, while other builds ran; three earlier runs 0.61 to 0.65 s); `cargo test -p
-pack-tagging` 3.5 to 7.4 s, build and run together (22 tests; the run alone 1.1 s); 2,571 lines of Rust, 1,609 of
-code and 962 of tests (the budget tool's count).
+Three numbers, on the builders' machine: `cargo check -p pack-tagging` after a one-line edit 0.36 to 0.52 s (three
+runs of `tools/crate_seconds.sh`, while other builds ran; six earlier runs 0.40 to 0.65 s); `cargo test -p
+pack-tagging` 2.5 to 2.9 s, build and run together (25 tests; the run alone 0.9 s); 2,721 lines of Rust, 1,680 of
+code and 1,041 of tests (the budget tool's count).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
@@ -26,10 +26,13 @@ The four every pack owes: installed and used with no step by hand but the Owner'
 close, reopen and tick (test 3); a second reader, in the same place without the power and in another place with it
 (test 5); an erase with the body switched off, proved by a scan of every stored row (test 6).
 
-Also proved: a pack that hears `tag.observation` is told of it and reads it through `tag.read` with the heard key
+Also proved: a reading under the default asking policy
+(`with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_then_saved_once`); an archived turn
+(`a_turn_the_owner_archived_owes_nothing_...`); the old readable rule
+(`an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted`); a pack that hears `tag.observation` is told of it and reads it through `tag.read` with the heard key
 (`another_pack_that_hears_tag_observation_is_told_of_it_...`, with the stand-in pack `listener`); held tags of an
 import (`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call`); a changed tagger
-(`tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_...`); and nine tests of the pure parts in
+(`tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_...`); and ten tests of the pure parts in
 `src/tests.rs`, four of them properties.
 
 ## The rows
@@ -49,10 +52,10 @@ import (`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call
 
 | Piece (the brief's section 3) | Old files | Old lines | New | New lines |
 | --- | --- | --- | --- | --- |
-| PORT the save of a checked answer | `tagging/save.rs` (plain half), `tagging/output.rs` | 425 | `src/check.rs`, `save` in `src/body.rs` | 145 + about 30 |
+| PORT the save of a checked answer | `tagging/save.rs` (plain half), `tagging/output.rs` | 425 | `src/check.rs`, `save` in `src/body.rs` | 150 + about 40 |
 | PORT storage, read and staleness | `tagging/tags.rs`, `tagging/freshness.rs` | 1,102 | `src/forms.rs`, `read`, `is_current`, `observation`, `retire` | 292 + about 60 |
 | PORT what the tagger is shown | `tagging/input.rs`, `tagging/register.rs` | 1,001 | `src/input.rs`, `src/talk.rs`, `shown` | 108 + 77 + about 20 |
-| PORT tags that came with an import | `tagging/held.rs` | 296 | `turn` in `src/body.rs` | about 15 |
+| PORT tags that came with an import | `tagging/held.rs` | 296 | `turn` in `src/body.rs`, `onto_shown` in `src/check.rs` | about 20 + 35 |
 | REWRITE the declaration and the reads | `tagging/tables.rs`, `mod.rs`, `verbs.rs` | 846 | `src/lib.rs`, `src/declaration.rs`, `status` | 110 + 112 + about 15 |
 | REWRITE the mark and the pay | `tagging/reconciler/call.rs`, `settle.rs` | 473 | `mark`, `pay`, `ask_tagger`, `arm` | about 130 |
 | REWRITE reading again when the tagger changed | `tagging/reconciler/older_sets.rs` | 98 | `remark`, `tagger_now` | about 45 |
@@ -80,10 +83,10 @@ NOT carried, each with its reason:
 - The pinned stack (`OtherStack` in the old check): which tagger serves is a binding of the pack `model`; no key of
   this pack pins a stack. The envelope keeps the stack the answer named.
 - The conversation register of a bulk reading (old `tagging/register.rs`: every earlier and later turn whole, up to
-  10,000 on each side, with the marks of where it stops short): NOT BUILT. A second reading is shown the live window
-  and the `tag.again_after` later turns. The key `tag.register.turns` is not declared, since nothing would read it.
-- Held tags moved from the order a witness sent them in onto the turn's message order (old `onto_shown`, with its
-  two refusals for text that was not read): NOT BUILT. Held tags index the turn's messages as `tag.turn` reads them.
+  10,000 on each side, with the marks of where it stops short): NOT BUILT, and not buildable before the pack `talk`
+  says how the turns AFTER a turn are found (the form read today names only the turn a turn follows). A second
+  reading is shown the live window and the `tag.again_after` later turns it was armed with. The key
+  `tag.register.turns` is not declared, since nothing would read it.
 - A message whose text lives in a document ended the old window (the fixes about document-backed messages): in the
   form this pack reads, every message's text is a document read whole through the view, so the rule has no case.
 - The language of the input and the envelope's "version of the save path": not carried; the pack's version is in
@@ -93,6 +96,8 @@ NOT carried, each with its reason:
 - The receipt words `tag.saved` and `tag.stale` of the brief: not declared. A body cannot yet name the word an
   applied act ends in (the core's `Answer::ending_in` is announced, not landed): `save` is the one place to add
   `tag.saved`; `tag.read` says stale in its answer.
+- `tag.remark` reads the row of every turn its Grant shows in one run (keys and fields, no text) before it arms
+  `tag.remark.turns_per_run` of them: the old sweep was paged. A cursor of the job would page it.
 - `tag.pay.retry`: not declared (request TAG-N1). `tag.status` lists what is armed; why a try failed is in the
   refusal of the firing (need G15).
 - After an earlier turn is erased, a later turn that was shown it loses its observation in the erase and is armed
@@ -132,7 +137,12 @@ labels (no text) and outlives the erase (need G115, the pack `model`'s).
 observation as it was heard, and answers the label map and the relation map in force. The label map names NAME
 labels only and ships empty, as the old default did. The hearer's exact call is in the test stand-in `listener`.
 
+## Files of the pack
+
+`PACK.md` (for models) and `TAG-SLOT.md`: the JSON a tagger is sent and answers, with the rules an answer must hold,
+for the packs that serve the tag slot. A test pins the request's JSON.
+
 ## Marks in the code
 
 `// NAMES[talk]` (`src/talk.rs`, `src/lib.rs`), `// NAMES[model-routing]` (`src/slot.rs`, `src/lib.rs`). Files
-opened outside the pack's folder during the build: about 45.
+opened outside the pack's folder during the build: about 55.
