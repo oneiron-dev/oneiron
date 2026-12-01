@@ -114,6 +114,14 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
   `empty_reason(has_rows, stage_reason, rows_considered) -> Option<EmptyReason>`; `empty_hint(reason, dropped) -> &str`;
   `check_rows_distinct(rows) -> Result<(), ReplyRowRefused<I>>`; `check_time_order(row, occurred, valid) -> Result<(), ReplyRowRefused<I>>`.
 
+- **`scope_filters`** stands for `pipeline/filters.rs` lines 296 to 483 and 1104 to 1114, `claim/retrieval_scope.rs`
+  lines 1 to 38 and `oneiron-store/.../relationship_scope.rs` lines 99 to 113 (about 255 old lines; 90 new).
+  `FacetMode::checked`; `facet_scope(facet_targets, active) -> FacetScope`; `filter_by_facet(rows, mode, scope_of)`;
+  `relationship_scope_includes(set, active) -> bool`; `filter_by_relationship(rows, mode, in_scope)`;
+  `base_or_named_world_holds(named, world) -> bool`.
+  - Left for the spine: the refusal of an active facet or relationship that is not a row of that kind (it reads
+    the row), and the reads of facet edges, relationship sets and worlds.
+
 ## Left for the spine
 
 These PORT rows, or the parts of them not taken above, are left for the spine. Each reads or writes a row, calls
@@ -134,8 +142,9 @@ the core or a model, waits, or holds a handle.
 - The blend: `blended_retrieval_scores` and `populate_access_factors` (the fusion is Memory's kernel; the decay
   applied once reads claim bodies), the reads of `pipeline/affect.rs` lines 21 to 149 (a claim's stored rating, a
   turn's annotation) and `criticality.rs` (65: reads the policy manifest).
-- Status and facet filters: `pipeline/filters.rs` (1,114). Every test reads a claim body or the store. The pure
-  parts (the facet scope of a claim, the relationship match) are the first thing a next run should take.
+- Status and facet filters: the rest of `pipeline/filters.rs`. The status gate of a claim, the note gate, the
+  made-by test, stale federated worlds and the codebase and world sets all read a claim body or the store. Lines
+  743 to 951 are the DROP row (who may read).
 - Floors and budgets: `pipeline/capabilities.rs` (314: reads skill and agent rows) and the store-reading wrappers of
   `budget.rs` (`apply_context_pack_retrieval_budget`, `truncate_under_world_share`, `withhold_undisclosed`). Their
   rules are in `budget_cut`.

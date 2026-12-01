@@ -13,3 +13,4 @@ pub mod document_ladder;
 pub mod match_rank;
 pub mod turn_fold;
 pub mod empty_reply;
+pub mod scope_filters;
