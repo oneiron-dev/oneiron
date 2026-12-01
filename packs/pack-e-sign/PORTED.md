@@ -34,7 +34,11 @@ fc850abbb26; `E/` stands for `crates/oneiron/src/blob_artifact/esign/`. Lines ar
   FieldValue>`, `next_reminder(&self, &str, now: u64) -> Checked<Option<u32>>`, `unsignable(&self, recipient: &str,
   email: &str, now: u64) -> Option<&'static str>`, `sent_at(&self) -> Option<u64>`, `reminders_sent(&self, &str) -> u32`, `placed_fields_draft(&self, &[EsignField], now:
   u64) -> Checked<EsignEvent>` (the draft event of `esign.fields.place`, checked as a draft).
-  Kept: every check and refusal in the old order; FIX 9607, 9608, 7855, 6424 are named tests. Changed: the set of
+  `recipient_fields(&self, &str) -> impl Iterator<Item = &EsignField>`, `recipient_field(&self, recipient: &str, field:
+  &str) -> Option<&EsignField>`. Kept: every check and refusal in the old order; FIX 9607, 9608, 7855, 6424 are named
+  tests. Changed: the fields are indexed by id and by recipient when drafted (the old fold found a saved field, a
+  recipient's values and their required fields by a scan of every field or value at each event: over a chain, the
+  events times the fields). Changed: the set of
   (recipient, rung) reminders became a count per recipient: the old `next_reminder` counted the whole set at each
   reminder (quadratic over a chain); the rungs it accepts are the same (0, 1, 2 ... in order). A ceiling on a decline's
   reason, a void's reason and a reseal's authority (64 KiB).

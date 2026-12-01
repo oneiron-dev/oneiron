@@ -655,3 +655,20 @@ fn fields_are_placed_only_on_a_draft_and_as_a_draft_is_checked() {
         Err(Refused("sent content is frozen"))
     );
 }
+
+#[test]
+fn a_signer_saves_only_their_own_fields() {
+    let mut state = two_signers_in_order();
+    state.apply(&view(1), 11).unwrap();
+    assert_eq!(
+        save(&mut state, 12, 1, "Not mine", 12),
+        Err(Refused("field is not assigned to recipient"))
+    );
+    assert_eq!(
+        save(&mut state, 99, 1, "No such field", 12),
+        Err(Refused("field is not assigned to recipient"))
+    );
+    save(&mut state, 11, 1, "Mine", 12).unwrap();
+    assert_eq!(state.recipient_values(&id(1)).len(), 1);
+    assert!(state.recipient_values(&id(2)).is_empty());
+}

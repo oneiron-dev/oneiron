@@ -31,6 +31,10 @@ pub struct EsignState {
     reminder_at: BTreeMap<String, u64>,
     /// Each recipient's standing review, until their next saved field.
     reviews: BTreeMap<String, EsignReview>,
+    /// Each recipient's fields, as places in `document.fields`: a lookup never scans every field.
+    fields_of: BTreeMap<String, Vec<usize>>,
+    /// Each field's place in `document.fields`, by its id.
+    field_place: BTreeMap<String, usize>,
 }
 
 /// What a moment `now` asks of a request past a window: `Some(Some(recipient))` the first overdue recipient who
@@ -41,6 +45,15 @@ impl EsignState {
     /// The state of `document` drafted at `now`.
     pub fn draft(document: EsignDocument, now: u64) -> Checked<Self> {
         validate_document(&document, now)?;
+        let mut fields_of: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut field_place = BTreeMap::new();
+        for (place, field) in document.fields.iter().enumerate() {
+            field_place.insert(field.id.clone(), place);
+            fields_of
+                .entry(field.recipient.clone())
+                .or_default()
+                .push(place);
+        }
         let recipients = document
             .recipients
             .iter()
@@ -71,6 +84,8 @@ impl EsignState {
             reminders_sent: BTreeMap::new(),
             reminder_at: BTreeMap::new(),
             reviews: BTreeMap::new(),
+            fields_of,
+            field_place,
         })
     }
 
@@ -86,11 +101,22 @@ impl EsignState {
 
     /// The recipient's own field values as they stand, by field id: what a review binds.
     pub fn recipient_values(&self, recipient: &str) -> BTreeMap<String, FieldValue> {
-        self.signatures
-            .iter()
-            .filter(|(_, row)| row.recipient == recipient)
-            .map(|(field, row)| (field.clone(), row.value.clone()))
+        self.recipient_fields(recipient)
+            .filter_map(|field| self.signatures.get(&field.id))
+            .map(|row| (row.field.clone(), row.value.clone()))
             .collect()
+    }
+
+    /// The fields `recipient` fills, in the draft's order.
+    pub fn recipient_fields(&self, recipient: &str) -> impl Iterator<Item = &EsignField> {
+        let places = self.fields_of.get(recipient).map_or(&[][..], Vec::as_slice);
+        places.iter().map(|place| &self.document.fields[*place])
+    }
+
+    /// The field `field` that `recipient` fills, or `None`.
+    pub fn recipient_field(&self, recipient: &str, field: &str) -> Option<&EsignField> {
+        let place = *self.field_place.get(field)?;
+        Some(&self.document.fields[place]).filter(|f| f.recipient == recipient)
     }
 
     /// Whether the recipient's review still stands for a completion made as `completer`: it bound the frozen items
@@ -272,10 +298,8 @@ impl EsignState {
     }
 
     fn required_fields_incomplete(&self, recipient: &str) -> bool {
-        self.document
-            .fields
-            .iter()
-            .filter(|f| f.recipient == recipient && f.required)
+        self.recipient_fields(recipient)
+            .filter(|f| f.required)
             .any(|f| {
                 self.signatures.get(&f.id).is_none_or(|s| match &s.value {
                     FieldValue::Text(v) => v.trim().is_empty(),
@@ -348,10 +372,7 @@ impl EsignState {
                     "access authentication required",
                 )?;
                 let field = self
-                    .document
-                    .fields
-                    .iter()
-                    .find(|f| f.id == signature.field && f.recipient == signature.recipient)
+                    .recipient_field(&signature.recipient, &signature.field)
                     .ok_or(Refused("field is not assigned to recipient"))?;
                 validate_value(field, &signature.value)?;
                 self.signatures

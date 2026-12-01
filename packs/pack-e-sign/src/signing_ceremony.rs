@@ -226,10 +226,7 @@ pub fn plan_signing_action(
         SigningAction::Load => SigningStep::Page,
         SigningAction::SaveField { field, value } => {
             let definition = next_state
-                .document
-                .fields
-                .iter()
-                .find(|f| f.id == *field && f.recipient == recipient)
+                .recipient_field(recipient, field)
                 .ok_or(Refused("field not assigned to recipient"))?;
             // A date field holds the day of the act, whatever the signer typed.
             let value = if definition.meta == FieldMeta::Date {
