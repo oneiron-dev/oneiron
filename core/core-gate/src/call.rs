@@ -245,15 +245,32 @@ impl Gate {
         Some(core_people::Presented::Key { key: public, signature })
     }
 
-    /// Our host's vouch that `person` signed in, for a challenge of this Gate (card T23): the
-    /// signature of the key that roots a hosted vault over People's sign-in message. The host calls
-    /// it only after ITS OWN sign-in of that person: the Gate sees no session, and whoever holds
-    /// this door holds our host's word. Whom the vouch proves stays People's (`core_people::prove`).
+    /// Our host's vouch that `person` signed in to the account `subject` at this machine, for a challenge of this
+    /// Gate (card T23, join line D16): the signature of the key that roots a hosted vault over People's message
+    /// that names the account. `subject` is the host's own opaque id for the signed-in account, the value an
+    /// accept by account bound: a sign-in to another account of this machine proves nobody. The host calls it only
+    /// after ITS OWN sign-in of that person: the Gate sees no session, and whoever holds this door holds our
+    /// host's word. Whom the vouch proves stays People's (`core_people::prove`).
     /// `None` on a vault our host does not root, and where this machine does not keep that key.
-    pub fn vouch_for_sign_in(&self, challenge: &Challenge, person: core_people::PersonId) -> Option<core_people::Presented> {
-        let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };
-        let vouch = self.keystore.sign(&core_secret::KeyHandle(host.id()), core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(person))?;
+    pub fn vouch_for_sign_in(&self, challenge: &Challenge, person: core_people::PersonId, subject: Id) -> Option<core_people::Presented> {
+        let vouch = self.host_signs(core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.account_sign_in_message(person, &subject))?;
+        Some(core_people::Presented::Account { person, subject, vouch })
+    }
+
+    /// Our host's vouch that `person`, the invitee of `invitation` who is not in yet, signed in to the account
+    /// `subject` to accept it (card T23): People's own purpose and message for an invitee, so a member's vouch is
+    /// never an invitee's, nor one invitation's another's. It proves the right to accept that invitation and
+    /// nothing else (`core_people::invitee::prove_invitee_by_vouch`). `None` as [`Gate::vouch_for_sign_in`].
+    pub fn vouch_for_invitee_sign_in(&self, challenge: &Challenge, invitation: &core_people::InvitationId, person: core_people::PersonId, subject: Id) -> Option<core_people::Presented> {
+        let message = core_people::invitee::invitee_sign_in_message(challenge, invitation, person, &subject);
+        let vouch = self.host_signs(core_people::invitee::PURPOSE_INVITEE_SIGN_IN_VOUCH, &message)?;
         Some(core_people::Presented::SignIn { person, vouch })
+    }
+
+    /// The signature of the key that roots a hosted vault; `None` elsewhere.
+    fn host_signs(&self, purpose: core_base::fingerprint::Purpose, message: &[u8]) -> Option<core_secret::Signature> {
+        let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };
+        self.keystore.sign(&core_secret::KeyHandle(host.id()), purpose, message)
     }
 
     /// The challenge a caller's key signs for the call `call` at `times` (People: "the challenge of

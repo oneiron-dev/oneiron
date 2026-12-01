@@ -831,7 +831,7 @@ fn an_invitee_is_proved_by_the_link_and_given_their_own_accept_to_sign() {
     let call = CallId::of(&[b"bob prepares"]);
     let message = core_people::invitee::invitee_message(&b.gate.challenge_for(call, at(2_003)), &invited.invitation);
     let presented = Presented::Key { key: bob_pub, signature: bob_keys.sign(&bob_key, core_people::invitee::PURPOSE_INVITEE_PROOF, &message).expect("signs") };
-    let args = people_verbs::AcceptInviteArgs { invitation: invited.invitation, secret, class: KeyClass::Device, signed: None };
+    let args = people_verbs::AcceptArgs { invitation: invited.invitation, secret, with: people_verbs::AcceptWith::Key { class: KeyClass::Device, signed: None } };
     let req = CallReq { call, verb: people_verbs::ACCEPT_INVITE, input: frame(&args), presented, for_whom: None, place: place() };
     let body = b.gate.prepare_invitee_accept(&req, at(2_003)).unwrap_or_else(|r| panic!("the prepare step: {r}"));
     assert_eq!((body.kind, body.signer, body.seq), (core_people::acts::KIND_INVITEE_ACCEPTED, bob_pub, 1), "bob's new key's first act");

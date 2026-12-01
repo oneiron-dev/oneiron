@@ -228,9 +228,9 @@ pub fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
     }
 }
 
-/// People's invitee proved by their account (card T23), from the actor the proof step gave and
-/// the account's name the accept's input carries ([`AcceptByAccountArgs::account`]). `None` for
-/// every actor but an invitee proved by a sign-in.
+/// People's invitee proved by their account (card T23), from the actor the proof step gave and the account's
+/// subject the accept's arguments carry (`core_people::invitee::AcceptWith::Account`), which our host's vouch
+/// signed. `None` for every actor but an invitee proved by a sign-in.
 pub fn account_invitee_of(actor: &ProvedActor, account: Id) -> Option<core_people::invitee::ProvedAccountInvitee> {
     match actor {
         ProvedActor::Invitee { proved: Proved { person, kind: core_people::ProofKind::SignIn, .. }, invitation, kind } => {
@@ -238,19 +238,6 @@ pub fn account_invitee_of(actor: &ProvedActor, account: Id) -> Option<core_peopl
         }
         _ => None,
     }
-}
-
-/// `people.accept_invite` from an invitee who holds NO key (card T23): what the host of the machine
-/// the invitation names sends beside its vouch that the invitee signed in (`Presented::SignIn`,
-/// naming the invited person).
-// TRIAL[cw2-g6-joins-2]: People's `AcceptInviteArgs` names a key's class and a signed act and has no place for the account's name; until People gives one form for both proofs, a caller who presents a sign-in sends this form under the same verb.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct AcceptByAccountArgs {
-    pub invitation: InvitationId,
-    /// The link's secret.
-    pub secret: [u8; 32],
-    /// The machine's own opaque name for the signed-in account. Never a mail address.
-    pub account: Id,
 }
 
 /// People's `Rooting`, from Vault's part (an adapter: Vault gives `rooted_by` and the root key).
@@ -324,45 +311,35 @@ pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result
         .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode as its input form")))
 }
 
-/// The caller of the invitee's accept, proved by People (`core_people::prove_invitee`) as the
-/// holder of the invitation the call names: the link's secret in the input, and the key that
-/// signed the Gate's challenge with the invitation (`invitee_message`, `PURPOSE_INVITEE_PROOF`).
-/// The key speaks for nobody yet; it is the key the accept binds.
+/// The caller of the invitee's accept, proved by People as the holder of the invitation the call names, in the
+/// way the accept's ONE form of arguments says (`core_people::invitee::AcceptArgs`):
+/// - with a key of their own (`core_people::prove_invitee`): the link's secret in the input, and the key that
+///   signed the Gate's challenge with the invitation (`invitee_message`, `PURPOSE_INVITEE_PROOF`). The key speaks
+///   for nobody yet; it is the key the accept binds.
+/// - with their account at our host (card T23, `core_people::invitee::prove_invitee_by_vouch`): our host vouches
+///   that the invited person signed in to that account to accept this invitation.
+/// Either proves the right to accept this invitation and nothing else. Arguments and a proof that do not go
+/// together prove nobody.
 fn prove_invitee(read: &ReadState, req: &CallReq, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
-    if let Presented::SignIn { person, vouch } = &req.presented {
-        return prove_invitee_by_account(read, req, challenge, *person, vouch);
-    }
-    let args: core_people::invitee::AcceptInviteArgs = args(&req.verb, &req.input)?;
-    let Presented::Key { key, signature } = &req.presented else {
-        return refuse(core_people::words::KEY_NOT_BOUND, "an invitee presents the key they made, signed over the challenge and the invitation");
+    use core_people::invitee::{AcceptArgs, AcceptWith, PresentedAccount};
+    let a: AcceptArgs = args(&req.verb, &req.input)?;
+    let (proved, invitation, kind) = match (a.with, &req.presented) {
+        (AcceptWith::Key { class, .. }, Presented::Key { key, signature }) => {
+            let presented = core_people::PresentedInvitee { invitation: a.invitation, secret: a.secret, key: *key, signature: signature.clone() };
+            let proved = core_people::prove_invitee(&read.snapshot, &presented, challenge)?;
+            // TRIAL[gate-a2-1]: `ProvedActor::Invitee` (frozen in `gate.held`) keeps People's first-pass `Proved`; built: People's `ProvedInvitee` carried in it as the proof of its key (strength Key, never owner grade), and read back by `invitee_of`.
+            let as_proved = Proved { person: proved.person, kind: core_people::ProofKind::Key { key: proved.key, class }, strength: core_people::Strength::Key, owner_grade: false };
+            (as_proved, proved.invitation, proved.kind)
+        }
+        (AcceptWith::Account { subject }, Presented::SignIn { person, vouch }) => {
+            let presented = PresentedAccount { invitation: a.invitation, secret: a.secret, subject };
+            let proved = core_people::invitee::prove_invitee_by_vouch(&read.snapshot, &rooting_of(&read.folded.vault), challenge, &presented, *person, vouch)?;
+            let as_proved = Proved { person: proved.person, kind: core_people::ProofKind::SignIn, strength: core_people::Strength::HostWord, owner_grade: false };
+            (as_proved, proved.invitation, proved.kind)
+        }
+        _ => return refuse(core_people::words::KEY_NOT_BOUND, "an invitee presents the key they made, signed over the challenge and the invitation, or our host's vouch for their sign-in, as the accept's arguments say"),
     };
-    let presented = core_people::PresentedInvitee { invitation: args.invitation, secret: args.secret, key: *key, signature: signature.clone() };
-    let proved = core_people::prove_invitee(&read.snapshot, &presented, challenge)?;
-    // TRIAL[gate-a2-1]: `ProvedActor::Invitee` (frozen in `gate.held`) keeps People's first-pass `Proved`; built: People's `ProvedInvitee` carried in it as the proof of its key (strength Key, never owner grade), and read back by `invitee_of`.
-    let as_proved = Proved { person: proved.person, kind: core_people::ProofKind::Key { key: proved.key, class: args.class }, strength: core_people::Strength::Key, owner_grade: false };
-    Ok(ProvedActor::Invitee { proved: as_proved, invitation: proved.invitation, kind: proved.kind })
-}
-
-/// The caller of an accept who holds no key (card T23): our host vouches that the invited person
-/// signed in, and People proves them as the holder of an invitation that asks for an account
-/// (`core_people::invitee::prove_invitee_by_account`: the link's secret, on the machine the
-/// invitation names). It proves the right to accept this invitation and nothing else.
-fn prove_invitee_by_account(read: &ReadState, req: &CallReq, challenge: &Challenge, person: PersonId, vouch: &core_secret::Signature) -> Result<ProvedActor, Refusal> {
-    let a: AcceptByAccountArgs = args(&req.verb, &req.input)?;
-    // TRIAL[cw2-g6-joins-2]: People's `prove` checks our host's vouch only for a person who is in; for an invitee the Gate checks the same signature (People's purpose and message) until People gives that check as a function of its own.
-    let Rooting::Hosted { host } = rooting_of(&read.folded.vault) else {
-        return refuse(core_people::words::NOT_HOSTED, "a sign-in vouches only on our host");
-    };
-    if !core_secret::verify(&host, core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(person), vouch) {
-        return refuse(core_people::words::BAD_PROOF, "our host's vouch does not verify");
-    }
-    let presented = core_people::invitee::PresentedAccount { invitation: a.invitation, secret: a.secret, subject: a.account };
-    let proved = core_people::invitee::prove_invitee_by_account(&read.snapshot, &presented, challenge)?;
-    if proved.person != person {
-        return refuse(core_people::words::NOT_THE_INVITEE, "the sign-in is vouched for another person than the invitation names");
-    }
-    let as_proved = Proved { person, kind: core_people::ProofKind::SignIn, strength: core_people::Strength::HostWord, owner_grade: false };
-    Ok(ProvedActor::Invitee { proved: as_proved, invitation: proved.invitation, kind: proved.kind })
+    Ok(ProvedActor::Invitee { proved, invitation, kind })
 }
 
 /// The invitation an invitee acts on stands as the power of its own answer: it still waits.

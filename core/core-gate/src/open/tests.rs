@@ -1089,7 +1089,7 @@ fn an_owner_signed_in_asks_the_vaults_end_only_while_the_vault_has_held_no_owner
     use crate::core_body::part_b::vault::DELETE;
     let ask = |gate: &mut Gate, t: Times| {
         let call = CallId::of(&[b"the vault's end, asked by a sign-in"]);
-        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate)).expect("our host vouches on a hosted vault");
+        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate), Id::of(PURPOSE_FRESH, &[b"the sign-up"])).expect("our host vouches on a hosted vault");
         gate.call(crate::types::CallReq { call, verb: DELETE, input: core_pack_api::ActInput::default().encode(), presented, for_whom: None, place: core_vault::log::log_place() }, t)
     };
     let not_owner_grade = |answer: &crate::types::CallAnswer| matches!(answer, crate::types::CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::NOT_OWNER_GRADE);

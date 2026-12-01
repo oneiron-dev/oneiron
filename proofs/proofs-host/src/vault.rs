@@ -91,6 +91,9 @@ pub struct Vault {
     pub(crate) number: u8,
     /// True once this vault paired its second machine: one vault of a test pairs once.
     pub(crate) paired: bool,
+    /// The host's own table of sign-ins, as a hosted machine keeps one: the account each person without a key
+    /// signs in to ([`crate::host_account`]). The Gate sees none of it: the host vouches from it.
+    pub(crate) accounts: std::collections::BTreeMap<PersonId, Id>,
     calls: u64,
 }
 
@@ -109,7 +112,7 @@ impl Vault {
     }
 
     fn closed(machine: Machine, build: Build, joining: bool, path: SharedPath, device: Arc<Mutex<Keystore>>, number: u8) -> Vault {
-        Vault { machine, build, joining, hosted: false, path, host: None, device, number, paired: false, calls: 0 }
+        Vault { machine, build, joining, hosted: false, path, host: None, device, number, paired: false, accounts: Default::default(), calls: 0 }
     }
 
     pub(crate) fn on(machine: Machine, build: Build, joining: bool, path: SharedPath, device: Arc<Mutex<Keystore>>, number: u8) -> Vault {
@@ -174,12 +177,35 @@ impl Vault {
     }
 
     /// One call of a person who SIGNED IN at this hosted machine and presents no key (card T23): our host vouches
-    /// for the sign-in, and the Gate's answer comes back as it is.
+    /// for the sign-in to the account its own table keeps for that person, and the Gate's answer comes back as it
+    /// is.
     pub fn call_signed_in(&mut self, person: PersonId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        let account = self.accounts.get(&person).copied().unwrap_or_else(|| crate::host_account("an account the host keeps for nobody"));
+        self.call_signed_in_to(account, person, verb, frame, place)
+    }
+
+    /// [`Vault::call_signed_in`] with the account named: the host vouches that `person` signed in to `account`.
+    pub fn call_signed_in_to(&mut self, account: Id, person: PersonId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
         let call = self.step();
         let challenge = self.host().challenge(call);
-        let presented = self.host().gate().vouch_for_sign_in(&challenge, person).expect("our host's key is kept on the hosted machine");
+        let presented = self.host().gate().vouch_for_sign_in(&challenge, person, account).expect("our host's key is kept on the hosted machine");
         self.host().call(CallReq { call, verb, input: frame.encode(), presented, for_whom: None, place })
+    }
+
+    /// [`Vault::call_signed_in_to`] with the verb's arguments.
+    pub fn signed_in_to<T: Serialize>(&mut self, account: Id, person: PersonId, verb: Name, args: &T, place: Place) -> CallAnswer {
+        self.call_signed_in_to(account, person, verb, frame_of(args), place)
+    }
+
+    /// The accept of an invitee who signed in at this hosted machine and holds no key (card T23): our host vouches
+    /// that the invited `person` signed in to `vouched` for this invitation, and the accept's arguments name the
+    /// account `named`. The two are the same account when the host is honest with itself.
+    pub fn accept_signed_in(&mut self, invitation: core_people::InvitationId, secret: [u8; 32], person: PersonId, vouched: Id, named: Id) -> CallAnswer {
+        let (call, place) = (self.step(), core_vault::log::log_place());
+        let challenge = self.host().challenge(call);
+        let presented = self.host().gate().vouch_for_invitee_sign_in(&challenge, &invitation, person, vouched).expect("our host's key is kept on the hosted machine");
+        let args = people_verbs::AcceptArgs { invitation, secret, with: people_verbs::AcceptWith::Account { subject: named } };
+        self.host().call(CallReq { call, verb: people_verbs::ACCEPT_INVITE, input: frame_of(&args).encode(), presented, for_whom: None, place })
     }
 
     /// The same with the verb's arguments.

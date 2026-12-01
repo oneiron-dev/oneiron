@@ -78,7 +78,7 @@ fn the_same_sign_in_on_a_vault_that_is_not_hosted_proves_nobody() {
     // No key of our host roots this vault: the Gate gives no vouch, and a made-up one proves nobody.
     let call = core_gate::types::CallId::of(&[b"a sign-in on a vault that is not hosted"]);
     let challenge = vault.host().challenge(call);
-    assert!(vault.host().gate().vouch_for_sign_in(&challenge, ben.person).is_none(), "no vouch on a vault the Owner's key roots");
+    assert!(vault.host().gate().vouch_for_sign_in(&challenge, ben.person, proofs_host::host_account("Ben")).is_none(), "no vouch on a vault the Owner's key roots");
     let mut made_up = core_secret::Keystore::in_memory();
     let key = made_up.generate();
     let vouch = made_up.sign(&key, core_people::proof::PURPOSE_SIGN_IN_VOUCH, &challenge.sign_in_message(ben.person)).expect("the made-up key signs");
@@ -147,4 +147,25 @@ fn a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_on
     assert_eq!(called.refused.as_deref(), Some(core_people::words::OWNER_KEY_ASKED.as_str()), "the pack's call inside the Owner's: {called:?}");
     let days: i64 = vault.owner(verbs::LOAN_DAYS, &b"north".to_vec(), home());
     assert_eq!(days, LOAN_DAYS_DEFAULT, "nothing changed at the shelf");
+}
+
+/// Join line D16 through the base host: our host's vouch names the account. A sign-in to ANOTHER account at the
+/// same machine, vouched for the same person, proves nobody; nor does an invitee's accept whose arguments name
+/// another account than the one our host vouched for (the accept binds the account the vouch signed, and no other).
+#[test]
+fn a_sign_in_to_another_account_at_the_same_machine_vouched_for_the_same_person_proves_nobody() {
+    let (mut vault, mia) = hosted_with_a_member();
+    let (hers, another) = (proofs_host::host_account("Mia"), proofs_host::host_account("another account of this machine"));
+    done(vault.signed_in_to(hers, mia, pack_notes::verbs::LIST, &ListArgs::default(), home()), &pack_notes::verbs::LIST);
+    let refusal = refused(vault.signed_in_to(another, mia, pack_notes::verbs::LIST, &ListArgs::default(), home()));
+    assert_eq!(refusal.word, core_people::words::OTHER_ACCOUNT, "{}", refusal.why);
+
+    let (invited, secret) = vault.invite_asking_account("Noa");
+    let noas = proofs_host::host_account("Noa");
+    let swapped = refused(vault.accept_signed_in(invited.invitation, secret, invited.person, noas, another));
+    assert_eq!(swapped.word, core_people::words::BAD_PROOF, "an accept that names another account than the vouch: {}", swapped.why);
+    // A member's vouch is not an invitee's: the accept is proved by the vouch made for this invitation alone.
+    let as_a_member = refused(vault.signed_in_to(noas, invited.person, people_verbs::ACCEPT_INVITE, &people_verbs::AcceptArgs { invitation: invited.invitation, secret, with: people_verbs::AcceptWith::Account { subject: noas } }, vault_place()));
+    assert_eq!(as_a_member.word, core_people::words::PERSON_NOT_IN, "{}", as_a_member.why);
+    done(vault.accept_signed_in(invited.invitation, secret, invited.person, noas, noas), &people_verbs::ACCEPT_INVITE);
 }

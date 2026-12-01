@@ -286,8 +286,9 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // and names the invitee as its actor; People's fold counts it only from the machine the
         // invitation names, while Grant says that machine signs people in.
         Step::AcceptInvite if matches!(&judged.actor, ProvedActor::Invitee { proved, .. } if proved.kind == ProofKind::SignIn) => {
-            let a: crate::judge::AcceptByAccountArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
-            let proved = crate::judge::account_invitee_of(&judged.actor, a.account).expect("the guard of this arm");
+            let a: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+            let people::AcceptWith::Account { subject } = a.with else { return Err(accept_proof_differs()) };
+            let proved = crate::judge::account_invitee_of(&judged.actor, subject).expect("the guard of this arm");
             let draft = part_b::act(core_people::invitee::account_accept_draft(&view, &proved, a.secret)?);
             let signed = sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop();
             let accepted = core_people::invitee::accept_by_account(&view, &proved, signed, facts.machine, cx.at, cx.place)?;
@@ -299,8 +300,9 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::AcceptInvite => {
             let proved = crate::judge::invitee_of(&judged.actor)
                 .ok_or_else(|| Refusal::new(core_people::words::KEY_NOT_BOUND, "only the invitee, proved by the invitation, accepts it on their own proof"))?;
-            let a: people::AcceptInviteArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
-            let accepted = core_people::invitee::accept_by_invitee(&view, &proved, a.signed, facts.machine, cx.at, cx.place)?;
+            let a: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+            let people::AcceptWith::Key { signed, .. } = a.with else { return Err(accept_proof_differs()) };
+            let accepted = core_people::invitee::accept_by_invitee(&view, &proved, signed, facts.machine, cx.at, cx.place)?;
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
             let mut out = plain(part_b::output(&accepted.person), accepted.batch.and(ends), &view);
             // Appended as it is: the invitee's own device signed it.
@@ -571,4 +573,10 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>) -> Re
             Ok(output)
         }
     }
+}
+
+/// An accept whose arguments name another proof than the one its caller was proved by: the proof step takes the
+/// two together, so only a held act whose arguments were changed could come here.
+fn accept_proof_differs() -> Refusal {
+    Refusal::new(core_people::words::KEY_NOT_BOUND, "the accept's arguments name another proof than the one its caller was proved by")
 }
