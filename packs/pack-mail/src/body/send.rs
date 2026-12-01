@@ -118,6 +118,8 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     if !account.connected {
         return Err(Refusal::new(words::NOT_CONNECTED, "the account this message leaves from is not connected"));
     }
+    // Nothing leaves under an account's name from another person's mailbox.
+    super::fetch::mailbox_checked(view, core, row.account, &account)?;
     let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
     let recipients = recipients_of(&draft);
     if recipients.is_empty() {

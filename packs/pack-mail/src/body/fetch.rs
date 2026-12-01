@@ -117,12 +117,26 @@ pub(super) fn search(body: &MailBody, cx: &ActContext, view: &dyn View, core: &d
 /// the service's anchor and the mailbox's size go into the cursor.
 fn take_anchor(core: &dyn CoreCalls, id: Id, account: &AccountRow, pace: &mut Pace<'_>) -> Result<(), Refusal> {
     pace.spend(PROFILE);
-    let profile = gmail::read_profile(&read_outside(core, ports::ANCHOR, gmail::profile(), id, account)?)?;
-    if parse::normal_address(&profile.address).as_deref() != Some(account.address.as_str()) {
-        return Err(Refusal::new(words::WRONG_MAILBOX, "the kept login opens another mailbox than the one this account names"));
-    }
+    let profile = own_mailbox(core, id, account)?;
     (pace.cursor.anchor, pace.cursor.mailbox_holds) = (Some(profile.anchor), profile.messages);
     Ok(())
+}
+
+/// The profile of the mailbox the account's login opens, refused with `mail.wrong_mailbox` when it is not the
+/// mailbox the account names.
+fn own_mailbox(core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<gmail::Profile, Refusal> {
+    let profile = gmail::read_profile(&read_outside(core, ports::ANCHOR, gmail::profile(), id, account)?)?;
+    match parse::normal_address(&profile.address).as_deref() == Some(account.address.as_str()) {
+        true => Ok(profile),
+        false => Err(Refusal::new(words::WRONG_MAILBOX, "the kept login opens another mailbox than the one this account names")),
+    }
+}
+
+/// For a send: an account whose mailbox no copy step and no search has checked yet (its cursor holds no anchor) is
+/// checked now, by one read of its profile; a checked account costs no request.
+pub(super) fn mailbox_checked(view: &dyn View, core: &dyn CoreCalls, id: Id, account: &AccountRow) -> Result<(), Refusal> {
+    let checked = view.get(&cursor_key(id)).and_then(|row| row.read::<CursorRow>()).is_some_and(|cursor| cursor.anchor.is_some());
+    if checked { Ok(()) } else { own_mailbox(core, id, account).map(|_| ()) }
 }
 
 /// One account's step: the anchor first, then one page of the listing until the listing is done, then one page of

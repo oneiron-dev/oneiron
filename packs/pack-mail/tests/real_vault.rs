@@ -450,4 +450,10 @@ fn a_login_that_opens_another_mailbox_than_the_accounts_is_not_copied() {
     let search = pack_mail::forms::SearchArgs { account: account.account, query: "fourteen".into(), count: None };
     assert_eq!(refused(vault.owner_answer(pack_mail::verbs::MESSAGE_SEARCH, &search, home())).word, pack_mail::words::WRONG_MAILBOX);
     assert!(vault.service.seen().iter().all(|seen| seen.path.ends_with("/profile")), "only the profile was ever asked for");
+    // And a send: nothing leaves under this account's name from the other mailbox.
+    let recipients = vec![core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: "bob@example.org".into() }];
+    let put: pack_mail::forms::DraftOutput = vault.owner(pack_mail::verbs::DRAFT_PUT, &pack_mail::forms::DraftArgs { outgoing: None, account: account.account, recipients, subject: "Sunday".into(), text: "Until Sunday.".into(), answers: None }, home());
+    let draft = vault.read_draft(put.outgoing);
+    assert_eq!(refused(vault.send(None, &draft)).word, pack_mail::words::WRONG_MAILBOX);
+    assert_eq!(vault.sends_seen(), 0, "nothing was sent");
 }

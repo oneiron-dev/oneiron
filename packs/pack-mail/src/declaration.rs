@@ -81,7 +81,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         .calling(ports::SERVICE, ports::GET)
         .calling(ports::SERVICE, ports::HISTORY);
     // CHOICE[PQ6]: a send that left cannot be taken back by mail; the wait before it leaves is the core's one Setting for all channels.
-    let mut send = VerbDecl::write(verbs::MESSAGE_SEND, form::SEND_ARGS, form::SEND_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DRAFT_ROWS]).calling(ports::SERVICE, ports::SEND);
+    let mut send = VerbDecl::write(verbs::MESSAGE_SEND, form::SEND_ARGS, form::SEND_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DRAFT_ROWS]).calling(ports::SERVICE, ports::ANCHOR).calling(ports::SERVICE, ports::SEND);
     send.reads_recipients = true;
     send.on_outcome = Some(verbs::MESSAGE_OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, Undo::OneWay, &[effects::DRAFT_ROWS]) };
