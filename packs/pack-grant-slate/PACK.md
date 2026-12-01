@@ -1,0 +1,18 @@
+# The Grant slate (`slate`)
+
+An actor arrives with a description of itself: a tool server with its tools, a foreign agent with its card, a pack
+with the powers it asks, one of our own agents with its charter. This pack drafts the rows that bound it, one row for
+each thing it can do, and keeps them as one slate for one yes. A draft grants nothing.
+
+Modes, each stricter than the one before: always allow (never ask), ask when unsure, always ask, never allow. A row
+with no mode keeps the mode of its class.
+
+After a drift (`slate.diff`) only a wider row asks again; a row that is the same or narrower carries; a removed row
+drops. An accept that names a description or rows other than the slate's is refused `slate.hash_differs`.
+
+## The grammar of a charter
+One rule a line; blank lines and lines starting with `#` are skipped.
+- `never <verb>` or `never <verb> on <channel>`
+- `cap <n> sends per <hour|day|week|month>`
+- `cap spend <n> <unit> per <hour|day|week|month>`
+- `rate <n> per <m>s`
