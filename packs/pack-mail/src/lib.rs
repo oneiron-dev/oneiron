@@ -123,6 +123,8 @@ pub mod keys {
     /// The pace of a copy: the service's quota units a minute the change feed may spend, and the copy's share.
     pub const PACE_UNITS_A_MINUTE: Name = Name::new("mail.pace.units_a_minute");
     pub const PACE_COPY_UNITS_A_MINUTE: Name = Name::new("mail.pace.copy_units_a_minute");
+    /// What one request of each sort costs of the service's quota, in its units: the pace counts these.
+    pub const PACE_REQUEST_UNITS: Name = Name::new("mail.pace.request_units");
     /// The megabytes a day a copy may read.
     pub const PACE_MEGABYTES_A_DAY: Name = Name::new("mail.pace.megabytes_a_day");
     /// The units a day one copying account may spend.

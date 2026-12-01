@@ -20,6 +20,11 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The sorts of request the pace counts, as places in its table of costs.
+const PROFILE: usize = 0;
+const LIST: usize = 1;
+const MESSAGE: usize = 2;
+const HISTORY: usize = 3;
 const MINUTE_MS: u64 = 60_000;
 const DAY_MS: u64 = 86_400_000;
 
@@ -79,18 +84,18 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
     cursor.rests_until = None;
     let mut pace = Pace::open(body, cx, &mut cursor);
     let (core, id) = (landing.core, landing.account);
-    let ask = move |operation, request, units: u64, pace: &mut Pace<'_>| {
-        pace.spend(units);
+    let ask = move |operation, request, sort: usize, pace: &mut Pace<'_>| {
+        pace.spend(sort);
         read_outside(core, operation, request, id, account)
     };
     let ended = (|| -> Result<(), Refusal> {
         if pace.cursor.anchor.is_none() {
-            pace.cursor.anchor = Some(gmail::read_profile(&ask(ports::ANCHOR, gmail::profile(), gmail::units::PROFILE, &mut pace)?)?.anchor);
+            pace.cursor.anchor = Some(gmail::read_profile(&ask(ports::ANCHOR, gmail::profile(), PROFILE, &mut pace)?)?.anchor);
         }
         if !pace.cursor.listed {
             let recent = (body.setting(cx, &keys::COPY_KEEP).as_text() == Some("recent")).then(|| (cx.at.0 / 1000).saturating_sub(body.number(cx, &keys::COPY_RECENT_DAYS) * 86_400));
             let page_size = u32::try_from(body.number(cx, &keys::COPY_PAGE_SIZE)).unwrap_or(u32::MAX);
-            let listed = gmail::read_list(&ask(ports::LIST, gmail::list(page_size, recent, pace.cursor.page.as_deref()), gmail::units::LIST, &mut pace)?)?;
+            let listed = gmail::read_list(&ask(ports::LIST, gmail::list(page_size, recent, pace.cursor.page.as_deref()), LIST, &mut pace)?)?;
             for id in &listed.ids {
                 if !landing.from_service(id, account, &mut pace, true)? {
                     return Ok(());
@@ -102,7 +107,7 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
         }
         let anchor = pace.cursor.anchor.clone().unwrap_or_default();
         let request = gmail::history(&anchor, pace.cursor.page.as_deref()).ok_or_else(|| Refusal::new(words::ANCHOR_TOO_OLD, "the kept anchor is no history id"))?;
-        let changes = gmail::read_history(&ask(ports::HISTORY, request, gmail::units::HISTORY, &mut pace)?)?;
+        let changes = gmail::read_history(&ask(ports::HISTORY, request, HISTORY, &mut pace)?)?;
         for id in changes.added.iter().chain(&changes.relabelled) {
             if !landing.from_service(id, account, &mut pace, false)? {
                 return Ok(());
@@ -136,6 +141,8 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
 struct Pace<'a> {
     cursor: &'a mut CursorRow,
     at: Moment,
+    /// What a profile, a listing, a message and a page of history cost, in the service's units.
+    costs: [u64; 4],
     feed_a_minute: u64,
     copy_a_minute: u64,
     units_a_day: u64,
@@ -150,9 +157,11 @@ impl<'a> Pace<'a> {
         if cx.at.0.saturating_sub(cursor.day_from.0) >= DAY_MS {
             (cursor.day_from, cursor.day_units, cursor.day_bytes) = (cx.at, 0, 0);
         }
+        let cost = |entry: &str, default: usize| body.bound(cx, &keys::PACE_REQUEST_UNITS, entry, default) as u64;
         Pace {
             cursor,
             at: cx.at,
+            costs: [cost("profile", 1), cost("list", 5), cost("message", 5), cost("history", 2)],
             feed_a_minute: body.number(cx, &keys::PACE_UNITS_A_MINUTE),
             copy_a_minute: body.number(cx, &keys::PACE_COPY_UNITS_A_MINUTE),
             units_a_day: body.number(cx, &keys::PACE_UNITS_A_DAY),
@@ -160,18 +169,18 @@ impl<'a> Pace<'a> {
         }
     }
 
-    fn spend(&mut self, units: u64) {
-        self.cursor.minute_units += units;
-        self.cursor.day_units += units;
+    fn spend(&mut self, request: usize) {
+        self.cursor.minute_units += self.costs[request];
+        self.cursor.day_units += self.costs[request];
     }
 
     /// True when one more read of a message fits: the copy (a listing's messages) has its share of the minute,
     /// the change feed the whole of it. When it does not fit the copy rests until the window that is spent reopens.
     fn fits(&mut self, copying: bool) -> bool {
         let a_minute = if copying { self.copy_a_minute } else { self.feed_a_minute };
-        let rests = if self.cursor.day_units + gmail::units::GET > self.units_a_day || self.cursor.day_bytes >= self.bytes_a_day {
+        let rests = if self.cursor.day_units + self.costs[MESSAGE] > self.units_a_day || self.cursor.day_bytes >= self.bytes_a_day {
             Some(self.cursor.day_from.0 + DAY_MS)
-        } else if self.cursor.minute_units + gmail::units::GET > a_minute {
+        } else if self.cursor.minute_units + self.costs[MESSAGE] > a_minute {
             Some(self.cursor.minute_from.0 + MINUTE_MS)
         } else {
             None
@@ -211,7 +220,7 @@ impl Landing<'_> {
             return Ok(false);
         }
         let Some(request) = gmail::message(id) else { return Ok(true) };
-        pace.spend(gmail::units::GET);
+        pace.spend(MESSAGE);
         // Gone since it was listed: the vault never held it, so there is nothing to label.
         let Some(fetched) = gmail::read_message(&read_outside(self.core, ports::GET, request, self.account, account)?)? else { return Ok(true) };
         pace.cursor.day_bytes += fetched.raw.len() as u64;

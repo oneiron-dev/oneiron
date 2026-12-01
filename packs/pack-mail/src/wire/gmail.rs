@@ -23,14 +23,6 @@ const USER: &str = "/gmail/v1/users/me";
 /// work. The page size of a listing is the Setting `mail.copy.page_size`.
 const HISTORY_PAGE_SIZE: u32 = 500;
 
-/// What a request costs of Gmail's quota, in its units (the provider's published table): the pace counts them.
-pub mod units {
-    pub const PROFILE: u64 = 1;
-    pub const LIST: u64 = 5;
-    pub const GET: u64 = 5;
-    pub const HISTORY: u64 = 2;
-}
-
 /// The table of request classes of this wire: one unambiguous row per request it shapes.
 pub fn requests() -> RequestTable {
     let shape = |method: &str, path: &str, class: RequestClass| RequestShape { host: HOST.into(), method: method.into(), path: format!("{USER}{path}"), class };

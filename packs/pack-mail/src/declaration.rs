@@ -139,6 +139,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PACE_UNITS_A_DAY, UNITS_A_DAY, CompareRule::NotComparable),
         int(keys::PACE_REST_AFTER_RATE_LIMIT_MS, REST_AFTER_RATE_LIMIT_MS, CompareRule::NotComparable),
         int(keys::LIST_DEFAULT_COUNT, LIST_COUNT, CompareRule::NotComparable).at(&own),
+        bounds(keys::PACE_REQUEST_UNITS, &[("profile", 1), ("list", 5), ("message", 5), ("history", 2)]),
         bounds(keys::PARSE_BOUNDS, &[("depth", parse.depth), ("parts", parse.parts), ("fields", parse.fields)]),
         bounds(keys::SEND_BOUNDS, &[("subject", send.subject), ("body", send.body), ("references", send.references)]),
         bounds(keys::IMPORT_BOUNDS, &[("message", import.message), ("line", import.line)]),

@@ -76,7 +76,7 @@ impl MailBody {
 /// The bounds the parsers are handed, read from the pack's keys: an entry that is missing or no number reads as
 /// today's value.
 impl MailBody {
-    fn bound(&self, cx: &ActContext, key: &Name, entry: &str, default: usize) -> usize {
+    pub(super) fn bound(&self, cx: &ActContext, key: &Name, entry: &str, default: usize) -> usize {
         self.setting(cx, key).as_map().and_then(|map| map.get(entry)).and_then(Value::as_int).and_then(|n| usize::try_from(n).ok()).unwrap_or(default)
     }
 
