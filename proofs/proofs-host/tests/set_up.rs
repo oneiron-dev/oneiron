@@ -11,7 +11,7 @@ use core_gate::core_body::part_a::memory::SearchQuery;
 use core_gate::core_body::part_b::secret::{self as secret_verbs, PutArgs, PutDone, UseArgs};
 use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_pack_api::rows::memory::TABLE_RECORD;
-use proofs_host::{Answer, Build, Route, Service, Vault, done, refused};
+use proofs_host::{Answer, Authority, Build, Route, Service, Vault, done, holds, refused};
 
 fn vault_place() -> Place {
     core_vault::log::log_place()
@@ -105,22 +105,54 @@ fn the_calling_packs_job_calls_the_verb_it_was_given_as_the_pack() {
     assert_eq!((called.verb.clone(), called.done.clone(), called.refused.as_deref()), (Name::new("people.read"), None, Some("grant.missing_power")));
 }
 
-/// The door of the stand-in service joined in: a build that reaches a destination leads its name to the service on
-/// loopback. Nothing leaves by itself; ONE request of the vault's for that name (a made-up login the Owner keeps
-/// and uses once through the broker) is seen by the service once, under the name.
-#[test]
-fn a_build_that_reaches_a_destination_leads_its_name_to_the_stand_in_service() {
-    let service = Service::start(vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]);
-    let mut vault = Vault::open(Build::default().reaching("mail.example", &service));
-    let _ = refused(vault.owner_answer(Name::new("no.such_verb"), &(), vault_place()));
+/// The Owner keeps a made-up login for "mail.example" and uses it once: `POST /send` leaves as an intent.
+fn keep_and_use_a_login_once(vault: &mut Vault) {
     let binding = Binding { account: Id::of(Purpose::new("proofs.host_test"), &[b"an account"]), destination: Destination { host: "mail.example".into(), subdomains: false }, purpose: secret_verbs::USE };
     let put = PutArgs { bindings: vec![binding.clone()], placement: Placement::BearerHeader, paid: false, value: b"stand-in-token-0001".to_vec() };
     let kept: PutDone = vault.owner(secret_verbs::PUT, &put, vault_place());
     let request = OutsideRequest { host: "mail.example".into(), method: "POST".into(), path: "/send".into() };
     done(vault.owner_answer(secret_verbs::USE, &UseArgs { secret: kept.secret, binding, request }, vault_place()), &secret_verbs::USE);
+}
+
+fn sends() -> Vec<Route> {
+    vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]
+}
+
+/// The door of the stand-in service joined in: a build that reaches a destination leads its name to the service on
+/// loopback. Nothing leaves by itself; ONE request of the vault's for that name (a made-up login the Owner keeps
+/// and uses once through the broker) is seen by the service once, under the name.
+#[test]
+fn a_build_that_reaches_a_destination_leads_its_name_to_the_stand_in_service() {
+    let service = Service::start(sends());
+    let mut vault = Vault::open(Build::default().reaching("mail.example", &service));
+    let _ = refused(vault.owner_answer(Name::new("no.such_verb"), &(), vault_place()));
+    keep_and_use_a_login_once(&mut vault);
     assert!(service.seen().is_empty(), "nothing leaves by itself, nor inside a call");
     vault.ticks(4);
     let seen = service.seen();
     assert_eq!(seen.len(), 1, "the one request for the name reached the stand-in, once: {seen:?}");
     assert_eq!((seen[0].path.as_str(), seen[0].header("host"), seen[0].header("authorization")), ("/send", Some("mail.example"), Some("Bearer stand-in-token-0001")));
+}
+
+/// The door of the stand-in service over TLS: a build that reaches a destination over TLS trusts the test's own
+/// throw-away authority, and the one request for the name is heard once inside a session. A build that trusts
+/// ANOTHER authority makes no session with the same service: the request is not heard, and what the host wrote
+/// holds no byte of the login.
+#[test]
+fn a_build_that_reaches_a_destination_over_tls_is_heard_once_and_only_under_the_authority_it_trusts() {
+    let authority = Authority::new();
+    let service = Service::start_over_tls(sends(), authority.certificate_for("mail.example"));
+    let mut vault = Vault::open(Build::default().reaching_over_tls("mail.example", &service, &authority));
+    keep_and_use_a_login_once(&mut vault);
+    vault.ticks(4);
+    let seen = service.seen();
+    assert_eq!(seen.len(), 1, "the one request for the name reached the stand-in inside a session, once: {seen:?}");
+    assert_eq!((seen[0].header("host"), seen[0].header("authorization")), (Some("mail.example"), Some("Bearer stand-in-token-0001")));
+
+    let mut other = Vault::open(Build::default().reaching_over_tls("mail.example", &service, &Authority::new()));
+    keep_and_use_a_login_once(&mut other);
+    other.ticks(4);
+    assert_eq!(service.seen().len(), 1, "a host that trusts another authority is not heard");
+    let heard = service.heard_without_a_session();
+    assert!(matches!(heard.as_slice(), [hello] if !hello.is_empty() && !holds(hello, b"stand-in-token-0001")), "one connection with no session, and no byte of the login in it");
 }
