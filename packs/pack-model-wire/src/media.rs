@@ -135,3 +135,14 @@ pub fn openai_image_answer(body: Value, fields: &std::collections::BTreeMap<Stri
     let parts = vec![Part::Image { media_type: media_type.into(), image: ImageContent::Base64 { data: encoded } }];
     Ok((parts, Terminal { finish: Finish::Stop, usage: None, model_answered: None }))
 }
+
+/// The width every vector of one embedding call has (old `embed_released`): the `dimensions` the call asked for,
+/// else the first vector's. A call whose vectors are not all of it is `empty`.
+pub fn one_width(vectors: &[Vec<f32>], dimensions: Option<&str>) -> WireResult<()> {
+    let asked = dimensions.and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|value| value.as_u64()).and_then(|width| usize::try_from(width).ok());
+    let width = asked.or_else(|| vectors.first().map(Vec::len));
+    if vectors.iter().any(|vector| Some(vector.len()) != width) {
+        return Err(ends(FailureClass::Empty, "width"));
+    }
+    Ok(())
+}

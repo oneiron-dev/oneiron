@@ -3,11 +3,10 @@
 //! 151) and of `indexed_vectors` of `openai_compat/media.rs`: the OpenAI and the Cohere shapes of an embedding
 //! request and its answer (FIX 866). The signature's two shapes stand for the old four: `OpenAi` is the old
 //! `VllmChat` (each media part as its own chat-form document); Infinity's `modality` and Jina's object inputs are
-//! not carried. A call's documents are all checked before its one request is built. A call of several media parts
-//! was several requests (one for each part); the signature builds one, so such a call is refused (`unsupported`).
+//! not carried. A call's documents are all built, and so checked whole, before the first is sent.
 
 use crate::chat::fail;
-use crate::forms::{FailureClass, ImageContent, InputUsage, Part, SlotRequest, Usage, WireRequest, WireResult};
+use crate::forms::{FailureClass, ImageContent, Part, SlotRequest, WireRequest, WireResult};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -62,11 +61,20 @@ fn with_params(fixed: Vec<(&str, Value)>, request: &SlotRequest) -> WireResult<B
     Ok(body)
 }
 
+/// One request of an embedding call and how many vectors its answer holds (old `EmbedDocument`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbedDocument {
+    pub count: usize,
+    pub request: WireRequest,
+}
+
 impl EmbedShape {
-    /// Old `prepare_embed` with `EmbedDocument::check` and `documents`: one request for every text part, in order.
-    pub fn build_request(self, request: &SlotRequest) -> WireResult<WireRequest> {
+    /// Old `prepare_embed` with `EmbedDocument::check` and `documents`: the whole call is checked before its first
+    /// document is sent; texts go as one batch, a call with an image or audio part goes in its provider's own shape,
+    /// one vector per part, in order (FIX 866).
+    pub fn documents(self, request: &SlotRequest, wire_model: &str) -> WireResult<Vec<EmbedDocument>> {
         let all: Vec<&Part> = parts(request).collect();
-        if all.is_empty() {
+        if request.kind != crate::forms::CallKind::Embed || all.is_empty() {
             return Err(fail(FailureClass::InvalidRequest, "embed parts"));
         }
         let texts = only_text(request);
@@ -83,22 +91,29 @@ impl EmbedShape {
         for part in &all {
             part_input(part)?;
         }
-        let model = json!(request.model);
-        let (field, input, kind) = if texts {
+        if texts {
             let words: Vec<&str> = all.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
-            match self {
-                Self::Cohere => ("texts", json!(words), json!(COHERE_DOCUMENT)),
-                Self::OpenAi => ("input", json!(words), Value::Null),
-            }
-        } else {
-            let [part] = all.as_slice() else { return Err(fail(FailureClass::Unsupported, "embed: one request for each media part")) };
-            match (self, part) {
-                (Self::Cohere, Part::Text { text, .. }) => ("texts", json!([text]), json!(COHERE_DOCUMENT)),
-                (Self::Cohere, _) => ("images", json!([part_input(part)?]), json!("image")),
-                (Self::OpenAi, _) => ("messages", json!([{ "role": "user", "content": [embed_content(part)?] }]), Value::Null),
-            }
-        };
-        let mut body = with_params(vec![("model", model), (field, input)], request)?;
+            let (field, kind) = match self {
+                Self::Cohere => ("texts", json!(COHERE_DOCUMENT)),
+                Self::OpenAi => ("input", Value::Null),
+            };
+            return Ok(vec![self.document(request, wire_model, words.len(), field, json!(words), kind)?]);
+        }
+        all.iter()
+            .map(|part| {
+                let (field, input, kind) = match (self, part) {
+                    (Self::Cohere, Part::Text { text, .. }) => ("texts", json!([text]), json!(COHERE_DOCUMENT)),
+                    (Self::Cohere, _) => ("images", json!([part_input(part)?]), json!("image")),
+                    (Self::OpenAi, _) => ("messages", json!([{ "role": "user", "content": [embed_content(part)?] }]), Value::Null),
+                };
+                self.document(request, wire_model, 1, field, input, kind)
+            })
+            .collect()
+    }
+    /// Old `document`: `model` and `field`, the caller's params, then the shape's own defaults where the caller
+    /// named none (the float encoding; Cohere's `input_type`).
+    fn document(self, request: &SlotRequest, wire_model: &str, count: usize, field: &str, input: Value, kind: Value) -> WireResult<EmbedDocument> {
+        let mut body = with_params(vec![("model", json!(wire_model)), (field, input)], request)?;
         let path = match self {
             Self::Cohere => {
                 body.entry("embedding_types".into()).or_insert_with(|| json!(["float"]));
@@ -111,18 +126,26 @@ impl EmbedShape {
             }
         };
         let body = Value::Object(body.into_iter().collect());
-        Ok(WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers: vec![("content-type".into(), "application/json".into())], body: serde_json::to_vec(&body).expect("JSON values encode") })
+        let request = WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers: vec![("content-type".into(), "application/json".into())], body: serde_json::to_vec(&body).expect("JSON values encode") };
+        Ok(EmbedDocument { count, request })
     }
-    /// Old `vectors`: `count` vectors in order, as `Part::Vector`s, or none when the answer does not hold them all
-    /// (a row count apart from `count`, an index twice or past the end, an empty or unreadable vector).
-    pub fn vectors(self, reply: &Value, count: usize) -> WireResult<Vec<Part>> {
+    /// Old `vectors` (with `indexed_vectors` of `openai_compat/media.rs` lines 407 to 427 for the OpenAI shape):
+    /// `count` vectors in order, or none when the answer does not hold them all (a row count apart from `count`, an
+    /// index twice or past the end, an empty or unreadable vector).
+    pub fn vectors(self, reply: &Value, count: usize) -> Option<Vec<Vec<f32>>> {
         let read = |row: &Value| -> Option<Vec<f32>> {
             let vector = row.as_array()?.iter().map(|value| value.as_f64().map(|value| value as f32)).collect::<Option<Vec<f32>>>()?;
             (!vector.is_empty()).then_some(vector)
         };
-        let vectors: Option<Vec<Vec<f32>>> = match self {
-            Self::Cohere => reply.get("embeddings").and_then(|embeddings| embeddings.get("float")).and_then(Value::as_array).filter(|rows| rows.len() == count).and_then(|rows| rows.iter().map(read).collect()),
-            Self::OpenAi => (|| {
+        match self {
+            Self::Cohere => {
+                let rows = reply.get("embeddings")?.get("float")?.as_array()?;
+                if rows.len() != count {
+                    return None;
+                }
+                rows.iter().map(read).collect()
+            }
+            Self::OpenAi => {
                 let rows = reply.get("data")?.as_array()?;
                 if rows.len() != count {
                     return None;
@@ -137,13 +160,12 @@ impl EmbedShape {
                     vectors[index] = Some(vector);
                 }
                 vectors.into_iter().collect()
-            })(),
-        };
-        vectors.map(|vectors| vectors.into_iter().map(|values| Part::Vector { values }).collect()).ok_or_else(|| fail(FailureClass::Empty, "vectors"))
+            }
+        }
     }
     /// Old `take_usage` and `tokens`: OpenAI's `usage` (`prompt_tokens`, else `total_tokens`), or Cohere's
-    /// `meta.billed_units.input_tokens`, as input; none when the reply reports none.
-    pub fn usage(self, reply: &Value) -> Option<Usage> {
+    /// `meta.billed_units.input_tokens`; none when the answer reports no usage (the old code counted it as 0).
+    pub fn tokens(self, reply: &Value) -> Option<u64> {
         let counted = match self {
             Self::Cohere => reply.get("meta")?.get("billed_units")?.get("input_tokens"),
             Self::OpenAi => {
@@ -151,8 +173,7 @@ impl EmbedShape {
                 usage.get("prompt_tokens").or_else(|| usage.get("total_tokens"))
             }
         };
-        let total = counted.and_then(Value::as_u64).unwrap_or(0);
-        Some(Usage { input: InputUsage { total, ..InputUsage::default() }, ..Usage::default() })
+        Some(counted.and_then(Value::as_u64).unwrap_or(0))
     }
 }
 
@@ -191,33 +212,39 @@ mod tests {
         Part::Text { text: words.into(), signature: None }
     }
 
-    /// FIX 866: texts go as one batch (`input`, or Cohere's `texts` as documents with float vectors); a param that
-    /// names a fixed field is refused; audio to Cohere is refused; several media parts are one request each.
+    fn bodies(shape: EmbedShape, request: &SlotRequest) -> Vec<(usize, Value)> {
+        shape.documents(request, "embed-wire-name").expect("builds").into_iter().map(|document| (document.count, serde_json::from_slice(&document.request.body).expect("JSON"))).collect()
+    }
+
+    /// FIX 866: texts go as one batch (`input`, or Cohere's `texts` as documents with float vectors); each media part
+    /// is its own document; a param that names a fixed field is refused; audio to Cohere is refused; an image with
+    /// no bytes is refused before any document is built.
     #[test]
     fn fix_866_each_shape_sends_its_own_fields() {
-        let body = |shape: EmbedShape, request: &SlotRequest| -> Value { serde_json::from_slice(&shape.build_request(request).expect("builds").body).expect("JSON") };
         let mut texts = request(vec![text("one"), text("two")]);
-        assert_eq!(body(EmbedShape::OpenAi, &texts), json!({ "model": "embed-stand-in", "input": ["one", "two"], "encoding_format": "float" }));
-        assert_eq!(body(EmbedShape::Cohere, &texts), json!({ "model": "embed-stand-in", "texts": ["one", "two"], "input_type": "search_document", "embedding_types": ["float"] }));
+        assert_eq!(bodies(EmbedShape::OpenAi, &texts), vec![(2, json!({ "model": "embed-wire-name", "input": ["one", "two"], "encoding_format": "float" }))]);
+        assert_eq!(bodies(EmbedShape::Cohere, &texts), vec![(2, json!({ "model": "embed-wire-name", "texts": ["one", "two"], "input_type": "search_document", "embedding_types": ["float"] }))]);
         texts.params.insert("input".into(), "[]".into());
-        assert!(EmbedShape::OpenAi.build_request(&texts).is_err());
+        assert!(EmbedShape::OpenAi.documents(&texts, "w").is_err());
         let audio = request(vec![Part::Audio { media_type: "audio/mpeg".into(), data: "AAAA".into() }]);
-        assert!(EmbedShape::Cohere.build_request(&audio).is_err());
-        assert_eq!(body(EmbedShape::OpenAi, &audio)["messages"][0]["content"][0]["input_audio"]["format"], json!("mp3"));
+        assert!(EmbedShape::Cohere.documents(&audio, "w").is_err());
+        assert_eq!(bodies(EmbedShape::OpenAi, &audio)[0].1["messages"][0]["content"][0]["input_audio"]["format"], json!("mp3"));
         let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AAAA".into() } };
-        assert_eq!(EmbedShape::OpenAi.build_request(&request(vec![image.clone(), image])).unwrap_err().class, FailureClass::Unsupported);
-        assert!(EmbedShape::OpenAi.build_request(&request(vec![Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://example.com/a.png".into() } }])).is_err());
+        let mixed = bodies(EmbedShape::Cohere, &request(vec![text("one"), image.clone()]));
+        assert_eq!((mixed.len(), mixed[0].1["texts"].clone(), mixed[1].1["images"].clone()), (2, json!(["one"]), json!(["data:image/png;base64,AAAA"])));
+        let url = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://example.com/a.png".into() } };
+        assert!(EmbedShape::OpenAi.documents(&request(vec![image, url]), "w").is_err());
     }
 
     /// The vectors come in request order by index; a count apart, an index twice or an empty vector is no answer.
     #[test]
     fn the_vectors_are_whole_and_in_order_or_none() {
         let reply = json!({ "data": [{ "index": 1, "embedding": [2.0] }, { "index": 0, "embedding": [1.0] }], "usage": { "total_tokens": 4 } });
-        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 2).expect("whole"), vec![Part::Vector { values: vec![1.0] }, Part::Vector { values: vec![2.0] }]);
-        assert_eq!(EmbedShape::OpenAi.usage(&reply).expect("usage").input.total, 4);
-        assert!(EmbedShape::OpenAi.vectors(&reply, 3).is_err());
-        assert!(EmbedShape::OpenAi.vectors(&json!({ "data": [{ "index": 0, "embedding": [1.0] }, { "index": 0, "embedding": [2.0] }] }), 2).is_err());
-        assert!(EmbedShape::Cohere.vectors(&json!({ "embeddings": { "float": [[]] } }), 1).is_err());
-        assert!(EmbedShape::Cohere.usage(&json!({})).is_none());
+        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 2), Some(vec![vec![1.0], vec![2.0]]));
+        assert_eq!(EmbedShape::OpenAi.tokens(&reply), Some(4));
+        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 3), None);
+        assert_eq!(EmbedShape::OpenAi.vectors(&json!({ "data": [{ "index": 0, "embedding": [1.0] }, { "index": 0, "embedding": [2.0] }] }), 2), None);
+        assert_eq!(EmbedShape::Cohere.vectors(&json!({ "embeddings": { "float": [[]] } }), 1), None);
+        assert_eq!(EmbedShape::Cohere.tokens(&json!({})), None);
     }
 }

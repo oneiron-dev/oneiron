@@ -1,9 +1,9 @@
 # pack-model-wire: notes of the first build (the spine)
 
 The three numbers, on the builders' machine with `tools/crate_seconds.sh pack-model-wire`, three times while other
-builds ran (load about 42): `cargo check` after a one-line edit 0.85 to 1.51 s; `cargo test` 4.19 to 5.75 s (16
-tests); 2,629 lines of Rust, of which 2,217 code (the spine 1,357; the twelve codec modules, signatures only, 860) and
-412 tests.
+builds ran (load 46 to 87): `cargo check` after a one-line edit 0.89 to 1.30 s; `cargo test` 8.32 to 15.35 s (17
+tests; 4.2 to 5.8 s at load 42 one commit earlier); 2,709 lines of Rust, of which 2,280 code (the spine 1,410; the
+twelve codec modules, signatures only, 870) and 429 tests.
 
 ## What this build is
 
@@ -24,6 +24,8 @@ whose bodies two other builders fill (the job's `PORTS.md`); the spine calls the
 - The image calls of the Gemini and OpenAI wires are ported in `media.rs` (values in, values out): the request and
   the answer, with their numbered fixes (FIX 8612, FIX 8615) as a property and cases. An OpenAI image edit is a
   multipart form: need MW-10; a video is a job read until done: not built.
+- An embedding call sends one request per document (FIX 866) and its vectors are all of one width (the old
+  `embed_released` of `openai_compat/media.rs`, ported in `body.rs` and `media.rs`).
 - The check of a request against what its model can take (old `validate_capabilities`) is `capabilities.rs`, in
   the old order; the codecs call it. The port's request carries no limits (MW-3): the spine hands limits not
   stated, which admit everything. `admit_raw_controls` of the old catalogue row is not carried (it needs the row).
@@ -47,7 +49,7 @@ whose bodies two other builders fill (the job's `PORTS.md`); the spine calls the
 | 8 | a DELETE of a voice is admitted only as its own destructive act and removes no row | NOT PASSED | MW-4 (the cloner's request names no route or login) |
 | 9 | an erase of the rows a call was served from finds none of their content in this pack's table | NOT PASSED | MW-3: the chain row is not written yet, so the scan would prove nothing |
 
-Also proved, pure: the check before build (each capability asked in turn; limits not stated admit all), the Gemini image answer (images first, then text, no thought, filtered or empty with no image,
+Also proved, pure: the one width of an embedding call (a property), the check before build (each capability asked in turn; limits not stated admit all), the Gemini image answer (images first, then text, no thought, filtered or empty with no image,
 the usage as reported and none when none) and the OpenAI image answer (one whole image of the asked type, else empty).
 
 Also proved: `a_request_is_checked_against_what_the_wire_carries_before_it_is_built_and_nothing_is_sent` (the old
@@ -67,6 +69,7 @@ The stand-in service (`tests/model_wire/sentences.rs`) answers a chat completion
 | The declarations and the table of requests (REWRITE) | `crates/oneiron-llm/src/lib.rs` 17, `crates/oneiron-gen/src/lib.rs` 19, `crates/oneiron-speech/src/lib.rs` 42 | `lib.rs`, `declaration.rs`, `requests.rs`: 464 |
 | The filler's entry (PORT, the serve path only) | `oneiron-llm/src/anthropic/{backend 245, transport 93, mod 31}.rs`, `openai_compat/{backend 269, transport 131, mod 47}.rs`, `gemini/{mod 91, transport 36}.rs` = 943; `openai_compat/media.rs` (427) not yet | `body.rs`: 259 |
 | The image calls (PORT) | `crates/oneiron-gen/src/gemini/mod.rs` image path (about 120 of 575), `openai_compat/image.rs` generation and answer (about 140 of 283) | `media.rs`: 137 |
+| The embedding call (PORT) | `crates/oneiron-llm/src/openai_compat/media.rs` `embed_released` (about 95 of 427) | `body.rs` `serve_embed`, `media.rs` `one_width`: about 50 |
 | The check before build (PORT) | `crates/oneiron-llm/src/openai_compat/backend.rs` lines 161 to 270 (110) | `capabilities.rs`: 50 |
 | The engine's part and error types (forms) | `crates/oneiron-model/src/llm/{protocol 558, error 479}.rs`, in part | `forms.rs`: 424 (the two ports' forms and the codecs' shared types) |
 | The codecs (COPY and values-in-values-out PORT) | 9,038 old lines, by module in the job's `PORTS.md` | 848 lines of signatures; bodies by two other builders |
@@ -81,8 +84,8 @@ earlier answer and its time, no content; it stays on one machine and goes when t
 - The codec bodies: by two other builders (groups A and B of `PORTS.md`); their branches are merged on the lead's word.
 - The call of the rerank and hosted speech codecs from `serve`; the image edit (MW-10) and the video jobs (a send,
   then reads until done: several requests in one attempt, MW-1 first).
-- The old `crates/oneiron-llm/src/openai_compat/media.rs` (the media calls' check before build) and the image
-  backends' other parts (`crates/oneiron-gen/src/openai_compat.rs`, `openrouter/backend.rs`).
+- The rest of the old `crates/oneiron-llm/src/openai_compat/media.rs` (the media client, preflight, the
+  transcription and speech calls) and the image backends' other parts (`crates/oneiron-gen/src/openai_compat.rs`, `openrouter/backend.rs`).
 - Keys read by no code yet, each waiting for its codec or need: `wire_responses.socket` (G25), `wire_rerank.batch_documents`,
   `wire_system_one.*`, `wire_image_comfyui.*`, `wire_speech_irodori.*` (G19), `wire_speech_voxcpm2.frame_max_bytes`,
   `wire_speech_soniox.*` (G25). The kind `wire_responses.chain` and its effect are declared and not written (MW-3).
