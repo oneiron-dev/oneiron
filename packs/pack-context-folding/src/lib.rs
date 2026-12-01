@@ -6,6 +6,7 @@ pub mod idle_rule;
 pub mod log_coverage;
 pub mod output_decay;
 pub mod pressure;
+pub mod request_seal;
 pub mod summary_checks;
 pub mod turn_pieces;
 pub mod writer_home;
