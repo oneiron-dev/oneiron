@@ -69,6 +69,8 @@ mod renewed_login;
 mod renewal_client;
 
 mod second_mend;
+/// The third mend (the reading of the second mend).
+mod third_mend;
 
 // ---- the fixed surface --------------------------------------------------------------------
 

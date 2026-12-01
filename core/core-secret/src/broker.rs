@@ -493,18 +493,13 @@ fn place_bought(keystore: &Keystore, record: &CustodyRecord, mut client_secret: 
 }
 
 /// Bytes that came back from outside, as they may be shown or written: every form of the placed value stripped
-/// ([`PlacedRequest::strip_answer`]), then every value this keystore knows masked by its handle (SC12). Bytes that
-/// are not text are screened too: each run of text between the other bytes is masked, and the other bytes stay.
+/// ([`PlacedRequest::strip_answer`]), then every value this keystore knows masked by its handle (SC12). A kept
+/// value is bytes and need not be text: the known values are matched on windows of the BYTES
+/// ([`Keystore::mask_known_bytes`]), with no split into runs of text before it.
 pub fn release(keystore: &Keystore, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Vec<u8> {
-    let mut stripped = match placed {
-        Some(placed) => placed.strip_answer(bytes),
-        None => bytes.to_vec(),
-    };
-    let mut out = Vec::with_capacity(stripped.len());
-    for chunk in stripped.utf8_chunks() {
-        out.extend_from_slice(keystore.mask_known_values(chunk.valid()).as_bytes());
-        out.extend_from_slice(chunk.invalid());
-    }
+    let Some(placed) = placed else { return keystore.mask_known_bytes(bytes) };
+    let mut stripped = placed.strip_answer(bytes);
+    let out = keystore.mask_known_bytes(&stripped);
     // It may still hold a known value that the masking took out of `out`.
     wipe_vec(&mut stripped);
     out

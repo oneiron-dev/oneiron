@@ -546,32 +546,44 @@ impl Keystore {
     /// [`Keystore::known_secret_of`] picks it. The index lives here,
     /// outside the Store and its backups, so a text restored from an old copy is masked the same.
     ///
-    /// Every window of a known length is tried at every character boundary, longest first: the
+    /// Every window of a known length is tried at every character boundary, longest first (a value that is no
+    /// text is found by [`Keystore::mask_known_bytes`], the door for bytes from outside): the
     /// cost is (length of text) x (number of distinct known lengths) keyed hashes, plus one pass
     /// over the pending deposits per call.
     pub fn mask_known_values(&self, text: &str) -> String {
+        String::from_utf8(self.mask_known(text.as_bytes(), &|at| text.is_char_boundary(at))).expect("whole characters were replaced by a handle's text")
+    }
+
+    /// [`Keystore::mask_known_values`] for bytes that need not be text (an answer from outside): a kept value is
+    /// bytes, so every window of a known length is tried at EVERY byte, and a value that is no text is masked
+    /// where it stands, between text or between other bytes. It can NOT reach a value: it compares keyed
+    /// fingerprints, as the text door does, and gives back the bytes it was handed with handles in them.
+    pub fn mask_known_bytes(&self, bytes: &[u8]) -> Vec<u8> {
+        self.mask_known(bytes, &|_| true)
+    }
+
+    /// The one body of the two doors: a window is tried only where `may_cut` allows both of its ends.
+    fn mask_known(&self, bytes: &[u8], may_cut: &dyn Fn(usize) -> bool) -> Vec<u8> {
         if self.known.is_empty() {
-            return text.to_string();
+            return bytes.to_vec();
         }
         let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
         let pending = self.pending_counts();
-        let bytes = text.as_bytes();
-        let mut out = String::with_capacity(text.len());
+        let mut out = Vec::with_capacity(bytes.len());
         let mut i = 0;
         'next: while i < bytes.len() {
             for &len in lengths.iter().rev() {
                 let end = i + len;
-                if len > 0 && end <= bytes.len() && text.is_char_boundary(end) {
+                if len > 0 && end <= bytes.len() && may_cut(i) && may_cut(end) {
                     if let Some(secret) = self.fingerprint(&bytes[i..end]).and_then(|fp| self.masked_as(&fp, &pending)) {
-                        out.push_str(&crate::Handle(secret).text());
+                        out.extend_from_slice(crate::Handle(secret).text().as_bytes());
                         i = end;
                         continue 'next;
                     }
                 }
             }
-            let Some(ch) = text[i..].chars().next() else { break };
-            out.push(ch);
-            i += ch.len_utf8();
+            out.push(bytes[i]);
+            i += 1;
         }
         out
     }
