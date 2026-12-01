@@ -16,7 +16,8 @@ pack. Before a merge a change runs:
   - the tests of every changed crate and of every member that depends on it, directly or not, by a normal, a dev or
     a build dependency, EXCEPT packs;
   - of the packs that depend on it, the canary packs alone;
-  - a changed pack's own tests. A change inside one pack therefore runs that pack's tests and nothing else.
+  - a changed pack's own tests. A change inside one pack therefore runs that pack's tests alone, and with them only
+    the tests of a member that names that pack (a proof that uses it as its example), which nothing else would run.
 A member that depends on nothing changed is not run (the crypto leaf's slow suite runs only when that leaf changes).
 All packs' tests run after the merge (`--after-merge`): a failing pack is printed, and the exit code stays 0.
 
@@ -150,21 +151,23 @@ def after_merge(ws, layers):
 
 def self_test():
     layers = {"core-low": "values", "core-top": "gate", "host": "host", "leaf-slow": "leaf", "leaf-used": "leaf",
-              "pack-small": "pack", "pack-wire": "pack", "pack-third": "pack"}
+              "pack-small": "pack", "pack-wire": "pack", "pack-third": "pack", "proof": "proof"}
     deps = {n: set() for n in layers}
     deps["core-low"] = {"leaf-used"}
     deps["core-top"] = {"core-low"}
     deps["host"] = {"core-top"}
     for pack in ("pack-small", "pack-wire", "pack-third"):
         deps[pack] = {"core-low", "core-top", "host"}  # the contract, and the Gate and the host for the tests
+    deps["proof"] = {"core-top", "pack-small"}  # a proof that uses one pack as its example
     canaries = {"pack-small", "pack-wire"}
-    core = ["core-low", "core-top", "host", "pack-small", "pack-wire"]
+    core = ["core-low", "core-top", "host", "pack-small", "pack-wire", "proof"]
     cases = [
         ("a core crate reaches its dependents and the canaries, no other pack", ["core-low"], False, core),
         ("the top of the core reaches the host and the canaries", ["core-top"], False, core[1:]),
         ("a leaf under the core reaches the core and the canaries", ["leaf-used"], False, core + ["leaf-used"]),
         ("a pack that is no canary reaches itself alone", ["pack-third"], False, ["pack-third"]),
-        ("a canary pack reaches itself alone", ["pack-small"], False, ["pack-small"]),
+        ("a canary pack reaches itself alone", ["pack-wire"], False, ["pack-wire"]),
+        ("a pack that a proof names reaches itself and that proof", ["pack-small"], False, ["pack-small", "proof"]),
         ("a core crate and a pack reach both readings together", ["core-top", "pack-third"], False, core[1:] + ["pack-third"]),
         ("a leaf nothing depends on reaches itself, and no canary", ["leaf-slow"], False, ["leaf-slow"]),
         ("the old reading reaches every pack", ["core-top"], True, core[1:] + ["pack-third"]),

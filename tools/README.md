@@ -20,7 +20,7 @@ module the Python tools share (members, sources, which lines are test code).
 
 1. A change of the core, a leaf, a host or the proofs runs the tests of every changed crate and of every member that depends on it, except packs.
 2. Of the packs that depend on it, it runs the canary packs alone: every pack's tests open the Gate and the host, so by the graph every core change would reach every pack.
-3. A change inside a pack runs that pack's tests alone.
+3. A change inside a pack runs that pack's tests alone (and those of a proof that names that pack, if one does).
 4. Every pack's tests run after the merge. They report and never block ("Tests prove a promise or a door. They run after merge and never block one.").
 
 | When | Command |
