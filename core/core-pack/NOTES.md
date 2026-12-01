@@ -139,7 +139,8 @@ one-line edit: 0.30 s; `cargo test -p core-pack`: 2.55 s, build and run (`tools/
 - **TRIAL[pack-11]** ARCH-0080's hook selector also has `scope`, `budget_ms` and `blocking`. None is in the declaration: a scope
   is a vault's own place id, which a declaration shared by every vault cannot hold; a budget is a number, so a Setting; and
   blocking is the owner's dial, also a Setting. ARCH-0080's after-hook outcome `Effect` is left out because DESIGN.md 4.2 item 5
-  lists only four after-hook outcomes.
+  lists only four after-hook outcomes. What follows at the Gate (core-gate's notes fo-gate2-4 and fo-gate2-5): a hook is run
+  only for an act its pack's own Grant reaches, and "blocking" is read from the declared outcomes (`Skip` or `Ask`).
 - **TRIAL[pack-12]** A verb's power. The design says only "the power it needs". Built: it must sit under the pack's own name,
   so that a pack cannot make its verb callable under a core power that people hold without ever seeing the pack.
 - **TRIAL[pack-13]** DESIGN.md 4.3 item 8 promises "an ordered feed of committed changes to the kinds it named", but 4.2 has no
