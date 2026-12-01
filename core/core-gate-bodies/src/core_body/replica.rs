@@ -256,7 +256,8 @@ pub struct OpenedByThisMachine<'a>(pub &'a Keystore);
 impl OpenSealedHere for OpenedByThisMachine<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         let envelope = core_secret::Envelope::from_bytes(sealed.to_vec())?;
-        self.0.open_sealed_for_this_machine(PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
+        // TRIAL[cw2-c5-policy-1]: as at the seal above: the join hands Setting's read of `vault.crypto_policy` here.
+        self.0.open_sealed_for_this_machine(&core_secret::PolicyRead::never_changed(), PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
     }
 }
 

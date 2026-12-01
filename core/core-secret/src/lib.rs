@@ -380,6 +380,8 @@ pub mod words {
     pub const PART_KEY_NOT_MADE: Name = Name::new("secret.part_key_not_made");
     /// Nothing was sealed to a public key: the seal waits until the crypto policy is settled.
     pub const SEAL_WAITS_FOR_POLICY: Name = Name::new("secret.seal_waits_for_policy");
+    /// A capsule's list and object epoch are not under the crypto policy's "read" or "leaving": nothing was opened.
+    pub const CAPSULE_POINT_NOT_READ: Name = Name::new("secret.capsule_point_not_read");
     /// An act on the crypto policy clears it, or writes a value that is no policy.
     pub const POLICY_UNREADABLE: Name = Name::new("secret.policy_unreadable");
     /// Condition 1: the act is not one revision higher than the act in force, or ends a fork and is not the Owner's.
@@ -453,6 +455,7 @@ pub fn words() -> Vec<Name> {
         ALGORITHM_UNKNOWN,
         PART_KEY_NOT_MADE,
         SEAL_WAITS_FOR_POLICY,
+        CAPSULE_POINT_NOT_READ,
         POLICY_UNREADABLE,
         POLICY_NOT_NEXT,
         POLICY_SIGNED_BELOW,

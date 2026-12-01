@@ -78,9 +78,10 @@ pub fn seal_value_for_custody(policy: &PolicyRead, to: &ReceivingKey, value: &Se
 }
 
 /// [`deposit`] of a value that travelled sealed for this machine: opened with this keystore's
-/// receiving key inside Secret and deposited at once; the plain bytes go nowhere else.
-pub fn deposit_travelled(keystore: &mut Keystore, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
-    let value = SecretValue::new(keystore.open_sealed_for_this_machine(PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
+/// receiving key inside Secret and deposited at once; the plain bytes go nowhere else. `policy` is
+/// the read of the vault's crypto policy made for this open.
+pub fn deposit_travelled(keystore: &mut Keystore, policy: &PolicyRead, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
+    let value = SecretValue::new(keystore.open_sealed_for_this_machine(policy, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
     deposit_for(keystore, &value, rotates, true)
 }
 

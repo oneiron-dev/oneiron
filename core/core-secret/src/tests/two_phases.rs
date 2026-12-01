@@ -118,11 +118,11 @@ fn t27_a_value_that_must_travel_goes_sealed_for_the_machine_that_holds_custody()
 
     let mut another = Keystore::in_memory();
     another.receiving_key().unwrap();
-    assert_eq!(deposit_travelled(&mut another, &travelling, b"request 1", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
-    assert_eq!(deposit_travelled(&mut custody_machine, &travelling, b"request 2", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(deposit_travelled(&mut another, &policy, &travelling, b"request 1", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(deposit_travelled(&mut custody_machine, &policy, &travelling, b"request 2", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     assert!(custody_machine.pending_deposits().is_empty() && another.pending_deposits().is_empty(), "a refused envelope deposits nothing");
 
-    let pending = deposit_travelled(&mut custody_machine, &travelling, b"request 1", None).unwrap();
+    let pending = deposit_travelled(&mut custody_machine, &policy, &travelling, b"request 1", None).unwrap();
     let kept = put_deposited(&custody_machine, pending, put_ask()).unwrap();
     assert_eq!(open_version(&custody_machine, &kept.record, 1).unwrap(), value.as_bytes());
     assert_eq!(custody_machine.mask_known_values(&value), kept.handle.text());
@@ -250,13 +250,13 @@ fn t26_what_is_sealed_for_a_machine_opens_only_in_that_machines_keystore() {
     assert!(!contains(sealed.as_bytes(), b"the rows B lacks"));
     drop(b);
     let b = Keystore::open(folder.path()).unwrap();
-    assert_eq!(b.open_sealed_for_this_machine(PURPOSE_IMAGE_SEAL, b"hand-over 1", &sealed).unwrap(), b"the rows B lacks");
-    assert_eq!(b.open_sealed_for_this_machine(PURPOSE_IMAGE_SEAL, b"hand-over 2", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
-    assert_eq!(b.open_sealed_for_this_machine(PURPOSE_ARCHIVE_SEAL, b"hand-over 1", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(b.open_sealed_for_this_machine(&crate::PolicyRead::never_changed(), PURPOSE_IMAGE_SEAL, b"hand-over 1", &sealed).unwrap(), b"the rows B lacks");
+    assert_eq!(b.open_sealed_for_this_machine(&crate::PolicyRead::never_changed(), PURPOSE_IMAGE_SEAL, b"hand-over 2", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(b.open_sealed_for_this_machine(&crate::PolicyRead::never_changed(), PURPOSE_ARCHIVE_SEAL, b"hand-over 1", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     let mut c = Keystore::in_memory();
-    assert_eq!(c.open_sealed_for_this_machine(PURPOSE_IMAGE_SEAL, b"hand-over 1", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(c.open_sealed_for_this_machine(&crate::PolicyRead::never_changed(), PURPOSE_IMAGE_SEAL, b"hand-over 1", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     c.receiving_key().unwrap();
-    assert_eq!(c.open_sealed_for_this_machine(PURPOSE_IMAGE_SEAL, b"hand-over 1", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    assert_eq!(c.open_sealed_for_this_machine(&crate::PolicyRead::never_changed(), PURPOSE_IMAGE_SEAL, b"hand-over 1", &sealed).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     assert!(ReceivingKey::from_bytes(&[7; 40]).is_none());
 }
 

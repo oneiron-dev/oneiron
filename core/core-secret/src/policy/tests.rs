@@ -255,7 +255,7 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
     let to = ks.receiving_key().unwrap();
     let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
     assert_eq!(stamped(&today), (SuiteId(0x0001), Some(SuiteId(0x0101)), 1), "revision 1: no stored byte differs from before the policy");
-    assert_eq!(ks.open_sealed_for_this_machine(T, b"thing", &today).unwrap(), b"plain");
+    assert_eq!(ks.open_sealed_for_this_machine(&PolicyRead::never_changed(), T, b"thing", &today).unwrap(), b"plain");
 
     let second = Chain::new().then("second", next(&Policy::default_of_the_build()));
     let read = policy_read(&machine(&second.heard()));
@@ -263,7 +263,9 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
     for class in CapsuleClass::ALL {
         let sealed = seal_for(&read, class, &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
         assert_eq!(stamped(&sealed), (SuiteId(0x0001), Some(SuiteId(0x0101)), 2), "the revision is the object epoch");
-        assert_eq!(ks.open_sealed_for_this_machine(T, b"thing", &sealed).unwrap(), b"plain");
+        if class == CapsuleClass::BetweenYourMachines {
+            assert_eq!(ks.open_sealed_for_this_machine(&read, T, b"thing", &sealed).unwrap(), b"plain");
+        }
     }
 }
 
@@ -546,4 +548,48 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     let to = Keystore::in_memory().receiving_key().unwrap();
     let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
     assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
+}
+
+/// The promise of condition 5 at the open: a point that left does not open again, and the refusal comes before a
+/// private key is derived. While the window is open a capsule of the leaving point still opens; after the close
+/// it does not, although the same list is written and opens at the new epoch. A capsule of a revision this
+/// machine has not heard of opens once it has; under a policy that cannot be read no capsule opens, and none is
+/// consumed by a refusal.
+#[test]
+fn a_capsule_opens_only_at_a_point_the_policy_in_force_reads() {
+    let mut ks = Keystore::in_memory();
+    let to = ks.receiving_key().unwrap();
+    // Between machines the Owner asks for the whole class to be wrapped again (the list stays), then closes.
+    let default = Policy::default_of_the_build();
+    let again = || class(two(), A, &[(A, 2, 2)], &[(A, 1, 1)]);
+    let window = Policy { classes: [next(&default).classes[0].clone(), again(), again()], ..next(&default) };
+    let after = |from: u64| class(two(), A, &[(A, from, 3)], &[]);
+    let closed = Policy { classes: [after(1), after(2), after(2)], closes: Some(Close::Anyway), ..next(&next(&default)) };
+    let open = Chain::new().then("window", window.clone());
+    let shut = Chain::new().then("window", window).then("closed", closed);
+    let (first, second, third) = (PolicyRead::never_changed(), policy_read(&machine(&open.heard())), policy_read(&machine(&shut.heard())));
+    let seal = |read: &PolicyRead| seal_for_machine(read, &to, T, b"thing", b"plain").unwrap().sealed().unwrap();
+    let (at_1, at_2, at_3) = (seal(&first), seal(&second), seal(&third));
+    assert_eq!([stamped(&at_1).2, stamped(&at_2).2, stamped(&at_3).2], [1, 2, 3]);
+    let opens = |read: &PolicyRead, sealed: &crate::Envelope| ks.open_sealed_for_this_machine(read, T, b"thing", sealed).map_err(|refusal| refusal.word);
+    let (plain, not_read) = (Ok(b"plain".to_vec()), Err(words::CAPSULE_POINT_NOT_READ));
+    assert_eq!([opens(&first, &at_1), opens(&first, &at_2), opens(&first, &at_3)], [plain.clone(), not_read.clone(), not_read.clone()], "a machine still at revision 1");
+    assert_eq!([opens(&second, &at_1), opens(&second, &at_2), opens(&second, &at_3)], [plain.clone(), plain.clone(), not_read.clone()], "the window is open: the leaving point still opens");
+    assert_eq!([opens(&third, &at_1), opens(&third, &at_2), opens(&third, &at_3)], [not_read.clone(), plain.clone(), plain.clone()], "closed: the point that left stays out, the same list at a later epoch opens");
+    // The standing stops the seal and not the open; a policy that cannot be read opens nothing.
+    assert_eq!(opens(&PolicyRead { standing: PolicyStanding::Conflict, ..third.clone() }, &at_3), plain);
+    assert_eq!(opens(&PolicyRead { restored_copy: true, ..third.clone() }, &at_3), plain);
+    assert_eq!(opens(&PolicyRead { value: Value::Absent, ..third.clone() }, &at_3), not_read);
+    // The refusal is the point's, before any key: a keystore with no receiving key answers the same.
+    assert_eq!(Keystore::in_memory().open_sealed_for_this_machine(&third, T, b"thing", &at_1).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
+    assert_eq!(Keystore::in_memory().open_sealed_for_this_machine(&third, T, b"thing", &at_3).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
+    // The other entries that open a capsule take the read too.
+    let (key, pad) = (world_key::WorldKey::fresh(), world_key::WorldKeyPad::fresh());
+    let binding = world_key::WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("revision"), commitment: key.commitment() };
+    let wrap = world_key::seal_world_key(&first, &to, &binding, &key, &pad).unwrap().sealed().unwrap();
+    assert_eq!(ks.open_world_key(&third, &binding, &wrap, &pad).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
+    assert!(ks.open_world_key(&second, &binding, &wrap, &pad).is_ok());
+    let travelling = crate::custody::seal_value_for_custody(&first, &to, &crate::SecretValue::from_text("stand-in-token-0001"), b"request").unwrap().sealed().unwrap();
+    assert_eq!(crate::custody::deposit_travelled(&mut ks, &third, &travelling, b"request", None).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
+    assert!(crate::custody::deposit_travelled(&mut ks, &first, &travelling, b"request", None).is_ok());
 }

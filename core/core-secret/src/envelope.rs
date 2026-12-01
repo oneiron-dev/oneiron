@@ -24,9 +24,9 @@
 //! seal ([`seal_for`], the one place that seals to a public key): the list of its class, the
 //! payload cipher, and the policy's revision as the object epoch. This module holds no cipher, no
 //! exchange and no epoch of its own. A seal under a key of this machine uses no public key and is
-//! written as revision 1 writes. An open accepts what revision 1 reads at every later epoch: the
-//! exact pairs of list and epochs of the policy's coverage reach the leaf with the switch's
-//! piece 7.
+//! written as revision 1 writes. An open of a capsule is handed the policy too: every part's point
+//! (its list of parts, its object epoch) must stand under the policy's "read" or "leaving" for the
+//! capsule's class ([`Envelope::is_read_under`]), and is checked before any private key is derived.
 
 use crate::policy::{self, CapsuleClass, PolicyRead, SealUnder, WaitsFor};
 use crate::{AlgorithmId, words};
@@ -70,6 +70,14 @@ impl Envelope {
     pub fn format(&self) -> u8 {
         self.bytes.first().copied().unwrap_or(0)
     }
+    /// True when every part is a capsule whose point (its list of parts, its object epoch) the
+    /// policy in force reads for `class`. A point that left the coverage, a point of a revision
+    /// this machine has not heard of yet, and every point under a policy that cannot be read are
+    /// not read. It needs no key and opens nothing.
+    pub(crate) fn is_read_under(&self, policy: &PolicyRead, class: CapsuleClass) -> bool {
+        let read = |part: &&[u8]| leaf_crypto::Envelope::parse(part).is_ok_and(|part| part.header().wrap_params.exchange().is_some() && policy.reads(class, &list_of(&part), part.header().epoch));
+        split(&self.bytes).is_some_and(|(_, parts)| parts.iter().all(read))
+    }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -89,11 +97,14 @@ impl fmt::Debug for Envelope {
 /// opens it in. A capsule in any other exchange, the list form among them, is refused at the
 /// reader, before a keystore is asked for anything. The list here is the first half of a capsule's
 /// point (list, object epoch): the reader takes every list this build opens at every epoch, and
-/// the policy's exact pairs take its place when an open is handed the policy (the switch's piece 7).
+/// the open of a capsule then asks the policy for the exact point ([`Envelope::is_read_under`]).
 fn is_opened_here(part: &leaf_crypto::Envelope) -> bool {
-    let capsule = &part.header().wrap_params;
-    let list: Vec<AlgorithmId> = capsule.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect();
-    capsule.exchange().is_none_or(|exchange| policy::exchange_of(&list) == Some(exchange))
+    part.header().wrap_params.exchange().is_none_or(|exchange| policy::exchange_of(&list_of(part)) == Some(exchange))
+}
+
+/// The list of parts of a capsule, in the order its bytes carry them; empty for a part that is no capsule.
+fn list_of(part: &leaf_crypto::Envelope) -> Vec<AlgorithmId> {
+    part.header().wrap_params.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect()
 }
 
 /// The seal id and the parts of a stored envelope, after its format byte is checked.
