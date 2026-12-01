@@ -177,3 +177,52 @@ fn a_replay_of_a_regeneration_pays_once() {
     let open = offers(&mut vault).offers;
     assert_eq!(open.len(), 1, "one offer");
 }
+
+fn intent_saved(vault: &mut Vault, text: &str) -> Id {
+    let saved: pack_lens_adoption::forms::IntentSaved = owner_at(vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: text.into() });
+    saved.intent
+}
+
+#[test]
+fn an_erase_of_an_intent_leaves_no_word_of_it_in_any_stored_row() {
+    let mut vault = vault();
+    let words = b"zebra-quartz lantern intent";
+    let entity = intent_saved(&mut vault, std::str::from_utf8(words).expect("text"));
+    let holding = vault.tables_holding(words);
+    assert!(!holding.is_empty(), "the words are stored before the erase");
+    vault.reopen();
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, entity), home());
+    let holding = vault.tables_holding(words);
+    assert!(holding.is_empty(), "rows that still hold the intent's words: {holding:?}");
+}
+
+#[test]
+fn two_selections_written_apart_on_two_machines_both_stand_on_the_first_and_the_newest_by_the_cores_stamp_is_live_there() {
+    let mut vault = vault();
+    let first = proposed(&mut vault, "list");
+    // A second machine paired the real way; the Owner gives it the power to select with the core's verb (as mail's
+    // tests give theirs the power to fetch).
+    let mut other = vault.pair_a_second_machine();
+    let machine = other.this_machine();
+    vault.give(machine, None, &[verbs::SELECT, verbs::LIVE, lens_stand_in::EXPORT, lens_stand_in::CHECK, lens_stand_in::PROPOSE, core_pack_api::decls::grant::powers::READ], core_grant::Reach::At(home()));
+    // The Owner's row that reversible work is not asked about (a machine with no role starts at "always ask").
+    vault.never_ask_for_reversible_work();
+    vault.exchange_with(&mut other);
+    // Apart: each machine selects over the empty slot it sees; the second, a version it proposed itself.
+    select(&mut vault, &first, None);
+    let second = proposed(&mut other, "card");
+    let args = SelectArgs { slot: slot(), version: second.version, fingerprint: second.fingerprint, replaces: None };
+    done(other.owner_frame(verbs::SELECT, at(&args), home()), &verbs::SELECT);
+    vault.exchange_with(&mut other);
+    let rows = |vault: &mut Vault| {
+        let count = vault.stored_rows().iter().filter(|(key, _)| key.table == pack_lens_adoption::kinds::SLOT).count();
+        vault.reopen();
+        count
+    };
+    assert_eq!(rows(&mut vault), 2, "both selections stay on the first machine");
+    assert_eq!(live(&mut vault).version, Some(second.version), "the newest by the core's stamp is live");
+    // NOT PROVED HERE (sentence 8 is NOT PASSED, LEAD.md): the second machine does not receive the first machine's
+    // row of this plain table at the exchange (it holds 1 row of 2), so "the same rows give the same state" on both
+    // machines cannot be shown yet.
+    let _ = rows(&mut other);
+}
