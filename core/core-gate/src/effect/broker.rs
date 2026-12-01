@@ -121,7 +121,7 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Outs
 pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Sent, Refusal> {
     let mut sent = with_wire(gate, view, leaving, port, false, |wire| port.send(leaving.sent_under, wire))?;
     // A login that renews itself: "not authorized" forces one renewal and one more send (`renewal.rs`).
-    if renewal::sends_once_more(gate, leaving, sent.1.as_ref(), &sent.0) {
+    if renewal::sends_once_more(gate, leaving, sent.1.as_ref(), &mut sent.0) {
         sent = with_wire(gate, view, leaving, port, true, |wire| port.send(leaving.sent_under, wire))?;
     }
     let (outcome, placed, used) = sent;

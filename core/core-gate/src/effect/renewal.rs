@@ -57,13 +57,14 @@ impl Drop for ShortLived {
 /// renews itself, its short-lived value: the one this Gate holds, or one bought now when it holds none or when
 /// `forced` (the far side said "not authorized" to the one it holds).
 pub(super) fn place_for(gate: &Gate, port: &dyn OutsidePort, leaving: &Leaving, record: &CustodyRecord, admitted: AdmittedUse, forced: bool) -> Result<PlacedRequest, Refusal> {
-    let Some(renewal) = renewal_request(&gate.keystore, record, &admitted)? else {
-        return place(&gate.keystore, record, admitted);
-    };
-    let held = gate.renewed.held(&record.id.0).filter(|_| !forced);
+    // Only a login that renews itself has a value in this memory; a forced renewal does not read it.
+    let held = if forced { None } else { gate.renewed.held(&record.id.0) };
     let mut value = match held {
         Some(value) => value,
         None => {
+            let Some(renewal) = renewal_request(&gate.keystore, record, &admitted)? else {
+                return place(&gate.keystore, record, admitted);
+            };
             // A renewal that fails changes nothing: the value this Gate holds stays for the requests it still serves.
             let bought = buy(port, leaving, &renewal, forced).ok_or_else(|| Refusal::new(words::RENEWAL_FAILED, format!("renewal failed: the issuer {} gave no new value for the login", renewal.issuer.host)))?;
             gate.renewed.keep(record.id.0, &bought);
@@ -77,8 +78,9 @@ pub(super) fn place_for(gate: &Gate, port: &dyn OutsidePort, leaving: &Leaving, 
 
 /// True when the request is to be sent once more: the far side said "not authorized" to a short-lived value, and
 /// the request may be repeated (a read, or an effect declared safe to repeat). An effect that may not be repeated
-/// is told as it is, and the value the far side refused is forgotten, so that the next use buys one.
-pub(super) fn sends_once_more(gate: &Gate, leaving: &Leaving, placed: Option<&PlacedRequest>, outcome: &SendOutcome) -> bool {
+/// is told as it is, and the value the far side refused is forgotten, so that the next use buys one. The answer
+/// of a request that is sent once more is wiped here: it is written nowhere.
+pub(super) fn sends_once_more(gate: &Gate, leaving: &Leaving, placed: Option<&PlacedRequest>, outcome: &mut SendOutcome) -> bool {
     let refused = placed.is_some_and(PlacedRequest::renewed) && matches!(outcome, SendOutcome::Sent { answer } if FarAnswer::read(answer).is_some_and(|far| far.status == NOT_AUTHORIZED));
     let may_repeat = leaving.may_repeat.unwrap_or_else(|| gate.tables.safe_to_repeat(leaving.verb));
     if refused && !may_repeat {
@@ -86,7 +88,11 @@ pub(super) fn sends_once_more(gate: &Gate, leaving: &Leaving, placed: Option<&Pl
             gate.renewed.forget(&login.login);
         }
     }
-    refused && may_repeat
+    if let (true, SendOutcome::Sent { answer }) = (refused && may_repeat, outcome) {
+        wipe(answer);
+        return true;
+    }
+    false
 }
 
 /// One request to the issuer, through the port the request itself leaves through. `None`: the issuer gave no new
@@ -120,8 +126,12 @@ fn access_token(body: &[u8]) -> Option<Vec<u8>> {
     if rest.next()? != b'"' {
         return None;
     }
-    let value: Vec<u8> = rest.take_while(|b| *b != b'"').collect();
-    (!value.is_empty() && !value.contains(&b'\\')).then_some(value)
+    let mut value: Vec<u8> = rest.take_while(|b| *b != b'"').collect();
+    if value.is_empty() || value.contains(&b'\\') {
+        wipe(&mut value);
+        return None;
+    }
+    Some(value)
 }
 
 /// Overwrites bytes that held a secret value: a best effort with no `unsafe`, as the broker's own.
