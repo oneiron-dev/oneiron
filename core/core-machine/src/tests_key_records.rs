@@ -174,17 +174,10 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     let mut w = World::start_a();
     let owner = w.owner_key.clone();
     let (one, two) = (stated(&w, escrow(), THIRD_PART, 1, b"key one"), stated(&w, escrow(), THIRD_PART, 2, b"key two"));
-    for draft in [key_record_draft(&one), key_activation_draft(one.id()), key_record_draft(&two)] {
+    for draft in [key_record_draft(&one), key_activation_draft(one.id()), key_record_draft(&two), key_activation_draft(two.id())] {
         let a = w.sign_next(&owner, draft);
         w.fold(&a, PLAIN).unwrap();
     }
-    // An active record and a staged one are not retired: only a record that only opens is.
-    for record in [&one, &two] {
-        let early = w.sign_next(&owner, key_retirement_draft(record.id()));
-        assert_eq!(word(fold_with_live(&mut w, &early, &[])), words::KEY_RECORD_NOT_OPENING_ONLY);
-    }
-    let a = w.sign_next(&owner, key_activation_draft(two.id()));
-    w.fold(&a, PLAIN).unwrap();
     assert_eq!((state(&w, &one), state(&w, &two)), (KeyRecordState::OpeningOnly, KeyRecordState::Active));
     // A live capsule names it; nothing was handed in; the answer was judged at other parents.
     let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
@@ -202,6 +195,24 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
     let back = w.sign_next(&owner, key_activation_draft(one.id()));
     assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_RECORD_NOT_STAGED);
+    // An algorithm that is withdrawn (the drill, step 7b): its active record has no successor and
+    // is retired only after the last capsule that names it was wrapped again; "an earlier
+    // retirement is refused". Then nothing is chosen, and the retired generation 1 does not return.
+    let withdraw = w.sign_next(&owner, key_retirement_draft(two.id()));
+    assert_eq!(word(fold_with_live(&mut w, &withdraw, &[two.id()])), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
+    assert_eq!(state(&w, &two), KeyRecordState::Active);
+    fold_with_live(&mut w, &withdraw, &[]).unwrap();
+    assert_eq!((state(&w, &one), state(&w, &two)), (KeyRecordState::Retired, KeyRecordState::Retired));
+    assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
+    // A staging taken back is never chosen afterwards, and making it active changes nothing.
+    let three = stated(&w, escrow(), THIRD_PART, 3, b"key three");
+    for draft in [key_record_draft(&three), key_retirement_draft(three.id())] {
+        let a = w.sign_next(&owner, draft);
+        fold_with_live(&mut w, &a, &[]).unwrap();
+    }
+    let late = w.sign_next(&owner, key_activation_draft(three.id()));
+    assert_eq!(word(w.fold(&late, PLAIN)), words::KEY_RECORD_NOT_STAGED);
+    assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
 }
 
 /// The trust path of each kind of recipient: who binds key bytes, and who makes a record active.
@@ -352,10 +363,10 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     let open_four = w.sign(&owner, key_activation_draft(four.id()), vec![base], 40);
     let open_five = w.sign(&second, key_activation_draft(five.id()), vec![base], 40);
     let retire_four = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id(), open_five.id()], 41);
-    let too_early = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id()], 41);
+    let retire_alone = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id()], 41);
     let back_to_four = w.sign(&owner, key_activation_draft(four.id()), vec![open_five.id()], 41);
-    let (part, refused, _) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &too_early, &back_to_four]);
-    assert_eq!(refused, BTreeSet::from([3, 4]), "an act that saw generation 4 active alone does not retire it, and one that saw 5 active does not bring 4 in");
+    let (part, refused, _) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &retire_alone, &back_to_four]);
+    assert_eq!(refused, BTreeSet::from([4]), "an act that saw generation 5 active does not bring generation 4 in");
     assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::Retired);
     assert_eq!(part.chosen_key(&escrow(), &kept(), ALGORITHM_X25519).map(|r| r.id), Some(five.id()));
     let (part, _, _) = fold_in_every_order(&w, &[&open_four, &open_five]);

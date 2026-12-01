@@ -6,7 +6,7 @@
 //! the vault, the recipient with its role, the purpose, the algorithm id, the key bytes or their
 //! digest and a generation; its signer is the trust path of the recipient's kind
 //! ([`RecipientRole`]). Two more acts move it: one makes a staged record active, one retires a
-//! record that only opens. The part keeps the acts it took in as facts ([`KeyRecords`]); a record's
+//! record that no live capsule names. The part keeps the acts it took in as facts ([`KeyRecords`]); a record's
 //! state is derived from them, so it is the same in every order of folding (KR-5), and every
 //! change of a state passes [`KEY_RECORD_LIFE`] through `Life::go` in the one function `change`.
 //!
@@ -192,7 +192,7 @@ pub enum KeyRecordState {
     Active,
     /// No sender seals to it; what was sealed to it still opens.
     OpeningOnly,
-    /// Nothing names it any more.
+    /// No live capsule names it; nothing is sealed to it and nothing opens under it.
     Retired,
 }
 
@@ -219,6 +219,10 @@ pub static KEY_RECORD_LIFE: Life<KeyRecordState, KeyRecordMove> = Life {
         Row { from: KeyRecordState::Active, by: KeyRecordMove::SuccessorActivated, to: KeyRecordState::OpeningOnly, keeps: &["KR-1", "KR-3"] },
         Row { from: KeyRecordState::Active, by: KeyRecordMove::GenerationConflicted, to: KeyRecordState::OpeningOnly, keeps: &["KR-3", "KR-5"] },
         Row { from: KeyRecordState::OpeningOnly, by: KeyRecordMove::Retire, to: KeyRecordState::Retired, keeps: &["KR-4"] },
+        // With no successor: an algorithm that is withdrawn (the drill, step 7b: its key records are
+        // retired once the last capsule that names them was wrapped again), a staging taken back.
+        Row { from: KeyRecordState::Active, by: KeyRecordMove::Retire, to: KeyRecordState::Retired, keeps: &["KR-4"] },
+        Row { from: KeyRecordState::Staged, by: KeyRecordMove::Retire, to: KeyRecordState::Retired, keeps: &["KR-4"] },
     ],
 };
 
@@ -226,7 +230,7 @@ pub static KEY_RECORD_LIFE: Life<KeyRecordState, KeyRecordMove> = Life {
 pub const KEY_RECORD_INVARIANTS: &[Invariant] = &[
     Invariant { id: "KR-1", says: "At most one record is active per recipient, algorithm and purpose" },
     Invariant { id: "KR-2", says: "A sender takes the active record; a staged record is never chosen" },
-    Invariant { id: "KR-3", says: "A record leaves active when its successor becomes active or another record claims its generation, and never returns" },
+    Invariant { id: "KR-3", says: "A record leaves active when its successor becomes active, another record claims its generation or it is retired, and never returns" },
     Invariant { id: "KR-4", says: "A record is retired only when no live capsule names it" },
     Invariant { id: "KR-5", says: "The records are the same in every order the acts are folded in" },
 ];
@@ -389,7 +393,7 @@ pub fn key_activation_draft(record: KeyRecordId) -> ActDraft {
     ActDraft::of(crate::acts::KIND_KEY_RECORD_ACTIVATED, &KeyRecordRef { record })
 }
 
-/// The draft of `machine.key_record_retired`: a record that only opens is named by nothing more.
+/// The draft of `machine.key_record_retired`: a record that no live capsule names is retired.
 pub fn key_retirement_draft(record: KeyRecordId) -> ActDraft {
     ActDraft::of(crate::acts::KIND_KEY_RECORD_RETIRED, &KeyRecordRef { record })
 }
@@ -516,15 +520,14 @@ pub(crate) fn activated(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h:
     })
 }
 
-/// `machine.key_record_retired`: a record that only opens is retired once no live capsule names
-/// it. The inventory's answer at this act's parents is handed in ([`Handed::live_capsules`]); with
-/// none handed, or one judged elsewhere, every record counts as named.
+/// `machine.key_record_retired`: a record is retired once no live capsule names it, whatever its
+/// state: one that only opens after its successor became active, an active one whose algorithm is
+/// withdrawn, a staged one taken back. The inventory's answer at this act's parents is handed in
+/// ([`Handed::live_capsules`]); with none handed, or one judged elsewhere, every record counts as
+/// named. A retired record's generation still counts as made active: an older one does not return.
 pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &Handed<'_>) -> Result<(), Refusal> {
-    let (slot, stated, saw_states) = named(p, act, h, &x.record)?;
+    let (slot, stated, _) = named(p, act, h, &x.record)?;
     on_trust_path(p, act, h, &stated.recipient, KeyRecordMove::Retire)?;
-    if saw_states[&x.record] != KeyRecordState::OpeningOnly {
-        return refuse(words::KEY_RECORD_NOT_OPENING_ONLY, "a key record is retired only after its successor became active and it only opens");
-    }
     let judged_here = h.live_capsules.filter(|live| live.at == act.parents.iter().copied().collect::<BTreeSet<_>>());
     if judged_here.is_none_or(|live| live.records.contains(&x.record)) {
         return refuse(words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "a live capsule still names this key record: what it holds is wrapped again and proven first");

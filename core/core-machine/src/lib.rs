@@ -768,7 +768,6 @@ pub mod words {
     pub const KEY_GENERATION_NOT_HIGHER: Name = Name::new("machine.key_generation_not_higher");
     pub const UNKNOWN_KEY_RECORD: Name = Name::new("machine.unknown_key_record");
     pub const KEY_RECORD_NOT_STAGED: Name = Name::new("machine.key_record_not_staged");
-    pub const KEY_RECORD_NOT_OPENING_ONLY: Name = Name::new("machine.key_record_not_opening_only");
     /// Retired only when no live capsule names it: the capsules are wrapped again first.
     pub const KEY_RECORD_NAMED_BY_LIVE_CAPSULE: Name = Name::new("machine.key_record_named_by_live_capsule");
 
@@ -782,7 +781,7 @@ pub mod words {
         BAD_SIGNATURE, LAST_FULL_COPY, NO_RECEIVING_KEY, PROFILE_CHANGED, DEVICE_CLASS_UNKNOWN,
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
-        KEY_RECORD_NOT_STAGED, KEY_RECORD_NOT_OPENING_ONLY, KEY_RECORD_NAMED_BY_LIVE_CAPSULE,
+        KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE,
     ];
 }
 
