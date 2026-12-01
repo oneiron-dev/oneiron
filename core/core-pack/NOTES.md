@@ -1,7 +1,7 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
 Numbers of the seventh run of the core wave (1 Dec 2026, a shared build machine): `cargo check -p core-pack` after a warm
-one-line edit: SECS_CHECK s; `cargo test -p core-pack`: SECS_TEST s (`tools/crate_seconds.sh`); lines of Rust: 5,124 (2,910 code,
+one-line edit: 0.30 s; `cargo test -p core-pack`: 2.55 s, build and run (`tools/crate_seconds.sh`, 4 jobs); lines of Rust: 5,124 (2,910 code,
 2,214 tests; 5,068 before the run: 2,898 code, 2,170 tests).
 
 ## Built
