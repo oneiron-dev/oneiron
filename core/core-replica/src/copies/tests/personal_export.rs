@@ -202,3 +202,17 @@ fn a_retained_row_is_judged_by_the_kind_and_place_of_the_row_it_holds() {
     assert!(holds(&off.archive, "owner@example.test") && holds(&off.archive, "shared@example.test"), "the retained rows of the exporter and of no one person are carried");
     assert_eq!(withheld(&off.archive), vec![line(MAILBOX, Some("member"))], "named under the kind and person of the row it holds");
 }
+
+#[test]
+fn the_exporters_own_row_under_a_members_row_left_out_is_carried_and_the_members_row_is_not() {
+    let (mut s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
+    // Under the member's mailbox lies a row at the Owner's own place: an erase of the mailbox would take it too.
+    let own = RowKey::new(MESSAGE, [mailbox_key("member").key.as_slice(), b"/2"].concat());
+    put(&mut s.wh, Draft::of(own, MESSAGE, world_of("owner"), &"the owner's own reply".to_string()));
+    let taken = take_judged(&s, &kinds, &[], true);
+    assert!(verify_archive(&taken.archive).is_ok());
+    assert!(holds(&taken.archive, "the owner's own reply"), "a row whose place names the exporter is always carried (W13)");
+    assert_eq!(rows_of(&taken.archive, "test.mailbox_message"), 1, "that row and no other of its kind");
+    assert!(!holds(&taken.archive, "member@example.test") && !holds(&taken.archive, "a member's letter"), "never the member's row it hangs on");
+    assert_eq!(withheld(&taken.archive), vec![line(MAILBOX, Some("member")), line(MESSAGE, Some("member"))], "the exporter's own row is not counted as left out");
+}

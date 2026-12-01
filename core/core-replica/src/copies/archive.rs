@@ -233,7 +233,10 @@ fn judged_as(key: &RowKey, row: &Row) -> (Name, Place) {
 /// carried when its kind's Setting is on, and counted for the log and the notice; otherwise it is
 /// left out with what an erase of it would take (`core_memory::erased_with`: its parts, the rows
 /// of the kinds its kind declares, what was derived from them, their lineage rows and archive
-/// marks, the large bytes they use). With no facts handed in, nobody is known to be the exporter:
+/// marks, the large bytes they use). A row among those whose place names the person who takes the
+/// archive out is carried all the same, with its side rows and the large bytes it uses: the
+/// exporter's own row goes out, never the member's row it hangs on (W13: the whole export is
+/// never held back from its Owner). With no facts handed in, nobody is known to be the exporter:
 /// every row of a personal kind is left out, and with them every attached file.
 fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_>, facts: Option<&PersonalRows<'_>>) -> Judged {
     let mut j = Judged::default();
@@ -248,6 +251,9 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
     let register = register.close();
     let no_bytes = |_: &RowKey| Vec::new();
     let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| f.large_bytes_of);
+    // W13: a row whose place names the person who takes the archive out is that person's own.
+    let by_key: BTreeMap<&RowKey, &Row> = rows.iter().map(|(k, r)| (k, r)).collect();
+    let exporters_own = |k: &RowKey| facts.zip(by_key.get(k)).is_some_and(|(f, r)| (f.person_of)(&judged_as(k, r).1) == Some(out.by));
     for (key, row) in rows {
         let (kind, place) = judged_as(key, row);
         let Some(setting) = personal.get(&kind).copied() else { continue };
@@ -264,7 +270,7 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
         let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::lineage::DERIVED_ON_ERASE);
         j.large_bytes.extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
         // The row itself is left out whatever the statement holds: a row an erase already reached is not in it.
-        for k in with.statement.keys().into_iter().chain([key.clone()]) {
+        for k in with.statement.keys().into_iter().filter(|k| !exporters_own(k)).chain([key.clone()]) {
             for (side, counted) in [(core_memory::lineage_key(&k), false), (core_memory::archive_key_of(&k), false), (k, true)] {
                 let at = j.withheld.entry(side).or_insert_with(|| (person, setting.clone(), counted));
                 at.2 |= counted;
@@ -314,8 +320,9 @@ pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, si
 /// (`KindDecl::personal_export_setting`; the design's chapter 6, "The releases: a closed list",
 /// the Owner's whole export). A row of such a kind whose place names a member other than
 /// `out.by` is carried only when the Setting its kind names is in `facts.settings_on`; otherwise
-/// it is left out with what is erased with it, and the manifest names the count per kind and
-/// person and the Setting that would carry it. The exporter's own rows, rows at a place that is
+/// it is left out with what is erased with it (but for a row of the exporter's own among those,
+/// which is carried), and the manifest names the count per kind and person and the Setting that
+/// would carry it. The exporter's own rows, rows at a place that is
 /// no one person's, and every row of a kind that declares nothing are carried as before. Rows
 /// carried only because a Setting is on are answered for the log row and the notice, which the
 /// Gate writes: nothing is written here. It reaches no row the view does not give, and no body
