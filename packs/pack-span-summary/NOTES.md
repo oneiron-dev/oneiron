@@ -41,8 +41,8 @@ an erase reaches everything with the body switched off
 | PORT an arc (`arc*.rs`) | 923 | inside `body/records.rs` (session_summaries, 25) |
 | PORT a session, notes, a self-model | 469 | inside `body/records.rs` (turns, notes); the self-model NOT DONE |
 | PORT the status (`status.rs`, `status/arc_status.rs`) | 216 | `body/reads.rs` 65 (with read and covers) |
-| PORT the composing (`scope_summary_attempt.rs` and its 22 files) | 5,837 | `compose.rs` 127, `body/compose_work.rs` 169, `model_forms.rs` 181 |
-| REWRITE the declaration and verbs (`doors.rs`, `public.rs`, `public_types.rs`, `mod.rs`) | 1,856 | `lib.rs` 123, `declaration.rs` 117, `forms.rs` 202, `body/mod.rs` 238 |
+| PORT the composing (`scope_summary_attempt.rs` and its 22 files) | 5,837 | `compose.rs` 127, `body/compose_work.rs` 127, `model_forms.rs` 181 |
+| REWRITE the declaration and verbs (`doors.rs`, `public.rs`, `public_types.rs`, `mod.rs`) | 1,856 | `lib.rs` 122, `declaration.rs` 110, `forms.rs` 181, `body/mod.rs` 237 |
 | DROP the signed writer, when an arc is due | 1,182 | 0 |
 | Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,373 |
 
