@@ -9,7 +9,7 @@ use crate::{PACK, STATUS_LINE, keys, kinds, model, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, OutcomeTold, OutsideOutcome, Pin, read_input};
 use serde::Serialize;
@@ -78,12 +78,12 @@ impl ShareBody {
                 for piece in batch::end(&mut row, BatchState::Retired).map_err(|w| Refusal::new(w, "only a batch in preview is retired"))? {
                     out = out.delete(RowKey::new(kinds::PIECE, piece));
                 }
-                out = out.put(put_batch(key, &row, cx)?);
+                out = out.put(put_batch(key, &row)?);
             }
             return Ok(Answer { batch: out, ..answer(&Assembled { batch: None, sources: 0, removals: 0, pieces: 0, word: words::OFF }) });
         }
         if let Some((key, _)) = waiting.first() {
-            let id = Id::from_stored(&key.key).ok_or_else(|| Refusal::new(words::NO_SUCH_BATCH, "a batch row's key is not an id"))?;
+            let id = Id::from_stored(&key.0.key).ok_or_else(|| Refusal::new(words::NO_SUCH_BATCH, "a batch row's key is not an id"))?;
             return Ok(answer(&Assembled { batch: Some(id), sources: 0, removals: 0, pieces: 0, word: words::IN_PREVIEW }));
         }
         match filter_is_there(core) {
@@ -109,7 +109,7 @@ impl ShareBody {
     fn change(&self, cx: &ActContext, view: &dyn View, id: &Id, apply: impl FnOnce(&mut BatchRow) -> Result<Vec<Vec<u8>>, Name>) -> Result<Answer, Refusal> {
         let (key, mut row) = read_batch(view, cx, id)?;
         let purged = apply(&mut row).map_err(|w| Refusal::new(w.clone(), format!("{w}: the batch is {:?}", row.state)))?;
-        let mut out = Batch::new().put(put_batch(key, &row, cx)?);
+        let mut out = Batch::new().put(put_batch(key, &row)?);
         for piece in purged {
             out = out.delete(RowKey::new(kinds::PIECE, piece));
         }
@@ -136,10 +136,10 @@ impl ShareBody {
         };
         let failed = matches!(told.outcome, OutsideOutcome::Failed { .. });
         if matches!(told.outcome, OutsideOutcome::Sent { .. }) {
-            return Ok(answer(&BatchStateSeen { batch: Id::from_stored(&key.key).unwrap_or(told.act), state: row.state, removals: 0 }));
+            return Ok(answer(&BatchStateSeen { batch: Id::from_stored(&key.0.key).unwrap_or(told.act), state: row.state, removals: 0 }));
         }
         batch::settle(&mut row, None, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
-        Ok(Answer { batch: Batch::new().put(put_batch(key, &row, cx)?), ..Answer::default() })
+        Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() })
     }
 
     /// `share.withdraw`: before the send it only purges; after it, it names pieces by their codes, which need the
@@ -210,30 +210,34 @@ fn batch_key(id: &Id) -> RowKey {
     RowKey::new(kinds::BATCH, id.to_stored().to_vec())
 }
 
-fn put_batch(key: RowKey, row: &BatchRow, cx: &ActContext) -> Result<Draft, Refusal> {
-    Draft::in_form(key, kinds::BATCH, cx.place, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "a batch row encodes"))
+/// A batch row put again where it stands: at the place its first write gave it, never moved to the call's place.
+fn put_batch(key: Placed, row: &BatchRow) -> Result<Draft, Refusal> {
+    Draft::in_form(key.0, kinds::BATCH, key.1, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "a batch row encodes"))
 }
 
+/// A batch row's key and the place it stands at.
+type Placed = (RowKey, Place);
+
 /// Every batch the view gives inside the call's place, in key order.
-fn batches(view: &dyn View, cx: &ActContext) -> Vec<(RowKey, BatchRow)> {
+fn batches(view: &dyn View, cx: &ActContext) -> Vec<(Placed, BatchRow)> {
     view.scan(&kinds::BATCH, &[])
         .into_iter()
         .filter(|(_, row)| row.kind == kinds::BATCH && row.place.is_inside(&cx.place))
-        .filter_map(|(key, row)| row.read_in_form::<BatchRow>().ok().map(|b| (RowKey::new(kinds::BATCH, key), b)))
+        .filter_map(|(key, row)| row.read_in_form::<BatchRow>().ok().map(|b| ((RowKey::new(kinds::BATCH, key), row.place), b)))
         .collect()
 }
 
-fn batches_in_preview(view: &dyn View, cx: &ActContext) -> Vec<(RowKey, BatchRow)> {
+fn batches_in_preview(view: &dyn View, cx: &ActContext) -> Vec<(Placed, BatchRow)> {
     batches(view, cx).into_iter().filter(|(_, row)| row.state == BatchState::InPreview).collect()
 }
 
 /// One batch by its id; a row outside the call's place reads as one that is not there.
-fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(RowKey, BatchRow), Refusal> {
+fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(Placed, BatchRow), Refusal> {
     let key = batch_key(id);
     let no_such = || Refusal::new(words::NO_SUCH_BATCH, "no batch with that id is shown at this place");
     let row = view.get(&key).filter(|row| row.kind == kinds::BATCH && row.place.is_inside(&cx.place)).ok_or_else(no_such)?;
     let batch = row.read_in_form::<BatchRow>().map_err(|_| no_such())?;
-    Ok((key, batch))
+    Ok(((key, row.place), batch))
 }
 
 /// Whether a model that can serve the tag slot is there: `model.offers` for the kind `Tag`. The pack `model` not

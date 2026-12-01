@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron-server/src/conversation_training/shipper/window.rs @ fc850abbb26
 //! The cut of a batch into requests: values in, values out. Ported from old
 //! `crates/oneiron-server/src/conversation_training/shipper/window.rs` (`Bounds::split`, `Bounds::slow`, `stricter`,
 //! `half`, and the packing of `plan`/`fit`). The multipart parts, the pages of facts and the cursor of a resumed

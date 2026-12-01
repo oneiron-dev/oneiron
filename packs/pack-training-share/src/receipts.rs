@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/feedback/conversation_training/anonymous/apply.rs and reconcile/receipts_v2.rs @ fc850abbb26
 //! The rules by which a signed receipt moves a piece's state: values in, values out. Ported from old
 //! `crates/oneiron/src/feedback/conversation_training/anonymous/apply.rs` (`apply_receipt`, `holds`) and
 //! `reconcile/receipts_v2.rs` (a receipt for a scope this vault did not use is refused). Whether the intake's receipt

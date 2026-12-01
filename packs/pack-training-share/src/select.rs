@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/feedback/conversation_training/source.rs and crates/oneiron/src/feedback/conversation_training.rs @ fc850abbb26
 //! The rules of the selection of sources: values in, values out. Ported from old
 //! `crates/oneiron/src/feedback/conversation_training/source.rs` (the C4 hook, the speaker's proof, the one-on-one
 //! rule) and `crates/oneiron/src/feedback/conversation_training.rs` (`eligible`: the strict reading of worlds and
