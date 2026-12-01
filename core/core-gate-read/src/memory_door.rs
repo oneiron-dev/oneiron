@@ -83,6 +83,13 @@ impl MemoryCalls for ActMemory<'_> {
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
         core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, cx, row, written_from)
     }
+    /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
+    /// document with an edit its readers are not shown is answered `None`, not as an empty text.
+    fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        let edits_of = entity.0.to_stored();
+        let every_edit_given = self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len() == self.0.scan(&TABLE_DOCUMENT, &edits_of).len();
+        every_edit_given.then(|| narrowed::read_document(self.0, entity)).flatten()
+    }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)
     }

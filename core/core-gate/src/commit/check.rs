@@ -8,7 +8,7 @@
 //! its lineage row, its archive mark and its index entries, each naming that row by Memory's own
 //! keys and bodies (J7-C). Nothing else of any notion.
 
-use super::words::{KIND_NOT_DECLARED, WRITER_MISMATCH};
+use super::words::{KIND_NOT_DECLARED, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
@@ -19,6 +19,7 @@ use core_rows::memory::TABLE_ENTITY;
 use core_pack_api::VerbDecl;
 use core_pack::{CORE, CORE_PREFIXES, Tables};
 use core_base::register::{Name, Refusal};
+use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, Shape, View, Want, key_in_parts};
 use std::collections::BTreeSet;
 
@@ -254,6 +255,26 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
     Ok(())
 }
 
+/// The places the act of a pack's body may write at.
+#[derive(Clone, Copy)]
+pub(crate) enum Within<'a> {
+    /// The place the power was judged at: every row written sits inside it.
+    Judged(&'a Place),
+    /// For a pack's own job at the vault's level: the act's own place and the place of every row its view served
+    /// in this act. It can NOT make a new row at a place it read nothing at, nor move a row there; it puts a row
+    /// again where it stands and deletes a row of its own where it stands.
+    Read(&'a [Place]),
+}
+
+impl Within<'_> {
+    fn holds(&self, place: &Place) -> bool {
+        match self {
+            Within::Judged(at) => place.is_inside(at),
+            Within::Read(places) => places.iter().any(|at| place.is_inside(at)),
+        }
+    }
+}
+
 /// The same checks, and the kind of every row of Memory's content a side row names but the batch
 /// does not put, read from `view` (the store before the commit): it must be a kind the pack
 /// declared. For call.rs's `write`, in place of [`check_batch`], with the newest snapshot.
@@ -264,10 +285,44 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
 /// that stands there, of a kind with a reader rule, is one the act's own view gave (`given`). The last two answer
 /// one word that does not say which. A bare DELETE of such a row is judged the same way
 /// (`core_memory::delete_of_table_row`).
-pub(crate) fn check_side_rows_over(view: &dyn View, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool) -> Result<(), Refusal> {
+///
+/// And the place ([`Within`]): the power was judged at ONE place, so every row a pack's body puts sits inside
+/// the place its act was judged at, and so does the row that stands at the key of a put or of a delete (a put over
+/// it would move it out of its place). Memory's side rows are held the same way: each sits at the place of its row.
+/// A pack's own job at the vault's level (the default of a job) was judged for the whole vault under the pack's own
+/// Grant: it is held to the places its act read. Only a body of the core's own is held to no place (the early
+/// return below): its verbs write the vault's own rows, at the places their notions give them.
+///
+/// A refusal over a row that stands outside tells the caller that a row stands at that key (the same call at a
+/// free key lands): its existence, nothing of its content.
+///
+/// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
+pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool) -> Result<(), Refusal> {
     check_batch(owner, verb, batch, tables)?;
     if owner == &CORE || !verb.is_write() {
         return Ok(());
+    }
+    for want in &batch.wants {
+        let (key, new) = match want {
+            Want::Put(d) => (&d.key, Some(d.place)),
+            Want::Delete(key) => (key, None),
+            Want::Owe { .. } => continue,
+        };
+        let stands = view.get(key).map(|row| row.place);
+        // A job at the vault's level may put a row again where it stands, and take a row of its own away where it
+        // stands (a row whose source is gone cannot be read first): neither moves a row or makes one.
+        let in_place = matches!(within, Within::Read(_)) && (new.is_none() || new == stands);
+        let stands_outside = !in_place && stands.is_some_and(|place| !within.holds(&place));
+        if stands_outside && !given(key) {
+            return refuse(core_memory::words::NOT_SHOWN, "no row can be made at this key by this reader".to_string());
+        }
+        if stands_outside || new.is_some_and(|place| !in_place && !within.holds(&place)) {
+            let cure = match within {
+                Within::Judged(_) => "outside the place its act was judged at; a verb that writes at a place its caller names reads its place from the input's frame, and is judged there",
+                Within::Read(_) => "at a place its act read no row at; a job at the vault's level makes a row at its own place or where a row it read stands, and puts a row again where it stands",
+            };
+            return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write {cure}", verb.name, key.table));
+        }
     }
     let side = MemorySide::of(owner, batch, tables);
     for row in side.named.iter().filter(|r| !side.own.contains(*r)) {
@@ -423,8 +478,7 @@ mod tests {
     use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
     use core_pack_api::{BodyForm, Declaration, Undo, Version};
     use core_pack::put_together;
-    use core_rows::scope::{Moment, Place};
-    use core_rows::scope::level;
+    use core_rows::scope::{Moment, level};
     use core_rows::store::{Change, Indexed, KindDecl, Shape, Stamp};
     use core_store::{Store, WriteHandle};
 
@@ -501,7 +555,7 @@ mod tests {
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
         assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
-        check_side_rows_over(&store.snapshot(), &NOTES, &write_verb(), &batch, &t, &|_| true).expect("and its kind, read from the store");
+        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
     }
@@ -515,7 +569,7 @@ mod tests {
 
         // Archiving another pack's row: its kind is read from the store.
         let theirs = core_memory::archive(&snap, &cx(), &letter).expect("Memory's archive");
-        refused(check_side_rows_over(&snap, &NOTES, &write_verb(), &theirs, &t, &|_| true));
+        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true));
         // A pack with no kind in Memory's record table cannot archive there at all, view or not.
         refused(check_batch(&Name::new("plain"), &write_verb(), &theirs, &t));
 

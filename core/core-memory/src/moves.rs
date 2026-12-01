@@ -11,7 +11,7 @@
 use crate::stored::Body;
 use crate::belief::{approval_at_birth, may_replace, source_fits_writer, states_beliefs, waits_beside_a_persons_word, writes_content};
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
-use crate::indexing::{PendingEdit, entity_sources, entity_text, index_into, reindex_in_place};
+use crate::indexing::{PendingEdit, entity_sources, entity_text, index_into, reindex_entities_losing_edits, reindex_in_place};
 use crate::life::{
     APPROVAL_LIFE, ApprovalMove, ApprovalState, BELIEF_LIFE, BeliefMove, BeliefState, PRESENCE_LIFE, PresenceMove,
     PresenceState,
@@ -90,6 +90,19 @@ fn birth(lineage: &Lineage) -> Result<PresenceState, Refusal> {
     }
 }
 
+/// Refuses a delete or an erase ASKED for a key that is no row of content. Asked for is a row of Memory's content
+/// tables, or a row of a plain table that a kind in force declares (`kinds`; a caller with no register in hand has
+/// none to ask, and every table outside Memory's passes). A side row of Memory's (a lineage row, a mark, an archive mark, an index entry) goes with its row and
+/// is not asked for by its own key: a lineage row taken out alone leaves a derived row without its sources, and an
+/// erase mark taken out alone lets the erased row be made again.
+fn asked_for_content(kinds: Option<&Register<KindDecl>>, key: &RowKey) -> Result<(), Refusal> {
+    let declared = || kinds.is_none_or(|kinds| kinds.iter().any(|kind| kind.what.table == key.table));
+    if !crate::shapes::is_side_table(&key.table) && (is_content_table(&key.table) || declared()) {
+        return Ok(());
+    }
+    Err(Refusal::new(words::NO_SUCH_ROW, format!("a delete or an erase was asked for a key in {}: no table of Memory's content and no plain table of a kind in force", key.table)))
+}
+
 fn shown_or_archived(view: &dyn View, key: &RowKey) -> bool {
     matches!(presence(view, key), Some(PS::Shown | PS::Archived))
 }
@@ -159,6 +172,11 @@ pub(crate) fn seal_derived_keys(
         l.seal(cause);
         batch = batch.expect(lineage_key(&d), Expected::Version(lrow.version())).put(lineage_draft(&d, lrow.place, &l));
         ix.remove(&d);
+        // An edit has no entry of its own: its words are in its entity's entry, which admits no one while an edit of
+        // the document is sealed (`crate::indexing::entity_sources`), so the entry goes with the seal.
+        if let Some(entity) = crate::keys::entity_of_document_key(&d) {
+            ix.remove(&entity_key(entity));
+        }
         sealed.push(d);
     }
     Ok((batch, sealed))
@@ -273,10 +291,30 @@ pub(crate) fn put_entity_in(
     Ok(batch)
 }
 
-/// One more edit of an entity's document in a batch: its row under the next number of that entity, expected
-/// absent (two edits built on one view collide, and the second is refused as stale), and its lineage.
+/// The key of the next edit of an entity's document by `writer`. Its number is one above the highest number a row
+/// of the document STANDS under (an edit an erase emptied counts: it holds its key), then past every number whose
+/// key for this writer carries a delete or an erase mark: a key that was deleted or erased is not used again (ME-4;
+/// "an erase mark absorbs every other state"), so the next edit neither meets a key that stands nor is written
+/// under a mark, where the erase of its entity would not reach it. A document no edit ever left numbers as a count
+/// of its edits would: the layout of the key and every stored key are as they were.
+fn next_edit_key(view: &dyn View, entity: EntityId, writer: Id) -> RowKey {
+    let standing = view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()).into_iter();
+    let numbers = standing.filter_map(|(key, _)| crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, key))).map(|(_, number, _)| number.saturating_add(1));
+    let mut number = numbers.max().unwrap_or(0);
+    loop {
+        let key = document_key(entity, number, writer);
+        if number == u64::MAX || !mark_of(view, &key).is_some_and(|mark| mark.keeps_out()) {
+            return key;
+        }
+        number += 1;
+    }
+}
+
+/// One more edit of an entity's document in a batch: its row under the next key of that entity for its writer
+/// ([`next_edit_key`]), expected absent (two edits built on one view collide, and the second is refused as stale),
+/// and its lineage.
 fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edit: &DocumentEdit, lineage: &Lineage) -> Batch {
-    let key = document_key(edit.entity, document_edits(view, edit.entity).len() as u64, cx.writer.id);
+    let key = next_edit_key(view, edit.entity, cx.writer.id);
     let batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, place, edit));
     with_lineage(batch, &key, place, lineage)
 }
@@ -675,6 +713,7 @@ pub fn delete_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteContex
 }
 
 fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey, cause: DeleteCause) -> Result<(EraseStatement, Batch), Refusal> {
+    asked_for_content(kinds, key)?;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from == PS::Deleted || from.is_erase() {
         return Ok((EraseStatement { asked: key.clone(), reach: Vec::new() }, Batch::new()));
@@ -691,6 +730,7 @@ fn delete_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteCont
     for p in &parts {
         batch = batch.and(remove_row(view, &mut ix, p, &Mark::Deleted { at: cx.at, by_retention, parts: Vec::new(), kind: None }));
     }
+    reindex_entities_losing_edits(view, &mut ix, &statement.keys());
     if by_retention {
         let gone: BTreeSet<RowKey> = std::iter::once(key.clone()).chain(parts).collect();
         batch = batch.and(seal_derived(view, &mut ix, &gone, SealCause::SourceDropped)?);
@@ -753,6 +793,7 @@ pub fn erase_begin(view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<(
 
 /// [`erase_begin`] under one reading of what an erase does to a derived row (TRIAL[memory-9]).
 pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, reading: DerivedOnErase) -> Result<(EraseStatement, Batch), Refusal> {
+    asked_for_content(None, key)?;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from.is_erase() {
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
@@ -780,6 +821,7 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
             batch = batch.and(marks);
         }
     }
+    reindex_entities_losing_edits(view, &mut ix, &reach);
     let all_by_key = world_of(view, key).map_or_else(Batch::new, |world| erase_marks_by_key_once(view, world));
     Ok((statement, batch.and(all_by_key).and(ix.finish()).owe(words::WORK_ERASE_PURGE, key_bytes(key))))
 }
@@ -802,6 +844,7 @@ pub fn erase_taken_with(view: &dyn View, kinds: &Register<KindDecl>, cx: &WriteC
 }
 
 fn erase_taken_by(view: &dyn View, kinds: Option<&Register<KindDecl>>, cx: &WriteContext, key: &RowKey) -> Result<(EraseStatement, Batch), Refusal> {
+    asked_for_content(kinds, key)?;
     let from = presence(view, key).ok_or_else(no_such_row)?;
     if from.is_erase() {
         return Err(Refusal::new(words::ERASE_BEGUN, "the erase of this row has already begun"));
@@ -829,7 +872,8 @@ pub fn purge(view: &dyn View, cx: &WriteContext, asked: &RowKey) -> Result<Batch
     Ok(purge_batch(view, cx, asked, &case))
 }
 
-/// One batch: the live rows of the case's reach, their lineage and every index entry gone, the
+/// One batch: the live rows of the case's reach, their lineage and every index entry gone (the entry of an entity
+/// that loses an edit and stays is built again without it), the
 /// permanent mark, the sweep job owed, and the marker that lets Replica carry the erase on
 /// (ME-3, ME-5, ME-8).
 fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseCase) -> Batch {
@@ -840,6 +884,7 @@ fn purge_batch(view: &dyn View, cx: &WriteContext, asked: &RowKey, case: &EraseC
         let mark = Mark::Erased { at: cx.at, case: asked.clone(), stage: PS::ErasedSweepOwed, detail, kind: None };
         batch = batch.and(remove_row(view, &mut ix, k, &mark));
     }
+    reindex_entities_losing_edits(view, &mut ix, &case.reach);
     // TRIAL[memory-7]: the sweep job is a marker; Memory sits below Schedule and cannot write its due row or a Run.
     batch.and(ix.finish()).owe(words::WORK_ERASE_SWEEP, key_bytes(asked)).owe(words::WORK_ERASE_CARRY, key_bytes(asked))
 }

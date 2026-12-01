@@ -120,6 +120,8 @@ fn mail() -> Declaration {
     d.verbs = vec![verb(MAIL_SEND).calling(SMTP, SMTP_SEND), verb(MAIL_RELAY)];
     let send = core_pack_api::PortOperation::new(SMTP_SEND, core_pack_api::Reach::EffectOutside, Name::new("mail.message"), Name::new("mail.sent"));
     d.ports_offered = vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(send)];
+    // The one request its wire shapes: an effect outside leaves only under a row of its pack's declared requests.
+    d.requests.shapes = vec![core_decls::secret::RequestShape { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), class: core_decls::secret::RequestClass::Send }];
     // The job `tick` fires as the verb of the same name (gate-j1-1).
     d.jobs = vec![core_decls::schedule::JobDecl::new(MAIL_SEND, core_decls::schedule::When::PerArming)];
     d
