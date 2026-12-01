@@ -282,7 +282,7 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Resu
             RootedBy::OurHost => (RootMove::RootOnOurHost, RootState::RootedNoOwnerKey),
         };
         part.state = ROOT_LIFE.go(part.state, by, to)?;
-        part.vault = Some(VaultId::of(&[&act.id.to_stored()]));
+        part.vault = Some(crate::vault_id_of_first(&id));
         part.first = Some(id);
         part.rooted_by = Some(first.rooted_by);
         part.root = Some(RootKey { key: act.signer, since: id });

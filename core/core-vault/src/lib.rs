@@ -145,7 +145,12 @@ impl SignedAct {
 
 /// The id of the vault that `first` roots: the fingerprint of the first signed act.
 pub fn vault_id_of(first: &SignedAct) -> VaultId {
-    VaultId::of(&[&first.id().0.to_stored()])
+    vault_id_of_first(&first.id())
+}
+
+/// The id of the vault whose first signed act has the id `first` (one derivation for the frame and the fold).
+pub fn vault_id_of_first(first: &ActId) -> VaultId {
+    VaultId::of(&[&first.0.to_stored()])
 }
 
 /// The words a refusal of the Vault can end in.
