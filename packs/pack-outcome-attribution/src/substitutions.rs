@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn a_pair_is_whole_tokens_normalized_and_an_insertion_is_no_pair() {
-        assert_eq!(substitution_pair("Best regards, Ann", "Best cheers, Ann"), pair("regards,", "cheers,"));
+        assert_eq!(substitution_pair("Best regards, all", "Best cheers, all"), pair("regards,", "cheers,"));
         assert_eq!(substitution_pair("hello", "hello there"), None);
         assert_eq!(substitution_pair("say Hi", "say hi"), None, "the same after normalizing");
         assert_eq!(substitution_pair("a a a", "a a a a a"), None, "affixes never overlap");
@@ -304,11 +304,11 @@ mod tests {
 
     #[test]
     fn lines_pair_only_when_the_middles_have_the_same_length() {
-        let pairs = line_substitutions("a\nHi Bob\nz", "a\nHey Bob\nz").unwrap();
+        let pairs = line_substitutions("a\nHi team\nz", "a\nHey team\nz").unwrap();
         assert_eq!(pairs, vec![Substitution { from: "hi".into(), to: "hey".into() }]);
         assert!(line_substitutions("a\nb\nz", "a\nc\nd\nz").unwrap().is_empty());
         assert_eq!(
-            paired_lines("k\nHi Bob\nz", "k\nHey Bob\nz").unwrap(),
+            paired_lines("k\nHi team\nz", "k\nHey team\nz").unwrap(),
             vec![(Substitution { from: "hi".into(), to: "hey".into() }, Some(1))]
         );
     }
@@ -316,7 +316,7 @@ mod tests {
     /// FIX 12715: the judge and the miner name the same endpoint line for a hunk.
     #[test]
     fn fix_12715_a_hunk_is_located_at_its_endpoint_lines() {
-        let lines = reconstructed_hunk_lines("top\nHi Bob\nmid\nThanks\n", "top\nHey Bob\nmid\nCheers\n", "Hi Bob", "Hey Bob")
+        let lines = reconstructed_hunk_lines("top\nHi team\nmid\nThanks\n", "top\nHey team\nmid\nCheers\n", "Hi team", "Hey team")
             .unwrap();
         assert_eq!(lines, vec![1]);
         assert!(reconstructed_hunk_lines("a", "b", "same", "same").unwrap().is_empty());
