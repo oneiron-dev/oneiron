@@ -157,3 +157,125 @@ fn a_block_name_is_not_blank_and_at_most_128_bytes() {
     assert!(!standing::names_a_block(&"n".repeat(129)));
     assert!(standing::names_a_block(&"n".repeat(128)));
 }
+
+mod the_card {
+    use crate::card::{self, Candidate, Caps, Clamp};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::scope::{Moment, level};
+    use core_pack_api::rows::store::RowKey;
+    use proptest::prelude::*;
+
+    const T: Purpose = Purpose::new("persona.test.card");
+
+    fn candidate() -> impl Strategy<Value = Candidate> {
+        (any::<u16>(), 0u8..6, proptest::option::of(0u8..3), "[a-z]{1,12}", any::<u8>()).prop_map(|(n, band, third, value, v)| Candidate {
+            claim: RowKey::new(Name::new("memory.claim"), n.to_be_bytes().to_vec()),
+            version: Id::of(T, &[&[v]]),
+            predicate: Name::new("persona.expression.style"),
+            value,
+            sources: Vec::new(),
+            level: if band == 5 { level::SEALED } else { band },
+            third_person: third.map(|t| Id::of(T, &[&[t]])),
+        })
+    }
+
+    /// Candidates with one key each: a claim is one row.
+    fn candidates(most: usize) -> impl Strategy<Value = Vec<Candidate>> {
+        proptest::collection::vec(candidate(), 0..most).prop_map(|mut cs| {
+            let mut seen = std::collections::BTreeSet::new();
+            cs.retain(|c| seen.insert(c.claim.key.clone()));
+            cs
+        })
+    }
+
+    fn clamp() -> impl Strategy<Value = Clamp> {
+        (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(of_a_live_owner, restricted, top_band)| Clamp { of_a_live_owner, restricted, top_band })
+    }
+
+    proptest! {
+        /// Sentence 9, its first part, on the rule: with both risky keys off no claim of the restricted band or above
+        /// enters a card; the restricted band enters only for a live Owner with its key on.
+        #[test]
+        fn with_both_risky_keys_off_no_claim_of_the_restricted_band_or_above_enters(cs in candidates(20), c in clamp(), owner in any::<bool>()) {
+            let off = Clamp { of_a_live_owner: owner, restricted: false, top_band: false };
+            let caps = Caps { claims: 100, per_relation: 100 };
+            for row in card::rows(&cs, off, caps, &[], &[]) {
+                let from = cs.iter().find(|x| x.claim == row.claim).expect("a row of a candidate");
+                prop_assert!(from.level < level::RESTRICTED, "band {} entered with both keys off", from.level);
+            }
+            for row in card::rows(&cs, c, caps, &[], &[]) {
+                let from = cs.iter().find(|x| x.claim == row.claim).expect("a row of a candidate");
+                if from.level == level::RESTRICTED { prop_assert!(c.top_band || (c.of_a_live_owner && c.restricted)); }
+                if from.level > level::RESTRICTED { prop_assert!(c.top_band); }
+            }
+        }
+
+        /// A row about a third person is struck unless named in `add`; a row named in `strike` is struck; the caps
+        /// hold for what is not added.
+        #[test]
+        fn third_person_rows_are_struck_by_default_and_the_caps_hold(cs in candidates(30), claims in 0usize..6, per in 0usize..4, pick in any::<u16>()) {
+            let all = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+            let add: Vec<RowKey> = cs.iter().filter(|c| c.claim.key[1] as u16 % 7 == pick % 7).map(|c| c.claim.clone()).collect();
+            let rows = card::rows(&cs, all, Caps { claims, per_relation: per }, &add, &[]);
+            let own_not_added = rows.iter().filter(|r| cs.iter().any(|c| c.claim == r.claim && c.third_person.is_none()) && !add.contains(&r.claim)).count();
+            prop_assert!(own_not_added <= claims);
+            for row in &rows {
+                let third = cs.iter().find(|c| c.claim == row.claim).and_then(|c| c.third_person).is_some();
+                prop_assert_eq!(row.struck, third && !add.contains(&row.claim));
+            }
+            let struck_all = card::rows(&cs, all, Caps { claims, per_relation: per }, &[], &cs.iter().map(|c| c.claim.clone()).collect::<Vec<_>>());
+            prop_assert!(struck_all.iter().all(|r| r.struck));
+        }
+
+        /// Sentence 5, on the rule: a struck row is in neither rendering, and the copy with the refs left out has the
+        /// same rows; a new version of a source is a new stamp.
+        #[test]
+        fn a_struck_row_is_in_neither_rendering_and_a_changed_source_is_a_new_stamp(cs in candidates(10).prop_filter("a card of one row at least", |cs| !cs.is_empty()), which in any::<prop::sample::Index>()) {
+            let all = Clamp { of_a_live_owner: true, restricted: true, top_band: true };
+            let caps = Caps { claims: 100, per_relation: 100 };
+            let victim = cs[which.index(cs.len())].claim.clone();
+            let rows = card::rows(&cs, all, caps, &[], std::slice::from_ref(&victim));
+            let with = card::render("Ada", &rows, true);
+            let without = card::render("Ada", &rows, false);
+            let stripped: Vec<&str> = with.lines().map(|l| l.split(" (").next().unwrap_or(l)).collect();
+            prop_assert_eq!(stripped, without.lines().collect::<Vec<_>>(), "the two renderings hold the same rows");
+            let row_lines = without.lines().filter(|l| l.starts_with("- ")).count();
+            prop_assert_eq!(row_lines, rows.iter().filter(|r| !r.struck).count(), "a struck row is in neither rendering");
+            let hex: String = victim.key.iter().map(|b| format!("{b:02x}")).collect();
+            prop_assert!(!with.contains(&hex) || rows.iter().any(|r| !r.struck && r.sources.contains(&victim)), "the struck row's ref is in no rendering");
+            let versions: Vec<_> = rows.iter().map(|r| (r.clone(), cs.iter().find(|c| c.claim == r.claim).unwrap().version)).collect();
+            let subject = Id::of(T, &[b"ada"]);
+            let first = card::stamp(subject, None, &versions);
+            prop_assert_eq!(first, card::stamp(subject, None, &versions));
+            if let Some(((row, _), rest)) = versions.split_first() {
+                let mut changed = vec![(row.clone(), Id::of(T, &[b"a newer version"]))];
+                changed.extend(rest.iter().cloned());
+                prop_assert_ne!(first, card::stamp(subject, None, &changed));
+            }
+        }
+
+        /// Old `markdown_safe_line` and `markdown_code_span`: a value never opens a new line, and no backtick inside a
+        /// span closes it early.
+        #[test]
+        fn a_value_stays_on_one_line_and_inside_its_span(text in "[a-z`\\n\\r\u{2028}\u{85} ]{0,40}") {
+            let line = card::one_line(&text);
+            let breaks = ['\n', '\r', '\u{2028}', '\u{85}'];
+            prop_assert!(!line.contains(breaks), "a break is left in the line");
+            let span = card::code_span(&text);
+            let fence = line.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1;
+            let mark = "`".repeat(fence);
+            prop_assert!(span.starts_with(&mark) && span.ends_with(&mark) && span.len() >= 2 * fence);
+            let inner = &span[fence..span.len() - fence];
+            prop_assert!(!inner.contains(&mark), "{span}");
+        }
+    }
+
+    #[test]
+    fn an_old_card_carries_a_hint_and_never_expires() {
+        let thirty_days = 2_592_000;
+        assert!(!card::stale(Moment(0), Moment(2_592_000_000), thirty_days));
+        assert!(card::stale(Moment(0), Moment(2_592_000_001), thirty_days));
+        assert!(!card::stale(Moment(5), Moment(1), thirty_days), "a clock that went back is no old card");
+    }
+}

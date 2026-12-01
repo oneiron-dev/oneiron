@@ -9,7 +9,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_persona::forms::{ClaimState, ExpressionChange, ExpressionValue, ExpressionWritten, StandingClaimArgs};
+use pack_persona::forms::{StandingBlock, StandingCompileArgs, ClaimState, ExpressionChange, ExpressionValue, ExpressionWritten, StandingClaimArgs};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
@@ -149,4 +149,17 @@ fn the_owners_erase_of_a_claim_with_the_pack_switched_off_leaves_no_row_holding_
     vault.erase(&written.claim, home());
     let after = holding(&mut vault);
     assert!(after.is_empty(), "rows left holding the words: {after:?}");
+}
+
+/// Sentence 9, its third part (the owner locked out): with no name set, or a reserve of 0 (the defaults), the standing
+/// block is no block and the read refuses no turn, whatever room the session has.
+#[test]
+fn with_no_name_or_no_reserve_the_standing_block_is_empty_and_refuses_no_turn() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    for room in [None, Some(0), Some(4_000)] {
+        let args = StandingCompileArgs { agent: me, room_tokens: room };
+        let (out, _) = done(vault.call(None, verbs::STANDING_COMPILE, framed(&args, home()), home()), &verbs::STANDING_COMPILE);
+        assert_eq!(decode::<StandingBlock>(&out), StandingBlock::default());
+    }
 }
