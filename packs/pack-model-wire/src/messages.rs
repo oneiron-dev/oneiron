@@ -47,8 +47,8 @@ impl MessagesOptions {
     /// Old `from_request` and `from_namespaced_value`: unknown or ill-typed fields are refused.
     ///
     /// The old `thinking` kept any `type`; the signature's [`ThinkingOptions`] holds only the budget, so a thinking
-    /// of `type` `enabled` reads into it and any other well-formed one stays in `fields` as it came (and still
-    /// requires reasoning). The cache tier is read here (FIX 6029).
+    /// of `type` `enabled` reads into it and any other stays in `fields` as its type and budget (and still requires
+    /// reasoning). The cache tier is read here (FIX 6029).
     pub fn from_request(request: &SlotRequest) -> WireResult<MessagesOptions> {
         let Some(text) = request.provider_options.get(Self::NAMESPACE) else { return Ok(MessagesOptions { cache: Some(CacheTier::Short), ..MessagesOptions::default() }) };
         let value: Value = serde_json::from_str(text).map_err(|_| fail(FailureClass::InvalidRequest, "anthropic options"))?;
@@ -61,13 +61,18 @@ impl MessagesOptions {
                     None | Some(Value::Null) => None,
                     Some(budget) => Some(budget.as_u64().ok_or_else(|| fail(FailureClass::InvalidRequest, "thinking"))?),
                 };
-                if value.as_object().is_some_and(|fields| fields.keys().any(|key| key != "type" && key != "budget_tokens")) {
-                    return Err(fail(FailureClass::InvalidRequest, "thinking"));
-                }
+                // As the old typed read: other fields are not carried; the type and the budget are.
                 if kind == "enabled" {
                     options.thinking = Some(ThinkingOptions { budget_tokens: budget });
-                    continue;
+                } else {
+                    let mut thinking = Map::new();
+                    thinking.insert("type".into(), json!(kind));
+                    if let Some(budget) = budget {
+                        thinking.insert("budget_tokens".into(), json!(budget));
+                    }
+                    options.fields.insert(key.clone(), Value::Object(thinking));
                 }
+                continue;
             }
             options.fields.insert(key.clone(), value.clone());
         }
