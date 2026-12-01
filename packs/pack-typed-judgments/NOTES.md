@@ -1,8 +1,8 @@
 # pack-typed-judgments (pack `judge`): notes after the mend run of the second reading
 
-- Lines of Rust: 2,359 of code (src without `src/tests.rs`), 1,057 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,359 of code (src without `src/tests.rs`), 1,065 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
-  arithmetic). 3,854 old lines are dropped. The mend run added 77 lines of code and 454 of tests.
+  arithmetic). 3,854 old lines are dropped. The mend run added 77 lines of code and 462 of tests.
 - Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, a shared machine at a load of about 50 to
   80, two measurements): check after a one-line edit 0.46 to 0.57 s, workspace check 0.66 to 0.70 s, tests 1.96 to
   2.66 s (build and run); `test_change.py`:
