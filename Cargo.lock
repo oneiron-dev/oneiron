@@ -2318,6 +2318,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-maker-feedback"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "icu_segmenter",
+ "postcard",
+ "proptest",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "unicode-script",
+]
+
+[[package]]
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
