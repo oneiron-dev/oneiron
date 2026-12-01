@@ -70,6 +70,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_input(write(verbs::PIN, form::PIN_ARGS, form::PLACED, verbs::UNPIN)),
         at_input(write(verbs::UNPIN, form::PLACED_REF, form::TYPE_OF, verbs::PIN)),
         // Its undo proposes the version before again (`Change::Restore`).
+        // CHOICE[upkeep]: the rules and the thresholds of a change are here, behind this verb; WHEN the tree is reshaped
+        // is the Coach's recipe on its own wake (old `coach_host/type_tree_upkeep.rs`, dropped), which calls it.
         write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, verbs::PROPOSE),
         at_input(VerbDecl::read(verbs::OF, form::PLACED_REF, form::TYPE_OF)),
         VerbDecl::read(verbs::TREE_READ, form::TREE_ARGS, form::TREE_SEEN),

@@ -4,7 +4,7 @@
 //!
 //! What moved out: the counts (receipts, decision wins, held-out runs) are not kept in the tree. They are
 //! attribution's rows; a proposal hands them in as [`Evidence`] and these rules judge them
-//! (`// CHOICE[split-evidence]`). A thresholds is a Setting's value, handed in.
+//! (`// CHOICE[split-evidence]`). A threshold is a Setting's value, handed in.
 
 use crate::forms::{AuthoredType, Axis, Evidence, Node, Promotion, Scope, Seed, Tree, TypeRef};
 use core_pack_api::base::fingerprint::{Id, Purpose};
