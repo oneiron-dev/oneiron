@@ -231,5 +231,4 @@ Code 1,522 lines (`src/*.rs` without the tests), tests 567 lines (`src/tests.rs`
 
 ## The fan-out: a marker keeps its occurrence (need TAG-N7)
 
-- TAG-N7 | FAULT | heavy | mended: an arming made again under a start marker (`arm_about` in flight, `arm_again` from a changed key) moved `next_due`, and Run read the marker's work from it; the row now keeps the occurrence its marker was written for (`started_for`, stored only once an arming moved `next_due`; `DueRow::started_occurrence`), cleared by every move that takes the marker away.
-- TAG-N7-2 | FAULT | medium | open: a firing that armed its own job again and then fails is fired after the back-off under the new due time's occurrence (`fail` keeps the moved `next_due`), so it can fire before the time that arming named.
+- TAG-N7 | FAULT | heavy | mended: an arming made again under a start marker (`arm_about` in flight, `arm_again` from a changed key) moved `next_due`, by which Run finds the work of the firing in flight; `armed_again` now leaves `next_due` alone under a marker and keeps the new trigger, and `finish` takes the next due time from it. A failure in between backs off and fires the same occurrence again. No field was added to the stored form.

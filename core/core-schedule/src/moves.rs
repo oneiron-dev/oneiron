@@ -259,7 +259,8 @@ pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment,
     let key = due_key_about(&job.name, about);
     let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &InForce::new(), &NO_ZONE)?;
     match find(view, &key)? {
-        // Armed again while its run is in flight (the firing arms its own job again): the run's end keeps the row.
+        // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
+        // the firing waits for a person): the run's end keeps the row, due then at the time of this arming.
         Some(found) if found.due.started_at.is_some() => {
             let Some(mut row) = found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) else { return Ok(Batch::new()) };
             found.go(arming.now, Move::Arm, State::Started)?;
@@ -359,9 +360,10 @@ pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Kno
     let found = find_armed(view, key)?;
     let floor = found.due.floor(now);
     // A one-time row is removed even when a run asked for now came before its moment (the table's row "finish"),
-    // unless it was armed again for another moment while this run was in flight: then it stays, due at that moment.
+    // unless it was armed again for another moment while this run was in flight: then it stays, due at that moment,
+    // which its trigger kept while `next_due` stayed the occurrence in flight (need TAG-N7).
     let next = if found.due.armed_again_in_flight {
-        Some(found.due.next_due)
+        found.due.trigger.first_due(floor, zone_of(&found.due.trigger, zones)?)
     } else if found.due.trigger.is_once() {
         None
     } else {
@@ -375,7 +377,6 @@ pub fn finish_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Kno
     let mut row = found.due.clone();
     row.next_due = next_due;
     row.started_at = None;
-    row.started_for = None;
     row.resume_at = None;
     row.requested_at = None;
     row.cursor = None;
@@ -392,7 +393,6 @@ pub fn stop_at_budget(view: &dyn View, key: &DueKey, now: Moment, cursor: Vec<u8
     found.go(now, Move::StopAtBudget, State::Due)?;
     let mut row = found.due.clone();
     row.started_at = None;
-    row.started_for = None;
     row.cursor = Some(cursor);
     row.resume_at = Some(found.due.floor(now));
     Ok(write(Some(&found), key, Some(&row), found.stored.place))

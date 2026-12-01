@@ -886,7 +886,7 @@ machine take its own work again on a stale row at any moment.
 
 ## The fan-out: a held firing armed again (need TAG-N7), refused work of a pack (audit M33)
 
-- run-16 | FAULT | heavy | resolved: `started_occurrence` reads the occurrence the Schedule's marker kept (`DueRow::started_occurrence`), so a firing in flight whose row is armed again stays the work it is; `tests/armed_again_under_a_marker.rs`.
+- run-16 | FAULT | heavy | resolved in the Schedule: a row armed again under its start marker keeps `next_due`, so `started_occurrence` finds the work of the firing in flight (waits, then answers), and a failed one is fired again as the same work; `tests/armed_again_under_a_marker.rs`.
 - M33 | FAULT | heavy | mended: a try of a pack's work that ends failed with a cause the core does not try again takes the queued row out of the index (`pack_try_ended`; `pack_work_left_behind` on the other machines), and the same kind and key enqueued again on the executor's machine is the ask for its next try (`enqueue_pack_work`, `asked_again`); `tests/refused_pack_work.rs`.
 - M33-2 | CONTRACT-GAP | medium | open: the ask again is made on the executor's machine only (RN-13); failed work is not taken over by an enqueue on another machine.
 - M23 | FAULT | medium | mended: `settle` kept the stronger outcome of the two copies, so an older copy put a failure back beside the try a person asked for, and under a later stamp it won the whole row; now, under one fence, the copy that knows the later try stands, and a failure or a write-off that the other copy's later try came after does not count (a cancel and a done are never lost); `tests/outcome_and_a_later_try.rs`.

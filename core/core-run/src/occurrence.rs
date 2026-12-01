@@ -38,9 +38,9 @@ pub struct StartedOccurrence {
 pub fn started_occurrence(view: &dyn View, key: &DueKey) -> Option<StartedOccurrence> {
     let row = DueRow::from_row(&view.get(&key.row_key())?)?;
     let started_at = row.started_at()?;
-    // The occurrence the marker was written for: an arming made again under the marker moves `next_due` for the
-    // next firing and leaves this one the work it is (need TAG-N7).
-    let occurrence = row.started_occurrence()?;
+    // The Schedule moves `next_due` under a start marker by no move, not by an arming made again either (need
+    // TAG-N7): it is the occurrence the marker was written for.
+    let occurrence = row.next_due();
     Some(StartedOccurrence { key: key.clone(), started_at, occurrence, work: work_of_occurrence(key, occurrence) })
 }
 

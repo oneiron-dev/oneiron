@@ -213,11 +213,6 @@ pub struct DueRow {
     /// again): the end of that run keeps the row for the new due time, where a one-time row is else removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) armed_again_in_flight: bool,
-    /// The occurrence the start marker was written for, kept apart once an arming made again under the marker
-    /// moved `next_due` (need TAG-N7): the firing in flight stays the work of that occurrence, and the later
-    /// arming stands for the next time. `None`: not started, or `next_due` is still that occurrence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) started_for: Option<Moment>,
 }
 
 fn the_vault() -> Location {
@@ -254,7 +249,6 @@ impl DueRow {
             paid: job.paid,
             about: None,
             armed_again_in_flight: false,
-            started_for: None,
         })
     }
 
@@ -274,6 +268,9 @@ impl DueRow {
     /// It keeps its key, its armer, its copy, its last finish and a run in flight: one due row,
     /// not two. A changed trigger is due at its first occurrence after the last run, so that a
     /// cadence changed while the vault was down still runs once (SC-2), whichever comes first.
+    /// Under a start marker `next_due` is not moved (need TAG-N7): it is the occurrence the firing in flight
+    /// serves, by which Run finds its work and a back-off fires it again; the new trigger gives the next due time
+    /// when that firing ends ([`crate::finish`]). One firing per row and time.
     /// TRIAL[schedule-5]: the design does not say where a job armed again counts from; built: from its last run.
     pub(crate) fn armed_again(&self, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, now: Moment, zones: &KnownZones) -> Option<DueRow> {
         let same = self.trigger == trigger
@@ -293,14 +290,13 @@ impl DueRow {
         row.paid = job.paid;
         if self.trigger != trigger {
             let zone = zone_of(&trigger, zones).ok()?;
-            // A firing in flight keeps the occurrence its marker started; the new due time is the next firing's.
-            row.started_for = self.started_occurrence();
-            row.next_due = match self.finished_at {
+            let next_due = match self.finished_at {
                 Some(last) => trigger.first_due_after_run(last, zone),
                 None => trigger.first_due(now, zone),
             }?;
             row.trigger = trigger;
             if row.started_at.is_none() {
+                row.next_due = next_due;
                 row.failures = 0;
                 row.resume_at = None;
             }
@@ -327,11 +323,6 @@ impl DueRow {
     }
     pub fn started_at(&self) -> Option<Moment> {
         self.started_at
-    }
-    /// The occurrence the firing in flight serves: the one the row was due for when its start marker was written,
-    /// whatever an arming made again since did to `next_due` (need TAG-N7). `None`: no start marker.
-    pub fn started_occurrence(&self) -> Option<Moment> {
-        self.started_at.map(|_| self.started_for.unwrap_or(self.next_due))
     }
     pub fn finished_at(&self) -> Option<Moment> {
         self.finished_at
@@ -408,7 +399,6 @@ impl DueRow {
     /// One more failure: counted, and due later by the back-off (SC-9).
     pub(crate) fn failed_once(&mut self, floor: Moment) {
         self.started_at = None;
-        self.started_for = None;
         self.requested_at = None;
         self.failures = self.failures.saturating_add(1);
         if let Some(retry) = &mut self.retry {
@@ -438,7 +428,6 @@ impl DueRow {
         let mut row = self.clone();
         row.next_due = next_due;
         row.started_at = None;
-        row.started_for = None;
         row.resume_at = None;
         row.requested_at = None;
         row.cursor = None;

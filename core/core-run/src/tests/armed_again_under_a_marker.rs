@@ -74,3 +74,39 @@ fn a_firing_in_flight_is_found_when_a_changed_cadence_moves_the_rows_next_due_ti
     assert_eq!((started[0].occurrence, started[0].work), (first.occurrence, claimed.work));
     assert_eq!(answer_for_started(&a.view(), &started[0]).map_err(|r| r.word), Ok(ScheduleAnswer::Wait));
 }
+
+/// The held firing FAILS (a job that may be taken again) after its row was armed again: the Schedule backs off and
+/// fires the same occurrence again as the next try of the same work, not before its time as the later arming's;
+/// once that try is done, the later arming fires as new work.
+#[test]
+fn a_failed_firing_whose_row_was_armed_again_is_retried_as_itself_before_the_later_arming_fires() {
+    let mut a = Bench::a();
+    let job = JobDecl::new(Name::new("tag.pay"), When::PerArming).at_its_subject().may_be_taken_again();
+    let turn = RowKey::new(Name::new("tag.turn"), b"one".to_vec());
+    let key = core_schedule::due_key_about(&job.name, &turn);
+    let copy = a.copy.storage;
+    let arming = |now: u64| Arming { now: Moment(now), place: place(), this_copy: copy, armed_by: None };
+    let later = 100_000_000;
+    a.apply(core_schedule::arm_about(&a.view(), &job, &turn, Moment(100), &arming(0)), 0);
+    let first = due_now(&a, 100).remove(0);
+    let claimed = claim_due_and_start(&a.view(), &a.here(100), &first, &job, &MachinePart::default(), due_start(ma()), true).unwrap();
+    a.apply(Ok(claimed.batch), 100);
+    a.apply(core_schedule::arm_about(&a.view(), &job, &turn, Moment(later), &arming(110)), 110);
+    let holder = worker(ma(), "boot 1");
+    let failed = EndHow::Failed { cause: Name::new("test.timeout") };
+    let (answer, batch) = close_and_answer(&a.view(), &a.here(120), a.tr(claimed.try_id).reference(), &holder, failed, &key, None).unwrap();
+    assert_eq!(answer, ScheduleAnswer::Fail);
+    a.apply(Ok(batch), 120);
+    let again = (121..later).step_by(1_000).find_map(|t| due_now(&a, t).pop().map(|item| (t, item))).expect("the back-off fires it again, long before the later arming");
+    assert_eq!((again.1.occurrence, work_of_due(&again.1)), (Moment(100), claimed.work), "the same occurrence, the same work");
+    let second = claim_due_and_start(&a.view(), &a.here(again.0), &again.1, &job, &MachinePart::default(), due_start(ma()), true).unwrap();
+    a.apply(Ok(second.batch), again.0);
+    assert_eq!((second.work, a.tr(second.try_id).number()), (claimed.work, 2));
+    let (answer, batch) = close_and_answer(&a.view(), &a.here(again.0 + 1), a.tr(second.try_id).reference(), &holder, EndHow::Done, &key, None).unwrap();
+    assert_eq!(answer, ScheduleAnswer::Finish);
+    a.apply(Ok(batch), again.0 + 1);
+    assert!(due_now(&a, later - 1).is_empty(), "SC-8: the later arming does not fire before its time");
+    let next = due_now(&a, later).remove(0);
+    assert_eq!(next.occurrence, Moment(later));
+    assert_ne!(work_of_due(&next), claimed.work);
+}
