@@ -505,10 +505,8 @@ fn a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_is_refused_by_th
     let turn = turn_at(&mut vault, "t1", None, WORDS, home());
     let claim = RowKey::new(TABLE_CLAIM, turn.key.clone());
     let edge = RowKey::new(TABLE_EDGE, turn.key.clone());
-    for named in [turn.clone(), claim.clone(), edge.clone()] {
-        let refusal = refused(vault.owner_answer(verbs::FORGET, &ForgetArgs { turn: named.clone() }, home()));
-        assert!(!refusal.word.as_str().starts_with("tag."), "the Gate's own refusal for {}: {refusal:?}", named.table);
-    }
+    let gates_words: Vec<String> = [turn.clone(), claim.clone(), edge.clone()].iter().map(|named| refused(vault.owner_answer(verbs::FORGET, &ForgetArgs { turn: named.clone() }, home())).word.to_string()).collect();
+    assert_eq!(gates_words, vec!["gate.not_your_table"; 3], "the Gate's own word for a delete of an entity, a put of a claim and a put of an edge");
     let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
     assert!(stored.contains(&turn), "the entity stands");
     assert!(!stored.contains(&claim) && !stored.contains(&edge), "no claim and no edge was written");

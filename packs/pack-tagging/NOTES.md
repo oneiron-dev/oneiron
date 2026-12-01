@@ -1,9 +1,9 @@
-# pack-tagging: notes of the first build
+# pack-tagging: notes (a first build, then a mend run after a second reading)
 
-Three numbers, on the builders' machine: `cargo check -p pack-tagging` after a one-line edit 0.36 to 0.87 s (twelve
-runs of `tools/crate_seconds.sh` in four sets of three; the last set, with a load of 40 on the machine, 0.79 to
-0.87 s; the quietest set 0.36 to 0.52 s); `cargo test -p pack-tagging` 2.5 to 10.3 s, build and run together (27
-tests; the run alone 0.9 to 5.8 s); 2,779 lines of Rust, 1,686 of code and 1,093 of tests.
+Three numbers, on the builders' machine, after the mend run (`tools/crate_seconds.sh pack-tagging`, one run with
+other builders at work): `cargo check -p pack-tagging` after a one-line edit 0.60 s (the first build measured 0.36
+to 0.87 s over twelve runs); `cargo test -p pack-tagging` 7.66 s, build and run together (33 tests; the run alone 2
+to 11 s); 3,060 lines of Rust, 1,757 of code and 1,303 of tests.
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
@@ -13,28 +13,38 @@ with the identity of what made it. Design: the pack design "Pack tagging", chapt
 | # | Sentence (short) | Result | Test |
 | --- | --- | --- | --- |
 | 1 | `tag.turn` writes one observation whose envelope names the input's hash, the model and the label map; `tag.read` returns it; a second `tag.turn` leaves one row | PASSED | `tag_turn_on_one_turn_writes_one_observation_...` |
-| 2 | a turn in a place that is on is armed in the commit that follows the write and observed after a tick, with no ask; off: nothing is armed; switching on arms through `tag.remark` | PASSED WITH THE OWNER'S ROW "reversible work never asks" written at set-up; without that row NOT PASSED: need G10 (the firing waits for the Owner at its call of `model.tag`, because a pack that calls another pack's verb starts at "always ask"). After the switch-on the turn is armed at the next run of `tag.remark`, one cadence later (request TAG-N3). `tag.on` is read at the vault, not at a project (request TAG-N4) | `a_turn_written_in_a_place_that_is_on_has_tag_pay_armed_...` |
+| 2 | a turn in a place that is on is armed in the commit that follows the write and observed after a tick, with no ask; off: nothing is armed; switching on arms through `tag.remark` | PASSED WITH THE OWNER'S ROW "reversible work never asks" written at set-up; without that row NOT PASSED: need G10 (the firing waits for the Owner at its call of `model.tag`). "Armed in the commit that follows the write" is proved as the lead ruled it: the commit of the entry that hears, at the first tick after the write. The write's own commit arms nothing; after ONE tick the turn is armed and not yet read; every commit of the pack in that tick is `tag.mark`. After the switch-on the turn is armed at the next run of `tag.remark`, one cadence later (request TAG-N3). `tag.on` is read at the vault, not at a project (request TAG-N4) | `a_turn_written_in_a_place_that_is_on_is_armed_by_the_commit_of_the_entry_that_hears_at_the_first_tick_after_the_write_with_no_other_commit_of_the_pack_between_...` |
 | 3 | close, reopen, tick: a turn armed before the close is paid once; a turn paid twice has one row | PASSED (the tagger's calls are counted at the stand-in, before and after the reopen) | `after_a_close_a_reopen_and_a_tick_...` |
 | 4 | edit the turn: stale until the next pay; after `tag.again_after` later turns it is armed once more; the first reading did not wait | PASSED, and this is what it proves under the way round of request TAG-N7: (a) a turn that was READ and is then edited is stale at once, is armed by the entry that hears, and is current after the next pay; two later turns arm it once more for a second reading. (b) A turn that still WAITS when it is edited (or when its later turns arrive) is NOT armed again: its row is written again, and the firing already on its way reads the turn as it is then (`a_turn_edited_while_it_still_waits_for_its_reading_is_read_from_its_new_text_and_nothing_stays_armed`). (c) Where that firing was HELD for a person and runs again after the edit, it is refused at `model.tag` (its request changed), nothing of the earlier text is saved, and the turn is read at the next run of `tag.remark`, up to one cadence later (`a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent`). So "until the next pay" is at once in (a) and (b), and up to `tag.remark.every` in (c), until the core's fault is mended | `edit_the_turn_and_tag_read_answers_stale_...` and the two named |
-| 5 | a reader who may not read the turn, or the earlier talk the tagger was shown, gets nothing from `tag.read` and `tag.status` | PASSED, with one reading stated: a turn that is only armed was shown no talk yet, so a reader of that turn sees it in `tag.status`; its observation, once made from talk he may not read, he does not get | `a_reader_who_may_not_read_the_turn_...` |
-| 6 | erase the turn or an earlier turn the tagger was shown: the observation is gone in the erase's own commit; a job that fires for a gone turn ends with no row | PASSED (the pack's body is switched off for the erase; one tick applies the confirmed erase, and no row of the pack stands after it) | `erase_the_turn_or_an_earlier_turn_...` |
-| 7 | no tagger here: the turn stays armed with a later due time, the firing ends in `tag.no_tagger_here`; a span outside the text or a label over the bound ends in `tag.output_refused`, nothing saved | PASSED (one refusal in the three seconds after the firing, the next after the wait) | `with_no_tagger_on_this_machine_...` |
-| 8a | a paid tag offer whose hold is refused inside `model.tag`: no observation, nothing spent, the turn stays armed | NOT PASSED as written: the pack `model` has not landed on this branch, so "nothing is spent" cannot be seen. Proved against the stand-in that refuses with `model.unpaid`: no observation, the turn stays armed, the firing ends in `tag.tagger_refused` | `with_a_tag_offer_whose_hold_is_refused_inside_model_tag_...` |
-| 8b | a batch of this pack that names a claim, an entity or an edge is refused by the Gate; it deletes only its own rows | PASSED | `a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_...` |
+| 5 | a reader who may not read the turn, or the earlier talk the tagger was shown, gets nothing from `tag.read` and `tag.status` | PASSED, with its control: the second reader sees in `tag.status` exactly the two armed turns of his own place, and `tag.read` answers him exactly the observation of the turn that follows nothing; of the turns he may not read, and of the observation made from talk he may not read, he gets nothing. One reading stated: a turn that is only armed was shown no talk yet, so a reader of that turn sees it in `tag.status` | `a_reader_who_may_not_read_the_turn_...` |
+| 6 | erase the turn or an earlier turn the tagger was shown: the observation is gone in the erase's own commit; a job that fires for a gone turn ends with no row | PASSED WHERE NO READING WAITS FOR A PERSON (the Owner's row of sentence 2): the body is switched off, one tick applies the confirmed erase, and no observation stands after it, current or replaced, of the erased turn or of the turn that was shown it; the one row of the pack left is `tag.current` of that later turn, a key whose record is gone. The last clause, on receipts: the core drops an arming with the row it is about, so no firing runs for a turn erased before its firing; a firing that already waited for the Owner runs after his yes for a turn that is gone and ends done, with no row written and none removed. NOT PASSED under the default asking policy while a reading waits: request TAG-N8 (the Gate's row of the held call of `model.tag` keeps the request with the turn's words past the erase, and the call is run after the yes) | `erase_the_turn_or_an_earlier_turn_...` |
+| 7 | no tagger here: the turn stays armed with a later due time, the firing ends in `tag.no_tagger_here`; a span outside the text or a label over the bound ends in `tag.output_refused`, nothing saved | PASSED. The label over the bound is proved in an act of its own: a new vault, the tagger's FIRST answer for the turn, the tagger asked once, the refusal names `BadLabel` and `tag.label.max_bytes = 64`. The span outside the text names `BadOffsets` | `with_no_tagger_on_this_machine_...` |
+| 8a | a paid tag offer whose hold is refused inside `model.tag`: no observation, nothing spent, the turn stays armed | NOT PASSED: MW-1 (the pack `model` serves no paid offer until the core answers a paid request inside the act), and that pack is not in this tree. Proved against the stand-in that refuses with `model.unpaid`: no observation, the turn stays armed, the firing ends in `tag.tagger_refused` | `with_a_tag_offer_whose_hold_is_refused_inside_model_tag_...` |
+| 8b | a batch of this pack that names a claim, an entity or an edge is refused by the Gate; it deletes only its own rows | PASSED (the Gate's word for each of the three is `gate.not_your_table`) | `a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_...` |
 
 The four every pack owes: installed and used with no step by hand but the Owner's one row of sentence 2 (test 2);
 close, reopen and tick (test 3); a second reader, in the same place without the power and in another place with it
 (test 5); an erase with the body switched off, proved by a scan of every stored row (test 6).
 
-Also proved: a reading under the default asking policy
+Also proved, in `tests/tagging/gate.rs`: a reading under the default asking policy
 (`with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_then_saved_once`); a turn edited while
-its reading waits (`a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent`); an archived turn
-(`a_turn_the_owner_archived_owes_nothing_...`); the old readable rule
-(`an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted`); a pack that hears `tag.observation` is told of it and reads it through `tag.read` with the heard key
-(`another_pack_that_hears_tag_observation_is_told_of_it_...`, with the stand-in pack `listener`); held tags of an
-import (`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call`); a changed tagger
-(`tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_...`); and ten tests of the pure parts in
-`src/tests.rs`, four of them properties.
+its reading waits (`a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent`); an
+archived turn (`a_turn_the_owner_archived_owes_nothing_...`); the old readable rule
+(`an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted`); a pack that hears `tag.observation`
+is told of it and reads it through `tag.read` with the heard key (`another_pack_that_hears_tag_observation_...`,
+with the stand-in pack `listener`); held tags of an import, landed while the turn is owed
+(`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call`); a changed tagger
+(`tag_remark_arms_a_turn_whose_observation_was_made_by_another_tagger_...`).
+
+The rules a second reading asked for, in `tests/tagging/rules.rs` (each failed before its mend):
+- `tag_remark_changes_nothing_of_a_turn_whose_firing_waits_for_a_person_and_after_his_yes_the_turn_is_paid_once`
+- `tag_remark_counts_a_turn_that_waits_and_passes_over_a_turn_with_nothing_to_read_until_it_is_written_again`
+- `a_firing_of_tag_pay_that_finds_no_armed_row_writes_no_row_and_removes_none`
+- `held_tags_are_refused_for_a_turn_that_is_not_owed_a_reading_and_never_replace_a_taggers_observation`
+- `held_tags_are_written_by_the_actor_the_gate_judged_and_tag_remark_does_not_count_them_as_a_reading_of_the_tagger_they_name`
+- `a_later_turn_whose_observation_went_with_an_erase_of_earlier_talk_is_armed_in_the_pass_that_hears_the_erase`
+
+And ten tests of the pure parts in `src/tests.rs`, four of them properties (the label bound among them).
 
 ## The rows
 
@@ -44,10 +54,17 @@ import (`held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call
   messages and every turn and message the tagger was shown, at the highest level among them. A record cannot be
   replaced: a new observation is a new record of the saving act, and the one it replaces is ARCHIVED in the same
   batch (request TAG-N6 asks for a replace).
-- `tag.current`: a plain row of the pack's own for each turn, with the observation's own sources: the key of the
-  current observation's record, nothing else.
+- `tag.current`: a plain row of the pack's own for each turn, WRITTEN FROM ITS TURN ALONE: the key of the current
+  observation's record, nothing else. A reader of the turn can be given this key; the record keeps its own readers
+  (every source). It was written from every source of the observation until the mend run: an erase of earlier talk
+  then took it, Memory lets no row be made again at an erased key, and such a turn could never be tagged again.
 - `tag.armed`: a plain row of the pack's own for each turn that waits for a reading (the row an arming of `tag.pay`
   is about): the reading, the moment, the keys of the later turns of a second reading. Written from its turn.
+- `tag.empty`: a plain row of the pack's own, a key and no body, for a turn that was read and shows no text:
+  `tag.remark` passes such a turn over, and the row goes when the turn is written again, or with the turn.
+- The brief's `CHOICE[TAG-5]` ("no table of what is owed") is NOT HELD as written: `tag.armed` is the row an arming
+  is about (Schedule's arming needs one), and `tag.current` exists because a derived record cannot be replaced
+  (request TAG-N6; it goes when that lands). All three tables hold keys, states and moments only.
 
 ## The old lines each piece stands for
 
@@ -94,9 +111,8 @@ NOT carried, each with its reason:
   its declaration's pin.
 - The surprise of a new observation beside the old one, the links to entities, merge evidence, the index from an
   entity to the turns that mention it, `tagging/save/lane.rs`: the pack `entity-resolution`'s, as the brief says.
-- The receipt words `tag.saved` and `tag.stale` of the brief: not declared. A body cannot yet name the word an
-  applied act ends in (the core's `Answer::ending_in` is announced, not landed): `save` is the one place to add
-  `tag.saved`; `tag.read` says stale in its answer.
+- The receipt word `tag.stale` is set on a `tag.read` that answered at least one stale observation; `tag.saved` on
+  every done act that saved one (`tag.turn`, a firing of `tag.pay`). Both are asserted on receipts.
 - The old freshness also said "a retag is pending" beside "stale"; here `tag.read` says stale, and whether the turn
   waits for a reading is `tag.status` (one more call for a reader who wants both).
 - The old read doors served a mention only while its own message reads; here the whole observation is withheld
@@ -104,25 +120,44 @@ NOT carried, each with its reason:
 - The old "shadow" mode (check an answer and save nothing, to try a new tagger) is not carried: no key of the brief
   names it.
 - `tag.remark` reads the row of every turn its Grant shows in one run (keys and fields, no text) before it arms
-  `tag.remark.turns_per_run` of them: the old sweep was paged. A cursor of the job would page it.
+  `tag.remark.turns_per_run` of them: the old sweep read 4,096 rows a pass from a kept cursor. NOT PAGED: the read of
+  rows takes no key to start after, and a job keeps no cursor; named for the lead, no request filed in this run.
+- `tag.remark` does not ask whether an observation is still current against the turn's text and window (the second
+  reading's first light line): an observation made stale by an EDIT of earlier talk in its window stays stale until
+  the turn itself, the label map or the tagger changes. Not mended: the answer needs the window of every turn read
+  at every run, which waits for the paged sweep.
+- Held tags, "still queued": the old code refused held tags once the worker held the marker's lease. A body cannot
+  see whether a firing runs or waits, so the rule kept is: the turn's row stands and no tagger's observation does.
+- Not declared, as before: `tag.pay.retry` (request TAG-N1), `tag.register.turns` (nothing reads it); `tag.on` is
+  offered at the vault and a machine, not at a project (request TAG-N4). `tag.remark` declares its undo as not
+  stated where the brief says one-way (a one-way job would ask at every run): the lead rules.
+- The undo pairs of the brief (`tag.pay` and `tag.turn` undone by `tag.forget`, `tag.forget` by `tag.turn`) take back
+  no model call, and forgotten held tags do not come back by `tag.turn`: for the lead, once a tag offer can be paid.
 - `tag.pay.retry`: not declared (request TAG-N1). `tag.status` lists what is armed; why a try failed is in the
   refusal of the firing (need G15).
-- After an earlier turn is erased, a later turn that was shown it loses its observation in the erase and is armed
-  again by the next run of `tag.remark`, not at once (the pack is not told of the erase of its own row).
+- After talk is erased or deleted, the turns left with no observation are armed by the entry that hears the erase,
+  in the same pass (FIX 11314 of the old `tagging/tags.rs`), within `tag.remark.turns_per_run`. A pack that was
+  switched off during the erase is told of it with the next change it hears.
 - On a vault with two machines the entry that hears runs on the home machine only; another machine with a tagger
   arms its turns at its own run of `tag.remark` (the guide's mistake 17; need G13).
 
-## Two things the tests found about a firing that runs again
+## What the tests found about a firing that runs again, and what the pack does about it
 
 - A try that is taken again after a refusal is the same act: its nested call of `model.tag` is handed the answer
-  kept from the first try (request TAG-N2). So a tagger answer the check refused would repeat for good; `tag.remark`
-  arms a waiting turn afresh, which is a new act that asks the tagger again.
+  kept from the first try (request TAG-N2). So a tagger answer the check refused repeats at every try.
 - An act that waited for a person and runs again with ANOTHER request (the turn was edited meanwhile) is refused at
   `model.tag` by the Gate (`gate.call_id_reused`), so the tags of the earlier text are never saved under the
-  fingerprint of the new text: the old rule "an answer settles against the text it tagged" holds, by the Gate. The
-  turn stays armed and is read at the next run of `tag.remark`. The entry that hears does NOT arm a turn again while
-  it waits (it writes its row only): arming a row again while its firing is held left the job unable to fire for
-  that row at all (request TAG-N7).
+  fingerprint of the new text: the old rule "an answer settles against the text it tagged" holds, by the Gate.
+- Arming a row again while its firing is held for a person leaves the job unable to fire for that row for good
+  (request TAG-N7). So NO entry of the pack arms a turn whose row stands: the entry that hears writes the row again
+  and arms nothing; `tag.remark` counts such a turn in its answer (`Marked.waiting`) and leaves it alone.
+- THE COST, until TAG-N2 and TAG-N7 are mended in the core: a turn in one of the two states above (a refused
+  answer; a reading edited while it waited) stays armed and is not read by the job again. A person's `tag.turn` reads
+  it (a new act, which asks the tagger again); `tag.forget` drops its row, and the next run of `tag.remark` arms it.
+- A limit that stays: after `tag.turn` or `tag.forget` took the row of a turn whose firing still waits for a person,
+  the turn has no row, so a later change of it is armed, at the same key. The pack cannot see a waiting firing.
+- A firing that finds no armed row (the row went while the firing waited) writes no row and removes none. The call
+  of `model.tag` the Owner said yes to is the core's to run: the tagger is asked once by it all the same.
 
 ## Stand-ins of the tests, and what they answer as
 
@@ -136,8 +171,17 @@ NOT carried, each with its reason:
 - `model`: answers `model.tag` and `model.offers` in the forms the pack `model` published (`CallAsked`,
   `CallAnswered`, `OffersAsked`, `OffersShown`), declared as that pack declares them (a write of reversible work that
   is one way; a read), and refuses with its words `model.no_offer` and `model.unpaid`. The JSON of the tag slot's
-  request and answer is the old tagger wire's. NOT DONE: the comparison of one request and one answer byte for byte
-  with the pack `model` as a dev-dependency (the guide's mistake 15): that pack has not landed on this branch.
+  request and answer is the old tagger wire's.
+  CHECKED IN THE MEND RUN, field by field, against that pack's names file at its commit 1d3e86e4 (`src/slot.rs`
+  against its parts 1, 2 and 6). Three things differed and were mended: `CallAsked` had no last field `voice`;
+  `Part` had no ninth variant `ImageMask`; the pack bound the tag slot by the purpose `extraction`, where that pack
+  says `tag` (bound by default to the role `extraction_encoder`; `extraction` is not the tag slot). The same:
+  `Bind`, `Message`, `Role`, `ReasoningKind`, `ImageContent`, `ToolSpec`, `Finish`, `CallKind`, `OfferAble`,
+  `Locality`, `PaidBy`, the heads of `CallAnswered` and `OffersShown`. `Usage` is spelt here as two arrays of three
+  numbers where that pack names six fields: the same bytes. The tag slot's own JSON (`TAG-SLOT.md`) is not in that
+  names file ("JSON text"): nothing to compare.
+  NOT DONE: the comparison of one request and one answer byte for byte with the pack `model` as a dev-dependency
+  (the guide's mistake 15), and the stand-in's removal: `packs/pack-model-routing/` does not stand in this tree.
 
 ## What stays after an erase, and why
 
@@ -147,14 +191,23 @@ turn. An erase of any source takes them in the erase's own commit, with the body
 every stored row, over a turn that also had a REPLACED observation (an archived earlier record goes with the same
 erase, because it names the same turn). No row of this pack holds a word of a turn: offsets, labels of the tagger,
 confidences, fingerprints, keys and moments. A write answers a key, a state and a count.
+What stays after an erase of EARLIER talk: the row `tag.current` of each later turn that was shown it (a key of a
+record that is gone; it goes with its own turn). The turn is read again in the pass that hears the erase.
 What stays WITHOUT an erase: every replaced observation, archived, until a source of it is erased (TAG-N6).
 Not this pack's: the answer of `model.tag` that the Gate keeps for a repeat of the call holds the tagger's spans and
-labels (no text) and outlives the erase (need G115, the pack `model`'s).
+labels (no text) and outlives the erase (need G115, the pack `model`'s). And, measured in the mend run under the
+default asking policy: while a reading waits for a person, the Gate's row of the held call (`gate.held`) holds the
+request with the turn's words; an erase of the turn and of its message leaves that row, and the call is run after
+the yes (request TAG-N8). After the yes no stored row holds the words.
 
 ## The names others lean on
 
 `tag.observation` (the kind three packs hear: a Record of Memory's), `tag.read`, `tag.status`, `tag.turn`,
 `tag.forget`, with their forms in `src/forms.rs` (postcard, fields and variants in the order of that file).
+Changed by the mend run: `tag.turn` with held tags is refused `tag.held_not_owed` unless the turn waits for a
+reading and holds no observation a tagger made; `Envelope.model` of held tags is the caller's word (who landed them
+is the record's writer); `Marked` (the answer of `tag.mark` and `tag.remark`) has a last field `waiting`; receipts
+end in `tag.saved` and `tag.stale`; the tag slot is bound by the purpose `tag`.
 `tag.read` and `tag.status` act at the place the call's FRAME names; `tag.read` takes a turn's key or the key of an
 observation as it was heard, and answers the label map and the relation map in force. The label map names NAME
 labels only and ships empty, as the old default did. The hearer's exact call is in the test stand-in `listener`.
