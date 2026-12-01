@@ -643,6 +643,25 @@ mod tests {
     }
 
     #[test]
+    fn fix_8026_no_count_of_frames_ends_a_run() {
+        let mut receiver = receiver();
+        for _ in 0..10_000 {
+            let frame = GuestFrame::StoreBytes {
+                start: false,
+                frame: vec![1],
+            };
+            assert!(matches!(
+                receiver.receive(frame),
+                Ok(ReceiverStep::Output { .. })
+            ));
+        }
+        assert!(matches!(
+            receiver.receive(GuestFrame::Finish { status: 0 }),
+            Ok(ReceiverStep::Finished(_))
+        ));
+    }
+
+    #[test]
     fn a_chunk_or_an_end_outside_an_open_file_is_refused() {
         assert_eq!(
             receiver().receive(GuestFrame::WriteChunk { bytes: vec![1] }),

@@ -141,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn fix_8013_an_abandoned_guest_ends_as_abandoned_even_with_an_answer() {
+    fn an_abandoned_guest_ends_as_abandoned_even_with_an_answer() {
         assert_eq!(
             container_run_end(Ok(exit(0)), true, false),
             ContainerRunEnd::Abandoned

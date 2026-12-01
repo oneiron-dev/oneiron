@@ -75,7 +75,8 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   a figure, so it is the receipt's, not a meter of this crate). A file's frames are found by an index (the old code
   scanned the files for each frame). NEW ceiling: 64 MiB held for one step.
 - `interpreter_pin` | `AR/quickjs.rs` 1-60 (60) | `check_interpreter_bytes(&[u8]) -> Result<(), &str>`,
-  `check_readiness_probe(done, observation: &str, output_files: usize) -> Result<(), &str>`, the probe's constants |
+  `check_readiness_probe(done, observation: &str, output_files: usize) -> Result<(), String>` (a failure names what
+  the probe saw, FIX 7262), the probe's constants |
   NOT KEPT: the SHA-256 pin (hashing is the core's one place, a1: the caller compares the core's fingerprint with the
   pin); running the probe (it needs the engine); the probe's script still names the old host's imports
   (`vault.search`, `sandbox.fs.read_file`, ...): the spine names the port's imports there, with `code-mode`.
@@ -100,9 +101,9 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
 
 ## Numbers (on the builders' machine)
 
-- Lines of Rust: code 1,490 (doc comments included), tests 1,280, in 11 files. The old lines these modules stand
+- Lines of Rust: code 1,493 (doc comments included), tests 1,306, in 11 files. The old lines these modules stand
   for: about 1,785.
 - `cargo check -p pack-sandbox-runner`: 3.2 s cold (with `serde_json` and the contract below it).
 - `cargo check -p pack-sandbox-runner` after a one-line edit: 0.17 s; `cargo test -p pack-sandbox-runner` after one:
-  0.62 s (`tools/crate_seconds.sh`, median of 3). 47 unit tests.
+  0.62 s (`tools/crate_seconds.sh`, median of 3). 49 unit tests.
 - Outside crate: `serde_json` (the guest protocol's encoding, as the old code had it), from the workspace.

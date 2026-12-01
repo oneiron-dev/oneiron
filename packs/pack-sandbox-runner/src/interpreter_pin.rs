@@ -31,17 +31,20 @@ pub fn check_interpreter_bytes(bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The probe passed: the step finished, answered exactly [`READINESS_PROBE_ANSWER`] and wrote no file.
+/// The probe passed: the step finished, answered exactly [`READINESS_PROBE_ANSWER`] and wrote no file. A failure
+/// names what the probe saw (FIX 7262).
 ///
 /// # Errors
-/// `interpreter readiness probe failed`.
+/// `interpreter readiness probe failed: done <bool>, observation <text>, <n> outputs`.
 pub fn check_readiness_probe(
     done: bool,
     observation: &str,
     output_files: usize,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     if !done || observation != READINESS_PROBE_ANSWER || output_files != 0 {
-        return Err("interpreter readiness probe failed");
+        return Err(format!(
+            "interpreter readiness probe failed: done {done}, observation {observation}, {output_files} outputs"
+        ));
     }
     Ok(())
 }
@@ -68,18 +71,25 @@ mod tests {
             check_readiness_probe(true, READINESS_PROBE_ANSWER, 0),
             Ok(())
         );
-        let refused = Err("interpreter readiness probe failed");
-        assert_eq!(
-            check_readiness_probe(false, READINESS_PROBE_ANSWER, 0),
-            refused
-        );
-        assert_eq!(
-            check_readiness_probe(true, READINESS_PROBE_ANSWER, 1),
-            refused
-        );
+        assert!(check_readiness_probe(false, READINESS_PROBE_ANSWER, 0).is_err());
+        assert!(check_readiness_probe(true, READINESS_PROBE_ANSWER, 1).is_err());
         // A clock that is not the caller's shows in the answer.
         let own_clock = READINESS_PROBE_ANSWER.replace("1700000000000", "1700000000001");
-        assert_eq!(check_readiness_probe(true, &own_clock, 0), refused);
+        assert!(check_readiness_probe(true, &own_clock, 0).is_err());
         assert!(READINESS_PROBE_ANSWER.contains(&READINESS_PROBE_CLOCK_MS.to_string()));
+    }
+
+    #[test]
+    fn fix_7262_a_failed_probe_names_what_it_saw() {
+        let refused = check_readiness_probe(true, r#"{"sum":42,"clean":false}"#, 2).unwrap_err();
+        assert_eq!(
+            refused,
+            r#"interpreter readiness probe failed: done true, observation {"sum":42,"clean":false}, 2 outputs"#
+        );
+        // A `fetch` the host installs is accepted only when it cannot be reconfigured by the guest.
+        assert!(
+            READINESS_PROBE_SCRIPT
+                .contains("!Object.getOwnPropertyDescriptor(globalThis, 'fetch').configurable")
+        );
     }
 }
