@@ -3,4 +3,7 @@
 //! with the spine.
 
 pub mod diverged_copy_ask;
+pub mod pact_terms;
+pub mod person_link;
+pub mod received_place;
 pub mod unsend;
