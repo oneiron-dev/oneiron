@@ -125,6 +125,8 @@ with `fastrand`; nothing here calls it.
 - `LF/path_policy.rs` 95-271: the stored policy, its revision, and the archive's landing.
 - `SH/advertise.rs` 365-383: resolving what is published (reads; G3).
 - `SH/door_window.rs` 169-420: the window's service and the scan (the host's and Secret's).
-- `crates/oneiron/src/origin/export.rs` 97-375: eligibility of a revision, its files, the publication (`code.read`,
-  rows).
+- `crates/oneiron/src/origin/export.rs` 97-375: eligibility of a revision (only a finished, verified commit), its
+  files and the publication (`code.read`, rows). Its rules for the spine: a revision with no file map is refused, a
+  file of another repository is refused, a path twice is refused, a file with no mode takes the default mode; an
+  author erased before the seal holds the export (FIX 7348); a mapped revision keeps its stored commit (FIX 5020).
 - `crates/oneiron/src/origin/conflict_tree.rs` 29-141: reading, pinning, publishing.
