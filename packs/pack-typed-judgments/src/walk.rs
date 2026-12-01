@@ -157,7 +157,8 @@ pub fn walk(list: &[Rung], question: &DecisionQuestion, policy: &Policy, reader:
     let Some(mut at) = (0..list.len()).find(|&i| reader.takes(list[i], question)) else {
         return abstain(AbstainWhy::NoRungFits, StopCause::Done, Reasoning::NotNeeded, pins);
     };
-    let mut next_read = Some(reader.read(list[at], question));
+    // No read starts once the work time is spent, the first one included (old `runner.rs` `read`).
+    let mut next_read = Some(if reader.may_start() { reader.read(list[at], question) } else { Read::NotStarted });
     let mut prior: Option<RungAnswer> = None;
     let mut answered = None;
     let mut band_hit = false;

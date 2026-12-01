@@ -152,11 +152,13 @@ pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_byt
         }
         // The old bound stands on the wire's f32 scores too: nothing is divided back to one. One f32 score is within
         // 6e-8 of its value, so a true distribution of up to 16 labels always sums inside `DISTRIBUTION_TOLERANCE`.
+        // A readout that is not a distribution of its width is a failed read, not an abstention: the old label read
+        // failed the call on it (old `read.rs`, "malformed decision read"), and no rung above was asked.
         return match read_distribution(&question.contract, &candidates, &readout, false) {
             Some((answer, chance, _)) if question.contract.accepts(&answer) => {
                 Read::Answer(RungAnswer { answer, chance_permille: Some(chance), pin, think_more_permille: None, ask_up_permille: None })
             }
-            _ => abstained(pin),
+            _ => Read::Errored { pin: Some(pin) },
         };
     }
     let mut scores: Vec<Option<f32>> = vec![None; candidates.len()];
@@ -212,6 +214,9 @@ pub struct RuleRow {
 
 /// The rule rung: the standing row of the question's name, version and input answers; a question it does not know,
 /// or a revoked row, abstains. A row binds no image: an answer found in an image (a box, a point) is never a rule's.
+/// A standing row whose answer its question's contract does not accept, or whose chance is over one, is a failed
+/// read, not an abstention and not a chance cut to fit: the old walk checked every provider's answer and failed the
+/// call on one that was not valid (old `ladder/mod.rs` `take`, `answer.validate(question)?`).
 pub fn read_rules(rules: &[RuleRow], question: &DecisionQuestion, about: core_pack_api::base::fingerprint::Id) -> Read {
     let found = rules
         .iter()
@@ -220,14 +225,15 @@ pub fn read_rules(rules: &[RuleRow], question: &DecisionQuestion, about: core_pa
         .filter(|r| !r.revoked);
     let pin = |revision: u32| ProviderPin { rung: Rung::Rule, model: crate::rungs::RULE.to_string(), version: revision.to_string() };
     match found {
-        Some(row) if question.contract.accepts(&row.answer) => Read::Answer(RungAnswer {
+        Some(row) if question.contract.accepts(&row.answer) && row.answer != DecisionAnswer::Abstain && row.chance_permille <= 1000 => Read::Answer(RungAnswer {
             answer: row.answer.clone(),
-            chance_permille: Some(row.chance_permille.min(1000)),
+            chance_permille: Some(row.chance_permille),
             pin: pin(row.revision),
             think_more_permille: None,
             ask_up_permille: None,
         }),
-        _ => abstained(pin(0)),
+        Some(row) => Read::Errored { pin: Some(pin(row.revision)) },
+        None => abstained(pin(0)),
     }
 }
 

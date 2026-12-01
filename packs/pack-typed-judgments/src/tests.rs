@@ -44,6 +44,8 @@ struct Script {
     reads: VecDeque<Read>,
     asked: Vec<Rung>,
     time_left: bool,
+    /// The work time is spent once this many reads went out.
+    spent_after: usize,
 }
 
 impl Reader for Script {
@@ -55,7 +57,7 @@ impl Reader for Script {
         self.reads.pop_front().expect("a scripted read")
     }
     fn may_start(&self) -> bool {
-        self.time_left
+        self.time_left && self.asked.len() < self.spent_after
     }
 }
 
@@ -67,7 +69,7 @@ fn policy() -> Policy {
 const LIST: [Rung; 5] = [Rung::Rule, Rung::Head, Rung::DecisionWire, Rung::LabelRead, Rung::Large];
 
 fn script(seated: &[Rung], reads: Vec<Read>) -> Script {
-    Script { seated: seated.to_vec(), reads: reads.into(), asked: Vec::new(), time_left: true }
+    Script { seated: seated.to_vec(), reads: reads.into(), asked: Vec::new(), time_left: true, spent_after: usize::MAX }
 }
 
 #[test]
@@ -146,10 +148,43 @@ fn a_rungs_error_with_time_left_ends_the_walk_as_refused_and_no_rung_above_is_re
     let mut s = script(&[Rung::Head, Rung::Large], vec![first, Read::Errored { pin: None }]);
     let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
     assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::RungRefused)));
-    // With the work time spent, the same failure is the cut.
-    let mut late = Script { time_left: false, ..script(&[Rung::DecisionWire, Rung::Large], vec![failed()]) };
+    // A failure that comes back once the work time is spent is the cut, and its pin stays.
+    let mut late = Script { spent_after: 1, ..script(&[Rung::DecisionWire, Rung::Large], vec![failed()]) };
     let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut late);
-    assert_eq!((w.abstained, w.stop), (Some(AbstainWhy::Late), StopCause::Deadline));
+    assert_eq!((w.abstained, w.stop, w.pins.len()), (Some(AbstainWhy::Late), StopCause::Deadline, 1));
+}
+
+/// Old `runner.rs` `read`: no read starts once the work time is spent, the first one included.
+#[test]
+fn no_read_starts_once_the_work_time_is_spent_the_first_included() {
+    let mut s = Script { time_left: false, ..script(&[Rung::DecisionWire, Rung::Large], vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 990)]) };
+    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
+    assert!(s.asked.is_empty(), "nothing went out: {:?}", s.asked);
+    assert_eq!((w.answer, w.abstained, w.stop), (DecisionAnswer::Abstain, Some(AbstainWhy::Late), StopCause::Deadline));
+    assert!(w.pins.is_empty());
+}
+
+/// Old `read.rs` ("malformed decision read") and old `ladder/mod.rs` `take` (`answer.validate(question)?`): a label
+/// read that is no distribution, and a rule row whose answer its contract does not accept or whose chance is over
+/// one, are failed reads that end the walk, not abstentions that pass the question on.
+#[test]
+fn a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_abstentions() {
+    let q = question(AnswerContract::Choice { options: options(2) });
+    let scored = CallAnswered { parts: vec![Part::Score { index: 0, score: 0.5 }, Part::Score { index: 1, score: 0.4 }], finish: Finish::Stop, usage: None, served: served() };
+    let read = read_scores(&q, &[], 256, DecisionBand::default(), Rung::LabelRead, &scored);
+    assert!(matches!(&read, Read::Errored { pin: Some(pin) } if pin.rung == Rung::LabelRead), "{read:?}");
+    let mut s = script(&[Rung::LabelRead, Rung::Large], vec![read, said(Rung::Large, DecisionAnswer::Choice("option-0".into()), 990)]);
+    let w = walk(&LIST, &q, &policy(), &mut s);
+    assert_eq!((s.asked.clone(), w.abstained), (vec![Rung::LabelRead], Some(AbstainWhy::RungRefused)));
+    let noul = question(AnswerContract::Noul);
+    let about = Id::of(T, &[b"input"]);
+    let row = |answer: DecisionAnswer, chance: u16| RuleRow { question: noul.name.clone(), version: noul.version, about, answer, chance_permille: chance, revision: 3, revoked: false };
+    assert!(matches!(read_rules(&[row(DecisionAnswer::Noul(true), 900)], &noul, about), Read::Answer(a) if a.chance_permille == Some(900)));
+    for bad in [row(DecisionAnswer::Choice("no such option".into()), 900), row(DecisionAnswer::Noul(true), 1001)] {
+        assert!(matches!(read_rules(&[bad], &noul, about), Read::Errored { pin: Some(pin) } if pin.version == "3"));
+    }
+    let unknown = read_rules(&[], &noul, about);
+    assert!(matches!(unknown, Read::Answer(a) if a.answer == DecisionAnswer::Abstain), "a question it does not know still abstains");
 }
 
 #[test]
@@ -328,18 +363,15 @@ fn a_label_read_is_a_distribution_its_first_label_wins_a_tie_and_a_level_stands_
 }
 
 /// Old `read.rs` `DISTRIBUTION_TOLERANCE`: a label read's scores sum to one within 1e-6 and are not divided back to
-/// one. The wire's f32 scores hold it: 0.3 and 0.7 as f32 answer; a sum 1e-5 off answers nothing.
+/// one. The wire's f32 scores hold it: 0.3 and 0.7 as f32 answer; a sum 1e-5 off is a malformed read, which fails.
 #[test]
-fn a_label_reads_scores_off_one_by_more_than_the_old_tolerance_answer_nothing() {
+fn a_label_reads_scores_off_one_by_more_than_the_old_tolerance_are_a_failed_read() {
     let q = question(AnswerContract::Choice { options: options(2) });
     let scored = |a: f32, b: f32| CallAnswered { parts: vec![Part::Score { index: 0, score: a }, Part::Score { index: 1, score: b }], finish: Finish::Stop, usage: None, served: served() };
-    let read = |a, b| match read_scores(&q, &[], 256, DecisionBand::default(), Rung::LabelRead, &scored(a, b)) {
-        Read::Answer(r) => (r.answer, r.chance_permille),
-        other => panic!("an answer or an abstention: {other:?}"),
-    };
-    assert_eq!(read(0.3, 0.7), (DecisionAnswer::Choice("option-1".into()), Some(700)));
-    assert_eq!(read(0.3, 0.70001), (DecisionAnswer::Abstain, None), "1e-5 over one is not a distribution");
-    assert_eq!(read(0.3, 0.69999), (DecisionAnswer::Abstain, None), "1e-5 under one is not a distribution");
+    let read = |a, b| read_scores(&q, &[], 256, DecisionBand::default(), Rung::LabelRead, &scored(a, b));
+    assert!(matches!(read(0.3, 0.7), Read::Answer(r) if (r.answer.clone(), r.chance_permille) == (DecisionAnswer::Choice("option-1".into()), Some(700))));
+    assert!(matches!(read(0.3, 0.70001), Read::Errored { .. }), "1e-5 over one is not a distribution");
+    assert!(matches!(read(0.3, 0.69999), Read::Errored { .. }), "1e-5 under one is not a distribution");
 }
 
 fn noul_q() -> DecisionQuestion {
@@ -515,7 +547,7 @@ proptest! {
         band_enforced in any::<bool>(),
         time_left in any::<bool>(),
     ) {
-        let mut s = Script { seated: seated.clone(), reads: reads.clone().into(), asked: Vec::new(), time_left };
+        let mut s = Script { seated: seated.clone(), reads: reads.clone().into(), asked: Vec::new(), time_left, spent_after: usize::MAX };
         // A script that runs dry answers an abstention.
         s.reads.extend(std::iter::repeat_n(said(Rung::Large, DecisionAnswer::Abstain, 0), 6));
         let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { one_way, band_enforced, ..policy() }, &mut s);
