@@ -65,3 +65,7 @@ Each test below proves the same promise at the door that hands to a port, with a
   its declaration, the field that said it at the claim is gone.
 - core-line `the_tables_have_no_faults_and_name_every_invariant_they_keep`: the table of a hold has eight rows; a hold
   that was given back is no end: the same act run again takes its hold again (choice C75).
+- core-decls `each_class_and_effect_is_named_once_under_its_prefix`: Check-in's list holds 14 classes; the 14th is the
+  class of an entry only the core calls (need G2).
+- core-gate `the_steps_run_in_the_designs_order`: the tick has the step "hear" before "due": a pack that hears has its
+  job armed when a change waits to be told (need G2).

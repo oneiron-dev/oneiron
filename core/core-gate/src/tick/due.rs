@@ -684,9 +684,16 @@ fn fire(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl, act
             }
         });
     }
-    // A pack's job: its body is called by the job's name, as an act.
-    let (req, origin) = firing_call(gate, item, job, act, work);
-    let (answer, asked) = crate::call::run_step(gate, req, origin, pass.times);
+    // A pack's job: its body is called by the job's name, as an act. The job that hears is handed its stretch.
+    let (answer, asked) = if job.hears() {
+        match super::hear::fire(gate, pass, item, job, &owner, work) {
+            Some(fired) => fired,
+            None => return nothing_asked(Fired::Ended(EndHow::Done)),
+        }
+    } else {
+        let (req, origin) = firing_call(gate, item, job, act, work);
+        crate::call::run_step(gate, req, origin, pass.times)
+    };
     let fired = match answer {
         CallAnswer::Done { receipt, .. } => {
             pass.receipt(receipt);

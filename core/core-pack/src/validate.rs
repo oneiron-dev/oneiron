@@ -140,6 +140,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         seen.once("job", &job.name)?;
         job.check()?;
     }
+    check_hearing(decl)?;
     for hook in &decl.hooks {
         if !under_own(&prefixes, &hook.name) {
             return not_own("hook", &hook.name);
@@ -220,6 +221,29 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         ));
     }
     Ok(())
+}
+
+/// Need G2: a pack declares at most ONE job that hears, only when it lists a kind it hears, and the verb of that
+/// job's name is an entry only the core calls (it fills no port and hears no outcome), so no caller's input reaches
+/// it. A verb of the class for entries only the core calls is such an entry, whatever it is for.
+fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
+    let bad = |why: String| Err(Refusal::new(words::HEARING_ENTRY, format!("the pack {}: {why}", decl.name)));
+    if let Some(open) = decl.verbs.iter().find(|v| matches!(&v.access, core_pack_api::Access::Write { class, .. } if *class == core_decls::checkin::classes::STANDING_GRANT_WORK) && v.callers != Callers::CoreOnly) {
+        return bad(format!("the verb {} is of the class of an entry only the core calls and may be called by others", open.name));
+    }
+    let mut hearing = decl.jobs.iter().filter(|job| job.hears());
+    let Some(job) = hearing.next() else { return Ok(()) };
+    if let Some(second) = hearing.next() {
+        return bad(format!("the jobs {} and {} both hear; one job is handed every kind the pack hears", job.name, second.name));
+    }
+    if decl.hears.is_empty() {
+        return bad(format!("the job {} hears, and the pack lists no kind it hears", job.name));
+    }
+    match decl.verbs.iter().find(|v| v.name == job.name) {
+        Some(v) if v.callers == Callers::CoreOnly && v.fills.is_none() && !decl.verbs.iter().any(|o| o.on_outcome.as_ref() == Some(&v.name)) => Ok(()),
+        Some(v) => bad(format!("the verb {} is the entry that hears: it is an entry only the core calls, fills no port and hears no outcome", v.name)),
+        None => bad(format!("the job {} hears and no verb of that name is its entry", job.name)),
+    }
 }
 
 /// Card T12: the entry that hears a verb's outcome outside is a verb of this same pack that only the core calls, so

@@ -28,6 +28,10 @@ pub const KIND_HELD: Name = Name::new("gate.held");
 pub const TABLE_WAITING: Name = Name::new("gate.waiting");
 pub const KIND_WAITING: Name = Name::new("gate.waiting");
 /// What was observed of an act and is no part of what replays (card T13): its hooks' notes; keyed by the call.
+/// The told marks of the packs that hear (need G2): one row per pack and row told, naming the act that wrote the
+/// version told. They travel with the vault's rows, so that every machine knows what a pack was told.
+pub const TABLE_HEARD: Name = Name::new("gate.heard");
+pub const KIND_HEARD: Name = Name::new("gate.heard");
 pub const TABLE_MEASUREMENT: Name = Name::new("gate.measurement");
 pub const KIND_MEASUREMENT: Name = Name::new("gate.measurement");
 /// Keys of calls already made: call id -> the digest of the request and the kept answer (GA-3).
@@ -71,6 +75,7 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
             .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),
         KindDecl::new(KIND_INTENT, TABLE_INTENT, Shape::Table),
+        KindDecl::new(KIND_HEARD, TABLE_HEARD, Shape::Table),
         KindDecl::new(KIND_READ_LEFT, TABLE_READ_LEFT, Shape::Table)
             .stays_on_one_machine("that a read left is a record of the machine it left from; nothing sends from it (card T12)"),
         KindDecl::new(KIND_LOCAL, TABLE_LOCAL, Shape::Table)

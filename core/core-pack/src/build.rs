@@ -56,6 +56,8 @@ pub struct Tables {
     pub requests: BTreeMap<Name, RequestTable>,
     /// The declarations that went in, in name order.
     pub pins: Vec<Pin>,
+    /// For the Gate's tick (need G2): the kinds each pack hears, by pack; a pack that hears nothing is not here.
+    pub hears: BTreeMap<Name, Vec<Name>>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -298,6 +300,7 @@ struct TablesBuilder {
     purposes: BTreeMap<Name, (Name, ())>,
     requests: BTreeMap<Name, RequestTable>,
     pins: Vec<Pin>,
+    hears: BTreeMap<Name, Vec<Name>>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
     /// Values for keys, checked against the table of keys at the end.
@@ -353,6 +356,7 @@ impl TablesBuilder {
             purposes: BTreeMap::new(),
             requests: BTreeMap::new(),
             pins: Vec::new(),
+            hears: BTreeMap::new(),
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
@@ -381,6 +385,7 @@ impl TablesBuilder {
             purposes: keep(&t.purposes, without),
             requests: t.requests.iter().filter(|(n, _)| *n != without).map(|(n, r)| (n.clone(), r.clone())).collect(),
             pins: t.pins.iter().filter(|p| &p.name != without).cloned().collect(),
+            hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             references: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
@@ -513,6 +518,9 @@ impl TablesBuilder {
         }
         for k in &decl.hears {
             self.references.push((owner.clone(), "kind", k.clone()));
+        }
+        if !decl.hears.is_empty() {
+            self.hears.insert(owner.clone(), decl.hears.clone());
         }
         // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
         // this build waits for it.
@@ -663,6 +671,7 @@ impl TablesBuilder {
             purposes: register("purpose", self.purposes),
             requests: self.requests,
             pins,
+            hears: self.hears,
             role_presets,
             waiting,
             core_powers_without_verb,

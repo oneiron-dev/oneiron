@@ -225,6 +225,12 @@ fn land(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>) ->
     land_with_outcomes(gate, plan, times, request).map(|(done, _)| done)
 }
 
+/// The basis the next commit of `call` that ends in `end` stamps its rows with (the id of its receipt): for a row
+/// the Gate writes in that same commit that names the commit's own rows (a told mark, need G2).
+pub(crate) fn basis_of_next(gate: &Gate, call: &crate::types::CallId, end: ReceiptEnd) -> Id {
+    receipt::receipt_id(&gate.store.snapshot(), &gate.machine, call, end).0
+}
+
 fn land_with_outcomes(
     gate: &mut Gate,
     plan: CommitPlan,
