@@ -1,8 +1,8 @@
 # The model routing pack: notes of the first build
 
 ## The three numbers (measured on the builders' machine, under load 44 to 76 on 30 threads)
-- Lines of Rust: 4,831, of them 3,071 of code and 1,760 of tests (the spine about 1,940 of code; the nine pure modules
-  about 1,130 of code and 855 of tests at the foot of their files; about 900 of tests in `src/tests.rs` and `tests/`). The
+- Lines of Rust: 4,865, of them 3,071 of code and 1,794 of tests (the spine about 1,940 of code; the nine pure modules
+  about 1,130 of code and 855 of tests at the foot of their files; about 940 of tests in `src/tests.rs` and `tests/`). The
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.55, 0.68, 0.77 s (three runs).
 - `cargo test -p pack-model-routing` after a one-line edit, build and run: 6.7 and 6.8 s, measured at 97 tests; there are 99 now
