@@ -441,6 +441,7 @@ content: the receiver indexes what arrives, in the arriving commit).
 
 - **replica-23** (`reach.rs`, `Removal::seal`). Memory gives no move for a redaction that arrives as a row ("nobody asked"),
   so Replica still seals what was derived here with Memory's public lineage type: the last copy of Memory's rules here.
+  CLOSED in the fan-out: `receive` calls Memory's `redaction_arrived`; `Removal::seal` and `reach::redaction_reach` are gone.
 - **replica-24** (`holding.rs`, `Follows::since`). "Recent N months" slides with a clock the sender does not read (rule 3).
   Built: a start moment the machine says, and says again to move it.
 - **replica-25** (`holding.rs`, `follows_written_by_its_machine`). A row has no signature (replica-10), so "written by that

@@ -80,6 +80,8 @@ mod receive_door_tests;
 #[cfg(test)]
 mod receive_beside_tests;
 #[cfg(test)]
+mod receive_redaction_tests;
+#[cfg(test)]
 mod receive_vector_tests;
 #[cfg(test)]
 mod delete_marks_tests;

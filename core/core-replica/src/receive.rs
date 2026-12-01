@@ -21,14 +21,14 @@ use crate::copies::pending::Pending;
 use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
 use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
 use crate::merge::{AnyMark, MergeRule, Merged, merge_rows, rule_for};
-use crate::reach::{Removal, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here, redaction_reach};
+use crate::reach::{Removal, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here};
 use crate::unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit};
 use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE, WORK_INDEX_ARRIVAL, words};
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_MARK};
-use core_memory::{Lineage, Mark, SealCause};
-use core_memory::{Body, WayIn, index, index_arrived, lineage_key, seal_arrival};
+use core_memory::{Lineage, Mark, MarkLanding};
+use core_memory::{Body, WayIn, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
 use core_rows::memory::KIND_LINEAGE;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place};
@@ -458,17 +458,18 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     {
         taken.then.push(Then::ConfirmErase { asked: conf.asked, machine: conf.machine });
     }
-    // A redaction that lands seals what was derived HERE from the redacted row (R5, ME-13): the
-    // sender's own seals do not name rows derived on this machine.
-    if landed
-        && c.key.table == TABLE_MARK
-        && let (Some(marked), Some(AnyMark::Memory(Mark::Redacted { .. }))) = (crate::unit::marked_by(&c.key), AnyMark::read(&c.row, &c.key.table))
+    // A redaction that arrives seals what was derived HERE from the redacted row, by Memory's own
+    // move (R5, ME-13): the sender's seals do not name rows derived on this machine. Also where a
+    // stronger mark stands here and the redaction mark does not land (a delete does not follow
+    // lineage). An exact repeat of the mark held is not asked again.
+    if c.key.table == TABLE_MARK
+        && held.as_ref() != Some(&c.row)
+        && matches!(AnyMark::read(&c.row, &c.key.table), Some(AnyMark::Memory(Mark::Redacted { .. })))
     {
-        let mut removal = Removal::new(view);
-        for d in redaction_reach(view, &marked) {
-            removal.seal(&d, SealCause::SourceRedacted);
+        match redaction_arrived(view, &c.key, &c.row, MarkLanding::ByCaller) {
+            Ok(arrived) => taken.batch = taken.batch.and(arrived.batch),
+            Err(r) => return refuse(r.word, r.why),
         }
-        taken.batch = taken.batch.and(removal.finish());
     }
     let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;
