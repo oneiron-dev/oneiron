@@ -4,7 +4,7 @@
 use super::catalogue::{Catalogue, cooldown_key, no_role};
 use super::{Act, bounded_name, encode, read, unreadable};
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, CallAsked, CallKind, Cooldown, Failure, FailureClass, Offer, PaidBy, Route, SlotAnswer, SlotRequest, Unable, bounds};
+use crate::forms::{AttemptAnswered, AttemptAsked, CallAsked, CallKind, Cooldown, Failure, FailureClass, Finish, Offer, Terminal, PaidBy, Route, SlotAnswer, SlotRequest, Unable, bounds, wire_params};
 use crate::quote::{self, AtMost};
 use crate::token_ratio::{self, TokenRatio};
 use crate::{cache_usage, kinds, port, verbs, words};
@@ -72,11 +72,13 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         Some(codec) => {
             let route = Route { provider: provider.name.clone(), codec: codec.clone(), host: provider.host.clone(), base_path: provider.base_path.clone(), login: provider.login };
             let AttemptAsked { kind, call, .. } = asked.clone();
-            let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params: call.params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline };
+            let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params: wire_params(&call.params, locality).unwrap_or_default(), provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline };
             match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), None) {
                 PortAnswer::Answered(bytes) => match postcard::from_bytes::<SlotAnswer>(&bytes) {
                     Ok(SlotAnswer::Served { parts, .. }) if parts.len() > bounds::PARTS => failed(FailureClass::ServerError, "the answer has more parts than the bound"),
                     Ok(SlotAnswer::Failed(failure)) => SlotAnswer::Failed(bounded(failure)),
+                    // A reason of the provider's own never reads as one the engine wrote, whatever the filler did.
+                    Ok(SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::Other { name }, usage, model_answered } }) => SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::of_provider(&name), usage, model_answered } },
                     Ok(served) => served,
                     Err(_) => failed(FailureClass::ServerError, "the filler's answer does not read as the port's form"),
                 },

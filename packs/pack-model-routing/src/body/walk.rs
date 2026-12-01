@@ -9,8 +9,8 @@
 use super::catalogue::no_role;
 use super::{Act, bounded_name, encode, read};
 use crate::call_deadline::{CallDeadline, Wait};
-use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, ChooseAsked, FailureClass, Locality, PaidBy, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
-use crate::{declaration::defaults, keys, model_facts, schema_fit, verbs, words};
+use crate::forms::{AfterFailure, AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, PaidBy, PassedOver, ServedBy, SlotAnswer, Unable, bounds};
+use crate::{cooldown, declaration::defaults, keys, model_facts, schema_fit, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActInput, Answer, InnerCall};
@@ -29,6 +29,9 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
     }
     if let Some(selector) = ROUTE_SELECTORS.iter().find(|selector| call.params.contains_key(**selector)) {
         return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {selector} would choose the model or the route: the role's binding does ({})", keys::ROLES)));
+    }
+    if crate::forms::wire_params(&call.params, Locality::ThirdParty).is_none() {
+        return Err(Refusal::new(FailureClass::InvalidRequest.word(), format!("the parameter {} is not a JSON array of parameter names", crate::forms::OWN_SERVER_ONLY_PARAM)));
     }
     Ok(())
 }
@@ -57,6 +60,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let free_offers_when_unpaid = act.body.text(act.cx, &keys::WHEN_UNPAID) == defaults::WHEN_UNPAID_FREE_OFFERS;
     let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS).max(1);
     let (mut passed, mut line_refused) = (binding.unable.clone(), false);
+    let mut met = Met::default();
     for name in &binding.able {
         let Some(offer) = catalogue.offers.get(name) else { continue };
         let pass = |passed: &mut Vec<PassedOver>, why: Unable| passed.push(PassedOver { offer: name.clone(), why });
@@ -79,7 +83,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 // that ran again): whether it was served is not known, so nothing is sent again.
                 InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "an attempt of this call was made before and its answer is not at hand: nothing is sent again")),
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_COOLING => {
-                    pass(&mut passed, Unable::Cooling { until: act.cx.at, why: crate::forms::CooldownWhy::RateWindow });
+                    pass(&mut passed, Unable::Cooling { until: act.cx.at, why: CooldownWhy::RateWindow });
                     break;
                 }
                 // A refusal of the pack's own (the offer is not bound, the quote is too small) is the caller's to read.
@@ -107,6 +111,12 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 }
                 SlotAnswer::Failed(failure) => match failure.class.after() {
                     AfterFailure::HandOn => {
+                        // The rest this failure starts, as the attempt's own row has it (but for the jitter): an
+                        // offer refused for a limit in this very call is parked like one that rested before it.
+                        if let Some(rest) = cooldown::after_failure(name, catalogue.cooldowns.get(name), &failure, act.cx.at, &act.limit_bounds(), &act.health_bounds(), 0) {
+                            met.rests.insert(name.clone(), (rest.until, rest.why));
+                        }
+                        met.last = Some(failure.class);
                         pass(&mut passed, Unable::Failed(failure.class));
                         break;
                     }
@@ -116,25 +126,54 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
             }
         }
     }
-    Err(none_served(act, &deadline, &passed))
+    Err(none_served(act, &deadline, &passed, &met))
 }
 
-/// Why no offer served: every one rests (with when the first is back), the line held nothing, or none is there.
-fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver]) -> Refusal {
-    let resting: Vec<Moment> = passed.iter().filter_map(|passed| if let Unable::Cooling { until, .. } = passed.why { Some(until) } else { None }).collect();
+/// What a walk met beside the offers it passed: the rests its own failures started, and the class of its last one.
+#[derive(Default)]
+struct Met {
+    rests: BTreeMap<String, (Moment, CooldownWhy)>,
+    last: Option<FailureClass>,
+}
+
+/// The end of a call no offer served (old `models/walk.rs`: `route_refused_only`, `parked`, `outage`, `limited`;
+/// `ladder/call_deadline.rs`: `ended`). In this order: every offer met was refused for its route, which a client may
+/// try again; the line held nothing; every offer that could serve rests, by an outage (the provider's own failure)
+/// or by a limit (when the first is back, or a timeout when the caller's deadline is sooner); else the last failure.
+fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], met: &Met) -> Refusal {
     let tried: Vec<String> = passed.iter().take(8).map(|passed| format!("{}: {:?}", passed.offer, passed.why)).collect();
+    let route_refused = |why: &Unable| why == &Unable::Failed(FailureClass::RouteRefused);
+    if !passed.is_empty() && passed.iter().all(|passed| route_refused(&passed.why)) {
+        return Refusal::new(FailureClass::RouteRefused.word(), "no route of the role's offers is admitted here: the call was not sent, and may be tried again");
+    }
     if passed.iter().any(|passed| passed.why == Unable::Unpaid) {
         return Refusal::new(words::UNPAID, format!("the payer's line did not hold the quote of a paid offer, and no other offer served ({})", tried.join("; ")));
     }
-    if !resting.is_empty() && resting.len() == passed.len() {
+    // An offer is parked when it rested before the call, or was refused in it and rests since. One the call could
+    // not use at all (its route, the catalogue, the caller's own list) counts as neither; one that failed another
+    // way means not every offer is parked.
+    let rest_of = |passed: &PassedOver| match &passed.why {
+        Unable::Cooling { until, why } => Some((*until, *why)),
+        Unable::Failed(_) => met.rests.get(&passed.offer).copied(),
+        _ => None,
+    };
+    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired);
+    let rests: Vec<(Moment, CooldownWhy)> = passed.iter().filter_map(rest_of).collect();
+    if !rests.is_empty() && passed.iter().all(|passed| rest_of(passed).is_some() || neither(&passed.why)) {
+        if rests.iter().all(|(_, why)| *why == CooldownWhy::Unhealthy) {
+            return Refusal::new(met.last.unwrap_or(FailureClass::ServerError).word(), "every offer of the role rests after its provider failed: an outage, not a limit");
+        }
         let retry_after = act.body.count(act.cx, &keys::UNAVAILABLE_RETRY_AFTER_SECS);
-        return match deadline.wait_for(act.cx.at, resting.iter().min().copied(), retry_after) {
+        return match deadline.wait_for(act.cx.at, rests.iter().map(|(until, _)| *until).min(), retry_after) {
             Wait::Until(back) => Refusal::new(words::ALL_COOLING, format!("every offer of the role rests; the first is back at {} ms", back.0)),
             Wait::TryAgainAfterSecs(secs) => Refusal::new(words::ALL_COOLING, format!("every offer of the role rests; try again after {secs} s")),
             Wait::Expired => Refusal::new(FailureClass::Timeout.word(), "every offer of the role rests past the call's deadline"),
         };
     }
-    Refusal::new(words::NO_OFFER, format!("no offer of the role served ({})", tried.join("; ")))
+    match met.last {
+        Some(class) => Refusal::new(class.word(), format!("no offer of the role served; the last one failed ({})", tried.join("; "))),
+        None => Refusal::new(words::NO_OFFER, format!("no offer of the role can serve here ({})", tried.join("; "))),
+    }
 }
 
 /// `model.choose`: one typed question, asked of the role `choose`: task and model descriptions in, one model and

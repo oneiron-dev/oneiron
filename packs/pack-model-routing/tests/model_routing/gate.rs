@@ -134,6 +134,29 @@ fn invalid_request_ends_the_call_with_no_second_attempt_and_auth_and_empty_hand_
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "nothing was sent again");
 }
 
+fn route_refused(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    fails_with(FailureClass::RouteRefused)
+}
+
+// The end of a call no offer served, as the old walk ended it (and the intent of the old pull request 8206).
+#[test]
+fn when_every_offer_was_refused_for_a_limit_the_call_ends_with_model_all_cooling_and_when_every_route_was_refused_it_ends_as_a_route_refusal_that_may_be_tried_again() {
+    // Both offers are refused for a limit in this very call: they are parked, and the caller is told so.
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", rate_limited)]);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, words::ALL_COOLING, "{refusal}");
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1));
+    // One refused for a limit and one that failed another way: not every offer is parked, the last failure ends it.
+    let mut vault = vault_with(&[offered("filler-a", rate_limited), offered("filler-b", auth)]);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, FailureClass::Auth.word(), "{refusal}");
+    // Every offer refused for its route: one status a client may try again, and no rest is kept.
+    let mut vault = vault_with(&[offered("filler-a", route_refused), offered("filler-b", route_refused)]);
+    let refusal = refused(vault.owner_answer(verbs::GENERATE, &chat(), home()));
+    assert_eq!(refusal.word, FailureClass::RouteRefused.word(), "{refusal}");
+    assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "a refused route starts no rest");
+}
+
 fn asks_a_title() -> CallAsked {
     CallAsked { schema: Some("{\"type\": \"object\", \"required\": [\"title\"]}".to_string()), ..chat() }
 }

@@ -201,6 +201,22 @@ pub struct SlotRequest {
     pub deadline: Option<Moment>,
 }
 
+/// The parameter that names, as a JSON array of names, the parameters only a model on the owner's own server or on
+/// this device is sent (an answer cap, sampling). It never reaches a filler itself.
+pub const OWN_SERVER_ONLY_PARAM: &str = "own_server_only";
+
+/// The parameters a filler is sent for an offer of this locality (old `LlmRequest::wire_params`): the call's
+/// parameters less [`OWN_SERVER_ONLY_PARAM`], and, for a third party's offer, less those it names. `None` when that
+/// parameter is not a JSON array of names: the request itself is wrong.
+pub fn wire_params(params: &BTreeMap<String, String>, locality: Locality) -> Option<BTreeMap<String, String>> {
+    let own_server_only: Vec<String> = match params.get(OWN_SERVER_ONLY_PARAM) {
+        None => Vec::new(),
+        Some(names) => serde_json::from_str(names).ok()?,
+    };
+    let hosted = locality == Locality::ThirdParty;
+    Some(params.iter().filter(|(name, _)| name.as_str() != OWN_SERVER_ONLY_PARAM && !(hosted && own_server_only.contains(name))).map(|(name, value)| (name.clone(), value.clone())).collect())
+}
+
 /// Why the model stopped (old `FinishReason`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Finish {
@@ -213,6 +229,15 @@ pub enum Finish {
     Other { name: String },
     /// The stream ended with two terminals that disagree.
     Incomplete,
+}
+
+impl Finish {
+    /// A provider's own reason, by its name (old `provider_finish_reason`): a name that begins with `fallback:` or
+    /// `authored:` is the engine's own to write, so a provider's is marked as the provider's.
+    pub fn of_provider(name: &str) -> Finish {
+        let reserved = name.starts_with("fallback:") || name.starts_with("authored:");
+        Finish::Other { name: if reserved { format!("provider:{name}") } else { name.to_string() } }
+    }
 }
 
 /// The tokens a call read (old `LlmInputUsage`). The cached tokens are lines of their own: they have their own price.
@@ -249,6 +274,16 @@ pub struct Terminal {
 }
 
 /// The closed list of failure classes a filler answers. The walk holds the one rule for each ([`FailureClass::after`]).
+///
+/// How the old engine's errors (old `crates/oneiron-model/src/llm/error.rs`) fall into it, for a filler that ports an
+/// old transport: rate limited -> `RateLimited` (with `retry_after_secs`, `resets_at`); quota spent -> `QuotaSpent`
+/// (with `spent`); server error, an unexpected frame, a stream that ended with an error -> `ServerError`; timeout ->
+/// `Timeout`; a transport fault before the send -> `NotSent`; one after the send, and a cut stream -> `CutAfterSend`;
+/// kept on the device, a world's route not admitted -> `RouteRefused`; auth -> `Auth`; a signed-out seat ->
+/// `SeatSignedOut`; an empty response -> `Empty`; an invalid request, with or without its detail ->
+/// `InvalidRequest`; a context window exceeded -> `ContextExceeded`; filtered content -> `ContentFiltered`; an
+/// unsupported capability -> `Unsupported`. A health rest, hours and a denied budget were the old walk's and the
+/// old admission's own: no filler answers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FailureClass {
     RateLimited,

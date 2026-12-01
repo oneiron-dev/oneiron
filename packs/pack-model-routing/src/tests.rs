@@ -99,6 +99,14 @@ fn only_a_failure_of_the_request_itself_ends_a_call_and_a_cut_after_the_send_is_
     assert!(declaration().words.error_words.iter().filter(|word| word.as_str().starts_with("model.failure.")).count() == 14);
 }
 
+/// The rule of the old `provider_finish_reason`.
+#[test]
+fn a_providers_finish_reason_never_reads_as_one_the_engine_wrote() {
+    assert_eq!(Finish::of_provider("pause_turn"), Finish::Other { name: "pause_turn".to_string() });
+    assert_eq!(Finish::of_provider("fallback:x"), Finish::Other { name: "provider:fallback:x".to_string() });
+    assert_eq!(Finish::of_provider("authored:y"), Finish::Other { name: "provider:authored:y".to_string() });
+}
+
 fn part() -> impl Strategy<Value = Part> {
     let text = "[a-z ]{0,12}";
     prop_oneof![
@@ -146,6 +154,27 @@ proptest! {
         for event in events {
             let read: StreamEvent = postcard::from_bytes(&postcard::to_allocvec(&event).expect("plain data")).expect("it reads back");
             prop_assert_eq!(read, event);
+        }
+    }
+
+    /// The rule of the old `LlmRequest::wire_params`: the marker never reaches a wire, a third party is sent none of
+    /// the parameters it names, an own server and this device are sent them all, and a marker that is no array of
+    /// names makes the request itself wrong.
+    #[test]
+    fn a_parameter_named_own_server_only_reaches_no_third_party_and_the_marker_reaches_no_wire(names in proptest::collection::btree_set("[a-e]", 0..5), marked in proptest::collection::btree_set("[a-e]", 0..5)) {
+        use crate::forms::{Locality, OWN_SERVER_ONLY_PARAM, wire_params};
+        let mut params: BTreeMap<String, String> = names.iter().map(|name| (name.clone(), "1".to_string())).collect();
+        let list: Vec<String> = marked.iter().map(|name| format!("\"{name}\"")).collect();
+        params.insert(OWN_SERVER_ONLY_PARAM.to_string(), format!("[{}]", list.join(", ")));
+        let hosted = wire_params(&params, Locality::ThirdParty).expect("the marker is an array of names");
+        prop_assert_eq!(hosted.keys().cloned().collect::<BTreeSet<_>>(), names.difference(&marked).cloned().collect::<BTreeSet<_>>());
+        for locality in [Locality::OwnServer, Locality::OnDevice] {
+            let own = wire_params(&params, locality).expect("the marker is an array of names");
+            prop_assert_eq!(own.keys().cloned().collect::<BTreeSet<_>>(), names.clone());
+        }
+        for wrong in ["\"a\"", "[1]", "{}", "not json"] {
+            params.insert(OWN_SERVER_ONLY_PARAM.to_string(), wrong.to_string());
+            prop_assert!(wire_params(&params, Locality::OwnServer).is_none(), "{} is no array of names", wrong);
         }
     }
 
