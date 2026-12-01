@@ -1,0 +1,206 @@
+//! The **model routing** pack: which offer serves a call to a model.
+//!
+//! The one decision it hides: the binding of a role to offers (an offer is a model at a place), the order they are
+//! tried in, and when one rests. The protocol, the weights, the hold on a line, the key and the check of a route are
+//! not its own: a filler of the port [`port::SLOT`] speaks to a model, and the core judges every act.
+//!
+//! A host adds the pack with two calls: [`declaration`] (data) and [`body`] (the compiled body).
+//!
+//! Where to look: [`kinds`], [`verbs`], [`keys`], [`port`] and [`words`] are every name the pack declares;
+//! `forms.rs` is every form other packs read (the port's first); `declaration.rs` the declaration item by item;
+//! `body/` the verbs; the other modules are pure rules, values in and values out.
+
+mod body;
+mod declaration;
+pub mod forms;
+
+
+
+
+
+
+
+
+
+
+
+#[cfg(test)]
+mod tests;
+
+pub use body::ModelBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("model");
+
+/// The compiled body of the pack.
+pub fn body() -> ModelBody {
+    ModelBody::new()
+}
+
+/// Its kinds of row. Each is a table of the pack's own and holds no content of people.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A provider: the pack that fills the port for it, the kept login it uses, its limits, the codec of each kind.
+    pub const PROVIDER: Name = Name::new("model.provider");
+    /// A model's facts: what it takes and gives, its prices, its descriptions, its scores, the day it retires.
+    pub const MODEL: Name = Name::new("model.model");
+    /// An offer: a model at a provider, the provider's own name for it, the kinds of call, how it is paid.
+    pub const OFFER: Name = Name::new("model.offer");
+    /// What a filler serves on one machine now. "On this machine" is derived from it.
+    pub const HERE: Name = Name::new("model.here");
+    /// A named set: for each role an ordered list of offers.
+    pub const SEASON: Name = Name::new("model.season");
+    /// An offer resting on one machine: until when, why, how many strikes.
+    pub const COOLDOWN: Name = Name::new("model.cooldown");
+}
+
+/// Its verbs. The power a caller needs is the verb's own name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// Read: the offers that can serve a role here for this caller, and for each that cannot, why.
+    pub const OFFERS: Name = Name::new("model.offers");
+    /// One typed question: task and model descriptions in, one model and its effort out.
+    pub const CHOOSE: Name = Name::new("model.choose");
+    /// The kinds of call: bind, then walk. Input [`crate::forms::CallAsked`], output [`crate::forms::CallAnswered`].
+    pub const GENERATE: Name = Name::new("model.generate");
+    /// `model.generate` whose answer the Gate does not keep.
+    pub const GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    pub const EMBED: Name = Name::new("model.embed");
+    pub const RERANK: Name = Name::new("model.rerank");
+    pub const TAG: Name = Name::new("model.tag");
+    pub const SCORE: Name = Name::new("model.score");
+    pub const TRANSCRIBE: Name = Name::new("model.transcribe");
+    pub const SPEAK: Name = Name::new("model.speak");
+    pub const IMAGE: Name = Name::new("model.image");
+    /// One attempt at one offer that is free or paid by a plan.
+    pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
+    /// One attempt at one offer paid by use: money leaves, held on the payer's line before the request.
+    pub const ATTEMPT_PAID: Name = Name::new("model.attempt.paid");
+    pub const PROVIDER_PUT: Name = Name::new("model.provider.put");
+    pub const PROVIDER_REMOVE: Name = Name::new("model.provider.remove");
+    pub const MODEL_PUT: Name = Name::new("model.model.put");
+    pub const MODEL_REMOVE: Name = Name::new("model.model.remove");
+    pub const OFFER_PUT: Name = Name::new("model.offer.put");
+    pub const OFFER_REMOVE: Name = Name::new("model.offer.remove");
+    pub const SEASON_PUT: Name = Name::new("model.season.put");
+    pub const SEASON_REMOVE: Name = Name::new("model.season.remove");
+    /// An Owner puts a resting offer back.
+    pub const COOLDOWN_CLEAR: Name = Name::new("model.cooldown.clear");
+    /// The job that asks each filler what it serves on this machine; also a verb.
+    pub const HERE_REPORT: Name = Name::new("model.here.report");
+    /// The job that tells owners at the notice days that a model retires; also a verb.
+    pub const RETIRE_NOTIFY: Name = Name::new("model.retire.notify");
+
+    /// The eight kinds of call and the unkept twin, each with the kind it asks a filler for.
+    pub const CALLS: [(Name, crate::forms::CallKind); 9] = {
+        use crate::forms::CallKind::*;
+        [(GENERATE, Generate), (GENERATE_UNKEPT, Generate), (EMBED, Embed), (RERANK, Rerank), (TAG, Tag), (SCORE, Score), (TRANSCRIBE, Transcribe), (SPEAK, Speak), (IMAGE, Image)]
+    };
+}
+
+/// The port other packs fill, and its two operations. Both answer inside the vault, while the caller's body runs.
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const SLOT: Name = Name::new("model.slot");
+    /// One call to a model: request [`crate::forms::SlotRequest`], answer [`crate::forms::SlotAnswer`].
+    pub const SERVE: Name = Name::new("model.slot.serve");
+    /// What the filler serves on this machine: request `()`, answer [`crate::forms::SlotDescribed`].
+    pub const DESCRIBE: Name = Name::new("model.slot.describe");
+}
+
+/// Its Setting keys. Every key is NORMAL.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// Role to an ordered list of offers; the narrowest place wins.
+    pub const ROLES: Name = Name::new("model.roles");
+    /// Purpose to role.
+    pub const PURPOSES: Name = Name::new("model.purposes");
+    /// An agent's own list of models; empty narrows nothing.
+    pub const AGENT_MODELS: Name = Name::new("model.agent.models");
+    pub const AGENT_COMPACTION_MODEL: Name = Name::new("model.agent.compaction_model");
+    /// The season in force.
+    pub const SEASON: Name = Name::new("model.season");
+    /// Moves local offers to the front and hides none.
+    pub const PREFER_LOCAL: Name = Name::new("model.prefer_local");
+    /// `hold` or `free_offers`, for work nobody waits on when the line refuses the hold.
+    pub const WHEN_UNPAID: Name = Name::new("model.when_unpaid");
+    pub const COOLDOWN_FIRST_SECS: Name = Name::new("model.cooldown.first_secs");
+    pub const COOLDOWN_GROWTH: Name = Name::new("model.cooldown.growth");
+    pub const COOLDOWN_LONGEST_SECS: Name = Name::new("model.cooldown.longest_secs");
+    pub const HEALTH_REST_FIRST_SECS: Name = Name::new("model.health.rest_first_secs");
+    pub const HEALTH_REST_LONGEST_SECS: Name = Name::new("model.health.rest_longest_secs");
+    pub const HEALTH_STABLE_ANSWERS: Name = Name::new("model.health.stable_answers");
+    pub const HEALTH_STABLE_SECS: Name = Name::new("model.health.stable_secs");
+    pub const HEALTH_PROBE_HOLD_LONGEST_SECS: Name = Name::new("model.health.probe_hold_longest_secs");
+    pub const WAIT_LONG_SECS: Name = Name::new("model.wait.long_secs");
+    pub const UNAVAILABLE_RETRY_AFTER_SECS: Name = Name::new("model.unavailable.retry_after_secs");
+    pub const SCHEMA_ATTEMPTS: Name = Name::new("model.schema.attempts");
+    pub const RETIRE_NOTICE_DAYS: Name = Name::new("model.retire.notice_days");
+    pub const RETIRE_EVERY: Name = Name::new("model.retire.every");
+    pub const HERE_EVERY: Name = Name::new("model.here.every");
+}
+
+/// The words of its receipts and refusals.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// A call was served: the receipt names the offer, the model and those passed over.
+    pub const SERVED: Name = Name::new("model.served");
+    /// No offer is bound to the role here for this caller.
+    pub const NO_OFFER: Name = Name::new("model.no_offer");
+    /// Every bound offer rests; the sentence gives the earliest reset.
+    pub const ALL_COOLING: Name = Name::new("model.all_cooling");
+    /// The payer's line refused the hold and nobody waits on the work.
+    pub const UNPAID: Name = Name::new("model.unpaid");
+    /// The answer was cut after its first shown part.
+    pub const CUT: Name = Name::new("model.cut");
+    /// A paid request left and its end is not known: nothing is sent again.
+    pub const NOT_CONFIRMED: Name = Name::new("model.not_confirmed");
+    /// An attempt names an offer outside the caller's binding.
+    pub const OFFER_NOT_BOUND: Name = Name::new("model.offer_not_bound");
+    /// An attempt names an offer that rests.
+    pub const OFFER_COOLING: Name = Name::new("model.offer_cooling");
+    /// An offer paid by use was asked on `model.attempt.free`.
+    pub const OFFER_PAID_BY_USE: Name = Name::new("model.offer_paid_by_use");
+    /// A row a verb names is not there, or not shown to this caller.
+    pub const NO_SUCH_ROW: Name = Name::new("model.no_such_row");
+    /// A value is over a bound of the pack (a name's length, a list's count).
+    pub const OVER_BOUND: Name = Name::new("model.over_bound");
+    pub const UNREADABLE: Name = Name::new("model.unreadable");
+    pub const NO_SUCH_VERB: Name = Name::new("model.no_such_verb");
+    /// The reply did not fit its schema after the attempts `model.schema.attempts` allows.
+    pub const SCHEMA_NOT_MET: Name = Name::new("model.schema_not_met");
+
+    /// The closed list of failure classes, as words: `model.failure.<class>`.
+    pub mod failure {
+        use core_pack_api::base::register::Name;
+        pub const RATE_LIMITED: Name = Name::new("model.failure.rate_limited");
+        pub const QUOTA_SPENT: Name = Name::new("model.failure.quota_spent");
+        pub const SERVER_ERROR: Name = Name::new("model.failure.server_error");
+        pub const TIMEOUT: Name = Name::new("model.failure.timeout");
+        pub const NOT_SENT: Name = Name::new("model.failure.not_sent");
+        pub const ROUTE_REFUSED: Name = Name::new("model.failure.route_refused");
+        pub const AUTH: Name = Name::new("model.failure.auth");
+        pub const SEAT_SIGNED_OUT: Name = Name::new("model.failure.seat_signed_out");
+        pub const EMPTY: Name = Name::new("model.failure.empty");
+        pub const INVALID_REQUEST: Name = Name::new("model.failure.invalid_request");
+        pub const CONTEXT_EXCEEDED: Name = Name::new("model.failure.context_exceeded");
+        pub const CONTENT_FILTERED: Name = Name::new("model.failure.content_filtered");
+        pub const UNSUPPORTED: Name = Name::new("model.failure.unsupported");
+        pub const CUT_AFTER_SEND: Name = Name::new("model.failure.cut_after_send");
+    }
+}
+
+/// The names of the effects its writes have.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    /// Rows of the catalogue and of the cooldowns.
+    pub const ROWS: Name = Name::new("model.rows");
+    /// A request handed to a filler of the port.
+    pub const REQUEST_SENT: Name = Name::new("model.request_sent");
+}
+
+/// The unit a paid attempt is quoted in: millionths of a US dollar.
+pub const UNIT_MICRO_USD: Name = Name::new("model.unit.micro_usd");

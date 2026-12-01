@@ -1,0 +1,169 @@
+//! The declaration of the model routing pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{PACK, UNIT_MICRO_USD, effects, keys, kinds, port, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The values the old code held as constants: each is the default of a key.
+pub mod defaults {
+    /// Old `models/cooldown.rs`: the first rest of a rate limit that names no reset, its growth per strike, the
+    /// longest rest.
+    pub const COOLDOWN_FIRST_SECS: i64 = 600;
+    pub const COOLDOWN_GROWTH: i64 = 2;
+    pub const COOLDOWN_LONGEST_SECS: i64 = 691_200;
+    /// Old `models/cooldown/offer_core.rs`: `HEALTH_REST_SECS`, `HEALTH_REST_MAX_SECS`, `STABLE_SUCCESSES`,
+    /// `STABLE_SECS`, `PROBE_HOLD_MAX_SECS`.
+    pub const HEALTH_REST_FIRST_SECS: i64 = 5;
+    pub const HEALTH_REST_LONGEST_SECS: i64 = 60;
+    pub const HEALTH_STABLE_ANSWERS: i64 = 3;
+    pub const HEALTH_STABLE_SECS: i64 = 30;
+    pub const HEALTH_PROBE_HOLD_LONGEST_SECS: i64 = 1800;
+    /// Old `models/outbound_wait.rs`, `LONG_OUTBOUND_WAIT`.
+    pub const WAIT_LONG_SECS: i64 = 30;
+    /// Old `PROVIDER_UNAVAILABLE_RETRY_SECS`.
+    pub const UNAVAILABLE_RETRY_AFTER_SECS: i64 = 5;
+    pub const SCHEMA_ATTEMPTS: i64 = 3;
+    pub const RETIRE_NOTICE_DAYS: [i64; 3] = [60, 30, 7];
+    pub const DAY_MS: u64 = 86_400_000;
+    /// The season in force when none is pinned.
+    pub const SEASON: &str = "latest";
+    /// `model.when_unpaid`: the work waits for whoever pays.
+    pub const WHEN_UNPAID_HOLD: &str = "hold";
+    /// `model.when_unpaid`: the walk goes on among the offers that are free or paid by a plan.
+    pub const WHEN_UNPAID_FREE_OFFERS: &str = "free_offers";
+    /// A purpose and the role it is bound to today (old `crates/oneiron/src/llm/routing.rs`).
+    pub const PURPOSES: [(&str, &str); 8] =
+        [("chat", "chat"), ("extraction", "extraction"), ("compaction", "compaction"), ("rerank", "rerank"), ("embedding", "embedding"), ("tagging", "tagging"), ("judge", "judge"), ("title", "title")];
+}
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = [kinds::PROVIDER, kinds::MODEL, kinds::OFFER, kinds::HERE, kinds::SEASON, kinds::COOLDOWN].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table)).collect();
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.jobs = vec![
+        JobDecl::new(verbs::RETIRE_NOTIFY, When::Setting(keys::RETIRE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(verbs::RETIRE_NOTIFY),
+        // On every machine: each asks the fillers it has what they serve there.
+        JobDecl::new(verbs::HERE_REPORT, When::Setting(keys::HERE_EVERY)).may_be_taken_again().under_power(verbs::HERE_REPORT),
+    ];
+    d.ports_offered = vec![slot_port()];
+    d.words = Words { purposes: Vec::new(), receipt_words: vec![words::SERVED], error_words: error_words(), role_presets: role_presets() };
+    // The work no person starts: the two jobs. The two attempt verbs are called by the walk's body, an act inside
+    // the caller's own, so the pack holds their powers beside the caller.
+    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT, verbs::ATTEMPT_FREE, verbs::ATTEMPT_PAID].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    // The table of outside requests is empty: this pack makes no request outside the vault.
+    d
+}
+
+/// The port `model.slot`: a filler serves one call, and says what it serves on this machine.
+fn slot_port() -> PortDecl {
+    PortDecl::new(port::SLOT, form::SLOT_REQUEST, form::SLOT_ANSWER)
+        .with(PortOperation::new(port::SERVE, Reach::Inside, form::SLOT_REQUEST, form::SLOT_ANSWER))
+        .with(PortOperation::new(port::DESCRIBE, Reach::Inside, form::NOTHING, form::SLOT_DESCRIBED))
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let write = |name: Name, input: Name, output: Name, undo: Undo, effects: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, effects);
+    let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::REQUEST_SENT])];
+    // The kinds of call: bind, then walk with the two attempt verbs. Their one effect is the attempts' own.
+    for (name, _) in verbs::CALLS {
+        let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT]);
+        call.answer_not_kept = name == verbs::GENERATE_UNKEPT;
+        all.push(call);
+    }
+    // CHOICE[two-verbs]: one attempt verb with money and one without, until a body can report its cost and "not
+    // kept" can be said for a call. The answer of an attempt is the model's words: the Gate does not keep it, and
+    // the verb of the kind of call that asked keeps its own answer or not.
+    let attempt = |name: Name| {
+        let mut verb = write(name, form::ATTEMPT_ASKED, form::ATTEMPT_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT, effects::ROWS]).calling(port::SLOT, port::SERVE);
+        verb.answer_not_kept = true;
+        verb
+    };
+    let mut paid = attempt(verbs::ATTEMPT_PAID);
+    paid.losses = vec![Loss::MoneyLeaving];
+    paid.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_MICRO_USD }, payer: PayerLine::OfPlace });
+    all.extend([attempt(verbs::ATTEMPT_FREE), paid]);
+    for (put, remove, row) in [
+        (verbs::PROVIDER_PUT, verbs::PROVIDER_REMOVE, form::PROVIDER),
+        (verbs::MODEL_PUT, verbs::MODEL_REMOVE, form::MODEL),
+        (verbs::OFFER_PUT, verbs::OFFER_REMOVE, form::OFFER),
+        (verbs::SEASON_PUT, verbs::SEASON_REMOVE, form::SEASON),
+    ] {
+        all.push(write(put.clone(), row, form::ROWS_CHANGED, Undo::ByVerb { verb: remove.clone() }, &[effects::ROWS]));
+        all.push(write(remove, form::NAMED, form::ROWS_CHANGED, Undo::ByVerb { verb: put }, &[effects::ROWS]));
+    }
+    all.push(write(verbs::COOLDOWN_CLEAR, form::NAMED, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
+    all.push(write(verbs::HERE_REPORT, form::NOTHING, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]).calling(port::SLOT, port::DESCRIBE));
+    all.push(write(verbs::RETIRE_NOTIFY, form::NOTHING, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
+    all
+}
+
+/// The Setting keys. Every key is NORMAL: none guards data with no copy, money, a secret or the owner's way in (the
+/// money of a paid attempt is held by the line, under the core's own keys).
+fn declared_keys() -> Vec<KeyDecl> {
+    use PlaceKind::{Machine, Person, Project, Vault};
+    use defaults::*;
+    let same = |name: Name, value: Value, rule: CompareRule| KeyDecl::new(name, value.clone(), value, rule);
+    let int = |name: Name, value: i64| same(name, Value::Int(value), CompareRule::NotComparable);
+    let text = |name: Name, value: &str| same(name, Value::Text(value.to_string()), CompareRule::NotComparable);
+    let empty_map = || Value::Map(BTreeMap::new());
+    let purposes = Value::Map(PURPOSES.iter().map(|(purpose, role)| (purpose.to_string(), Value::Text(role.to_string()))).collect());
+    let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
+    vec![
+        // Role to an ordered list of offers. Empty: the season in force binds every role.
+        same(keys::ROLES, empty_map(), CompareRule::NotComparable).at(&[Vault, Project, Person, Machine]),
+        same(keys::PURPOSES, purposes, CompareRule::NotComparable).at(&[Vault, Project]),
+        // An agent's own list of models. Empty narrows nothing.
+        KeyDecl::new(keys::AGENT_MODELS, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::SubsetIsStricter).at(&[Person]),
+        // Empty: the season's `compaction` entry.
+        text(keys::AGENT_COMPACTION_MODEL, "").at(&[Person]),
+        text(keys::SEASON, SEASON),
+        KeyDecl::new(keys::PREFER_LOCAL, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[Vault, Project, Machine]),
+        text(keys::WHEN_UNPAID, WHEN_UNPAID_HOLD).at(&[Vault, Project]),
+        int(keys::COOLDOWN_FIRST_SECS, COOLDOWN_FIRST_SECS),
+        int(keys::COOLDOWN_GROWTH, COOLDOWN_GROWTH),
+        int(keys::COOLDOWN_LONGEST_SECS, COOLDOWN_LONGEST_SECS),
+        int(keys::HEALTH_REST_FIRST_SECS, HEALTH_REST_FIRST_SECS).at(&[Vault, Machine]),
+        int(keys::HEALTH_REST_LONGEST_SECS, HEALTH_REST_LONGEST_SECS).at(&[Vault, Machine]),
+        int(keys::HEALTH_STABLE_ANSWERS, HEALTH_STABLE_ANSWERS).at(&[Vault, Machine]),
+        int(keys::HEALTH_STABLE_SECS, HEALTH_STABLE_SECS).at(&[Vault, Machine]),
+        int(keys::HEALTH_PROBE_HOLD_LONGEST_SECS, HEALTH_PROBE_HOLD_LONGEST_SECS).at(&[Vault, Machine]),
+        int(keys::WAIT_LONG_SECS, WAIT_LONG_SECS),
+        int(keys::UNAVAILABLE_RETRY_AFTER_SECS, UNAVAILABLE_RETRY_AFTER_SECS),
+        KeyDecl::new(keys::SCHEMA_ATTEMPTS, Value::Int(SCHEMA_ATTEMPTS), Value::Int(1), CompareRule::SmallerIsStricter).at(&[Vault, Project]),
+        same(keys::RETIRE_NOTICE_DAYS, Value::List(RETIRE_NOTICE_DAYS.iter().map(|days| Value::Int(*days)).collect()), CompareRule::NotComparable),
+        same(keys::RETIRE_EVERY, daily.clone(), CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::RETIRE_NOTIFY], waits_cleared: Vec::new() }),
+        same(keys::HERE_EVERY, daily, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::HERE_REPORT], waits_cleared: Vec::new() }),
+    ]
+}
+
+fn error_words() -> Vec<Name> {
+    use words::*;
+    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET];
+    all.extend(crate::forms::FailureClass::ALL.iter().map(|class| class.word()));
+    all
+}
+
+/// Who may do what by default: a member calls models; a steward keeps the catalogue and puts a resting offer back.
+fn role_presets() -> Vec<RolePreset> {
+    use verbs::*;
+    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, ATTEMPT_FREE, ATTEMPT_PAID]).collect();
+    let steward = vec![PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, COOLDOWN_CLEAR];
+    vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: STEWARD, powers: steward }]
+}
