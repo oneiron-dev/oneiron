@@ -2,6 +2,7 @@
 //! ends a box by itself at the asked end, or says that it cannot (`ends_box`). It answers a start with `Asked`:
 //! the box is not up yet, and what becomes of it is read by a look-up.
 
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::scope::Moment;
@@ -26,6 +27,18 @@ pub struct Asked {
     pub downs: u32,
     pub ends_at: u64,
     pub class: String,
+    /// What the provider says of the box at a look-up; `None`: it was asked for and is not up yet.
+    pub told: Option<RentState>,
+}
+
+/// The provider's side, which no order reaches: a test's verb says what became of the box of a key.
+pub const BECOMES: Name = Name::new("rent-stand-in.becomes");
+
+/// The input of `becomes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Becomes {
+    pub key: Id,
+    pub state: RentState,
 }
 
 fn entry(last: &str) -> Name {
@@ -39,7 +52,8 @@ pub fn provider(ends_box: bool) -> (Declaration, Provider) {
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::RENT, operation);
     let write = |last: &str, operation: Name, request: Name| VerbDecl::write(entry(last), request, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::RENT, operation);
-    d.verbs = vec![read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
+    let becomes = VerbDecl::write(BECOMES, form::RENT_STATE, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
+    d.verbs = vec![becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
     d.ports_filled = vec![ports::RENT];
     d.grant_asked.powers = ["quote", "up", "down", "look_up"].into_iter().map(entry).collect();
     d.words.error_words = vec![UNREADABLE];
@@ -86,8 +100,15 @@ impl CompiledBody for Provider {
             let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, ..before });
             return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Gone { billed_ms: None }) });
         }
+        if name == &BECOMES {
+            let Becomes { key, state } = read(input)?;
+            let key = RowKey::by_id(BOXES, key);
+            let Some(before) = kept(&key) else { return Err(Refusal::new(UNREADABLE, "the provider has no box under this key")) };
+            let place = view.get(&key).map_or(cx.place, |row| row.place);
+            return Ok(Answer { batch: Batch::new().put(Draft::of(key, BOXES, place, &Asked { told: Some(state.clone()), ..before })), ..answer(&state) });
+        }
         let look: RentLookUp = read(input)?;
-        Ok(answer(&kept(&RowKey::by_id(BOXES, look.key)).map_or(RentState::NotThere, |_| RentState::Asked)))
+        Ok(answer(&kept(&RowKey::by_id(BOXES, look.key)).map_or(RentState::NotThere, |asked| asked.told.unwrap_or(RentState::Asked))))
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

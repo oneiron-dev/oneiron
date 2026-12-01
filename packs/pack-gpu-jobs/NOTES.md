@@ -1,7 +1,7 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
 Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.60 s** | `cargo test -p pack-gpu-jobs`
-**5.0 s** (4 tests of the declaration and ONE binary of 21 doors through the base host) | **3,739** lines of
+**5.0 s** (4 tests of the declaration and ONE binary of 22 doors through the base host) | **3,739** lines of
 Rust: 2,816 of the pack's own, 923 of its tests. Measured three times with
 `JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 27 to 30):
 the check 0.76, 0.57 and 0.60 s (`cargo check --workspace` after the same edit 0.74, 0.69 and 0.69 s), the tests
@@ -13,8 +13,10 @@ where, what follows an end, the decider, the pinned workload, the quote, the ste
 this branch as SIGNATURES ONLY: their bodies are filled by other builders on branches of their own, by the lead's
 split of the work. The body of the pack calls them as they stand. Until those branches are merged, every door of
 `tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. To find the faults of
-the pack's own body before the merge, the 21 doors were run in this build against throwaway bodies of those modules
-(a few lines each, kept outside the tree and never committed): all 21 passed. That run proves the body, the
+the pack's own body before the merge, the 22 doors were run in this build against throwaway bodies of those modules
+(a few lines each, kept outside the tree and never committed): all 22 passed. The first 21 were also run against
+the other builders' real bodies of thirteen of the fourteen modules, as their branches stood, copied into the
+working tree and put back: all 21 passed. That run proves the body, the
 declaration, the forms and the two filler packs of the tests; it proves nothing of the ported rules, which bring
 their own properties.
 
@@ -56,7 +58,8 @@ brief's list of Settings; both are NORMAL.
   starts at most once. The machine's id is what the filler answers to `describe`: the core hands a pack no machine
   id (the context names none), so it is data of the filler and not proof by the Gate.
 - `gpu.rent`: quote, up, down, look_up. The quote carries the order's typed request; with no class or region named
-  the provider picks what meets it and says in its terms which it quoted. A box taken away is told by the look-up.
+  the provider picks what meets it and says in its terms which it quoted. The placing loop looks up every box that
+  is neither gone nor lost: a box that is up is written up with its resource, a box taken away is lost.
 - `gpu.decide`: choose. Asked only for the place slot in this build.
 - The brief's two entries `gpu.attempt.settle` and `gpu.box.settle` are not declared: with operations inside the
   vault no outcome entry is called; the answer of a port call is read in the act that made it.
@@ -78,12 +81,13 @@ On this branch no door passes until the pure modules are merged (above). "Door" 
 | 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` (with bodies: both passed): "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down |
 | 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_has_no_field_for_a_secret` (passes on this branch); `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused` (with bodies: passed): the reason names the Setting |
 
-Six more doors, of rules the brief and the old tests keep: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
+Seven more doors, of rules the brief and the old tests keep: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
 `gate::the_owner_writes_off_an_unconfirmed_attempt_only_after_the_wait_and_its_order_then_starts_nothing_more`,
 `gate::an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_refused_and_holds_no_bytes`,
 `gate::a_withdrawn_workload_takes_no_new_order_until_it_is_pinned_again_and_an_order_names_a_wait_after_now`,
 `gate::an_order_that_comes_after_another_waits_until_that_one_is_done`,
-`gate::a_running_attempt_with_a_cutoff_is_signalled_at_50_80_and_95_percent_warned_and_stopped_at_its_maximum`
+`gate::a_running_attempt_with_a_cutoff_is_signalled_at_50_80_and_95_percent_warned_and_stopped_at_its_maximum`,
+`money::a_box_that_was_asked_for_is_written_up_when_the_provider_says_so_and_lost_when_the_provider_takes_it_away`
 (with bodies: all passed).
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same

@@ -4,7 +4,7 @@
 use super::{Call, answer, numbered, part, parted, refuse};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
-use crate::forms::{AttemptPhase, Blocker, CancelRow, Decision, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
+use crate::forms::{AttemptPhase, Blocker, BoxRow, BoxState, CancelRow, Decision, RentLookUp, RentState, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
 use crate::{blocker, fit, keys, kinds, place, ports, purposes, rank, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -157,7 +157,30 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
         report.waiting += 1;
     }
+    boxes_looked_up(call, &mut batch)?;
     Ok(Answer { batch, ..answer(&report) })
+}
+
+/// Every box that is neither gone nor lost is looked up at its provider: a box that was asked for and is up is
+/// written up with its resource; a box the provider took away, or has none of under the key, is lost. What the
+/// provider cannot tell changes nothing: the box stays as it is and is asked again at the next pass.
+fn boxes_looked_up(call: &Call, batch: &mut Batch) -> Result<(), Refusal> {
+    for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
+        let Some(box_id) = Id::from_stored(&key) else { continue };
+        if matches!(row.state, BoxState::Gone | BoxState::Lost) {
+            continue;
+        }
+        let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
+        let after = match told {
+            RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row.clone() },
+            RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row.clone() },
+            RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row.clone() },
+            _ => continue,
+        };
+        let row_key = RowKey::by_id(kinds::BOX, box_id);
+        *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &after)?);
+    }
+    Ok(())
 }
 
 /// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options.

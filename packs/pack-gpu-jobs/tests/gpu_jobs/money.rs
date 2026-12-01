@@ -13,7 +13,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
-use pack_gpu_jobs::forms::{BoxOutcome, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, WorkloadRef};
+use pack_gpu_jobs::forms::{BoxOutcome, BoxRef, BoxRow, BoxState, NETWORK_NONE, OrderOutcome, OrderRef, OrderSeen, PlaceArgs, RentArgs, RentState, WorkloadRef};
 use pack_gpu_jobs::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::collections::BTreeMap;
@@ -172,4 +172,22 @@ fn a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed()
     let let_go = vault.owner_answer(verbs::BOX_LET_GO, &BoxRef { box_id }, home());
     vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "after the kept time the box is let go");
+}
+
+#[test]
+fn a_box_that_was_asked_for_is_written_up_when_the_provider_says_so_and_lost_when_the_provider_takes_it_away() {
+    let (mut vault, line, order) = vault_with(true);
+    name_the_account(&mut vault, line);
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Asked], "the provider has not said that the box is up");
+    let up = RentState::Up { resource: "box-0001".into(), rate: RATE, machine: None };
+    // The provider's own row of the box lies where the rent was called: its side is told there.
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: rented.box_id, state: up }, home()), &rent_filler::BECOMES);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| (row.state, row.resource.clone())).collect::<Vec<_>>(), vec![(BoxState::Up, Some("box-0001".to_string()))]);
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: rented.box_id, state: RentState::TakenAway }, home()), &rent_filler::BECOMES);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Lost], "a box the provider took away is lost");
+    assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 1, "and no second box was asked for");
 }
