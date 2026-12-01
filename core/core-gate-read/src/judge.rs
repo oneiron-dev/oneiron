@@ -786,11 +786,13 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
                 .collect();
         core_setting::may_change(key, mark, &core_setting::Caller { is_owner: false, owner_grants: &owner_grants })
     };
-    let mut judged: Vec<Holder> = power.holders.iter().filter(|h| !h.as_person().is_some_and(|p| is_owner(p, grant, people))).copied().collect();
-    if judged.is_empty() {
-        // Nobody on the way but Owners, none proved at owner grade for this call: the actor's own holder is judged.
-        judged.push(actor.holder());
-    }
+    // The actor is judged ALWAYS here: it is no proved Owner for this call, though it may be an Owner by role proved by a
+    // key below owner grade ("acts as any other person"), and it must not pass on the Grant of the holder it names.
+    // Among the OTHER holders an Owner names nothing and takes nothing away.
+    // TRIAL[join-carried-owner-grade]: a body's call of another verb carries its first caller as a holder and not the grade of that caller's proof, so an Owner who calls a pack's verb that sets a risky key is judged as any holder (the strict reading); carrying the grade in `ProvedActor::Carried` would let an Owner proved at owner grade through.
+    let actor_holder = actor.holder();
+    let mut judged: Vec<Holder> = vec![actor_holder];
+    judged.extend(power.holders.iter().filter(|h| **h != actor_holder && !h.as_person().is_some_and(|p| is_owner(p, grant, people))).copied());
     let first = under(&judged[0])?;
     judged[1..].iter().try_for_each(|holder| under(holder).map(|_| ()))?;
     Ok(first)
@@ -1795,6 +1797,16 @@ mod tests {
         assert_eq!(word_of(change("bob", Some(cy))), core_setting::words::RISKY_NEEDS_OWNER, "no Grant names it for cy, whom the act is for");
         assert_eq!(word_of(change("cy", Some(bob))), core_setting::words::RISKY_NEEDS_OWNER, "nor for cy as the caller");
         assert_eq!(change("bob", Some(ann)), under_the_grant, "an Owner on the way takes nothing away");
+        // An Owner by role proved by a key BELOW owner grade acts as any other person: named beside a holder whose
+        // Grant names the key, the Owner is still judged, and no Grant names the key for the Owner.
+        let weak_owner = |for_whom: Option<Holder>| {
+            let req = CallReq { for_whom, ..request(&p, "ann", "notes.write", ActInput::default()) };
+            let j = judged(&read, &req).expect("the Owner holds the verb's power");
+            let ProvedActor::Person(proved) = j.actor.clone() else { panic!("a person calls") };
+            may_change_key(&read, &ProvedActor::Person(Proved { owner_grade: false, ..proved }), &j.power, &key)
+        };
+        assert_eq!(word_of(weak_owner(Some(bob))), core_setting::words::RISKY_NEEDS_OWNER, "not on the Grant of the holder the act is for");
+        assert_eq!(word_of(weak_owner(None)), core_setting::words::RISKY_NEEDS_OWNER, "nor alone");
     }
 
     /// A promise (Line's payer rule through Check-in's ladder): when the pending hold of an act is on another payer's
