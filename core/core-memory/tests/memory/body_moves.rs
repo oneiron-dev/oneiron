@@ -290,3 +290,23 @@ fn a_body_puts_an_entity_and_claims_about_it_in_one_batch_and_one_commit() {
     }
     assert_eq!(believed_about(&v.view(), &everyone(), eid, Moment(500)).len(), 2, "both are believed about the entity, read through the scoped read");
 }
+
+/// The same door for an entity of a kind that indexes nothing (no index row guards the batch): a rewrite built
+/// before a source of the entity was redacted is refused as stale, and the seal stands.
+#[test]
+fn a_rewrite_of_an_entity_built_before_its_seal_is_refused_and_the_seal_stands() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let all = |_: &RowKey| true;
+    let bare = KindDecl::new(Name::new("test.thing"), TABLE_ENTITY, Shape::Entity { document: None });
+    let (eid, first) = put_entity_with_document(&v.view(), &all, &bare, &human(20), page("act-2/1", None, vec![source.clone()])).expect("the entity is put");
+    v.apply(&human(20), first);
+
+    let (_, built_before) = put_entity_with_document(&v.view(), &all, &bare, &human(30), NewEntity { label: "field notes, renamed".into(), ..page("act-2/1", None, vec![]) }).expect("a rewrite");
+    let redacted = redact(&v.view(), &record_kind(), &human(31), &source, "[redacted]".into()).expect("the source is redacted");
+    v.apply(&human(31), redacted);
+    let stamp = Stamp { who: id("alder"), when: Moment(32), basis: id("act"), machine: id("machine") };
+    let refused = v.handle.apply(Change::from_batch(built_before, &stamp)).expect_err("the batch is stale");
+    assert_eq!(refused.word, core_rows::store::words::STALE);
+    assert_eq!(presence(&v.view(), &entity_key(eid)), Some(PresenceState::Sealed), "the seal stands");
+}

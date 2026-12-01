@@ -250,7 +250,10 @@ pub(crate) fn put_entity_in(
             if lineage.sealed.is_some() {
                 PRESENCE_LIFE.go(now, PM::Seal, PS::Sealed)?;
             }
-            batch = batch.expect(key.clone(), Expected::Version(old.version()));
+            // The lineage row is expected as it was read: a seal written after this view (a source redacted or
+            // dropped meanwhile) refuses the rewrite as stale, and is never written over by the lineage put below.
+            let lineage_as_read = view.get(&lineage_key(&key)).map_or(Expected::Absent, |l| Expected::Version(l.version()));
+            batch = batch.expect(key.clone(), Expected::Version(old.version())).expect(lineage_key(&key), lineage_as_read);
             lineage.sealed.is_none()
         }
     };

@@ -3,7 +3,7 @@
 //! also of a kind of another pack; the closure ends over a cycle of kinds and is the same in every
 //! order of declaration.
 
-use super::body_moves::{Vault, card_kind, human, whole};
+use super::body_moves::{Vault, card_kind, human, id, whole};
 use core_base::register::{Name, Register, RegisterBuilder};
 use core_memory::*;
 use core_rows::memory::TABLE_RECORD;
@@ -187,4 +187,47 @@ fn a_mark_that_arrives_takes_the_rows_of_the_declared_kinds_written_on_this_mach
         assert!(view.get(gone).is_none(), "{gone:?} did not outlive the mark that arrived");
     }
     assert!(view.get(&r.other_voiceprint).is_some() && view.get(&r.card).is_some(), "what the marks do not reach stays");
+}
+
+/// The erase's later steps read the case's keys alone: an erase that took rows of plain tables by the declared
+/// kinds is swept, confirmed and complete by the same steps as any other, and leaves no marker.
+#[test]
+fn an_erase_that_took_declared_rows_is_walked_to_its_end_by_the_steps() {
+    use core_memory::words as w;
+    use core_rows::memory::{WriteContext, Writer, WriterClass};
+    use core_rows::scope::Moment;
+    use core_rows::store::{Change, Op, Stamp};
+    let (mut v, r, _, _) = vault();
+    let kinds = register(declared());
+    let (statement, taken) = erase_taken_with(&v.view(), &kinds, &human(20), &r.person).expect("the erase is taken");
+    v.apply(&human(20), taken);
+
+    let this = id("machine");
+    let core = |at: u64| WriteContext { writer: Writer { id: this, class: WriterClass::Core }, at: Moment(at) };
+    let mut facts = HolderFacts { held_by: BTreeSet::from([this]), confirmed: BTreeSet::new(), removed: BTreeSet::new() };
+    // Two ticks: the sweep of this machine's old carriers, then the carry once this machine's confirmation is in.
+    for at in [30u64, 40] {
+        for work in [w::WORK_ERASE_SWEEP, w::WORK_ERASE_CARRY] {
+            for m in v.store.markers(&work) {
+                let view = v.view();
+                let step = if work == w::WORK_ERASE_CARRY { carry_step(&view, &core(at), &m, &facts) } else { sweep_step(&view, &core(at), &m) }.expect("a step of the erase");
+                match step.needs {
+                    Needs::Nothing => {}
+                    Needs::StoreImageThrough(seq) => assert!(v.handle.compact().expect("the store compacts").seq >= seq),
+                    _ => continue,
+                }
+                let mut change = Change::from_batch(step.batch, &Stamp { who: this, when: Moment(at), basis: id("act"), machine: this });
+                if step.done {
+                    change.ops.push(Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token });
+                }
+                v.handle.apply(change).expect("the step lands");
+            }
+        }
+        facts.confirmed.insert(this);
+    }
+    let progress = erase_progress(&v.view(), &r.person).expect("the erase's progress");
+    assert_eq!((progress.stage, progress.complete), (PresenceState::ErasedCompleteInVault, true));
+    assert_eq!(progress.reach, statement.keys(), "the case keeps every row reached, the plain rows included");
+    assert!([w::WORK_ERASE_PURGE, w::WORK_ERASE_SWEEP, w::WORK_ERASE_CARRY].iter().all(|work| v.store.markers(work).is_empty()), "no marker is left");
+    assert!(progress.reach.iter().all(|key| v.view().get(key).is_none()));
 }
