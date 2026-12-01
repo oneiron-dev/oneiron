@@ -326,10 +326,13 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     // Setting's own checks of the key, the place and the value's type are its row moves'; their batch
     // is the row write, kept only when the change is a row.
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
+    // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
+    // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
     let signer = if actor_is_owner(cx, facts) { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
+    let folded = facts.folded.rooted.then_some(&facts.folded.setting);
     let row_write = match &value {
-        Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer)?,
-        None => core_setting::clear_as(view, keys, &key, place, signer)?,
+        Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer, folded)?,
+        None => core_setting::clear_as(view, keys, &key, place, signer, folded)?,
     };
     // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
     let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
@@ -355,9 +358,6 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     // that names a risky key, and a normal key's under the power to set, by the same Grants as the act knew them).
     // TRIAL[join-change-list-1]: a machine's signed change is counted by its proofs (a move to the stricter on its own row, else a proposal) and is not listed here; the fold's views would add the entry where the projection moves a row.
     let batch = if cx.actor.as_person().is_some() { listed(relied_on)? } else { relied_on };
-    // The check the key's owning notion supplies, on the values the fold of this act will hand it: an act the fold
-    // would not count is refused here, before it is drafted and signed.
-    facts.folded.setting.check_next(&SlotId { key: key.clone(), place }, keys, value.as_ref(), signer)?;
     let seen = facts.folded.setting.heads(&SlotId { key: key.clone(), place });
     let write = match &value {
         Some(v) => SlotWrite::set(key, place, v, seen),

@@ -210,9 +210,10 @@ pub fn put_together(core: &Declaration, compiled: &[Declaration]) -> Result<Tabl
     put_together_with(core, compiled, &[])
 }
 
-/// The rules the core's notions supply for keys they own, each by the name a key's declaration gives
-/// (`KeyDecl::supplied_rule`): plain functions, so they travel beside the declarations and never in one.
-pub type SuppliedRules<'a> = &'a [(Name, core_decls::setting::SuppliedRule)];
+/// The rules the core's notions supply for keys they own, each as its owner, the name a key's declaration gives
+/// (`KeyDecl::supplied_rule`) and the rule: plain functions, so they travel beside the declarations and never in
+/// one. The table of keys finds a rule by its owner and its name, so a key of another owner cannot name it.
+pub type SuppliedRules<'a> = &'a [(Name, Name, core_decls::setting::SuppliedRule)];
 
 /// [`put_together`] with the supplied rules of the core's notions, handed on to the table of keys
 /// (`KeyTable::build_with`): a key that names a rule not handed in stops the build.
