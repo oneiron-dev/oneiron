@@ -328,7 +328,7 @@ core_gate	walk::item_02_people_and_grants::item_2_a_role_and_a_grant_by_hand_are
 core_gate	tick::joined::a_crash_after_the_claim_of_a_rungs_wait_loses_nothing_when_the_core_job_may_be_taken_again	ok	
 core_gate	walk::item_02_people_and_grants::item_2_one_verb_invites_a_human_or_an_agent_in_a_vault_with_no_root	ok	
 core_gate	walk::item_02_people_and_grants::item_2_the_invitee_accepts_the_invitation	ok	
-core_gate	walk::item_02_people_and_grants::item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back	ignored	DESIGN step 2 4.5 start C: only the one owner can be proved and no key can be bound with no root, so a person given a role never acts under it there
+core_gate	walk::item_02_people_and_grants::item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back	ok	
 core_gate	receive::tests::a_grant_given_on_a_is_in_bs_folded_state_after_one_exchange	ok	
 core_gate	receive::tests::a_row_written_on_a_arrives_on_b_with_as_stamp	ok	
 core_gate	walk::item_01_made_and_opened::item_1_a_host_proves_the_owner_with_the_key_open_made	ok	
