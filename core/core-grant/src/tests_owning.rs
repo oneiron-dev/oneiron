@@ -152,4 +152,13 @@ fn t23_an_owner_is_made_of_a_key_holder_in_either_order_beside_the_keys_removal(
     assert_eq!((give_first.0, crate::judge::owners(&give_first.1, &v.people).len()), (Ok(()), 2));
     // The give that had seen the removal finds her with no key.
     assert_eq!(fold_on(&v.people, &late).0, Err(words::OWNER_KEY_REQUIRED));
+    // Made an Owner, she signs with that key, which is no owner key: through the fold that is
+    // handed no answer of People's, her key takes no Owner's role either.
+    assert_eq!(before_the_removal.key_record(&key).map(|r| r.owner_grade), Some(false));
+    let firsts = crate::judge::owner_grant_of(v.first, &v.part, &v.people).expect("the first Owner's Grant");
+    let by_her_key = SignedAct::sign(ActDraft::of(act_kinds::TAKE_BACK, &TakeBack { grant: firsts }).body(Some(VaultId::of(&[VAULT])), key, 99, vec![made.id()], Moment(10)), &v.ks, &device).expect("her key signs");
+    let (history, chain, mut part) = (v.ancestry.ancestors(&made.id()).into_iter().chain([made.id()]).collect(), no_chain(), give_first.1.clone());
+    let handed = Handed { people: &before_the_removal, role_table: &v.table, chain: &chain, history: &history, rooting: v.rooting };
+    assert_eq!(fold_act_handed(&mut part, &by_her_key, &handed).map_err(|r| r.word), Err(words::OWNER_KEY_REQUIRED));
+    assert_eq!(part, give_first.1);
 }

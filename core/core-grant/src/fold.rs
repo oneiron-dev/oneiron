@@ -511,7 +511,15 @@ pub fn fold_act(
     history: &BTreeSet<ActId>,
 ) -> Result<(), Refusal> {
     let signer = people.person_of_key(&act.body.signer).ok_or_else(signer_unknown);
-    fold_signed(part, act, signer, true, people, role_table, parents, history, None)
+    fold_signed(part, act, signer, key_carries_owning(people, &act.body.signer), people, role_table, parents, history, None)
+}
+
+/// Whether the key that signed carries an OWNING act, for the two folds that are handed no answer
+/// of People's: a key the roster records carries it only when it is an owner key and not limited
+/// ([`core_people::SignerProves::owner_grade`]'s rule). A key with no record (a part read from the
+/// rows of one machine; our host's key, which [`person_signing`] judges) is not narrowed here.
+fn key_carries_owning(people: &PeoplePart, key: &PublicKey) -> bool {
+    people.key_record(key).is_none_or(|r| r.owner_grade && !r.limited)
 }
 
 /// The values the Gate hands to [`fold_act_handed`]: those of [`fold_act`], and how the vault is
@@ -539,7 +547,7 @@ pub struct Handed<'a> {
 // Grant's own rules (the giver holds what is given, the maker of a pass holds its power) judge on the part as the act's own ancestors knew it (`GrantPart::as_known`), carried by `history`.
 pub fn fold_act_handed(part: &mut GrantPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
     let signer = person_signing(part, handed.people, &handed.rooting, &act.body.signer);
-    fold_signed(part, act, signer, true, handed.people, handed.role_table, handed.chain, handed.history, None)
+    fold_signed(part, act, signer, key_carries_owning(handed.people, &act.body.signer), handed.people, handed.role_table, handed.chain, handed.history, None)
 }
 
 /// The person an act signed by `key` counts for (DESIGN.md 3.6; step 2, 4.5 start B).
