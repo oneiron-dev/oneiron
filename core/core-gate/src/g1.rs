@@ -238,7 +238,8 @@ impl CompiledBody for Body {
             "gatecase.outcome" | "gatecase.outcome_guarded" => {
                 let told: core_pack_api::OutcomeTold = read(input)?;
                 let heard = match told.outcome {
-                    core_pack_api::OutsideOutcome::Sent { answer } => answer,
+                    // The far side's own bytes: the body of the answer in the contract's form.
+                    core_pack_api::OutsideOutcome::Sent { answer } => core_pack_api::FarAnswer::read(&answer).map_or(answer, |far| far.body),
                     core_pack_api::OutsideOutcome::Failed { word } => word.as_str().as_bytes().to_vec(),
                     core_pack_api::OutsideOutcome::NotConfirmed => b"not confirmed".to_vec(),
                 };
@@ -744,7 +745,7 @@ impl crate::effect::OutsidePort for Wire {
             let body = [&b"you sent "[..], &placed, b" to ", wire.path.as_bytes()].concat();
             return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body }.encode() };
         }
-        crate::effect::SendOutcome::Sent { answer: b"taken".to_vec() }
+        crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec() }.encode() }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell

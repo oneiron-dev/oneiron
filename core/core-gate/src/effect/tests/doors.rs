@@ -100,7 +100,7 @@ fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_jour
 /// port could say: the Owner is asked. Through one that declares it, the port is asked once and its answer recorded.
 #[test]
 fn t12_a_port_is_asked_what_became_of_a_send_only_when_its_operation_declares_a_look_up() {
-    let found = || LookUp::Sent { answer: b"found 42".to_vec() };
+    let found = || LookUp::Sent { answer: framed(b"found 42") };
     let through = |look_up: bool| OutsideRequest { look_up: Some(look_up), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
 
     let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![found()]);
@@ -117,4 +117,26 @@ fn t12_a_port_is_asked_what_became_of_a_send_only_when_its_operation_declares_a_
     tick(&mut g, 1_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1), "a declared look-up is made once");
     assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { .. })), "and what it found is the outcome");
+}
+
+/// A port answers in the contract's form (`core_pack_api::FarAnswer`). Bytes that are not that form are no success:
+/// an effect outside is unknown (looked up, and with a look-up that says nothing readable either the Owner is
+/// asked; it is not recorded as sent and not sent again), and a read outside is refused, for its body has nothing
+/// it can read.
+#[test]
+fn t12_a_ports_answer_that_is_not_the_contracts_form_is_no_success() {
+    let unframed = || b"ok".to_vec();
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: unframed() }]).on_look_up(vec![LookUp::Sent { answer: unframed() }]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let row = intent(&g, key("act", 0));
+    assert!(row.outcome.is_none(), "not recorded as sent: {:?}", row.outcome);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "unknown: looked up, not sent again");
+    assert!(row.ask.is_some(), "the look-up's bytes are no form either: the Owner is asked");
+
+    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: unframed() }]);
+    let mut g = gate(&script);
+    let refusal = read(&mut g, "a read", &frame_of("GET", "/status", Vec::new(), b"")).expect_err("no answer its body can read");
+    assert_eq!(refusal.word, words::READ_OUTCOME_UNKNOWN);
 }

@@ -40,7 +40,9 @@ pub(crate) fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<
     drop(view);
     let view = gate.store.snapshot();
     match broker::send(gate, &view, &leaving, port.as_ref())?.outcome {
-        SendOutcome::Sent { answer } => Ok(answer),
+        // A read's answer goes to the body whatever its status; bytes that are not the contract's form are no answer.
+        SendOutcome::Sent { answer } if core_pack_api::FarAnswer::read(&answer).is_some() => Ok(answer),
+        SendOutcome::Sent { .. } => Err(Refusal::new(words::READ_OUTCOME_UNKNOWN, "the read left and the port's answer is not in the contract's form (`FarAnswer`): nobody can tell what the far side answered")),
         SendOutcome::Failed { why } => Err(Refusal::new(words::SEND_FAILED, why)),
         SendOutcome::Unknown => Err(Refusal::new(words::READ_OUTCOME_UNKNOWN, "the read left and nobody can tell what the far side answered")),
     }

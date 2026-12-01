@@ -471,12 +471,16 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
 // CHOICE[far-answer-status]: for an effect, the far side's status says whether it took the request; the port only carries the answer.
 /// What the far side said of an effect, when its answer is in the contract's form (`core_pack_api::FarAnswer`): a
 /// status of the 2xx class is "taken"; one of the 4xx class is "it did not happen"; with any other nobody can tell,
-/// so the send is looked up and never sent again blindly (GA-5). Bytes that are not that form are taken as they are.
+/// so the send is looked up and never sent again blindly (GA-5). Bytes that are not that form are no success either:
+/// the request left and nobody can read what the far side said, so it is unknown.
 /// A read outside is not read this way: its body gets the answer whatever the status.
 fn far_sides_word(outcome: SendOutcome) -> SendOutcome {
     let SendOutcome::Sent { answer } = outcome else { return outcome };
     match core_pack_api::FarAnswer::read(&answer).map(|far| far.status) {
-        None | Some(200..=299) => SendOutcome::Sent { answer },
+        Some(200..=299) => SendOutcome::Sent { answer },
+        // An answer that is not the contract's form says nothing the Gate can read: it is no success. The request
+        // left, so it is not failed either: unknown.
+        None => SendOutcome::Unknown,
         Some(status @ 400..=499) => SendOutcome::Failed { why: format!("the far side answered with status {status}") },
         Some(_) => SendOutcome::Unknown,
     }
@@ -517,7 +521,11 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
         match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
             Ok(looked) => {
                 row.used = looked.used.or(row.used.take());
-                looked.found
+                match looked.found {
+                    // As for a send: bytes that are not the contract's form say nothing the Gate can read.
+                    LookUp::Sent { answer } if core_pack_api::FarAnswer::read(&answer).is_none() => LookUp::CannotTell,
+                    found => found,
+                }
             }
             Err(refusal) => {
                 report.refused.push(refusal);

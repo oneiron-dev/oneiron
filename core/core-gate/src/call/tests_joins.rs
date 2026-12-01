@@ -99,7 +99,7 @@ struct ScriptedPort(Arc<Script>);
 impl OutsidePort for ScriptedPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
-        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: b"queued as 7".to_vec() })
+        self.0.answers.lock().expect("the script's lock").pop_front().unwrap_or(SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"queued as 7".to_vec() }.encode() })
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         self.0.look_ups.lock().expect("the script's lock").pop_front().unwrap_or(LookUp::CannotTell)
