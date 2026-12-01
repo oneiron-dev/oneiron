@@ -241,3 +241,25 @@ fn an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thre
     assert_eq!(about_of("chat-42"), first.service_id, "the edit names the message the turn became");
     assert_eq!(about_of("chat-43"), None, "a message of another conversation is not named");
 }
+
+/// A word that waited inside the undo window still names the message it is about when it leaves.
+#[test]
+fn an_edit_that_waited_inside_the_undo_window_still_names_its_message_when_it_leaves() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let first = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
+    done(vault.set(None, keys::UNDO_WINDOW, Value::Int(60)), &name("setting.set"));
+    let waiting = send_under(&mut vault, "its edit", &SendArgs { about: Some(turn.clone()), ..send_args("edit", &thread, &turn) });
+    assert_eq!(waiting.state, DeliveryState::Waiting);
+    vault.tick_after(61_000);
+    let mut asks = 0;
+    while !vault.open_asks().is_empty() && asks < 4 {
+        vault.answer_the_one_open_ask();
+        vault.ticks(4);
+        asks += 1;
+    }
+    vault.ticks(4);
+    let at_the_service = taken(&mut vault, "test-platform");
+    let edit = at_the_service.iter().find(|taken| taken.word == "edit").expect("the edit left when its window closed");
+    assert_eq!((at_the_service.len(), &edit.about), (2, &first.service_id), "one message, one edit, and the edit names the message");
+}

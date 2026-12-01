@@ -305,6 +305,8 @@ pub struct Delivery {
     /// When the send was made, and when its state last changed.
     pub made_at: Moment,
     pub changed_at: Moment,
+    /// The turn a reply, an edit or a retraction is about: a delivery that waits names it again when it leaves.
+    pub about: Option<RowKey>,
 }
 
 /// Who put a mark: a person of the vault, or somebody at a platform by their address there.

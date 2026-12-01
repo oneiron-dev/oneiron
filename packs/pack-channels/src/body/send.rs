@@ -96,7 +96,7 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 }
 
 /// The request of the word for the platform, from the delivery and what this act's view gives.
-fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, delivery: &Delivery, about: Option<&RowKey>, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
+fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
     let text = if vocabulary::carries_text(&delivery.word) { words_of_turn(cx, view, &delivery.turn)? } else { String::new() };
     Ok(EncodeRequest {
         word: delivery.word.clone(),
@@ -105,7 +105,7 @@ fn request_of(cx: &ActContext, view: &dyn View, key: &RowKey, thread: &Thread, d
         from: thread.from.clone(),
         thread: thread.outside.clone(),
         text,
-        about: about.and_then(|about| service_id_of(cx, view, &delivery.thread, about)),
+        about: delivery.about.as_ref().and_then(|about| service_id_of(cx, view, &delivery.thread, about)),
         mark,
         take_back,
     })
@@ -125,18 +125,19 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     }
     // One delivery for each send: its key is the act's id, which is also the key the platform sends under.
     let key = RowKey::by_id(kinds::TABLE_DELIVERY, cx.act);
-    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: thread.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Waiting, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at };
+    // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
+    let about = if args.word == vocabulary::REACT { Some(args.turn.clone()) } else { args.about };
+    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: thread.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Waiting, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about };
     // CHOICE[chan-4]: inside the undo window the delivery waits and `channels.cancel` takes it back; its release
     // is armed for the window's end. With the window at 0 the word leaves in this act.
     let window_ms = body.number(cx, &keys::UNDO_WINDOW).saturating_mul(1000);
-    // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
-    let about = if delivery.word == vocabulary::REACT { Some(delivery.turn.clone()) } else { args.about };
+    // CHOICE[chan-react-window]: a reaction does not wait: its own undo is the mark taken back.
     if window_ms > 0 && delivery.word != vocabulary::REACT {
         let batch = put_delivery(body, cx, view, core, &key, &delivery, Expected::Absent)?;
         let due = Moment(cx.at.0.saturating_add(window_ms));
         return Ok(done(&Sent { delivery: key.clone(), state: DeliveryState::Waiting, service_id: None }, batch).arming(verbs::RELEASE, key, due));
     }
-    let request = request_of(cx, view, &key, &thread, &delivery, about.as_ref(), args.mark, args.take_back)?;
+    let request = request_of(cx, view, &key, &thread, &delivery, args.mark, args.take_back)?;
     let outcome = carry(core, &thread, &request)?;
     carried(body, cx, view, core, key, delivery, Expected::Absent, outcome)
 }
@@ -172,7 +173,7 @@ pub(super) fn release(body: &ChannelsBody, cx: &ActContext, view: &dyn View, cor
         return Ok(unchanged(key, &delivery));
     }
     let thread = thread_at(cx, view, &delivery.thread)?;
-    let request = request_of(cx, view, &key, &thread, &delivery, None, None, false)?;
+    let request = request_of(cx, view, &key, &thread, &delivery, None, false)?;
     let outcome = carry(core, &thread, &request)?;
     carried(body, cx, view, core, key, delivery, was, outcome)
 }
