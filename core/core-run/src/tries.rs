@@ -649,17 +649,21 @@ pub fn next_try(view: &dyn View, here: &Here, work: WorkId, asker: Asker) -> Res
 
 /// [`next_try`], and for an ask that is an act of its own (`ask`: its act and Grant, and the lease's length; a
 /// pack's failed work enqueued again): the work stands under that later act from here on, so the try's record
-/// names it, and an executor's lease that ran out is taken again first, under the checks of
-/// [`take_again`](crate::take_again), in this one batch.
+/// names it. The executor's lease is set for the ask in this one batch: its own running lease renewed, one that
+/// ran out taken again first, under the checks of [`take_again`](crate::take_again).
 pub(crate) fn next_try_as(view: &dyn View, here: &Here, work: WorkId, asker: Asker, ask: Option<(StartedUnder, u64)>) -> Result<(TryId, Batch), Refusal> {
     let stored = load_work(view, work)?;
     let root = load_root(view, &stored.value)?;
     let mut row = stored.value.clone();
     if let Some((under, lease_ms)) = ask {
         row.started_under = under;
-        if state_of(row.executor, here.now) != ExecutorState::Held {
-            row.executor = Some(taken_again(&row, here, Home::default(), lease_ms)?);
-        }
+        row.executor = Some(match row.executor.filter(|e| e.machine == here.machine && e.lease_live(here.now)) {
+            Some(held) => {
+                EXECUTOR_LIFE.go(ExecutorState::Held, ExecutorMove::Renew, ExecutorState::Held)?;
+                Executor { lease_end: held.lease_end.max(later(here.now, lease_ms)), ..held }
+            }
+            None => taken_again(&row, here, Home::default(), lease_ms)?,
+        });
     }
     if row.is_cancelled() {
         return Err(Refusal::new(words::CANCELLED, "a cancel is never followed by a next try (RN-14)"));

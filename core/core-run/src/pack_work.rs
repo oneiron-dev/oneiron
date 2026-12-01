@@ -137,6 +137,9 @@ fn asked_again(view: &dyn View, here: &Here, work: WorkId, new: &NewPackWork<'_>
         return Err(Refusal::new(words::NOT_SAFE_TO_REPEAT, "a try of this work landed and asked for a next one, which its kind (not taken again) does not allow: its key enqueues nothing"));
     }
     let not_before = row.latest().and_then(|latest| read_try(view, latest.id)).and_then(|tr| tr.next_not_before);
+    // The executor's lease covers the wait the ask keeps: the asked-for try is the one that runs when the wait is
+    // over, not closed unstarted under a lease that ran out meanwhile.
+    let lease_ms = lease_ms.saturating_add(not_before.map_or(0, |at| at.0.saturating_sub(here.now.0)));
     let (_, batch) = next_try_as(view, here, work, asker, Some((new.started_under, lease_ms)))?;
     Ok(Some((batch, not_before)))
 }

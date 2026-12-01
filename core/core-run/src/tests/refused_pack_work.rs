@@ -151,4 +151,6 @@ fn an_ask_again_on_a_machine_that_is_not_the_works_executor_is_refused_by_name()
     a.apply(enqueue_pack_work(&a.view(), &a.here(5), step(b"second", &[]), LEASE), 5);
     let tr = a.tr(a.work(work).open_try().expect("a next try is open"));
     assert_eq!((tr.number(), tr.fence(), tr.state()), (2, 1, TryState::Ready));
+    // The executor's lease covers the wait the ask keeps (the refused try named 50), so that try is the one that runs.
+    assert_eq!(a.work(work).executor().map(|e| e.lease_end), Some(Moment(50 + LEASE)));
 }
