@@ -1324,8 +1324,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // Need G3: the used bytes reach the Store now, sealed beside the rows, and the commit pins each to its row. A
     // commit that does not land takes them back; a stop between the two leaves a file no row uses, which the
     // Store removes at the next open. Nothing was promised before the commit: the act had no answer yet.
-    for (_, bytes) in &used {
+    for (n, (_, bytes)) in used.iter().enumerate() {
         if let Err(r) = commit::stage_blob(gate, bytes) {
+            used[..n].iter().for_each(|(hash, _)| commit::unstage_blob(gate, hash));
             return refuse(gate, f, Some(judged), r, Stage::Write, times);
         }
     }
