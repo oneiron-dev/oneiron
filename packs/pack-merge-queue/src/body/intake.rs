@@ -122,8 +122,8 @@ pub fn hold_release(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
 pub fn status(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: StatusArgs = read(args, "the repository")?;
     let batches = act.batches(a.repository);
-    let newest = |states: &[BatchState]| batches.iter().filter(|batch| states.contains(&batch.state)).max_by_key(|batch| (batch.formed_at, batch.batch)).and_then(|batch| batch.landed);
-    let (head, green) = (newest(&[BatchState::Landed, BatchState::Green]), newest(&[BatchState::Green]));
+    // The two pointers as the queue last moved them, by the one order of commits the step lands in.
+    let (head, green) = (step::newest_landed(&batches, &[BatchState::Landed, BatchState::Green]), step::newest_landed(&batches, &[BatchState::Green]));
     let status = Status {
         head,
         green,

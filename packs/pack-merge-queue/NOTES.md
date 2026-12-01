@@ -5,7 +5,8 @@
   4,830 in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
 - `cargo check -p pack-merge-queue` after a one-line edit: 0.49 to 0.56 s (three runs of `tools/crate_seconds.sh`
-  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build (49 tests; 2.7 to 6.5 s of running by `tools/test_change.py`).
+  on the builders' machine, under load). Its tests: 4.3 to 11.8 s with the build at 45 tests; 50 tests at the tip, about 7 s of running, most of it the one
+  door that enters sixty-four changes (a mask is 63 wide, so a split needs that many).
   The first check with the outside crate `similar` 2.7.0: 1.8 s; the first build of the tests with it: 9.7 s.
 - Files opened outside the crate: about 75 (the guide and the rules, the brief and four other briefs, three
   published names files, the core's news pages, two landed packs and the example packs, the files of
@@ -59,7 +60,9 @@ Other doors: `a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_
 `a_speculation_width_of_40_is_refused_with_the_word_that_names_the_ceiling_and_nothing_is_staged`,
 `a_batch_whose_commit_is_refused_is_not_staged_and_its_changes_wait_for_a_person_with_the_reason`,
 `a_passed_check_that_names_a_removed_public_name_holds_the_change_for_a_person_while_the_setting_is_on`,
-`a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_again_until_its_filler_decides`.
+`a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_again_until_its_filler_decides`,
+`sixty_four_changes_are_two_batches_and_the_second_is_staged_only_on_the_head_the_first_reached` (the split of a
+long line, and the order of commits `queue.status` answers head and green by).
 
 ## The old lines (paths of the old repository, `wc -l`; `MQ/` is `crates/oneiron/src/merge_queue/`)
 

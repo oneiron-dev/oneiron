@@ -114,7 +114,8 @@ fn oldest<'a>(batches: &'a [BatchRow], states: &[BatchState]) -> Option<&'a Batc
     in_commit_order(batches, states).first().copied()
 }
 
-fn newest_landed(batches: &[BatchRow], states: &[BatchState]) -> Option<Id> {
+/// The commit the newest batch in one of `states` landed, in the order of commits.
+pub(super) fn newest_landed(batches: &[BatchRow], states: &[BatchState]) -> Option<Id> {
     in_commit_order(batches, states).last().and_then(|batch| batch.landed)
 }
 

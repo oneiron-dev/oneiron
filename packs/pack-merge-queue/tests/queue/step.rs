@@ -325,3 +325,26 @@ fn closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_h
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 }, "landed once");
 }
+
+/// A line longer than a mask is wide is split into consecutive batches of one request: sixty-four changes are two
+/// batches, the second follows the first and is staged only on the head the first reached, with no rebase; the
+/// head moves once for each change, in order, and green follows both.
+#[test]
+fn sixty_four_changes_are_two_batches_and_the_second_is_staged_only_on_the_head_the_first_reached() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    // One change in a window, so that a batch stages one path for each of its prefixes; every owed check at once.
+    done(vault.set(None, keys::SPECULATION_WIDTH, Value::Int(1)), &keys::SPECULATION_WIDTH);
+    done(vault.set(None, keys::CHECKS_AT_ONCE, Value::Int(100)), &keys::CHECKS_AT_ONCE);
+    for n in 0..64 {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, &format!("change {n}"), &[], None));
+    }
+    run(&mut vault, 16);
+    let seen = status(&mut vault, repository);
+    let mut batches = seen.batches.clone();
+    batches.sort_by_key(|batch| batch.follows.is_some());
+    assert_eq!(batches.iter().map(|batch| (batch.proposals.len(), batch.paths.len(), batch.state)).collect::<Vec<_>>(), vec![(63, 63, BatchState::Green), (1, 1, BatchState::Green)]);
+    assert_eq!((batches[1].follows, Some(batches[1].base)), (Some(batches[0].batch), batches[0].landed), "the second batch follows the first and stands on the head it reached");
+    assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: batches[1].landed.expect("landed"), moves: 65 }, "the set-up and one move for each change");
+    assert_eq!((seen.head, seen.green), (batches[1].landed, batches[1].landed));
+}
