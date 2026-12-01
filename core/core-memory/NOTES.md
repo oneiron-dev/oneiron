@@ -2,6 +2,16 @@
 
 `cargo check -p core-memory` after a warm one-line edit: 0.32 s | `cargo test -p core-memory`: 6.68 s | 9,929 lines of Rust (5,612 of code, 4,317 of tests)
 
+## Core wave, fifth run: where the graph pays, the arrival's call checked, the second reader's MED lines
+
+One line per point: `id | kind | weight | one line`.
+
+- cw5-1 | MEASURED | heavy | CW5-1-PLACEHOLDER
+- cw5-2 | CROSS-NOTION | heavy | Replica's landing of a vector entry (`core-replica/src/receive.rs`, `with_vector_node`) joins `index::vector_arrived_over` rightly: on both paths that land the row (the set-aside that keeps a merged row, and the main path), only when the row landed, only for `memory.index.vector.entry`, only on a machine that keeps an index, and with the space read from the row held BEFORE the landing (`view.get` taken before the batch). A vector never travels as a companion row (only the lineage does), so no third path lands one. What is still open is the Gate's: the drain of the owed fill needs an embedder port (cw5-5).
+- cw5-3 | CONTRACT-GAP | medium | The second reader's MED on `index/upkeep.rs` (a fill that lands after a removal's view writes a vector and a node of a space the removal does not know, and the removal deletes the vector and leaves the node) does not hold: the removal reads the vector through `Upkeep::read`, which expects it as read (absent, or at its version), so such a removal is refused as stale, and built again it takes the vector and its node out. Held by `a_removal_built_before_a_fill_landed_is_refused_as_stale_and_no_node_outlives_its_row` (`src/index/tests/removal_after_fill.rs`), which fails when that expectation is taken out. The comment at the place now says so.
+- cw5-4 | TEST-CONDITION | medium | Baseline `me_8_after_removal_no_index_row_names_the_row_and_the_counts_are_as_before` (`src/index/tests.rs`): its condition was changed in the fourth run (cw4-1, the lists mended lazily) and is recorded here as the second reader asks. It holds as before that no index row's key or body names a removed row and that every other index row, counts included, is as before; for the rows of the vector graph it holds the SET of nodes as before and that a list names a node or a removed row (until the next fill that rewrites the list, bound 64 names per list). An immediate clean-up of the lists would need the writer to read and expect the neighbours' lists, which is what cw4-1 took away (two removals of different rows refused each other).
+- cw5-5 | CROSS-NOTION | medium | `index::vector_relink(view, marker_key)`, beside `vector_fill`: with no embedder, it links the node of a vector that is there for the row's text in the vector's OWN space (a vector that arrived from another machine), and gives `NoAnswer` (the marker stays) when a vector must be made. It is the step the Gate's drain of vector markers takes when the host has no embedder port (the second reader's MED on that drain); `vector_fill` and it share the link (`link_held`). Test: `with_no_embedder_an_arrived_vector_of_the_text_is_linked_and_a_vector_still_to_make_waits`. NO CRATE CALLS IT YET (a line for the Gate's builder).
+
 ## Core wave, fourth run: the lists of the vector graph mended lazily, the arrival on values, the recall measured
 
 One line per point: `id | kind | weight | one line`.
