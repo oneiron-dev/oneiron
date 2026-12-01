@@ -158,13 +158,66 @@ pub mod model {
     }
 }
 
+/// A pack that HEARS `tag.observation`, as the three packs that lean on it do: for each observation it is told
+/// of as written, it reads the row's place through its own view, asks `tag.read` with the heard key, and keeps
+/// one row of its own with the number of mentions it was answered.
+pub mod listener {
+    use super::*;
+    use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
+    use core_pack_api::decls::grant::powers;
+    use core_pack_api::decls::schedule::JobDecl;
+    use core_pack_api::{ActInput, Callers, HeardChanges, HeardHow, InnerCall};
+    use pack_tagging::forms::{ReadArgs, ReadOutput};
+    pub const PACK: Name = Name::new("listener");
+    pub const HEARD: Name = Name::new("listener.heard");
+    /// One row for each observation it was told of and could read: the mentions it was answered.
+    pub const TOLD: Name = Name::new("listener.told");
+    const ROWS: Name = Name::new("listener.rows");
+    const FORM: Name = Name::new("listener.form.any");
+
+    pub fn declaration() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(TOLD, TOLD, Shape::Table)];
+        d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
+        d.hears = vec![pack_tagging::kinds::OBSERVATION];
+        d.jobs = vec![JobDecl::hearing(HEARD).under_power(powers::WORK)];
+        d.verbs = vec![VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(HEARD, FORM, FORM, STANDING_GRANT_WORK, Undo::Unstated, &[ROWS]) }];
+        d.grant_asked.powers = [powers::WORK, powers::READ, pack_tagging::verbs::READ].into_iter().collect();
+        d
+    }
+
+    pub fn body() -> Standin {
+        Standin(declaration())
+    }
+
+    pub(super) fn call(view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let mut batch = Batch::new();
+        for change in HeardChanges::read(input)?.changes.into_iter().filter(|change| change.how == HeardHow::Written) {
+            let Some(row) = view.get(&change.key) else { continue };
+            // `tag.read` acts at the place its frame names: the place of the row this pack was told of.
+            let asked = ActInput { place: Some(row.place), args: postcard::to_allocvec(&ReadArgs { turns: vec![change.key.clone()] }).expect("plain data"), ..ActInput::default() };
+            let InnerCall::Done(bytes) = core.call_verb(&pack_tagging::verbs::READ, &asked.encode()) else { continue };
+            let answered: ReadOutput = postcard::from_bytes(&bytes).expect("the published form of tag.read's answer");
+            for observed in answered.turns {
+                batch = batch.put(Draft::of(RowKey::new(TOLD, observed.turn.key.clone()), TOLD, row.place, &(observed.observation.mentions.len() as u32)));
+            }
+        }
+        done(&(), batch)
+    }
+}
+
 impl CompiledBody for Standin {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if self.0.name == talk::PACK { talk::call(&self.0, name, cx, view, input, core) } else { model::call(&self.0, name, cx, input) }
+        match self.0.name.as_str() {
+            "talk" => talk::call(&self.0, name, cx, view, input, core),
+            "listener" => listener::call(view, input, core),
+            _ => model::call(&self.0, name, cx, input),
+        }
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

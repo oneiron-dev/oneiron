@@ -10,6 +10,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -62,7 +63,7 @@ pub struct Envelope {
     pub model: String,
     /// The served stack (checkpoint and heads) the answer named beside the model, when it named one.
     pub stack: Option<String>,
-    /// The fingerprint of the label map and the relation map in force when it was saved.
+    /// The fingerprint of the decode parameters in force when it was saved: the label map and the window.
     pub labels_hash: Id,
 }
 
@@ -175,6 +176,13 @@ pub struct ReadArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct ReadOutput {
     pub turns: Vec<TurnObserved>,
+    /// The label map in force (`tag.labels`): a label of a mention to the kind of thing it names. It maps NAME
+    /// labels only: a label that is not in it names no entity (a pronoun's label stays out, so a pronoun is never
+    /// linked by its own text).
+    pub labels: BTreeMap<String, String>,
+    /// The relation map in force (`tag.relations`): a relation's label to the predicate it suggests. A label that
+    /// is not in it suggests none. It is read at use: a new map needs no new reading of a turn.
+    pub relations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

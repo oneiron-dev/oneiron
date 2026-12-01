@@ -9,7 +9,7 @@ use core_pack_api::rows::store::RowKey;
 
 /// The fingerprint of an input the tagger is shown.
 pub const INPUT: Purpose = Purpose::new("tag.input");
-/// The fingerprint of the label map and the relation map.
+/// The fingerprint of the decode parameters: the label map and the window.
 pub const LABELS: Purpose = Purpose::new("tag.labels");
 
 /// Characters of earlier text the window carries for one tagger token. The pack cannot count the tagger's tokens,

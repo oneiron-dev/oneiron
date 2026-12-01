@@ -9,7 +9,7 @@ use core_pack_api::decls::schedule::{Backoff, JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -82,8 +82,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_OBSERVATION_ROWS];
     let by_forget = || Undo::ByVerb { verb: verbs::FORGET };
     vec![
-        VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_OUTPUT),
-        VerbDecl::read(verbs::STATUS, form::STATUS_ARGS, form::STATUS_OUTPUT),
+        // The two reads act at the place the call's frame names, which the Gate judges: a pack that hears an
+        // observation at the vault's level asks at the place of the row it was told of.
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_OUTPUT) },
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::read(verbs::STATUS, form::STATUS_ARGS, form::STATUS_OUTPUT) },
         // The entry that hears: only the core calls it, never held.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::MARK, form::HEARD, form::MARKED, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
         VerbDecl::write(verbs::PAY, form::ARMED_ABOUT, form::TURN_OUTPUT, REVERSIBLE_WORK, by_forget(), &fx),

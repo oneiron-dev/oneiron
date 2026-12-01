@@ -1,6 +1,6 @@
 //! The sentences of the pack's gate, one test each, named as the sentence; and the four every pack owes.
 
-use crate::standins::{model, talk};
+use crate::standins::{listener, model, talk};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -11,6 +11,9 @@ use pack_tagging::forms::{ForgetArgs, ForgetOutput, Freshness, MadeBy, Observati
 use pack_tagging::slot::{TagMessage, TagRequest};
 use pack_tagging::talk::to_hex;
 use pack_tagging::{keys, kinds, verbs, words};
+use core_gate::CallAnswer;
+use core_pack_api::ActInput;
+use core_secret::KeyHandle;
 use proofs_host::{Build, Vault, done, refused};
 
 const WORDS: &str = "Marguerite met Jonas in Lisbon";
@@ -93,12 +96,21 @@ fn stored_in(vault: &mut Vault, table: &Name) -> usize {
     count
 }
 
+/// A call of one of the two reads, which act at the place their frame names: the Gate's answer as it is.
+fn ask<T: serde::Serialize>(vault: &mut Vault, who: Option<KeyHandle>, verb: Name, args: &T, place: Place) -> CallAnswer {
+    vault.call(who, verb, ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }, place)
+}
+
+fn asked<T: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, who: Option<KeyHandle>, verb: Name, args: &T, place: Place) -> O {
+    proofs_host::decode(&done(ask(vault, who, verb.clone(), args, place), &verb).0)
+}
+
 fn read(vault: &mut Vault, turn: &RowKey) -> ReadOutput {
-    vault.owner(verbs::READ, &ReadArgs { turns: vec![turn.clone()] }, home())
+    asked(vault, None, verbs::READ, &ReadArgs { turns: vec![turn.clone()] }, home())
 }
 
 fn armed(vault: &mut Vault) -> StatusOutput {
-    vault.owner(verbs::STATUS, &StatusArgs::default(), home())
+    asked(vault, None, verbs::STATUS, &StatusArgs::default(), home())
 }
 
 fn tag_now(vault: &mut Vault, turn: &RowKey) -> TurnOutput {
@@ -231,18 +243,18 @@ fn a_reader_who_may_not_read_the_turn_or_the_earlier_talk_the_tagger_was_shown_g
     let third = turn(&mut vault, "t3", None, "A third turn, armed and not yet read.");
     vault.tick_after(1_000);
     let everything = vec![first.clone(), own.clone(), third.clone()];
-    let owners: StatusOutput = vault.owner(verbs::STATUS, &StatusArgs { turns: everything.clone() }, home());
+    let owners: StatusOutput = asked(&mut vault, None, verbs::STATUS, &StatusArgs { turns: everything.clone() }, home());
     assert!(owners.armed.iter().any(|each| each.turn == third), "the Owner sees the third turn armed: {owners:?}");
     // In the turn's place he holds no power: refused. In his own place, with the power: nothing of a turn he may not read.
-    refused(vault.call_as(&ben.key, verbs::READ, &ReadArgs { turns: everything.clone() }, home()));
-    refused(vault.call_as(&ben.key, verbs::STATUS, &StatusArgs::default(), home()));
-    let status: StatusOutput = proofs_host::decode(&done(vault.call_as(&ben.key, verbs::STATUS, &StatusArgs { turns: everything.clone() }, elsewhere()), &verbs::STATUS).0);
+    refused(ask(&mut vault, Some(ben.key), verbs::READ, &ReadArgs { turns: everything.clone() }, home()));
+    refused(ask(&mut vault, Some(ben.key), verbs::STATUS, &StatusArgs::default(), home()));
+    let status: StatusOutput = asked(&mut vault, Some(ben.key), verbs::STATUS, &StatusArgs { turns: everything.clone() }, elsewhere());
     assert!(status.armed.iter().all(|each| each.turn == own), "tag.status gives him nothing of a turn he may not read: {status:?}");
     vault.ticks(8);
-    let asked = ReadArgs { turns: everything };
-    let (at_home, there): (ReadOutput, ReadOutput) = (vault.owner(verbs::READ, &asked, home()), vault.owner(verbs::READ, &asked, elsewhere()));
+    let all = ReadArgs { turns: everything };
+    let (at_home, there): (ReadOutput, ReadOutput) = (asked(&mut vault, None, verbs::READ, &all, home()), asked(&mut vault, None, verbs::READ, &all, elsewhere()));
     assert_eq!((at_home.turns.len(), there.turns.len()), (2, 1), "the three observations are there for the Owner, each at its turn's place");
-    let his: ReadOutput = proofs_host::decode(&done(vault.call_as(&ben.key, verbs::READ, &asked, elsewhere()), &verbs::READ).0);
+    let his: ReadOutput = asked(&mut vault, Some(ben.key), verbs::READ, &all, elsewhere());
     assert!(his.turns.is_empty(), "tag.read gives him nothing: not the turns he may not read, not the one made from talk he may not read: {his:?}");
 }
 
@@ -266,6 +278,11 @@ fn erase_the_turn_or_an_earlier_turn_the_tagger_was_shown_and_the_observation_is
     vault.ticks(8);
     let before: Vec<Vec<u8>> = observations(&mut vault).into_iter().map(|(key, _)| key).collect();
     assert!(before.contains(&first.key) && before.contains(&second.key), "both turns are observed; the second was shown the first");
+    // An earlier observation of the first turn, replaced under another label map: it is archived, and still stored.
+    set(&mut vault, keys::LABELS, Value::Map([("person".to_string(), Value::Text("people".into()))].into_iter().collect()));
+    assert_eq!(tag_now(&mut vault, &first).outcome, Outcome::Saved);
+    assert_eq!(vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::OBSERVATION).count(), 3, "two of the first turn (one replaced), one of the second");
+    vault.reopen();
     assert!(vault.tables_holding(WORDS.as_bytes()).iter().any(|table| table.starts_with("memory.")), "the words sit in Memory's rows");
     vault.reopen();
     // The pack's body is switched off: the erase is the core's alone.
@@ -279,7 +296,7 @@ fn erase_the_turn_or_an_earlier_turn_the_tagger_was_shown_and_the_observation_is
         vault.reopen();
         rows
     };
-    assert!(own_tables(&mut vault).is_empty(), "in the erase's own commit, before any tick: no observation of the erased turn, none of the turn that was shown it");
+    assert!(own_tables(&mut vault).is_empty(), "in the erase's own commit: no observation of the erased turn, current or replaced, none of the turn that was shown it, no row of the pack's own: {:?}", own_tables(&mut vault));
     vault.erase(&first_message, home());
     assert!(vault.tables_holding(WORDS.as_bytes()).is_empty(), "no stored row holds the turn's words once its message is erased too");
     vault.reopen();
@@ -429,4 +446,21 @@ fn a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_is_refused_by_th
     let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
     assert!(stored.contains(&turn), "the entity stands");
     assert!(!stored.contains(&claim) && !stored.contains(&edge), "no claim and no edge was written");
+}
+
+/// What three packs lean on: a pack that hears `tag.observation` is told of an observation when it is written,
+/// is given its row by its own view, and reads it through `tag.read` with the key it was told.
+#[test]
+fn another_pack_that_hears_tag_observation_is_told_of_it_and_reads_it_through_tag_read_with_the_heard_key() {
+    let build = Build::default().with_pack(talk::declaration(), talk::body()).with_pack(model::declaration(), model::body()).with_pack(pack_tagging::declaration(), pack_tagging::body()).with_pack(listener::declaration(), listener::body());
+    let mut vault = Vault::open(build);
+    for declaration in [talk::declaration(), model::declaration(), pack_tagging::declaration(), listener::declaration()] {
+        vault.install(&declaration);
+    }
+    vault.never_ask_for_reversible_work();
+    set(&mut vault, model::ANSWER, Value::Text(SPANS.into()));
+    let turn = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks(8);
+    let told: Vec<(Vec<u8>, u32)> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == listener::TOLD).map(|(key, row)| (key.key, row.read::<u32>().expect("a count"))).collect();
+    assert_eq!(told, vec![(turn.key.clone(), 3)], "the hearer was told once, and tag.read answered it the observation of the turn");
 }

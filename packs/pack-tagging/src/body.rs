@@ -133,10 +133,17 @@ impl Act<'_> {
         WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Agent }, at: self.cx.at }
     }
 
-    /// The fingerprint of the decode parameters in force: the label map, the relation map and the window.
+    /// The fingerprint of the decode parameters in force: the label map and the window, as the old envelope's.
+    /// The relation map is read at use and enters nothing: a new one needs no new reading.
     fn labels_hash(&self) -> Id {
         let value = |key: &Name| postcard::to_allocvec(&self.cx.settings.get(key)).expect("plain data");
-        Id::of(LABELS, &[&value(&keys::LABELS), &value(&keys::RELATIONS), &value(&keys::CONTEXT)])
+        Id::of(LABELS, &[&value(&keys::LABELS), &value(&keys::CONTEXT)])
+    }
+
+    /// A map of texts in force, as `tag.read` answers it.
+    fn text_map(&self, key: &Name) -> std::collections::BTreeMap<String, String> {
+        let entries = self.cx.settings.get(key).and_then(Value::as_map).into_iter().flatten();
+        entries.filter_map(|(label, names)| Some((label.clone(), names.as_text()?.to_string()))).collect()
     }
 
     /// The current observation of a turn, as this act's view gives it: the key of its record, its place, itself.
@@ -443,7 +450,7 @@ impl Act<'_> {
             let state = if self.is_current(&turn, &observation.envelope) { Freshness::Current } else { Freshness::Stale };
             turns.push(TurnObserved { turn, state, observation });
         }
-        Ok(output(&ReadOutput { turns }, Batch::new()))
+        Ok(output(&ReadOutput { turns, labels: self.text_map(&keys::LABELS), relations: self.text_map(&keys::RELATIONS) }, Batch::new()))
     }
 
     /// Current when the envelope names the input the turn reads as now, with or without its window, or, for a
