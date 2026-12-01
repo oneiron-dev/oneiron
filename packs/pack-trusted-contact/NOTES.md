@@ -14,7 +14,7 @@ bench, 7 through the base host, one binary).
 | 3 | NOT PASSED (C-2, G146, G29; waits for the read verb of egress-policy) | the path on the bench, as above (one send counted at the stand-in, the words in the contact's language) | "just tell" is no Grant a person can give a pack (G146); no notice reaches a send through the core |
 | 4 | NOT PASSED (C-2; waits for the read verb of egress-policy) | `two_routes_to_help_while_a_notice_is_pending_make_one_notice`, the replay half of the send test (bench) | the stage after a close and reopen is the feed's cursor (C-2) |
 | 5 | NOT PASSED (C-2, G146, TRUST-N2) | `an_ended_relation_withdraws_the_staged_notice_and_nothing_leaves`, `a_failed_send_is_tried_again_after_the_key_and_an_unknown_one_is_not_sent_again`, `a_send_made_in_an_earlier_run_of_the_act_is_not_made_again` (bench) | no notice is staged through the core; the give taken back is G146 |
-| 6 | NOT PASSED (TRUST-N1, C-2) | `a_member_who_is_neither_party_lists_no_relation` (gate) | see "Readers" below; no notice can be staged to read |
+| 6 | NOT PASSED (TRUST-N1) | `a_member_who_is_neither_party_lists_no_relation` (gate) | `AnyoneInThePlace` at the person's own place PROVES: a Member given the role at that place lists no relation he is not a party of, and a Member of another place is refused. It does NOT prove: that the core's view keeps the row from anyone who reaches that place (it gives it; the body's own party filter hides it), nor that the contact can list it from their own place; no notice can be staged in a real vault to read (C-2) |
 | 7 | NOT PASSED (C-2; the erase of a PERSON) | `an_erase_of_the_relation_with_the_body_switched_off_leaves_no_row_of_it` (gate), `the_stored_notice_holds_refs_and_a_state_and_no_word` (bench) | the erase of a relation row leaves no row of the pack (scan of every stored row); an erase of the person is no move of the core a pack's row can hang on; no notice can be staged in a real vault |
 | 8 | NOT PASSED (C-2) | `trust_notify_called_by_a_person_is_refused` (gate, `gate.no_such_verb`), `trust_propose_hands_in_no_verdict_and_keeps_no_word_of_the_text` (gate), `notify_and_settle_are_refused_to_a_person`, `a_route_to_help_with_no_live_relation_stages_nothing` (bench) | the refusals pass; "with no live relation nothing leaves" needs the heard row (C-2). `trust.propose`'s form carries no verdict. Money: no verb of this pack declares money leaving; the hold is `channels.send`'s and `egress.judge`'s on their own lines |
 
@@ -59,8 +59,14 @@ carried (no address or rule's ref is held).
   person is not in `briefs/talk.md`. NAMES[talk].
 - The power for `talk.turn.post` is the verb's own name: `briefs/talk.md` says `talk.post`, but a power is declared only
   by a verb of its name, so an install that asks `talk.post` is refused (`pack.unknown_reference`).
-- A notify act that ends refused (the person declines the ask) leaves its notice `Staged`, and later routes to help for
-  that naming collapse into it: TRUST-N2. The old code answered the ask and opened a new one at the next crisis.
+- A DECLINED NOTICE, TODAY (TRUST-N2): a `trust.notify` act that ends refused (the person answers no, or a nested
+  verb refuses) is not told to the body, so its notice stays `Staged`. Later routes to help for the SAME naming collapse
+  into it (old FIX 4423) until one of these, each a real event and no guess: the person names the contact again (a new
+  version is not collapsed into an older one), either party ends the relation, or the `egress.help` row it rests on is
+  archived or erased (the notice goes). Nothing leaves in that time. The old code closed an answered ask and opened a
+  new one at the next crisis. Arming the send again at each later route would end the swallowing but ask the person
+  twice while an ask is still open, which the old file forbids ("a second crisis before the person answers is told to
+  them, not asked twice"); neither is built. Line `declined-1` asks the lead for the ruling.
 - A nested `talk.turn.post` that commits and a `channels.send` that then refuses: whether the inner turn stays is the
   Gate's; the outer act ends refused and the notice stays `Staged`.
 - `trust.settle` reads the delivery after `trust.retry.after`: the brief names that key for a retry of a notice proved
