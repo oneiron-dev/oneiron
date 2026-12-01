@@ -2,18 +2,19 @@
 //! The Responses codec and the chain's plan. PORT of `crates/oneiron-llm/src/openai_compat/responses.rs` (349) and
 //! `openai_compat/responses/` (`chain.rs` 85, `output.rs` 136, `stream.rs` 282, `turn.rs` 201). The digest of an
 //! item is the core's fingerprint, not the standard hasher (one place instead of many: a1). Not carried: the held
-//! socket and its poll loop (`OpenAiResponsesLlmStream`), which are the broker's; the stream reader waits for the one
-//! stream assembly the four stream codecs share (a line for the lead).
+//! socket and its poll loop (`OpenAiResponsesLlmStream`), which are the broker's; the stream reader stands on the one
+//! stream assembly the four stream codecs share (`chat::Assembly`).
 
 use crate::capabilities::admit;
 use crate::chat::{self, ChatOptions};
 use crate::forms::{
     ChainRow, Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part,
-    ReasoningKind, ResponseFormat, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireRequest,
-    WireResult,
+    ReasoningKind, ResponseFormat, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireReply,
+    WireRequest, WireResult,
 };
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 /// The path after the route's base path.
 pub const PATH: &str = "/responses";
@@ -423,39 +424,169 @@ pub fn parse_output(response: &Value) -> WireResult<Served> {
     Ok((parts, Terminal { finish, usage, model_answered }))
 }
 
-/// Old `responses/stream.rs` `OpenAiResponsesStreamAccumulator`. NOT PORTED YET: it stands on the old
-/// `StreamAssembly` (`oneiron-model/src/llm/assembly.rs`, 366 lines), which the chat, Messages, Gemini and Responses
-/// stream readers share; it is built once in this crate, then this reader (a line for the lead). Until then every
-/// call refuses as `unsupported`: the core carries no streamed answer yet (need G42) and the spine asks for none.
-#[derive(Debug, Default)]
-pub struct ResponsesStream {
-    #[allow(dead_code)] // The stream's state waits for the shared stream assembly.
-    events: Vec<StreamEvent>,
+/// Old `ToolHeader`: a function call's id and name, and whether its arguments came as deltas.
+#[derive(Clone, Debug, Default)]
+struct ToolHeader {
+    call_id: String,
+    name: String,
+    streamed: bool,
 }
 
-/// The refusal of a stream reader not ported yet.
-fn stream_not_ported() -> Failure {
-    Failure { detail: "responses stream not ported".into(), ..Failure::of(FailureClass::Unsupported) }
+/// Old `responses/stream.rs` `OpenAiResponsesStreamAccumulator`: the socket's events as stream events, with text,
+/// reasoning and tool parts keyed by output item, on the crate's one stream assembly (`chat::Assembly`).
+#[derive(Clone, Debug, Default)]
+pub struct ResponsesStream {
+    assembly: chat::Assembly,
+    tools: BTreeMap<u64, ToolHeader>,
+    tool_called: bool,
+    /// The model the response names, from its first event.
+    model: String,
+}
+
+/// Old `responses_error`: an `error` event or a failed response as the failure its status would be.
+fn stream_failure(event: &Value) -> Failure {
+    let body = if event_type(event) == "response.failed" {
+        json!({ "error": event.get("response").and_then(|response| response.get("error")).cloned().unwrap_or(Value::Null) })
+    } else {
+        event.clone()
+    };
+    let named = event.get("status").and_then(Value::as_u64).and_then(|status| u16::try_from(status).ok()).filter(|status| (400..=599).contains(status));
+    let status = named.unwrap_or_else(|| chat::stream_error_status(&body));
+    chat::classify_status(WireReply { status, headers: &[], body: &serde_json::to_vec(&body).expect("JSON values encode") })
 }
 
 impl ResponsesStream {
     pub fn new() -> ResponsesStream {
         ResponsesStream::default()
     }
-    pub fn push_event(&mut self, _event: &Value) -> WireResult<Vec<StreamEvent>> {
-        Err(stream_not_ported())
+
+    /// Old `push_event`: one event of the turn. Nothing is read after the terminal event.
+    pub fn push_event(&mut self, event: &Value) -> WireResult<Vec<StreamEvent>> {
+        if self.assembly.is_done() {
+            return Ok(Vec::new());
+        }
+        let at = |key: &str| event.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let index = at("output_index");
+        let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
+        let kind = event_type(event);
+        match kind {
+            "response.output_item.added" | "response.output_item.done" => {
+                let item = event.get("item").ok_or(failure(FailureClass::InvalidRequest))?;
+                match item.get("type").and_then(Value::as_str) {
+                    Some("function_call") => {
+                        let header = self.tools.entry(index).or_default();
+                        if header.call_id.is_empty() {
+                            header.call_id = item.get("call_id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                            header.name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        }
+                        let header = header.clone();
+                        self.tool_called = true;
+                        let id = format!("tool-{index}");
+                        let mut events = self.assembly.tool(&id, &header.call_id, &header.name, "", None)?;
+                        // An item whose arguments came whole, with no deltas, carries them on its done event.
+                        if kind == "response.output_item.done"
+                            && !header.streamed
+                            && let Some(arguments) = item.get("arguments").and_then(Value::as_str)
+                        {
+                            self.tools.entry(index).or_default().streamed = true;
+                            events.extend(self.assembly.tool(&id, &header.call_id, &header.name, arguments, None)?);
+                        }
+                        Ok(events)
+                    }
+                    // A finished reasoning item carries its encrypted content, which a whole replay sends back.
+                    Some("reasoning") if kind == "response.output_item.done" => match reasoning_signature(item, &self.model) {
+                        Some(signature) => self.assembly.reasoning(&format!("reasoning-{index}-0"), "", Some(signature), ReasoningKind::Full, None),
+                        None => Ok(Vec::new()),
+                    },
+                    // A built-in tool this codec never offers: the read fails rather than read tool-free.
+                    Some(other) if other.ends_with("_call") => Err(failure(FailureClass::InvalidRequest)),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            "response.created" | "response.in_progress" => {
+                if let Some(model) = event.get("response").and_then(|response| response.get("model")).and_then(Value::as_str) {
+                    model.clone_into(&mut self.model);
+                }
+                Ok(Vec::new())
+            }
+            "response.output_text.delta" | "response.refusal.delta" => self.assembly.text(&format!("text-{index}-{}", at("content_index")), delta, None),
+            "response.reasoning_summary_text.delta" => self.assembly.reasoning(&format!("reasoning-summary-{index}-{}", at("summary_index")), delta, None, ReasoningKind::Summary, None),
+            "response.reasoning_text.delta" => self.assembly.reasoning(&format!("reasoning-{index}-{}", at("content_index")), delta, None, ReasoningKind::Full, None),
+            "response.function_call_arguments.delta" => {
+                let header = self.tools.get_mut(&index).ok_or(failure(FailureClass::InvalidRequest))?;
+                header.streamed = true;
+                let header = header.clone();
+                self.assembly.tool(&format!("tool-{index}"), &header.call_id, &header.name, delta, None)
+            }
+            "response.completed" | "response.incomplete" => {
+                let response = event.get("response").unwrap_or(&Value::Null);
+                // The port reports no usage the provider did not (the old code counted a missing one as zero).
+                self.assembly.finish(response.get("usage").map(parse_usage), finish_of(response, self.tool_called))
+            }
+            "response.failed" | "error" => Err(stream_failure(event)),
+            _ => Ok(Vec::new()),
+        }
     }
+
+    /// Old `finish_eof`: a socket that ends before its terminal event cut the turn (old `StreamCut`).
     pub fn finish_eof(&mut self) -> WireResult<Vec<StreamEvent>> {
-        Err(stream_not_ported())
+        if self.assembly.is_done() { Ok(Vec::new()) } else { Err(Failure { detail: "stream cut".into(), ..Failure::of(FailureClass::CutAfterSend) }) }
     }
-    pub fn abort_with_usage(&mut self, _usage: Usage) -> Vec<StreamEvent> {
-        vec![StreamEvent::Failed(stream_not_ported())]
+
+    /// Old `abort_with_usage`.
+    pub fn abort_with_usage(&mut self, usage: Usage) -> Vec<StreamEvent> {
+        self.assembly.abort(usage)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pushed(stream: &mut ResponsesStream, events: &[Value]) -> Vec<StreamEvent> {
+        events.iter().flat_map(|event| stream.push_event(event).expect("a readable event")).collect()
+    }
+
+    #[test]
+    fn a_stream_gathers_text_and_a_tool_whose_arguments_came_whole_and_ends_as_a_tool_call() {
+        let mut stream = ResponsesStream::new();
+        let events = pushed(
+            &mut stream,
+            &[
+                json!({ "type": "response.created", "response": { "model": "stand-in-model" } }),
+                json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "he" }),
+                json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "llo" }),
+                json!({ "type": "response.output_item.added", "output_index": 1, "item": { "type": "function_call", "call_id": "call-1", "name": "look" } }),
+                json!({ "type": "response.output_item.done", "output_index": 1, "item": { "type": "function_call", "call_id": "call-1", "name": "look", "arguments": "{\"q\":1}" } }),
+                json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 3, "output_tokens": 2 } } }),
+            ],
+        );
+        let Some(StreamEvent::Done { message, terminal }) = events.last() else { panic!("the turn ends in one Done: {events:?}") };
+        assert_eq!(
+            message.parts,
+            vec![Part::Text { text: "hello".into(), signature: None }, Part::ToolCall { call_id: "call-1".into(), name: "look".into(), input: "{\"q\":1}".into(), signature: None }]
+        );
+        assert_eq!(terminal.finish, Finish::ToolCalls, "a response asking for a tool is no finished answer");
+        assert_eq!(terminal.usage.map(|usage| (usage.input.total, usage.output.total)), Some((3, 2)));
+        assert!(stream.push_event(&json!({ "type": "response.output_text.delta", "delta": "late" })).unwrap().is_empty(), "nothing is read after the terminal event");
+        assert!(stream.finish_eof().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_ends_before_its_terminal_event_is_cut_after_send_and_a_failed_response_is_classed_by_its_status() {
+        let mut stream = ResponsesStream::new();
+        pushed(&mut stream, &[json!({ "type": "response.output_text.delta", "delta": "half" })]);
+        assert_eq!(stream.finish_eof().unwrap_err().class, FailureClass::CutAfterSend);
+        let mut stream = ResponsesStream::new();
+        let failed = json!({ "type": "response.failed", "response": { "error": { "type": "rate_limit_error", "message": "slow down" } } });
+        assert_eq!(stream.push_event(&failed).unwrap_err().class, FailureClass::RateLimited);
+        let mut stream = ResponsesStream::new();
+        assert_eq!(stream.push_event(&json!({ "type": "error", "status": 401, "error": { "code": "bad_key" } })).unwrap_err().class, FailureClass::Auth);
+        // A built-in tool this codec never offers, and arguments for a call never announced, fail the read.
+        let mut stream = ResponsesStream::new();
+        assert!(stream.push_event(&json!({ "type": "response.output_item.added", "item": { "type": "web_search_call" } })).is_err());
+        assert!(stream.push_event(&json!({ "type": "response.function_call_arguments.delta", "output_index": 4, "delta": "{" })).is_err());
+    }
 
     fn completed(id: &str, text: &str) -> Value {
         json!({ "id": id, "status": "completed", "model": "gpt-5", "output": [
