@@ -1,0 +1,410 @@
+// PORTED FROM crates/oneiron/src/skill_hub/http_fetch.rs @ fc850abbb26
+//! The index over HTTP, the first filler of `hubs.transport`: a bounded static index, either the engine's own
+//! schema (`{schema:1,packages:[{name,description,version,content_hash,ref_string,files:[{path,url}]}]}`) or an
+//! agentskills.io discovery index (v0.2.0: one `skill-md` or `archive` artifact named by its SHA-256; v0.1.0: a
+//! `files` list under `<name>/`). Every URL is under the hub's endpoint, same origin; the broker makes the
+//! request and follows no redirect. Here: reading the index, planning the files to fetch, reading each answer
+//! under its bound, the digest check and the identity check. ClawHub is not here (design choice 2,
+//! `// CHOICE[hubs-2]`).
+
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::package_tree::check_tree_paths;
+use crate::ref_policy::{HubPin, check_content_hash_hex};
+
+/// The default of `hubs.index.max_bytes`.
+pub const DEFAULT_INDEX_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// The discovery schema this reader knows; an index naming another is refused.
+pub const WELL_KNOWN_SCHEMA: &str = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
+const INVALID_INDEX: &str = "invalid hub index";
+const NOT_IN_INDEX: &str = "package not in index";
+const CROSS_ORIGIN: &str = "cross-origin package URL refused";
+
+/// The engine's own index.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeIndex {
+    pub schema: u32,
+    pub packages: Vec<NativeEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeEntry {
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub content_hash: String,
+    pub ref_string: String,
+    pub files: Vec<NativeFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeFile {
+    pub path: String,
+    pub url: String,
+}
+
+/// An agentskills.io discovery index; fields it does not name are ignored, as the spec requires.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WellKnownIndex {
+    #[serde(rename = "$schema")]
+    pub schema: Option<String>,
+    pub skills: Vec<WellKnownEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WellKnownEntry {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub url: Option<String>,
+    pub digest: Option<String>,
+    pub files: Option<Vec<String>>,
+}
+
+/// A hub's listing, in either schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubListing {
+    Native(NativeIndex),
+    WellKnown(WellKnownIndex),
+}
+
+/// What the index says a package is; a discovery index names no version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedPackage {
+    pub name: String,
+    pub description: String,
+    pub version: Option<String>,
+}
+
+/// What to fetch for one discovery entry, every URL checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WellKnownFetch {
+    /// One `SKILL.md`, checked against `digest`.
+    SkillMd { url: url::Url, digest: Option<String> },
+    /// One archive (read by `skill_archive`), checked against `digest`.
+    Archive { url: url::Url, digest: Option<String> },
+    /// The v0.1.0 files under `<name>/`: `(path, url)`.
+    Files(Vec<(String, url::Url)>),
+}
+
+/// The body of one answer of the hub, read under `limit`: a status outside 2xx or a body past the limit refuses.
+///
+/// # Errors
+/// As above.
+pub fn read_bounded_answer(status: u16, body: &[u8], limit: usize) -> Result<&[u8], &'static str> {
+    if !(200..300).contains(&status) {
+        return Err("HTTP hub status or length refused");
+    }
+    if body.len() > limit {
+        return Err("HTTP hub body exceeds bound");
+    }
+    Ok(body)
+}
+
+/// A hub's endpoint: `http` or `https`, with no user, password, query or fragment.
+///
+/// # Errors
+/// The endpoint is not such a URL.
+pub fn checked_hub_url(endpoint: &str) -> Result<url::Url, &'static str> {
+    let url = url::Url::parse(endpoint).map_err(|_| "invalid HTTP hub URL")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query().is_some()
+    {
+        return Err("hub URL credentials, queries or scheme refused");
+    }
+    Ok(url)
+}
+
+/// `reference` joined to the endpoint, checked as the endpoint is, and of the endpoint's origin.
+///
+/// # Errors
+/// The join fails, the result breaks a rule of [`checked_hub_url`], or its origin differs.
+pub fn same_origin_url(endpoint: &url::Url, reference: &str) -> Result<url::Url, &'static str> {
+    let url = endpoint.join(reference).map_err(|_| "invalid package URL")?;
+    checked_hub_url(url.as_str())?;
+    if url.origin() != endpoint.origin() {
+        return Err(CROSS_ORIGIN);
+    }
+    Ok(url)
+}
+
+/// The index a hub answered, at most `max_bytes` (`hubs.index.max_bytes`). An index with `schema` is the
+/// engine's: schema 1, each `ref_string` once and 1 to 4096 bytes, a name of 1 to 256 bytes, a description of
+/// at most 4096, a version of at most 128, at least one file, a content hash of 64 lower-hex characters and a
+/// tree whose paths pass every rule before anything is fetched. Otherwise a discovery index: its `$schema`, if
+/// any, is [`WELL_KNOWN_SCHEMA`]; each name once, 1 to 64 bytes of lower-case letters, digits and single inner
+/// hyphens; a description of at most 4096.
+///
+/// # Errors
+/// Past the bound, not JSON, or an entry breaks a rule.
+pub fn read_hub_index(body: &[u8], max_bytes: usize) -> Result<HubListing, &'static str> {
+    if body.len() > max_bytes {
+        return Err("HTTP hub body exceeds bound");
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| INVALID_INDEX)?;
+    if value.get("schema").is_some() {
+        let index: NativeIndex = serde_json::from_value(value).map_err(|_| INVALID_INDEX)?;
+        check_native_index(&index)?;
+        return Ok(HubListing::Native(index));
+    }
+    let index: WellKnownIndex = serde_json::from_value(value).map_err(|_| INVALID_INDEX)?;
+    if index.schema.as_deref().is_some_and(|schema| schema != WELL_KNOWN_SCHEMA) {
+        return Err("unsupported discovery index");
+    }
+    let mut names = BTreeSet::new();
+    for entry in &index.skills {
+        let name = entry.name.as_bytes();
+        if !names.insert(entry.name.as_str())
+            || name.is_empty()
+            || name.len() > 64
+            || name.starts_with(b"-")
+            || name.ends_with(b"-")
+            || entry.name.contains("--")
+            || !name.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            || entry.description.len() > 4096
+        {
+            return Err("invalid or duplicate discovery index entry");
+        }
+    }
+    Ok(HubListing::WellKnown(index))
+}
+
+fn check_native_index(index: &NativeIndex) -> Result<(), &'static str> {
+    if index.schema != 1 {
+        return Err("unsupported hub index");
+    }
+    let mut aliases = BTreeSet::new();
+    for entry in &index.packages {
+        if !aliases.insert(entry.ref_string.as_str())
+            || entry.ref_string.len() > 4096
+            || entry.ref_string.is_empty()
+            || entry.name.is_empty()
+            || entry.name.len() > 256
+            || entry.description.len() > 4096
+            || entry.version.len() > 128
+            || entry.files.is_empty()
+        {
+            return Err("invalid or duplicate hub index entry");
+        }
+        check_content_hash_hex(&entry.content_hash)?;
+        check_tree_paths(entry.files.iter().map(|file| file.path.as_str()))?;
+    }
+    Ok(())
+}
+
+/// The pin an index fetch needs: a static index supports byte pins, not Git revisions.
+///
+/// # Errors
+/// The pin is not a content hash.
+pub fn content_hash_pin(pin: &HubPin) -> Result<&str, &'static str> {
+    match pin {
+        HubPin::ContentHash(hash) => {
+            check_content_hash_hex(hash)?;
+            Ok(hash)
+        }
+        _ => Err("HTTP index requires a content hash pin"),
+    }
+}
+
+/// The files of the native entry `ref_string`, whose content hash must be `pinned_hash`: `(path, url)`, each
+/// URL of the endpoint's origin.
+///
+/// # Errors
+/// Not in the index, the index's hash is not the pin, or a URL breaks a rule.
+pub fn native_files_to_fetch(
+    index: &NativeIndex,
+    endpoint: &url::Url,
+    ref_string: &str,
+    pinned_hash: &str,
+) -> Result<(ExpectedPackage, Vec<(String, url::Url)>), &'static str> {
+    let entry = index.packages.iter().find(|entry| entry.ref_string == ref_string).ok_or(NOT_IN_INDEX)?;
+    if entry.content_hash != pinned_hash {
+        return Err("index pin drift");
+    }
+    let files = entry
+        .files
+        .iter()
+        .map(|file| Ok((file.path.clone(), same_origin_url(endpoint, &file.url)?)))
+        .collect::<Result<_, &'static str>>()?;
+    let expected = ExpectedPackage { name: entry.name.clone(), description: entry.description.clone(), version: Some(entry.version.clone()) };
+    Ok((expected, files))
+}
+
+/// What to fetch for the discovery entry named `name`.
+///
+/// # Errors
+/// Not in the index, an unsupported entry, an empty or bad file list, or a URL that breaks a rule.
+pub fn well_known_to_fetch(index: &WellKnownIndex, endpoint: &url::Url, name: &str) -> Result<(ExpectedPackage, WellKnownFetch), &'static str> {
+    let entry = index.skills.iter().find(|entry| entry.name == name).ok_or(NOT_IN_INDEX)?;
+    let fetch = match (entry.kind.as_deref(), &entry.url, &entry.files) {
+        (Some("skill-md"), Some(url), _) => WellKnownFetch::SkillMd { url: same_origin_url(endpoint, url)?, digest: entry.digest.clone() },
+        (Some("archive"), Some(url), _) => WellKnownFetch::Archive { url: same_origin_url(endpoint, url)?, digest: entry.digest.clone() },
+        (None, _, Some(files)) if !files.is_empty() => {
+            check_tree_paths(files.iter().map(String::as_str))?;
+            let files = files
+                .iter()
+                .map(|file| Ok((file.clone(), same_origin_url(endpoint, &format!("{}/{file}", entry.name))?)))
+                .collect::<Result<_, &'static str>>()?;
+            WellKnownFetch::Files(files)
+        }
+        _ => return Err("unsupported well-known skill entry"),
+    };
+    Ok((ExpectedPackage { name: entry.name.clone(), description: entry.description.clone(), version: None }, fetch))
+}
+
+/// A v0.2.0 artifact's bytes against its `sha256:` digest (hex in either case).
+///
+/// # Errors
+/// No `sha256:` digest, or the bytes differ.
+pub fn check_digest(digest: Option<&str>, bytes: &[u8]) -> Result<(), &'static str> {
+    let digest = digest.and_then(|digest| digest.strip_prefix("sha256:")).ok_or("a well-known skill needs a sha256 digest")?;
+    let actual: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    if !digest.eq_ignore_ascii_case(&actual) {
+        return Err("well-known skill digest drift");
+    }
+    Ok(())
+}
+
+/// The bytes left for one package's files as they are fetched: each file is read under the smaller of the file
+/// bound and what is left of the package bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchBudget {
+    pub file_max_bytes: usize,
+    pub remaining: usize,
+}
+
+impl FetchBudget {
+    /// The limit of the next file's answer.
+    #[must_use]
+    pub fn next_limit(&self) -> usize {
+        self.file_max_bytes.min(self.remaining)
+    }
+
+    /// A file of `len` bytes was read under [`Self::next_limit`].
+    pub fn took(&mut self, len: usize) {
+        self.remaining = self.remaining.saturating_sub(len);
+    }
+}
+
+/// The fetched package is what the index said: the same name and description, and the same version when the
+/// index names one.
+///
+/// # Errors
+/// Any of them differs.
+pub fn check_identity(expected: &ExpectedPackage, name: &str, version: &str, description: &str) -> Result<(), &'static str> {
+    if expected.name != name || expected.version.as_deref().is_some_and(|v| v != version) || expected.description != description {
+        return Err("package identity or index metadata drift");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn native(entry: &str) -> String {
+        format!(r#"{{"schema":1,"packages":[{entry}]}}"#)
+    }
+
+    fn entry(ref_string: &str, files: &str) -> String {
+        format!(r#"{{"name":"n","description":"d","version":"1","content_hash":"{HASH}","ref_string":"{ref_string}","files":{files}}}"#)
+    }
+
+    fn endpoint() -> url::Url {
+        checked_hub_url("https://hub.example.org/index/index.json").unwrap()
+    }
+
+    #[test]
+    fn a_native_index_is_read_and_its_files_planned_same_origin() {
+        let body = native(&entry("skills/a", r#"[{"path":"SKILL.md","url":"a/SKILL.md"}]"#));
+        let HubListing::Native(index) = read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).unwrap() else { panic!("native") };
+        let (expected, files) = native_files_to_fetch(&index, &endpoint(), "skills/a", HASH).unwrap();
+        assert_eq!(files[0].1.as_str(), "https://hub.example.org/index/a/SKILL.md");
+        assert_eq!(expected.version.as_deref(), Some("1"));
+        assert_eq!(native_files_to_fetch(&index, &endpoint(), "skills/b", HASH).unwrap_err(), NOT_IN_INDEX);
+        let other = HASH.replace('0', "1");
+        assert_eq!(native_files_to_fetch(&index, &endpoint(), "skills/a", &other).unwrap_err(), "index pin drift");
+    }
+
+    #[test]
+    fn a_native_index_refuses_bad_entries_before_any_fetch() {
+        let two = format!("{},{}", entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#), entry("a", r#"[{"path":"SKILL.md","url":"y"}]"#));
+        for body in [
+            native(&two),
+            native(&entry("a", "[]")),
+            native(&entry("a", r#"[{"path":"../x","url":"x"}]"#)),
+            native(&entry("a", r#"[{"path":"A","url":"x"},{"path":"a","url":"y"}]"#)),
+            native(&entry("a", r#"[{"path":"SKILL.md","url":"x","extra":1}]"#)),
+            r#"{"schema":2,"packages":[]}"#.to_owned(),
+        ] {
+            assert!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).is_err(), "{body}");
+        }
+        let body = native(&entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#)).replace(HASH, &HASH.to_uppercase());
+        assert!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).is_err());
+        let body = native(&entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#));
+        assert!(read_hub_index(body.as_bytes(), body.len() - 1).is_err());
+    }
+
+    #[test]
+    fn a_discovery_index_checks_names_schema_and_urls() {
+        let body = format!(r#"{{"$schema":"{WELL_KNOWN_SCHEMA}","skills":[{{"name":"pdf-tools","description":"d","type":"archive","url":"/a.tar.gz","digest":"sha256:00","more":1}}]}}"#);
+        let HubListing::WellKnown(index) = read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).unwrap() else { panic!("well-known") };
+        let (expected, fetch) = well_known_to_fetch(&index, &endpoint(), "pdf-tools").unwrap();
+        assert_eq!(expected.version, None);
+        assert!(matches!(fetch, WellKnownFetch::Archive { ref url, .. } if url.as_str() == "https://hub.example.org/a.tar.gz"));
+        for name in ["Pdf", "-a", "a-", "a--b", ""] {
+            let body = format!(r#"{{"skills":[{{"name":"{name}","description":"d"}}]}}"#);
+            assert!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES).is_err(), "{name}");
+        }
+        let body = r#"{"$schema":"https://example.org/other","skills":[]}"#;
+        assert_eq!(read_hub_index(body.as_bytes(), DEFAULT_INDEX_MAX_BYTES), Err("unsupported discovery index"));
+        let files = r#"{"skills":[{"name":"a","description":"d","files":["SKILL.md","ref/x.md"]}]}"#;
+        let HubListing::WellKnown(index) = read_hub_index(files.as_bytes(), DEFAULT_INDEX_MAX_BYTES).unwrap() else { panic!("well-known") };
+        let (_, WellKnownFetch::Files(files)) = well_known_to_fetch(&index, &endpoint(), "a").unwrap() else { panic!("files") };
+        assert_eq!(files[1].1.as_str(), "https://hub.example.org/index/a/ref/x.md");
+    }
+
+    #[test]
+    fn no_url_leaves_the_hub_and_no_endpoint_carries_a_secret() {
+        let hub = endpoint();
+        assert_eq!(same_origin_url(&hub, "https://elsewhere.example.org/x").unwrap_err(), CROSS_ORIGIN);
+        assert_eq!(same_origin_url(&hub, "//elsewhere.example.org/x").unwrap_err(), CROSS_ORIGIN);
+        assert_eq!(same_origin_url(&hub, "http://hub.example.org/x").unwrap_err(), CROSS_ORIGIN);
+        assert!(same_origin_url(&hub, "x?token=1").is_err());
+        for endpoint in ["ftp://hub.example.org/", "https://user:pw@hub.example.org/", "https://hub.example.org/?q=1", "https://hub.example.org/#f"] {
+            assert!(checked_hub_url(endpoint).is_err(), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn digest_pin_budget_and_identity() {
+        let digest = "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        assert!(check_digest(Some(digest), b"abc").is_ok());
+        assert!(check_digest(Some(digest), b"abd").is_err());
+        assert!(check_digest(None, b"abc").is_err());
+        assert!(content_hash_pin(&HubPin::Commit("c".into())).is_err());
+        assert_eq!(content_hash_pin(&HubPin::ContentHash(HASH.into())), Ok(HASH));
+        let mut budget = FetchBudget { file_max_bytes: 10, remaining: 15 };
+        assert_eq!(budget.next_limit(), 10);
+        budget.took(10);
+        assert_eq!(budget.next_limit(), 5);
+        let expected = ExpectedPackage { name: "n".into(), description: "d".into(), version: None };
+        assert!(check_identity(&expected, "n", "9", "d").is_ok());
+        assert!(check_identity(&ExpectedPackage { version: Some("1".into()), ..expected.clone() }, "n", "9", "d").is_err());
+        assert!(check_identity(&expected, "m", "9", "d").is_err());
+        assert_eq!(read_bounded_answer(404, b"", 1), Err("HTTP hub status or length refused"));
+        assert_eq!(read_bounded_answer(200, b"ab", 1), Err("HTTP hub body exceeds bound"));
+    }
+}
