@@ -46,6 +46,7 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
 /// - a verb that can make money leave says how the amount is quoted, and only such a verb does;
 /// - the pack declares itself out of no guarded effect: a write names the effects it reaches;
 /// - a hook returns only outcomes its phase allows, and a pack with no body declares nothing to run.
+/// - a sealed format's purpose is under the pack's own name and is named once.
 ///
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
 /// verbs carries that as data (`VerbEntry::holds_on_silence`).
@@ -146,6 +147,14 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         job.check()?;
     }
     check_hearing(decl)?;
+    // The encryption switch, join line C8: a sealed format's purpose is the pack's own, and is named once (two
+    // formats of one purpose would state two classes for the same capsules).
+    for format in &decl.sealed_formats {
+        if !under_own(&prefixes, &format.purpose) {
+            return not_own("purpose of a sealed format", &format.purpose);
+        }
+        seen.once("sealed format for the purpose", &format.purpose)?;
+    }
     for hook in &decl.hooks {
         if !under_own(&prefixes, &hook.name) {
             return not_own("hook", &hook.name);

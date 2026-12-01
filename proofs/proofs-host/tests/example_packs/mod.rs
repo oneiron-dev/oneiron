@@ -19,6 +19,7 @@ mod both_together;
 mod heard_change;
 mod memory_from_a_body;
 mod setting_at_a_row;
+mod sealed_formats;
 mod port_between_packs;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};

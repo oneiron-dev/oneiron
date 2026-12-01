@@ -151,6 +151,11 @@ pub fn with_a_risky_key() -> (Declaration, LibraryBody) {
     (d.clone(), LibraryBody(d))
 }
 
+/// The library pack's body for a declaration a test changed (the body's pin is its declaration's).
+pub fn body_of(declaration: Declaration) -> LibraryBody {
+    LibraryBody(declaration)
+}
+
 /// The key of a page's card: the page's stored id, then a part.
 pub fn card_key(page: Id) -> RowKey {
     RowKey::new(kinds::CARD, [page.to_stored().as_slice(), b"/card"].concat())
