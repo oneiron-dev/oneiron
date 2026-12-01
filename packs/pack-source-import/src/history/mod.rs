@@ -14,9 +14,12 @@ mod codex;
 mod copilot;
 mod cursor;
 mod text;
+pub mod slack;
 mod tree;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod slack_tests;
 
 use serde::Serialize;
 
@@ -226,12 +229,19 @@ pub struct HistoryMember {
     pub provider_id: String,
     /// The name the source shows for the person.
     pub name: Option<String>,
-    /// The vault PERSON the owner says the member is (its row id, as text: the spine gives it its type). A
+    /// The vault PERSON the owner says the member is (its 16-byte id; the spine gives it the core's type). A
     /// member with none, and not the importer, is a contact: its name and words are kept and it reads nothing.
-    pub person: Option<String>,
+    pub person: Option<[u8; 16]>,
     /// The importer's own member on the source: it reads as the importer,
     /// who reads every conversation it imports.
     pub importer: bool,
+}
+
+/// A member of a shared source with the email address the source gives it, for the import to propose a PERSON for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryMemberAddress {
+    pub provider_id: String,
+    pub email: Option<String>,
 }
 
 impl HistoryConversation {
