@@ -81,7 +81,8 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 // The attempt verb refused it as resting (it began to rest after this walk was bound): until when
                 // and why are its row's to say.
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_COOLING => {
-                    let (until, why) = act.rest_of(name).unwrap_or((act.cx.at, CooldownWhy::RateWindow));
+                    // A rest an attempt of this very walk started is not in the walk's own view: what the walk met says it.
+                    let (until, why) = met.rests.get(name).copied().or_else(|| act.rest_of(name)).unwrap_or((act.cx.at, CooldownWhy::RateWindow));
                     pass(&mut passed, Unable::Cooling { until, why });
                     break;
                 }
@@ -106,6 +107,11 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                         // The rest this failure starts, as the attempt's own row has it (but for the jitter): an
                         // offer refused for a limit in this very call is parked like one that rested before it.
                         if let Some(rest) = cooldown::after_failure(name, catalogue.cooldowns.get(name), &failure, act.cx.at, &act.limit_bounds(), &act.health_bounds(), 0) {
+                            // A spent prepaid account parks every offer of its provider, as the attempt's rows have it.
+                            let provider = catalogue.offers.get(name).and_then(|offer| catalogue.providers.get(&offer.provider)).filter(|provider| provider.prepaid && cooldown::parks_account(&rest));
+                            for sibling in catalogue.offers.values().filter(|other| provider.is_some_and(|provider| other.provider == provider.name)) {
+                                met.rests.insert(sibling.name.clone(), (rest.until, rest.why));
+                            }
                             met.rests.insert(name.clone(), (rest.until, rest.why));
                         }
                         met.last = Some(failure.class);

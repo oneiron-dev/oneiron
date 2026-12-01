@@ -579,6 +579,23 @@ fn an_attempt_whose_calls_deadline_has_passed_is_refused_as_a_timeout_and_no_req
     assert_eq!(requests_at(&mut vault, "filler-a"), 0);
 }
 
+// A sibling offer that a failure of this very call parked is named with its real rest: spent credit, until an Owner
+// clears it, not "a rate limit until now" (the walk's own view does not show the rows its attempts wrote).
+#[test]
+fn a_sibling_offer_parked_by_a_spent_prepaid_account_in_this_very_call_is_passed_over_as_resting_for_spent_credit() {
+    use pack_model_routing::forms::{Offer, RowsChanged};
+    let mut vault = vault_with(&[Offered { prepaid: true, ..offered("filler-a", credit_spent) }, offered("filler-b", serves)]);
+    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
+    let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &second, home());
+    assert_eq!(put.put, 1);
+    let roles = Value::Map([("chat".to_string(), Value::List(vec![Value::Text(offer_of("filler-a")), Value::Text(second.name.clone()), Value::Text(offer_of("filler-b"))]))].into());
+    proofs_host::done(vault.set(None, keys::ROLES, roles), &Name::new("setting.set"));
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    let parked = PassedOver { offer: second.name.clone(), why: Unable::Cooling { until: core_pack_api::rows::scope::Moment(u64::MAX), why: CooldownWhy::SpentCredit } };
+    assert_eq!(answered.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::QuotaSpent)), parked]);
+    assert_eq!((answered.served.offer, requests_at(&mut vault, "filler-a")), (offer_of("filler-b"), 1), "the sibling was not asked");
+}
+
 fn incomplete(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
     let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
     terminal.finish = pack_model_routing::forms::Finish::Incomplete;

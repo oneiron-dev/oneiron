@@ -6,7 +6,7 @@
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.74 s; the test build after an edit of the body: about 10 s
   under load.
-- `cargo test -p pack-model-routing`: 111 tests (83 of the crate, 28 through the base host in one binary); the door
+- `cargo test -p pack-model-routing`: 112 tests (83 of the crate, 29 through the base host in one binary); the door
   tests run in 3 to 7 s under load. `tools/test_change.py`: see the hand-in.
 
 ## How this branch was built
@@ -96,6 +96,10 @@ reader gives it:
   and its key by machine is MR-1.
 - A direct attempt past the call's deadline is refused as a timeout before the fill; `model.choose` takes an effort
   of the question's three only; a provider's row with no codec for the kind of call is not bound.
+- A sibling offer that a failure of the same call parked (a spent prepaid account) is passed over with its real
+  rest, from what the walk met, not from the walk's own view, which does not show the rows its attempts wrote:
+  `gate::a_sibling_offer_parked_by_a_spent_prepaid_account_in_this_very_call_...` (run against the walk before the
+  mend: it failed with "a rate limit until now").
 - From the core's landings 7 and 11: `Answer::ending_in` was in use already. Nothing else of them was waited for
   by a sentence of this gate: no row of this pack is about a person or an agent (`goes_with`), no fill of this pack
   is held bound to a row, the pack hears no kind, and it states no Claim.
