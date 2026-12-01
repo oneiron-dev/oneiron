@@ -25,7 +25,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     if !lines.iter().any(|value| value.as_text() == Some(line.to_hex().as_str())) {
         return Err(refuse(words::NO_ACCOUNT, format!("the Setting {} names no entry `{entry}` for this line", keys::RENT_ACCOUNTS)));
     }
-    let terms: RentTerms = match call.ask_port(ports::RENT, ports::RENT_QUOTE, &args.provider, &RentQuoteAsk { account: args.account, class: args.class.clone(), region: args.region.clone() }) {
+    let terms: RentTerms = match call.ask_port(ports::RENT, ports::RENT_QUOTE, &args.provider, &RentQuoteAsk { account: args.account, request: order.request.clone(), class: args.class, region: args.region }) {
         Ok(terms) => terms,
         Err(other) => return not_answered(other),
     };
@@ -40,7 +40,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
     let quoted = quote::quote(&terms, cutoff_ms, keep_ms, now).filter(|quoted| quoted.amount <= *amount).ok_or_else(|| refuse(words::QUOTE_SHORT, "the amount held does not cover the quote of the box"))?;
     let box_id = Id::of(purposes::BOX, &[call.cx.act.as_bytes()]);
-    let up = RentUp { key: box_id, account: args.account, class: args.class, region: args.region, ends_at: quoted.ends_at, link: Vec::new() };
+    let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new() };
     let (state, resource, machine) = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_UP, &args.provider, &up) {
         Ok(RentState::Up { resource, machine, .. }) => (BoxState::Up, Some(resource), machine),
         Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused the box")),

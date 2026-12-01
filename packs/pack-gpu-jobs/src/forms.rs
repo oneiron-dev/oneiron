@@ -518,6 +518,7 @@ pub struct RentArgs {
     /// The pack that fills `gpu.rent`, and the account at that provider: an entry of `gpu.rent.accounts`.
     pub provider: Name,
     pub account: Id,
+    /// A class and a region of the provider's; empty: the provider picks what meets the order's request.
     pub class: String,
     pub region: String,
 }
@@ -617,10 +618,13 @@ pub struct ScopeOutputAsk {
 
 // ---- The forms of the port `gpu.rent` ----
 
-/// The request of `gpu.rent.quote`.
+/// The request of `gpu.rent.quote`: what the attempt needs of a box. The provider knows its own classes and
+/// regions: with `class` or `region` empty it picks, among those the vault rents, the cheapest that meets the
+/// request, and says in its terms which it quoted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RentQuoteAsk {
     pub account: Id,
+    pub request: Request,
     pub class: String,
     pub region: String,
 }
@@ -628,6 +632,9 @@ pub struct RentQuoteAsk {
 /// What a provider asks for a box of one class at one region: the answer of `gpu.rent.quote`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RentTerms {
+    /// The class and the region these terms are for: a start is asked with them.
+    pub class: String,
+    pub region: String,
     /// Per second, in the unit of the payer's line.
     pub rate: u64,
     pub startup_ms: u64,

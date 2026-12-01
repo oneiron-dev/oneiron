@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_gpu_jobs::forms::{RentDown, RentLookUp, RentState, RentTerms, RentUp, names as form};
+use pack_gpu_jobs::forms::{RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, names as form};
 use pack_gpu_jobs::ports;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ pub struct Asked {
     pub ups: u32,
     pub downs: u32,
     pub ends_at: u64,
+    pub class: String,
 }
 
 fn entry(last: &str) -> Name {
@@ -67,13 +68,15 @@ impl CompiledBody for Provider {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let kept = |key: &RowKey| view.get(key).and_then(|row| row.read::<Asked>());
         if name == &entry("quote") {
-            return Ok(answer(&RentTerms { rate: RATE, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: self.ends_box, quoted_at: Moment(cx.at.0) }));
+            let ask: RentQuoteAsk = read(input)?;
+            let pick = |asked: String, own: &str| if asked.is_empty() { own.to_string() } else { asked };
+            return Ok(answer(&RentTerms { class: pick(ask.class, "one-card"), region: pick(ask.region, "region-one"), rate: RATE, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: self.ends_box, quoted_at: Moment(cx.at.0) }));
         }
         if name == &entry("up") {
             let up: RentUp = read(input)?;
             let key = RowKey::by_id(BOXES, up.key);
             let before = kept(&key).unwrap_or_default();
-            let row = Draft::of(key, BOXES, cx.place, &Asked { ups: before.ups + 1, ends_at: up.ends_at.0, ..before });
+            let row = Draft::of(key, BOXES, cx.place, &Asked { ups: before.ups + 1, ends_at: up.ends_at.0, class: up.class, ..before });
             return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Asked) });
         }
         if name == &entry("down") {

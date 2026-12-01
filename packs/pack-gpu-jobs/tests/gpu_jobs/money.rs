@@ -48,7 +48,7 @@ fn name_the_account(vault: &mut Vault, line: LineId) {
 
 /// The Owner's rent of a box for attempt one of the order, with the amount and the payer's line in the frame.
 fn rent(vault: &mut Vault, order: Id, line: LineId) -> CallAnswer {
-    let args = RentArgs { order, n: 1, provider: Name::new(PROVIDER), account: account(), class: "one-card".into(), region: "region-one".into() };
+    let args = RentArgs { order, n: 1, provider: Name::new(PROVIDER), account: account(), class: String::new(), region: String::new() };
     let frame = ActInput { payer: Some(line.0), amount: Some(AMOUNT), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
     vault.owner_frame(verbs::BOX_RENT, frame, home())
 }
@@ -105,7 +105,7 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
     let (held, spent) = counted(&mut vault, line);
     assert_eq!(held + spent, AMOUNT, "the line counts the amount of the frame");
     let [one] = asked(&mut vault).try_into().expect("one box was asked of the provider");
-    assert_eq!((one.ups, one.ends_at), (1, outcome.ends_at.0), "once, with the end the provider must enforce");
+    assert_eq!((one.ups, one.ends_at, one.class.as_str()), (1, outcome.ends_at.0, "one-card"), "once, with the end the provider must enforce, in the class its terms named");
     let [row] = boxes(&mut vault).try_into().expect("one box row");
     assert_eq!((row.rate, row.line, row.state), (RATE, line.0, BoxState::Asked));
     assert!(row.quote <= AMOUNT, "the quote is inside the amount held");
