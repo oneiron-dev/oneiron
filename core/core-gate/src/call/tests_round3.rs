@@ -185,6 +185,34 @@ fn va4_no_act_is_admitted_in_a_vault_whose_end_row_does_not_read() {
     assert_eq!(gate.store.snapshot().seq(), seq, "nothing is written");
 }
 
+/// VA-13 at the door of a call, beside VA4: a deleted vault serves no verb but the one that returns it. Every other
+/// verb is refused with Vault's word before it is looked up, and nothing is written; the return passes the vault's
+/// end and is answered by what comes after it. A vault that is gone is returned by nothing: the same verb is refused.
+#[test]
+fn va13_a_deleted_vault_admits_the_verb_that_returns_it_and_no_other() {
+    use core_vault::end::{EndAct, KIND_END, TABLE_END, VaultEnd};
+    use core_vault::life::EndState;
+    let ended = |state: EndState| {
+        let mut gate = open();
+        let end = VaultEnd { act: EndAct::Delete, state, wait_ends: Moment(0), objections: BTreeSet::new() };
+        let row = core_rows::store::Draft::in_form(RowKey { table: TABLE_END, key: b"vault".to_vec() }, KIND_END, place(), &end).expect("the end row has a stored form");
+        set_up(&mut gate, Batch::new().put(row), at(2_000));
+        gate
+    };
+    let says_deleted = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == core_vault::words::DELETED);
+
+    let mut deleted = ended(EndState::Deleted);
+    let seq = deleted.store.snapshot().seq();
+    assert!(says_deleted(&call(&mut deleted, "put", secret_verbs::PUT, &put_args(), at(2_100))), "a verb of a deleted vault is refused");
+    assert!(says_deleted(&call(&mut deleted, "read", crate::core_body::part_b::vault::READ, &(), at(2_110))), "a read too");
+    assert_eq!(deleted.store.snapshot().seq(), seq, "nothing is written");
+    let returned = call(&mut deleted, "return", RETURN_DELETED, &(), at(2_200));
+    assert!(!says_deleted(&returned), "the return passes the vault's end: {returned:?}");
+
+    let mut gone = ended(EndState::Gone);
+    assert!(says_deleted(&call(&mut gone, "return", RETURN_DELETED, &(), at(2_200))), "a vault that is gone is returned by nothing");
+}
+
 /// The held inner call, what round 2 left (3): a waiting act whose verb has left the table of verbs
 /// is dropped from its frozen row: a receipt under its own call ending "dropped", and its row gone,
 /// so nothing waits for ever on a pack that was removed.

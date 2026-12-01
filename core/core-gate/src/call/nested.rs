@@ -17,7 +17,7 @@
 //! `call_port` on an outside port does not send: it collects a [`OutsideRequest`] for the act,
 //! which the act's commit journals as its intent (step 2, 4.4 item 2; `effect::journal`).
 
-use super::run;
+use super::run_nested;
 use crate::effect::OutsideRequest;
 use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
@@ -38,6 +38,8 @@ pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
     chain: Vec<Holder>,
+    /// The first caller's proof of the outer act was at owner grade (`judge::ProvedActor::carries_owner_grade`).
+    owner_grade: bool,
     for_whom: Option<Holder>,
     place: Place,
     times: Times,
@@ -54,8 +56,8 @@ pub(crate) struct GateCalls<'g> {
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()) }
+    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -121,7 +123,7 @@ impl CoreCalls for GateCalls<'_> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        match run(&mut gate, req, Origin::Nested { outer: self.outer, chain: self.chain.clone() }, self.times) {
+        match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain: self.chain.clone() }, self.owner_grade, self.times) {
             CallAnswer::Done { output, .. } => InnerCall::Done(output),
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
             CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),

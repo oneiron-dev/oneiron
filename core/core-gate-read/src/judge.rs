@@ -34,7 +34,7 @@ use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
-    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeRows, OwnerOwnAct,
+    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct,
     RoleDefaults, act_classes, classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
@@ -146,8 +146,9 @@ pub enum ProvedActor {
     /// A pack under its own Grant, for a job (only from `Origin::Job`).
     Pack(Name),
     /// A body's call of another verb: proved by the outer act; `chain` holds every holder on the
-    /// way, the first caller first.
-    Carried { outer: CallId, first: Holder, chain: Vec<Holder> },
+    /// way, the first caller first. `owner_grade`: the first caller's proof of the outer call was at owner grade
+    /// ([`ProvedActor::carries_owner_grade`]); the Gate's door hands it on, a judgement only reads it.
+    Carried { outer: CallId, first: Holder, chain: Vec<Holder>, owner_grade: bool },
     /// The person an invitation names, not in yet, proved as its holder (step 3, 1.6 row
     /// "accept": "the invited person"); only for the verbs of [`INVITEE_VERBS`] on that invitation.
     Invitee { proved: Proved, invitation: InvitationId, kind: PersonKind },
@@ -162,6 +163,26 @@ impl ProvedActor {
             ProvedActor::Carried { first, .. } => *first,
             ProvedActor::Invitee { proved, .. } => Holder::person(proved.person),
         }
+    }
+
+    /// The grade a call of this actor's hands to the calls a body makes inside it: a person's own proof at owner
+    /// grade, or the grade a body's call was itself handed. Whether that person is an Owner is Grant's word, asked
+    /// where the grade is read ([`may_change_key`]).
+    pub fn carries_owner_grade(&self) -> bool {
+        match self {
+            ProvedActor::Person(proved) => proved.owner_grade,
+            ProvedActor::Carried { owner_grade, .. } => *owner_grade,
+            ProvedActor::Machine(_) | ProvedActor::Pack(_) | ProvedActor::Invitee { .. } => false,
+        }
+    }
+
+    /// A body's call with the grade of its first caller's proof, which the door knows from the outer act
+    /// (`Origin::Nested` names the holders on the way only). Every other actor is left as it is.
+    pub fn carrying(mut self, grade: bool) -> ProvedActor {
+        if let ProvedActor::Carried { owner_grade, .. } = &mut self {
+            *owner_grade = grade;
+        }
+        self
     }
 }
 
@@ -211,7 +232,7 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
             Ok(ProvedActor::Pack(pack.clone()))
         }
         Origin::Nested { outer, chain } => match chain.first() {
-            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone() }),
+            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false }),
             None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
         },
         Origin::HeldResume(_) | Origin::FirstCommit | Origin::Rooting => {
@@ -766,7 +787,8 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// such Grant refuses the act, so the key's guard is never granted on one holder's Grant alone. An Owner on the way
 /// names nothing and takes nothing away. Everyone else is refused here with Setting's word
 /// `setting.risky_needs_owner`, in either direction of the change, so no ask is opened that no answer could turn
-/// into leave; the body judges the same again at the write, where the mark and the Grant are expected as seen.
+/// into leave; the body judges the act's actor again at the write (the actor alone: the door is the stricter of the
+/// two), where the mark and the Grant are expected as seen.
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
     let keys = &read.tables.keys;
     let mark = match read.folded.rooted {
@@ -789,10 +811,16 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
     // The actor is judged ALWAYS here: it is no proved Owner for this call, though it may be an Owner by role proved by a
     // key below owner grade ("acts as any other person"), and it must not pass on the Grant of the holder it names.
     // Among the OTHER holders an Owner names nothing and takes nothing away.
-    // TRIAL[join-carried-owner-grade]: a body's call of another verb carries its first caller as a holder and not the grade of that caller's proof, so an Owner who calls a pack's verb that sets a risky key is judged as any holder (the strict reading); carrying the grade in `ProvedActor::Carried` would let an Owner proved at owner grade through.
+    // The one actor not judged: the first caller of a body's call who is an Owner proved at owner grade for the outer
+    // call. The act is still not his own ([`proved_owner`]): every other holder on the way, the pack whose body calls
+    // first of all, is judged, so a pack sets a risky key inside the Owner's call only under a Grant that names it.
     let actor_holder = actor.holder();
-    let mut judged: Vec<Holder> = vec![actor_holder];
-    judged.extend(power.holders.iter().filter(|h| **h != actor_holder && !h.as_person().is_some_and(|p| is_owner(p, grant, people))).copied());
+    let owner_on_the_way = |h: &Holder| h.as_person().is_some_and(|p| is_owner(p, grant, people));
+    let first_is_proved = matches!(actor, ProvedActor::Carried { owner_grade: true, .. }) && owner_on_the_way(&actor_holder);
+    let mut judged: Vec<Holder> = power.holders.iter().filter(|h| **h != actor_holder && !owner_on_the_way(h)).copied().collect();
+    if !first_is_proved || judged.is_empty() {
+        judged.insert(0, actor_holder);
+    }
     let first = under(&judged[0])?;
     judged[1..].iter().try_for_each(|holder| under(holder).map(|_| ()))?;
     Ok(first)
@@ -915,6 +943,30 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
     Guards { off: guards_off_in(&switches), granted: granted.unwrap_or_default().union(&facts.granted).copied().collect() }
 }
 
+/// The mode in force for this act, composed along the chain: the one composition [`reads_a_model`] and
+/// [`does_it_wait_paying`] both read.
+fn mode_composed(rows: &ModeRows, defaults: &RoleDefaults, facts: &WaitFacts, power: &Power) -> ModeInForce {
+    let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
+    let mut mode = compose(rows, defaults, &facts.act, &facts.actor, &power.chain);
+    // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
+    // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
+    if power.agent == AgentReach::Proposes && !facts.act.reads_only {
+        mode.mode = Mode::AlwaysAsk;
+    }
+    mode
+}
+
+fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
+    mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only
+}
+
+/// Is the model's answer read for this act? Only when the act writes and the mode composed for it is "ask when
+/// unsure". A value, so that the judgement holds no port: the Gate's door asks its sure-model port when this says
+/// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
+pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
+    reads_a_model_under(&mode_composed(&read_mode_rows(&read.snapshot), &shipped_role_defaults(), facts, power), facts)
+}
+
 /// Does this act wait? Check-in's `decide_with_guards` with the values it wants: the guards in force
 /// ([`guards_in_force`]: an Owner's own guarded act is held for his one confirm, card T10), the mode in force along the
 /// chain, rung 0, the class's declaration, the model's answer (asked by the Gate through its port,
@@ -932,22 +984,11 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 /// (Check-in's `ask_the_payer`), for this exact effect.
 // TRIAL[join-payer-other-plans]: an act whose own plan is no ladder (the Owner's confirm, a person's own data, the people a widening affects, the other Owners' window) and whose line is another payer's keeps its own plan, and Check-in's ladder puts no payer on it; the payer is then asked by the refusal `line.payer_must_be_asked` at the hold, as before. Asking both, one after the other, needs two asks for one held act.
 pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
-    does_it_wait_asking(read, facts, power, &|| model.cloned(), pays)
-}
-
-/// [`does_it_wait_paying`] with the model asked only when its answer can be read: the mode in force is composed
-/// first, and `ask_model` (the Gate's call of its sure-model port) runs only when that mode is "ask when unsure".
-/// Under "never ask" and "always ask" Check-in reads no answer, so the port is not called.
-pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, ask_model: &dyn Fn() -> Option<TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
-    let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
-    let mut mode = compose(&rows, &defaults, &facts.act, &facts.actor, &power.chain);
-    // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
-    // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
-    if power.agent == AgentReach::Proposes && !facts.act.reads_only {
-        mode.mode = Mode::AlwaysAsk;
-    }
+    let mode = mode_composed(&rows, &defaults, facts, power);
+    // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
+    let model = model.filter(|_| reads_a_model_under(&mode, facts));
     let standing = standing_row(&rows, &facts.act, &facts.actor, &power.chain);
     let classes = act_classes();
     // A class has ONE spelling, `checkin.class.<class>` (`core_decls::checkin::classes`): the mode rows, the role
@@ -962,7 +1003,6 @@ pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, a
         (sure, veto)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
-    let model = if mode.mode == Mode::AskWhenUnsure && !facts.act.reads_only { ask_model() } else { None };
     let input = DecideIn {
         act: &facts.act,
         actor: &facts.actor,
@@ -970,7 +1010,7 @@ pub fn does_it_wait_asking(read: &ReadState, facts: &WaitFacts, power: &Power, a
         mode: &mode,
         class,
         standing,
-        model: model.as_ref().map(|a| sureness(a, sure_at)),
+        model: model.map(|a| sureness(a, sure_at)),
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
@@ -1245,7 +1285,8 @@ pub(crate) fn judge_call(
     // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
     // that waits holds nothing yet, and its money is judged again when it is resumed.
     let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
-    let wait = does_it_wait_asking(read, &facts, &power, &|| model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor))), pays)?;
+    let answer = model.filter(|_| reads_a_model(read, &facts, &power)).map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+    let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
     let money = match (&wait, pays) {
         (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
         _ => money(read, &verb, &input, &actor, &power)?,

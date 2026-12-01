@@ -393,7 +393,7 @@ fn ga_2_a_grant_taken_back_between_the_judgement_and_the_write_refuses_and_write
     let mut gate = bench();
     let grant = give(&mut gate, "give bob", Holder::person(bob()), &[core_decls::grant::powers::WORK]);
     let t = at(50);
-    let flight = admit(&gate, req("for bob", core_memory_put(), put_record_frame("words", b"o3"), Some(Holder::person(bob()))), Origin::Host, t)
+    let flight = admit(&gate, req("for bob", core_memory_put(), put_record_frame("words", b"o3"), Some(Holder::person(bob()))), Origin::Host, false, t)
         .unwrap_or_else(|a| panic!("admitted: {a:?}"));
     let read = gate.read_state(t);
     let judged = judge_flight(&gate, &read, &flight, true).expect("bob holds the power at the call");
@@ -486,6 +486,26 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
     assert_eq!(again, b"written".to_vec());
 }
 
+/// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
+/// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
+/// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to
+/// resume, nor a held act that nobody is asked about.
+#[test]
+fn ck13_the_ask_and_the_held_acts_row_land_in_one_commit() {
+    let mut gate = pack_gate();
+    let before = gate.store.snapshot().seq();
+    let (held, receipt) = held_of(run(&mut gate, req("job write", NOTES_WRITE, text_frame("by the job"), None), job(NOTES_WRITE), at(30)));
+    let snap = gate.store.snapshot();
+    assert_eq!(snap.seq(), before + 1, "the hold is one commit, not one for the ask and one for the act");
+    let held_row = snap.get(&held_key(&held)).expect("the held act's row");
+    let (act, _) = read_held(&snap, &held).expect("the held act reads");
+    let (_, ask_row) = core_checkin::read_ask(&snap, act.ask).expect("its ask is a row");
+    let receipt_row = snap.get(&commit::receipt_key(&receipt.id)).expect("the receipt of the hold");
+    assert_eq!(ask_row.stamp, held_row.stamp, "the ask and the held act carry one stamp");
+    assert_eq!(held_row.stamp, receipt_row.stamp, "and it is the stamp of the commit that wrote the hold's receipt");
+    assert_eq!((held_row.stamp.when, held_row.stamp.machine), (at(30).recording, gate.machine));
+}
+
 #[test]
 fn ga_8_a_read_with_always_ask_in_force_does_not_wait() {
     let mut gate = pack_gate();
@@ -552,7 +572,7 @@ fn a_dropped_held_act_leaves_a_receipt_its_row_gone_and_its_ask_closed() {
 fn ga_6_a_stale_batch_lands_nothing_and_its_refusals_receipt_does() {
     let mut gate = bench();
     let t = at(30);
-    let flight = admit(&gate, req("first", core_memory_put(), put_record_frame("first words", b"same"), None), Origin::Host, t)
+    let flight = admit(&gate, req("first", core_memory_put(), put_record_frame("first words", b"same"), None), Origin::Host, false, t)
         .unwrap_or_else(|a| panic!("admitted: {a:?}"));
     let read = gate.read_state(t);
     let judged = judge_flight(&gate, &read, &flight, true).expect("judged");

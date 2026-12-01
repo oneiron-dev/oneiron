@@ -52,6 +52,7 @@ const POST: Name = Name::new("gatecase.post");
 const ONCE: Name = Name::new("gatecase.once");
 const ASK_GUARDED: Name = Name::new("gatecase.ask_guarded");
 const OUTCOME_GUARDED: Name = Name::new("gatecase.outcome_guarded");
+const SET_KEY: Name = Name::new("gatecase.set_key");
 
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
@@ -97,6 +98,8 @@ fn declaration() -> Declaration {
         once,
         ask_guarded,
         outcome_guarded,
+        // A verb whose body calls the core's `setting.set` with its own input: a pack changing a Setting inside a person's call.
+        write(SET_KEY, Undo::ByVerb { verb: SET_KEY }),
     ];
     // The job runs under a power of the Grant the pack asks for itself, not under its verb's own.
     let mut sweep = JobDecl::new(SWEEP, When::Every { period_ms: 3_600_000 });
@@ -166,7 +169,7 @@ impl CompiledBody for Body {
                 let counted = core.memory().read_rows(view, &TABLE_RECORD, &all, 0).len();
                 Ok(Answer { output: postcard::to_allocvec(&(found as u32, counted as u32)).expect("two counts encode"), ..Answer::default() })
             }
-            "gatecase.outer" => match core.call_verb(&WRITE, input) {
+            "gatecase.outer" | "gatecase.set_key" => match core.call_verb(&if name == &OUTER { WRITE } else { crate::core_body::part_a::setting::SET }, input) {
                 core_pack_api::InnerCall::Done(_) => Ok(Answer { output: b"the inner act is done".to_vec(), ..Answer::default() }),
                 core_pack_api::InnerCall::Held(held) => Ok(Answer { waits_on: Some(held), ..Answer::default() }),
                 core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
@@ -491,6 +494,28 @@ fn t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds(
     assert!(core_checkin::read_mode_rows(&gate.store.snapshot()).rows.iter().all(|r| r.id != row), "the row is gone");
     let (_, again) = done(fire(&mut gate, "a sweep with the row gone", &SWEEP, at(2_500)));
     assert_eq!(again.end, ReceiptEnd::Applied, "with the row taken away it goes again");
+}
+
+/// "A judgement takes values, not handles", at the sure-model port: the door asks the port a host plugged, once, for
+/// a write whose mode composed is "ask when unsure" (`judge::reads_a_model`), and hands the judgement its answer; a
+/// model that is not sure makes the act ask. With the Owner's row turned to "never ask" the same work goes and the
+/// port is not called again.
+#[test]
+fn the_door_asks_the_sure_model_port_once_and_only_under_ask_when_unsure() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let model = Arc::new(CountingModel::default());
+    let mut gate = installed_with(&dir, Ports { sure_model: Some(model.clone()), ..Ports::default() });
+    let pack = core_people::PersonId(judge::pack_holder(&PACK).id);
+    let asked = || model.0.load(std::sync::atomic::Ordering::SeqCst);
+
+    policy_row(&mut gate, pack, core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::AskWhenUnsure, at(2_000));
+    let unsure = fire(&mut gate, "a sweep under ask when unsure", &SWEEP, at(2_100));
+    assert!(matches!(unsure, CallAnswer::Held { .. }), "a model that is not sure makes the act ask: {unsure:?}");
+    assert_eq!(asked(), 1, "the port is asked once for the act");
+
+    policy_row(&mut gate, pack, core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::NeverAsk, at(2_200));
+    done(fire(&mut gate, "a sweep under never ask", &SWEEP, at(2_300)));
+    assert_eq!(asked(), 1, "under \"never ask\" no answer is read, so the port is not called");
 }
 
 /// Card T21 (what a receipt tells its caller): a caller is handed the receipt of its act as it may see it. Bob
@@ -989,4 +1014,66 @@ fn t13_a_replace_signs_the_replacements_grant_and_it_is_bound_to_the_replacement
 
     done(call(&mut gate, "lift the hold", "pack.lift_hold", &PACK, vault, at(1_300)));
     assert_eq!(packs_job_power(&gate, at(1_310)).expect("the replacement is in force"), second, "it acts under its own Grant");
+}
+
+// ---------------------------------------------------------------------------------------------
+// A risky Setting changed by a pack's body inside a person's call
+// ---------------------------------------------------------------------------------------------
+
+/// The owner's ruling of 1 Dec 2026 ("a risky Setting is changed by the Owner, or under a Grant of the Owner's that
+/// names it"), for an act that runs under more than one holder, through the real Gate: a pack's body calls
+/// `setting.set` of a risky key inside a person's call. The act is refused `setting.risky_needs_owner` unless a Grant
+/// of the Owner's names the key for EVERY holder on the way: the caller's Grant alone does not carry the pack, and
+/// the pack's alone does not carry the caller. An Owner proved at owner grade who calls the pack's verb is not judged
+/// as a plain holder (the grade of his proof travels with the body's call), and the act is still not his own: the
+/// pack on the way needs its Grant. No ask is opened by any of these.
+#[test]
+fn a_packs_nested_set_of_a_risky_key_needs_the_owners_grant_for_every_holder_on_the_way() {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    use crate::types::ReceiptEnd;
+    use core_decls::grant::Holder;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let vault = crate::open::vault_place();
+    let (bob, device, key) = second_person(&mut gate);
+    let (bob, pack) = (Holder::person(bob), judge::pack_holder(&PACK));
+    // The home pick starts risky: a change of it reaches the key's guard.
+    let risky = core_machine::settings::KEY_HOME_PICK;
+    let names_key = core_grant::judge::setting_key_power(&risky).expect("the power that names the key");
+    let give = |gate: &mut Gate, name: &str, holder: Holder, powers: &[Name], ms: u64| {
+        let give = core_grant::fold::Give { holder, role: None, powers: powers.iter().cloned().collect(), reach: core_grant::Reach::Vault, kind: core_grant::GrantKind::Ordinary, line_maxima: Default::default(), widens: None };
+        done(call(gate, name, "grant.give", &give, vault, at(ms)));
+    };
+    // The ordinary powers, so that only the key's mark is in the way: bob may call the pack's verb and set a Setting, the pack may set one.
+    give(&mut gate, "bob's ordinary powers", bob, &[SET_KEY, SET], 1_500);
+    give(&mut gate, "the pack's ordinary power", pack, &[SET], 1_510);
+    never_asks(&mut gate, core_people::PersonId(bob.id), core_checkin::classes::REVERSIBLE_WORK, at(1_520));
+    let set = SlotValue { key: risky.clone(), place: core_setting::SettingPlace::Machine(gate.machine), value: core_decls::setting::Value::Bool(false) };
+    let frame = || ActInput { args: postcard::to_allocvec(&set).expect("a test value encodes"), ..ActInput::default() };
+    let bob_sets = |gate: &mut Gate, name: &str, ms: u64| call_signed_at(gate, &device, &key, name, &SET_KEY, frame(), vault, at(ms));
+    let owner_sets = |gate: &mut Gate, name: &str, ms: u64| call_framed(gate, name, &SET_KEY, frame(), vault, at(ms));
+    let needs_owner = |answer: CallAnswer, why: &str| assert_eq!(refused(answer).word, core_setting::words::RISKY_NEEDS_OWNER, "{why}");
+    let asks = |gate: &Gate| gate.store.snapshot().scan(&core_checkin::TABLE_ASK, b"").len();
+    let asks_before = asks(&gate);
+
+    needs_owner(bob_sets(&mut gate, "no grant names the key", 2_000), "nobody on the way holds a Grant that names the key");
+    needs_owner(owner_sets(&mut gate, "the owner, the pack unnamed", 2_010), "a pack inside the Owner's call is not the Owner: it holds no Grant that names the key");
+
+    give(&mut gate, "the key named for the pack", pack, std::slice::from_ref(&names_key), 2_100);
+    needs_owner(bob_sets(&mut gate, "the pack's grant alone", 2_110), "the pack's Grant does not carry the person who calls");
+    done(owner_sets(&mut gate, "the owner, the pack named", 2_120));
+
+    let pack_named = gate.folded.grant.standing_of(&pack).into_iter().find(|g| g.powers.contains(&names_key)).expect("the pack's Grant that names the key").id;
+    done(call(&mut gate, "the pack's grant taken back", "grant.take_back", &core_grant::fold::TakeBack { grant: pack_named }, vault, at(2_200)));
+    give(&mut gate, "the key named for bob", bob, std::slice::from_ref(&names_key), 2_210);
+    needs_owner(bob_sets(&mut gate, "bob's grant alone", 2_220), "the caller's Grant does not carry the pack on the way");
+    needs_owner(owner_sets(&mut gate, "the owner after the take-back", 2_230), "nor does the Owner's proof");
+
+    give(&mut gate, "the key named for the pack again", pack, std::slice::from_ref(&names_key), 2_300);
+    done(bob_sets(&mut gate, "every holder is named", 2_310));
+
+    assert_eq!(asks(&gate), asks_before, "a refusal at the door opens no ask, and under the Grants the change asks nobody");
+    let sets: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == SET).collect();
+    assert_eq!(sets.iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 2, "the Owner's and bob's: {sets:?}");
+    assert!(sets.iter().all(|r| r.end != ReceiptEnd::Held), "none is held: {sets:?}");
 }
