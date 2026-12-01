@@ -57,6 +57,28 @@ fn one_call_gives_one_item_the_same_event_twice_gives_one_and_a_reader_outside_i
     assert_eq!(at_home, Err("grant.missing_power".to_string()), "nor at the item's place, which he does not reach");
 }
 
+/// An item is THIS item by its place too: the same event of the same producer about the same row, added at the
+/// row's own place and at the wider place that holds it, is two items; each replay finds its own; a reader at the
+/// narrower place gets the one that was added there.
+#[test]
+fn the_same_event_added_at_another_place_is_another_item_and_each_replay_finds_its_own() {
+    let mut v = vault();
+    let about = note(&mut v, "the seed order", nook());
+    let args = add_args(&about, b"e1", "a note was written", vec![]);
+    let (inside, wider) = (add(&mut v, &args, nook()), add(&mut v, &args, home()));
+    assert!(inside.written && wider.written && inside.item != wider.item, "two places, two items");
+    let (again_inside, again_wider) = (add(&mut v, &args, nook()), add(&mut v, &args, home()));
+    assert_eq!((again_inside.written, again_inside.item, again_wider.written, again_wider.item), (false, inside.item.clone(), false, wider.item.clone()), "each replay finds its own item");
+    assert_eq!(pack_rows(&mut v).len(), 2, "two items stored, none twice");
+
+    assert_eq!(keys_of(&activity(&mut v, nook())), vec![inside.item.clone()], "at the narrower place: the item added there");
+    let mut at_home = keys_of(&activity(&mut v, home()));
+    at_home.sort();
+    let mut both = vec![inside.item, wider.item];
+    both.sort();
+    assert_eq!(at_home, both, "at the world that holds it: both");
+}
+
 /// The page (old `inbox_list`): its bound counts rows, it ends at a thread's boundary, the cursor reads on to every
 /// item once though each window holds one row, a "later" names until when, and a page of no rows is refused.
 #[test]

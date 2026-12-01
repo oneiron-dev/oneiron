@@ -28,6 +28,11 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
+/// One relationship inside the home world: a narrower place.
+pub fn nook() -> Place {
+    Place { relationship: core_pack_api::rows::scope::Axis::One(Id::of(TEST, &[b"a nook"])), ..home() }
+}
+
 /// A vault with this pack, the notes pack (whose notes the items are about) and the stand-in of the board's call,
 /// each installed by the Owner.
 pub fn vault() -> Vault {

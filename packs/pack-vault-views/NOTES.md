@@ -1,8 +1,8 @@
 # pack-vault-views (declared name `views`): first build, then a mend run after a second reading
 
-- Lines of Rust, tests apart: 1,012 (`tools/check_budget.py`: 1,730 lines, 718 of them tests: `src/tests.rs` and
-  `tests/vault_views/`). The mend run added 113 lines of code and 233 of tests.
-- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (21 tests):
+- Lines of Rust, tests apart: 1,012 (`tools/check_budget.py`: 1,757 lines, 745 of them tests: `src/tests.rs` and
+  `tests/vault_views/`). The mend run added 113 lines of code and 260 of tests.
+- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (22 tests):
   0.32 to 0.35 s and 3.21 to 3.50 s (`tools/crate_seconds.sh`, three times, on the builders' machine under load,
   load average about 25); the tests' binary itself runs 1.4 s.
 - Old lines the built pieces stand for: 4,327 (table below; 783 more dropped). The gate passes 3 sentences whole
@@ -33,10 +33,11 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
 
 - THE ITEM'S KEY is the thread (a fingerprint of the row it is about), then a fingerprint of the act's place, the
   proved producer, the word and the event. A replay lands on its key whoever's view is asked; the same event at
-  another place or about another row is another item. An act that is shown the row an item is about is shown the item
-  at its own place, so no put can land on an item the act is not shown; the put's batch still expects no row at the
-  key, and the Gate refuses it otherwise. No test brings that refusal about: no state through the Gate puts a row at
-  the key that the act is not shown.
+  another place or about another row is another item (through the Gate, at a row's own place and at the world that
+  holds it: `gate::the_same_event_added_at_another_place_is_another_item_and_each_replay_finds_its_own`). An act that
+  is shown the row an item is about is shown the item at its own place, so no put can land on an item the act is not
+  shown; the put's batch still expects no row at the key, and the Gate refuses it otherwise. No test brings that
+  refusal about: no state through the Gate puts a row at the key that the act is not shown.
 - "A NEWER EVENT ON IT": an event is one stored row, found again by its key, so the newer event on an item is the
   newer event on the item's THREAD (the row it is about). "Done" and "later" are held against the thread's newest
   event, read from the thread's own rows (they stand together under the thread's id), once for a thread.
