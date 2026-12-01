@@ -4,8 +4,8 @@
 - Lines of Rust, tests apart: 1,452 (1,318 not blank; the crate with its tests 1,909; `tools/check_budget.py`: ok). The old code it
   stands for: 5,889 lines (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.70 s (median of 3 on the builders' machine, shared, load near 39); the workspace check after the edit 0.62 s.
-- `cargo test -p pack-grant-slate`: 21 tests (13 pure, 8 through the base host), 3.75 s; `tools/test_change.py`:
-  1 member, 21 passed, 0 failed, 0 ignored.
+- `cargo test -p pack-grant-slate`: 22 tests (13 pure, 9 through the base host), 3.75 s (measured at 21); `tools/test_change.py`:
+  1 member, 22 passed, 0 failed, 0 ignored.
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | sentence (short) | result | test or need |
@@ -51,7 +51,12 @@ Rules of the old files and where they stand:
   number, CRLF read as LF, rows sorted and without repeats, `*` refused as a cap's channel, a number from 1; the
   widening rules (a wider class, a new header, a new effect, a looser mode, a new power; a row at "never allow" asks
   nothing); FIX 988 and FIX 9304 (the accept names both hashes); FIX 11677 (the accepted slate stands while a wider
-  one waits); FIX 8753 (the stamp binds both hashes).
+  one waits); FIX 8753 (the stamp binds both hashes); FIX 8681 and FIX 6041 (a revision that reaches no further stands
+  under the yes already given: `a_drift_that_reaches_no_further_stands_under_the_yes_already_given`); a tool server
+  with no tool is refused (the old `validate`).
+- FIX 8684 (the count of tools refuses nothing) against the five rules' "bound what you take in": the ceiling is
+  4,096 things, far above any server seen; a line for the lead. FIX 8689 (a tool's price) is not carried: a price and
+  its reservation are Line's (G152) and `tool-connectors`'.
 - Changed, by choice: a changed SHAPE of a thing (the caller's hash of its text, schema and destination) is a widening
   where the old code carried an input schema that provably narrowed (`schema_narrows`): it asks more, never less. A
   change of data class is a widening when the new class is later in the order public, personal, secret, header (the

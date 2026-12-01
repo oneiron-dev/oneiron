@@ -101,6 +101,8 @@ pub mod words {
     pub const TOO_LARGE: Name = Name::new("slate.too_large");
     /// Two things of one description share a name.
     pub const DUPLICATE_THING: Name = Name::new("slate.duplicate_thing");
+    /// A tool server's description names no thing.
+    pub const NO_THING: Name = Name::new("slate.no_thing");
     /// An edit names a thing the slate has no row for.
     pub const NO_SUCH_ROW: Name = Name::new("slate.no_such_row");
     /// A line of a charter's text is outside the grammar.
@@ -116,6 +118,7 @@ pub mod words {
         OWN_REACH,
         TOO_LARGE,
         DUPLICATE_THING,
+        NO_THING,
         NO_SUCH_ROW,
         CHARTER_UNREADABLE,
         NO_SUCH_ENTRY,

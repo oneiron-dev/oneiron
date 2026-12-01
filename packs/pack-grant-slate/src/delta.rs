@@ -4,7 +4,7 @@
 //! reaches nothing and asks nothing. Also the checks of a description against the form's ceilings, and the two
 //! hashes an accept must name (FIX 988, FIX 9304).
 
-use crate::forms::{Description, Mode, RowAsk, SlateRow, Subject, Thing, bounds};
+use crate::forms::{ActorKind, Description, Mode, RowAsk, SlateRow, Subject, Thing, bounds};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use std::collections::BTreeSet;
 
@@ -26,6 +26,8 @@ pub fn rows_hash(rows: &[SlateRow]) -> Id {
 pub enum Unfit {
     TooLarge,
     DuplicateThing,
+    /// A tool server that declares no tool (the old `validate`).
+    NoThing,
 }
 
 fn name_fits(n: &str) -> bool {
@@ -42,6 +44,9 @@ pub fn check(d: &Description) -> Result<(), Unfit> {
         });
     if !fits {
         return Err(Unfit::TooLarge);
+    }
+    if d.kind == ActorKind::ToolServer && d.things.is_empty() {
+        return Err(Unfit::NoThing);
     }
     let mut names = BTreeSet::new();
     if d.things.iter().all(|t| names.insert(t.name.as_str())) { Ok(()) } else { Err(Unfit::DuplicateThing) }
@@ -83,6 +88,12 @@ pub struct Delta {
 impl Delta {
     pub fn count(&self, ask: RowAsk) -> u32 {
         self.rows.iter().filter(|r| r.ask == ask).count() as u32
+    }
+
+    /// FIX 8681, FIX 6041: a revision that reaches no further than the accepted slate is covered by his yes on it,
+    /// as a narrowing needs no yes.
+    pub fn reaches_no_further(&self, powers_widened: bool) -> bool {
+        !powers_widened && self.count(RowAsk::AskedAgain) == 0
     }
 }
 

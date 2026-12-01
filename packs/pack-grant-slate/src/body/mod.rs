@@ -227,18 +227,20 @@ impl SlateBody {
         let id = Id::of(SLATE_ID, &[&cx.act.to_stored()]);
         let (asked_again, carried, dropped) = (d.count(RowAsk::AskedAgain), d.count(RowAsk::Carried), d.dropped.len() as u32);
         let powers_widened = delta::powers_widen(&from.description, &args.description);
+        let state = if d.reaches_no_further(powers_widened) { SlateState::Accepted } else { SlateState::Drafted };
         let stored = StoredSlate {
             description_hash: delta::description_hash(&args.description),
             rows_hash: delta::rows_hash(&d.rows),
             description: args.description,
             rows: d.rows,
-            state: SlateState::Drafted,
+            // FIX 8681, FIX 6041: reaching no further, it stands under his yes on the slate it revises.
+            state,
             revises: Some(args.from),
             dropped: d.dropped,
             powers_widened,
         };
         let batch = self.put_slate(cx, id, Expected::Absent, &stored)?;
-        let out = DiffAnswer { slate: id, description_hash: stored.description_hash, rows_hash: stored.rows_hash, asked_again, carried, dropped, powers_widened };
+        let out = DiffAnswer { slate: id, state: stored.state, description_hash: stored.description_hash, rows_hash: stored.rows_hash, asked_again, carried, dropped, powers_widened };
         Ok(Answer { output: encode(&out), batch, ..Answer::default() })
     }
 
@@ -374,6 +376,7 @@ fn fit(d: &Description) -> Result<(), Refusal> {
     delta::check(d).map_err(|u| match u {
         Unfit::TooLarge => Refusal::new(words::TOO_LARGE, "the description passes a ceiling of its form"),
         Unfit::DuplicateThing => Refusal::new(words::DUPLICATE_THING, "two things of the description share a name"),
+        Unfit::NoThing => Refusal::new(words::NO_THING, "a tool server's description names at least one thing"),
     })
 }
 

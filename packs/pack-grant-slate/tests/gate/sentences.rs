@@ -177,3 +177,20 @@ fn with_the_pack_switched_off_an_erase_of_a_charter_leaves_none_of_its_words() {
 fn proofs_reach(place: Place) -> core_grant::Reach {
     core_grant::Reach::At(place)
 }
+
+/// FIX 8681, FIX 6041: a drift that only narrows (a removed thing, a send that now only reads) stands under the yes
+/// already given; a drift that widens waits for a new one.
+#[test]
+fn a_drift_that_reaches_no_further_stands_under_the_yes_already_given() {
+    let mut vault = with_slate();
+    let first = draft_of(&mut vault, read_send_delete());
+    accept(&mut vault, &first);
+    let mut narrower = read_send_delete();
+    narrower.things.remove(2);
+    let diffed: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: narrower });
+    assert_eq!((diffed.state, diffed.asked_again, diffed.dropped), (SlateState::Accepted, 0, 1));
+    let mut wider = read_send_delete();
+    wider.powers.push("files.read".into());
+    let diffed: DiffAnswer = owner_write(&mut vault, verbs::DIFF, &DiffArgs { from: first.slate, description: wider });
+    assert_eq!((diffed.state, diffed.powers_widened), (SlateState::Drafted, true));
+}

@@ -22,8 +22,9 @@ pub mod names {
 
 /// The ceilings of the forms: a call past one is refused `slate.too_large`. In code, no Setting lifts them.
 pub mod bounds {
-    /// Things in one description.
-    pub const THINGS: usize = 512;
+    /// Things in one description. The old code refused no count (FIX 8684: the admission measures it); this ceiling
+    /// is the five rules' bound on what a caller chooses, set far above any server seen.
+    pub const THINGS: usize = 4_096;
     /// Bytes of a thing's name, of a header parameter's name and of a power's name.
     pub const NAME_BYTES: usize = 128;
     /// Header parameters of one thing.
@@ -102,7 +103,7 @@ pub struct Description {
     /// The actor's id, as the caller keeps it (a server's, an agent's, a pack's). Data, not proof.
     pub actor: Id,
     pub kind: ActorKind,
-    /// At most 512 things.
+    /// At most 4,096 things; a tool server has at least one.
     pub things: Vec<Thing>,
     /// The actor may ask questions in the middle of a call (elicitation): one row by rule only.
     pub elicitation: bool,
@@ -210,8 +211,9 @@ pub struct SlateAnswer {
 /// What `slate.diff` answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffAnswer {
-    /// The new slate (state `drafted`).
+    /// The new slate: `drafted`, or `accepted` when it reaches no further than `from` (FIX 8681, FIX 6041).
     pub slate: Id,
+    pub state: SlateState,
     pub description_hash: Id,
     pub rows_hash: Id,
     pub asked_again: u32,
