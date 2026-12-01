@@ -234,3 +234,4 @@ Code 1,522 lines (`src/*.rs` without the tests), tests 567 lines (`src/tests.rs`
 ## The fan-out: a marker keeps its occurrence (need TAG-N7)
 
 - TAG-N7 | FAULT | heavy | mended: an arming made again under a start marker (`arm_about` in flight, `arm_again` from a changed key) moved `next_due`, by which Run finds the work of the firing in flight; `armed_again` now leaves `next_due` alone under a marker and keeps the new trigger, and `finish` takes the next due time from it. A failure in between backs off and fires the same occurrence again. No field was added to the stored form.
+- TAG-N7-2 | FAULT | light | mended: a lapse of the occurrence in flight removed a one-time row whole, and with it an arming made again under its marker; `lapse` now keeps the row, due at that arming, as `finish` does; `tests_about_row.rs`.
