@@ -51,6 +51,11 @@ fn g2_one_machine_runs_the_entry_and_after_it_is_removed_the_other_goes_on_from_
     in_step(&mut a, &mut b.gate, 3_500);
     ticks(&mut b.gate, 3_600);
 
+    // The entry is no verb to a machine of the vault either: B's own key signs a call of it on A.
+    let machines_key = b.gate.signing_key.expect("B keeps the key it made at the pairing");
+    let by_a_machine = call_signed(&mut a, &b.gate.keystore, &machines_key, "by a machine", "ear.heard", &core_pack_api::HeardChanges::default(), home(), at(3_900));
+    assert!(matches!(&by_a_machine, crate::CallAnswer::Refused { refusal, .. } if refusal.word == crate::words::NO_SUCH_VERB), "{by_a_machine:?}");
+
     // A change on A: A, the home, runs the entry. B is handed the row, the line and the told mark, and runs nothing.
     done(call(&mut a, me, "first", "ear.write", &"first".to_string(), home(), at(4_000)));
     ticks(&mut a, 4_100);
