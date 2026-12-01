@@ -11,7 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, RowKey};
+use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use std::collections::BTreeMap;
 
 /// The key one attempt is known by at a scope and at a provider. A retry is a new attempt under a new key.
@@ -33,7 +33,12 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let (mut report, mut batch) = (PassReport::default(), Batch::new());
     let retry = RetryPolicy::of_setting(call.setting(&keys::RETRY).unwrap_or(&Value::Absent));
     let mut offers = call.offers();
-    let mut running: BTreeMap<Id, u32> = BTreeMap::new();
+    // The open attempts, counted by workload (the rank rule) and by each cap their order counts against.
+    let (mut running, mut capped): (BTreeMap<Id, u32>, BTreeMap<String, u32>) = (BTreeMap::new(), BTreeMap::new());
+    let mut count = |order: &OrderRow| {
+        *running.entry(order.workload).or_default() += 1;
+        order.limits.caps.iter().for_each(|cap| *capped.entry(cap.clone()).or_default() += 1);
+    };
     let mut waiting = Vec::new();
     for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
         let Some((id, _)) = parted(&key) else { continue };
@@ -71,13 +76,13 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     Some(_) => {}
                     // Attempt n is open: attempt n + 1 is not placed.
                     None => {
-                        *running.entry(order.workload).or_default() += 1;
+                        count(&order);
                         continue;
                     }
                 },
                 // Placed and not yet taken by its machine: the attempt is open.
                 None => {
-                    *running.entry(order.workload).or_default() += 1;
+                    count(&order);
                     continue;
                 }
             }
@@ -85,11 +90,13 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         waiting.push(Waiting { id, order, state, next: last.map_or(1, |n| n + 1) });
     }
     let ranked = rank::rank(&waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(), &running);
+    let caps = call.setting(&keys::CAPS).and_then(Value::as_map).cloned().unwrap_or_default();
     let options = (call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize, call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize);
     for (position, id) in ranked.iter().enumerate() {
         let Some(Waiting { id, order, state, next }) = waiting.iter().find(|w| &w.id == id) else { continue };
         let (id, n) = (*id, *next);
-        if matches!(order.wait, Wait::Until(until) if until <= now) {
+        // Its `Until` time passed before an attempt was made: it is given up, whether it could run or not.
+        if n == 1 && matches!(order.wait, Wait::Until(until) if until <= now) {
             close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::GivenUp { why: words::WAIT_OVER }, ..state.clone() })?;
             continue;
         }
@@ -99,6 +106,12 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         if order.after.is_some_and(|before| call.state(before).map(|s| s.state) != Some(OrderState::Done)) {
             blocked.push(Blocker { word: words::AFTER_ORDER, machine: None, key: None, clears_at: None });
+        }
+        // A cap the order counts against is full: `gpu.caps` holds, by the cap's name, how many attempts may be open.
+        for cap in &order.limits.caps {
+            if caps.get(cap).and_then(Value::as_int).is_some_and(|most| i64::from(capped.get(cap).copied().unwrap_or(0)) >= most) {
+                blocked.push(Blocker { word: words::CAP_FULL, machine: None, key: Some(keys::CAPS), clears_at: None });
+            }
         }
         if blocked.is_empty() {
             let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
@@ -111,10 +124,13 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 let key = attempt_key(id, n);
                 fit::hold(offer, &order.request, &devices, key, order.cutoff_ms.map(|ms| Moment(now.0.saturating_add(ms))));
                 let row = PlacementRow { machine: *machine, devices, box_id: None, hold: None, key, ranked: rank::rank_decision(&ranked, position, options.0), placed, at: now };
+                // The start's own check: the order is still open as this pass read it, and attempt n is its next one.
+                batch = batch.expect(part(kinds::OPEN, id, &[]), Expected::Present).expect(numbered(kinds::PLACEMENT, id, n), Expected::Absent);
                 batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::PLACEMENT, id, n), &row)?);
                 write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Placed { n }, retry_not_before: None, ..state.clone() })?;
                 report.placed.push((id, n, *machine));
                 *running.entry(order.workload).or_default() += 1;
+                order.limits.caps.iter().for_each(|cap| *capped.entry(cap.clone()).or_default() += 1);
                 continue;
             }
             // No machine fits now. An order that no offered machine can ever run, or that does not wait, is given
@@ -125,6 +141,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 continue;
             }
             blocked = per_machine.into_iter().flatten().collect();
+            // A machine the order is limited to that offers nothing is not read as idle: it is not ready.
+            blocked.extend(order.limits.machines.iter().filter(|machine| offers.iter().all(|(offered, _)| offered != *machine)).map(|machine| Blocker { word: words::MACHINE_NOT_READY, machine: Some(*machine), key: None, clears_at: None }));
             if blocked.is_empty() {
                 blocked.push(Blocker { word: words::NO_MACHINE, machine: None, key: Some(keys::SCOPE_FILLED_BY), clears_at: None });
             }

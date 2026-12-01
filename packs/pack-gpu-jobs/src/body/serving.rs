@@ -11,7 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, BlobHash, RowKey};
+use core_pack_api::rows::store::{Batch, BlobHash, Expected, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 
 /// The most bytes of one output brought home in one act. It keeps the process alive; it is no policy.
@@ -55,6 +55,14 @@ fn settled(attempt: &AttemptRow, state: &ScopeState) -> AttemptRow {
     AttemptRow { phase, end, cutoff_at, ..attempt.clone() }
 }
 
+/// The reasons inside a launch that clear by trying again: the attempt never started. Any other reason is a pin
+/// or a machine that changed, and is the attempt's cause as it is.
+const RETRYABLE_LAUNCH_REASONS: [Name; 1] = [words::DEVICE_BUSY];
+
+fn refused_launch(reason: &Name) -> Name {
+    if RETRYABLE_LAUNCH_REASONS.contains(reason) { words::NEVER_STARTED } else { reason.clone() }
+}
+
 fn ended_at_zero(cause: Name) -> End {
     End { cause, occupied_ms: 0, exit: None, checkpoint: None }
 }
@@ -73,7 +81,7 @@ pub(super) fn launch(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     match launched(call, id, n, &placement, &filler, &offer_now(call, facts))? {
-        Ok(attempt) => Ok(Answer { batch: Batch::new().put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &attempt)?), ..answer(&AttemptOutcome { phase: attempt.phase }) }),
+        Ok(attempt) => Ok(Answer { batch: Batch::new().expect(numbered(kinds::ATTEMPT, id, n), Expected::Absent).put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &attempt)?), ..answer(&AttemptOutcome { phase: attempt.phase }) }),
         Err(waits) => Ok(waits),
     }
 }
@@ -98,7 +106,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
     } else if let Some(reason) = blocked.first() {
         // The order no longer fits here: an attempt of zero seconds, never a wrong start.
-        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(reason.word.clone())), ..attempt }
+        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(refused_launch(&reason.word))), ..attempt }
     } else {
         let ask = ScopeLaunch {
             key: placement.key,
@@ -117,7 +125,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
             Err(PortAnswer::Held(held)) => return Ok(Err(Answer::waiting_on(held))),
             // The launch was done before and its answer is not at hand: the loop's look-up settles it.
             Err(PortAnswer::DoneNotAtHand(_)) => attempt,
-            Err(PortAnswer::Refused(refusal)) => AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(blocker::of_scope_refusal(&refusal.word))), ..attempt },
+            Err(PortAnswer::Refused(refusal)) => AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(refused_launch(&blocker::of_scope_refusal(&refusal.word)))), ..attempt },
             Err(other) => return not_answered(other).map(Err),
         }
     };
@@ -176,7 +184,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             // and writes nothing: the placement waits for the Setting.
             match launched(call, id, n, &placement, &filler, &offer) {
                 Ok(Ok(attempt)) => {
-                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &attempt)?);
+                    batch = batch.expect(attempt_key.clone(), Expected::Absent).put(call.draft_beside(&order_key, attempt_key, &attempt)?);
                     report.launched.push((id, n));
                 }
                 Ok(Err(waits)) => return Ok(waits),

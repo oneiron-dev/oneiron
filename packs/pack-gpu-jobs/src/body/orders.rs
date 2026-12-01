@@ -7,7 +7,7 @@ use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, ByteRange, RowKey};
+use core_pack_api::rows::store::{Batch, ByteRange, Expected, RowKey};
 use std::collections::BTreeMap;
 
 /// A workload's id: its pin's digest at the place it was pinned at. The same pin at two places is two workloads,
@@ -97,6 +97,7 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     };
     let state = OrderState::Open { blocked: Vec::new(), earliest: None };
     let batch = Batch::new()
+        .expect(key.clone(), Expected::Absent)
         .put(call.draft(key, &row)?)
         .put(call.draft(part(kinds::OPEN, id, &[]), &OpenRow { since: call.cx.at })?)
         .put(call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: state.clone(), tries_by_cause: BTreeMap::new(), retry_not_before: None })?);
@@ -112,7 +113,9 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
     if matches!(state.state, OrderState::Done | OrderState::GivenUp { .. } | OrderState::Cancelled) {
         return Err(refuse(words::ORDER_CLOSED, "the order is closed already"));
     }
+    // The order is still open as this call read it: a pass that closed it since makes this write stale.
     let batch = Batch::new()
+        .expect(part(kinds::OPEN, id, &[]), Expected::Present)
         .put(call.draft(part(kinds::CANCEL, id, &[]), &CancelRow { why, at: call.cx.at })?)
         .delete(part(kinds::OPEN, id, &[]))
         .put(call.draft(part(kinds::ORDER_STATE, id, &[]), &OrderStateRow { state: OrderState::Cancelled, ..state })?);
