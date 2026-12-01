@@ -27,23 +27,32 @@ const PURPOSE_RENEWAL: Purpose = Purpose::new("gate.login_renewal");
 /// The status by which a far side says that the value it was handed is not, or no longer, a login.
 const NOT_AUTHORIZED: u16 = 401;
 
-/// The short-lived values bought since this Gate was opened, by the id of the kept login. In memory only.
+/// The short-lived values bought since this Gate was opened, by the id of the kept login and the version of its
+/// kept value that bought them: a login rotated since then buys again. One value for each login. In memory only.
 #[derive(Default)]
-pub(crate) struct ShortLived(Mutex<BTreeMap<Id, Vec<u8>>>);
+pub(crate) struct ShortLived(Mutex<BTreeMap<(Id, u32), Vec<u8>>>);
 
 impl ShortLived {
-    fn held(&self, login: &Id) -> Option<Vec<u8>> {
+    fn held(&self, login: &(Id, u32)) -> Option<Vec<u8>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).get(login).cloned()
     }
-    fn keep(&self, login: Id, value: &[u8]) {
-        if let Some(mut old) = self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(login, value.to_vec()) {
-            wipe(&mut old);
-        }
+    fn keep(&self, login: (Id, u32), value: &[u8]) {
+        self.forget(&login.0);
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(login, value.to_vec());
     }
     fn forget(&self, login: &Id) {
-        if let Some(mut old) = self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(login) {
-            wipe(&mut old);
-        }
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).retain(|held, old| {
+            let stays = held.0 != *login;
+            if !stays {
+                wipe(old);
+            }
+            stays
+        });
+    }
+    /// `bytes` with every form of every value held here stripped, by Secret's one strip of a value: no keystore
+    /// knows a short-lived value, so Secret's release of an answer does not reach one that was not placed in it.
+    pub(super) fn stripped_from(&self, bytes: Vec<u8>) -> Vec<u8> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).values().fold(bytes, |bytes, value| core_secret::broker::strip_value(&bytes, value))
     }
 }
 
@@ -58,20 +67,25 @@ impl Drop for ShortLived {
 /// `forced` (the far side said "not authorized" to the one it holds).
 pub(super) fn place_for(gate: &Gate, port: &dyn OutsidePort, leaving: &Leaving, record: &CustodyRecord, admitted: AdmittedUse, forced: bool) -> Result<PlacedRequest, Refusal> {
     // Only a login that renews itself has a value in this memory; a forced renewal does not read it.
-    let held = if forced { None } else { gate.renewed.held(&record.id.0) };
-    let mut value = match held {
-        Some(value) => value,
+    let login = (record.id.0, admitted.version());
+    let held = if forced { None } else { gate.renewed.held(&login) };
+    let (mut value, bought) = match held {
+        Some(value) => (value, false),
         None => {
             let Some(renewal) = renewal_request(&gate.keystore, record, &admitted)? else {
                 return place(&gate.keystore, record, admitted);
             };
             // A renewal that fails changes nothing: the value this Gate holds stays for the requests it still serves.
             let bought = buy(port, leaving, &renewal, forced).ok_or_else(|| Refusal::new(words::RENEWAL_FAILED, format!("renewal failed: the issuer {} gave no new value for the login", renewal.issuer.host)))?;
-            gate.renewed.keep(record.id.0, &bought);
-            bought
+            (bought, true)
         }
     };
     let placed = place_renewed(&gate.keystore, record, admitted, &value);
+    // A value just bought replaces the one this Gate holds only once Secret has taken it as a value it can place
+    // and strip: a value of the issuer's that is not one leaves the held value where it is.
+    if bought && placed.is_ok() {
+        gate.renewed.keep(login, &value);
+    }
     wipe(&mut value);
     placed
 }
@@ -114,7 +128,8 @@ fn buy(port: &dyn OutsidePort, leaving: &Leaving, renewal: &RenewalRequest, forc
     value
 }
 
-/// The value the issuer's answer names as `"access_token"`: a JSON string with no escape in it. `None`: none.
+/// The value the issuer's answer names as `"access_token"`: a JSON string with no escape in it, closed by its
+/// quote (an answer that ends inside the value names none). `None`: none.
 fn access_token(body: &[u8]) -> Option<Vec<u8>> {
     const NAME: &[u8] = b"\"access_token\"";
     let after = &body[body.windows(NAME.len()).position(|w| w == NAME)? + NAME.len()..];
@@ -126,8 +141,12 @@ fn access_token(body: &[u8]) -> Option<Vec<u8>> {
     if rest.next()? != b'"' {
         return None;
     }
-    let mut value: Vec<u8> = rest.take_while(|b| *b != b'"').collect();
-    if value.is_empty() || value.contains(&b'\\') {
+    let mut closed = false;
+    let mut value: Vec<u8> = rest.take_while(|b| {
+        closed = *b == b'"';
+        !closed
+    }).collect();
+    if !closed || value.is_empty() || value.contains(&b'\\') {
         wipe(&mut value);
         return None;
     }
@@ -145,11 +164,12 @@ mod tests {
     use super::*;
 
     /// The door of the issuer's answer: the value named `access_token` is read from a JSON answer, and an answer
-    /// that names none, names an empty one or one with an escape, or is cut short gives none.
+    /// that names none, names an empty one or one with an escape, or is cut short (before the value or inside it)
+    /// gives none.
     #[test]
     fn the_short_lived_value_is_read_from_the_issuers_answer_and_a_broken_answer_gives_none() {
         assert_eq!(access_token(br#"{"expires_in":3599, "access_token" : "stand-in-access-0001","token_type":"Bearer"}"#), Some(b"stand-in-access-0001".to_vec()));
-        for broken in [&br#"{"error":"invalid_grant"}"#[..], br#"{"access_token":""}"#, br#"{"access_token":"a\"b"}"#, br#"{"access_token":17}"#, br#"{"access_token""#] {
+        for broken in [&br#"{"error":"invalid_grant"}"#[..], br#"{"access_token":""}"#, br#"{"access_token":"a\"b"}"#, br#"{"access_token":17}"#, br#"{"access_token""#, br#"{"access_token":"stand-in-access-0001"#] {
             assert_eq!(access_token(broken), None, "{}", String::from_utf8_lossy(broken));
         }
     }

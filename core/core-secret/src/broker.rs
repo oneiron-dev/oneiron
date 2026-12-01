@@ -163,6 +163,13 @@ pub struct AdmittedUse {
     request: OutsideRequest,
 }
 
+impl AdmittedUse {
+    /// The version of the kept value this use opens: what was bought with it belongs to this version alone.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+}
+
 /// What a use asks when each part comes from its own source (step 3, 1.2, row "use without
 /// showing": "a caller whose Grant binds this account, this destination and this purpose").
 #[derive(Clone, Debug)]
