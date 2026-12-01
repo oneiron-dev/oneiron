@@ -320,8 +320,9 @@ pub(crate) fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
 /// row. For an ERASE (`for_an_erase`) what goes with it is what the kind its mark KEPT declares
 /// (`Mark::kept_kind`: the delete's mark, and the erase's own mark when the erase is walked again), the same on a
 /// machine that heard the delete first and on one that still held the row;
-/// where no kind was kept (a mark written before the field, a row never held here) it is what EVERY kind in force
-/// of its table declares, so a row written under a deleted row's key does not outlive that row's erase. For a
+/// where no kind was kept (a mark written before the field, a row never held here), or the kept kind is not in the
+/// register in force (its pack removed, the kind renamed), it is what EVERY kind in force of its table declares, so
+/// a row written under a deleted row's key does not outlive that row's erase: too much rather than too little. For a
 /// delete a gone row takes nothing declared: a delete already applied changes nothing when it is heard again (ME-10).
 /// `said` is the kind an ARRIVING erase's mark carries for `row`: read where this machine holds neither the row nor
 /// a mark that kept its kind.
@@ -333,8 +334,8 @@ fn declared_with(view: &dyn View, kinds: &Register<KindDecl>, row: &RowKey, for_
     let named: BTreeSet<&Name> = match view.get(row) {
         Some(held) => named_by(kinds, &held.kind),
         None if for_an_erase => match kept() {
-            Some(kept) => named_by(kinds, &kept),
-            None => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
+            Some(kept) if kinds.get(&kept).is_some() => named_by(kinds, &kept),
+            _ => kinds.iter().filter(|kind| kind.what.table == row.table).flat_map(|kind| &kind.what.erased_with).collect(),
         },
         None => BTreeSet::new(),
     };

@@ -1,8 +1,20 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.70 s | `cargo test -p core-memory`: 8.24 s | 11,978 lines of Rust
+`cargo check -p core-memory` after a warm one-line edit: 0.37 s | `cargo test -p core-memory`: 5.14 s | 12,071 lines of Rust
 
-(`tools/crate_seconds.sh core-memory` at the last code commit of the second mend, on the builders' host at 5 jobs, beside other builders. Two commits earlier in the same run, at 11,943 lines: 0.37 s and 4.78 s; the host's load moves the seconds more than the change does. Before the run: 0.55 s, 6.00 s, 11,450 lines.)
+(`tools/crate_seconds.sh core-memory` at the last commit of the third mend that touches code, on the builders' host at 5 jobs, beside other builders; the workspace checks again in 2.21 s after a one-line edit here. At the last code commit of the second mend: 0.70 s, 8.24 s, 11,978 lines, on a busier host; the host's load moves the seconds more than the change does.)
+
+## Second core wave: the third mend, after the reading of the second
+
+One line per point: `id | kind | weight | one line`. It changes cw2s-3, cw2s-7 and cw2s-9 below.
+
+- cw2t-1 | FAULT | medium | MENDED: an erase of a row that is GONE took nothing declared when the kind its mark kept (cw2s-7) was not in the register in force (its pack removed, the kind renamed, a machine without the pack). `declared_with`: such a kept kind counts as no kind kept, and what every kind in force of the row's table declares goes: too much rather than too little. Proved by `fourth_reading::an_erase_of_a_gone_row_takes_what_every_kind_of_its_table_declares_when_its_kept_kind_is_not_in_the_register`, seen failing first.
+- cw2t-2 | FAULT | medium | MENDED: `put_table_row` asked the view its CALLER hands in whether a row stands at the key, so a view of the body's own making and the true view, in two calls, told a row that stands unseen from an erased or a deleted one (cw2s-3 promises one word). Whether a row stands is asked of the side rows, and the body's view counts only where it gives the very row that stands there (all its bytes: a version is an id of them). Proved by `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`, seen failing first.
+- cw2t-3 | CONTRACT-GAP | light | NOT MENDED, left of cw2t-2: a body that hands every byte of the row that stands (kind, place, stamp, body) is answered a batch where that row is not shown to its reader. The door would judge the row that stands by its reader's sealed scope over the whole view (`plain_row_shown_to`) at the same point.
+- cw2t-4 | CONTRACT-GAP | light | NOT MENDED, left of cw2t-1: the fallback reads the kinds IN FORCE on this machine. Where no kind in force of the row's table declares the rows, and for rows of a kind that is itself not in force, an erase finds nothing by a kind; and a row that is HELD under a kind the register does not hold takes nothing declared, as before. The mark keeps the kind's name, not what the kind declared.
+- cw2t-5 | CHOICE | light | The door's check of "the pack's own kind" reads the table's name on a kind the body hands in (cw2s-2): a first refusal, and the doc line of `for_reader_with_side_rows` now says the commit check stays the judge. The signature is unchanged; the join hands the door the pack's declared tables.
+- cw2t-6 | CHOICE | light | A rewrite of a plain row is refused while a source it ever named is ARCHIVED (cw2s-4 named the hidden and the deleted): said in the doc line of `put_table_row`, not changed.
+- cw2t-7 | TRIAL | light | TRIAL[cw2-m1-memory-3] (cw2s-9) stays: a mark's key is its row's key in stored form (the table, the LENGTH of the key, the key), so no prefix of the mark table selects the marks of the keys under one stored id, and the erased row's table is not known to the move. The table of erase marks by the row's key is left to build, before the commit check asks `kept_out_by_a_mark` for every put.
 
 ## Second core wave: the second mend, after the reading of the first
 
