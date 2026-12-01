@@ -113,6 +113,9 @@ fn g2_the_job_that_hears_has_one_entry_only_the_core_calls() {
     let mut no_entry = hearing();
     no_entry.verbs.clear();
     assert_eq!(word_of(validate(&no_entry)), words::HEARING_ENTRY, "no verb of the job's name");
+    let mut other_class = hearing();
+    other_class.verbs[0] = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(n("alpha.heard"), n("alpha.form"), n("alpha.form"), n("checkin.class.reversible_work"), Undo::OneWay, &[n("alpha.keep")]) };
+    assert_eq!(word_of(validate(&other_class)), words::HEARING_ENTRY, "an entry that hears and names another class");
     let mut two = hearing();
     two.verbs.push(entry("alpha.heard_too"));
     two.jobs.push(JobDecl::hearing(n("alpha.heard_too")));

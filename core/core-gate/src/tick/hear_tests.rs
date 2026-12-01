@@ -436,3 +436,27 @@ fn g2_an_entry_that_hears_and_reaches_a_guarded_effect_is_neither_run_nor_held()
     assert_eq!(asks(&gate), asks_before, "no ask is opened for it");
     assert!(gate.store.snapshot().get(&RowKey::new(Name::new("horn.note"), b"the entry ran".to_vec())).is_none(), "the entry did not run");
 }
+
+/// A stop right after the entry's commit, before its try is closed: the cursor moved with that commit, so after
+/// the reopen nothing is told a second time; and the job is not lost with the try that was cut short: the next
+/// change is told, once, when the job is taken again.
+#[test]
+fn g2_a_stop_right_after_the_entrys_commit_tells_nothing_twice_and_the_job_goes_on() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    note(&mut gate, &WRITE, "before the stop", 2_000);
+    crate::tick::tick_until(&mut gate, at(2_100), crate::tick::CORE_JOBS, b"act");
+    assert_eq!(log(&gate), [[told("Written", "before the stop", "readable")]], "the entry's commit landed before the stop");
+    drop(gate);
+    let mut gate = open(&dir, at(3_000));
+    for tick in 0..3 {
+        gate.tick(at(3_100 + tick * 100), TickBudget::default());
+    }
+    assert_eq!(log(&gate).len(), 1, "after the reopen the change is not told again");
+    note(&mut gate, &WRITE, "after the stop", 4_000);
+    // The try that was cut short is recovered by Run's own rules; the ticks span its lease and the job's back-off.
+    for ms in [4_100, 4_200, 70_000, 140_000, 300_000, 1_000_000, 2_000_000] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert_eq!(log(&gate)[1..], [[told("Written", "after the stop", "readable")]], "the job goes on: {:?}", log(&gate));
+}

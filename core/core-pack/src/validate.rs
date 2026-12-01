@@ -225,7 +225,8 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
 
 /// Need G2: a pack declares at most ONE job that hears, only when it lists a kind it hears, and the verb of that
 /// job's name is an entry only the core calls (it fills no port and hears no outcome), so no caller's input reaches
-/// it. A verb of the class for entries only the core calls is such an entry, whatever it is for.
+/// it; an entry that writes names the class of an entry only the core calls. A verb of that class is such an entry,
+/// whatever it is for (the entry that hears an outcome may name it too).
 fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
     let bad = |why: String| Err(Refusal::new(words::HEARING_ENTRY, format!("the pack {}: {why}", decl.name)));
     if let Some(open) = decl.verbs.iter().find(|v| matches!(&v.access, core_pack_api::Access::Write { class, .. } if *class == core_decls::checkin::classes::STANDING_GRANT_WORK) && v.callers != Callers::CoreOnly) {
@@ -239,7 +240,9 @@ fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
     if decl.hears.is_empty() {
         return bad(format!("the job {} hears, and the pack lists no kind it hears", job.name));
     }
+    let of_the_class = |v: &crate::declaration::VerbDecl| !matches!(&v.access, core_pack_api::Access::Write { class, .. } if *class != core_decls::checkin::classes::STANDING_GRANT_WORK);
     match decl.verbs.iter().find(|v| v.name == job.name) {
+        Some(v) if !of_the_class(v) => bad(format!("the verb {} is the entry that hears and writes: its class is {}", v.name, core_decls::checkin::classes::STANDING_GRANT_WORK)),
         Some(v) if v.callers == Callers::CoreOnly && v.fills.is_none() && !decl.verbs.iter().any(|o| o.on_outcome.as_ref() == Some(&v.name)) => Ok(()),
         Some(v) => bad(format!("the verb {} is the entry that hears: it is an entry only the core calls, fills no port and hears no outcome", v.name)),
         None => bad(format!("the job {} hears and no verb of that name is its entry", job.name)),
