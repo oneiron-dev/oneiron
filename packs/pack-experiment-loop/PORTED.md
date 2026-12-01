@@ -96,6 +96,11 @@ state kept by the process. A digest, a moment or a seed the old code took itself
   `closest_pairs(&[ReplayResponse], &[Option<f32>], usize) -> Result<Vec<[usize; 2]>, BlindPairRefusal>` | the
   response scores come in as values (the `response_score` question and the pair's preference state are the spine's,
   through `checkin.decide`); `MAX_BLIND_PAIRS` 32 is now refused above, where the old code only ever passed it.
+- `writer_brief` | `skill_optimize/brief.rs` 28-51, 555-602; `skill_optimize/dials.rs` 35-40 |
+  `bounded_brief_files(Vec<(String, String)>) -> Vec<BriefFile>`, `rests_only_on_development(impl IntoIterator<Item =
+  &str>, impl Fn(&str) -> bool) -> bool`, `writer_text_valid(&str, usize) -> bool` | the held-out split is the core's
+  hash of (target, receipt), handed in as a function; the brief's reads (the reliability citations, the development
+  receipts) are rows; the draft's own checks live in `job.rs`, a REWRITE row, and stay with the spine.
 - `lineage_walks` | `skill_optimize/exploration_trial/routing.rs` 80-135; `exploration_trial.rs` 71-74;
   `autoreason_campaign/authoring.rs` 341-344 | `lineage_route(K, FnMut(K) -> Result<Option<R>, E>, FnMut(K) ->
   Result<Option<K>, E>) -> Result<Option<(K, R)>, E>`, `within_project(K, K, FnMut(K) -> Vec<K>) -> bool` | the
@@ -129,5 +134,7 @@ Every PORT row of the brief's section 3 not taken, or taken in part:
 - The archive: `archive/{axes_job, judge, producers, records}.rs`, `report.rs` (295): receipts and rows.
 - Labels and the judge's swap: `labels.rs` (asks, pins), `labels/{anchor, rubric}.rs`, `judge_swap/{asks, shadow,
   state}.rs`, `autoreason_campaign/judge.rs` (143), `audit_rate.rs` (90), `policy.rs` (19), `ask_band.rs` (26).
-- The writer's brief and what may be a target: `brief.rs` (687), `selection.rs` (312), `tier.rs` (169), `dials.rs`
-  (79), `input.rs` (28): not read in this run's minutes.
+- The writer's brief and what may be a target: `brief.rs` but the bounds and the development rule (its reads are
+  rows); `selection.rs` (312; the candidates read rows); `tier.rs` (169; the tier is the filler's to refuse, brief
+  section 3); `dials.rs` (79; the min-outcomes dial is `coach.improve.min_outcomes`, a key of `coach`); `input.rs`
+  (28; reads a verb's input form: the spine's declaration).

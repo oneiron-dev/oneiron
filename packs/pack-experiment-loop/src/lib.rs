@@ -16,3 +16,4 @@ pub mod parent_selection;
 pub mod speech_scoring;
 pub mod sufficiency_card;
 pub mod tradeoff_steps;
+pub mod writer_brief;
