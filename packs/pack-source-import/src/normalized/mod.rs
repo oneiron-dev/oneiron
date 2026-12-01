@@ -3,11 +3,12 @@
 //! admits a claim; what is learnt from the records is the review's (the pack's spine).
 //!
 //! The forms of the old `types.rs` and the one-text source of the old registry (`registry.rs:118-131`), with the
-//! source readers that name them through `super::`: provider conversations, JSONL and meeting transcripts, the
+//! source readers that name them through `super::`: provider conversations, JSONL, meeting and dropped transcripts, the
 //! native export layouts and the AG-UI event dump.
 
 mod ag_ui;
 mod exports;
+mod file_drop_transcript;
 mod parsed;
 mod provider;
 mod transcripts;
@@ -16,6 +17,10 @@ mod tests;
 
 pub use ag_ui::{AG_UI_SOURCE_ID, AgUiDecodedEvent, AgUiEventLinks, AgUiSource};
 pub use exports::{ExportLayout, ExportSource};
+pub use file_drop_transcript::{
+    FILE_DROP_TRANSCRIPT_SOURCE_ID, FileDropTranscriptSource, ParsedTranscript, ParsedTranscriptTurn, TranscriptParse,
+    parse_file_drop_transcript,
+};
 pub use parsed::{ParsedImport, ParsedMessage};
 pub use provider::{ProviderSource, ProviderWire};
 pub use transcripts::{JsonlTranscriptSource, MeetingTranscriptSource};

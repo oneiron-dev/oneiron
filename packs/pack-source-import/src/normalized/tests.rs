@@ -132,3 +132,19 @@ fn meeting_transcript_rejects_a_capture_time_that_overflows_occurred_at() {
         "got {err:?}"
     );
 }
+
+/// A dropped transcript becomes one session with turns, with its stated speakers and times; one with no turn in it
+/// is a note; one with nothing in it is refused.
+#[test]
+fn a_dropped_transcript_is_turns_or_a_note() {
+    let parsed = parse_file_drop_transcript("[1000] Ada: Shall we start?\n\n[4000] Ben: Yes.\nno colon here\n").unwrap();
+    let TranscriptParse::Turns(transcript) = parsed else { panic!("turns") };
+    assert_eq!((transcript.claimed_started_ms, transcript.claimed_ended_ms), (Some(1000), Some(4000)));
+    let speakers: Vec<_> = transcript.turns.iter().map(|turn| turn.speaker_label.as_deref()).collect();
+    assert_eq!(speakers, [Some("Ada"), Some("Ben"), None]);
+    assert_eq!(
+        parse_file_drop_transcript("Notes:\n").unwrap(),
+        TranscriptParse::NoteFallback { text: "Notes:".into() }
+    );
+    assert!(matches!(parse_file_drop_transcript(" \n "), Err(IngestError::EmptyText { line: 1, .. })));
+}
