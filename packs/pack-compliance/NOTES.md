@@ -1,8 +1,9 @@
-# compliance: notes of the first build
+# compliance: notes of the first build and of the mend run after its second reading
 
-- Lines of Rust: 1,535 of code (`src/` without `src/tests.rs`), 608 of tests (`src/tests.rs` and `tests/compliance/`).
-- `cargo check -p pack-compliance` after a one-line edit: 0.64 to 0.94 s; `cargo test -p pack-compliance`: 3.3 to 4.3 s
-  (28 tests), `tools/crate_seconds.sh pack-compliance` three times on the builders' machine while other builds ran.
+- Lines of Rust: 1,637 of code (`src/` without `src/tests.rs`), 898 of tests (`src/tests.rs` and `tests/compliance/`).
+- `cargo check -p pack-compliance` after a one-line edit: 0.37 s; `cargo test -p pack-compliance`: 3.1 s (34 tests: 21
+  pure, 4 of them properties, and 13 in a vault), `tools/crate_seconds.sh pack-compliance` on the builders' machine
+  while other builds ran.
 - Files: `seed_v1.json` (the 31 rows, 26 KB) and `PACK.md`, both declared files of the pack.
 
 ## What it is
@@ -25,14 +26,14 @@ waits for G43.
 | # | Sentence | State | Test or need |
 | --- | --- | --- | --- |
 | 1 | 31 seed rows, today's verdicts, each deciding row named | PASSED | `with_the_31_seed_rows_in_the_vault_judge_gives_todays_verdicts_for_place_basis_and_strictest_wins_and_names_each_row_that_decided` |
-| 2 | a governed send with no basis is held; an unmarked one goes on | NOT PASSED | G79, G87, G91, LEAD-CLAIM-READ (the outcomes alone: `the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_each_failed_row_when_one_fails`) |
+| 2 | a governed send with no basis is held; an unmarked one goes on | NOT PASSED | G79, G87, G91 (the outcomes alone: `the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_each_failed_row_when_one_fails`) |
 | 3 | looser via tighten refused; via loosen only after the Owner's yes; tighter at once | PART | `a_looser_row_through_tighten_is_refused_a_tighter_row_lands_at_once_and_a_looser_row_is_in_force_only_after_the_owners_loosen`; a loosen HELD for the Owner is not shown: only a person under a Grant naming `compliance.rules.loosen` would be held, and no test gives a Grant by hand |
-| 4 | a stale row makes the hook ask; after verify the send passes | NOT PASSED | G79, G87, LEAD-CLAIM-READ for the hook; the judge's half: `a_row_older_than_compliance_verified_max_age_secs_makes_judge_ask_and_after_rules_verify_the_same_judgement_passes` |
-| 5 | a held send survives close, reopen, tick; judged by the newer row | NOT PASSED | G79, G91, LEAD-CLAIM-READ |
+| 4 | a stale row makes the hook ask; after verify the send passes | NOT PASSED | G79, G87 for the hook; the judge's half: `a_row_older_than_compliance_verified_max_age_secs_makes_judge_ask_and_after_rules_verify_the_same_judgement_passes`, and that nothing but verify ends the ask: `a_member_cannot_make_a_stale_row_fresh_through_tighten_and_only_rules_verify_moves_a_rows_verification` |
+| 5 | a held send survives close, reopen, tick; judged by the newer row | NOT PASSED | G79, G91 |
 | 6 | unknown place judged by `compliance.strict_place` | PASSED | `a_receiver_of_unknown_place_is_judged_by_the_rows_of_compliance_strict_place_not_refused` |
-| 7 | a second reader reads no governed, basis or place claim | NOT PASSED | G87, LEAD-CLAIM-READ (a claim's subject must be an entity the act is shown: `memory.source_not_shown` for any id a test can make) |
-| 8 | erase a contact or an evidence row: the claims go | NOT PASSED | G87, LEAD-CLAIM-READ |
-| 9 | the losses: none of the four; no send, spend, login or Grant | PASSED | `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (on the declaration every vault test installs) |
+| 7 | a second reader reads no governed, basis or place claim | PASSED for a person's entity of Memory; the core's contact (G87) is not built | `a_reader_with_no_power_at_a_persons_place_reads_no_governed_basis_or_place_claim_and_an_erase_of_the_person_or_of_the_evidence_takes_the_claims` |
+| 8 | erase a contact or an evidence row: the claims go | PASSED for a person's entity of Memory; the core's contact (G87) is not built | the same test: the erase of the evidence row takes the basis, the erase of the person takes every claim, and no stored row keeps a claim's words |
+| 9 | the losses: none of the four; no send, spend, login or Grant | PASSED | `the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_no_grant` (the declaration) and, in a vault with `mail` in the build, `a_send_that_passes_the_hook_is_still_refused_without_the_senders_power_and_is_asked_and_held_as_it_is_without_this_pack` |
 
 The four every pack owes: `installed_with_the_cores_verb_its_verbs_answer_with_no_step_by_hand`,
 `closed_reopened_and_ticked_the_rows_and_verdicts_are_the_same_once`,
@@ -48,7 +49,7 @@ The four every pack owes: `installed_with_the_cores_verb_its_verbs_answer_with_n
 | the direction test: `campaign/compliance/amend_semantics.rs` 211, `amendment.rs` 21, `contracts.rs` 35 | PORT | 267 | `src/direction.rs` |
 | seed loading, validation, coverage: `campaign/compliance/pack_store.rs` 186, `codec.rs` 156 | PORT | 342 | `src/seed.rs`, `compliance.coverage` in `src/body.rs` |
 | the declaration and keys: `campaign/compliance/mod.rs` 99, `setting_keys.rs` 78 and four small files 53 | REWRITE | 230 | `src/lib.rs`, `src/declaration.rs` |
-| who is bound and the facts of a send: `campaign/compliance/hydrate.rs` 489 | REWRITE | 489 | the four claim verbs; the reading back waits (G79, G87, LEAD-CLAIM-READ) |
+| who is bound and the facts of a send: `campaign/compliance/hydrate.rs` 489 | REWRITE | 489 | the four claim verbs; the tie from a send to the person waits (G79, G87) |
 | the pending proposal and its doors: `amend.rs` 275, `doors.rs` 557 | DROP | 832 | the Gate's held act; `compliance.rules.loosen`'s class |
 
 The rules kept, as ported: every matching row of the place, its parents and the channel binds; the disposition
@@ -75,9 +76,19 @@ Changed in the port, and why:
   govern (`prohibited_list_sources`, `exemption_evidence`), set from the seed's lists at loading (the FIRST binding
   of a place, as the old code read it). The direction test orders them per row: a source added is stricter, one
   taken away or a changed evidence cannot be ordered.
-- `compliance.rule` is a table of the pack's own (the brief said a Record): a row is replaced whole by its identity,
-  and holds published law text, no person's words. Its key is the id of the Scope place it was put at and its
-  identity; rows of wider places bind too, and a row of a wider place is changed at that place.
+- `compliance.rule` is STILL a table of the pack's own. The lead has ruled with the brief: a rule's words go into a
+  Record of Memory's (see "Not done", first line). Its key is the id of the Scope place it was put at and its
+  identity. Of every identity ONE row is in force at a place: the row at that place, else the one at the nearest
+  wider place. A change is written at the act's place, also when the row it replaces stands at a wider one.
+- A row that replaces a row in force carries that row's version plus one (the old `amend.rs` rule that a change
+  advances the version, and the `prior_version` binding of `contracts.rs`: a change written against an older row
+  carries a version that is no longer the next, and is refused). A row sent again as it stands writes nothing.
+- A row's verification (`verified_at`, its source) is moved by `compliance.rules.verify` only. Tighten and loosen
+  refuse a replacing row whose verification differs from the row in force, and a new row dated after the act:
+  no member makes a stale row fresh. The refusal names the verb that moves it.
+- A row whose place or channel is not in normal form (`eu/de`, `Email`) is refused: it would never bind.
+- One map by a rule's reference per act (and one by place in the direction test) replaces the searches of all rows
+  per changed row.
 - While no row is stored at the place or above, the shipped seed is in force (the old rule: "the seed is the active
   pack only while the vault holds none"); the first change stores the whole seed with it. G93 lands it at install.
 - Every stored row in force is expected at its version in the batch of a change: a change made in between makes
@@ -96,10 +107,17 @@ Changed in the port, and why:
   claims (`PlaceValue`), its `compliance.basis` claim for the channel (`BasisValue`), and the sender's facts
   (`SenderFacts`: identity, postal address, way out, commercial marking). A send whose receivers no pack marked
   goes on with no ask and no note. A failing or stale row gives ONE ask naming each row (`before_send`).
-- Today no receiver is known to be governed (G79, G87, LEAD-CLAIM-READ), so the hook goes on; a frame that does
-  not read asks.
+- Today no receiver is known to be governed, so the hook goes on; a frame that does not read asks. A body decodes
+  a claim it reads now (the claim verbs do), but the frame holds addresses, and nothing ties an address to the
+  person a claim is about (G79, G87).
+- The Gate runs a hook before another pack's verb only inside the hook's pack's own Grant, and only a hook that
+  declares an ask or a skip stops an act. The hook declares `Ask`, and the pack asks for itself the power
+  `mail.message.send` for that reason alone: the body never calls the verb.
 - The send verbs need declare nothing for it. `crm` marks whom it works with `compliance.governed.mark`
-  (`worked_by: "crm"`) and reads `compliance.complaint_pause_ppm`.
+  (`worked_by: "crm"`).
+- `compliance.complaint_pause_ppm` is declared here and read by `crm` alone: nothing in this pack reads it, and the
+  hook does not ask at it. The old bound (at most 1,000,000 for each million sends, old
+  `campaign/compliance/pack_store.rs`) is refused where the value is read, in `crm`: a key declares no range.
 
 ## The names others lean on
 
@@ -107,22 +125,48 @@ See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compli
 `Verdicts`), `compliance.rules.read`, `compliance.coverage`, `compliance.rules.tighten`, `.loosen` (`RulesChange` to
 `Changed`), `compliance.rules.verify` (`VerifyArgs` of `RowVerification` to `Verified`), `compliance.governed.mark` (`MarkArgs`),
 `.unmark` (`UnmarkArgs`: the subject and the claim `mark` answered), `compliance.basis.put` (`BasisArgs`), `compliance.place.observe` (`PlaceArgs`), each to
-`Claimed`; the Grant the pack asks for itself: `memory.read` and `memory.write` (for `unmark`'s inner call); the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
+`Claimed`; the Grant the pack asks for itself: `memory.read` (the claims it reads), `memory.write` (the power of
+`memory.withdraw_claim`, the ONE core verb the body calls: a Grant names powers, and that verb's power is Memory's
+write power, so it cannot be named alone; the brief's "nothing that writes" was written before the withdraw
+existed) and `mail.message.send` (so that the Gate runs the hook; never called); the word `compliance.no_such_claim`; the claim kinds `compliance.governed`, `compliance.basis`, `compliance.place` with JSON values
 `GovernedValue`, `BasisValue`, `PlaceValue`; the key `compliance.complaint_pause_ppm`.
 
 ## What stays after an erase
 
 An erase of a rule row takes its words (proved by a scan of every stored row). The claims are Memory's and go with
-their subject and sources by Memory's rules (G87 for a contact). The pack keeps no other row.
+their subject and sources by Memory's rules: proved for a person's entity and for an evidence row, with a scan of
+every stored row for a claim's words (G87 for the core's contact). The pack keeps no other row.
+
+## The claims
+
+- One standing claim per person and kind for `compliance.governed`, and per person, kind and channel for
+  `compliance.basis`: the same value again writes nothing and answers the standing claim's id; a changed value
+  withdraws the standing claim (Memory's `memory.withdraw_claim`, inside the act) and states the new one.
+  `compliance.place` observations add up: the newest decides.
+- `compliance.governed.unmark` withdraws only a believed claim of kind `compliance.governed` on the person named,
+  read through the act's view; anything else answers `compliance.no_such_claim`.
+- A claim a person states is recorded as the person's statement; one a machine or a pack writes as inferred.
+- The undo each verb names: `mark` by `unmark`, `unmark` by `mark`, `basis.put` and `place.observe` by
+  `memory.withdraw_claim`.
 
 ## Not done, and why
 
-- The hook's judgement of governed receivers: G79, G87, LEAD-CLAIM-READ; its ask as the Gate's wait: G91.
-- The claim verbs are built and not proved in a vault: a claim's subject must be an entity the act is shown, and
-  no person's entity can be made in a test of this pack (G87). `governed.unmark` withdraws the claim `mark` answered
-  with Memory's own verb `memory.withdraw_claim`, called inside its act (held, the act waits on it); that verb's
-  input form is not in the contract, so the pack writes the pair (subject, claim) by position (COMP-CC1).
+- FIRST for the next run: `compliance.rule` as a Record of Memory's (the lead's ruling on the second reading). A
+  rule's words (the requirement, the penalty note, the source's citation) go into a Record, found by the core's
+  search and reached by an erase with the body off; a change is a new record that names the one it replaces as its
+  source; the row in force is found by the rule's reference and its version. Not started: the minutes of the mend
+  run did not reach it. What it touches: `in_force` and `put_rows` in `src/body.rs`, the kind in
+  `src/declaration.rs`, the counts of stored rows and the erase test in `tests/compliance/gate.rs`. One question
+  for the lead before it is built: `compliance.rules.verify` changes a row's source and date and not its version,
+  so "found by its reference and its version" needs either a version step at a verify or the verification kept
+  beside the record.
+- The hook's and the judge's read of the governed, basis and place claims: a body decodes a claim now
+  (`standing_claims` in `src/body.rs`), but the hook is handed addresses and `compliance.judge` is handed facts,
+  and neither names the person a claim is about (G79, G87). Its ask as the Gate's wait: G91.
+- `compliance.judge` still searches the rows once per receiver (10,000 receivers at most); the map by place of the
+  direction test would serve it. Not in the second reading; a line for the lead.
 - A loosen held for the Owner (a grantee's call) is not shown: no test gives a Grant by hand.
-- A row put at a narrower place beside a wider row of one identity is refused; no verb removes a row (the Owner
-  removes one with Memory's delete or erase by key).
+- No verb removes a row (the Owner removes one with Memory's delete or erase by key).
+- `memory.withdraw_claim`'s input form is not in the contract: the pack writes the pair (subject, claim) by
+  position (COMP-CC1).
 - No outside service: the pack has no wire and no stand-in.
