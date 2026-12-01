@@ -125,12 +125,16 @@ Every PORT row of the brief's section 3 not taken, or taken in part:
   route to a project's board, the kept pick); `decisions.rs` (580) asks the typed judgments (its judgment kinds and
   state fitting were not read in this run's minutes); `decisions/replay_pairs.rs` but the pairing (the questions).
 - Case sets: `skill_optimize/eval_set.rs` (737) and `eval_set/` but `measurement/statistics.rs` and `sufficiency.rs`
-  (cut, seal, exposure, retire, the near-copy audit of `cut_audit.rs`, authoring, doors, erase): not read in this
-  run's minutes; most read or write rows.
+  (cut, seal, exposure, retire, authoring, doors, erase): their functions are methods over rows (`eval_set.rs`,
+  `cohort.rs` read whole for their signatures); the near-copy audit of `cut_audit.rs` is pure in its scoring but
+  normalises with NFKC (the old code's unicode-normalization crate), hashes each shingle (the core's hash) and compares
+  every member with every other case (it needs a ceiling): a choice for the spine.
 - Live measurement: `skill_optimize/exploration_trial.rs` (457; the stall question is rows and an ask).
 - The tree of candidates: `autoreason_campaign/research.rs` (591) and `research/{binding, children, continuation,
   continuation/pass, recording, source_erase}.rs` (rows; the pass size 16 steps over 32 roots is the Setting
-  `experiment.pass.max_steps` and `max_roots`); `config.rs` (489; the OF-366 configuration, not read).
+  `experiment.pass.max_steps` and `max_roots`); `config.rs` (489; the OF-366 configuration, pure, but built on the
+  claim tournament's and the extraction evaluation's types, `dreamer_runner`, `dreamer_tournament`, `extraction_eval`,
+  whose owners are other packs: the spine decides whether the OF-366 shape survives).
 - The archive: `archive/{axes_job, judge, producers, records}.rs`, `report.rs` (295): receipts and rows.
 - Labels and the judge's swap: `labels.rs` (asks, pins), `labels/{anchor, rubric}.rs`, `judge_swap/{asks, shadow,
   state}.rs`, `autoreason_campaign/judge.rs` (143), `audit_rate.rs` (90), `policy.rs` (19), `ask_band.rs` (26).
