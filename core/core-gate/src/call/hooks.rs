@@ -57,9 +57,26 @@ fn fires_for(decl: &HookDecl, class: ActorClass) -> bool {
 /// True when the act is one the hook's pack may be handed: a verb the pack itself declared, or an act whose power
 /// the pack's own Grant gives at the level the act was judged at (Grant's judgement of the pack as the holder,
 /// with card T13's rule for the Grant of a pack). A pack that holds no Grant is handed its own verbs only.
-fn reaches(read: &ReadState, judged: &Judged, pack: &Name) -> bool {
+/// BEFORE the verb the narrower power is enough: "run before this verb" (`core_pack::hooks::run_before`), asked of
+/// the pack's own Grant at the same level. It lets the hook be handed the input and stop or rewrite the act; it
+/// is the power of no verb, and a hook after the verb, which is handed the result, is not run under it.
+fn reaches(read: &ReadState, judged: &Judged, pack: &Name, phase: Phase) -> bool {
     let (power, actor) = (&judged.power, crate::judge::ProvedActor::Pack(pack.clone()));
-    judged.owner == *pack || crate::judge::judge_power_under(read, &judged.verb, &power.power, power.reach.clone(), &actor, None, &power.place).is_ok()
+    let holds = |name: &Name| crate::judge::judge_power_under(read, &judged.verb, name, power.reach.clone(), &actor, None, &power.place).is_ok();
+    judged.owner == *pack || holds(&power.power) || (phase == Phase::Before && holds(&core_pack::hooks::run_before(&judged.verb.name)))
+}
+
+/// The context a hook's body is called with: the act's own, with the Settings of the HOOK's pack's keys in place of
+/// those of the verb's pack (the packs' need CR-outside-rules-2), read at the act's place and for the person the
+/// act is for, as the verb's own are. A hook of the verb's own pack is handed the act's context as it is. A hook
+/// reads no key of another pack here: not the verb's pack's, not a third's.
+fn context_for(read: &ReadState, judged: &Judged, owner: &Name) -> Result<core_pack_api::ActContext, Refusal> {
+    let mut context = judged.context();
+    if judged.owner != *owner {
+        let person = Some(judged.for_whom).filter(|holder| holder.kind == core_decls::grant::HolderKind::Person).map(|holder| holder.id);
+        context.settings = crate::judge::settings_in_force(read, owner, &judged.power.chain, person)?;
+    }
+    Ok(context)
 }
 
 fn not_reached(hook: &HookEntry) -> HookNote {
@@ -96,7 +113,7 @@ fn view_for(read: &ReadState, judged: &Judged, owner: &Name) -> NarrowedView {
 fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry, point: &HookPoint) -> Result<Option<Vec<HookOutcome>>, Refusal> {
     let Some(body) = body_here(gate, read, &hook.owner) else { return Ok(None) };
     let view = view_for(read, judged, &hook.owner);
-    let outcomes = body.hook(&hook.decl.name, &judged.context(), &view, point)?;
+    let outcomes = body.hook(&hook.decl.name, &context_for(read, judged, &hook.owner)?, &view, point)?;
     core_pack_api::check_outcomes(&hook.decl, &outcomes)?;
     Ok(Some(outcomes))
 }
@@ -132,7 +149,7 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
 /// One hook before the verb, asked for the act as it stands now. True when it rewrote the input: the act as
 /// rewritten is then judged again, and so is the rewriter's reach.
 fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, hook: &HookEntry, notes: &mut Vec<HookNote>) -> Result<bool, Refusal> {
-    if !reaches(read, judged, &hook.owner) {
+    if !reaches(read, judged, &hook.owner, Phase::Before) {
         notes.push(not_reached(hook));
         return Ok(false);
     }
@@ -157,7 +174,7 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
                 *judged = judge_flight(gate, read, f, true)?;
                 // The act as rewritten is judged again, and so is the rewriter's reach: a verb that reads its
                 // place from its input lands, rewritten, at a place the hook's pack may hold no Grant at.
-                if !reaches(read, judged, &hook.owner) {
+                if !reaches(read, judged, &hook.owner, Phase::Before) {
                     return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input into an act its pack's own Grant does not reach", hook.decl.name)));
                 }
                 rewrote = true;
@@ -187,7 +204,7 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
     let class = actor_class(&read, judged);
     let mut point = AtPoint::after(output);
     for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
-        if !reaches(&read, judged, &hook.owner) {
+        if !reaches(&read, judged, &hook.owner, Phase::After) {
             notes.push(not_reached(hook));
             continue;
         }
@@ -195,7 +212,7 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
             None => HookEnd::CouldNotStart { why: "the hook's body is not on this machine".into() },
             Some(body) => {
                 let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: Some(point.bytes.clone()) };
-                match body.hook(&hook.decl.name, &judged.context(), &view_for(&read, judged, &hook.owner), &seen) {
+                match context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view_for(&read, judged, &hook.owner), &seen)) {
                     Ok(outcomes) => HookEnd::Returned(outcomes),
                     Err(refusal) => HookEnd::Failed { why: refusal.to_string() },
                 }
