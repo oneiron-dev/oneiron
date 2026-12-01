@@ -261,6 +261,26 @@ fn rn_3_a_move_that_names_another_fence_or_a_stood_down_fence_changes_nothing() 
     assert_eq!(word(park(&a.view(), &a.here(152), at, WaitFor::Kind(Name::new("x")))), words::FENCE_STOOD_DOWN);
 }
 
+/// RN-3 for a try that may be parked, the door the Gate's tick asks before the body of a waiting
+/// job runs again (`latest_try_stands`): the latest try of a work stands while it is open, this
+/// machine's and under the fence that stands for its work; it does not on another machine, nor
+/// once another machine took the work over.
+#[test]
+fn rn_3_the_latest_try_of_a_work_stands_while_parked_and_not_once_another_machine_took_the_work() {
+    let (mut a, mut b) = (Bench::a(), Bench::b());
+    let work = WorkId::of(&[b"w"]);
+    let t1 = a.running(new_work("w", retaken()), 0);
+    assert!(latest_try_stands(&a.view(), ma(), WorkId::of(&[b"a work that is not here"])).is_ok(), "a work that is not here is not stopped");
+    a.apply(park(&a.view(), &a.here(1), a.tr(t1).reference(), WaitFor::Kind(Name::new("x"))), 1);
+    assert!(latest_try_stands(&a.view(), ma(), work).is_ok(), "a parked try stands");
+    assert_eq!(word(latest_try_stands(&a.view(), mb(), work)), words::NOT_THE_EXECUTOR, "not on another machine");
+    carry(&a, &mut b, work, 1);
+    let (_, batch) = take_over(&b.view(), &b.here(150), work, &MachinePart::default(), 0, LEASE).unwrap();
+    b.apply(Ok(batch), 150);
+    carry(&b, &mut a, work, 151);
+    assert!(latest_try_stands(&a.view(), ma(), work).is_err(), "taken over by another machine: the waiting body does not run again");
+}
+
 /// Old-fix property RN3: a Run with an unconfirmed try keeps its outcome unknown and starts no successor until a receipt or an Owner's write-off.
 #[test]
 fn rn_4_an_unconfirmed_try_blocks_the_next_try_until_an_owners_write_off() {
