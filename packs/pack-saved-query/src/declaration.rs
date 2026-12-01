@@ -31,7 +31,7 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // The sweep: armed for one query by the write that puts or resumes it, at the query's place; each firing arms
-    // the next. NEEDS[G12]: today it fires as the pack's own act, not as the query's owner (see `body/sweep.rs`).
+    // the next. NEEDS[G12]: today it fires as the pack's own act, not as the query's owner (see `body/evaluate.rs`).
     d.jobs = vec![JobDecl::new(verbs::SWEEP, When::PerArming).at_its_subject().under_power(verbs::SWEEP)];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -39,8 +39,10 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant it asks for itself: the sweep's power alone. No `memory.read`: an evaluation reads as the query's
-    // owner (G12), never with a read of the pack's own that is wider than the owner's.
+    // The Grant it asks for itself: the sweep's power alone (an armed job's power is in the Grant its pack asks). No
+    // `memory.read`: an evaluation reads as the query's owner (G12), never with a read of the pack's own that is
+    // wider than the owner's. The effect `savedquery.judge_call` and the loss "money leaving" of evaluate and sweep
+    // are declared in the commit that calls the judge (G9): no judge is called today.
     d.grant_asked = GrantAsked { powers: [verbs::SWEEP].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

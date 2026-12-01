@@ -1,9 +1,9 @@
-# pack-saved-query: notes of the first build
+# pack-saved-query: notes (the first build, and the mend run after the second reading)
 
 Three numbers (on the builders' machine, shared, three runs of `tools/crate_seconds.sh pack-saved-query`):
-- lines of Rust: 1,441 of code, 550 of tests (1,991 in the crate), for the brief's 6,116 old lines (of which 596 are
-  dropped);
-- `cargo check -p pack-saved-query` after a one-line edit: 0.34 s, 0.39 s, 0.48 s; its tests: 2.50 s, 2.59 s, 2.66 s;
+- lines of Rust: 1,568 of code, 759 of tests (2,327 in the crate), for the brief's 6,116 old lines (of which 596
+  are dropped);
+- `cargo check -p pack-saved-query` after a one-line edit: 1.11 s, 0.43 s, 0.38 s (at a load of about 41); its tests: 3.23 s, 3.04 s, 3.18 s;
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
 
 ## The kind others hear: `savedquery.change` (crm hears it; CHOICE[SQ-1])
@@ -28,7 +28,15 @@ Every other name with its form: `NAMES.md` of the job (published by the lead); t
 ## The verdict's carrier, and why (the lead's line)
 
 A verdict is a row of a plain table of the pack's own, `savedquery.verdict`, read by `ReaderRule::ReadersOfSources`,
-written with `put_table_row(.., &[query key, entity key])`. Sentence 7 asks that a reader who may not read the evidence
+written with `put_table_row(.., &[query key, entity key])`. Verdict, change and watch are rows of plain tables with a
+reader rule, not `Shape::Record` as the brief's section 2 writes: the lead let the builder choose, and the choice
+stands (they go through Memory's move and carry lineage, so the reader rule and an erase reach them).
+
+The key of a verdict is `<query id><entity id>/<evidence fingerprint>`: the three the brief names. The verdict in
+force for a pair is the one at the key of the evidence as it stands now. Found: it is kept, nothing is written,
+nothing is judged. Not found: it is worked out and written as a NEW row, and the pair's older verdicts are deleted in
+the same batch (they are remade from evidence). No clock, no count and no order of arrival decides which is current,
+and no derived row is written again in place. A verdict also carries `settled_version` (see the cause, below). Sentence 7 asks that a reader who may not read the evidence
 sees no verdict: the reader rule gives the row only to a reader of every source. Sentence 8 asks that an erase of an
 evidence row takes its verdict: an erase takes a row that names the erased row as a source. An Entity or a Claim would
 put the verdict among the beliefs of Memory, searchable and indexed, which a derived, remade answer is not.
@@ -42,31 +50,74 @@ that worked it out; the change travels.
 |---|---|---|---|
 | 1 | hard filter over ten people; a second evaluate writes and judges nothing | PASSED for evidence that is an entity's own field; NOT PASSED for a claim or an edge (SQ-N1, SQ-N2) | `s1_a_hard_filter_over_ten_people_...`; `a_claim_term_fails_closed_until_sq_n1`, `an_edge_exists_term_...`, `a_task_owner_term_...` |
 | 2 | `top_k` refused with `savedquery.ranked_operator`, no query written | PASSED | `s2_a_filter_with_top_k_is_refused_...`; property `a_ranked_operator_is_refused_by_name_at_any_depth` |
-| 3 | one person's evidence changes: one new verdict, one "entered" with a new epoch; twice to a hearer is one row | NOT PASSED (SQ-N6; the firing: G12). The change's id is asserted in s4's door | none (left out: the core's answer changes from run to run) |
-| 4 | a new version works every verdict out again with the cause "definition"; a stale sweep is refused | PASSED by the sweep the owner calls; the firing: G12 | `s4_a_new_version_works_every_verdict_out_again_...` |
+| 3 | one person's evidence changes: one new verdict, one "entered" with a new epoch; twice to a hearer is one row | PASSED for field evidence, by the sweep the owner calls (the evidence changes twice: left, then entered at epoch 3; a repeated sweep writes nothing; the change's id is asserted); NOT PASSED for a claim or an edge (SQ-N1, SQ-N2); the firing: G12 | `s3_one_persons_evidence_changes_and_the_next_sweep_writes_one_new_verdict_...` |
+| 4 | a new version works every verdict out again with the cause "definition"; a stale sweep is refused | PASSED by the sweep the owner calls, also with an evaluate between the put and the sweep; the firing: G12 | `s4_a_new_version_works_every_verdict_out_again_...` |
 | 5 | after a close, a reopen and a tick the sweep goes on from its cursor, no epoch twice | NOT PASSED (G12: the firing evaluates nothing). "No epoch a second time" holds for the owner's sweep | `close_reopen_and_tick_give_the_same_result_once` |
-| 6 | narrow the owner's reach between two firings: "left" with the cause "scope" | NOT PASSED (G12, SQ-N5) | none |
+| 6 | narrow the owner's reach between two firings: "left" with the cause "scope" | NOT PASSED (G12, SQ-N5). The part that needs neither is PASSED: a person who entered, is moved out of the query's place and is still shown is reported "left" with the cause "scope" by the sweep the owner calls, and the kept verdict goes | `s6_part_a_person_who_entered_and_is_moved_out_of_the_querys_place_leaves_with_the_cause_scope` |
 | 7 | a second reader who may not see a person's evidence sees no verdict for that person; the owner sees his own | PASSED for field evidence (the person sealed) | `s7_a_second_reader_who_may_not_see_...` |
-| 8 | erase one evidence row: its verdict goes; archive the query: verdicts, changes and sweep go | PASSED for field evidence: the erase's ticks take the verdict and the changes | `s8_an_erase_of_one_evidence_row_...` |
-| 9 | money: one evaluation holds one judge call on the owner's line; the rest not reached | the money half NOT PASSED (G9); the other half PASSED on the declaration | `s9_a_secret_leaving_data_with_no_copy_...` |
+| 8 | erase one evidence row: its verdict goes; archive the query: verdicts, changes and sweep go | PASSED for field evidence, AT THE TICK THAT LANDS THE ERASE: the door confirms the erase, ticks one at a time, and at the first tick after which the person's own row is gone no stored row of the pack names the person. (One tick is not shown to be one commit: the door reads stored rows between ticks.) The archive: stored rows counted, no sweep receipt at a later tick | `s8_an_erase_of_one_evidence_row_...` |
+| 9 | money: one evaluation holds one judge call on the owner's line; the rest not reached | the money half NOT PASSED (G9); the other half PASSED ON THE DECLARATION ONLY (a unit test on the declaration's data: no risky key, no guarded effect, one one-way verb; nothing goes through the host) | `s9_a_secret_leaving_data_with_no_copy_...` |
 
 The four every pack owes: `installed_and_used_with_no_step_by_hand_and_the_armed_sweep_fires_as_the_packs_own_act`,
 `close_reopen_and_tick_give_the_same_result_once`, `a_second_reader_without_the_power_or_in_another_place_does_not_see_the_query`,
 `an_erase_reaches_everything_with_the_body_switched_off`. The watch: `a_watch_on_one_row_says_it_changed_...`. Pause, resume (each the other's undo), read and health:
 `a_pause_stops_evaluation_and_a_resume_undoes_it_...`.
 
+Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_the_stored_querys_place_as_it_was`;
+`a_pause_a_resume_and_an_archive_that_saw_another_version_are_refused_as_stale_and_an_archive_is_a_new_version`;
+`verdicts_and_changes_are_read_in_pages_from_a_cursor_and_a_limit_over_the_ceiling_is_refused`;
+`a_filter_text_over_its_setting_is_refused_and_the_setting_lets_it_through`; the properties
+`a_comparison_without_a_value_is_refused_and_exists_needs_none` and `a_name_out_of_bounds_is_refused`.
+
+## Rules the mend run settled
+
+- THE PLACE OF A QUERY. Only the first put takes the call's place. A new version, a pause, a resume and an archive
+  write the row at its own place, also when the call is sent from a wider one: a rewrite never widens a query's
+  reach. A watch that is written again keeps its place the same way. Verdicts and changes sit at the query's place.
+- THE VERSION THE OWNER SAW. Pause, resume and archive take `StateArgs { query, seen_version }` and refuse another
+  version with `savedquery.stale_version`, as a put does (old `require_expected_version`). A pause and a resume leave
+  the version as it is; an archive is a new version (old `archive_saved_query`).
+- "LEFT / SCOPE". The sweep's page holds every entity the reader is shown, also one outside the query's kind or
+  place. One that is outside is not evaluated and not counted; a verdict kept for it goes; if its last change is
+  "entered", the sweep writes "left" with the cause "scope". An entity the reader is NOT shown stays undecided and
+  nothing is written for it: that half of sentence 6 is G12 and SQ-N5.
+- THE CAUSE OF A CHANGE. "scope" as above. Else "definition" when the pair's membership was last settled at another
+  version than the query's, "data" when at the same. Settled: the later of the last change's version and the
+  `settled_version` of the verdict that stood (a sweep writes the query's version there; an evaluate, which reports
+  nothing, carries the older verdict's on). One case is still told as "definition" where "data" is the truth: an
+  evaluate writes the verdicts of a new version, a sweep finds no turn for a person and keeps the verdict (a kept
+  verdict is not written again), and the person's evidence moves afterwards.
+- A COMPARISON WITH NO VALUE is refused (`savedquery.input_unreadable`); only `exists` goes without one. The old
+  reader kept the absent operand as JSON null, which matched no text; read as the empty text it admitted everyone.
+- BOUNDS. The old text bound of 512 bytes is the Setting `savedquery.filter.text_max_bytes` (NORMAL, default 512),
+  checked at a put; its refusal names the Setting. Above it stand ceilings in code that no Setting lifts, each named
+  in its refusal: `TEXT_BYTES_CEILING` (16 KiB for one text), the filter's bytes, depth and terms, and
+  `PAGE_ROWS_CEILING` (4,096 rows: a `limit` of 0 asks for it, a larger limit is refused, and the sweep's page
+  Setting is cut to it). `savedquery.verdicts` and `savedquery.changes` read a range from their cursor.
+  Not cut by a ceiling, because the answer must be whole: the counts of `savedquery.health`, the deletes of an
+  archive, the changes of one pair in the epoch rule, and the list of one watcher's watches.
+- THE WATCH compares the row's version (`Row::version`), not a clock: a rewrite in the same millisecond is seen. A
+  set over a watch that is on keeps what it saw. A clear keeps it too, but a set after a clear watches from the row
+  as it stands then: a clear undone by a set does not give the earlier "it changed" back.
+- THE GRANT THE PACK ASKS (`savedquery.sweep`, against the brief's "none") stands: an armed job's power is in the
+  Grant its pack asks. It names no read. The effect `savedquery.judge_call` and the loss "money leaving" are
+  declared in the commit that calls the judge (G9).
+- THE ARCHIVE deletes the verdicts and changes that the caller's view gives at that moment. A row the caller is not
+  shown then, and a change that arrives later from another machine, stay under the archived query until the query
+  or the entity is erased. An archived query is never evaluated and takes no new version.
+
 ## The table of old lines (paths in the old repository, `S/` = `crates/oneiron/src/saved_query/`)
 
 | piece | mark | old lines | new file, lines |
 |---|---|---|---|
-| the staged evaluation: `S/evaluator.rs`, `S/evidence.rs`, `S/definition.rs` | PORT | 1,260 | `evidence.rs` 111, the stages in `body/evaluate.rs` (about 70) |
-| the filter's grammar: `S/filter.rs`, bounds of `oneiron-store/src/query_memo_codec.rs` | PORT | 368 | `filter.rs` 312 |
+| the staged evaluation: `S/evaluator.rs`, `S/evidence.rs`, `S/definition.rs` | PORT | 1,260 | `evidence.rs` 111, the stages in `body/evaluate.rs` (about 75) |
+| the filter's grammar: `S/filter.rs`, bounds of `oneiron-store/src/query_memo_codec.rs` | PORT | 368 | `filter.rs` 328 |
 | the evidence hash: `S/value_fingerprint.rs` | PORT | 114 | `evidence.rs::fingerprint` (the core's fingerprint over the postcard of sorted pairs) |
-| the life of a query: `S/lifecycle.rs` | PORT | 269 | `body/query.rs` 140 |
-| the epoch rule: `S/membership.rs` | PORT | 475 | `body/evaluate.rs::report` (about 25); the campaign half is `crm`'s |
+| the life of a query: `S/lifecycle.rs` | PORT | 269 | `body/query.rs` 149 |
+| the epoch rule: `S/membership.rs` | PORT | 475 | `body/evaluate.rs::report` (about 30); the campaign half is `crm`'s |
 | the typed decision: `S/decisions.rs` | PORT | 264 | not built (G9): one place marked `NAMES[typed-judgments]` |
-| the watch: `S/memory_watch.rs` | PORT | 342 | `body/watch.rs` 47 |
-| the declaration and the rows (`S/mod.rs`, `storage.rs`, `tables.rs`, `receipts.rs`, `setting_keys.rs`, `health.rs`, `support.rs`, the campaign surface, the wire and record forms) | REWRITE | 1,168 | `lib.rs` 115, `declaration.rs` 95, `forms.rs` 248, `body/mod.rs` 163 |
+| the watch: `S/memory_watch.rs` | PORT | 342 | `body/watch.rs` 54 |
+| the declaration and the rows (`S/mod.rs`, `storage.rs`, `tables.rs`, `receipts.rs`, `setting_keys.rs`, `health.rs`, `support.rs`, the campaign surface, the wire and record forms) | REWRITE | 1,168 | `lib.rs` 117, `declaration.rs` 108, `forms.rs` 271, `body/mod.rs` 202 |
 | the sweep: `S/sweep.rs`, `oneiron-server/src/saved_query_sweep.rs` | REWRITE | 746 | one armed job and `sweep` in `body/evaluate.rs` (about 30) |
 | the repair after a pack moved: `S/pack_drift.rs` | DROP (CHOICE[SQ-3]) | 525 | none |
 | the erase of kept verdicts: `S/memo_lifetime.rs`, `store/query_memo_lifetime.rs` | DROP | 71 | none: lineage erases a verdict with its sources (s8) |
@@ -74,7 +125,7 @@ The four every pack owes: `installed_and_used_with_no_step_by_hand_and_the_armed
 Rules kept and where: ranked operators refused by name (old lines 22 to 35) and a claim predicate spelt as one; the
 hand-written reader; a term no admitted row witnesses is undecided when a row it reads is hidden; `not_eq` is "no live
 value equals" (a property found a double negation in the first port; fixed); the text bound of 512 bytes; the canonical
-lower hex of an entity's id, another spelling refused; the dependency set derived from the filter and the matcher; scope
+lower hex of an entity's id, another spelling refused; the version the owner saw on every change of a query; the dependency set derived from the filter and the matcher; scope
 first and never kept; a hidden dependency fails closed before a kept verdict; the judge reached only from the filter's
 yes; the epoch read from the change rows; a re-entry is a new epoch; an archived query takes no new version; no count
 refuses a watch (FIX 8186). New: ceilings in code on the filter's bytes (64 KiB), depth (32) and terms (1,024).
@@ -95,11 +146,13 @@ NOTES ph-15). A write's kept answer holds ids, counts, versions, states and mome
   the query row, it cannot arm its next firing: the sweep fires once after a put or a resume. "Disabled" (a query the
   sweep cannot read as its owner) is never set until G12.
 - A heard change making the sweep due at once: G112 (the clock alone).
-- "Left" with the cause "scope" for an entity the reader may no longer read: SQ-N5, and an open question: with
-  `ReadersOfSources` on a change, a narrowed reader cannot see the earlier "entered" either (LEAD.md, SQ-DESIGN).
+- "Left" with the cause "scope" for an entity the reader may no longer READ: G12, SQ-N5, and an open question: with
+  `ReadersOfSources` on a change, a narrowed reader cannot see the earlier "entered" either (LEAD.md, SQ-DESIGN). For
+  an entity that is still shown and outside the query's place it is built (above).
 - A query that names a kind nobody declares is not paused (CHOICE[SQ-3]'s invariant): the contract answers no "is this
   kind declared"; such a query finds no entity.
 - `savedquery.watch.timeline`: G28; not declared.
 - The archive DELETES verdicts and changes: on two machines a deleted change comes back at the next exchange (the
   rules page: an erase travels, a plain delete does not yet).
-- The old text bound (512) is a constant, not a key: a question for the lead (rule 5's new text).
+- A delete of a verdict or a change is `Batch::delete` of the pack's own row: the contract has no move of Memory's
+  that deletes a table row with its lineage, so the lineage row of a deleted verdict stays (ids, no words).
