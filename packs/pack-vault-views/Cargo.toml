@@ -1,0 +1,18 @@
+[package]
+name = "pack-vault-views"
+description = "The views pack: what needs a reader, and in which order; a reader's marks and the activity items."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
