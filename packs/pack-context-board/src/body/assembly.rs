@@ -252,6 +252,8 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
             }
         }
     }
+    // NAMES[recall-ranking]: on the query part the MEMORIES section is the reply of `recall.ask`, each line with the
+    // stamp the core holds. It is not built until the pack that ranks publishes the forms of that verb.
     // A section a rule of the frame refuses (a row over the ceiling) is left out, and the frame says so.
     let mut sections = Vec::new();
     drafted.retain(|draft| match draft.section(&rules) {

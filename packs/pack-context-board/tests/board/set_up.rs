@@ -124,6 +124,21 @@ pub fn owner_confirming<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, ve
     }
 }
 
+/// The Owner sets one of the board's keys at the vault, with the core's verb and his own confirm when it is asked.
+pub fn owner_sets(vault: &mut Vault, key: Name, value: core_pack_api::decls::setting::Value) {
+    match vault.set(None, key.clone(), value) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner sets {key}: {other:?}"),
+    }
+}
+
+/// The Owner switches the board off with the core's own verb: its body runs no more, its rows stay.
+pub fn switch_the_board_off(vault: &mut Vault) {
+    let off = vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_context_board::PACK, core_vault::log::log_place());
+    proofs_host::done(off, &core_pack::verbs::SWITCH_OFF);
+}
+
 /// The Owner writes a note at `place`; the key of its record.
 pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
     let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.to_string() }, place);

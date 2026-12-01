@@ -1,6 +1,6 @@
 //! The sentences of the board's gate (the pack brief, section 6), one test per sentence, named as the sentence.
 
-use crate::set_up::{Fills, LEDGE, SHELF, SHELF_OPEN, holding, home, lines, note, owner_confirming, rows_in, step, vault};
+use crate::set_up::{Fills, LEDGE, SHELF, SHELF_OPEN, holding, home, lines, note, owner_confirming, owner_sets, rows_in, step, vault};
 use core_pack_api::decls::setting::Value;
 use pack_context_board::forms::{Dropped, FoldArgs, Folded, Frame, FrameRef, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs, PinRef, Pinned, SectionView};
 use pack_context_board::{keys, kinds, verbs};
@@ -17,7 +17,7 @@ fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its
 
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
     let frame: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
-    assert!(!frame.none && frame.frame.is_some());
+    assert!(!frame.none && frame.frame.is_some(), "a frame is built and kept: {frame:?}");
     let shelf = frame.sections.iter().find(|section| section.key == "shelf").expect("the filler's section is in the frame");
     assert_eq!((shelf.heading.as_str(), shelf.part, shelf.view), ("SHELF", Part::State, SectionView::Full));
     let line = &shelf.lines[0];
@@ -61,21 +61,34 @@ fn two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_co
 
 /// Sentence 4.
 #[test]
-fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused() {
+fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_last_rendered_first_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused() {
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let mut keys_of = Vec::new();
     for number in 0..40 {
         keys_of.push(note(&mut vault, &format!("note number {number}: a long line about the garden beds and the seeds"), home()));
     }
     let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: keys_of[0].clone(), reason: "the pinned one".into() }, home());
-    let set = vault.set(None, keys::BUDGET_TOTAL, Value::Int(200).into());
-    proofs_host::done(set, &keys::BUDGET_TOTAL);
-    let frame: Frame = vault.owner(verbs::FRAME_BUILD, &step("tight", Part::State, Some(SHELF)), home());
-    assert_eq!(frame.budget_tokens, 200);
-    assert!(frame.rendered_tokens <= 200 || frame.cut.floor_exceeds_cap, "the frame fits its cap: {} tokens", frame.rendered_tokens);
-    assert!(!frame.cut.collapsed.is_empty() || !frame.cut.rows_cut.is_empty(), "the frame names what was cut: {:?}", frame.cut);
-    let pins = frame.sections.iter().find(|section| section.key == "pins").expect("the pins stay");
-    assert!(pins.lines.iter().any(|line| line.pinned && line.row.as_ref() == Some(&keys_of[0])), "the pinned row is not cut");
+    let shelf_rows = |frame: &Frame| -> Vec<_> { frame.sections.iter().filter(|section| section.key == "shelf").flat_map(|section| section.lines.iter().filter_map(|line| line.row.clone())).collect() };
+    let pinned_stays = |frame: &Frame| frame.sections.iter().any(|section| section.key == "pins" && section.lines.iter().any(|line| line.pinned && line.row.as_ref() == Some(&keys_of[0])));
+    let wide: Frame = vault.owner(verbs::FRAME_BUILD, &step("wide", Part::State, Some(SHELF)), home());
+    let all = shelf_rows(&wide);
+    assert!(all.len() == 16 && wide.cut == Default::default() && wide.rendered_tokens > 200, "under the default cap the section's sixteen rows are shown and nothing is cut: {} tokens", wide.rendered_tokens);
+
+    // The cap at 200: the collapse order runs first, and the frame names the step it took.
+    owner_sets(&mut vault, keys::BUDGET_TOTAL, Value::Int(200));
+    let collapsed: Frame = vault.owner(verbs::FRAME_BUILD, &step("collapsed", Part::State, Some(SHELF)), home());
+    assert!(collapsed.budget_tokens == 200 && collapsed.rendered_tokens <= 200 && !collapsed.cut.floor_exceeds_cap, "the frame fits: {} tokens", collapsed.rendered_tokens);
+    assert_eq!(collapsed.cut.collapsed, vec!["other_packs".to_string()], "the frame names the step of the collapse");
+    assert!(pinned_stays(&collapsed), "the pinned row is not cut");
+
+    // With no step of a collapse left to take, rows below the pinned floor are cut from the end.
+    owner_sets(&mut vault, keys::COLLAPSE_ORDER, Value::List(Vec::new()));
+    let cut: Frame = vault.owner(verbs::FRAME_BUILD, &step("cut", Part::State, Some(SHELF)), home());
+    assert!(cut.frame.is_some() && cut.rendered_tokens <= 200 && !cut.cut.floor_exceeds_cap, "no frame is refused and it fits: {} tokens", cut.rendered_tokens);
+    let kept = shelf_rows(&cut);
+    assert!(!kept.is_empty() && kept.len() < all.len() && kept.as_slice() == &all[..kept.len()], "the rows that stay are the first rendered: the cut took the last");
+    assert_eq!(cut.cut.rows_cut.iter().map(|rows| (rows.section.as_str(), rows.rows as usize)).collect::<Vec<_>>(), vec![("shelf", all.len() - kept.len())], "the frame names the cut");
+    assert!(cut.cut.collapsed.is_empty() && pinned_stays(&cut), "no pinned row is cut");
 }
 
 /// Sentence 5.

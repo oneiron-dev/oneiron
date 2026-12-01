@@ -1,14 +1,15 @@
 //! What every pack owes, proved on the board's rows that need no render: pins and the layout's row.
 
-use crate::set_up::{elsewhere, holding, home, note, rows_in, vault};
+use crate::set_up::{Fills, SHELF, elsewhere, holding, home, note, rows_in, step, switch_the_board_off, vault};
 use core_pack_api::base::register::Name;
-use pack_context_board::forms::{LayoutEdit, LayoutEdits, LayoutStaged, PinArgs, PinRef, Pinned};
+use pack_context_board::forms::{Frame, LayoutEdit, LayoutEdits, PinArgs, PinRef, Part, Pinned};
 use pack_context_board::{kinds, verbs};
 use proofs_host::refused;
 
 const REASON: &str = "watch the heirloom tomato seeds";
 /// The pin table as the scan of every stored row names it: the table, then the kind.
 const PIN_TABLE: &str = "board.pin (board.pin)";
+const FRAME_TABLE: &str = "board.frame (board.frame)";
 
 fn pin(row: &core_pack_api::rows::store::RowKey) -> PinArgs {
     PinArgs { row: row.clone(), reason: REASON.to_string() }
@@ -54,14 +55,21 @@ fn a_reader_without_the_power_and_a_member_of_another_place_put_no_pin_on_a_row_
 }
 
 #[test]
-fn an_erase_of_the_pinned_row_takes_the_pin_and_its_reason_from_every_stored_row() {
-    let mut vault = vault(&[]);
-    let seeds = note(&mut vault, "buy seeds", home());
+fn with_the_body_switched_off_an_erase_of_a_source_takes_the_pin_and_the_kept_frame_from_every_stored_row() {
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
     let _: Pinned = vault.owner(verbs::PIN_PUT, &pin(&seeds), home());
-    assert_eq!(holding(&mut vault, REASON.as_bytes()), vec![PIN_TABLE.to_string()], "before the erase the reason sits in the pin row alone");
+    let frame: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    assert!(frame.frame.is_some());
+    // Where the words sit before the erase: the reason in the pin row and in the frame row that showed it; the
+    // note's words in its record, its index and the frame row.
+    assert_eq!(holding(&mut vault, REASON.as_bytes()), vec![FRAME_TABLE.to_string(), PIN_TABLE.to_string()]);
+    assert!(holding(&mut vault, b"buy seeds for the tomatoes").contains(&FRAME_TABLE.to_string()), "the served line sits in the frame row");
+    switch_the_board_off(&mut vault);
     vault.erase(&seeds, home());
     assert!(holding(&mut vault, REASON.as_bytes()).is_empty(), "no stored row holds the reason after the erase");
-    assert_eq!(rows_in(&mut vault, &kinds::PIN), 0, "the pin went with its row");
+    assert!(holding(&mut vault, b"buy seeds for the tomatoes").is_empty(), "nor the note's words");
+    assert_eq!((rows_in(&mut vault, &kinds::PIN), rows_in(&mut vault, &kinds::FRAME)), (0, 0), "the pin and the frame went with their source");
 }
 
 #[test]
@@ -71,7 +79,6 @@ fn a_fold_with_a_note_is_refused_and_names_why_and_a_layout_row_holds_no_word_of
     let refusal = refused(vault.owner_answer(verbs::LAYOUT_SET, &with_note, home()));
     assert_eq!(refusal.word, Name::new("board.layout_refused"), "{refusal}");
     assert_eq!(rows_in(&mut vault, &kinds::LAYOUT), 0, "a refused edit stages nothing");
-    let _ = LayoutStaged { staged: 0 };
 }
 
 /// The second half of the gate's sentence 8: the one RISKY key of the pack. (Its first half, the route of a frame

@@ -36,6 +36,9 @@ pub fn declaration() -> Declaration {
     d.words.error_words = words::ERRORS.to_vec();
     // A member holds every verb but the fold, which only the pack that folds the log calls under its own Grant.
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: d.verbs.iter().map(|verb| verb.name.clone()).filter(|name| name != &verbs::FRAME_FOLD).collect() }];
+    // The Grant it asks for itself: the core's read power. A filler's entry reads under the stricter of every
+    // holder on the way, and the board is one of them: without this its fillers are shown no row of Memory's.
+    d.grant_asked.powers = [core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
