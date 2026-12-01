@@ -4,6 +4,7 @@
 pub mod abuse_rules;
 pub mod civil_time;
 pub mod constraint;
+pub mod constraint_front;
 pub mod conversion_view;
 pub mod deposit_moves;
 pub mod deposit_terms;
