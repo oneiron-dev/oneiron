@@ -23,7 +23,7 @@ use core_rows::scope::{Moment, Place, level};
 use core_scope::ScopeValue;
 use core_scope::audience::Shown;
 use core_scope::reader::{Asked, PlainRow, Sources, plain_row_readable, readable};
-use core_rows::store::{BlobHash, Draft, KEY_PART, KindDecl, Row, RowKey, View, subject_of_key};
+use core_rows::store::{BlobHash, Draft, KEY_PART, KindDecl, Row, RowKey, View, key_in_parts, subject_of_key};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -298,12 +298,14 @@ pub fn parts_of(view: &dyn View, row: &RowKey) -> Vec<RowKey> {
     out
 }
 
-/// True when the key `longer` hangs on `key`: it starts with the whole of it, and what follows is nothing, a
-/// free part (`core_rows::store::KEY_PART`), or, after a key of whole stored ids, one more stored id. So
-/// `<id>/10` hangs on `<id>` and not on `<id>/1`.
+/// True when the key `longer` hangs on `key`. It starts with the whole of it; and when `longer` keeps the rule
+/// of parts (`core_rows::store::key_in_parts`), what follows is nothing, a free part (`KEY_PART`), or, after a key
+/// of whole stored ids, one more stored id: so `<id>/10` hangs on `<id>` and not on `<id>/1`. A longer key that
+/// does NOT keep the rule (`<id>print`: a bare draft in a body's batch passes no check of its key) hangs on every
+/// key it starts with: an erase takes too much rather than too little.
 fn hangs_on(key: &[u8], longer: &[u8]) -> bool {
     let whole_ids = || key.chunks(33).all(|id| subject_of_key(id).is_some());
-    longer.strip_prefix(key).is_some_and(|rest| rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
+    longer.strip_prefix(key).is_some_and(|rest| !key_in_parts(longer) || rest.first().is_none_or(|next| *next == KEY_PART) || (subject_of_key(rest).is_some() && whole_ids()))
 }
 
 /// The rows that go with `row` by what its kind DECLARES (`KindDecl::erased_with`, need G85), one
