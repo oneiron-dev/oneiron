@@ -143,7 +143,7 @@ impl<'a> At<'a> {
     /// The id of the summary of this span and purpose. Memory alone makes an entity's id from its kind and origin;
     /// its move is asked for the id and its batch is not used. A summary this reader is not shown answers none.
     fn summary_id(&self, span: &Span, purpose: &str) -> Option<EntityId> {
-        let probe = self.new_entity(span, purpose, BTreeMap::new(), None, Source::UserStated, Vec::new());
+        let probe = self.new_entity(span, purpose, BTreeMap::new(), None, self.stated(), Vec::new());
         self.memory().put_entity(self.view, self.span_kind(), &self.actor(), probe).ok().map(|(id, _)| id)
     }
 
