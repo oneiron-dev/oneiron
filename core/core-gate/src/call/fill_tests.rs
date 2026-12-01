@@ -33,6 +33,7 @@ const SEND_POST: Name = Name::new("board.send_post");
 const UNDECLARED: Name = Name::new("board.undeclared");
 const AROUND: Name = Name::new("board.around");
 const SEND_FETCH: Name = Name::new("board.send_fetch");
+const SEND_DESCRIBE: Name = Name::new("board.send_describe");
 
 fn at(ms: u64) -> Times {
     Times { recording: Moment(ms), authority: Moment(ms) }
@@ -53,7 +54,7 @@ fn board() -> Declaration {
     d.effects = vec![EffectDecl { name: Name::new("board.keep"), guarded: false }];
     let inside = |name: Name| PortOperation::new(name, Reach::Inside, FORM, FORM);
     d.ports_offered = vec![PortDecl::new(PLATFORM, FORM, FORM).with(inside(ENCODE)).with(inside(POST)).with(inside(DESCRIBE)).with(PortOperation::new(FETCH, Reach::ReadOutside, FORM, FORM))];
-    d.verbs = vec![work(SEND).calling(PLATFORM, ENCODE), work(SEND_POST).calling(PLATFORM, POST), work(UNDECLARED), work(AROUND), work(SEND_FETCH).calling(PLATFORM, FETCH)];
+    d.verbs = vec![work(SEND).calling(PLATFORM, ENCODE), work(SEND_POST).calling(PLATFORM, POST), work(UNDECLARED), work(AROUND), work(SEND_FETCH).calling(PLATFORM, FETCH), work(SEND_DESCRIBE).calling(PLATFORM, DESCRIBE)];
     d
 }
 
@@ -61,19 +62,19 @@ fn of(pack: &str, item: &str) -> Name {
     Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack")
 }
 
-/// A pack that fills the three operations of `board.platform`: `encode` and `describe` are reversible work, `post`
-/// is a send, which asks. Its `encode` may call the port it fills. It asks the powers of its entries for itself.
+/// A pack that fills the three operations of `board.platform`: `encode` is reversible work, `post` is a send, which
+/// asks, and `describe` only reads. Its `encode` may call the port it fills. It asks the powers of its entries for
+/// itself.
 fn filler(pack: &'static str) -> Declaration {
     let mut d = Declaration::new(Name::new(pack), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(of(pack, "mark"), of(pack, "mark"), Shape::Table)];
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let entry = |item: &str, class: Name, undo: Undo, operation: Name| VerbDecl::write(of(pack, item), FORM, FORM, class, undo, &[of(pack, "keep")]).filling(PLATFORM, operation);
-    let reversible = core_checkin::classes::REVERSIBLE_WORK;
     d.verbs = vec![
-        entry("encode", reversible.clone(), Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE),
+        entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE),
         entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST),
-        entry("describe", reversible, Undo::ByVerb { verb: of(pack, "describe") }, DESCRIBE),
+        VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers = d.verbs.iter().map(|v| v.power.clone()).collect();
@@ -100,11 +101,13 @@ impl CompiledBody for BoardBody {
             };
         }
         let operation = if name == &SEND { ENCODE } else if name == &SEND_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
+        let describes = operation == DESCRIBE;
         let to = PortCall::new(PLATFORM, operation);
         // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own.
         let to = if filler.is_empty() { to } else { to.filled_by(Name::parse(&filler).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no pack name"))?) };
         match core.call_port(&to, text.as_bytes(), None) {
             PortAnswer::Answered(_) if text.starts_with("then refuse") => Err(Refusal::new(Name::new("board.refused_after_the_answer"), "the caller's own act ends refused after its filler answered")),
+            PortAnswer::Answered(answer) if describes => Ok(Answer { output: answer, ..Answer::default() }),
             PortAnswer::Answered(answer) => Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(NOTE, text.clone().into_bytes()), NOTE, cx.place, &text)), output: answer, ..Answer::default() }),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             PortAnswer::Refused(refusal) => Err(refusal),
@@ -122,8 +125,8 @@ impl CompiledBody for FillerBody {
     fn pin(&self) -> Pin {
         filler(self.0).pin()
     }
-    /// Every entry answers with who it is and what it was handed, says how many rows of the caller its view shows,
-    /// and leaves one mark of its own for its act.
+    /// Every entry answers with who it is and what it was handed, and says how many rows of the caller its view
+    /// shows; an entry that writes leaves one mark of its own for its act.
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let text = String::from_utf8(args_of(input)?).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no text"))?;
         if text == "loop" {
@@ -132,7 +135,8 @@ impl CompiledBody for FillerBody {
         }
         let seen = view.scan(&NOTE, b"").len() + usize::from(view.get(&RowKey::new(NOTE, b"first".to_vec())).is_some());
         let mark = Draft::of(RowKey::by_id(of(self.0, "mark"), cx.act), of(self.0, "mark"), cx.place, &text);
-        Ok(Answer { output: format!("{name} was handed {text:?} and sees {seen} rows of the caller").into_bytes(), batch: Batch::new().put(mark), ..Answer::default() })
+        let batch = if name == &of(self.0, "describe") { Batch::new() } else { Batch::new().put(mark) };
+        Ok(Answer { output: format!("{name} was handed {text:?} and sees {seen} rows of the caller").into_bytes(), batch, ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
@@ -200,7 +204,8 @@ fn receipts_of(gate: &Gate, verb: &Name) -> Vec<Receipt> {
 
 /// The first door: the named filler runs and its answer returns to the caller's body; the entry is handed the
 /// request and nothing else of the caller's. A second filler of the same port is reached by naming it, and only
-/// it. The filler's view is its own act's: it shows no row of the caller pack, by scan or by key.
+/// it. The filler's view is its own act's: it shows no row of the caller pack, by scan or by key. An entry may be
+/// a write or a read.
 #[test]
 fn g1_the_named_filler_runs_and_its_answer_returns_and_a_second_filler_is_reached_only_by_its_name() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -212,6 +217,10 @@ fn g1_the_named_filler_runs_and_its_answer_returns_and_a_second_filler_is_reache
     // The caller now holds a row; the filler named next is the other one, and its view still shows none of it.
     assert_eq!(said(ask(&mut gate, "second", &SEND, "beta", "second", 2_100)), "beta.encode was handed \"second\" and sees 0 rows of the caller");
     assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 1), "beta did the work, and only beta");
+
+    // An entry that only reads is declared as a read: it answers, and leaves nothing.
+    assert_eq!(said(ask(&mut gate, "third", &SEND_DESCRIBE, "alpha", "what do you carry", 2_200)), "alpha.describe was handed \"what do you carry\" and sees 0 rows of the caller");
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 1));
 
     // The fill is an act of its own inside the caller's: its receipt names the entry, and it was applied once.
     let fills = receipts_of(&gate, &of("alpha", "encode"));
