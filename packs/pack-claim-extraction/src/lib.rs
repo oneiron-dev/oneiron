@@ -4,4 +4,5 @@
 pub mod call_labels;
 pub mod declared_people;
 pub mod quote_binding;
+pub mod relation_candidates;
 pub mod screen_score;
