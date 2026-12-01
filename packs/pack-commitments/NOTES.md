@@ -1,6 +1,6 @@
 # pack-commitments: notes after the second mend run
 
-- Lines of Rust: 1,738 of code (tests apart) and 1,381 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,740 of code (tests apart) and 1,384 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
 - `cargo check -p pack-commitments` after a one-line edit: 0.36 s, 0.38 s and 0.60 s; `cargo test -p pack-commitments`,
   build and run: 4.6 s and 8.0 s (by hand, 4 jobs, on the builders' machine at a load of 58 with eleven other
@@ -15,7 +15,7 @@
 | 1 | coming due, due and lapsed, each once; the promise unchanged | PASSED | `a_promise_whose_due_time_passes_gets_coming_due_due_and_lapsed_each_once_and_its_claim_is_unchanged` |
 | 2 | close and reopen between phases: the late phase once, none twice | PASSED | `with_a_close_and_a_reopen_between_two_phases_the_late_phase_fires_once_at_the_next_tick_and_no_phase_fires_twice` |
 | 3 | an interval: one lapses, the next comes due; a second run makes no second occurrence | PASSED | `a_promise_with_an_interval_one_occurrence_lapses_and_the_next_still_comes_due_and_a_second_run_of_project_for_the_same_window_makes_no_second_occurrence` |
-| 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED on one machine (C-4: who wrote a row is proved on the machine that applied the act). "On the debtor's own word" holds for every path, in any number of calls (the section below). "No deadline fires" is proved as: no phase is COMMITTED after a keep; the armed job still wakes at each phase's moment, writes nothing and arms the next, so that an erase of the evidence leaves the deadlines standing | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`, and the two release tests below |
+| 4 | keep with no reference refused; release on the debtor's own word refused; after a keep no deadline fires | PASSED IN PART. Passed: a keep with no reference is refused; a release on the debtor's own word is refused, for every path and in any number of calls (the section below), on one machine (C-4: who wrote a row is proved on the machine that applied the act); after a keep no phase of that occurrence is COMMITTED (no `commitments.due` row). The part not passed as the sentence says it: the armed job is NOT disarmed by a keep. It still fires at each phase's moment, commits nothing and arms the next, so that an erase of the evidence leaves the deadlines standing (the brief's section 2 has the phase "disarmed by a keep"; the lead's line of this run offered an arming that does not rest on the evidence). Disarming at the keep and arming again at the erase needs C-8 | `keep_with_no_reference_is_refused_release_on_the_debtors_own_word_is_refused_and_after_a_keep_no_further_deadline_of_that_occurrence_fires`, `the_one_who_owes_ends_no_open_promise_by_a_replace_nor_by_a_replace_and_then_a_release`, and the two release tests below |
 | 5 | a task's result from the holder whose accept counts keeps the open occurrence; another's changes nothing | PASSED IN PART: both halves pass against the example pack `tasks` of the test set-up; the part not proved is the same against the REAL pack, which has not landed. The second half is proved with a DONE result written by one who is not the holder, and with the holder's own done result beside a fork; each of the two conditions of `done_by_its_holder`, removed, turns the test red | `a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_makes_the_open_occurrence_read_as_kept_and_a_result_from_another_holder_changes_nothing` |
 | 6 | a reader with no Grant at the place gets nothing from get or ledger | PASSED | `a_reader_with_no_grant_at_the_promises_place_gets_neither_the_promise_nor_its_occurrences_from_get_or_ledger` |
 | 7 | erasing the turn removes promise, occurrences, due rows, evidence; no deadline fires after | PASSED (its ticks allow the core's one `store.feed_gap`, C-3) | `erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_its_due_rows_and_its_evidence_and_no_deadline_of_theirs_fires_afterwards` |
@@ -98,11 +98,11 @@ vault holds (the old `UserDone` with a row beside it).
 | Piece | Mark | Old lines | New lines |
 | --- | --- | --- | --- |
 | The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 347 (all forms of the pack) |
-| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 368, `body/mod.rs` 262 |
+| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 371, `body/mod.rs` 262 |
 | The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
 | The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 71 |
 | The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 142, `lib.rs` 148 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 254 (93 of them the published forms of `tasks.get`) |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 253 (93 of them the published forms of `tasks.get`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
 ## The kinds, and what `commitments.state` holds
@@ -154,7 +154,7 @@ read as open again; its deadlines were never disarmed, so it then comes due and 
   its source; a row cannot name a source put in the same batch, which is where `make` and `replace` would write it.
 - THE SCAN FOR A HEARD RESULT STAYS (C-6), bounded to one scan of the pack's state rows for a stretch; THE KINDS
   STAY (C-7): the promise a record, the occurrence and the state tables of the pack's own.
-- AN EVIDENCE ERASED AFTER THE LAST PHASE'S MOMENT (C-8): a keep disarms nothing, and while the evidence stands the
+- A KEEP DISARMS NOTHING, AND AN EVIDENCE ERASED AFTER THE LAST PHASE'S MOMENT (C-8): while the evidence stands the
   phase job commits nothing and arms the next phase's moment; so an erase of the evidence BEFORE the lapse moment
   leaves every deadline standing (proved). When the occurrence stayed kept until after its lapse moment and the
   evidence is erased later, nothing is armed any more: the ledger and a heard result read it as lapsed by its moment,
