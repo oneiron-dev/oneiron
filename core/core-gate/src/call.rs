@@ -1079,7 +1079,9 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
     if !gate.folded.rooted && parts.iter().any(changed) {
         let read = gate.read_state(times);
         let cx = crate::folded::FoldContext::of(&read);
-        if let Ok(next) = crate::folded::Folded::from_rows(&read.snapshot, &cx) {
+        // The keyed fold, as at `open`: one signing key names this machine (card T26), so a vault with no root does not
+        // get a second name for its one machine after a call that changed a part's rows.
+        if let Ok(next) = crate::open::fold_at_open(&read.snapshot, &cx) {
             gate.folded = next;
         }
     }

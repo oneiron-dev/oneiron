@@ -2274,7 +2274,9 @@ mod tests {
         let k2_seq = a.s.seq.get(&k2_pub).copied().unwrap_or(0);
         let holder = Holder::person(first_person());
         let (mut give_first, mut take_first) = (false, false);
-        for n in 0..64 {
+        // The keys are made new at each run, so where the take-back's id sorts is chance: with 64 tries the test failed
+        // about 3 runs in 100 (one side never met). A try that meets a side already seen costs one signature.
+        for n in 0..(1u32 << 16) {
             if give_first && take_first {
                 break;
             }
