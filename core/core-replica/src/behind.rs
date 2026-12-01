@@ -3,6 +3,7 @@
 //! (RP-6). A machine behind an erase is given a fresh state of the part, in which nothing that was
 //! erased can be, and is never sent what was erased (RP-4).
 
+use crate::bytes::{BytesHere, bind};
 use crate::copies::copy_state;
 use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
@@ -19,9 +20,9 @@ use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
 use core_rows::memory::TABLE_ENTITY;
 use core_memory::{Mark, WayIn, lineage_key, mark_of, parts_of};
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, View};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Op, Row, RowKey, View};
 use core_rows::store::WholeView;
 use core_vault::log::{TABLE_ACT, log_place};
 use serde::{Deserialize, Serialize};
@@ -160,49 +161,62 @@ fn kept_out(snapshot: &dyn WholeView, key: &RowKey) -> bool {
 // CHOICE[C46]: on a copy that has not joined no send leaves; here, sync's own sends wait too.
 // TRIAL[replica-22]: seam 11 names the sends of `call` and the claims of `tick`; sync's own sends are read as sends too, so the join needs none of them (pairing carries the enrolment); if a join needs an exchange, the design must say which units may leave first.
 pub fn units_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>) -> Vec<Unit> {
-    if !copy_state(snapshot).joined || !machines.is_in(&peer.machine) || peer.carriage.is_nothing() || peer.level == Level::Thin {
+    if !sends_to(snapshot, machines, peer) {
         return Vec::new();
     }
     let want = wants_of(snapshot, peer);
-    let mut out = Vec::new();
-    for (key, row) in snapshot.raw_rows() {
-        let kind = snapshot.kind(&row.kind);
-        if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
-            continue;
-        }
-        if key.table == TABLE_ACT {
-            if let Some(act) = core_vault::log::read_act(&row) {
-                out.push(Unit::Act(act));
-            }
-            continue;
-        }
-        if catalogue_table == Some(&key.table) {
-            out.push(Unit::Catalogue(CatalogueUnit::new(key.clone(), row.clone())));
-            continue;
-        }
-        if row.place == log_place() {
-            out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::LaterStamp, Vec::new())));
-            continue;
-        }
-        if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
-            if !peer.carriage.admits_world(row.place.world) {
-                continue;
-            }
-            match AnyMark::read(row, &key.table) {
-                Some(m) if m.is_erase() => out.push(Unit::EraseMark(MarkUnit::new(key.clone(), row.clone()))),
-                Some(m) if m.keeps_out() => out.push(Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone()))),
-                _ => out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new()))),
-            }
-            continue;
-        }
-        if !peer.carriage.admits(&row.place) || kept_out(snapshot, key) || !level_holds(peer.level, &want, key, row) {
-            continue;
-        }
-        let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
-        let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
-        out.push(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)));
+    snapshot.raw_rows().filter_map(|(key, row)| unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)).collect()
+}
+
+/// False for a peer that is sent nothing at all: this copy has not joined, the machine is out, its
+/// Grant admits nothing, or it is thin.
+fn sends_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> bool {
+    copy_state(snapshot).joined && machines.is_in(&peer.machine) && !peer.carriage.is_nothing() && peer.level != Level::Thin
+}
+
+/// The row at `key` as [`units_for_peer`] sends it to this peer NOW, when it sends it as a row of the
+/// peer's part: the one judgement of "this machine is given this row", asked again for every piece
+/// of the row's large bytes (`crate::bytes::piece_to_serve`). None for a row it is not sent, a mark,
+/// an act and a catalogue row.
+pub(crate) fn row_sent_to(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants, catalogue_table: Option<&Name>, key: &RowKey) -> Option<CarriedRow> {
+    let row = snapshot.get(key).filter(|_| sends_to(snapshot, machines, peer))?;
+    match unit_for_peer(snapshot, peer, &wants_of(snapshot, peer), catalogue_table, key, &row) {
+        Some(Unit::Row(c)) if !is_mark_table(key) => Some(c),
+        _ => None,
     }
-    out
+}
+
+/// The unit one row is sent as, or none when this peer is not sent it.
+fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
+    let kind = snapshot.kind(&row.kind);
+    if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
+        return None;
+    }
+    if key.table == TABLE_ACT {
+        return core_vault::log::read_act(row).map(Unit::Act);
+    }
+    if catalogue_table == Some(&key.table) {
+        return Some(Unit::Catalogue(CatalogueUnit::new(key.clone(), row.clone())));
+    }
+    if row.place == log_place() {
+        return Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::LaterStamp, Vec::new())));
+    }
+    if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
+        if !peer.carriage.admits_world(row.place.world) {
+            return None;
+        }
+        return Some(match AnyMark::read(row, &key.table) {
+            Some(m) if m.is_erase() => Unit::EraseMark(MarkUnit::new(key.clone(), row.clone())),
+            Some(m) if m.keeps_out() => Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone())),
+            _ => Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new())),
+        });
+    }
+    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key) || !level_holds(peer.level, want, key, row) {
+        return None;
+    }
+    let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
+    let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
+    Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)))
 }
 
 /// The digest of what a peer should hold of this machine's store: compared on both sides before
@@ -387,11 +401,51 @@ pub fn take_replacement(
     units: &[Unit],
     unsent: &BTreeSet<RowKey>,
 ) -> Result<Taken, Refusal> {
+    replacement_taken(snapshot, peer, carriage, units, unsent, None, None)
+}
+
+/// [`take_replacement`], with the kinds in force and this machine's large bytes. An erase or a
+/// delete of the fresh state also takes the rows written HERE of the kinds the marked row's kind
+/// declares as erased with it (need G85). A fresh row that names large bytes (need G3) lands only
+/// where the row at its key uses them here already (`used_by`, the Store's list), and ends the uses
+/// it does not name; any other is left out of the replacement, the old row at its key goes, and the
+/// exchange that follows lands it with its bytes ([`crate::receive_with_bytes`]). The form without
+/// these two leaves every row that names large bytes to that exchange.
+pub fn take_replacement_with(
+    snapshot: &dyn WholeView,
+    kinds: &Register<KindDecl>,
+    used_by: &dyn Fn(&RowKey) -> Vec<BlobHash>,
+    peer: MachineId,
+    carriage: &Carriage,
+    units: &[Unit],
+    unsent: &BTreeSet<RowKey>,
+) -> Result<Taken, Refusal> {
+    replacement_taken(snapshot, peer, carriage, units, unsent, Some(kinds), Some(&BytesHere { used_by, gathered: &[] }))
+}
+
+fn replacement_taken(
+    snapshot: &dyn WholeView,
+    peer: MachineId,
+    carriage: &Carriage,
+    units: &[Unit],
+    unsent: &BTreeSet<RowKey>,
+    kinds: Option<&Register<KindDecl>>,
+    bytes: Option<&BytesHere<'_>>,
+) -> Result<Taken, Refusal> {
     let mut batch = move_copy(snapshot, peer, BehindMove::TakeReplacement, BehindState::Behind, None)?;
-    let (fresh, marked) = replacement_rows(units);
+    let (mut fresh, marked) = replacement_rows(units);
+    // A row lands only with the large bytes it names, as in `receive`: one whose bytes are not bound
+    // to the row at its key here is left to the exchange that follows.
+    let mut ends: BTreeMap<RowKey, Vec<Op>> = BTreeMap::new();
+    for c in units.iter().filter_map(|u| if let Unit::Row(c) = u { Some(c) } else { None }) {
+        match bind(c, snapshot.get(&c.key).as_ref(), true, bytes) {
+            Ok(steps) => drop(ends.insert(c.key.clone(), steps)),
+            Err(_) => std::iter::once(&c.key).chain(c.with.iter().map(|(k, _)| k)).for_each(|k| drop(fresh.remove(k))),
+        }
+    }
     // The fresh state's own marks land as they came (below); Memory's moves for them write marks
     // only for the rows of this machine's own reach that the fresh state does not mark.
-    let mut chain = MarkChain::new(snapshot);
+    let mut chain = MarkChain::with_kinds(snapshot, kinds);
     for key in fresh.keys().filter(|k| is_mark_table(k)) {
         chain.given(key);
     }
@@ -436,6 +490,7 @@ pub fn take_replacement(
                 }
                 batch = batch.expect(key.clone(), Expected::Version(row.version()));
                 carried.push(Op::Put { key: key.clone(), row: new.clone() });
+                carried.extend(ends.remove(key).unwrap_or_default());
                 unindexed.push(key.clone());
                 if owes(new, key) {
                     batch = index_marker(batch, key);

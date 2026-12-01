@@ -38,6 +38,10 @@
 //! one switch of replica-19 ([`DELETED_SINCE_THE_COPY`]); the archive's fullness, files and
 //! secrets (`copies::export_fullness`, `copies::attached_files`, `BroughtIn::custody`).
 //!
+//! Second core wave: [`bytes`], large bytes that travel with the row that uses them (need G3): the
+//! sender names the uses in the row's unit, the receiver gathers what it lacks piece by piece and
+//! lands the row with its bytes in one commit ([`receive_with_bytes`]).
+//!
 //! Nothing here reads a clock, starts work or holds a write handle: every move answers with what
 //! the Gate commits (step 2, 4.1).
 //!
@@ -49,6 +53,7 @@ use core_base::register::Name;
 use core_rows::store::{KindDecl, OverLive, Shape};
 
 pub mod behind;
+pub mod bytes;
 pub mod copies;
 pub mod holding;
 pub mod life;
@@ -78,10 +83,14 @@ mod receive_vector_tests;
 mod delete_marks_tests;
 #[cfg(test)]
 mod path_tests;
+#[cfg(test)]
+mod mark_kind_tests;
+#[cfg(test)]
+mod bytes_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
-pub use behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, take_replacement, units_for_peer};
+pub use behind::{Level, PeerWants, caught_up, eviction, exchanged, fresh_state_for, holding_digest, take_replacement, take_replacement_with, units_for_peer};
 #[allow(deprecated)]
 pub use holding::erase_progress;
 pub use holding::{
@@ -92,8 +101,12 @@ pub use life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState, BEHIND_LIFE, BehindMove,
 pub use merge::{DeleteMark, MergeRule, Merged, mark_delete, merge_rows, rule_for, with_delete_marks};
 pub use path::{MemoryPort, Port, jobs, predict, retry_exchange};
 pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
-pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_cuts, relink, retry_held};
-pub use unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, decode, encode};
+pub use bytes::{
+    BytesBound, BytesHere, Gathered, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Received, Step, decode_ask, decode_piece, encode_ask, encode_piece,
+    name_uses, piece_to_serve,
+};
+pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_bytes, receive_with_cuts, relink, retry_held};
+pub use unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit, decode, encode};
 
 // What Run and the Gate must know of this copy (seam 11) is a plain value of `core-rows`; named here for the crates
 // that hold Replica's rules.
@@ -262,6 +275,12 @@ pub mod words {
     pub const RELINKED_OVER: Name = Name::new("replica.relinked_over");
     /// A machine says only what it follows itself; a row of another machine's word is refused.
     pub const NOT_OWN_FOLLOWS: Name = Name::new("replica.not_own_follows");
+    /// An ask for large bytes names a row the asking machine is not sent, or bytes the row does not use.
+    pub const NO_SUCH_LARGE_BYTES: Name = Name::new("replica.no_such_large_bytes");
+    /// A piece of large bytes is not the piece asked for, or the whole is not the bytes its hash names.
+    pub const PIECE_REFUSED: Name = Name::new("replica.piece_refused");
+    /// A row uses large bytes longer than this machine's bound for one staging.
+    pub const LARGE_BYTES_OVER_THE_BOUND: Name = Name::new("replica.large_bytes_over_the_bound");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -290,6 +309,9 @@ pub fn words() -> Vec<Name> {
         TWO_PAYLOADS_ONE_IDENTITY,
         RELINKED_OVER,
         NOT_OWN_FOLLOWS,
+        NO_SUCH_LARGE_BYTES,
+        PIECE_REFUSED,
+        LARGE_BYTES_OVER_THE_BOUND,
     ]
 }
 

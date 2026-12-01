@@ -22,12 +22,12 @@ use core_memory::index::Upkeep;
 use core_rows::memory::KIND_LINEAGE;
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{
-    Arrived, Lineage, Mark, MarkLanding, PresenceState, SealCause, WayIn, admit_way_in, archive_key_of, delete_arrived, derived_from,
-    erase_arrived, lineage_key, mark_key_of, mark_of, presence,
+    Arrived, Lineage, Mark, MarkLanding, PresenceState, SealCause, WayIn, admit_way_in, archive_key_of, delete_arrived, delete_arrived_with,
+    derived_from, erase_arrived, erase_arrived_with, lineage_key, mark_key_of, mark_of, presence,
 };
-use core_base::register::Refusal;
+use core_base::register::{Refusal, Register};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, Expected, Op, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View, Want};
 use std::collections::BTreeSet;
 
 // ---------------------------------------------------------------------------------------------
@@ -104,11 +104,16 @@ pub(crate) fn lift_delete_marks(view: &dyn View, key: &RowKey, reading: DeletedS
 // ---------------------------------------------------------------------------------------------
 
 /// What a mark of Memory's that came in does here, by Memory's own move; the caller lands the
-/// mark row itself. `None` for a mark that keeps nothing out (a redaction travels as a row).
-pub(crate) fn memory_mark_arrived(view: &dyn View, mark_key: &RowKey, mark_row: &Row) -> Result<Option<Arrived>, Refusal> {
-    match mark_row.read::<Mark>() {
-        Some(Mark::Erased { .. }) => erase_arrived(view, mark_key, mark_row, MarkLanding::ByCaller).map(Some),
-        Some(Mark::Deleted { .. }) => delete_arrived(view, mark_key, mark_row, MarkLanding::ByCaller).map(Some),
+/// mark row itself. `None` for a mark that keeps nothing out (a redaction travels as a row). With
+/// the kinds in force, the move also takes the rows written HERE of the kinds the marked row's kind
+/// declares as erased with it (need G85); a way in whose caller hands no register takes none of them.
+pub(crate) fn memory_mark_arrived(view: &dyn View, kinds: Option<&Register<KindDecl>>, mark_key: &RowKey, mark_row: &Row) -> Result<Option<Arrived>, Refusal> {
+    let landing = MarkLanding::ByCaller;
+    match (mark_row.read::<Mark>(), kinds) {
+        (Some(Mark::Erased { .. }), Some(kinds)) => erase_arrived_with(view, kinds, mark_key, mark_row, landing).map(Some),
+        (Some(Mark::Erased { .. }), None) => erase_arrived(view, mark_key, mark_row, landing).map(Some),
+        (Some(Mark::Deleted { .. }), Some(kinds)) => delete_arrived_with(view, kinds, mark_key, mark_row, landing).map(Some),
+        (Some(Mark::Deleted { .. }), None) => delete_arrived(view, mark_key, mark_row, landing).map(Some),
         _ => Ok(None),
     }
 }
@@ -136,6 +141,8 @@ fn chain_stamp() -> Stamp {
 /// lands itself are never written by Memory's batches.
 pub(crate) struct MarkChain<'v> {
     pending: Pending<'v>,
+    /// The kinds in force, where the way in was handed them ([`memory_mark_arrived`]).
+    kinds: Option<&'v Register<KindDecl>>,
     batch: Batch,
     given: BTreeSet<RowKey>,
     /// Every row the marks reached here (taken out or sealed), the marked rows included.
@@ -148,7 +155,13 @@ pub(crate) struct MarkChain<'v> {
 
 impl<'v> MarkChain<'v> {
     pub(crate) fn new(view: &'v dyn View) -> MarkChain<'v> {
+        MarkChain::with_kinds(view, None)
+    }
+
+    /// [`MarkChain::new`], with the kinds in force where the caller of the way in handed them.
+    pub(crate) fn with_kinds(view: &'v dyn View, kinds: Option<&'v Register<KindDecl>>) -> MarkChain<'v> {
         MarkChain {
+            kinds,
             pending: Pending::new(view, chain_stamp()),
             batch: Batch::new(),
             given: BTreeSet::new(),
@@ -170,7 +183,7 @@ impl<'v> MarkChain<'v> {
     pub(crate) fn take(&mut self, mark_key: &RowKey, row: &Row) -> Result<(), Refusal> {
         let Some(marked) = crate::unit::marked_by(mark_key) else { return Ok(()) };
         let batch = if mark_key.table == TABLE_MARK {
-            let Some(a) = memory_mark_arrived(&self.pending, mark_key, row)? else { return Ok(()) };
+            let Some(a) = memory_mark_arrived(&self.pending, self.kinds, mark_key, row)? else { return Ok(()) };
             let erase = matches!(row.read::<Mark>(), Some(Mark::Erased { .. }));
             for r in &a.reach {
                 self.reached.insert(r.key.clone());

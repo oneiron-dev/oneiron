@@ -7,7 +7,7 @@
 //! | an ordinary row | the row (stamp kept) and its lineage, sealed here when a source was erased; its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
 //! | a signed act | Vault's append, and [`Then::Fold`]: the Gate runs the fold step in the same commit; the views of it are rewritten there | Vault's frame (signature, parents, sequence); a vault with no root takes nothing in (VA-12). Standing is the fold's (RP-5) |
 //! | a signed Setting whose key has a hook | the same as a signed act: the hook is data the Gate applies when the act counts | the fold |
-//! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived`, `delete_arrived`: rows derived here, parts written here), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
+//! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived_with`, `delete_arrived_with`: rows derived here, parts written here, and the rows written here of the kinds the row's kind declares as erased with it), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
 //! | the revocation of a key, the removal of a machine | a signed act: nothing is destroyed by the arrival | the fold |
 //! | a catalogue row | the row, and [`Then::RebuildTables`] | the plain hash of the declaration against its pin |
 //!
@@ -15,13 +15,14 @@
 //! check of a verb is run. What it judges is what THIS machine may carry now, from the values the
 //! Gate hands down.
 
+use crate::bytes::{BytesHere, Received, bind};
 use crate::copies::copy_state;
 use crate::copies::pending::Pending;
 use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
 use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
 use crate::merge::{AnyMark, MergeRule, Merged, merge_rows, rule_for};
 use crate::reach::{Removal, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here, redaction_reach};
-use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit};
+use crate::unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit};
 use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE, WORK_INDEX_ARRIVAL, words};
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
@@ -262,7 +263,21 @@ fn local_authority(kinds: &Register<KindDecl>, table: &Name, kind: Option<&Name>
 /// (every row, of any kind), so that rows of kinds this machine does not know are merged too.
 // CHOICE[C58]: `receive` runs on a copy that has not joined: taking in what arrives is the join's own work (seam 11).
 pub fn receive(view: &dyn View, unit: &Unit, h: &Handed<'_>) -> Result<Taken, Refusal> {
-    take(view, unit, h, Cuts::Moments(h.removed_through))
+    take(view, unit, h, Cuts::Moments(h.removed_through), None, &mut Vec::new())
+}
+
+/// [`receive`], for a machine whose Gate carries large bytes between machines (need G3; the
+/// exchange in order: [`crate::bytes`]). A row that names uses and would stand here as it arrived
+/// lands only with its bytes: while this machine lacks some, nothing of the unit is written, the
+/// outcome is [`Outcome::Waiting`] and [`Received::lacking`] says which to gather; called again with
+/// them gathered, the row lands and the steps that bind the bytes to it stand in the same change.
+/// A row that arrives again as it stands here takes the uses it lacks the same way. A row that
+/// replaces another ends the uses the arriving row does not name. [`receive`] itself, which is
+/// handed nothing of bytes, lets a row that names uses wait: it never lands one without them.
+pub fn receive_with_bytes(view: &dyn View, unit: &Unit, h: &Handed<'_>, bytes: &BytesHere<'_>) -> Result<Received, Refusal> {
+    let mut lacking = Vec::new();
+    let taken = take(view, unit, h, Cuts::Moments(h.removed_through), Some(bytes), &mut lacking)?;
+    Ok(Received { taken, lacking })
 }
 
 /// [`receive`], with RP-13's cut for each removed machine given by the Gate in either form
@@ -270,12 +285,12 @@ pub fn receive(view: &dyn View, unit: &Unit, h: &Handed<'_>) -> Result<Taken, Re
 /// a verdict, where [`Handed::removed_through`] can only say a moment. `h.removed_through` is not
 /// read; a removed machine missing from `cuts` is believed in everything, as in [`receive`].
 pub fn receive_with_cuts(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: &BTreeMap<MachineId, RemovalCut>) -> Result<Taken, Refusal> {
-    take(view, unit, h, Cuts::Given(cuts))
+    take(view, unit, h, Cuts::Given(cuts), None, &mut Vec::new())
 }
 
-fn take(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
+fn take(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: Cuts<'_>, bytes: Option<&BytesHere<'_>>, lacking: &mut Vec<CarriedUse>) -> Result<Taken, Refusal> {
     match unit {
-        Unit::Row(c) => take_row(view, c, h, cuts),
+        Unit::Row(c) => take_row(view, c, h, cuts, bytes, lacking),
         Unit::Act(act) => take_act(view, act),
         Unit::DeleteMark(m) => take_mark(view, m, false, h, cuts),
         Unit::EraseMark(m) => take_mark(view, m, true, h, cuts),
@@ -287,7 +302,29 @@ fn take(view: &dyn View, unit: &Unit, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<
 // An ordinary row
 // ---------------------------------------------------------------------------------------------
 
-fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
+/// The arriving row's large bytes bound to it where it stands here as it arrived (it landed, or it
+/// is the row held already): [`bind`]'s steps after the row's own. `Err`: the uses that are lacking.
+fn with_bytes(mut taken: Taken, c: &CarriedRow, held: Option<&Row>, bytes: Option<&BytesHere<'_>>) -> Result<Taken, Vec<CarriedUse>> {
+    let landed = taken.carried.iter().any(|op| matches!(op, Op::Put { key, row } if *key == c.key && *row == c.row));
+    if !landed && held != Some(&c.row) {
+        return Ok(taken);
+    }
+    let steps = bind(c, held, landed && held.is_some(), bytes)?;
+    if !steps.is_empty() && !landed {
+        taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(c.row.version()));
+    }
+    taken.carried.extend(steps);
+    Ok(taken)
+}
+
+/// The unit waits for its row's large bytes: nothing of it is written.
+fn waits_for_bytes(lacks: Vec<CarriedUse>, lacking: &mut Vec<CarriedUse>) -> Result<Taken, Refusal> {
+    ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Waiting)?;
+    lacking.extend(lacks);
+    Ok(Taken { outcome: Outcome::Waiting, ..Taken::unchanged() })
+}
+
+fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, bytes: Option<&BytesHere<'_>>, lacking: &mut Vec<CarriedUse>) -> Result<Taken, Refusal> {
     if !c.digest_holds() {
         return set_aside(view, &c.key, &c.row, words::DIGEST_MISMATCH);
     }
@@ -363,6 +400,10 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
                     taken.carried.push(Op::Put { key: c.key.clone(), row: stands });
                     landed = true;
                 }
+                let taken = match with_bytes(taken, c, Some(held), bytes) {
+                    Ok(taken) => taken,
+                    Err(lacks) => return waits_for_bytes(lacks, lacking),
+                };
                 let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
                 return Ok(with_index(view, taken, kind, &c.key, landed, h));
             }
@@ -371,6 +412,10 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>) -> 
             Err(r) => return set_aside(view, &c.key, &c.row, r.word),
         },
     }
+    taken = match with_bytes(taken, c, held.as_ref(), bytes) {
+        Ok(taken) => taken,
+        Err(lacks) => return waits_for_bytes(lacks, lacking),
+    };
     let mut lineage_changed = false;
     for (k, r) in &c.with {
         let before = taken.carried.len() + taken.batch.wants.len();
@@ -600,7 +645,7 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
     // itself would; a row that must stay refuses it (Memory's reach names only Memory's rows, so
     // this never meets one; the check stands for the day it would).
     let arrived = match &mark {
-        AnyMark::Memory(_) => memory_mark_arrived(view, &m.key, &m.mark)?,
+        AnyMark::Memory(_) => memory_mark_arrived(view, Some(h.kinds), &m.key, &m.mark)?,
         AnyMark::Replica(_) => None,
     };
     // TRIAL[replica-21]: a row of local authority derived here from the erased row is in this machine's reach and goes (Memory's rule of reach), though #7793 says a peer never removes such a row: the peer names only its own rows; this is the machine's own reach.

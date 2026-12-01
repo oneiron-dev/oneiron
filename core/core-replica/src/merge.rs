@@ -138,6 +138,13 @@ impl AnyMark {
             AnyMark::Replica(_) => DELETE,
         }
     }
+    /// The name of the marked row's kind, where the mark keeps one (Memory's delete and erase).
+    fn kept_kind(&self) -> Option<&Name> {
+        match self {
+            AnyMark::Memory(m) => m.kept_kind(),
+            AnyMark::Replica(_) => None,
+        }
+    }
     /// True when the mark keeps the row from coming back (a delete or an erase).
     pub(crate) fn keeps_out(&self) -> bool {
         self.strength() >= 2
@@ -166,31 +173,49 @@ fn not_a_mark() -> Refusal {
     Refusal::new(words::NOT_A_MARK, "a row of a mark's table that does not read as a mark")
 }
 
+/// `row` (a mark of Memory's) keeping `kept` as the name of its row's kind; untouched, bytes and all,
+/// when it keeps that name already or `kept` is none.
+fn keeping_kind(row: Row, kept: Option<Name>) -> Row {
+    let Some(mut mark) = kept.as_ref().and_then(|_| row.read::<Mark>()) else { return row };
+    match &mut mark {
+        Mark::Deleted { kind, .. } | Mark::Erased { kind, .. } if *kind != kept => *kind = kept,
+        _ => return row,
+    }
+    Row { body: postcard::to_allocvec(&mark).expect("a mark encodes"), ..row }
+}
+
 /// The stronger of two marks of one row; two erase marks of one row join: the earlier moment,
-/// the further stage, the union of the reach and of the confirmations.
+/// the further stage, the union of the reach and of the confirmations. The name of the row's kind
+/// is joined in every arm: a mark that keeps none takes the other's (a delete's kind is kept by the
+/// erase that replaces it), and of two names that differ the greater stands, on every machine.
 fn stronger_mark(table: &Name, held: &Row, arriving: &Row) -> Result<Row, Refusal> {
     let (a, b) = (AnyMark::read(held, table).ok_or_else(not_a_mark)?, AnyMark::read(arriving, table).ok_or_else(not_a_mark)?);
+    let kept = a.kept_kind().max(b.kept_kind()).cloned();
+    Ok(keeping_kind(stronger_of(a, b, held, arriving), kept))
+}
+
+fn stronger_of(a: AnyMark, b: AnyMark, held: &Row, arriving: &Row) -> Row {
     let base = later_of(held, arriving).clone();
     match a.strength().cmp(&b.strength()) {
-        Ordering::Greater => return Ok(held.clone()),
-        Ordering::Less => return Ok(arriving.clone()),
+        Ordering::Greater => return held.clone(),
+        Ordering::Less => return arriving.clone(),
         Ordering::Equal => {}
     }
     let (
-        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a, kind: kind_a }),
-        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b, kind: kind_b }),
+        AnyMark::Memory(Mark::Erased { at: at_a, case: case_a, stage: st_a, detail: d_a, kind }),
+        AnyMark::Memory(Mark::Erased { at: at_b, case: case_b, stage: st_b, detail: d_b, .. }),
     ) = (a, b)
     else {
-        return Ok(base);
+        return base;
     };
     if case_a != case_b {
         // Two erases reached one row: the one asked for the smaller key keeps it, on every machine.
-        return Ok(if case_a <= case_b { held.clone() } else { arriving.clone() });
+        return if case_a <= case_b { held.clone() } else { arriving.clone() };
     }
     let stage = if PresenceState::erase_order(st_a) >= PresenceState::erase_order(st_b) { st_a } else { st_b };
-    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b), kind: kind_a.or(kind_b) };
+    let merged = Mark::Erased { at: at_a.min(at_b), case: case_a, stage, detail: join_cases(d_a, d_b), kind };
     let body = postcard::to_allocvec(&merged).expect("a mark encodes");
-    Ok(Row { body, ..base })
+    Row { body, ..base }
 }
 
 /// Deletes a row outside Memory's tables, with Replica's delete mark in the same batch: the mark
@@ -228,7 +253,9 @@ fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row
 /// holds whose kind travels, outside Memory's tables (Memory writes its own mark): the Gate's commit
 /// door calls it on a body's batch, so the delete travels and a late copy does not bring the row back
 /// (RP-3). The delete itself and its expectation stay as the body wrote them. A row of a kind that
-/// stays on one machine gets no mark; an unknown kind travels.
+/// stays on one machine gets no mark; an unknown kind travels. A row the same batch puts again after
+/// its delete stands when the batch has landed (new large bytes for a row are given that way): it
+/// gets no mark, which would keep it out on every machine.
 pub fn with_delete_marks(
     view: &dyn core_rows::store::View,
     kinds: &core_base::register::Register<core_rows::store::KindDecl>,
@@ -236,7 +263,12 @@ pub fn with_delete_marks(
     at: core_rows::scope::Moment,
 ) -> core_rows::store::Batch {
     use core_rows::store::Want;
-    let deleted: Vec<RowKey> = batch.wants.iter().filter_map(|w| if let Want::Delete(k) = w { Some(k.clone()) } else { None }).collect();
+    let last = |key: &RowKey| batch.wants.iter().rposition(|w| matches!(w, Want::Delete(k) if k == key) || matches!(w, Want::Put(d) if d.key == *key));
+    let goes = |(at, w): (usize, &Want)| match w {
+        Want::Delete(key) if last(key) == Some(at) => Some(key.clone()),
+        _ => None,
+    };
+    let deleted: Vec<RowKey> = batch.wants.iter().enumerate().filter_map(goes).collect();
     let mut batch = batch;
     for key in deleted {
         if is_memory_table(&key.table) || crate::reach::is_mark_table(&key) {
