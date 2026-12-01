@@ -177,6 +177,46 @@ fn t12_a_send_whose_own_act_moved_its_outgoing_row_on_leaves_under_its_approval(
     assert_eq!(heard, (0, b"taken".to_vec()));
 }
 
+/// "A held act that is answered and resumed is compared the same way: the approval covered one envelope." A second
+/// person's send waits for its ask (no row covers his work); the outgoing row changes while it waits; the Owner says
+/// go. The resumed act binds the revision that was approved, the row is no longer at it, and nothing is journalled
+/// or sent.
+#[test]
+fn t12_a_held_send_answered_after_its_envelope_changed_is_not_sent() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let wire = Arc::new(Wire::default());
+    let mut gate = installed_with(&dir, ports_with(&wire));
+    let vault = crate::open::vault_place();
+    let (bob, device, key) = second_person(&mut gate);
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(bob),
+        role: None,
+        powers: [SEND_DRAFT].into_iter().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
+    done(call(&mut gate, "draft", DRAFT.as_str(), &"hello bob".to_string(), home(), at(2_000)));
+    let approved = gate.store.snapshot().get(&mark_key("draft")).expect("the draft is stored").version();
+    let args = postcard::to_allocvec(&approved).expect("a test value encodes");
+    let CallAnswer::Held { receipt: send, .. } = call_signed(&mut gate, &device, &key, "send", &SEND_DRAFT, ActInput { args, ..ActInput::default() }, at(2_100)) else { panic!("the send waits for its ask") };
+    // The draft changes while the ask waits.
+    done(call(&mut gate, "draft again", DRAFT.as_str(), &"hello bob, and eve".to_string(), home(), at(2_200)));
+    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(send.call)).expect("the held send is a row");
+    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault, at(2_300)));
+    for t in [2_400, 2_500, 2_600] {
+        let _ = gate.tick(at(t), TickBudget::default());
+    }
+    assert_eq!(wire.sends(), 0, "the approval covered one envelope, and that envelope is gone");
+    assert_eq!(outcomes_of(&gate.store.snapshot(), &send.call), Ok(Vec::new()), "nothing was journalled");
+    let said: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.call == send.call).collect();
+    assert!(said.iter().any(|r| r.word == Some(crate::effect::words::ENVELOPE_CHANGED)), "the resumed act ended with the envelope's word: {said:?}");
+}
+
 /// DESIGN.md 3.16 and the mail design's gap mail-3: the broker places the kept login at the send and strips every
 /// form of it from the BODY of the far side's answer before the answer is framed again. The far side says the login
 /// back; the answer the body reads is still the contract's form and holds no byte of it, and neither does any row.

@@ -34,3 +34,25 @@ fn t12_the_far_sides_status_says_whether_an_effect_was_taken() {
     assert_eq!((unsure.outcome, unsure.state), (None, IntentState::Unknown), "nobody can tell: no outcome yet");
     assert_eq!((hold, sends, look_ups), (HoldState::Held, 1, 1), "looked up once, not sent again, the hold stays");
 }
+
+/// The pack contract's request (the mail design, gap mail-3): the query and the request's own headers a body puts in
+/// its frame reach the port in the wire request, beside the host, the method, the path and the body.
+#[test]
+fn mail_3_the_query_and_the_requests_own_headers_reach_the_port() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let frame = RequestFrame {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/send".into(),
+        query: vec![("uploadType".into(), "media".into())],
+        headers: vec![("content-type".into(), "message/rfc822".into())],
+        body: b"hello".to_vec(),
+        login: None,
+    };
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[OutsideRequest::new(SMTP, frame.encode())], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    let wire = script.last_wire();
+    assert_eq!((wire.destination, wire.method, wire.path, wire.payload), (frame.host, frame.method, frame.path, frame.body));
+    assert_eq!((wire.query, wire.headers, wire.header), (frame.query, frame.headers, None), "and no login was placed, for none was named");
+}
