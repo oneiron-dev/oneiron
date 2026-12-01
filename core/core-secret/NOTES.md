@@ -1,8 +1,8 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (second core wave, the mend after the second reading of the renewal piece, 1 Dec 2026; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host, beside other builds):**
-`cargo check -p core-secret` after a warm one-line edit **0.43 s**; `cargo test -p core-secret` **3.15 s**; lines of Rust **12,993**
-(`cargo check --workspace` after such an edit: 3.56 s. Before this run: 12,251 lines, 0.47 s and 2.95 s, the renewal's client and the mends of the inventory's reading.)
+**The three numbers (second core wave, the second mend of Secret, 1 Dec 2026; `RUNS=1 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host, beside other builds):**
+`cargo check -p core-secret` after a warm one-line edit **0.68 s**; `cargo test -p core-secret` **3.51 s**; lines of Rust **13,289**
+(`cargo check --workspace` after such an edit: 6.25 s. Before this run: 12,993 lines, 0.43 s and 3.15 s, the mend after the second reading of the renewal piece. Before that: 12,251 lines, the renewal's client and the mends of the inventory's reading.)
 (The tests build `core-setting` too, for the policy's check in Setting's fold.)
 Before the renewal's client: 11,298 (the inventory's registration half). Before that: 10,418 (the crypto policy), 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
@@ -818,3 +818,25 @@ mend-8 | CONTRACT-GAP | medium | `renewal::end_login` and `renewal::replace_depo
 mend-9 | TYPE-GAP | light | a number of `expires_in` is read when it is a run of digits, bare or as a string; a fraction or an exponent reads as no life named, and the value is then placed until the far side refuses it
 mend-10 | CONTRADICTION | medium | CLOSED by the second mend: the seal's wait and the open's fixed class are one rule (the three sentences at the top of the notes on classes); a capsule under a raised class exists only in the list form, which stamps it
 mend-11 | CONTRACT-GAP | light | `Keystore::open_world_key` opens under the purpose's fixed class as every open does; a wrap of another class is the list form's
+
+## Second core wave: the second mend of Secret (the second reading of the mend)
+
+What changed, by the reading's lines; the points left open are below, one line each.
+
+- The class of a capsule that carries none: the three sentences at the top of "The second core wave: the rule of a capsule class". `Keystore::open_sealed_for_this_machine` is the ONE open again; `in_inventory` refuses a row that states another class than its purpose's.
+- `broker::place_renewed` is `place_renewed_for_client` handed no record: a login that names a client's secret is refused there (`secret.client_not_connected`).
+- An issuer's answer: one bound of depth before every descent (`renewal::Json::skip`); names and the error code are compared as what they stand for on borrowed bytes (`renewal::decoded`, `renewal::stands_for`).
+- `PlacedRequest::strip_answer` and `broker::release` wipe each intermediate copy.
+- A stored envelope is judged on borrowed bytes and copied once after (`Envelope::from_borrowed`); the conditions the leaf's open holds a header to are asked before the receiving key is derived, against the one policy value the open uses (`envelope::with_open_policy`, `Envelope::opens_as_a_capsule`).
+- A world key's wrap resolves the policy first; a stored policy is judged whole (all three classes, every epoch) before a list is collected (`ClassPolicy::check`, then `ClassPolicy::collect`); a stored list and a typed list pass ONE check (`rule::check_ids`).
+- Key records are matched against the slot the caller expects (`CapsuleContext::expected_slot`), each with its own id.
+- A deposit whose save fails is rolled back; an occupied wrapping handle is refused (`Keystore::make_wrapping_key_from`).
+
+mend2-1 | TYPE-GAP | medium | `Id::of_secret` is NOT mended: the hash crate's wiping feature adds no package to the lock file, but core-base cannot name the wiping trait without `zeroize` among its own dependencies, a line of a manifest this builder does not hold; the body is written in the hand-in for the holder of core-base
+mend2-2 | TYPE-GAP | medium | `TRIAL[cw2-c9-secret-2]` (`envelope::header_stands_under`): the leaf holds a header to an open's policy only inside its open, after the key; Secret asks the same conditions on the header alone, a second writing of them that goes when the leaf gives the check
+mend2-3 | TYPE-GAP | medium | the borrowed frame walk still reads each header through the leaf's owning `Header::parse_prefix` (the leaf copies the header's fields and encodes it); a reader of the leaf that only validates on borrowed bytes is the leaf's to give, and Secret then calls it in `envelope::whole_parts` and `Envelope::every_capsule_point`
+mend2-4 | CONTRACT-GAP | medium | CHOICE: the door without a client refuses a confidential login with the word of the checked door handed no record (`secret.client_not_connected`), one mechanism; its text tells the Owner to connect the client's secret, which is not the fault when the caller only left the record out
+mend2-5 | CONTRACT-GAP | medium | CHOICE: the slot a set of key records is matched against is a field of the seal's context (`expected_slot`: the recipient's id in the notion that holds key records, and the key's purpose there); a set handed with no slot named is refused; Secret cannot check that the slot is the right one for the receiving key, only that the records state it
+mend2-6 | ORDER | light | a wrap of a world key asks the policy's wait twice, once before the key is hashed and once in the one body of every seal; both read the same value handed in
+mend2-7 | ORDER | light | where one malformed policy value holds two faults, the fault reported is still the first in the order the reader always walked; a stored list that holds both a value that is no id and an unknown algorithm before it now reports the value that is no id (the length and the ids are judged before the one check of ids)
+mend2-8 | FAULT | light | no test can show that a freed buffer was wiped or that a list was not allocated: the lines on `broker.rs:291`, `policy.rs:406` and the names of `renewal.rs:334` are held by the tests of their verdicts and by the code as read
