@@ -2,6 +2,8 @@
 //! encodings; what needs a running Gate is tested by the crates that hold the Gate.
 
 use crate::*;
+
+mod look_up;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_base::register::{Name, Refusal};
