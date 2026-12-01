@@ -4,6 +4,7 @@
 //! the folder (the host's); it hands this module each entry's name and kind, in any order, and the result is the same.
 
 use crate::guest_path::{GuestMount, GuestPath, MAX_GUEST_PATH_BYTES, parse_guest_path};
+use crate::proposed_change::ProposedChange;
 use std::collections::BTreeMap;
 
 /// The kind of an entry as the walk saw it, without following a link.
@@ -19,16 +20,6 @@ pub enum EntryKind {
         rdev: u64,
     },
     Other,
-}
-
-/// One proposal from the overlay.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OverlayChange {
-    /// The folder hides everything below it in the base.
-    DirectoryOpaque(GuestPath),
-    Delete(GuestPath),
-    /// A file written whole: the walk spools its bytes, never holding them whole.
-    Write(GuestPath),
 }
 
 /// What the walk does after an entry.
@@ -67,7 +58,7 @@ pub fn opaque_from_attributes(values: [Option<&[u8]>; 2]) -> Result<bool, &'stat
 #[derive(Debug, Clone)]
 pub struct OverlayChanges {
     mount: GuestMount,
-    changes: BTreeMap<OverlayKey, OverlayChange>,
+    changes: BTreeMap<OverlayKey, ProposedChange>,
 }
 
 impl OverlayChanges {
@@ -87,7 +78,7 @@ impl OverlayChanges {
         let path = parse_guest_path(&self.full_path(prefix))?;
         self.changes.insert(
             OverlayKey::Opaque(path.as_str().to_owned()),
-            OverlayChange::DirectoryOpaque(path),
+            ProposedChange::DirectoryOpaque(path),
         );
         Ok(())
     }
@@ -132,18 +123,18 @@ impl OverlayChanges {
             } else {
                 format!("{prefix}/{target}")
             };
-            self.add(&target, OverlayChange::Delete)?;
+            self.add(&target, ProposedChange::Delete)?;
             return Ok(EntryStep::Recorded);
         }
         match kind {
             EntryKind::CharDevice { rdev: 0 } => {
-                self.add(&relative, OverlayChange::Delete)?;
+                self.add(&relative, ProposedChange::Delete)?;
                 Ok(EntryStep::Recorded)
             }
             EntryKind::CharDevice { .. } => Err("overlay entry is not a whiteout"),
             EntryKind::Dir => Ok(EntryStep::Descend(relative)),
             EntryKind::File { .. } => Ok(EntryStep::SpoolFile(
-                self.add(&relative, OverlayChange::Write)?,
+                self.add(&relative, ProposedChange::Write)?,
             )),
             EntryKind::Symlink | EntryKind::Other => Err("overlay entry is not a plain file"),
         }
@@ -151,7 +142,7 @@ impl OverlayChanges {
 
     /// The proposals, opaque folders first, then by path.
     #[must_use]
-    pub fn into_changes(self) -> Vec<OverlayChange> {
+    pub fn into_changes(self) -> Vec<ProposedChange> {
         self.changes.into_values().collect()
     }
 
@@ -166,7 +157,7 @@ impl OverlayChanges {
     fn add(
         &mut self,
         relative: &str,
-        change: fn(GuestPath) -> OverlayChange,
+        change: fn(GuestPath) -> ProposedChange,
     ) -> Result<GuestPath, &'static str> {
         let path = parse_guest_path(&self.full_path(relative))?;
         let key = OverlayKey::File(path.as_str().to_owned());
@@ -218,11 +209,11 @@ mod tests {
         assert_eq!(
             overlay.into_changes(),
             [
-                OverlayChange::DirectoryOpaque(path("/mnt/workspace/src")),
-                OverlayChange::Write(path("/mnt/workspace/.opaque")),
-                OverlayChange::Delete(path("/mnt/workspace/gone")),
-                OverlayChange::Write(path("/mnt/workspace/src/new.rs")),
-                OverlayChange::Delete(path("/mnt/workspace/src/old.rs")),
+                ProposedChange::DirectoryOpaque(path("/mnt/workspace/src")),
+                ProposedChange::Write(path("/mnt/workspace/.opaque")),
+                ProposedChange::Delete(path("/mnt/workspace/gone")),
+                ProposedChange::Write(path("/mnt/workspace/src/new.rs")),
+                ProposedChange::Delete(path("/mnt/workspace/src/old.rs")),
             ]
         );
     }

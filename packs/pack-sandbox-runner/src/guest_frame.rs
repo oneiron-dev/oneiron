@@ -4,6 +4,7 @@
 //! deadline and the cancel, spools the bytes and answers each step this receiver names.
 
 use crate::guest_path::{GuestMount, GuestPath, parse_guest_path};
+use crate::proposed_change::ProposedChange;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -186,14 +187,6 @@ pub trait WorkspaceTree {
     fn rename_file(&mut self, from: &GuestPath, to: &GuestPath) -> Result<(), &'static str>;
 }
 
-/// A change the guest proposes. A written file carries the byte count the caller spooled for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProposedChange {
-    Write { path: GuestPath, bytes: u64 },
-    Delete { path: GuestPath },
-    Rename { from: GuestPath, to: GuestPath },
-}
-
 /// Where a streamed output frame goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputTarget {
@@ -337,10 +330,7 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
                 self.tree.replace_file(&path, bytes)?;
                 self.changes.insert(
                     path.as_str().to_owned(),
-                    ProposedChange::Write {
-                        path: path.clone(),
-                        bytes,
-                    },
+                    ProposedChange::Write(path.clone()),
                 );
                 Ok(ReceiverStep::CloseSpool(path))
             }
@@ -412,7 +402,7 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
         }
         self.tree.remove_file(&path)?;
         self.changes
-            .insert(path.as_str().to_owned(), ProposedChange::Delete { path });
+            .insert(path.as_str().to_owned(), ProposedChange::Delete(path));
         Ok(ReceiverStep::Receipt)
     }
 
@@ -614,7 +604,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(exit.changes, [ProposedChange::Write { path, bytes: 3 }]);
+        assert_eq!(exit.changes, [ProposedChange::Write(path)]);
     }
 
     #[test]
