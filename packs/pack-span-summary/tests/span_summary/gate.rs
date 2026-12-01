@@ -304,3 +304,40 @@ fn after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span() {
     let status: Status = vault.owner(verbs::STATUS, &SummaryNamed { summary }, home());
     assert_eq!(status.state, Some(State::Landed));
 }
+
+/// What every pack owes: with its body switched off, the core's own search finds a summary by its words, and the
+/// core's erase of a cover reaches the summary and every row of it.
+#[test]
+fn with_the_pack_switched_off_the_core_finds_a_summary_and_an_erase_of_a_cover_reaches_every_row_of_it() {
+    let (mut vault, _) = vault(true);
+    let s = session("switched off");
+    let first = post(&mut vault, s, "Juniper smoke at the pass.");
+    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    let off = vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_span_summary::PACK, core_vault::log::log_place());
+    assert!(matches!(off, core_gate::types::CallAnswer::Done { .. }), "the pack is switched off: {off:?}");
+    assert_eq!(refused(vault.owner_answer(verbs::READ, &SummaryNamed { summary }, home())).word.as_str(), "gate.no_such_verb", "switched off, the pack's verbs are gone");
+    assert!(search(&mut vault, None, "Quillfeather").iter().any(|hit| hit.key == note_key(summary)), "the core's own search finds the summary");
+    vault.erase_confirmed(&turn_key(first), home());
+    vault.ticks_and_refusals(8);
+    assert!(search(&mut vault, None, "Quillfeather").is_empty(), "after the erase the core's search finds nothing");
+    let holding = vault.tables_holding(WRITER_WORDS.as_bytes());
+    assert!(holding.is_empty(), "rows that still hold the summary's words: {holding:?}");
+    let naming: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| (key.table.as_str().starts_with("memory.") || key.table == kinds::COVER_LIST) && row.kind.as_str() != "memory.erase_mark" && (proofs_host::holds(&key.key, &summary.to_stored()) || proofs_host::holds(&row.body, &summary.to_stored()))).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert!(naming.is_empty(), "rows left of the erased summary: {naming:?}");
+}
+
+/// What every pack owes: a reader who holds the power in another place is not given a summary of this one by its id.
+#[test]
+fn a_member_with_the_power_in_another_place_is_not_given_a_summary_of_this_place_by_its_id() {
+    let (mut vault, _) = vault(true);
+    let s = session("other place");
+    post(&mut vault, s, "A line at home.");
+    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    let carol = vault.let_in("Carol", Some(elsewhere()));
+    for verb in [verbs::READ, verbs::STATUS, verbs::COVERS] {
+        let refusal = refused(vault.call_as(&carol.key, verb.clone(), &SummaryNamed { summary }, elsewhere()));
+        assert_eq!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "{verb} at another place");
+    }
+    let refusal = refused(vault.call_as(&carol.key, verbs::READ, &SummaryNamed { summary }, home()));
+    assert_ne!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "at this place Carol holds no power: refused before the body runs ({})", refusal.word);
+}

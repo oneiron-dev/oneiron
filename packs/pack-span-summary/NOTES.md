@@ -24,9 +24,13 @@ pure parts and the declaration, 13 doors through the base host, one binary); 2,0
 | 9 | a secret leaving: the records go to the writer only by a route that admits each | NOT PASSED: the route is model-routing's walk; no stand-in here checks it | |
 | 9 | data with no copy: a withdraw archives the summary and changes no source row | PASSED | `data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row` |
 
-The four every pack owes: installed and used with no step by hand (`a_member_with_the_preset_asks_for_the_summary_of_a_session_and_it_lands_with_one_call_of_the_writer`);
-close, reopen and tick (sentence 4's test); a second reader who must not see (sentence 5's test, in the same place);
-an erase reaches everything (sentence 6's test, with the body switched ON: with the body off is NOT DONE).
+The four every pack owes: installed and used with no step by hand
+(`a_member_with_the_preset_asks_for_the_summary_of_a_session_and_it_lands_with_one_call_of_the_writer`); close, reopen
+and tick (`after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span`); a second reader who must not see, in
+the same place without a cover (`a_reader_who_may_not_read_one_cover_gets_neither_the_summary_nor_its_covers`) and in
+another place with the power (`a_member_with_the_power_in_another_place_is_not_given_a_summary_of_this_place_by_its_id`);
+an erase reaches everything with the body switched off
+(`with_the_pack_switched_off_the_core_finds_a_summary_and_an_erase_of_a_cover_reaches_every_row_of_it`).
 
 ## The old lines each piece stands for
 
