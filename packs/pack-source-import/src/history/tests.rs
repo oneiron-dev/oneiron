@@ -1,0 +1,123 @@
+//! The cases of the old history tests (`crates/oneiron/src/ingest/history/tests.rs`) that a decoder alone decides.
+
+use super::*;
+
+fn file(stem: &str) -> HistoryFile {
+    HistoryFile { stem: stem.to_owned(), parent: None }
+}
+
+fn thread_of<'a>(conversations: &'a [HistoryConversation], native: &str) -> &'a str {
+    conversations
+        .iter()
+        .find(|conversation| conversation.messages.iter().any(|message| message.native_id == native))
+        .map(|conversation| conversation.native_id.as_str())
+        .expect("message decoded")
+}
+
+/// One ChatGPT conversation with mapping nodes `(id, parent, role, time, text)`; children in the given order.
+fn chatgpt_export(nodes: &[(&str, Option<&str>, &str, f64, &str)]) -> String {
+    let mapping: serde_json::Map<String, serde_json::Value> = nodes
+        .iter()
+        .map(|(id, parent, role, time, text)| {
+            let children: Vec<&str> =
+                nodes.iter().filter(|node| node.1 == Some(*id)).map(|node| node.0).collect();
+            let message = (!role.is_empty()).then(|| {
+                serde_json::json!({"id": id, "author": {"role": role}, "create_time": time,
+                    "content": {"content_type": "text", "parts": [text]}, "recipient": "all"})
+            });
+            ((*id).to_owned(), serde_json::json!({"id": id, "parent": parent, "children": children, "message": message}))
+        })
+        .collect();
+    serde_json::json!([{"conversation_id": "c-1", "title": "A trip", "create_time": 1_757_840_000.0, "mapping": mapping}])
+        .to_string()
+}
+
+/// Astra 1310 #4, Greptile 1310 (`chatgpt.rs:94`): a regeneration with no time does not take the first answer's
+/// place; what was asked after the first answer stays in its thread, the regeneration starts a branch.
+#[test]
+fn a_chatgpt_regeneration_without_a_time_does_not_take_the_first_answers_place() {
+    let nodes = [
+        ("root", None, "", 0.0, ""),
+        ("u1", Some("root"), "user", 1_757_840_010.0, "Is the coast a good day trip?"),
+        ("a1", Some("u1"), "assistant", 1_757_840_015.0, "Yes, fifteen minutes by train."),
+        ("a1b", Some("u1"), "assistant", f64::NAN, "Yes; the slower train is cheaper."),
+        ("u2", Some("a1"), "user", 1_757_926_400.0, "Which car has the window seats?"),
+    ];
+    let conversations = decode_chatgpt_export(&chatgpt_export(&nodes)).expect("decode");
+    assert_eq!(thread_of(&conversations, "u2"), thread_of(&conversations, "a1"));
+    assert_eq!(thread_of(&conversations, "a1"), "c-1");
+    assert_eq!(thread_of(&conversations, "a1b"), "c-1/branch/a1b");
+    let branch = conversations.iter().find(|c| c.native_id == "c-1/branch/a1b").expect("branch");
+    assert_eq!((branch.kind, branch.parent.as_deref()), (HistoryThreadKind::Branch, Some("c-1")));
+}
+
+/// A document that is not an export's layout is refused, never landed as nothing.
+#[test]
+fn an_export_without_conversations_is_refused() {
+    let refused = decode_claude_export(r#"{"projects": []}"#).expect_err("no conversations");
+    assert_eq!(refused, IngestError::InvalidDocumentField { source_id: "claude", path: "conversations".into() });
+    assert!(matches!(decode_chatgpt_export("[{"), Err(IngestError::InvalidDocument { .. })));
+}
+
+/// An older response-only request, then a newer turn whose item and event both say "continue": the newer event
+/// belongs to the newer item; the older request is not rewritten with it, nor "continue" kept twice.
+#[test]
+fn a_codex_item_without_an_event_keeps_its_own_words() {
+    let rollout = [
+        r#"{"timestamp":"2026-09-20T10:00:00.000Z","type":"session_meta","payload":{"id":"s-1","timestamp":"2026-09-20T10:00:00.000Z"}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Please continue after checking the CSV parser"}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The parser is fine."}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:01:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:01:00.001Z","type":"event_msg","payload":{"type":"user_message","message":"continue","images":[]}}"#,
+    ]
+    .join("\n");
+    let conversations = decode_codex_rollout(&rollout, &file("rollout-s-1"));
+    let users: Vec<&str> = conversations[0]
+        .messages
+        .iter()
+        .filter(|message| message.role == HistoryRole::User)
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(users, ["Please continue after checking the CSV parser", "continue"]);
+    assert_eq!(conversations[0].skipped.duplicates, 1);
+    // The id of a message the rollout gave none is the old rule's: side and previous id, hashed.
+    assert!(conversations[0].messages.iter().all(|message| !message.native_id.is_empty()));
+}
+
+/// A session log's unreadable line is counted, not fatal: the last line of a live session is often half-written.
+#[test]
+fn a_session_log_line_that_cannot_be_read_is_counted_not_fatal() {
+    let log = [
+        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Plan the move"}}"#,
+        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Here is a plan."}]}}"#,
+        r#"{"type":"user","uuid":"u-2","sess"#,
+    ]
+    .join("\n");
+    let conversations = decode_claude_code_log(&log, &file("s-1"));
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].messages.len(), 2);
+    assert_eq!(conversations[0].skipped.unreadable, 1);
+}
+
+/// A hook's transcript that is neither reader's is refused with its count of lines; an empty one holds nothing.
+#[test]
+fn a_hook_transcript_of_neither_reader_is_refused_with_its_line_count() {
+    assert_eq!(decode_hook_transcript("\n  \n", &file("t")), Ok(Vec::new()));
+    let refused = decode_hook_transcript("not json\n{\"x\":1}\n", &file("t")).expect_err("neither reader's");
+    assert!(matches!(refused, IngestError::UnsupportedSchema { source_id: HOOK_TRANSCRIPT_SOURCE_ID, ref found, .. }
+        if found.starts_with("2 unreadable")));
+}
+
+/// Earliest first: by start, then by end, then by id; a conversation with no time goes last.
+#[test]
+fn conversations_are_ordered_earliest_first_and_undated_last() {
+    let at = |id: &str, started: Option<u64>| {
+        let mut conversation = HistoryConversation::new(id.to_owned(), HistoryThreadKind::Main, None);
+        conversation.started_at_ms = started;
+        conversation
+    };
+    let mut conversations = vec![at("c", None), at("b", Some(20)), at("a", Some(10))];
+    earliest_first(&mut conversations);
+    let order: Vec<&str> = conversations.iter().map(|c| c.native_id.as_str()).collect();
+    assert_eq!(order, ["a", "b", "c"]);
+}

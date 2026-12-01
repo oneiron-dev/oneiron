@@ -2338,6 +2338,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-source-import"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-pack-api",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-typed-judgments"
 version = "0.0.1"
 dependencies = [
