@@ -13,15 +13,16 @@ use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{lineage_draft, lineage_for, lineage_key, lineage_of};
 use crate::marks::{Mark, mark_of};
-use crate::moves::{claim_batch_for_new_subject, document_text, put_entity_in};
-use crate::shapes::{ClaimId, DocumentEdit, MEMORY, WriteContext, check_origin, entity_id, entity_key};
+use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
+use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, WriteContext, check_origin, entity_id, entity_key};
 use crate::words;
 use crate::{EntityBody, EntityId};
 use core_base::register::Refusal;
 use core_rows::memory::{NewClaim, NewEntity};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
 
-/// True when the body's reader is shown the row at a key.
+/// True when the body's reader is shown the row at a key; for the key of one edit of a document, true when
+/// the reader is shown that edit (its entity, and the edit's own sources).
 pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
 
 /// Memory's side rows (the mark and the lineage row) of ANY row, as the vault holds them: the Gate's whole view,
@@ -35,15 +36,18 @@ fn not_shown() -> Refusal {
     Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
 }
 
-/// Refuses the move when any source named is not shown to the reader.
+/// Refuses the move when any source named is not shown to the reader. An edit of a document is no source of a
+/// body's move: the entity is.
 fn sources_shown(written_from: &[RowKey], shown: IsShown<'_>) -> Result<(), Refusal> {
-    if written_from.iter().all(shown) { Ok(()) } else { Err(not_shown()) }
+    if written_from.iter().all(|key| key.table != TABLE_DOCUMENT && shown(key)) { Ok(()) } else { Err(not_shown()) }
 }
 
 /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and
 /// with `new.document` writes its text document as it reads after this write: the entity, one
 /// edit, their lineage and the index entries in ONE batch. The id is made from the kind and the
 /// origin. It rewrites no entity the reader is not shown, and takes no source the reader is not shown.
+/// THE DOCUMENT IS REPLACED WHOLE: the edit takes out every character the document holds, so a
+/// document with an edit the reader is not shown is not rewritten (`memory.not_shown`).
 pub fn put_entity_with_document(view: &dyn View, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
     put_entity_with_claims(view, shown, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
 }
@@ -92,6 +96,9 @@ fn entity_in(view: &dyn View, ix: &mut Upkeep<'_>, shown: IsShown<'_>, kind: &Ki
                 return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} declares no text document", kind.name)));
             }
             source_fits_writer(cx.writer.class, new.source)?;
+            if !document_edits(view, id).iter().all(|(edit, _, _)| shown(edit)) {
+                return Err(Refusal::new(words::NOT_SHOWN, "the document has an edit this reader is not shown, and a body replaces a document whole"));
+            }
             let now = document_text(view, id);
             (now != text).then(|| DocumentEdit { entity: id, offset: 0, remove: now.chars().count(), insert: text, writer: cx.writer, source: new.source })
         }

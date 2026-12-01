@@ -228,6 +228,24 @@ impl<'a> ScopedMemory<'a> {
     }
 }
 
+impl ScopedMemory<'_> {
+    /// True when this door's reader is shown the row at `key`: a row by the scoped read, one edit of a document
+    /// by the rule of `read_document` for one edit.
+    fn shows(&self, view: &dyn View, key: &RowKey) -> bool {
+        if key.table == TABLE_DOCUMENT {
+            opened(&self.reader).is_some_and(|scope| crate::read::edit_shown(view, scope, key))
+        } else {
+            scoped::read_row(view, &self.reader, key).is_some()
+        }
+    }
+}
+
+/// True when the narrowed view gives the row at `key` and it is shown; an edit of a document when the view gives
+/// it (the Gate's view gives every edit of a document or none).
+fn given(view: &dyn View, key: &RowKey) -> bool {
+    if key.table == TABLE_DOCUMENT { view.get(key).is_some() } else { read_row(view, key).is_some() }
+}
+
 fn side_rows_not_handed() -> core_base::register::Refusal {
     core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door was handed no side rows of Memory's, so it cannot know whether the row was erased or deleted")
 }
@@ -240,17 +258,17 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_document(view, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, new)
+        crate::body_moves::put_entity_with_document(view, &|key| self.shows(view, key), kind, cx, new)
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_claims(view, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, new, claims)
+        crate::body_moves::put_entity_with_claims(view, &|key| self.shows(view, key), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::state_claim_from_shown(view, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, new)
+        crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
     }
     fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         let side = self.side.ok_or_else(side_rows_not_handed)?;
-        crate::body_moves::put_table_row(view, side, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, row, written_from)
+        crate::body_moves::put_table_row(view, side, &|key| self.shows(view, key), kind, cx, row, written_from)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
@@ -277,13 +295,13 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_document(view, &|key| read_row(view, key).is_some(), kind, cx, new)
+        crate::body_moves::put_entity_with_document(view, &|key| given(view, key), kind, cx, new)
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_claims(view, &|key| read_row(view, key).is_some(), kind, cx, new, claims)
+        crate::body_moves::put_entity_with_claims(view, &|key| given(view, key), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::state_claim_from_shown(view, &|key| read_row(view, key).is_some(), kind, cx, new)
+        crate::body_moves::state_claim_from_shown(view, &|key| given(view, key), kind, cx, new)
     }
     /// Refused: this door trusts the body's view, which gives no side row of a plain row.
     fn put_table_row(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: core_rows::store::Draft, _: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {

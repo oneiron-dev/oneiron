@@ -53,7 +53,7 @@ fn claim_kind() -> KindDecl {
     kinds().into_iter().find(|k| k.name == Name::new("memory.claim")).expect("Memory's claim kind")
 }
 /// A pack's kind of entity with a text document, indexed by its words.
-fn page_kind() -> KindDecl {
+pub(super) fn page_kind() -> KindDecl {
     let mut k = KindDecl::new(Name::new("test.page"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     k.indexed.words = true;
     k
@@ -68,7 +68,7 @@ pub(super) fn record(v: &mut Vault, at: u64, text: &str, origin: &str) -> RowKey
     v.apply(&human(at), b);
     record_key(rid)
 }
-fn page(origin: &str, document: Option<&str>, from: Vec<RowKey>) -> NewEntity {
+pub(super) fn page(origin: &str, document: Option<&str>, from: Vec<RowKey>) -> NewEntity {
     NewEntity { origin: origin.as_bytes().to_vec(), place: whole(), label: "field notes".into(), fields: BTreeMap::new(), level: 0, document: document.map(str::to_string), source: Source::UserStated, written_from: from }
 }
 fn claim(subject: EntityId, from: Vec<RowKey>, origin: &str) -> NewClaim {

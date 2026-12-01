@@ -2,14 +2,14 @@
 //! body's view that hides a plain row's side rows, a delete judged by its statement, a row shown to no reader,
 //! the boundary of a key's parts, and a document rewritten past an edit its reader is not shown.
 
-use super::body_moves::{Vault, card_kind, everyone, human, id, record, whole, word};
+use super::body_moves::{Vault, card_kind, everyone, human, id, page, page_kind, record, whole, word};
 use super::erased_with::{BADGE, VOICEPRINT, declared, register, vault};
 use core_base::register::Name;
 use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::words as w;
 use core_memory::*;
 use core_rows::memory::{MemoryCalls, NewRecord, Source, WriteContext, Writer, WriterClass};
-use core_rows::scope::{Axis, Moment, Place, ReaderScope};
+use core_rows::scope::{Axis, Moment, Place, ReaderScope, ScopeValue, Sight, Window, level};
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
 use core_store::Snapshot;
 use std::collections::BTreeSet;
@@ -213,4 +213,41 @@ fn a_row_hangs_on_another_by_its_key_only_where_a_new_part_begins() {
         assert!(key_in_parts(&kept.key) && body_puts(kept).is_ok());
     }
     assert!(body_puts(RowKey::new(VOICEPRINT, &b"a key that starts with no stored id"[..])).is_ok(), "it hangs on no row, and is free");
+}
+
+/// The door: a body's document write replaces the WHOLE text as the view reads it, so over the whole view it
+/// took out text of an edit its reader was never shown, and wrote that text's length into its own edit. A
+/// document with an edit the reader is not shown is not rewritten by that reader's body.
+#[test]
+fn a_body_does_not_replace_a_document_that_has_an_edit_its_reader_is_not_shown() {
+    let mut v = Vault::new();
+    let room = Place { relationship: Axis::One(id("the room")), ..whole() };
+    let elsewhere = Place { relationship: Axis::One(id("another room")), ..whole() };
+    let outside = {
+        let new = NewRecord { place: elsewhere, text: "said in another room".into(), fields: Default::default(), source: Source::UserStated, level: 0, written_from: vec![], origin: b"act-1/1".to_vec() };
+        let (rid, batch) = put_record(&v.view(), &super::body_moves::record_kind(), &human(10), new).expect("the record");
+        v.apply(&human(10), batch);
+        core_rows::memory::record_key(rid)
+    };
+    let in_the_room = ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: room, window: Window::ALWAYS, floor: level::RESTRICTED }] };
+    let writes = |v: &Vault, reader: &ScopeValue, at: u64, text: &str| {
+        let view = v.view();
+        let door = ScopedMemory::for_reader(ReaderScope::sealed(reader.clone()));
+        MemoryCalls::put_entity(&door, &view, &page_kind(), &human(at), NewEntity { place: room, ..page("act-2/1", Some(text), vec![]) })
+    };
+    let (entity, batch) = writes(&v, &in_the_room, 20, "notes of the room").expect("the page is put");
+    v.apply(&human(20), batch);
+    let (_, batch) = writes(&v, &in_the_room, 21, "notes of the room, rewritten").expect("every edit is shown: the document is replaced whole");
+    v.apply(&human(21), batch);
+
+    // Someone adds words that came from a row in another room: an edit this reader is not shown.
+    let change = DocumentChange { offset: 0, remove: 0, insert: "from another room: ".into(), source: Source::UserStated, written_from: vec![outside] };
+    let batch = edit_document(&v.view(), &page_kind(), &human(22), entity, change).expect("the edit");
+    v.apply(&human(22), batch);
+    assert!(read_document(&v.view(), &in_the_room, entity).is_none() && read_document(&v.view(), &everyone(), entity).is_some());
+
+    assert_eq!(word(writes(&v, &in_the_room, 23, "replaced by a reader who was not shown it all")), w::NOT_SHOWN);
+    let (_, batch) = writes(&v, &everyone(), 24, "replaced by a reader who is shown every edit").expect("shown every edit");
+    v.apply(&human(24), batch);
+    assert_eq!(document_text(&v.view(), entity), "replaced by a reader who is shown every edit");
 }
