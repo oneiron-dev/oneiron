@@ -195,6 +195,9 @@ fn retiring_a_record_that_a_live_capsule_still_names_is_refused() {
     assert_eq!(w.part.chosen_key(&escrow(), &kept(), THIRD_PART).map(|r| r.id), Some(two.id()));
     let back = w.sign_next(&owner, key_activation_draft(one.id()));
     assert_eq!(word(w.fold(&back, PLAIN)), words::KEY_RECORD_NOT_STAGED);
+    // R3: "a revoked predecessor presented again" is refused.
+    let again = w.sign_next(&owner, key_record_draft(&one));
+    assert_eq!(word(w.fold(&again, PLAIN)), words::KEY_GENERATION_NOT_HIGHER);
     // An algorithm that is withdrawn (the drill, step 7b): its active record has no successor and
     // is retired only after the last capsule that names it was wrapped again; "an earlier
     // retirement is refused". Then nothing is chosen, and the retired generation 1 does not return.
