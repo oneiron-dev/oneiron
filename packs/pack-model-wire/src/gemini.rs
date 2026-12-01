@@ -120,7 +120,7 @@ fn encode_part(part: &Part, calls: &BTreeMap<&str, &str>) -> WireResult<Option<V
         }
         Part::Image { media_type, image: ImageContent::Base64 { data } } | Part::Audio { media_type, data } => Some(json!({ "inlineData": { "mimeType": media_type, "data": data } })),
         Part::Image { media_type, image: ImageContent::Url { url } } => Some(json!({ "fileData": { "mimeType": media_type, "fileUri": url } })),
-        Part::Vector { .. } | Part::Score { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),
+        Part::Vector { .. } | Part::Score { .. } | Part::ImageMask { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),
     })
 }
 
@@ -328,7 +328,7 @@ mod tests {
             params: BTreeMap::from([("max_output_tokens".to_owned(), "64".to_owned())]),
             provider_options: BTreeMap::new(),
             schema: None,
-            deadline: None,
+            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None,
         };
         let built = build_request(&request, &ModelLimits::not_stated(), false).expect("builds");
         assert_eq!(built.path, "/models/gemini-stand-in:generateContent");

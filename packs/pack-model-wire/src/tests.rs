@@ -219,7 +219,7 @@ mod capabilities {
 
     fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None };
-        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None }
+        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
     }
 
     fn wav(media_type: &str) -> Option<&'static str> {
@@ -270,7 +270,7 @@ mod forms_sent {
     fn request(kind: CallKind, parts: Vec<Part>, params: &[(&str, &str)]) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "c".into(), host: None, base_path: "/v1".into(), login: None };
         let params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None }
+        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
     }
 
     fn text(words: &str) -> Part {
@@ -308,6 +308,24 @@ mod forms_sent {
         assert!(openai_image_request(&request(CallKind::Image, vec![text("x"), image("image/gif", b"gif")], &[])).is_err());
         let broken = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "not base64 !".into() } };
         assert!(openai_image_request(&request(CallKind::Image, vec![text("x"), broken], &[])).is_err());
+    }
+
+    #[test]
+    fn a_mask_after_a_reference_makes_the_json_edit_and_a_mask_alone_or_twice_is_refused() {
+        let mask = |media_type: &str| Part::ImageMask { media_type: media_type.into(), image: ImageContent::Base64 { data: STANDARD.encode([9u8, 9]) } };
+        let edit = openai_image_request(&request(CallKind::Image, vec![text("a lighthouse"), image("image/png", &[1, 2, 3]), mask("image/png")], &[])).unwrap();
+        assert_eq!(edit.path, OPENAI_EDITS_PATH);
+        let body: serde_json::Value = serde_json::from_slice(&edit.body).expect("the masked edit is JSON");
+        assert_eq!(body["images"], json!([{ "image_url": format!("data:image/png;base64,{}", STANDARD.encode([1u8, 2, 3])) }]));
+        assert_eq!(body["mask"], json!({ "image_url": format!("data:image/png;base64,{}", STANDARD.encode([9u8, 9])) }));
+        assert_eq!(body["prompt"], "a lighthouse");
+        for refused in [
+            vec![text("x"), mask("image/png")],
+            vec![text("x"), image("image/png", &[1]), mask("image/png"), mask("image/png")],
+            vec![text("x"), image("image/png", &[1]), mask("image/gif")],
+        ] {
+            assert_eq!(openai_image_request(&request(CallKind::Image, refused, &[])).unwrap_err().detail, "mask");
+        }
     }
 
     #[test]

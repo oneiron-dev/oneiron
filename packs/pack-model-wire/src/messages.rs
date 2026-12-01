@@ -280,7 +280,7 @@ fn wire_part(part: &Part) -> WireResult<Option<Value>> {
         Part::Image { media_type, image: ImageContent::Base64 { data } } => Some(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } })),
         Part::Image { image: ImageContent::Url { url }, .. } => Some(json!({ "type": "image", "source": { "type": "url", "url": url } })),
         // `admit` refuses audio before any part is built; a vector or a score is no part of a request here.
-        Part::Audio { .. } | Part::Vector { .. } | Part::Score { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),
+        Part::Audio { .. } | Part::Vector { .. } | Part::Score { .. } | Part::ImageMask { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),
     })
 }
 
@@ -653,7 +653,7 @@ mod tests {
             params: BTreeMap::new(),
             provider_options: BTreeMap::new(),
             schema: None,
-            deadline: None,
+            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None,
         }
     }
 

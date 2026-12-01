@@ -68,7 +68,8 @@ impl ChatOptions {
 /// Old `build_openai_chat_request`. Not carried (the port's request holds no catalogue row, MW-3): the solo flag,
 /// the prefill `prefix` mark, the reasoning history of an assistant message and the unversioned path; a local
 /// model's `chat_template_kwargs` for the effort (the port's request names no locality).
-// NAMES[model-routing]: the port's request carries no row of the model (MW-3), so these old rules have no input yet:
+// NAMES[model-routing]: the port's request carries the model's limits and no other field of its row, so these old
+// rules have no input yet:
 // the solo flag, the prefill mark, the reasoning history of an assistant message, the unversioned chat path, a local
 // model's `chat_template_kwargs` for the effort, and the binding of the usage to the model asked (old FIX 8314).
 pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) -> WireResult<WireRequest> {
@@ -162,7 +163,7 @@ fn wire_message(message: &Message) -> WireResult<Value> {
             Part::Audio { media_type, data } => content.push(json!({ "type": "input_audio", "input_audio": { "data": data, "format": audio_format(media_type).unwrap_or_default() } })),
             Part::ToolCall { call_id, name, input, .. } => tool_calls.push(json!({ "id": call_id, "type": "function", "function": { "name": name, "arguments": input } })),
             Part::ToolResult { output, .. } => content.push(json!({ "type": "text", "text": output })),
-            Part::Vector { .. } | Part::Score { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),
+            Part::Vector { .. } | Part::Score { .. } | Part::ImageMask { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),
         }
     }
     let mut object = serde_json::Map::new();
@@ -608,7 +609,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn request(messages: Vec<Message>) -> SlotRequest {
-        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None }
+        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
     }
 
     /// Old stream: the text, reasoning and tool fragments gather by index; a finish with usage ends the answer; a

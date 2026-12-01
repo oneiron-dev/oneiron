@@ -205,7 +205,7 @@ mod tests {
     use crate::forms::{CallKind, Message, Role, Route};
 
     fn request(parts: Vec<Part>) -> SlotRequest {
-        SlotRequest { kind: CallKind::Embed, model: "embed-stand-in".into(), route: Route { provider: "stand-in".into(), codec: "openai.embed".into(), host: None, base_path: "/v1".into(), login: None }, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None }
+        SlotRequest { kind: CallKind::Embed, model: "embed-stand-in".into(), route: Route { provider: "stand-in".into(), codec: "openai.embed".into(), host: None, base_path: "/v1".into(), login: None }, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
     }
 
     fn text(words: &str) -> Part {

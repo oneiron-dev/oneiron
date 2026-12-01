@@ -407,7 +407,7 @@ mod tests {
     use crate::forms::{Message, Role, Route};
 
     fn request(parts: Vec<Part>, params: &[(&str, &str)]) -> SlotRequest {
-        SlotRequest { kind: CallKind::Image, model: "image-stand-in".into(), route: Route { provider: "stand-in".into(), codec: "gemini.image".into(), host: None, base_path: "/v1".into(), login: None }, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), provider_options: BTreeMap::new(), schema: None, deadline: None }
+        SlotRequest { kind: CallKind::Image, model: "image-stand-in".into(), route: Route { provider: "stand-in".into(), codec: "gemini.image".into(), host: None, base_path: "/v1".into(), login: None }, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
     }
 
     fn text(words: &str) -> Part {

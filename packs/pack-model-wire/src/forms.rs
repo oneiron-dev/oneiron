@@ -103,6 +103,8 @@ pub enum Part {
     Vector { values: Vec<f32> },
     /// `index` counts from 0 among the messages after the first.
     Score { index: u32, score: f32 },
+    /// In an Image call: the mask of the reference image before it.
+    ImageMask { media_type: String, image: ImageContent },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +138,10 @@ pub struct SlotRequest {
     pub schema: Option<String>,
     /// The one deadline of the call.
     pub deadline: Option<Moment>,
+    /// What the offer's model can take, copied from its row of the catalogue.
+    pub limits: ModelLimits,
+    /// A Speak call's voice, by the provider's own name; none: the provider's default.
+    pub voice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,9 +395,9 @@ pub struct WireReply<'a> {
 }
 
 /// What the model of a call can take: the check a request passes before it is built (old `LlmCatalogEntry` and its
-/// `LlmCapability` list). The port's request carries none yet (a line for the lead, MW-3): the spine hands
-/// [`ModelLimits::not_stated`], which admits everything, and the walk's check of the kind is the only check.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `LlmCapability` list). NAMES[model-routing]: a field of the port's request since its names of commit 1d3e86e4;
+/// all false and 0 when the offer's model row is not in the catalogue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelLimits {
     pub streaming: bool,
     pub tool_calling: bool,
@@ -405,7 +411,7 @@ pub struct ModelLimits {
 }
 
 impl ModelLimits {
-    /// No limit stated: every capability is admitted and no bound is drawn.
+    /// Every capability admitted and no bound drawn: for a codec's own tests.
     pub fn not_stated() -> ModelLimits {
         ModelLimits { streaming: true, tool_calling: true, tool_results: true, image_input: true, audio_input: true, json_response: true, reasoning: true, context_tokens: u64::MAX, max_output_tokens: u64::MAX }
     }

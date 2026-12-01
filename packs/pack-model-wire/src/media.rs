@@ -115,31 +115,47 @@ fn form_request(path: &str, fields: &std::collections::BTreeMap<String, Value>, 
     Ok(WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers: vec![("content-type".into(), form.content_type)], body: form.body })
 }
 
+/// A request whose body is the fields as one JSON object.
+fn json_request(path: &str, fields: std::collections::BTreeMap<String, Value>) -> WireRequest {
+    let body = serde_json::to_vec(&Value::Object(fields.into_iter().collect())).expect("JSON values encode");
+    WireRequest { method: "POST".into(), path: path.into(), query: Vec::new(), headers: vec![("content-type".into(), "application/json".into())], body }
+}
+
 /// The request of an OpenAI image call (old `DirectOpenAiImageBackend::generate` and `reference_edit`): with no
 /// reference image the fields as JSON; with references an edit, a form whose text fields are the same fields and
-/// whose files are every reference in order, however many (FIX 8614), each as `image[]` named `reference-<n>.<ext>`.
-// NAMES[model-routing]: a mask has no mark among the parts of the port's request (MW-9): the old masked edit (a
-// JSON body with `images` and `mask`, checked by `check_edit_mask`) is not built until the form carries one.
+/// whose files are every reference in order, however many (FIX 8614), each as `image[]` named `reference-<n>.<ext>`;
+/// with a mask the documented JSON edit (old `masked_edit_body`): the references and the mask as data URLs. A mask
+/// is one, after a reference, of a type the wire names, with bytes, and no param names a field the masked edit
+/// sets (old `validate_edit_mask`, `check_edit_mask`).
 pub fn openai_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
-    let OpenAiPreparedImage { fields, .. } = openai_prepare_image(request, &request.model)?;
-    let mut references = Vec::new();
+    let OpenAiPreparedImage { mut fields, .. } = openai_prepare_image(request, &request.model)?;
+    let (mut references, mut mask) = (Vec::new(), None);
     for part in request.messages.iter().flat_map(|message| &message.parts) {
-        if let Part::Image { media_type, image } = part {
-            let (Some(extension), ImageContent::Base64 { data }) = (reference_extension(media_type), image) else { return Err(ends(FailureClass::InvalidRequest, "reference")) };
-            references.push((format!("reference-{}.{extension}", references.len()), media_type.as_str(), decoded(data, "reference")?));
+        match part {
+            Part::Image { media_type, image } => {
+                let (Some(extension), ImageContent::Base64 { data }) = (reference_extension(media_type), image) else { return Err(ends(FailureClass::InvalidRequest, "reference")) };
+                references.push((format!("reference-{}.{extension}", references.len()), media_type.as_str(), decoded(data, "reference")?));
+            }
+            Part::ImageMask { media_type, image } => {
+                let ImageContent::Base64 { data } = image else { return Err(ends(FailureClass::InvalidRequest, "mask")) };
+                if mask.is_some() || references.is_empty() || reference_extension(media_type).is_none() || fields.contains_key("images") || fields.contains_key("mask") {
+                    return Err(ends(FailureClass::InvalidRequest, "mask"));
+                }
+                mask = Some((media_type.as_str(), decoded(data, "mask")?));
+            }
+            _ => {}
         }
+    }
+    if let Some((mask_type, mask_bytes)) = mask {
+        let url = |media_type: &str, bytes: &[u8]| json!({ "image_url": format!("data:{media_type};base64,{}", STANDARD.encode(bytes)) });
+        fields.insert("images".into(), Value::Array(references.iter().map(|(_, media_type, bytes)| url(media_type, bytes)).collect()));
+        fields.insert("mask".into(), url(mask_type, &mask_bytes));
+        return Ok(json_request(OPENAI_EDITS_PATH, fields));
     }
     if !references.is_empty() {
         return form_request(OPENAI_EDITS_PATH, &fields, "image[]", &references);
     }
-    let body = Value::Object(fields.into_iter().collect());
-    Ok(WireRequest {
-        method: "POST".into(),
-        path: OPENAI_GENERATIONS_PATH.into(),
-        query: Vec::new(),
-        headers: vec![("content-type".into(), "application/json".into())],
-        body: serde_json::to_vec(&body).expect("JSON values encode"),
-    })
+    Ok(json_request(OPENAI_GENERATIONS_PATH, fields))
 }
 
 /// The path of a transcription, after the route's base path.

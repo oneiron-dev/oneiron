@@ -10,9 +10,10 @@
 use crate::Wire;
 use crate::declaration::{declaration, operation};
 use crate::forms::{
-    CallKind, CloneLook, CloneSeen, DETAIL_MAX_BYTES, Failure, FailureClass, ModelLimits, RESETS_MAX, Served, SlotAnswer, SlotDescribed, SlotRequest, Terminal, WireReply, WireRequest,
+    CallKind, CloneLook, CloneSeen, DETAIL_MAX_BYTES, Failure, FailureClass, Part, RESETS_MAX, Served, SlotAnswer, SlotDescribed, SlotRequest, Terminal, WireReply, WireRequest,
     WireResult,
 };
+use crate::speech_hosted::{self, HostedWire};
 use crate::{chat, embed, gemini, image_request, keys, media, messages, ports, requests, rerank, responses, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
@@ -135,15 +136,19 @@ impl WireBody {
 
     /// The request of the call, shaped by this wire's codec.
     fn build(&self, cx: &ActContext, request: &SlotRequest) -> WireResult<WireRequest> {
-        // NAMES[model-routing]: the port's request carries no limits of the model; the walk has checked the kind.
-        let limits = ModelLimits::not_stated();
+        // The limits of the offer's model, as the walk copied them from its row: the check before a request is built.
+        let limits = &request.limits;
+        // A mask needs a wire that carries one (old `supports_mask`): of these wires only the OpenAI image wire does.
+        if self.wire != Wire::ImageOpenai && parts(request).any(|part| matches!(part, Part::ImageMask { .. })) {
+            return Err(Failure { detail: "mask".into(), ..Failure::of(FailureClass::Unsupported) });
+        }
         let built = match self.wire {
-            Wire::Chat => chat::build_request(request, &limits, false),
-            Wire::Messages => messages::build_request(request, &limits, self.number(cx, &keys::MESSAGES_MAX_OUTPUT_TOKENS), false),
-            Wire::Gemini => gemini::build_request(request, &limits, false),
+            Wire::Chat => chat::build_request(request, limits, false),
+            Wire::Messages => messages::build_request(request, limits, self.number(cx, &keys::MESSAGES_MAX_OUTPUT_TOKENS), false),
+            Wire::Gemini => gemini::build_request(request, limits, false),
             Wire::Responses => {
                 let store = self.switch(cx, &keys::RESPONSES_STORE_AT_PROVIDER);
-                responses::build_turn(request, &limits, &responses::ResponsesChain::default(), store, false).map(|turn| turn.request)
+                responses::build_turn(request, limits, &responses::ResponsesChain::default(), store, false).map(|turn| turn.request)
             }
             // An embedding call and a rerank call are several requests: `serve_embed`, `serve_rerank`.
             Wire::Embed | Wire::Rerank => Err(Failure { detail: "several requests".into(), ..Failure::of(FailureClass::Unsupported) }),
@@ -152,9 +157,12 @@ impl WireBody {
             // A video is a job read until it is done: several requests, not built yet.
             Wire::ImageGemini if request.route.codec == "gemini.image" => media::gemini_image_request(request),
             Wire::SpeechHosted if request.route.codec == "openai.transcribe" => media::transcription_request(request),
-            // NAMES[model-routing]: a Speak call names no voice in the port's request (MW-9): the hosted speech
-            // codecs (`speech_hosted::build_speech`) wait for the form.
-            Wire::SpeechHosted => Err(Failure { detail: "speak: no voice in the request".into(), ..Failure::of(FailureClass::Unsupported) }),
+            // A Speak call: the request's words in the voice it names. These providers speak in no voice of their
+            // own choosing: a call that names none is refused by the codec, as a voice id that is no plain id is.
+            Wire::SpeechHosted => {
+                let words: String = parts(request).filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
+                speech_hosted::build_speech(hosted(&request.route.codec), &request.model, &words, request.voice.as_deref().unwrap_or(""))
+            }
             // A video is a job read until it is done: several requests, not built yet.
             Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
             // Need G19 (a host of the owner's own) and G25 (a session held by the broker): no row, no request.
@@ -176,6 +184,13 @@ impl WireBody {
                 _ => chat::classify_status(reply),
             };
             return SlotAnswer::Failed(bounded(failure));
+        }
+        if self.wire == Wire::SpeechHosted && request.kind == CallKind::Speak {
+            // A spoken answer is audio, not JSON.
+            return match speech_hosted::parse_speech(hosted(&request.route.codec), reply) {
+                Ok(part) => SlotAnswer::Served { parts: vec![part], terminal: counted(None) },
+                Err(failure) => SlotAnswer::Failed(bounded(failure)),
+            };
         }
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&far.body) else {
             return failed(FailureClass::Empty, "answer is not JSON");
@@ -310,6 +325,20 @@ impl WireBody {
         };
         let parts = scores.into_iter().enumerate().map(|(index, score)| crate::forms::Part::Score { index: u32::try_from(index).unwrap_or(u32::MAX), score }).collect();
         Ok(answered(&SlotAnswer::Served { parts, terminal: counted(tokens) }))
+    }
+}
+
+/// Every part of a request, in order.
+fn parts(request: &SlotRequest) -> impl Iterator<Item = &Part> {
+    request.messages.iter().flat_map(|message| &message.parts)
+}
+
+/// The hosted speech provider a codec name stands for.
+fn hosted(codec: &str) -> HostedWire {
+    match codec {
+        "cartesia.speech" => HostedWire::Cartesia,
+        "elevenlabs.speech" => HostedWire::ElevenLabs,
+        _ => HostedWire::OpenAi,
     }
 }
 

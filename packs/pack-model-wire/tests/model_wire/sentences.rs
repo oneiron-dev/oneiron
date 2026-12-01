@@ -26,7 +26,7 @@ fn chat_request(host: Option<&str>, kind: CallKind) -> SlotRequest {
         params: BTreeMap::new(),
         provider_options: BTreeMap::new(),
         schema: None,
-        deadline: None,
+        deadline: None, limits: pack_model_wire::forms::ModelLimits::not_stated(), voice: None,
     }
 }
 
@@ -106,7 +106,7 @@ fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meet
     const OPENROUTER: &str = "openrouter.ai";
     const COHERE: &str = "api.cohere.com";
     let service = a_chat_completion();
-    let mut vault = vault_reaching(&service, &[OPENAI, ANTHROPIC, GEMINI, OPENROUTER, COHERE]);
+    let mut vault = vault_reaching(&service, &[OPENAI, ANTHROPIC, GEMINI, OPENROUTER, COHERE, "api.cartesia.ai"]);
     let audio = Part::Audio { media_type: "audio/wav".to_string(), data: "UklGRg==".to_string() };
     let cases = [
         (Wire::Chat, request_for(CallKind::Generate, "openai.chat", OPENROUTER, "/api/v1", vec![words()])),
@@ -120,10 +120,14 @@ fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meet
         (Wire::ImageGemini, request_for(CallKind::Image, "gemini.image", GEMINI, "/v1beta", vec![words()])),
         (Wire::ImageOpenrouter, request_for(CallKind::Image, "openrouter.image", OPENROUTER, "/api/v1", vec![words()])),
     ];
+    // A Speak call in the voice it names.
+    let mut speak = request_for(CallKind::Speak, "cartesia.speech", "api.cartesia.ai", "", vec![words()]);
+    speak.voice = Some("stand-in-voice".to_string());
+    let cases = cases.into_iter().chain([(Wire::SpeechHosted, speak)]);
     // A rerank call: the query, then one message for each document; its first batch reaches the send.
     let mut rerank = request_for(CallKind::Rerank, "cohere.rerank", COHERE, "/v1", vec![words()]);
     rerank.messages.push(Message { role: Role::User, parts: vec![Part::Text { text: "a document".to_string(), signature: None }] });
-    for (wire, request) in cases.into_iter().chain([(Wire::Rerank, rerank)]) {
+    for (wire, request) in cases.chain([(Wire::Rerank, rerank)]) {
         let attempt = Attempt { filler: wire.pack(), request: postcard::to_allocvec(&request).expect("plain data") };
         let refusal = refused(vault.owner_answer(ATTEMPT, &attempt, home()));
         assert_eq!(refusal.word, wire.name("answer_not_at_hand"), "{wire:?} through {}: {}", request.route.codec, refusal.why);
@@ -143,4 +147,31 @@ fn a_request_built_for_a_path_no_row_of_the_wire_covers_is_refused_as_not_declar
     assert_eq!(refusal.word, Name::new("gate.request_not_declared"), "{}", refusal.why);
     vault.reopen();
     assert!(service.seen().is_empty(), "the service saw no request, before the close and after the reopen");
+}
+
+/// The old rule of the filler's entry, through the real Gate: a request is checked against what its model can take
+/// (the limits the walk copied into the request) before it is built; one the model cannot take ends the call and
+/// nothing is sent. Beside it: a mask needs a wire that carries one, and a Speak call needs the voice it speaks in.
+#[test]
+fn a_request_its_model_cannot_take_a_mask_for_a_wire_that_carries_none_and_a_speak_call_with_no_voice_end_before_anything_is_sent() {
+    use pack_model_wire::forms::{ImageContent, ModelLimits, ToolSpec};
+    let service = a_chat_completion();
+    let mut vault = vault_reaching(&service, &[OPENAI, "generativelanguage.googleapis.com", "api.cartesia.ai"]);
+    let mut answer = |wire: Wire, request: &SlotRequest| -> SlotAnswer {
+        vault.owner(ATTEMPT, &Attempt { filler: wire.pack(), request: postcard::to_allocvec(request).expect("plain data") }, home())
+    };
+    // The model of the offer takes no tool: all false and 0, as the walk hands the limits of a model it has no row of.
+    let mut tooled = chat_request(Some(OPENAI), CallKind::Generate);
+    tooled.tools = vec![ToolSpec { name: "look".to_string(), description: String::new(), input_schema: "{}".to_string() }];
+    tooled.limits = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0 };
+    let SlotAnswer::Failed(failure) = answer(Wire::Chat, &tooled) else { panic!("a tool for a model that takes none") };
+    assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "tool_calling"));
+    let image = |data: &str| ImageContent::Base64 { data: data.to_string() };
+    let masked = request_for(CallKind::Image, "gemini.image", "generativelanguage.googleapis.com", "/v1beta", vec![words(), Part::Image { media_type: "image/png".to_string(), image: image("AQID") }, Part::ImageMask { media_type: "image/png".to_string(), image: image("CQk=") }]);
+    let SlotAnswer::Failed(failure) = answer(Wire::ImageGemini, &masked) else { panic!("a mask for a wire that carries none") };
+    assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "mask"));
+    let voiceless = request_for(CallKind::Speak, "cartesia.speech", "api.cartesia.ai", "", vec![words()]);
+    let SlotAnswer::Failed(failure) = answer(Wire::SpeechHosted, &voiceless) else { panic!("a Speak call that names no voice") };
+    assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::InvalidRequest, "voice id"));
+    assert!(service.seen().is_empty(), "nothing was sent");
 }
