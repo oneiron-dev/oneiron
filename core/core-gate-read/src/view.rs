@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
 use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Batch, Draft, Expectation, Row, RowKey, View, Want};
+use core_rows::store::{Batch, Draft, Expectation, ReaderRule, Row, RowKey, View, Want};
 use core_store::Snapshot;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,11 +278,20 @@ impl NarrowedView {
             BodyOf::Pack(pack) => {
                 if key.table.is_under(&MEMORY) {
                     !self.readers.is_empty() && self.readers.iter().all(|r| self.memory_admits(r, key, row))
-                } else {
+                } else if self.tables.kinds.owner_of(&row.kind) == Some(pack) {
                     // A row of the pack's own plain table. A kind that declares who reads its rows (need G95) is
                     // given only where EVERY reader may read the row by that rule, as Memory judges it; a kind
                     // that declares no rule is given to its pack's body unnarrowed, as before the rule.
-                    self.tables.kinds.owner_of(&row.kind) == Some(pack) && key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
+                    key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
+                } else {
+                    // A row of ANOTHER pack's plain table (the packs' need C-2): given only of a kind this pack
+                    // lists in `hears`, whose own pack declared "anyone in the place" as its readers, in a table of
+                    // that pack's, and where EVERY reader of this act may read the row by that rule: for the entry
+                    // that hears, the pack's own Grant must reach the row's place. A kind with any other rule, or
+                    // with none, is another pack's alone.
+                    let heard = self.tables.hears.get(pack).is_some_and(|kinds| kinds.contains(&row.kind));
+                    let in_its_packs_table = self.tables.kinds.owner_of(&row.kind).is_some_and(|owner| key.table.is_under(owner));
+                    heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers == ReaderRule::AnyoneInThePlace && self.plain_row_admits(kind, key, row))
                 }
             }
         }

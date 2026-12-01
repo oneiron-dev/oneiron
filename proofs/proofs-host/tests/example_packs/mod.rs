@@ -6,6 +6,8 @@
 //!   its kept request with it (`held_fill_of_an_erased_row`);
 //! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
 //! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`);
+//! - a HEARD ROW OF ANOTHER PACK'S PLAIN TABLE (the packs' need C-2): [`shelf_watch`] hears the library's shelves,
+//!   read by anyone in the place (`heard_plain_table`);
 //! - MEMORY WRITTEN FROM A BODY: [`library`] makes a plain row, an Entity with a document and a Claim from a page
 //!   it is shown (`memory_from_a_body`), and its key takes a value at one of its rows (`setting_at_a_row`);
 //! - MEMORY READ BACK BY A BODY: [`library`] decodes a Claim by its stored form, reads an Entity's whole document,
@@ -25,9 +27,11 @@ pub mod library;
 pub mod labels;
 pub mod platform_filler;
 pub mod platforms;
+pub mod shelf_watch;
 
 mod both_together;
 mod heard_change;
+mod heard_plain_table;
 mod memory_from_a_body;
 mod memory_read_back;
 mod memory_only_by_its_moves;
