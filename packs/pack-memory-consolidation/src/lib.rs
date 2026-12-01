@@ -5,6 +5,7 @@
 pub mod cohort;
 pub mod demotion;
 pub mod lanes;
+pub mod preference;
 pub mod selection;
 pub mod strength;
 pub mod trust;
