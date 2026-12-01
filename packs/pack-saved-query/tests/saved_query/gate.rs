@@ -192,44 +192,52 @@ fn a_filter_text_over_its_setting_is_refused_and_the_setting_lets_it_through() {
     assert_eq!(put_query(&mut vault, &long).version, 1);
 }
 
-/// Sentences 1, 3 and 8 for evidence that is a claim, stated and replaced with the core's own verbs.
+/// Sentence 1 for evidence that is a claim, stated with the core's own verb.
 #[test]
-fn s1_s3_and_s8_for_a_claim_the_matching_people_have_a_yes_a_replaced_claim_is_one_new_verdict_and_one_entered_and_an_erased_claim_takes_its_verdict() {
-    let mut vault = opened();
-    let people: Vec<_> = (0..4).map(|n| person(&mut vault, &format!("p{n}"), "Berlin")).collect();
-    let claims: Vec<_> = people.iter().enumerate().map(|(n, p)| state_tier(&mut vault, *p, if n < 2 { "gold" } else { "silver" })).collect();
-    let query = put_query(&mut vault, IS_GOLD).query;
-    // Sentence 1: the people whose claim matches have a yes; the same evidence is not worked out twice.
-    let first = sweep(&mut vault, query);
-    assert_eq!((first.evaluated, first.written, first.undecided, first.entered), (4, 4, 0, 2), "{first:?}");
+fn s1_for_a_claim_the_people_whose_claim_matches_have_a_yes_and_a_second_evaluate_writes_nothing() {
+    let (mut vault, people, _, query) = people_with_tiers();
+    let first = evaluate(&mut vault, query);
+    assert_eq!((first.evaluated, first.written, first.kept, first.undecided), (4, 4, 0, 0), "{first:?}");
     let yes: Vec<Id> = verdicts(&mut vault, query).into_iter().filter(|v| v.matched).map(|v| v.entity).collect();
     assert_eq!(yes.len(), 2);
     assert!(yes.contains(&people[0]) && yes.contains(&people[1]), "the two people whose tier is gold: {yes:?}");
     let second = evaluate(&mut vault, query);
-    assert_eq!((second.written, second.kept), (0, 4), "{second:?}");
-    // Sentence 3: one person's claim is replaced: one new verdict, one "entered", once.
-    let replaced = replace_tier(&mut vault, &claims[2], people[2], "gold");
-    let third = sweep(&mut vault, query);
-    assert_eq!((third.written, third.kept, third.entered, third.left), (1, 3, 1, 0), "{third:?}");
+    assert_eq!((second.written, second.kept), (0, 4), "the same evidence is not worked out twice: {second:?}");
+}
+
+/// Sentence 3 for a claim: the claim is replaced with the core's own verb.
+#[test]
+fn s3_for_a_claim_a_replaced_claim_is_one_new_verdict_and_one_entered_once_by_its_id() {
+    let (mut vault, people, claims, query) = people_with_tiers();
+    assert_eq!(sweep(&mut vault, query).entered, 2);
+    replace_tier(&mut vault, &claims[2], people[2], "gold");
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.written, next.kept, next.entered, next.left), (1, 3, 1, 0), "{next:?}");
     let turn = changes(&mut vault, query).into_iter().find(|c| c.entity == people[2]).expect("a change for the person");
     assert_eq!((turn.epoch, turn.transition, turn.cause), (1, Transition::Entered, Cause::Data));
     assert_eq!(turn.id, Id::of(purposes::CHANGE, &[&query.to_stored(), &people[2].to_stored(), &1u64.to_be_bytes()]));
     let again = sweep(&mut vault, query);
     assert_eq!((again.written, again.entered, again.left), (0, 0, 0), "{again:?}");
-    // Sentence 8: the claim is erased; at the tick that lands the erase the verdict worked out from it is gone.
+}
+
+/// Sentence 8 for a claim: the claim is the evidence row that is erased; the person stays.
+#[test]
+fn s8_for_a_claim_an_erased_claim_takes_the_verdict_worked_out_from_it_at_the_tick_that_lands_the_erase() {
+    let (mut vault, people, claims, query) = people_with_tiers();
+    assert_eq!(sweep(&mut vault, query).entered, 2);
     let names = |key: &core_pack_api::rows::store::RowKey, id: Id| key.key.windows(33).any(|part| part == id.to_stored());
-    let stored_verdicts = |vault: &mut proofs_host::Vault| -> usize { verdict_rows(vault).into_iter().filter(|(key, _)| names(key, people[2])).count() };
-    assert_eq!(stored_verdicts(&mut vault), 1, "first, the person's verdict is stored");
+    let stored: usize = verdict_rows(&mut vault).into_iter().filter(|(key, _)| names(key, people[0])).count();
+    assert_eq!(stored, 1, "first, the person's verdict is stored");
     vault.reopen();
-    vault.erase_confirmed(&replaced, home());
+    vault.erase_confirmed(&claims[0], home());
     let mut ticks = 0;
     loop {
         vault.ticks(1);
         ticks += 1;
         let rows = vault.stored_rows();
         vault.reopen();
-        if rows.iter().all(|(key, _)| *key != replaced) {
-            let left = rows.iter().filter(|(key, _)| key.table == kinds::VERDICT && names(key, people[2])).count();
+        if rows.iter().all(|(key, _)| *key != claims[0]) {
+            let left = rows.iter().filter(|(key, _)| key.table == kinds::VERDICT && names(key, people[0])).count();
             assert_eq!(left, 0, "the tick that landed the erase (tick {ticks}) took the verdict worked out from the claim");
             break;
         }
@@ -238,6 +246,28 @@ fn s1_s3_and_s8_for_a_claim_the_matching_people_have_a_yes_a_replaced_claim_is_o
     // The person is still there: the next sweep works the verdict out again from what is left, and reports "left".
     let after = sweep(&mut vault, query);
     assert_eq!((after.written, after.left), (1, 1), "{after:?}");
+}
+
+/// Sentence 7 for a claim: the claim is sealed, the person is not.
+#[test]
+fn s7_for_a_claim_a_second_reader_who_may_not_see_a_persons_claim_sees_no_verdict_for_that_person() {
+    use core_pack_api::rows::scope::level;
+    let mut vault = opened();
+    let open = person(&mut vault, "open", "Berlin");
+    let hidden = person(&mut vault, "hidden", "Berlin");
+    state_tier(&mut vault, open, "gold");
+    state_tier_at_level(&mut vault, hidden, "gold", level::SEALED);
+    let bea = vault.let_in("bea", Some(home()));
+    let query = put_query(&mut vault, IS_GOLD).query;
+    evaluate(&mut vault, query);
+    let owners: Vec<Id> = verdicts(&mut vault, query).into_iter().filter(|v| v.matched).map(|v| v.entity).collect();
+    assert!(owners.contains(&open) && owners.contains(&hidden), "the owner sees a yes for both people: {owners:?}");
+    let hers: Vec<Id> = match vault.call_as(&bea.key, verbs::VERDICTS, &VerdictsArgs { query, after: None, limit: 0 }, home()) {
+        CallAnswer::Done { output, .. } => proofs_host::decode::<Vec<Verdict>>(&output).into_iter().map(|v| v.entity).collect(),
+        other => panic!("bea reads the verdicts of a query she may read: {other:?}"),
+    };
+    assert!(hers.contains(&open), "the door is open: bea sees a verdict on a claim she may read");
+    assert!(!hers.contains(&hidden), "bea sees no verdict for a person whose claim she may not read");
 }
 
 /// An edge_exists and a task_owner term read the edges the view gives: with none, the term is decided "no" and its

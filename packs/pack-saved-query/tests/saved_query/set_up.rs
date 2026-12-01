@@ -96,7 +96,22 @@ fn owner_framed<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name
 
 /// The Owner states a claim about a person with the core's own verb: "tier" is `value`. The claim's key.
 pub fn state_tier(vault: &mut Vault, subject: Id, value: &str) -> RowKey {
-    owner_framed(vault, core_gate::core_body::part_a::memory::STATE_CLAIM, &tier_claim(subject, value, "the first statement"))
+    state_tier_at_level(vault, subject, value, level::PRIVATE)
+}
+
+/// The same, at a sensitivity level of the test's choosing.
+pub fn state_tier_at_level(vault: &mut Vault, subject: Id, value: &str, at_level: u8) -> RowKey {
+    let claim = core_gate::core_body::part_a::memory::StateClaimInput { level: at_level, ..tier_claim(subject, value, "the first statement") };
+    owner_framed(vault, core_gate::core_body::part_a::memory::STATE_CLAIM, &claim)
+}
+
+/// Four people with a claim "tier" each (the first two gold, the others silver) and the query "tier is gold".
+pub fn people_with_tiers() -> (Vault, Vec<Id>, Vec<RowKey>, Id) {
+    let mut vault = opened();
+    let people: Vec<Id> = (0..4).map(|n| person(&mut vault, &format!("p{n}"), "Berlin")).collect();
+    let claims = people.iter().enumerate().map(|(n, p)| state_tier(&mut vault, *p, if n < 2 { "gold" } else { "silver" })).collect();
+    let query = put_query(&mut vault, IS_GOLD).query;
+    (vault, people, claims, query)
 }
 
 /// The Owner replaces the claim at `old` with a new value, with the core's own verb. The new claim's key.
