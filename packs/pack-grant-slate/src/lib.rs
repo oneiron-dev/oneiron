@@ -37,8 +37,6 @@ pub mod kinds {
     pub const CHARTER: Name = Name::new("slate.charter");
     pub const CHARTER_ROWS: Name = Name::new("slate.charter_rows");
     pub const TABLE_CHARTER_ROWS: Name = Name::new("slate.charter_rows");
-    /// An earlier answer of the Owner's, by trait of a row: a Claim derived from accepted slates.
-    pub const RULING: Name = Name::new("slate.ruling");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

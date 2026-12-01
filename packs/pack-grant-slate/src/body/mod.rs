@@ -11,6 +11,7 @@ use crate::forms::*;
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::level;
@@ -262,6 +263,8 @@ impl SlateBody {
             return Err(Refusal::new(words::TOO_LARGE, format!("a charter has at most {} bytes and {} lines", bounds::CHARTER_BYTES, bounds::CHARTER_LINES)));
         }
         let compiled = charter::compile(&args.text).map_err(|i| Refusal::new(words::CHARTER_UNREADABLE, format!("line {}: {}", i.line, i.why)))?;
+        // The text is stated by the person who calls, or written by an agent.
+        let (class, source) = if cx.actor.kind == HolderKind::Person { (WriterClass::Human, Source::UserStated) } else { (WriterClass::Agent, Source::Generated) };
         let new = NewEntity {
             origin: Self::charter_origin(args.agent),
             place: cx.place,
@@ -269,10 +272,10 @@ impl SlateBody {
             fields: Default::default(),
             level: level::PRIVATE,
             document: Some(args.text),
-            source: Source::UserStated,
+            source,
             written_from: Vec::new(),
         };
-        let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Agent }, at: cx.at };
+        let writer = WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at };
         let (EntityId(entity), mut batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, new)?;
         let mut key = entity.to_stored().to_vec();
         key.extend_from_slice(b"/rows");

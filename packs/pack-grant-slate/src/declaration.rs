@@ -5,7 +5,7 @@ use crate::{EFFECT_SLATE_ROWS, PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY};
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -47,9 +47,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut charter = KindDecl::new(kinds::CHARTER, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     charter.erased_with = vec![kinds::CHARTER_ROWS];
     let charter_rows = KindDecl::new(kinds::CHARTER_ROWS, kinds::TABLE_CHARTER_ROWS, Shape::Table);
-    // An earlier answer: a claim over the accepted slates it was counted from.
-    let ruling = KindDecl::new(kinds::RULING, TABLE_CLAIM, Shape::Claim);
-    vec![slate, charter, charter_rows, ruling]
+    // `slate.ruling` (a Claim over accepted slates) is not declared: the drafter counts the earlier answers from the
+    // accepted slates at each draft, and no code would write the claim (the brief's section 9 doubts it too).
+    vec![slate, charter, charter_rows]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
