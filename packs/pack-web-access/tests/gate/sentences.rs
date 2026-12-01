@@ -52,10 +52,8 @@ fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whol
     let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &query, home());
     assert_eq!(found.len(), 1, "the Owner finds the page by its words");
     let mia = vault.let_in("Mia", Some(elsewhere()));
-    let hers = vault.call_as(&mia.key, memory_verbs::SEARCH, &query, elsewhere());
-    if let core_gate::types::CallAnswer::Done { output, .. } = hers {
-        assert!(decode::<Vec<memory_verbs::SearchHit>>(&output).is_empty(), "a member of another place does not find it by words");
-    }
+    let hers: Vec<memory_verbs::SearchHit> = decode(&done(vault.call_as(&mia.key, memory_verbs::SEARCH, &query, elsewhere()), &memory_verbs::SEARCH).0);
+    assert!(hers.is_empty(), "a member of another place searches and does not find it by words");
     assert!(!vault.tables_holding(b"heronry by the weir").is_empty() && !vault.tables_holding(b"upstream of the mill").is_empty(), "both versions' words are stored before the erase");
     vault.reopen();
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page), home());
