@@ -63,6 +63,7 @@ pub mod broker;
 mod codec;
 pub mod custody;
 pub mod envelope;
+pub mod inventory;
 mod keystore;
 pub mod policy;
 pub mod rule;
@@ -76,8 +77,9 @@ pub use custody::{
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_machine};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
+pub use inventory::{CapsuleContext, InInventory, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
-pub use keystore::part_keys::PURPOSE_PART_KEY;
+pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
@@ -280,6 +282,9 @@ pub fn purposes() -> Vec<Purpose> {
         world_key::PURPOSE_WORLD_KEY_WRAP,
         world_key::PURPOSE_WORLD_KEY_COMMITMENT,
         world_key::PURPOSE_WORLD_KEY_BINDING,
+        inventory::PURPOSE_CAPSULE,
+        inventory::PURPOSE_KEY_COMMITMENT,
+        inventory::PURPOSE_CAPSULE_BOUND_TO,
     ]
 }
 
@@ -384,6 +389,8 @@ pub mod words {
     pub const PART_KEY_NOT_MADE: Name = Name::new("secret.part_key_not_made");
     /// Nothing was sealed to a public key: the seal waits until the crypto policy is settled.
     pub const SEAL_WAITS_FOR_POLICY: Name = Name::new("secret.seal_waits_for_policy");
+    /// A registration of the inventory is of another capsule than the one it was read with.
+    pub const REGISTRATION_OF_ANOTHER_CAPSULE: Name = Name::new("secret.registration_of_another_capsule");
     /// A capsule's list and object epoch are not under the crypto policy's "read" or "leaving": nothing was opened.
     pub const CAPSULE_POINT_NOT_READ: Name = Name::new("secret.capsule_point_not_read");
     /// An act on the crypto policy clears it, or writes a value that is no policy.
@@ -392,6 +399,8 @@ pub mod words {
     pub const POLICY_NOT_NEXT: Name = Name::new("secret.policy_not_next");
     /// Condition 2: the act is signed below the signature line of the revision before it.
     pub const POLICY_SIGNED_BELOW: Name = Name::new("secret.policy_signed_below");
+    /// The act asks the next act for a signature format this build does not make.
+    pub const POLICY_SIGNATURE_FORMAT_NOT_MADE: Name = Name::new("secret.policy_signature_format_not_made");
     /// Condition 3: a written list or a list under "read" fails its class's rule or names what it may not.
     pub const POLICY_LIST_FAILS: Name = Name::new("secret.policy_list_fails");
     /// Condition 4: "read" does not hold what the revision writes at its own epoch.
@@ -459,10 +468,12 @@ pub fn words() -> Vec<Name> {
         ALGORITHM_UNKNOWN,
         PART_KEY_NOT_MADE,
         SEAL_WAITS_FOR_POLICY,
+        REGISTRATION_OF_ANOTHER_CAPSULE,
         CAPSULE_POINT_NOT_READ,
         POLICY_UNREADABLE,
         POLICY_NOT_NEXT,
         POLICY_SIGNED_BELOW,
+        POLICY_SIGNATURE_FORMAT_NOT_MADE,
         POLICY_LIST_FAILS,
         POLICY_WRITTEN_NOT_READ,
         POLICY_POINT_RETURNS,

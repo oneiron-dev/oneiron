@@ -3,6 +3,7 @@
 //! Owner: Secret (`core-secret`). Data only. Sorting a request by the table, admitting a use of a kept value and
 //! placing it in a request are the broker's rules, and stay in `core-secret`. No key bytes are named here.
 
+use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 
 /// The class of an outside request: the accepted page's five (ARCH-0069 `#door-reads-action`:
@@ -40,4 +41,39 @@ pub struct RequestTable {
 pub struct Destination {
     pub host: String,
     pub subdomains: bool,
+}
+
+/// The class of a capsule as a declaration states it: the three classes of the encryption switch (design version 2,
+/// part 6), a closed list; a pack cannot add one. One notion at two levels: this is the declaration's value, and the
+/// byte a capsule's header carries is the cryptography leaf's; `core-secret` maps the one to the other in one function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CapsuleClass {
+    KeptForYears,
+    BetweenYourMachines,
+    ToSomeoneElse,
+}
+
+/// One sealed format of a pack: the purpose its capsules are sealed for, and the class they are registered under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedFormatDecl {
+    pub purpose: Name,
+    pub class: CapsuleClass,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rows::form;
+
+    /// The stored form of a sealed format: its purpose, and its class by name, never by a number a longer list could
+    /// shift. A class outside the three does not read.
+    #[test]
+    fn a_sealed_format_is_stored_with_its_class_by_name_and_reads_back() {
+        for (class, name) in [(CapsuleClass::KeptForYears, "KeptForYears"), (CapsuleClass::BetweenYourMachines, "BetweenYourMachines"), (CapsuleClass::ToSomeoneElse, "ToSomeoneElse")] {
+            assert_eq!(form::encode(&class).unwrap()[2..], *name.as_bytes());
+            let declared = SealedFormatDecl { purpose: Name::new("notes.sealed_note"), class };
+            assert_eq!(form::decode::<SealedFormatDecl>(&form::encode(&declared).unwrap()), Ok(declared));
+        }
+        assert!(form::decode::<CapsuleClass>(&form::encode(&"KeptForDays").unwrap()).is_err(), "a pack cannot add a class");
+    }
 }

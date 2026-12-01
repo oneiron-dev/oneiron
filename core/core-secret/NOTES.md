@@ -1,9 +1,9 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
-**The three numbers (second core wave, the crypto policy, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **3.06 s**; lines of Rust **10,418**
-(`cargo check --workspace` after such an edit: 3.69 s. The tests now build `core-setting` too, for the policy's check in Setting's fold.)
-(`src/policy.rs` and `src/policy/tests.rs` are new). Before this run: 8,923 (key handles per record). Before that: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
+**The three numbers (second core wave, the inventory's registration half, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
+`cargo check -p core-secret` after a warm one-line edit **0.38 s**; `cargo test -p core-secret` **2.99 s**; lines of Rust **11,298**
+(`cargo check --workspace` after such an edit: 4.01 s. The tests build `core-setting` too, for the policy's check in Setting's fold.)
+(`src/inventory.rs` and `src/inventory/tests.rs` are new). Before this run: 10,418 (the crypto policy). Before that: 8,923 (key handles per record), 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
 Builder: Claude Opus 5.5, wave w1, Sun 29 Nov 2026. Read with `src/lib.rs` (head comment) and step 3, part 1.2.
@@ -728,3 +728,33 @@ hears six acts in each of the 48 orders that keep an act after what it saw. Twen
 were tried against the tests: 22 failed a test at once, and the one that passed (a seal under a payload cipher this
 build's open does not read) has its own line in the seal's test since.
 
+## Second core wave: the inventory's registration half, and the mends after two second readings (1 Dec 2026)
+
+The encryption switch's piece 7, the registration half (design version 2, part 9): `src/inventory.rs`. The one place
+that seals to a public key (`seal_for`) answers the capsule WITH its registration (`Registered`); the capsule leaves
+that value only through `into_parts`, which gives the registration with it. The body that asked stores both in one
+batch (the registration as a row of the kind `secret.capsule_registration`, found by the capsule's id). The one read
+is `ways_to_every_key`. Not built here, and standing on that read: the question, the dry run, the preview, the close's
+reconciliation.
+
+Mended in the same run, each with its test: the key handles after their second reading (the keystore's tail is checked
+on borrowed bytes before a key is copied and an algorithm of no row is refused; `part_key` asks the catalogue first; an
+occupied handle is refused and a failed save leaves no next file; the draw is handed in; the old keystore is written
+by its test; opened contents are held wiped), and the crypto policy after its second reading (a capsule's class is
+worked out alike at the seal and at the open; a value counts unread only in a higher grammar with the fields every
+grammar keeps; the first act states revision 2; the open asks for the payload cipher; lists are bounded before they
+are collected; an unproved "acknowledged" lets no point leave; a signature line this build cannot sign to is refused).
+
+inv-1 | CONTRACT-GAP | heavy | a registration's kind of row is declared nowhere yet: it must TRAVEL with the row that carries its capsule, and Secret's `kinds()` lists only rows that stay on one machine; the Gate's tables declare it at the join
+inv-2 | CONTRACT-GAP | heavy | no caller stores a registration yet: the one caller outside this crate (the hand-over's image) takes the capsule out of the pair and drops the registration, marked `TRIAL[cw2-c7-inventory-1]`
+inv-3 | CONTRACT-GAP | medium | seam 3: `declared_class` takes a slice of `core_decls::secret::SealedFormatDecl`, which stands in for the field `sealed_formats` of a pack's declaration (`TRIAL[cw2-c7-inventory-1]`)
+inv-4 | TYPE-GAP | medium | today's capsule carries no class, so a class its open cannot work out (a recipient that is no machine, under a purpose that declares nothing) is not sealed: the seal waits (`WaitsFor::NotBuilt`) until the list form, which carries the class, is sealed
+inv-5 | TYPE-GAP | medium | a registration's key records are the handles of the parts of the recipient's receiving key (generation 1); a list that names another algorithm needs Machine's key records handed in
+inv-6 | SILENT | medium | a registration of the kind `InContainer` names the real recipient: it belongs in the Owner's rows and never rides the container it describes
+inv-7 | CROSS-NOTION | medium | a close that claims acknowledgements lets no point leave until the acknowledgements are handed to the policy's check (the switch's piece 9); the Owner closes with `anyway`
+inv-8 | TYPE-GAP | light | the seal of a capsule still draws from the operating system inside this crate (`envelope.rs`, the seal id and the leaf's seal); only key generation takes a handed-in draw
+inv-9 | DOCS-DIFFER | light | the design's "where it lives" is here the purpose and a digest of the purpose with the binding; the row itself is the one committed in the same batch
+
+Twelve faults were put into the inventory's code and run against its tests: ten failed a test at once, and the two
+that passed (a registration bound to its purpose alone; a key's commitment made under the capsule's purpose) each
+fail a line of the tests since.

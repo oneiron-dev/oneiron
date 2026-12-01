@@ -20,8 +20,9 @@
 //! it has both private halves, and neither part can be drawn again without the other changing.
 //!
 //! Every later generation, and every other algorithm: a key of its own. The part's provider draws
-//! what it needs from the operating system's source (the one source of the core, as
-//! [`Keystore::random`]) and gives the pair. The keystore keeps the private half in the provider's
+//! what it needs from the [`Draw`] its caller hands in and from nothing else (the host hands the
+//! operating system's source in: `&mut |bytes| { bytes.copy_from_slice(&Keystore::random(bytes.len())); Ok(()) }`)
+//! and gives the pair. The keystore keeps the private half in the provider's
 //! own form (the catalogue's size of a private key: for ML-KEM-1024 the 64-byte seed, for X25519
 //! its 32 bytes), sealed in the keystore file beside the other private keys. It is derived from
 //! nothing: not from the receiving seed, not from another record's key. A key treated as broken
@@ -37,6 +38,8 @@ use crate::{AlgorithmId, KeyHandle, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use leaf_crypto::PartSecret;
+/// Where a part's provider draws the randomness of a new key: it fills the whole buffer or fails.
+pub use leaf_crypto::Draw;
 use std::collections::BTreeMap;
 
 /// The purpose of a part key's handle.
@@ -55,7 +58,7 @@ pub(crate) type PartKeys = BTreeMap<KeyHandle, PartKey>;
 
 /// The ONE rule of a part key's handle: the algorithm's id as the catalogue writes it, then the
 /// public bytes. Equal bytes under two algorithms are two handles.
-fn handle_of(algorithm: AlgorithmId, public: &[u8]) -> KeyHandle {
+pub(crate) fn handle_of(algorithm: AlgorithmId, public: &[u8]) -> KeyHandle {
     KeyHandle(Id::of(PURPOSE_PART_KEY, &[&algorithm.0.to_be_bytes(), public]))
 }
 
@@ -74,23 +77,30 @@ impl Keystore {
     /// key at once. Refused, with nothing kept: `secret.algorithm_unknown` for an id that is no row
     /// of the catalogue (every row carries its code), `secret.part_key_not_made` when the provider
     /// gives no key. The private half cannot be read back through any entry of this crate.
-    pub fn make_part_key(&mut self, algorithm: AlgorithmId) -> Result<(KeyHandle, Vec<u8>), Refusal> {
+    /// Every random byte of the key comes from `draw`: this entry reads no source of its own.
+    pub fn make_part_key(&mut self, algorithm: AlgorithmId, draw: &mut Draw<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         let part = leaf_crypto::algorithm(algorithm).map_err(refused)?;
-        self.make_part_key_of(part)
+        self.make_part_key_of(part, draw)
     }
 
     /// [`Keystore::make_part_key`] for a part handed in as a value: a row of the catalogue, or a
-    /// part a test made (the catalogue is closed, so no id finds that one).
-    pub(crate) fn make_part_key_of(&mut self, part: &leaf_crypto::Algorithm<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
-        let mut source = getrandom::SysRng;
+    /// provider of a test's own under a row's id and sizes.
+    pub(crate) fn make_part_key_of(&mut self, part: &leaf_crypto::Algorithm<'_>, draw: &mut Draw<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         // The leaf refuses a pair that is not of the row's sizes, so a key kept here is of them.
-        let pair = part.generate_key(&mut leaf_crypto::draw_from(&mut source)).map_err(refused)?;
+        let pair = part.generate_key(draw).map_err(refused)?;
+        // A key this keystore already holds is not made again: its entry and its file stay as they are.
+        if self.part_key(part.facts.id, &pair.public_key).is_some() {
+            return Err(Refusal::new(words::PART_KEY_NOT_MADE, "the provider gave a key this keystore already holds; no key was made and nothing was changed"));
+        }
         let handle = handle_of(part.facts.id, &pair.public_key);
         let public = pair.public_key.clone();
+        let unsaved_before = self.unsaved;
         self.part_keys.insert(handle, PartKey { algorithm: part.facts.id, public: pair.public_key, private: pair.secret_key });
-        // A key that could not be saved is not kept: nobody was given its public half.
+        // A key that could not be saved is not kept: nobody was given its public half, and the
+        // keystore is as saved as it was before.
         if let Err(refusal) = self.changed() {
             self.part_keys.remove(&handle);
+            self.unsaved = unsaved_before;
             return Err(refusal);
         }
         Ok((handle, public))
@@ -100,7 +110,12 @@ impl Keystore {
     /// `algorithm`: a key [`Keystore::make_part_key`] made, or generation 1 of today's two parts,
     /// which is the receiving seed (the bytes of [`ReceivingKey::parts`]). `None` when this
     /// keystore holds no such private half. It answers held or not held, and nothing of the key.
+    /// An id that is no row of the catalogue, and bytes that are not of the row's length, are
+    /// answered `None` before anything is hashed and before the receiving seed is expanded.
     pub fn part_key(&self, algorithm: AlgorithmId, public: &[u8]) -> Option<KeyHandle> {
+        if leaf_crypto::facts_of(algorithm).ok()?.sizes.public_key != public.len() {
+            return None;
+        }
         let handle = handle_of(algorithm, public);
         let held = self.part_keys.contains_key(&handle)
             || self.receiving_secret().is_some_and(|key| ReceivingKey::of(&key).parts().iter().any(|(id, bytes)| *id == algorithm && bytes.as_slice() == public));
@@ -129,20 +144,40 @@ pub(crate) fn encode(keys: &PartKeys, w: &mut Writer) {
     }
 }
 
+/// One entry as [`encode`] wrote it, on borrowed bytes: the algorithm, the public half, the private half.
+fn entry<'a>(r: &mut Reader<'a>) -> Option<(AlgorithmId, &'a [u8], &'a [u8])> {
+    Some((AlgorithmId(u16::from_be_bytes([r.u8()?, r.u8()?])), r.bytes()?, r.bytes()?))
+}
+
 /// Reads what [`encode`] wrote: no part key when the contents end where they ended before part
-/// keys existed. One form per state: an empty list and a key written twice are not read. An
-/// algorithm this build does not know is kept as it is and written back unchanged.
+/// keys existed. One form per state, and every entry is checked on the borrowed bytes BEFORE any
+/// key is copied: at least one entry; each algorithm a row of the catalogue; both halves of
+/// exactly the row's lengths; the handles strictly rising, as [`encode`] writes them (so no key
+/// twice). A part of an algorithm this build does not have is refused with the rest: the file is
+/// left as it is and opens under a build that has the algorithm.
 pub(crate) fn decode(r: &mut Reader<'_>) -> Option<PartKeys> {
     let mut keys = PartKeys::new();
     if r.is_done() {
         return Some(keys);
     }
-    let count = r.u32()? as usize;
+    let count = r.u32()?;
+    let (mut ahead, mut last) = (r.clone(), None);
     for _ in 0..count {
-        let algorithm = AlgorithmId(u16::from_be_bytes([r.u8()?, r.u8()?]));
-        let public = r.bytes()?.to_vec();
-        let private = PartSecret::from_slice(r.bytes()?);
-        keys.insert(handle_of(algorithm, &public), PartKey { algorithm, public, private });
+        let (algorithm, public, private) = entry(&mut ahead)?;
+        let sizes = leaf_crypto::facts_of(algorithm).ok()?.sizes;
+        if public.len() != sizes.public_key || private.len() != sizes.secret_key {
+            return None;
+        }
+        let handle = handle_of(algorithm, public);
+        if last.is_some_and(|last| last >= handle) {
+            return None;
+        }
+        last = Some(handle);
     }
-    (count > 0 && keys.len() == count).then_some(keys)
+    last?;
+    for _ in 0..count {
+        let (algorithm, public, private) = entry(r)?;
+        keys.insert(handle_of(algorithm, public), PartKey { algorithm, public: public.to_vec(), private: PartSecret::from_slice(private) });
+    }
+    Some(keys)
 }

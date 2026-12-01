@@ -42,6 +42,7 @@ impl Drop for Writer {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Reader<'a> {
     rest: &'a [u8],
 }

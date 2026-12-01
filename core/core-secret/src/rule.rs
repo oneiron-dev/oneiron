@@ -75,15 +75,6 @@ impl fmt::Display for Unreadable {
 
 impl std::error::Error for Unreadable {}
 
-impl Unreadable {
-    /// True when a LATER build may have written the value: in a grammar, or with an algorithm, a family or a
-    /// cipher, that this build does not have. Every other fault is one of the grammar this build reads, and every
-    /// build of that grammar finds it.
-    pub const fn may_be_a_later_builds(&self) -> bool {
-        matches!(self, Unreadable::GrammarVersion(_) | Unreadable::UnknownName(_) | Unreadable::UnknownAlgorithm(_) | Unreadable::UnknownCipher(_))
-    }
-}
-
 pub(crate) fn shape(why: impl Into<String>) -> Unreadable {
     Unreadable::Shape(why.into())
 }
