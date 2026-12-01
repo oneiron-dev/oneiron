@@ -6,3 +6,4 @@
 pub mod address_form;
 pub mod address_life;
 pub mod assignment;
+pub mod passport;
