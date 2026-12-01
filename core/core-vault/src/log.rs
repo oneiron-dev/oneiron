@@ -170,7 +170,7 @@ pub fn read_act(row: &Row) -> Option<SignedAct> {
 /// The body of a signed act's row in the stored form, for a crate that makes the row itself (an archive brought in).
 /// The bytes the act is signed over are its body's own (`SignedAct::id`), not these.
 pub fn act_row_body(act: &SignedAct) -> Vec<u8> {
-    core_rows::form::encode(&crate::stored::Row(act.clone())).expect("a signed act has a stored form")
+    core_rows::form::encode(&crate::stored::RowOf(act)).expect("a signed act has a stored form")
 }
 /// The one reader of a verdict's body (`TABLE_VERDICT`), for every crate that reads a verdict row or draft.
 pub fn read_verdict(body: &[u8]) -> Option<Verdict> {
@@ -309,7 +309,7 @@ pub fn append(view: &dyn View, act: &SignedAct) -> Result<Appended, Refusal> {
         Ok(None) => {
             ACT_LIFE.go(from, by, ActState::Framed)?;
             batch = expect_as_now(batch, view, &key_of(TABLE_ACT, id))
-                .put(draft(key_of(TABLE_ACT, id), KIND_SIGNED_ACT, &crate::stored::Row(act.clone())));
+                .put(draft(key_of(TABLE_ACT, id), KIND_SIGNED_ACT, &crate::stored::RowOf(act)));
             for p in &act.body.parents {
                 batch = batch.delete(key_of(TABLE_HEAD, *p));
             }
