@@ -105,6 +105,42 @@ pub struct SignedAct {
     pub signature: Signature,
 }
 
+/// An act as a row of the log keeps it (`core_rows::form`): the frame's fields by name, with `actor` left out when
+/// the act names none. A row written before the frame could name an actor reads back, and an act that names no actor
+/// is stored as it always was. For a field of a stored form: `#[serde(with = "crate::stored::Act")]`. The act's own
+/// positional copy (postcard) always writes the entry, since a positional copy cannot leave one out and be read back.
+pub(crate) mod stored {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "ActBody")]
+    struct Body {
+        vault: Option<VaultId>,
+        kind: Name,
+        #[serde(with = "core_rows::form::bytes")]
+        payload: Vec<u8>,
+        signer: PublicKey,
+        seq: u64,
+        parents: Vec<ActId>,
+        at: Moment,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<Id>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "SignedAct")]
+    pub(crate) struct Act {
+        #[serde(with = "Body")]
+        body: ActBody,
+        signature: Signature,
+    }
+
+    /// One act as the whole body of a row.
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub(crate) struct Row(#[serde(with = "Act")] pub(crate) SignedAct);
+}
+
 impl SignedAct {
     /// Signs a body with a key the keystore holds. `None` when the key is not there, or is not
     /// the body's signer.
@@ -255,6 +291,8 @@ pub fn kinds() -> Vec<core_rows::store::KindDecl> {
 
 #[cfg(test)]
 mod tests_frame;
+#[cfg(test)]
+mod tests_stored_act;
 
 #[cfg(test)]
 mod tests {
