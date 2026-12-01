@@ -318,3 +318,16 @@ fn an_erase_under_either_reading_takes_the_declared_rows_of_a_row_that_is_gone()
     }
     assert!(!reach(Walk::Delete).contains(&late), "a delete takes nothing declared with a row that is gone");
 }
+
+/// The promise of the one constant, over every table Memory declares and not three of them by name: the table of
+/// each kind of Memory's, its side rows and its index included, is under `core_rows::memory::MEMORY`, and a
+/// pack's table whose name only begins with the same letters is not.
+#[test]
+fn the_table_of_every_kind_memory_declares_is_under_the_one_prefix() {
+    let tables: std::collections::BTreeSet<Name> = kinds().into_iter().map(|kind| kind.table).collect();
+    for content_or_side in [TABLE_ENTITY, core_memory::shapes::TABLE_DOCUMENT, core_memory::shapes::TABLE_LINEAGE, mark_key_of(&card("any")).table] {
+        assert!(tables.contains(&content_or_side), "{content_or_side} is declared");
+    }
+    assert!(tables.iter().all(|table| table.is_under(&core_rows::memory::MEMORY)), "{tables:?}");
+    assert!(!Name::new("memories.card").is_under(&core_rows::memory::MEMORY));
+}
