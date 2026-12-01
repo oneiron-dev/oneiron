@@ -2,7 +2,8 @@
 //! held row whose kind is not in the register in force, and the read that admits an archived row to a scope.
 
 use super::body_moves::{Vault, card_kind, human, id, whole};
-use super::third_reading::{MadeUpView, card, card_draft, record_at, room};
+use super::erased_with::{PERSON, declared, register, vault};
+use super::third_reading::{MadeUpView, card, card_draft, put, record_at, room, under};
 use core_base::register::Name;
 use core_memory::narrowed::{ScopeSeal, ScopedMemory};
 use core_memory::words as w;
@@ -47,6 +48,33 @@ fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erase
     // The row its reader is shown is rewritten as before, and the core's own move (no reader) is not narrowed.
     assert!(asks(&seen).is_ok());
     assert!(put_table_row(&vault, SideRows(&vault), &all, &card_kind(), &human(30), card_draft(&unseen), &[inside.clone()]).is_ok());
+}
+
+/// The door: an erase of a row that is HELD read what goes with it from the row's kind in the register in force.
+/// When the register does not hold that kind (its pack removed, the kind renamed) nothing declared was taken, and
+/// a row under the key outlived the erase. Such a kind counts as no kind known: what every kind of the row's table
+/// declares goes, as for a row that is gone. A delete of such a row is unchanged (the ruling: for an erase only).
+#[test]
+fn an_erase_of_a_held_row_takes_what_every_kind_of_its_table_declares_when_its_kind_is_not_in_the_register() {
+    let (mut v, r, _, _) = vault();
+    let late = under(&r.person, b"/late");
+    put(&mut v, 21, &late);
+    let renamed = |mut kind: core_rows::store::KindDecl| {
+        if kind.name == PERSON {
+            kind.name = Name::new("people.human");
+        }
+        kind
+    };
+    let in_force = register(declared().into_iter().map(renamed).collect());
+    assert!(in_force.get(&PERSON).is_none() && v.view().get(&r.person).is_some_and(|held| held.kind == PERSON), "the row is held and its kind is not in the register");
+
+    let (statement, _) = delete_with(&v.view(), &in_force, &human(29), &r.person, DeleteCause::Asked).expect("the delete");
+    assert!(!statement.keys().contains(&late), "a delete stays as it was");
+    let (statement, batch) = erase_taken_with(&v.view(), &in_force, &human(30), &r.person).expect("the erase");
+    assert!([&late, &r.voiceprint].into_iter().all(|key| statement.keys().contains(key)), "the rows under the held row's key are in the statement");
+    v.apply(&human(30), batch);
+    assert!(v.view().get(&late).is_none() && v.view().get(&r.voiceprint).is_none(), "no row under the key outlives the erase");
+    assert!(v.view().get(&r.other_voiceprint).is_some(), "another person's row stays");
 }
 
 /// A record written in the room, then archived.
