@@ -103,8 +103,10 @@ closed_words!(
 );
 
 /// An invariant input: numbers, booleans, nil and lists of those; never text. A whole number that fits `u64` is
-/// spelled `Count`; `Negative` holds only numbers below zero (the old integer normalisation).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// spelled `Count`; `Negative` holds only numbers below zero (the old integer normalisation). Its decode refuses a
+/// list deeper than [`MAX_INVARIANT_DEPTH`] or wider than [`MAX_INVARIANT_WIDTH`] while it reads, so a caller's bytes
+/// cannot nest the decoder deeper than that ([`check_invariant`] then checks the rest).
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Invariant {
     Nil,
     Bool(bool),
@@ -112,6 +114,99 @@ pub enum Invariant {
     Negative(i64),
     Float(f64),
     List(Vec<Invariant>),
+}
+
+const INVARIANT_VARIANTS: &[&str] = &["Nil", "Bool", "Count", "Negative", "Float", "List"];
+
+impl<'de> Deserialize<'de> for Invariant {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Invariant, D::Error> {
+        serde::de::DeserializeSeed::deserialize(InvariantAt(0), from)
+    }
+}
+
+/// The decode of one invariant at a depth.
+struct InvariantAt(usize);
+
+impl<'de> serde::de::DeserializeSeed<'de> for InvariantAt {
+    type Value = Invariant;
+    fn deserialize<D: serde::Deserializer<'de>>(self, from: D) -> Result<Invariant, D::Error> {
+        if self.0 > MAX_INVARIANT_DEPTH {
+            return Err(serde::de::Error::custom("invariant value nests too deeply"));
+        }
+        from.deserialize_enum("Invariant", INVARIANT_VARIANTS, self)
+    }
+}
+
+/// The variant's index, read from a binary form's number or a text form's name.
+struct VariantIndex(u64);
+
+impl<'de> Deserialize<'de> for VariantIndex {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<VariantIndex, D::Error> {
+        struct Read;
+        impl serde::de::Visitor<'_> for Read {
+            type Value = VariantIndex;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a variant of an invariant")
+            }
+            fn visit_u64<E: serde::de::Error>(self, index: u64) -> Result<VariantIndex, E> {
+                Ok(VariantIndex(index))
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<VariantIndex, E> {
+                let index = INVARIANT_VARIANTS.iter().position(|v| *v == name);
+                index
+                    .map(|i| VariantIndex(i as u64))
+                    .ok_or_else(|| E::unknown_variant(name, INVARIANT_VARIANTS))
+            }
+        }
+        from.deserialize_identifier(Read)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for InvariantAt {
+    type Value = Invariant;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an invariant: nil, a flag, a number or a list of them")
+    }
+    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, data: A) -> Result<Invariant, A::Error> {
+        use serde::de::VariantAccess;
+        let (VariantIndex(index), value) = data.variant::<VariantIndex>()?;
+        match index {
+            0 => value.unit_variant().map(|()| Invariant::Nil),
+            1 => value.newtype_variant().map(Invariant::Bool),
+            2 => value.newtype_variant().map(Invariant::Count),
+            3 => value.newtype_variant().map(Invariant::Negative),
+            4 => value.newtype_variant().map(Invariant::Float),
+            5 => value.newtype_variant_seed(ListAt(self.0 + 1)),
+            _ => Err(serde::de::Error::custom("unknown variant of an invariant")),
+        }
+    }
+}
+
+/// The decode of a list whose items sit at a depth.
+struct ListAt(usize);
+
+impl<'de> serde::de::DeserializeSeed<'de> for ListAt {
+    type Value = Invariant;
+    fn deserialize<D: serde::Deserializer<'de>>(self, from: D) -> Result<Invariant, D::Error> {
+        from.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ListAt {
+    type Value = Invariant;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a list of invariants")
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut items: A) -> Result<Invariant, A::Error> {
+        let mut out = Vec::new();
+        while let Some(item) = items.next_element_seed(InvariantAt(self.0))? {
+            if out.len() == MAX_INVARIANT_WIDTH {
+                return Err(serde::de::Error::custom("invariant array is too wide"));
+            }
+            out.push(item);
+        }
+        Ok(Invariant::List(out))
+    }
 }
 
 impl Invariant {
@@ -463,6 +558,35 @@ mod tests {
             Err(Refused("invariant value is not canonical"))
         );
         assert_eq!(Invariant::int(3), Invariant::Count(3));
+    }
+
+    #[test]
+    fn an_invariant_from_a_callers_bytes_cannot_nest_the_decoder_past_its_ceiling() {
+        let value = Invariant::List(vec![
+            Invariant::Nil,
+            Invariant::Bool(true),
+            Invariant::int(-3),
+            Invariant::Float(0.5),
+        ]);
+        let bytes = postcard::to_allocvec(&value).unwrap();
+        assert_eq!(postcard::from_bytes::<Invariant>(&bytes).unwrap(), value);
+        // One hundred thousand lists, each holding the next: refused at depth 9, long before the stack is at risk.
+        let mut deep = Vec::new();
+        for _ in 0..100_000 {
+            deep.extend([5u8, 1u8]);
+        }
+        deep.push(0);
+        assert!(postcard::from_bytes::<Invariant>(&deep).is_err());
+        let mut ok = Invariant::Nil;
+        for _ in 0..MAX_INVARIANT_DEPTH {
+            ok = Invariant::List(vec![ok]);
+        }
+        assert_eq!(
+            postcard::from_bytes::<Invariant>(&postcard::to_allocvec(&ok).unwrap()).unwrap(),
+            ok
+        );
+        let wide = Invariant::List(vec![Invariant::Nil; MAX_INVARIANT_WIDTH + 1]);
+        assert!(postcard::from_bytes::<Invariant>(&postcard::to_allocvec(&wide).unwrap()).is_err());
     }
 
     #[test]
