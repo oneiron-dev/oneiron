@@ -1,9 +1,12 @@
 // PORTED FROM crates/oneiron/src/skill_reliability/posterior.rs @ fc850abbb26
 // floor_decision, pick_head: PORTED FROM crates/oneiron/src/skill_reliability/floor.rs @ fc850abbb26
+// OutcomeTally, tally_outcomes: PORTED FROM crates/oneiron/src/skill_reliability/ledger.rs @ fc850abbb26
 // beta_mean, beta_std_dev, lower bound: PORTED FROM crates/oneiron-contracts/src/posterior.rs @ fc850abbb26
 //! One estimate for each skill, executor and type of task: a Beta(alpha, beta) over the skill's success rate. Own
 //! runs are evidence; everything else is the prior, which starts by the skill's origin. A low estimate asks for an
 //! archive and archives nothing (that is the spine's question, under `attribution.retire.under` and `.after`).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +153,59 @@ impl ReliabilityEstimate {
     }
 }
 
+/// One estimate cell's outcomes, counted: wins, whole losses, the summed `skill_defect` shares of amended pieces of
+/// work, and every counted piece in order (each one is cited, FIX 8987).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutcomeTally {
+    pub wins: u32,
+    pub losses: u32,
+    pub shares: f32,
+    pub cited: Vec<String>,
+}
+
+impl OutcomeTally {
+    /// The estimate this tally makes from `prior`: alpha plus the wins, beta plus the losses and the shares.
+    #[must_use]
+    pub fn estimate(&self, prior: ReliabilityEstimate) -> ReliabilityEstimate {
+        #[expect(clippy::cast_precision_loss, reason = "counts weight an f32 estimate; the ratio is what is read")]
+        let (wins, losses) = (self.wins as f32, self.losses as f32);
+        ReliabilityEstimate { alpha: prior.alpha + wins, beta: prior.beta + losses + self.shares }
+    }
+}
+
+/// Counts one cell's outcomes, one record for each piece of work: an amended piece counts as its `skill_defect`
+/// share alone, in place of what its try recorded, and still counts when its try recorded nothing; a displaced
+/// try counts nothing; the rest count as a win or a whole loss. In the order of the pieces' ids, so the same rows
+/// give the same tally. A share that is not a finite fraction counts nothing.
+#[must_use]
+pub fn tally_outcomes(
+    tries: impl IntoIterator<Item = (String, bool)>,
+    mut amended_shares: BTreeMap<String, f32>,
+    displaced: &BTreeSet<String>,
+) -> OutcomeTally {
+    let mut records: Vec<(String, Option<bool>, f32)> = Vec::new();
+    for (receipt, win) in tries {
+        if let Some(share) = amended_shares.remove(&receipt) {
+            records.push((receipt, None, share));
+        } else if !displaced.contains(&receipt) {
+            records.push((receipt, Some(win), 0.0));
+        }
+    }
+    records.extend(amended_shares.into_iter().map(|(receipt, share)| (receipt, None, share)));
+    records.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut tally = OutcomeTally::default();
+    for (receipt, counted, share) in records {
+        match counted {
+            Some(true) => tally.wins = tally.wins.saturating_add(1),
+            Some(false) => tally.losses = tally.losses.saturating_add(1),
+            None if share.is_finite() => tally.shares += share.clamp(0.0, 1.0),
+            None => {}
+        }
+        tally.cited.push(receipt);
+    }
+    tally
+}
+
 /// What the floor says of one estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorDecision {
@@ -255,6 +311,19 @@ mod tests {
         e.apply_attributed(AttributedOutcome { win: true, loss: 9.0 });
         assert_eq!(e, ReliabilityEstimate { alpha: 2.0, beta: 1.5 });
         assert!((e.observations() - 3.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_amended_piece_counts_its_share_alone_and_a_displaced_try_counts_nothing() {
+        let tries = vec![("r3".to_owned(), true), ("r1".to_owned(), false), ("r2".to_owned(), true), ("r4".to_owned(), false)];
+        let amended = BTreeMap::from([("r2".to_owned(), 0.25_f32), ("r9".to_owned(), 0.5)]);
+        let displaced = BTreeSet::from(["r4".to_owned()]);
+        let tally = tally_outcomes(tries, amended, &displaced);
+        assert_eq!((tally.wins, tally.losses), (1, 1));
+        assert!((tally.shares - 0.75).abs() < f32::EPSILON);
+        assert_eq!(tally.cited, vec!["r1", "r2", "r3", "r9"]);
+        let e = tally.estimate(ReliabilityEstimate { alpha: 1.0, beta: 1.0 });
+        assert_eq!(e, ReliabilityEstimate { alpha: 2.0, beta: 2.75 });
     }
 
     #[test]
