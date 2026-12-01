@@ -3,7 +3,8 @@
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::grant::HolderKind;
+use core_grant::Reach;
+use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_setting::SettingPlace;
@@ -113,10 +114,17 @@ fn a_capture_with_a_private_mark_writes_no_clip_and_a_member_who_is_not_the_owne
     assert_eq!(refused(answer).word, pack_clipboard::words::PRIVATE_COPY);
     assert!(holding(&mut vault, b"hunter-two-password").is_empty(), "no row holds the private copy");
     assert!(list(&mut vault).is_empty());
-    let mia = vault.let_in("Mia", Some(home())).key;
-    let empty = SlotValue { key: keys::PRIVATE_MARKS, place: SettingPlace::Vault, value: Value::List(Vec::new()) };
-    let answer = vault.call_as(&mia, setting_verbs::SET, &empty, home());
-    assert!(!matches!(answer, CallAnswer::Done { .. }), "a member does not empty the risky key: {answer:?}");
+    // Mia is a member who holds `setting.set` here, given by the Owner's own call: she changes a normal key of
+    // hers, so a refusal of the risky one is the mark's and not a power she never had.
+    let mia = vault.let_in("Mia", Some(home()));
+    vault.give(Holder::person(mia.person), None, &[setting_verbs::SET], Reach::At(home()));
+    let at_mia = SettingPlace::Person(mia.person.0);
+    let normal = SlotValue { key: keys::CAPTURE, place: at_mia.clone(), value: Value::Bool(true) };
+    let set = vault.call_as(&mia.key, setting_verbs::SET, &normal, home());
+    assert!(matches!(set, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "her set of a normal key of hers is applied or asked, not refused: {set:?}");
+    let empty = SlotValue { key: keys::PRIVATE_MARKS, place: at_mia, value: Value::List(Vec::new()) };
+    let refusal = refused(vault.call_as(&mia.key, setting_verbs::SET, &empty, home()));
+    assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER, "{}", refusal.why);
     let answer = capture(&mut vault, "hunter-three-password", 1_000, &["com.agilebits.onepassword"]);
     assert_eq!(refused(answer).word, pack_clipboard::words::PRIVATE_COPY, "the marks still hold");
     let _ = (decode::<Cleaned>, std::marker::PhantomData::<Captured>);
