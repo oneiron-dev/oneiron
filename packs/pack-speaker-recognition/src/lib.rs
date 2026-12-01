@@ -55,8 +55,8 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// On: no print without the subject's standing yes. Risky.
     pub const ENROLL_NEEDS_YES: Name = Name::new("speaker.enroll.needs_yes");
-    /// On (today's rule): a third party's voice is enrolled only with a written release that names the subject and
-    /// the enrolment. Set off at a place whose law asks for none.
+    /// The rule row of a place. Off by default, as the old code asked nothing where no rule asks. On (the Owner's
+    /// row): a third party's enrolment waits for a written release that names the subject and the enrolment. Risky.
     pub const ENROLL_RELEASE_ASKED: Name = Name::new("speaker.enroll.release_asked");
     /// Milliseconds a print stays after the end of the relationship it is kept for; absent: no clock drops a print.
     pub const PRINT_KEEP_AFTER_END: Name = Name::new("speaker.print.keep_after_end");

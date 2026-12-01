@@ -1,9 +1,9 @@
 //! The declaration and the pure parts. Each numbered fix of the old files is a case a property here can produce.
 
 use crate::forms::*;
-use crate::matching::{self, Candidate, VectorError};
+use crate::matching::{self, Candidate, Carried, VectorError};
 use crate::print::{self, PrintRow};
-use crate::roster::{self, RosterRow};
+use crate::roster::{self, RosterRow, SegmentKept};
 use crate::{SpeakerBody, declaration, kinds, verbs};
 use core_pack_api::ActContext;
 use core_pack_api::base::fingerprint::{Id, Purpose as IdPurpose};
@@ -56,7 +56,13 @@ fn the_declaration_validates_and_names_what_its_code_uses() {
     assert!(d.words.role_presets.iter().all(|r| !r.powers.contains(&verbs::FORGET_OTHER) && !r.powers.contains(&verbs::RELATIONSHIP_END) && !r.powers.contains(&verbs::ENROLL)));
     assert!(d.kinds.iter().all(|k| k.name == kinds::PRINT || k.name == kinds::ROSTER));
     let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
-    assert_eq!(risky, vec![crate::keys::ENROLL_NEEDS_YES], "one risky key");
+    assert_eq!(risky, vec![crate::keys::ENROLL_NEEDS_YES, crate::keys::ENROLL_RELEASE_ASKED], "the two keys that guard another person's voice are risky");
+    let release = d.keys.iter().find(|k| k.name == crate::keys::ENROLL_RELEASE_ASKED).expect("declared");
+    assert_eq!(release.default, core_pack_api::decls::setting::Value::Bool(false), "no rule row: no release is asked");
+    let print = d.kinds.iter().find(|k| k.name == crate::kinds::PRINT).expect("declared");
+    assert!(!print.travels() && d.kinds.iter().any(|k| k.name == crate::kinds::ROSTER && k.travels()), "a print stays on one machine; a roster travels");
+    let unstated = |verb: &Name| d.verbs.iter().any(|v| &v.name == verb && matches!(&v.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }));
+    assert!(unstated(&crate::verbs::ROSTER_PUT) && unstated(&crate::verbs::RELATIONSHIP_END), "no undo is named that a repeat does not give");
     // The four losses: no port, no request, no guarded effect.
     assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty() && d.requests.shapes.is_empty());
     assert!(d.effects.iter().all(|e| !e.guarded));
@@ -159,8 +165,8 @@ proptest! {
         let mut shuffled = segments.clone();
         let n = shuffled.len();
         for i in 0..n { shuffled.swap(i, (seed as usize).wrapping_add(i * 7) % n); }
-        let a = matching::tell(&s, &matching::admit_segments(&segments, 2).unwrap(), &[], 0.65, 0.7, &[]).unwrap();
-        let b = matching::tell(&s, &matching::admit_segments(&shuffled, 2).unwrap(), &[], 0.65, 0.7, &[]).unwrap();
+        let a = matching::tell(&s, &matching::admit_segments(&segments, 2).unwrap(), &[], 0.65, 0.7, &[], &Carried::default()).unwrap();
+        let b = matching::tell(&s, &matching::admit_segments(&shuffled, 2).unwrap(), &[], 0.65, 0.7, &[], &Carried::default()).unwrap();
         prop_assert_eq!(&a, &b);
         // Two segments in one cluster exactly when a chain of links at 0.7 joins them.
         let vectors: Vec<Vec<f32>> = matching::admit_segments(&segments, 2).unwrap().into_iter().map(|s| s.vector).collect();
@@ -178,7 +184,7 @@ proptest! {
     fn a_voice_is_named_at_or_above_known_and_unknown_below(offset in 0.0f32..1.6) {
         let s = Id::of(TEST, &[b"space"]);
         let c = [candidate(id(1), s, 0.0)];
-        let told = matching::tell(&s, &matching::admit_segments(&[heard("g", "k", 0, unit(offset))], 2).unwrap(), &c, 0.65, 0.7, &[]).unwrap();
+        let told = matching::tell(&s, &matching::admit_segments(&[heard("g", "k", 0, unit(offset))], 2).unwrap(), &c, 0.65, 0.7, &[], &Carried::default()).unwrap();
         let named = matches!(told[0].told, ToldBy::Print { .. });
         prop_assert_eq!(named, offset.cos() >= 0.65 + 1e-4 || (named && offset.cos() >= 0.65 - 1e-4));
     }
@@ -189,7 +195,7 @@ fn a_tie_names_the_lower_subject_and_one_left_invitee_is_named_only_alone() {
     let s = Id::of(TEST, &[b"space"]);
     let (low, high) = if id(1) < id(2) { (id(1), id(2)) } else { (id(2), id(1)) };
     let c = vec![candidate(low, s, 0.0), candidate(high, s, 0.0)];
-    let told = matching::tell(&s, &matching::admit_segments(&[heard("g", "k", 0, unit(0.0))], 2).unwrap(), &c, 0.65, 0.7, &[]).unwrap();
+    let told = matching::tell(&s, &matching::admit_segments(&[heard("g", "k", 0, unit(0.0))], 2).unwrap(), &c, 0.65, 0.7, &[], &Carried::default()).unwrap();
     assert!(matches!(told[0].told, ToldBy::Print { subject, .. } if subject == low));
     let one = matching::invite_remainder(&[id(3), low], &BTreeSet::from([low]), 1);
     assert_eq!(one, Some(id(3)));
@@ -204,9 +210,51 @@ fn unknown() -> ToldBy {
 /// One put of the roster of session 7: `segments` as `(segment id, speaker key, how the put told it)`.
 fn put(segments: &[(&str, &str, ToldBy)], coverage: Coverage, depart: &[&str], entries: Vec<FirstEntry>, prior: Option<&RosterRow>, current: impl Fn(&Id, &Id) -> bool) -> Result<(RosterRow, u32), &'static str> {
     let heard_now = segments.iter().map(|(segment, key, _)| heard(segment, key, 0, vec![1.0, 0.0])).collect();
-    let told = segments.iter().map(|(segment, key, by)| SegmentTold { segment_id: (*segment).into(), label: "l".into(), speaker_key: (*key).into(), start_ms: 0, end_ms: 10, told: by.clone() }).collect();
+    let told = segments.iter().map(|(segment, key, by)| SegmentTold { segment_id: (*segment).into(), speaker_key: (*key).into(), start_ms: 0, end_ms: 10, told: by.clone() }).collect();
     let args = RosterPutArgs { session: id(7), purpose: Purpose::MeetingAttribution, space: space(2), coverage, segments: heard_now, invitees: Vec::new(), entries, depart: depart.iter().map(|k| (*k).into()).collect() };
-    roster::put(&args, told, print::space_id(&space(2)), prior, current)
+    let space = print::space_id(&space(2));
+    let carried = roster::carried(&args, &space, prior, current)?;
+    roster::put(&args, told, space, prior, &carried)
+}
+
+/// Old `vault.rs`, `depart_voice_speaker` (fix 1522): a departure is the act of a session and a speaker key. A put
+/// that hears nothing, whatever space and purpose its call names, drops the departed speaker and nothing else; a
+/// partial run that hears a voice in another space than the roster's is refused and drops nothing.
+#[test]
+fn fix_1522_a_departure_named_in_another_space_or_for_another_purpose_drops_only_the_departed_speaker() {
+    let by_print = ToldBy::Print { subject: id(1), generation: id(50), calibration: Calibration::Collecting };
+    let (first, _) = put(&[("a", "speaker-1", by_print), ("b", "speaker-2", unknown())], Coverage::Partial, &[], Vec::new(), None, |_, _| true).unwrap();
+    let other = print::space_id(&space(3));
+    let mut args = RosterPutArgs { session: id(7), purpose: Purpose::LiveInterlocutor, space: space(3), coverage: Coverage::Partial, segments: Vec::new(), invitees: Vec::new(), entries: Vec::new(), depart: vec!["speaker-2".into()] };
+    // No print stands for the call's purpose in the call's space: the segment told by a print stays all the same.
+    let carried = roster::carried(&args, &other, Some(&first), |_, _| false).unwrap();
+    let (left, departed) = roster::put(&args, Vec::new(), other, Some(&first), &carried).unwrap();
+    assert_eq!((departed, left.space, left.revision), (1, first.space, 2), "one speaker left; the roster keeps its own space");
+    assert_eq!(left.segments.iter().map(|s| s.speaker_key.as_str()).collect::<Vec<_>>(), vec!["speaker-1"]);
+    args.depart.clear();
+    args.segments = vec![heard("c", "speaker-3", 0, vec![1.0, 0.0, 0.0])];
+    assert!(roster::carried(&args, &other, Some(&first), |_, _| true).is_err(), "a partial run in another space is refused");
+}
+
+/// One invitee is one speaker across the carried segments of a roster: a person a carried segment places is not
+/// left to be named again, a carried unknown speaker counts among the unknown ones, and this run's unknown
+/// speakers are numbered after the carried ones.
+#[test]
+fn an_invitee_a_carried_segment_places_is_not_named_again_and_unknown_speakers_are_numbered_after_the_carried_ones() {
+    let s = print::space_id(&space(2));
+    let tell = |key: &str, angle: f32, invitees: &[Id], carried: &Carried| {
+        matching::tell(&s, &matching::admit_segments(&[heard("g", key, 0, unit(angle))], 2).unwrap(), &[], 0.65, 0.7, invitees, carried).unwrap().remove(0).told
+    };
+    let first = tell("k1", 0.0, &[id(3)], &Carried::default());
+    assert_eq!(first, ToldBy::Invitation { attendee: id(3) }, "one invitee, one unknown speaker: named");
+    let kept = SegmentKept { segment_id: "g".into(), speaker_key: "k1".into(), start_ms: 0, end_ms: 10, told: first };
+    let second = tell("k2", 2.0, &[id(3)], &roster::settled(&[&kept]));
+    assert_eq!(second, ToldBy::Unknown { cluster: "unknown.1".into() }, "the invitee is placed already: the second speaker is unknown");
+    let stranger = SegmentKept { told: second, speaker_key: "k2".into(), ..kept.clone() };
+    let third = tell("k3", 4.0, &[], &roster::settled(&[&kept, &stranger]));
+    assert_eq!(third, ToldBy::Unknown { cluster: "unknown.2".into() }, "numbered after the carried unknown speaker");
+    let fourth = tell("k4", 4.0, &[id(4)], &roster::settled(&[&stranger]));
+    assert!(matches!(fourth, ToldBy::Unknown { .. }), "two unknown speakers and one invitee: nobody is named");
 }
 
 #[test]

@@ -174,12 +174,22 @@ pub fn thousandths(value: i64) -> f32 {
     value as f32 / 1000.0
 }
 
+/// What the segments a roster carries from its earlier runs already settle for a telling: the people placed (by a
+/// print or by an invitation) and the unknown speakers that stand. A match outside a roster carries nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub placed: BTreeSet<Id>,
+    pub unknown: BTreeSet<String>,
+}
+
 /// Tells every admitted segment: a print at or above `known`; else joined with the other unknown voices at `link`
 /// (single linkage over bounded tiles); a lone remaining invitee by elimination. Enrolled centres never take part
-/// in the joining, and no score is in the answer.
-pub fn tell(space: &Id, segments: &[SegmentHeard], candidates: &[Candidate], known: f32, link: f32, invitees: &[Id]) -> Result<Vec<SegmentTold>> {
+/// in the joining, and no score is in the answer. Across the runs of one roster one invitee is one speaker: a
+/// person `carried` places is not left to be named again, a carried unknown speaker counts among the unknown ones,
+/// and this run's unknown speakers are numbered after the carried ones.
+pub fn tell(space: &Id, segments: &[SegmentHeard], candidates: &[Candidate], known: f32, link: f32, invitees: &[Id], carried: &Carried) -> Result<Vec<SegmentTold>> {
     let mut told: Vec<Option<ToldBy>> = vec![None; segments.len()];
-    let mut matched: BTreeSet<Id> = BTreeSet::new();
+    let mut matched: BTreeSet<Id> = carried.placed.clone();
     let mut unknown: Vec<usize> = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
         match best_match(space, &segment.vector, candidates, known)? {
@@ -195,12 +205,13 @@ pub fn tell(space: &Id, segments: &[SegmentHeard], candidates: &[Candidate], kno
     }
     let vectors: Vec<&[f32]> = unknown.iter().map(|i| segments[*i].vector.as_slice()).collect();
     let clusters = crate::match_work::cluster_residual_tiles(&vectors, link)?;
-    let invited = invite_remainder(invitees, &matched, clusters.len());
+    let invited = invite_remainder(invitees, &matched, clusters.len().saturating_add(carried.unknown.len()));
+    let after = carried.unknown.iter().filter_map(|c| c.strip_prefix("unknown.")?.parse::<usize>().ok()).max().unwrap_or(0);
     for (cluster, members) in clusters.iter().enumerate() {
         for member in members {
             told[unknown[*member]] = Some(match invited {
                 Some(attendee) => ToldBy::Invitation { attendee },
-                None => ToldBy::Unknown { cluster: format!("unknown.{}", cluster.saturating_add(1)) },
+                None => ToldBy::Unknown { cluster: format!("unknown.{}", after.saturating_add(cluster).saturating_add(1)) },
             });
         }
     }
@@ -209,12 +220,7 @@ pub fn tell(space: &Id, segments: &[SegmentHeard], candidates: &[Candidate], kno
         .zip(told)
         .map(|(s, t)| {
             let told = t.ok_or(VectorError::Invalid("a segment was not told"))?;
-            let label = match &told {
-                ToldBy::Print { subject, .. } => subject.to_hex(),
-                ToldBy::Invitation { attendee } => attendee.to_hex(),
-                ToldBy::Unknown { cluster } => cluster.replace("unknown.", "unknown speaker "),
-            };
-            Ok(SegmentTold { segment_id: s.segment_id.clone(), label, speaker_key: s.speaker_key.clone(), start_ms: s.start_ms, end_ms: s.end_ms, told })
+            Ok(SegmentTold { segment_id: s.segment_id.clone(), speaker_key: s.speaker_key.clone(), start_ms: s.start_ms, end_ms: s.end_ms, told })
         })
         .collect()
 }

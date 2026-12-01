@@ -6,10 +6,10 @@ use crate::forms::{
     EmbeddingSpace, EndArgs, Ended, EnrollArgs, Enrolled, Entered, EnteredArgs, EntrySeen, Expired, ForgetArgs, ForgetOtherArgs, Forgotten, MatchArgs, Matched, Purpose,
     RosterPut, RosterPutArgs, SegmentHeard, SegmentTold,
 };
-use crate::matching::{self, Candidate, VectorError};
+use crate::matching::{self, Candidate, Carried, VectorError};
 use crate::print::{self, PrintRow};
 use crate::roster::{self, RosterRow};
-use crate::{keys, kinds, verbs, words};
+use crate::{PACK, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
@@ -135,7 +135,8 @@ impl SpeakerBody {
         let args: EnrollArgs = self.args(&verbs::ENROLL, cx, input)?;
         let subject = self.enrol_subject(cx, args.subject)?;
         // CHOICE[SPKR-6]: a third party's voice waits for the written release the rule row of the place asks.
-        let asked = cx.settings.get(&keys::ENROLL_RELEASE_ASKED).and_then(|v| v.as_bool()).unwrap_or(true);
+        // No rule row: nothing waits. The release shown is the caller's statement of a document; none is read.
+        let asked = cx.settings.get(&keys::ENROLL_RELEASE_ASKED).and_then(|v| v.as_bool()).unwrap_or(false);
         let enrolment = print::enrolment_id(&subject, &args);
         let shown = args.written_release.as_ref().is_some_and(|r| print::release_holds(r, &subject, &enrolment));
         if print::release_owed(asked, shown, args.contact.is_some() || subject != cx.actor.id) {
@@ -155,17 +156,14 @@ impl SpeakerBody {
         Ok(Answer { output: encode(&out), batch, ..Answer::default() })
     }
 
-    /// The one telling `speaker.match` and `speaker.roster.put` share: the segments admitted, the candidates (every
-    /// print the act's view gives inside the call's place, in this space, for this purpose, inside its keeping
-    /// time; sorted by subject so a tie names the lower id), and every segment told.
-    fn tell(&self, cx: &ActContext, view: &dyn View, purpose: Purpose, space: &EmbeddingSpace, heard: &[SegmentHeard], invitees: &[Id]) -> Result<(Id, Vec<Candidate>, Vec<SegmentTold>), Refusal> {
+    /// The candidates of a telling: every print the act's view gives inside the call's place, in this space, for
+    /// this purpose, inside its keeping time; sorted by subject so a tie names the lower id.
+    fn candidates(&self, cx: &ActContext, view: &dyn View, purpose: Purpose, space: &EmbeddingSpace, invitees: &[Id]) -> Result<(Id, Vec<Candidate>), Refusal> {
         print::space_holds(space).map_err(bad_vectors)?;
         if invitees.len() > matching::MAX_INVITEES {
             return Err(Refusal::new(words::BAD_VECTORS, "more invitees than one match takes (1,024)"));
         }
-        let (known, link) = (self.known(cx)?, self.link(cx)?);
         let space_id = print::space_id(space);
-        let segments = matching::admit_segments(heard, space.dimension as usize).map_err(bad_vectors)?;
         let keep = self.int(cx, &keys::PRINT_KEEP_AFTER_END);
         let mut candidates: Vec<Candidate> = view
             .scan(&kinds::PRINT, &[])
@@ -175,27 +173,38 @@ impl SpeakerBody {
             .filter_map(|p| print::candidate(&p, &space_id, purpose, keep, cx.at))
             .collect();
         candidates.sort_by_key(|c| c.subject);
-        let told = matching::tell(&space_id, &segments, &candidates, known, link, invitees).map_err(bad_vectors)?;
-        Ok((space_id, candidates, told))
+        Ok((space_id, candidates))
+    }
+
+    /// The one telling `speaker.match` and `speaker.roster.put` share: the segments admitted and every one told.
+    fn tell(&self, cx: &ActContext, space: &EmbeddingSpace, space_id: &Id, heard: &[SegmentHeard], candidates: &[Candidate], invitees: &[Id], carried: &Carried) -> Result<Vec<SegmentTold>, Refusal> {
+        let (known, link) = (self.known(cx)?, self.link(cx)?);
+        let segments = matching::admit_segments(heard, space.dimension as usize).map_err(bad_vectors)?;
+        matching::tell(space_id, &segments, candidates, known, link, invitees, carried).map_err(bad_vectors)
     }
 
     /// `speaker.match`: every segment told; no score in the answer.
     fn match_voices(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: MatchArgs = self.args(&verbs::MATCH, cx, input)?;
-        let (_, _, told) = self.tell(cx, view, args.purpose, &args.space, &args.segments, &args.invitees)?;
+        let (space_id, candidates) = self.candidates(cx, view, args.purpose, &args.space, &args.invitees)?;
+        let told = self.tell(cx, &args.space, &space_id, &args.segments, &candidates, &args.invitees, &Carried::default())?;
         Ok(Answer { output: encode(&Matched { segments: told }), ..Answer::default() })
     }
 
     /// `speaker.roster.put`: the segments told here, in the act that keeps the roster (old `vault.rs` computed the
-    /// evidence and wrote the roster in one act); an earlier segment stays only while its print is a candidate now.
+    /// evidence and wrote the roster in one act); an earlier segment stays only while its print is a candidate now,
+    /// and what the carried segments settle is handed to the telling.
     fn roster_put(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let args: RosterPutArgs = self.args(&verbs::ROSTER_PUT, cx, input)?;
         let key = roster::roster_key(&args.session);
         let prior_row = self.replaceable(view, cx, &key, &kinds::ROSTER)?;
         let prior = prior_row.as_ref().and_then(|r| r.read_in_form::<RosterRow>().ok());
-        let (space, candidates, told) = self.tell(cx, view, args.purpose, &args.space, &args.segments, &args.invitees)?;
+        let (space, candidates) = self.candidates(cx, view, args.purpose, &args.space, &args.invitees)?;
         let standing: BTreeSet<(Id, Id)> = candidates.iter().map(|c| (c.subject, c.generation)).collect();
-        let (row, departed) = roster::put(&args, told, space, prior.as_ref(), |subject, generation| standing.contains(&(*subject, *generation))).map_err(|why| Refusal::new(words::BAD_ROSTER, why))?;
+        let bad = |why: &'static str| Refusal::new(words::BAD_ROSTER, why);
+        let carried = roster::carried(&args, &space, prior.as_ref(), |subject, generation| standing.contains(&(*subject, *generation))).map_err(bad)?;
+        let told = self.tell(cx, &args.space, &space, &args.segments, &candidates, &args.invitees, &roster::settled(&carried))?;
+        let (row, departed) = roster::put(&args, told, space, prior.as_ref(), &carried).map_err(bad)?;
         let speakers: BTreeSet<&str> = row.segments.iter().map(|s| s.speaker_key.as_str()).collect();
         let mut out = RosterPut { session: args.session, revision: row.revision, speakers: u32::try_from(speakers.len()).unwrap_or(u32::MAX), departed };
         // Nothing to keep and no roster standing (old fix 1522: "departs no one, nothing is written"), or the
@@ -279,22 +288,27 @@ impl SpeakerBody {
         Ok(Answer { output: encode(&Ended { subject, relationship_ends: print.relationship_ends }), batch, ..Answer::default() })
     }
 
-    /// `speaker.expire`: every print whose keeping time ran out, deleted. Its own firing and a call by hand alike
-    /// delete only inside the place the act was judged at. A row that does not read is counted, not passed over.
+    /// `speaker.expire`: every print whose keeping time ran out, deleted. The job's own firing is judged for the
+    /// whole vault and expires the prints of every place; a call by hand is cut to the place it was judged at. A row
+    /// that does not read is counted, not passed over.
     pub(crate) fn expire(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let keep = self.int(cx, &keys::PRINT_KEEP_AFTER_END);
+        let every_place = cx.is_own_act_of(&PACK);
         let mut batch = Batch::new();
         let mut out = Expired { deleted: 0, unreadable: 0 };
         for (key, row) in view.scan(&kinds::PRINT, &[]) {
-            if row.kind != kinds::PRINT || !row.place.is_inside(&cx.place) {
+            if row.kind != kinds::PRINT || !(every_place || row.place.is_inside(&cx.place)) {
                 continue;
             }
             match row.read_in_form::<PrintRow>() {
                 Err(_) => out.unreadable += 1,
                 Ok(p) if print::expired(&p, keep, cx.at) => {
+                    // Read at its own key before the delete: the Gate takes a job's delete only of a row its view gave.
                     let key = RowKey::new(kinds::PRINT, key);
-                    batch = batch.expect(key.clone(), Expected::Version(row.version())).delete(key);
-                    out.deleted += 1;
+                    if let Some(read) = view.get(&key) {
+                        batch = batch.expect(key.clone(), Expected::Version(read.version())).delete(key);
+                        out.deleted += 1;
+                    }
                 }
                 Ok(_) => {}
             }

@@ -4,7 +4,7 @@
 
 use crate::forms::{Coverage, FirstEntry, RosterPutArgs, SegmentTold, ToldBy};
 use crate::kinds;
-use crate::matching::{MAX_INVITEES, session_key_holds};
+use crate::matching::{Carried, MAX_INVITEES, session_key_holds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -64,31 +64,72 @@ fn placements(segments: &[SegmentKept]) -> BTreeSet<(&str, Vec<u8>)> {
         .collect()
 }
 
-/// The roster a put leaves, and how many earlier segments left with the departed speakers. `told` is this run's
-/// segments as the put itself told them. `current(subject, generation)` says whether a print an EARLIER segment
-/// is told by is still the subject's print of that enrolment in this space for this purpose: one that is not
-/// leaves the roster. A partial run carries the speakers it did not hear; a run over the whole recording keeps
-/// only what it heard; a speaker named in `depart` is not carried (old fix 1522). An entry is kept once per
-/// speaker and container, under the revision it entered with.
-pub fn put(args: &RosterPutArgs, told: Vec<SegmentTold>, space: Id, prior: Option<&RosterRow>, current: impl Fn(&Id, &Id) -> bool) -> Result<(RosterRow, u32), &'static str> {
+/// The speaker keys a put departs, bounded.
+fn departing(args: &RosterPutArgs) -> Result<BTreeSet<&str>, &'static str> {
     if args.depart.len() > MAX_INVITEES || !args.depart.iter().all(|key| session_key_holds(key)) {
         return Err("a put departs at most 1,024 speakers, each by a speaker key that is non-empty, trimmed and at most 128 bytes");
     }
-    let depart: BTreeSet<&str> = args.depart.iter().map(String::as_str).collect();
+    Ok(args.depart.iter().map(String::as_str).collect())
+}
+
+/// A put that hears nothing: the old act of a session and a speaker key (`depart_voice_speaker`, fix 1522). It
+/// judges no print, no space and no purpose, so it drops the departed speakers and nothing else.
+fn departs_only(args: &RosterPutArgs) -> bool {
+    args.coverage == Coverage::Partial && args.segments.is_empty()
+}
+
+/// The earlier segments a put carries. A run over the whole recording carries none. A partial run carries the
+/// speakers it did not hear and does not depart, while `current(subject, generation)` says that the print an
+/// earlier segment is told by is still the subject's print of that enrolment in this space for this purpose
+/// (old fixes 10217, 10219). A partial run that hears a voice in another space than the roster's is refused: a
+/// telling in one space says nothing of segments told in another.
+pub fn carried<'a>(args: &RosterPutArgs, space: &Id, prior: Option<&'a RosterRow>, current: impl Fn(&Id, &Id) -> bool) -> Result<Vec<&'a SegmentKept>, &'static str> {
+    let depart = departing(args)?;
+    let Some(prior) = prior.filter(|_| args.coverage == Coverage::Partial) else { return Ok(Vec::new()) };
+    if departs_only(args) {
+        return Ok(prior.segments.iter().filter(|s| !depart.contains(s.speaker_key.as_str())).collect());
+    }
+    if prior.space != *space && !prior.segments.is_empty() {
+        return Err("a partial run is told in the roster's own space; a run over the whole recording changes the space");
+    }
+    let heard: BTreeSet<&str> = args.segments.iter().map(|s| s.speaker_key.as_str()).collect();
+    let ids: BTreeSet<&str> = args.segments.iter().map(|s| s.segment_id.as_str()).collect();
+    let holds = |s: &SegmentKept| match &s.told {
+        ToldBy::Print { subject, generation, .. } => current(subject, generation),
+        _ => true,
+    };
+    let stays = |s: &&SegmentKept| !heard.contains(s.speaker_key.as_str()) && !depart.contains(s.speaker_key.as_str()) && !ids.contains(s.segment_id.as_str()) && holds(s);
+    Ok(prior.segments.iter().filter(stays).collect())
+}
+
+/// What the carried segments settle for this run's telling: one invitee is one speaker across a roster's runs.
+pub fn settled(carried: &[&SegmentKept]) -> Carried {
+    let mut settled = Carried::default();
+    for segment in carried {
+        match &segment.told {
+            ToldBy::Print { subject: placed, .. } | ToldBy::Invitation { attendee: placed } => {
+                settled.placed.insert(*placed);
+            }
+            ToldBy::Unknown { cluster } => {
+                settled.unknown.insert(cluster.clone());
+            }
+        }
+    }
+    settled
+}
+
+/// The roster a put leaves, and how many earlier segments left with the departed speakers. `told` is this run's
+/// segments as the put itself told them; `carried` is what [`carried`] answered for the same put. A speaker named
+/// in `depart` is not carried (old fix 1522). An entry is kept once per speaker and container, under the revision
+/// it entered with.
+pub fn put(args: &RosterPutArgs, told: Vec<SegmentTold>, space: Id, prior: Option<&RosterRow>, carried: &[&SegmentKept]) -> Result<(RosterRow, u32), &'static str> {
+    let depart = departing(args)?;
     let mut segments: Vec<SegmentKept> =
         told.into_iter().map(|s| SegmentKept { segment_id: s.segment_id, speaker_key: s.speaker_key, start_ms: s.start_ms, end_ms: s.end_ms, told: s.told }).collect();
-    let earlier: &[SegmentKept] = prior.filter(|p| p.space == space).map_or(&[], |p| &p.segments);
-    let departed = earlier.iter().filter(|s| depart.contains(s.speaker_key.as_str())).count();
-    if args.coverage == Coverage::Partial {
-        let heard: BTreeSet<&str> = args.segments.iter().map(|s| s.speaker_key.as_str()).collect();
-        let ids: BTreeSet<&str> = args.segments.iter().map(|s| s.segment_id.as_str()).collect();
-        let holds = |s: &SegmentKept| match &s.told {
-            ToldBy::Print { subject, generation, .. } => current(subject, generation),
-            _ => true,
-        };
-        let stays = |s: &&SegmentKept| !heard.contains(s.speaker_key.as_str()) && !depart.contains(s.speaker_key.as_str()) && !ids.contains(s.segment_id.as_str()) && holds(s);
-        segments.extend(earlier.iter().filter(stays).cloned());
-    }
+    let departed = prior.map_or(0, |p| p.segments.iter().filter(|s| depart.contains(s.speaker_key.as_str())).count());
+    segments.extend(carried.iter().map(|s| (*s).clone()));
+    // A departure keeps the roster's own space: it told nothing in the space its call names.
+    let space = prior.filter(|_| departs_only(args)).map_or(space, |p| p.space);
     let revision = match prior {
         None => 1,
         Some(p) if placements(&p.segments) == placements(&segments) => p.revision,

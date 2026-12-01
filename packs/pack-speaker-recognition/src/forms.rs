@@ -168,7 +168,6 @@ pub enum ToldBy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentTold {
     pub segment_id: String,
-    pub label: String,
     pub speaker_key: String,
     pub start_ms: u64,
     pub end_ms: u64,

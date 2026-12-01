@@ -109,8 +109,9 @@ pub fn release_holds(release: &WrittenRelease, subject: &Id, enrolment: &Id) -> 
 
 /// Whether this enrolment waits for a written release: a third party's voice, at a place whose rule asks one
 /// (`speaker.enroll.release_asked`), with no release that holds. The owner's own voice is recorded only.
-/// CHOICE[SPKR-6]: such an enrolment is refused until the release is shown, where the old code stored the print
-/// and asked afterwards (`print_ask`, dropped). Nothing the caller says of the law lifts it.
+/// CHOICE[SPKR-6]: such an enrolment waits (it is answered `speaker.release_owed` and stores nothing) until the
+/// release is shown, where the old code stored the print and asked afterwards (`print_ask`, dropped). Nothing the
+/// caller says of the law lifts it. The release is the caller's statement of a document: no document is read.
 pub fn release_owed(asked: bool, release_holds: bool, third_party: bool) -> bool {
     third_party && asked && !release_holds
 }

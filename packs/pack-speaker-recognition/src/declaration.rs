@@ -25,6 +25,9 @@ pub const CLUSTER_LINK_DEFAULT: i64 = 700;
 /// Languages a print's samples must span to be calibrated (old `VOICE_CALIBRATION_MIN_LANGUAGES`).
 pub const CALIBRATION_MIN_LANGUAGES_DEFAULT: i64 = 2;
 
+/// Why a print is on one machine only.
+pub const PRINT_STAYS: &str = "a forgotten or expired print must not come back from another machine: until a delete travels, a print is enrolled, matched, forgotten and expired on the machine that holds it";
+
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
@@ -36,8 +39,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_PRINT_ROWS, guarded: false }, EffectDecl { name: EFFECT_ROSTER_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    // The job runs once per vault, on the home machine; a run whose lease ran out may be taken again.
-    d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::Setting(keys::EXPIRE_EVERY)).on_the_home_machine().may_be_taken_again()];
+    // A print stays on the machine that enrolled it, so every machine expires its own; a run whose lease ran out
+    // may be taken again.
+    d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::Setting(keys::EXPIRE_EVERY)).may_be_taken_again()];
     d.words = Words { purposes: vec![Name::new(crate::print::SPACE_PURPOSE.as_str()), Name::new(crate::print::ENROLMENT_PURPOSE.as_str())], receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The job's own power, and the core's read so that its view shows the prints it judges.
     d.grant_asked = GrantAsked { powers: [verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
@@ -47,9 +51,10 @@ pub fn declaration() -> Declaration {
 
 /// The two kinds, each a plain table of the pack's own.
 fn declared_kinds() -> Vec<KindDecl> {
-    // A print travels to the owner's machines. Who reads it, that it is in no share to another vault and that it is
-    // erased with its subject are open needs (G95, G107, G85): the kind declares none of them yet.
-    let print = KindDecl::new(kinds::PRINT, kinds::PRINT, Shape::Table);
+    // A print a person forgot must not come back: a plain delete does not travel yet, so the print stays on the
+    // machine that enrolled it and nothing of it is exchanged. Who reads it, the machines the owner names for it
+    // and its erase with its subject are open needs (G95, G107, G85): the kind declares none of them yet.
+    let print = KindDecl::new(kinds::PRINT, kinds::PRINT, Shape::Table).stays_on_one_machine(PRINT_STAYS);
     // A roster holds no vector and no score; it travels with the session it names.
     let roster = KindDecl::new(kinds::ROSTER, kinds::ROSTER, Shape::Table);
     vec![print, roster]
@@ -64,8 +69,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // first print is taken away again by `speaker.forget` (the caller's own) or `speaker.forget.other`.
         VerbDecl::write(verbs::ENROLL, form::ENROLL_ARGS, form::ENROLLED, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
         VerbDecl { answer_not_kept: true, ..VerbDecl::read(verbs::MATCH, form::MATCH_ARGS, form::MATCHED) },
-        // A put over the whole recording replaces the session's roster: putting the earlier run again undoes it.
-        VerbDecl::write(verbs::ROSTER_PUT, form::ROSTER_PUT_ARGS, form::ROSTER_PUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ROSTER_PUT }, &roster_rows),
+        // No way back is named: the roster keeps no vector and no verb reads its segments, so a second put brings
+        // the earlier roster back only for a caller who kept that run's vectors, and never a departure or a revision.
+        VerbDecl::write(verbs::ROSTER_PUT, form::ROSTER_PUT_ARGS, form::ROSTER_PUT, REVERSIBLE_WORK, Undo::Unstated, &roster_rows),
         VerbDecl::read(verbs::ROSTER_ENTERED, form::ENTERED_ARGS, form::ENTERED),
         // A deleted print is made again only from the person's voice: one way.
         VerbDecl::write(verbs::FORGET, form::FORGET_ARGS, form::FORGOTTEN, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
@@ -73,8 +79,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // of another subject is deleted by this second verb. It is in no role preset, so the Gate gives it to the
         // Owner alone until he gives it; it deletes an item for good, and is declared so.
         VerbDecl::write(verbs::FORGET_OTHER, form::FORGET_OTHER_ARGS, form::FORGOTTEN, DELETE_ITEMS, Undo::OneWay, &print_rows),
-        // The end is set again or cleared by the same verb.
-        VerbDecl::write(verbs::RELATIONSHIP_END, form::END_ARGS, form::ENDED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::RELATIONSHIP_END }, &print_rows),
+        // No way back is named: clearing the end also clears an end this act did not set, and once the keeping time
+        // ran out the print is gone and no call brings it back.
+        VerbDecl::write(verbs::RELATIONSHIP_END, form::END_ARGS, form::ENDED, REVERSIBLE_WORK, Undo::Unstated, &print_rows),
         VerbDecl::write(verbs::EXPIRE, form::EXPIRE_ARGS, form::EXPIRED, REVERSIBLE_WORK, Undo::OneWay, &print_rows),
     ]
 }
@@ -83,9 +90,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
 fn declared_keys() -> Vec<KeyDecl> {
     // Risky: the accepted page gives this switch to the Owner of a vault he hosts himself, and to nobody else.
     let needs_yes = KeyDecl::new(keys::ENROLL_NEEDS_YES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky();
-    // CHOICE[SPKR-6]: the rule row of the place. Today's rule is the default: a third party's voice waits for a
-    // written release. Nothing in a call's input lifts it.
-    let release = KeyDecl::new(keys::ENROLL_RELEASE_ASKED, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter);
+    // CHOICE[SPKR-6]: the rule row of the place. Today's behaviour is the default (old `enrollment_law.rs` asked
+    // nothing where no rule asks): with no row nothing waits; the Owner's row makes a third party's voice wait for
+    // a written release. Risky: it guards another person's voice data, so a member does not switch it off.
+    let release = KeyDecl::new(keys::ENROLL_RELEASE_ASKED, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).risky();
     // CHOICE[SPKR-3]: no default keeping time; with none set no print is dropped by a clock.
     let keep = KeyDecl::new(keys::PRINT_KEEP_AFTER_END, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
         .absent(AbsentEnd::Loosest, ValueType::Int);
