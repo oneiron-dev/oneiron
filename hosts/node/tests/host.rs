@@ -16,7 +16,7 @@ use core_rows::scope::Moment;
 use core_secret::Keystore;
 use host_node::outside::SharedPath;
 use host_node::{Host, Opening};
-use proofs_host::{Machine, frame, owner_call};
+use proofs_host::{Machine, frame, output_of, owner_call};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -33,7 +33,7 @@ fn another_machine() -> MachineId {
 
 /// The host's own program on `data` and `keys`, as a second process.
 fn program(data: &Path, keys: &Path, turns: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_host-node")).arg(data).arg(keys).arg(turns).output().expect("the host's program runs")
+    output_of(Command::new(env!("CARGO_BIN_EXE_host-node")).arg(data).arg(keys).arg(turns))
 }
 
 /// The promise: a vault is made in a folder, closed, opened again, and answers the same.

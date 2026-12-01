@@ -9,7 +9,17 @@
 //! of the connection to close. A test tells it to fail in three ways: [`Service::refuse_connections`],
 //! [`Mode::NeverAnswer`] and [`Mode::AnswerTooLate`], for every request from now on ([`Service::set`]) or for the
 //! next one alone ([`Service::set_for_next`]).
+//!
+//! The same service answers over TLS ([`Service::start_over_tls`]) with a certificate of a throw-away authority
+//! made at test time ([`Authority`]): no key and no certificate is a file, and none outlives the test. A test
+//! hands the host the authority's own certificate as one more trusted root, or does not, and gives the service a
+//! certificate for the destination's name, for another name, or one out of its time. A connection whose handshake
+//! does not end well is recorded by the raw bytes the client wrote ([`Service::heard_without_a_session`]), and a
+//! fourth way to fail is [`Mode::CloseInTheHandshake`].
 
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +97,66 @@ pub enum Mode {
     /// The request is taken and recorded and its route runs (what the far side does is done), but the answer is
     /// written only after the client gave up: the client never reads it.
     AnswerTooLate,
+    /// A service over TLS alone: the connection is taken, the client's first bytes are read, and the service
+    /// closes with no byte of its own, in the middle of the handshake. No request is read or recorded.
+    CloseInTheHandshake,
+}
+
+/// A throw-away certificate authority, made new by each test that asks for one and kept in memory alone.
+pub struct Authority {
+    issuer: Issuer<'static, KeyPair>,
+    root: Vec<u8>,
+}
+
+/// A certificate with its key, in memory: what a service over TLS shows a client.
+#[derive(Clone)]
+pub struct Certified {
+    certificate: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl Default for Authority {
+    fn default() -> Authority {
+        Authority::new()
+    }
+}
+
+impl Authority {
+    /// A new authority with a new key.
+    pub fn new() -> Authority {
+        let key = KeyPair::generate().expect("a new key");
+        let mut authority = CertificateParams::new(Vec::<String>::new()).expect("an authority names no host");
+        authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        authority.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::DigitalSignature];
+        authority.distinguished_name.push(DnType::CommonName, "the throw-away authority of one test");
+        let root = authority.self_signed(&key).expect("the authority signs its own certificate").der().to_vec();
+        Authority { issuer: Issuer::new(authority, key), root }
+    }
+
+    /// The authority's own certificate, in DER: what a test hands a host as one more trusted root.
+    pub fn root(&self) -> Vec<u8> {
+        self.root.clone()
+    }
+
+    /// A certificate for the host name `name` with a new key, signed by this authority and in its time.
+    pub fn certificate_for(&self, name: &str) -> Certified {
+        self.certified(name, false)
+    }
+
+    /// The same, out of its time: it was good for the year 2020 alone.
+    pub fn expired_certificate_for(&self, name: &str) -> Certified {
+        self.certified(name, true)
+    }
+
+    fn certified(&self, name: &str, expired: bool) -> Certified {
+        let key = KeyPair::generate().expect("a new key");
+        let mut certificate = CertificateParams::new(vec![name.to_string()]).expect("a host's name");
+        if expired {
+            (certificate.not_before, certificate.not_after) = (rcgen::date_time_ymd(2020, 1, 1), rcgen::date_time_ymd(2021, 1, 1));
+        }
+        let signed = certificate.signed_by(&key, &self.issuer).expect("the authority signs");
+        Certified { certificate: signed.der().to_vec(), key: key.serialize_der() }
+    }
 }
 
 struct Shared {
@@ -94,6 +164,9 @@ struct Shared {
     /// The mode in force, and the mode of the next request alone when a test set one.
     mode: Mutex<(Mode, Option<Mode>)>,
     closed: AtomicBool,
+    /// The raw bytes of each connection over TLS whose handshake did not end well. The service's thread holds
+    /// this from the moment it takes such a connection until it let it go.
+    without_a_session: Mutex<Vec<Vec<u8>>>,
 }
 
 /// The running service. Dropping it stops the thread and frees the port.
@@ -101,26 +174,45 @@ pub struct Service {
     address: SocketAddr,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    over_tls: bool,
 }
 
 impl Service {
-    /// Starts the service on a loopback port the system picks.
+    /// Starts the service on a loopback port the system picks. It answers in the clear.
     pub fn start(routes: Vec<Route>) -> Service {
+        Service::listen(routes, None)
+    }
+
+    /// Starts the service on a loopback port the system picks. It answers over TLS alone and shows `shows`.
+    pub fn start_over_tls(routes: Vec<Route>, shows: Certified) -> Service {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().expect("the provider's protocol versions");
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(shows.key));
+        let settings = builder.with_no_client_auth().with_single_cert(vec![CertificateDer::from(shows.certificate)], key).expect("the certificate and its key");
+        Service::listen(routes, Some(Arc::new(settings)))
+    }
+
+    fn listen(routes: Vec<Route>, tls: Option<Arc<ServerConfig>>) -> Service {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
         let address = listener.local_addr().expect("the port the system picked");
-        let shared = Arc::new(Shared { seen: Mutex::new(Vec::new()), mode: Mutex::new((Mode::Answer, None)), closed: AtomicBool::new(false) });
-        let theirs = shared.clone();
+        let shared = Arc::new(Shared { seen: Mutex::new(Vec::new()), mode: Mutex::new((Mode::Answer, None)), closed: AtomicBool::new(false), without_a_session: Mutex::new(Vec::new()) });
+        let (theirs, over_tls) = (shared.clone(), tls.is_some());
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if theirs.closed.load(Ordering::SeqCst) {
                     return;
                 }
-                if let Ok(stream) = stream {
-                    serve(stream, &routes, &theirs);
+                match (stream, &tls) {
+                    (Ok(mut stream), None) => {
+                        serve(&mut stream, &routes, &theirs);
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                    (Ok(stream), Some(settings)) => serve_over_tls(stream, settings, &routes, &theirs),
+                    (Err(_), _) => {}
                 }
             }
         });
-        Service { address, shared, thread: Some(thread) }
+        Service { address, shared, thread: Some(thread), over_tls }
     }
 
     /// Where the service listens: the address a test hands the host for a destination's name.
@@ -133,17 +225,34 @@ impl Service {
         self.shared.seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// The raw bytes, as they came off the socket, of every connection over TLS whose handshake did not end
+    /// well, in the order taken: what a client wrote to a far side it then refused, or that closed on it. A test
+    /// reads them to prove that no byte of a request and no login was written. It waits until the service let go
+    /// of the connection it is serving.
+    pub fn heard_without_a_session(&self) -> Vec<Vec<u8>> {
+        self.shared.without_a_session.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Sets how the requests taken from now on are treated.
     pub fn set(&self, mode: Mode) {
-        *self.shared.mode.lock().unwrap_or_else(PoisonError::into_inner) = (mode, None);
+        *self.shared.mode.lock().unwrap_or_else(PoisonError::into_inner) = (self.known(mode), None);
     }
 
     /// Sets how the next request alone is treated; the ones after it are treated as before.
     pub fn set_for_next(&self, mode: Mode) {
-        self.shared.mode.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(mode);
+        self.shared.mode.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(self.known(mode));
+    }
+
+    /// `mode`, when this service can fail that way: a service in the clear has no handshake to close in.
+    fn known(&self, mode: Mode) -> Mode {
+        assert!(self.over_tls || mode != Mode::CloseInTheHandshake, "a service in the clear has no handshake: start it over TLS");
+        mode
     }
 
     /// Stops listening: from now on a connection to [`Service::address`] is refused. What was seen stays readable.
+    /// The port is free again, and the system may hand it to another socket of this machine (another test's
+    /// service) before a test connects: a test whose promise is "a refused connection" leads its destination to
+    /// [`an_address_that_refuses`].
     pub fn refuse_connections(&mut self) {
         let Some(thread) = self.thread.take() else { return };
         self.shared.closed.store(true, Ordering::SeqCst);
@@ -159,36 +268,97 @@ impl Drop for Service {
     }
 }
 
+/// An address on this machine's loopback where a connection is refused: port 1, below the ports the system hands
+/// out, so that no test's service is ever given it. (A machine that runs a service on that port fails the test.)
+pub fn an_address_that_refuses() -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 1))
+}
+
+/// What a connection over TLS read off its socket, kept beside the socket.
+struct Recorded {
+    socket: TcpStream,
+    read: Vec<u8>,
+}
+
+impl Read for Recorded {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.socket.read(buffer)?;
+        self.read.extend_from_slice(&buffer[..n]);
+        Ok(n)
+    }
+}
+
+impl Write for Recorded {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.socket.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// One connection over TLS: the handshake, then one request as in the clear, then the session's close. A
+/// connection whose handshake does not end well is recorded by the bytes the client wrote, before it is let go.
+fn serve_over_tls(socket: TcpStream, settings: &Arc<ServerConfig>, routes: &[Route], shared: &Shared) {
+    let mut without_a_session = shared.without_a_session.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut socket = Recorded { socket, read: Vec::new() };
+    let closes = {
+        let mut mode = shared.mode.lock().unwrap_or_else(PoisonError::into_inner);
+        let closes = mode.1.unwrap_or(mode.0) == Mode::CloseInTheHandshake;
+        if closes {
+            mode.1 = None;
+        }
+        closes
+    };
+    let mut session = ServerConnection::new(settings.clone()).expect("the service's side of a session");
+    let mut ended_well = !closes;
+    if closes {
+        let _ = socket.read(&mut [0u8; 4096]);
+    }
+    while ended_well && session.is_handshaking() {
+        ended_well = session.complete_io(&mut socket).is_ok();
+    }
+    if !ended_well {
+        without_a_session.push(std::mem::take(&mut socket.read));
+        return;
+    }
+    drop(without_a_session);
+    let mut stream = StreamOwned::new(session, socket);
+    serve(&mut stream, routes, shared);
+    stream.conn.send_close_notify();
+    let _ = stream.conn.complete_io(&mut stream.sock);
+    let _ = stream.sock.socket.shutdown(Shutdown::Both);
+}
+
 /// One connection: one request in, at most one answer out.
-fn serve(mut stream: TcpStream, routes: &[Route], shared: &Shared) {
-    let Some(seen) = read_request(&mut stream) else { return };
+fn serve(stream: &mut (impl Read + Write), routes: &[Route], shared: &Shared) {
+    let Some(seen) = read_request(stream) else { return };
     shared.seen.lock().unwrap_or_else(PoisonError::into_inner).push(seen.clone());
     let mode = {
         let mut mode = shared.mode.lock().unwrap_or_else(PoisonError::into_inner);
         mode.1.take().unwrap_or(mode.0)
     };
     if mode == Mode::NeverAnswer {
-        return until_the_client_gives_up(&mut stream);
+        return until_the_client_gives_up(stream);
     }
     let answer = routes.iter().find(|r| r.takes(&seen)).map_or(Answer::new(404, ""), |r| (r.answer)(&seen));
     if mode == Mode::AnswerTooLate {
-        until_the_client_gives_up(&mut stream);
+        until_the_client_gives_up(stream);
     }
     let head = if answer.as_written { String::new() } else { format!("HTTP/1.1 {} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.status, answer.body.len()) };
     // A client that gave up took no byte of this; nothing to tell.
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&answer.body));
-    let _ = stream.shutdown(Shutdown::Both);
 }
 
 /// Waits, with no clock, until the client closes its side or the connection breaks.
-fn until_the_client_gives_up(stream: &mut TcpStream) {
+fn until_the_client_gives_up(stream: &mut impl Read) {
     let mut rest = [0u8; 64];
     while matches!(stream.read(&mut rest), Ok(n) if n > 0) {}
 }
 
 /// Reads one request: the head up to the empty line, then as many bytes of body as `Content-Length` says. `None`: the
 /// connection closed before a whole request came (the wake of [`Service::refuse_connections`] is one such).
-fn read_request(stream: &mut TcpStream) -> Option<Seen> {
+fn read_request(stream: &mut impl Read) -> Option<Seen> {
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {

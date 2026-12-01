@@ -30,7 +30,7 @@ use core_pack_api::rows::store::RowKey;
 use core_store::Store;
 use pack_notes::forms::{ArchiveArgs, ArchiveOutput, DigestArgs, DigestSeen, FindArgs, ListArgs, NoteFound, NoteSeen, PutArgs, PutOutput};
 use pack_notes::{JOB_DIGEST_COUNT, PACK, body, declaration, keys, kinds, verbs};
-use proofs_host::{Build, Vault, decode, holds};
+use proofs_host::{Build, Vault, decode, done, holds, refused_with_receipt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -50,21 +50,11 @@ fn vault_place() -> Place {
     core_vault::log::log_place()
 }
 
-fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
-    match answer {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("the act was not applied: {other:?}"),
-    }
-}
-
+/// The output of a call that must be done, read as its form.
 fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
-    decode(&done(answer).0)
-}
-
-fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
-        CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
-        other => panic!("the act was not refused: {other:?}"),
+        CallAnswer::Done { output, .. } => decode(&output),
+        other => panic!("the act was not applied: {other:?}"),
     }
 }
 
@@ -138,7 +128,7 @@ impl Host {
 
     /// `pack.install` with the pack's declaration; the Owner's person id kept from its receipt.
     fn install(&mut self) -> CatalogueAnswer {
-        let (output, receipt) = done(self.call_bytes(None, &core_pack::verbs::INSTALL, declaration().encode(), vault_place()));
+        let (output, receipt) = done(self.call_bytes(None, &core_pack::verbs::INSTALL, declaration().encode(), vault_place()), &core_pack::verbs::INSTALL);
         self.owner = receipt.actor.as_person();
         decode(&output)
     }
@@ -169,7 +159,7 @@ impl Host {
     }
 
     fn put_at(&mut self, who: Option<KeyHandle>, place: Place, text: &str) -> (PutOutput, Receipt) {
-        let (output, receipt) = done(self.call(who, &verbs::PUT, &PutArgs { text: text.into() }, place));
+        let (output, receipt) = done(self.call(who, &verbs::PUT, &PutArgs { text: text.into() }, place), &verbs::PUT);
         (decode(&output), receipt)
     }
 
@@ -236,7 +226,7 @@ fn texts(seen: &[NoteSeen]) -> Vec<&str> {
 fn the_packs_verbs_are_not_callable_before_it_is_installed() {
     let mut h = Host::open();
     for verb in [verbs::PUT, verbs::LIST, verbs::FIND, verbs::DIGEST_READ, JOB_DIGEST_COUNT] {
-        let (refusal, receipt) = refused(h.call(None, &verb, &ListArgs::default(), home()));
+        let (refusal, receipt) = refused_with_receipt(h.call(None, &verb, &ListArgs::default(), home()));
         assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "{verb}: {}", refusal.why);
         assert!(receipt.is_none(), "nothing is written for a verb that is not there");
     }
@@ -251,7 +241,7 @@ fn it_is_installed_with_the_cores_install_verb_and_its_verbs_run_once_the_owner_
     let row = installed.row.expect("the catalogue row after the install");
     assert_eq!(row.state, PackState::Candidate);
     assert_eq!(row.pin_in_force(), Some(declaration().pin()), "the pin of the declaration handed in");
-    let (refusal, receipt) = refused(h.call(None, &verbs::LIST, &ListArgs::default(), home()));
+    let (refusal, receipt) = refused_with_receipt(h.call(None, &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "a candidate's verbs are not in the table of verbs: {}", refusal.why);
     assert!(receipt.is_none());
     let lifted: CatalogueAnswer = done_as(h.by_name(&core_pack::verbs::LIFT_HOLD));
@@ -409,13 +399,13 @@ fn a_call_by_a_person_without_the_power_is_refused_with_grants_word() {
     h.install_and_make_active();
     let (ben, key) = h.let_in("Ben");
     let seq = h.gate().seq();
-    let (refusal, receipt) = refused(h.call(Some(key), &verbs::PUT, &PutArgs { text: "ben's note".into() }, home()));
+    let (refusal, receipt) = refused_with_receipt(h.call(Some(key), &verbs::PUT, &PutArgs { text: "ben's note".into() }, home()));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
     let receipt = receipt.expect("a refusal after the proof leaves its receipt");
     assert_eq!((receipt.actor, receipt.end, receipt.verb.clone()), (Holder::person(ben), ReceiptEnd::Refused, verbs::PUT));
     assert_eq!(h.gate().seq(), seq + 1, "one commit: the refusal's receipt alone");
     assert!(h.list(None, None).is_empty(), "no note was written");
-    let (refusal, _) = refused(h.call(Some(key), &verbs::LIST, &ListArgs::default(), home()));
+    let (refusal, _) = refused_with_receipt(h.call(Some(key), &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "a read needs its power too");
 }
 
@@ -438,7 +428,7 @@ fn the_setting_default_count_is_read_and_changed_through_the_cores_verbs_and_lis
     assert_eq!(h.list(None, None).len(), 3);
 
     let set = SlotValue { key: keys::DEFAULT_COUNT, place: SettingPlace::Vault, value: Value::Int(2) };
-    let (_, receipt) = done(h.call(None, &setting_verbs::SET, &set, home()));
+    let (_, receipt) = done(h.call(None, &setting_verbs::SET, &set, home()), &setting_verbs::SET);
     assert_eq!((receipt.verb.clone(), receipt.end), (setting_verbs::SET, ReceiptEnd::Applied));
     let read: ValueInForce = done_as(h.call(None, &setting_verbs::READ, &keys::DEFAULT_COUNT, home()));
     assert_eq!(read.value, Value::Int(2));
@@ -509,7 +499,7 @@ fn switched_off_its_verbs_are_gone_and_its_rows_are_still_there() {
     let off: CatalogueAnswer = done_as(h.by_name(&core_pack::verbs::SWITCH_OFF));
     assert_eq!(off.row.map(|r| r.state), Some(PackState::Off));
     for verb in [verbs::PUT, verbs::LIST, verbs::FIND, verbs::DIGEST_READ, JOB_DIGEST_COUNT] {
-        let (refusal, _) = refused(h.call(None, &verb, &ListArgs::default(), home()));
+        let (refusal, _) = refused_with_receipt(h.call(None, &verb, &ListArgs::default(), home()));
         assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "{verb}: {}", refusal.why);
     }
     let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
@@ -522,7 +512,7 @@ fn the_cores_own_search_finds_the_note_with_the_packs_body_switched_off() {
     let mut h = Host::open();
     h.install_and_make_active();
     let (put, _) = h.put(None, SEEDS);
-    done(h.by_name(&core_pack::verbs::SWITCH_OFF));
+    done(h.by_name(&core_pack::verbs::SWITCH_OFF), &core_pack::verbs::SWITCH_OFF);
     let hits = h.core_search("tomatoes");
     assert_eq!(hits.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), [core_pack_api::rows::memory::record_key(RecordId(put.note))]);
     assert_eq!(hits[0].row.kind, kinds::NOTE);
@@ -541,7 +531,7 @@ fn the_note_is_erased_by_the_cores_erase_with_the_pack_off_and_no_row_or_index_e
     h.install_and_make_active();
     let (put, _) = h.put(None, SEEDS);
     let key = core_pack_api::rows::memory::record_key(RecordId(put.note));
-    done(h.by_name(&core_pack::verbs::SWITCH_OFF));
+    done(h.by_name(&core_pack::verbs::SWITCH_OFF), &core_pack::verbs::SWITCH_OFF);
     let reports = h.erase_confirmed_by_the_owner(&key);
     let refusals: Vec<String> = reports.iter().flat_map(|r| r.refused.iter().map(|x| x.word.to_string())).collect();
     let report: Option<EraseReport> = done_as(h.call(None, &memory_verbs::READ_ERASE, &key, home()));
@@ -585,7 +575,7 @@ fn after_the_erase_no_row_of_the_vault_holds_the_notes_words() {
     assert_eq!(texts(&h.list(None, None)), [SEEDS]);
     let before = h.core_read_row(&key).expect("the note before the erase");
     assert!(holds(&before.row.body, b"tomatoes"), "the check below can see the words");
-    done(h.by_name(&core_pack::verbs::SWITCH_OFF));
+    done(h.by_name(&core_pack::verbs::SWITCH_OFF), &core_pack::verbs::SWITCH_OFF);
     h.erase_confirmed_by_the_owner(&key);
     let holding: Vec<String> = h
         .close_and_read_the_store()
@@ -610,6 +600,6 @@ fn removed_its_declaration_stays_while_rows_of_its_kinds_remain() {
     assert!(row.declaration(&declaration().content_hash()).is_ok(), "the declaration itself, not only its pin");
     let seen = h.core_read_row(&core_pack_api::rows::memory::record_key(RecordId(put.note))).expect("its row is still read through the core");
     assert_eq!(seen.row.kind, kinds::NOTE);
-    let (refusal, _) = refused(h.call(None, &verbs::LIST, &ListArgs::default(), home()));
+    let (refusal, _) = refused_with_receipt(h.call(None, &verbs::LIST, &ListArgs::default(), home()));
     assert_eq!(refusal.word, core_gate::words::NO_SUCH_VERB, "its verbs are gone");
 }

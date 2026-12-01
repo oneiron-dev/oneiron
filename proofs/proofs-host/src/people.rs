@@ -34,7 +34,7 @@ impl Vault {
         };
         // A change of keys is a guarded act: the Owner's own is held for his one confirm.
         let enrol = self.owner_answer(people_verbs::ENROL_KEY, &EnrolKeyArgs { person: invited.person, key: public, class: KeyClass::Device, possession: Some(possession) }, place);
-        self.done_or_confirmed(enrol);
+        self.done_or_confirmed(enrol, &people_verbs::ENROL_KEY);
         if let Some(reach) = member_at {
             self.give(Holder::person(invited.person), Some(roles::MEMBER), &[], Reach::At(reach));
         }

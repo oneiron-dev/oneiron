@@ -9,6 +9,7 @@ mod looked_up_by_the_pack;
 mod pack_port;
 mod renewal;
 mod said_back;
+mod tls;
 
 use super::{Machine, frame};
 use core_base::fingerprint::{Id, Purpose};
@@ -25,9 +26,9 @@ use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_setting::SettingPlace;
 use core_pack_api::FarAnswer;
 use core_pack_api::decls::setting::Value;
-use host_node::outside::{ACT_HEADER, Network, Reached};
+use host_node::outside::{ACT_HEADER, CERTIFICATE_REFUSED, NO_TLS_SESSION, Network, Reached};
 use host_node::{Host, Opening};
-use proofs_host::{Answer, Mode, Route, Service, holds, open, owner_answer, owner_call};
+use proofs_host::{Answer, Authority, Certified, Mode, Route, Service, an_address_that_refuses, holds, open, owner_answer_on_host, owner_call};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -48,8 +49,8 @@ const LARGEST_ANSWER: usize = 65_536;
 
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
-    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER };
+    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
     Opening { network, ..m.opening() }
 }
 
@@ -125,7 +126,7 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     host.close();
     assert_eq!(seen[0].header(ACT_HEADER).map(str::to_string), intents(&m).first().map(|intent| intent.key.sent_under().to_hex()), "the act's id travels");
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
-    assert!(m.a_stored_row_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
+    assert!(m.a_stored_body_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
     assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
     let mut host = open(reaching(&m, &service, None, ANSWERED));
     tick(&m, &mut host, 4_000);
@@ -178,13 +179,16 @@ fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
 }
 
 /// The promise "failed means no byte left": a refused connection, and a name the host is handed no address for,
-/// end the send as failed with the Gate's word, and nothing reaches the service.
+/// end the send as failed with the Gate's word, and nothing reaches the service. The refused connection is one to
+/// a loopback port no socket is ever handed: the port of a service that stopped listening can be handed to
+/// another test's service before this host connects, and the request then reaches that service.
 #[test]
 fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte_leaves() {
     let failed = core_gate::effect::words::SEND_FAILED;
-    let (m, mut service) = (Machine::new(), Service::start(sends()));
-    service.refuse_connections();
-    let mut host = open(reaching(&m, &service, None, ANSWERED));
+    let m = Machine::new();
+    let refusing = Reached { address: an_address_that_refuses(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
+    let mut host = open(Opening { network, ..m.opening() });
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);
     assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
@@ -200,7 +204,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
 /// An opening whose network leads one other name to the service, and the mail service's name nowhere.
 fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
     let mut opening = reaching(m, service, None, ANSWERED);
-    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false })].into();
+    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into();
     opening
 }
 
@@ -211,7 +215,7 @@ fn a_host_that_reaches_nothing_fills_no_leaving_port_and_a_use_is_refused_at_the
     let m = Machine::new();
     let mut host = open(m.opening());
     let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() } };
-    let CallAnswer::Refused { refusal, .. } = owner_answer(&mut host, "use", "secret.use", &args) else { panic!("the use is refused at the call") };
+    let CallAnswer::Refused { refusal, .. } = owner_answer_on_host(&mut host, "use", "secret.use", &args) else { panic!("the use is refused at the call") };
     assert_eq!(refusal.word, core_gate::words::NOT_AVAILABLE_HERE);
     host.close();
     assert!(kept_answers(&m).is_empty(), "no intent is written");

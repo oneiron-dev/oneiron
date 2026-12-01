@@ -1,9 +1,13 @@
 [package]
 name = "proofs-outside-service"
-description = "A deterministic HTTP/1.1 service on this machine's loopback, for tests: it answers from routes a test hands it as values, records every request it saw, and fails in the three ways a test needs. Test equipment: a dev-dependency only. Names no crate; the standard library alone."
+description = "A deterministic HTTP/1.1 service on this machine's loopback, for tests: it answers from routes a test hands it as values, records every request it saw, and fails in the ways a test needs; in the clear, or over TLS with a certificate of a throw-away authority made at test time. Test equipment: a dev-dependency only. Names no crate of the workspace."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [package.metadata.order]
 layer = "proof"
+
+[dependencies]
+rcgen = { workspace = true }
+rustls = { workspace = true }

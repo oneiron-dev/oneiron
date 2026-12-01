@@ -1,32 +1,55 @@
 //! The port through which a declared request leaves the vault's machines (the design, chapter 2, "Ports the core
 //! declares and works without"): ONE HTTP/1.1 request over a socket of the standard library for each send, and one
-//! for each look-up. No HTTP crate, no TLS, no async runtime. Every read is bounded by the two values of
-//! [`Network`] the opener hands in: a deadline for the whole request and a largest answer.
+//! for each look-up. No HTTP crate, no async runtime, no thread. Every read and write is bounded by the two values
+//! of [`Network`] the opener hands in: a deadline for the whole request and a largest answer.
 //!
-//! With no TLS, what this port sends leaves in the clear, a placed login and the value an issuer is handed with it:
-//! a request leaves for this machine's loopback only, unless the destination's row of the opener's table says
-//! [`Reached::leaves_in_the_clear_beyond_this_machine`].
+//! How a request leaves is said by the destination's row of the opener's table. A row that says
+//! [`Reached::over_tls`] (an `https` destination) leaves inside a TLS session and in no other way: the far side's
+//! certificate is checked against the trusted roots and against the destination's name BEFORE a byte of the
+//! request is written, a certificate that is refused fails the send with [`CERTIFICATE_REFUSED`], and nothing is
+//! sent again in the clear. The trusted roots are the ones built into the host (the crate `webpki-roots`: two
+//! hosts built from one commit trust the same roots) and [`Network::more_trusted_roots`]; nothing an opener hands
+//! in takes the check away. Whether a certificate is in its time is read from this machine's clock. Every request
+//! makes a session of its own (nothing of one session is kept for the next), with the one crypto provider `ring`.
+//! A row that does not say so leaves in the clear, a placed login and the value an issuer is handed with it: for
+//! this machine's loopback only, unless the row says [`Reached::leaves_in_the_clear_beyond_this_machine`].
 //!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
-//! status; `Failed` when no byte left (no address for the name, a destination beyond this machine whose row does
-//! not let a request leave in the clear, a request whose own headers name one this host or the broker writes, a
-//! request that is not one request, a refused connection); `Unknown` when bytes left and no whole answer came back
-//! (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the largest answer,
-//! one whose head names a length this host cannot hold, one in a transfer coding or in a content coding, and a
-//! body cut short). An answer that names no length ends where the far side closes.
+//! status; `Failed` when no byte of the request left (no address for the name, a destination beyond this machine
+//! whose row neither says TLS nor lets a request leave in the clear, a request whose own headers name one this
+//! host or the broker writes, a request that is not one request, a refused connection, a certificate that is
+//! refused, a TLS session that was not made: [`NO_TLS_SESSION`]); `Unknown` when bytes left and no whole answer
+//! came back (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the
+//! largest answer, one whose head names a length this host cannot hold, one in a transfer coding or in a content
+//! coding, and a body cut short). An answer that names no length ends where the far side closes; over TLS it ends
+//! where the far side closes its session, and a connection cut without that is a body cut short.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_pack_api::FarAnswer;
 use core_secret::broker::percent_encoded;
+use rustls::client::Resumption;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The header every send carries the act's id in, so that the far side can tell a repeat from a new request.
 pub const ACT_HEADER: &str = "Idempotency-Key";
+
+/// The word the why of a failed send starts with when the far side's certificate was refused: an authority this
+/// host does not trust, another name than the destination's, a certificate out of its time. No byte of the
+/// request left.
+pub const CERTIFICATE_REFUSED: &str = "outside.certificate_refused";
+
+/// The word the why of a failed send starts with when no TLS session was made for another reason: the far side
+/// closed or broke the handshake, the deadline ran out inside it, the destination's name is no name a
+/// certificate can be checked against, a root handed in at open is no certificate. No byte of the request left.
+pub const NO_TLS_SESSION: &str = "outside.no_tls_session";
 
 /// Where one destination's name leads on the network.
 #[derive(Clone, Debug)]
@@ -37,8 +60,13 @@ pub struct Reached {
     /// The look-up tells no status of the first answer: an answer found by a look-up is kept with the status 200.
     /// `None`: the service offers no look-up.
     pub look_up: Option<String>,
+    /// True, the row of an `https` destination: a request for this destination leaves inside a TLS session and in
+    /// no other way, after the far side's certificate was checked against the trusted roots and against the
+    /// destination's name. The address may be anywhere. False: the request leaves in the clear.
+    pub over_tls: bool,
     /// True: a request for this destination leaves in the clear for an address that is not this machine's
     /// loopback, with the login placed in it. False, the default of every row: such a request does not leave.
+    /// Not read for a row that says `over_tls`: that row never leaves in the clear.
     pub leaves_in_the_clear_beyond_this_machine: bool,
 }
 
@@ -51,12 +79,16 @@ pub struct Network {
     pub deadline: Duration,
     /// The most bytes of one answer (head and body) that are read.
     pub largest_answer: usize,
+    /// More authorities this host trusts for TLS beside the roots built into it, each ONE certificate in DER: a
+    /// private authority, a test's own. It adds roots and cannot take the check away: a row that says `over_tls`
+    /// is always checked against a root and against its name.
+    pub more_trusted_roots: Vec<Vec<u8>>,
 }
 
 impl Network {
     /// The network of a host that reaches no destination.
     pub fn reaching_nothing() -> Network {
-        Network { leads_to: BTreeMap::new(), deadline: Duration::ZERO, largest_answer: 0 }
+        Network { leads_to: BTreeMap::new(), deadline: Duration::ZERO, largest_answer: 0, more_trusted_roots: Vec::new() }
     }
 }
 
@@ -66,6 +98,81 @@ impl Network {
 /// again (this port then asks `GET <the table's look-up path><the act's id>` and reads the status).
 pub struct HttpPort {
     network: Network,
+    /// What every TLS session of this port is made with, read once at open. `Err`: a root handed in is no
+    /// certificate, and every send over TLS fails with this why.
+    tls: Result<Arc<ClientConfig>, String>,
+}
+
+/// What every TLS session is made with: the roots built in and the roots handed in, the one crypto provider, the
+/// far side's certificate always checked, and nothing of a session kept for the next one.
+fn tls_settings(more_trusted_roots: &[Vec<u8>]) -> Result<Arc<ClientConfig>, String> {
+    let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    for (n, root) in more_trusted_roots.iter().enumerate() {
+        roots.add(CertificateDer::from(root.as_slice())).map_err(|e| format!("{NO_TLS_SESSION}: the trusted root number {n} handed to this host at open is no certificate ({e})"))?;
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|e| format!("{NO_TLS_SESSION}: {e}"))?;
+    let mut settings = builder.with_root_certificates(roots).with_no_client_auth();
+    settings.resumption = Resumption::disabled();
+    Ok(Arc::new(settings))
+}
+
+/// A socket whose every read and write ends by `until`: the one place the deadline of a request is applied, for
+/// a request in the clear and for the handshake and the records of a TLS session alike.
+struct Bounded {
+    socket: TcpStream,
+    until: Instant,
+}
+
+/// The time left until `until`, when any is.
+fn left(until: Instant) -> Option<Duration> {
+    until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+}
+
+impl Bounded {
+    fn left(&self) -> std::io::Result<Duration> {
+        left(self.until).ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for Bounded {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.left()?))?;
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.left()?))?;
+        self.socket.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// What is wrong with a certificate, in this host's own words: the why of a failed send is kept in the vault, and
+/// nothing the far side wrote into its certificate enters it.
+fn refused_because(reason: &CertificateError) -> &'static str {
+    match reason {
+        // An authority that only bears a trusted authority's name is told by its signature.
+        CertificateError::UnknownIssuer | CertificateError::BadSignature => "no authority this host trusts signed it",
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => "it is not for the destination's name",
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } | CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => "it is out of its time by this machine's clock",
+        _ => "it is no certificate this host accepts",
+    }
+}
+
+/// Why the handshake of a TLS session with `destination` ended: the certificate's own word when the far side's
+/// certificate was refused, the other word for every other end (named by its kind alone).
+fn no_session(destination: &str, error: &std::io::Error) -> String {
+    match error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(reason)) => format!("{CERTIFICATE_REFUSED}: the certificate the destination {destination:?} showed is refused: {}; no byte of the request left, and a destination whose row says `over_tls` is never sent to in the clear", refused_because(reason)),
+        Some(rustls::Error::AlertReceived(alert)) => format!("{NO_TLS_SESSION}: the destination {destination:?} ended the handshake with the alert {alert:?}; no byte of the request left"),
+        Some(_) => format!("{NO_TLS_SESSION}: the handshake with the destination {destination:?} broke the rules of TLS; no byte of the request left"),
+        None => format!("{NO_TLS_SESSION}: no TLS session with the destination {destination:?} ({}); no byte of the request left", error.kind()),
+    }
 }
 
 /// How a request was lost.
@@ -87,17 +194,18 @@ fn a_header_written_for_it(wire: &WireRequest) -> Option<&str> {
 
 impl HttpPort {
     pub fn new(network: Network) -> HttpPort {
-        HttpPort { network }
+        HttpPort { tls: tls_settings(&network.more_trusted_roots), network }
     }
 
-    /// Where `destination` leads, when a request may leave for it: this machine's loopback, or an address beyond
-    /// it whose row says that a request leaves in the clear. The refusal names that field.
+    /// Where `destination` leads, when a request may leave for it: a row that says `over_tls`, this machine's
+    /// loopback, or an address beyond it whose row says that a request leaves in the clear. The refusal names
+    /// the two fields.
     fn reached(&self, destination: &str) -> Result<&Reached, String> {
         let reached = self.network.leads_to.get(destination).ok_or_else(|| format!("this host is handed no address for the destination {destination:?}"))?;
-        if reached.address.ip().is_loopback() || reached.leaves_in_the_clear_beyond_this_machine {
+        if reached.over_tls || reached.address.ip().is_loopback() || reached.leaves_in_the_clear_beyond_this_machine {
             return Ok(reached);
         }
-        Err(format!("the destination {destination:?} leads beyond this machine and this host's port has no TLS: a request, and a login placed in it, leaves in the clear only when the destination's row of the network table says `leaves_in_the_clear_beyond_this_machine`"))
+        Err(format!("the destination {destination:?} leads beyond this machine and its row of the network table does not say `over_tls`: a request, and a login placed in it, leaves in the clear only when the row says `leaves_in_the_clear_beyond_this_machine`"))
     }
 
     /// The send of `wire`: its own headers after the act's id, the header the login was placed in last.
@@ -111,33 +219,53 @@ impl HttpPort {
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
         let head = head_of(&wire.method, &wire.destination, &wire.path, &wire.query, &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        self.perform(reached.address, &head, &wire.payload)
+        self.perform(&wire.destination, reached, &head, &wire.payload)
     }
 
     /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
     /// placed as for the send, so that the far side knows who asks.
     fn look_up_wire(&self, act: Id, wire: &WireRequest) -> LookUp {
-        let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached.address, reached.look_up.as_ref()?)));
-        let Some((address, path)) = asked else { return LookUp::CannotTell };
+        let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached, reached.look_up.as_ref()?)));
+        let Some((reached, path)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
-        match self.perform(address, &head, &[]) {
+        match self.perform(&wire.destination, reached, &head, &[]) {
             Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
             Ok(answer) if answer.status == 404 => LookUp::NotThere,
             _ => LookUp::CannotTell,
         }
     }
 
-    /// One request and its whole answer, inside the deadline.
-    fn perform(&self, address: SocketAddr, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
+    /// One request and its whole answer, inside the deadline: in the clear, or inside a TLS session of its own
+    /// when the destination's row says so.
+    fn perform(&self, destination: &str, reached: &Reached, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         let until = Instant::now() + self.network.deadline;
-        let left = || until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero());
         let before = |why: String| Lost::BeforeAnyByte(why);
-        let mut stream = TcpStream::connect_timeout(&address, left().ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
+        // A session that cannot be made connects nowhere.
+        let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
+        let socket = TcpStream::connect_timeout(&reached.address, left(until).ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
             .map_err(|e| before(format!("no connection: {}", e.kind())))?;
+        let mut socket = Bounded { socket, until };
+        let Some(mut session) = session else { return self.exchange(&mut socket, head, payload) };
+        // The far side's certificate is checked inside the handshake. The request is handed to the session only
+        // after the handshake ended well: a refused certificate has seen no byte of it.
+        while session.is_handshaking() {
+            session.complete_io(&mut socket).map_err(|e| before(no_session(destination, &e)))?;
+        }
+        self.exchange(&mut rustls::Stream::new(&mut session, &mut socket), head, payload)
+    }
+
+    /// This host's side of a new TLS session with `destination`, whose certificate will be checked against that
+    /// name. Nothing is sent yet.
+    fn session(&self, destination: &str) -> Result<ClientConnection, String> {
+        let name = ServerName::try_from(destination.to_string()).map_err(|_| format!("{NO_TLS_SESSION}: the destination {destination:?} is no name a certificate can be checked against"))?;
+        ClientConnection::new(self.tls.clone()?, name).map_err(|e| format!("{NO_TLS_SESSION}: {e}"))
+    }
+
+    /// The request written to `stream` and its whole answer read from it.
+    fn exchange(&self, stream: &mut (impl Read + Write), head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
         // From the first write on nobody can tell how much the far side took.
         for mut rest in [head, payload] {
             while !rest.is_empty() {
-                stream.set_write_timeout(Some(left().ok_or(Lost::AfterBytesLeft)?)).map_err(|_| Lost::AfterBytesLeft)?;
                 let written = stream.write(rest).ok().filter(|n| *n > 0).ok_or(Lost::AfterBytesLeft)?;
                 rest = &rest[written..];
             }
@@ -159,9 +287,9 @@ impl HttpPort {
                     return Ok(FarAnswer { status, body: bytes[body_at..ends_at].to_vec() });
                 }
             }
-            stream.set_read_timeout(Some(left().ok_or(Lost::AfterBytesLeft)?)).map_err(|_| Lost::AfterBytesLeft)?;
             match stream.read(&mut chunk[..]) {
-                // The far side closed: an answer that named no length ends here, any other is cut short.
+                // The far side closed (over TLS: closed its session): an answer that named no length ends here,
+                // any other is cut short.
                 Ok(0) => {
                     return match head {
                         Some(AnswerHead { status, body_at, ends_at: None }) => Ok(FarAnswer { status, body: bytes.split_off(body_at) }),
@@ -289,8 +417,8 @@ mod tests {
 
     /// A port whose one destination leads to `address`.
     fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
-        let reached = Reached { address, look_up: Some("/sent/".to_string()), leaves_in_the_clear_beyond_this_machine: in_the_clear };
-        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024 })
+        let reached = Reached { address, look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
+        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new() })
     }
 
     /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.

@@ -18,7 +18,9 @@ core-replica = { workspace = true }
 core-rows = { workspace = true }
 core-secret = { workspace = true }
 getrandom = { workspace = true }
+rustls = { workspace = true }
 serde = { workspace = true }
+webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]

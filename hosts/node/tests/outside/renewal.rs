@@ -61,7 +61,7 @@ fn routes(far: &Arc<Far>) -> Vec<Route> {
 /// A host whose build carries the pack and whose network leads the mail service's and the issuer's name to the service.
 fn open_reaching_both(m: &Machine, service: &Service) -> Host {
     let mut opening = with_pack(reaching(m, service, None, ANSWERED), &Arc::new(AtomicUsize::new(0)));
-    opening.network.leads_to.insert(ISSUER.to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false });
+    opening.network.leads_to.insert(ISSUER.to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
     open(opening)
 }
 
@@ -101,7 +101,7 @@ fn a_forced_renewal_leaves_neither_value_in_a_row_in_the_bodys_answer_or_in_a_re
     assert!(answer.status == 200 && answer.body.starts_with(b"two new for ") && neither_value(&answer.body), "{:?}", String::from_utf8_lossy(&answer.body));
     assert!(neither_value(format!("{receipt:?}").as_bytes()), "the receipt holds a value: {receipt:?}");
     host.close();
-    assert!(m.a_stored_row_holds(b"two new for "), "the scan reads the rows: the pack kept the answer");
+    assert!(m.a_stored_body_holds(b"two new for "), "the scan reads the rows: the pack kept the answer");
     assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
@@ -205,7 +205,7 @@ fn a_short_lived_value_said_back_to_a_request_of_another_login_is_cut_out_of_the
     let answer = FarAnswer::read(&output).expect("the body read an answer in the contract's form");
     assert!(answer.body.starts_with(b"the other one is ") && neither_value(&answer.body), "{:?}", String::from_utf8_lossy(&answer.body));
     host.close();
-    assert!(m.a_stored_row_holds(b"the other one is "), "the scan reads the rows: the pack kept the answer");
+    assert!(m.a_stored_body_holds(b"the other one is "), "the scan reads the rows: the pack kept the answer");
     assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 

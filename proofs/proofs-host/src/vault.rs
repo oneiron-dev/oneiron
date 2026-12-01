@@ -1,15 +1,16 @@
 //! One machine with its vault opened through the base host, and the calls a test makes. Everything goes through
 //! `Host::open`, `call` and `tick`.
 
-use crate::{Machine, Service, decode, done, holds, open};
-use core_checkin::{ProofKind, Reply};
+use crate::{Authority, Machine, Service, decode, done, frame_of, holds, open};
+use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
 use core_gate::core_body::part_a::memory as memory_verbs;
-use core_gate::core_body::part_a::setting::SlotValue;
-use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, OpenAskSeen};
+use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
+use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange, OpenAskSeen};
+use core_gate::core_body::part_b::people as people_verbs;
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
-use core_gate::types::{CallAnswer, CallId, CallReq, Receipt};
+use core_gate::types::{CallAnswer, CallId, CallReq, Receipt, ReceiptEnd};
 use core_grant::fold::Give;
 use core_grant::{GrantKind, Reach};
 use core_pack_api::base::register::{Name, Refusal};
@@ -18,7 +19,7 @@ use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActInput, CompiledBody, Declaration};
-use core_people::Presented;
+use core_people::{PersonId, PersonKind, Presented};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use host_node::outside::{Network, NoPath, Reached, SharedPath};
@@ -56,7 +57,16 @@ impl Build {
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
     /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
-        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false });
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
+        self
+    }
+
+    /// The same for a stand-in service started over TLS: the destination's row says `over_tls`, and the host
+    /// trusts `authority` beside the roots built into it. The service's certificate is still checked against
+    /// that root and against `name`.
+    pub fn reaching_over_tls(mut self, name: &str, service: &Service, authority: &Authority) -> Build {
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false });
+        self.network.more_trusted_roots.push(authority.root());
         self
     }
 }
@@ -75,6 +85,8 @@ pub struct Vault {
     pub(crate) device: Arc<Mutex<Keystore>>,
     /// This machine's number among the machines of one test: it keeps the ids of their calls apart.
     pub(crate) number: u8,
+    /// True once this vault paired its second machine: one vault of a test pairs once.
+    pub(crate) paired: bool,
     calls: u64,
 }
 
@@ -85,7 +97,7 @@ impl Vault {
     }
 
     pub(crate) fn on(machine: Machine, build: Build, joining: bool, path: SharedPath, device: Arc<Mutex<Keystore>>, number: u8) -> Vault {
-        let mut vault = Vault { machine, build, joining, path, host: None, device, number, calls: 0 };
+        let mut vault = Vault { machine, build, joining, path, host: None, device, number, paired: false, calls: 0 };
         vault.reopen();
         vault
     }
@@ -142,9 +154,10 @@ impl Vault {
         self.call(None, verb, frame, place)
     }
 
-    /// One call of the Owner with the verb's arguments: the Gate's answer as it is.
+    /// One call of the Owner with the verb's arguments: the Gate's answer as it is. On a paired machine the key
+    /// that proves it is the machine's own, and a test reads better with [`Vault::as_this_machine`].
     pub fn owner_answer<T: Serialize>(&mut self, verb: Name, args: &T, place: Place) -> CallAnswer {
-        self.owner_frame(verb, ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }, place)
+        self.owner_frame(verb, frame_of(args), place)
     }
 
     /// A call of the Owner that is done: its output, read as its form.
@@ -154,13 +167,12 @@ impl Vault {
 
     /// One call of the person whose key is on the device: the Gate's answer as it is.
     pub fn call_as<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
-        self.call(Some(*key), verb, ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }, place)
+        self.call(Some(*key), verb, frame_of(args), place)
     }
 
     /// A call that is done, by the Owner (`None`) or a person on the device: its output, read as its form.
     pub fn done_by<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<KeyHandle>, verb: Name, args: &T, place: Place) -> O {
-        let frame = ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
-        decode(&done(self.call(who, verb.clone(), frame, place), &verb).0)
+        decode(&done(self.call(who, verb.clone(), frame_of(args), place), &verb).0)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -244,20 +256,39 @@ impl Vault {
         self.ticks(8)
     }
 
-    /// An act of the Owner's that is done at once, or held for his own confirm and then confirmed.
-    pub fn done_or_confirmed(&mut self, answer: CallAnswer) {
+    /// An act of the Owner's with `verb` that is done at once, or held for his own confirm and then confirmed:
+    /// the held act came back applied, once, in the ticks after the confirm.
+    pub fn done_or_confirmed(&mut self, answer: CallAnswer, verb: &Name) {
         match answer {
             CallAnswer::Done { .. } => {}
-            CallAnswer::Held { .. } => drop(self.confirm_the_one_open_ask()),
-            other => panic!("the Owner's act is done or held for his confirm: {other:?}"),
+            CallAnswer::Held { .. } => {
+                let receipts = self.confirm_the_one_open_ask();
+                assert_eq!(receipts.iter().filter(|r| &r.verb == verb && r.end == ReceiptEnd::Applied).count(), 1, "the held {verb} is applied once after the Owner's confirm: {receipts:?}");
+            }
+            other => panic!("the Owner's {verb} is done or held for his confirm: {other:?}"),
         }
+    }
+
+    /// The Owner's own id: the first person of the vault.
+    pub(crate) fn owner_person(&mut self) -> PersonId {
+        let people: Vec<(PersonId, PersonKind)> = self.owner(people_verbs::READ, &(), core_vault::log::log_place());
+        people[0].0
+    }
+
+    /// The Owner writes his row at the vault "reversible work never asks", for everyone, with the core's own
+    /// verb. It takes the place of the start an actor with no role has (a machine, another pack): "always ask".
+    pub fn never_ask_for_reversible_work(&mut self) {
+        let (about, whom, author) = (Subject::Class(classes::REVERSIBLE_WORK), Whom::Everyone, Author::PolicyHolder(self.owner_person()));
+        let row = ModeRow { id: mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: Mode::NeverAsk, author };
+        let written = self.owner_answer(checkin_verbs::WRITE_MODE_ROW, &ModeChange::Put(row), core_vault::log::log_place());
+        self.done_or_confirmed(written, &checkin_verbs::WRITE_MODE_ROW);
     }
 
     /// The Owner gives `holder` a Grant with the core's own verb: a role, powers by name, a reach.
     pub fn give(&mut self, holder: Holder, role: Option<Name>, powers: &[Name], reach: Reach) {
         let give = Give::new(holder, role, powers.iter().cloned().collect(), reach, GrantKind::Ordinary);
         let given = self.owner_answer(GIVE, &give, core_vault::log::log_place());
-        self.done_or_confirmed(given);
+        self.done_or_confirmed(given, &GIVE);
     }
 
     /// The Owner asks for the erase of one row at `place` with the core's own verb and confirms it (the ask his
@@ -265,8 +296,8 @@ impl Vault {
     pub fn erase_confirmed(&mut self, key: &RowKey, place: Place) {
         let before: Vec<_> = self.open_asks().into_iter().map(|ask| ask.ask).collect();
         let frame = ActInput { place: Some(place), args: postcard::to_allocvec(key).expect("plain data"), ..ActInput::default() };
-        let answer = self.owner_frame(memory_verbs::ERASE, frame, place);
-        assert!(matches!(answer, CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
+        let CallAnswer::Held { receipt, .. } = self.owner_frame(memory_verbs::ERASE, frame, place) else { panic!("an Owner's erase is held for his own confirm") };
+        assert_eq!((&receipt.verb, receipt.end), (&memory_verbs::ERASE, ReceiptEnd::Held), "the held receipt is the erase's");
         let asks = self.open_asks();
         let opened: Vec<&OpenAskSeen> = asks.iter().filter(|ask| !before.contains(&ask.ask)).collect();
         let [ask] = opened.as_slice() else { panic!("the erase opened one ask: {asks:?}") };
@@ -283,13 +314,13 @@ impl Vault {
     /// Gate's answer as it is.
     pub fn set(&mut self, who: Option<KeyHandle>, key: Name, value: SettingValue) -> CallAnswer {
         let slot = SlotValue { key, place: SettingPlace::Vault, value };
-        self.call(who, Name::new("setting.set"), ActInput { args: postcard::to_allocvec(&slot).expect("plain data"), ..ActInput::default() }, core_vault::log::log_place())
+        self.call(who, setting_verbs::SET, frame_of(&slot), core_vault::log::log_place())
     }
 
     /// The Owner switches on the normal Setting "keep what was sent": an intent then keeps its request and the far
     /// side's answer after its outcome is told (off, the default, it keeps the status alone).
     pub fn keep_what_was_sent(&mut self) {
-        done(self.set(None, KEEP_WHAT_WAS_SENT, SettingValue::Bool(true)), &Name::new("setting.set"));
+        done(self.set(None, KEEP_WHAT_WAS_SENT, SettingValue::Bool(true)), &setting_verbs::SET);
     }
 
     // -----------------------------------------------------------------------------------------

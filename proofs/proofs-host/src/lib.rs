@@ -19,7 +19,8 @@
 //! - [`calling_pack`]: a small pack whose one verb calls a verb it is given by name, so that a call "as another
 //!   pack" exists.
 //! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
-//!   [`Build::reaching`], which leads a destination's name to it.
+//!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
+//!   [`Build::reaching_over_tls`].
 //!
 //! Nothing here writes a row by hand, gives a Grant by hand or lifts a hold by hand: every step is a verb of the
 //! core's, called as the Owner, or a tick.
@@ -33,7 +34,7 @@ pub use host_node::outside::{Network, Reached};
 pub use host_node::{Host, Opening};
 pub use people::LetIn;
 pub use proofs_harness::recording::holds;
-pub use proofs_outside_service::{Answer, Mode, Route, Seen, Service};
+pub use proofs_outside_service::{Answer, Authority, Certified, Mode, Route, Seen, Service, an_address_that_refuses};
 pub use vault::{Build, Vault};
 
 use core_gate::open::FORMAT_STAMP;
@@ -47,8 +48,23 @@ use core_store::Store;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+/// Written while a process that a test started runs, read while a test opens a keystore or a vault. A started
+/// process holds, from its start until a moment after it runs its own program, a copy of every lock file the
+/// tests of this process have open: a keystore or a Store that a test closes inside that moment stays locked, and
+/// its next open is refused ("another process holds this keystore"). The system lets the starter go on before
+/// the copies are closed, so the lock is kept until the process has ended: an open that waits here starts after.
+static NO_STARTED_PROCESS_RUNS: RwLock<()> = RwLock::new(());
+
+/// Runs `program` to its end, as `Command::output` does; no test of this process opens a keystore or a vault
+/// before it has ended.
+pub fn output_of(program: &mut Command) -> Output {
+    let _it_runs = NO_STARTED_PROCESS_RUNS.write().unwrap_or_else(PoisonError::into_inner);
+    program.output().expect("the program runs")
+}
 
 /// A clock the test sets: the host reads its time from the value it is handed.
 pub struct SetClock(AtomicU64);
@@ -125,6 +141,7 @@ impl Machine {
     /// The Store of the CLOSED vault: its folder opened again with the machine's keystore (no verb shows every
     /// row). The host must be closed first: the folder has one writer.
     pub fn closed_store(&self) -> Store {
+        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
         let mut keystore = Keystore::open(&self.keys()).expect("the keystore opens again");
         let (_, key) = keystore.file_key_for_folder(&self.data()).expect("the Store's file key, found by the folder");
         Store::open(&self.data(), key, FORMAT_STAMP).expect("the Store opens again").0
@@ -136,32 +153,47 @@ impl Machine {
         self.closed_store().snapshot().raw_rows().map(|(key, row)| (key.clone(), row.clone())).collect()
     }
 
-    /// True when a row of the closed vault holds `value`, in its body or in its key.
+    /// True when a row of the closed vault holds `value`, in its body or in its key: for "no row holds the login".
     pub fn a_stored_row_holds(&self, value: &[u8]) -> bool {
         self.stored_rows().iter().any(|(key, row)| holds(&row.body, value) || holds(&key.key, value))
+    }
+
+    /// True when the BODY of a row of the closed vault holds `value`: for "the pack kept the answer", which a
+    /// row's key alone does not prove.
+    pub fn a_stored_body_holds(&self, value: &[u8]) -> bool {
+        self.stored_rows().iter().any(|(_, row)| holds(&row.body, value))
     }
 }
 
 /// Opens a vault with the base host; a refusal fails the test with its words.
 pub fn open(opening: Opening) -> Host {
+    let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
     Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
 }
 
 /// The frame of a call around a verb's own arguments.
 pub fn frame(args: Vec<u8>) -> Vec<u8> {
-    ActInput { args, ..ActInput::default() }.encode()
+    frame_of_bytes(args).encode()
 }
 
-/// One call of the Owner on a host a test holds itself, proved by the key this machine signs with, at the place
-/// of the vault's own rows: the Gate's answer as it is. `name` makes the call's id.
-pub fn owner_answer<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
-    let input = frame(postcard::to_allocvec(args).expect("plain data"));
-    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), input, core_vault::log::log_place()).expect("this machine keeps the Owner's key")
+fn frame_of_bytes(args: Vec<u8>) -> ActInput {
+    ActInput { args, ..ActInput::default() }
+}
+
+/// The one place a verb's arguments become the frame of a call.
+pub(crate) fn frame_of<T: Serialize>(args: &T) -> ActInput {
+    frame_of_bytes(postcard::to_allocvec(args).expect("plain data"))
+}
+
+/// One call of the Owner on a HOST A TEST HOLDS ITSELF (no [`Vault`]), proved by the key this machine signs with,
+/// at the place of the vault's own rows: the Gate's answer as it is. `name` makes the call's id.
+pub fn owner_answer_on_host<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
+    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), frame_of(args).encode(), core_vault::log::log_place()).expect("this machine keeps the Owner's key")
 }
 
 /// The same call, which must be done: its output and its receipt.
 pub fn owner_call<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> (Vec<u8>, Receipt) {
-    done(owner_answer(host, name, verb, args), &Name::new(verb))
+    done(owner_answer_on_host(host, name, verb, args), &Name::new(verb))
 }
 
 /// An output read as its form.
@@ -179,8 +211,13 @@ pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {
 
 /// The refusal of a call that must be refused.
 pub fn refused(answer: CallAnswer) -> Refusal {
+    refused_with_receipt(answer).0
+}
+
+/// The refusal of a call that must be refused, with the receipt the Gate wrote of it when it wrote one.
+pub fn refused_with_receipt(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
-        CallAnswer::Refused { refusal, .. } => refusal,
+        CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
         other => panic!("the call is refused: {other:?}"),
     }
 }
