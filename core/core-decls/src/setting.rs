@@ -1,10 +1,13 @@
-//! Setting's declared forms: a value, and the declaration of a key (the pack contract's handle D3).
+//! Setting's declared forms: a value, the declaration of a key (the pack contract's handle D3), the place a value
+//! sits at, and the input form of `setting.set` and the output form of `setting.read` (the packs' need TRAIN-N1).
 //!
 //! Owner: Setting (`core-setting`). Data and its own readers only. Whether a declaration holds together
-//! (`KeyDeclRules::check`), the table of keys in force, comparing two values and every read of a value in force
-//! are rules, and stay in `core-setting`.
+//! (`KeyDeclRules::check`), the table of keys in force, comparing two values, the key of a value's row and every
+//! read of a value in force are rules, and stay in `core-setting`.
 
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_rows::scope::{Axis, Location, Place};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -457,6 +460,120 @@ impl AcrossKeys {
 pub struct RuleAcrossKeys {
     pub name: Name,
     pub rule: AcrossKeys,
+}
+
+/// Where a value of a key sits (DESIGN.md 3.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SettingPlace {
+    Vault,
+    Project(Id),
+    Person(Id),
+    Machine(Id),
+    /// One item of a family of keys: a line, a machine's device (cards T28, T30). Its row sits at the level of the whole
+    /// vault and meets the vault's row as a machine's does.
+    Item(Id),
+    /// One row of a declared kind of the key's own pack (need G80: an account, a room), named by the id Setting's
+    /// `row_place` gives it. Its value is read only while the row stands. Added last, so the bytes of every older place stay.
+    Row(Id),
+    /// One person's own value at one such row. Added last.
+    PersonAtRow { row: Id, person: Id },
+}
+
+impl SettingPlace {
+    pub fn kind(&self) -> PlaceKind {
+        match self {
+            SettingPlace::Vault => PlaceKind::Vault,
+            SettingPlace::Project(_) => PlaceKind::Project,
+            SettingPlace::Person(_) => PlaceKind::Person,
+            SettingPlace::Machine(_) => PlaceKind::Machine,
+            SettingPlace::Item(_) => PlaceKind::Item,
+            SettingPlace::Row(_) => PlaceKind::Row,
+            SettingPlace::PersonAtRow { .. } => PlaceKind::PersonAtRow,
+        }
+    }
+    // CHOICE[T5]: the vault's row, a person's, a machine's, an item's and a value at a pack's row sit at `Location::Vault`, the one vault-level place; a project's inside a world.
+    /// Where the row sits: a project's row inside a world, every other row at the level of the whole vault.
+    pub fn location(&self, world: Id) -> Location {
+        match self {
+            SettingPlace::Project(p) => Location::At(Place { project: Axis::One(*p), ..Place::whole_world(world) }),
+            _ => Location::Vault,
+        }
+    }
+    /// The id of the place at a row (Setting's `row_place_id`) the value sits at; `None` for every other place.
+    pub fn row(&self) -> Option<Id> {
+        match self {
+            SettingPlace::Row(row) | SettingPlace::PersonAtRow { row, .. } => Some(*row),
+            _ => None,
+        }
+    }
+}
+
+/// The standing of a signed slot (step 3, 1.7; ARCH-0086 1.6 "Fold states").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotStanding {
+    /// No act on the slot yet (not a state of step 3's table: the start of every slot).
+    Empty,
+    /// Every head counts in full and every value is here.
+    Settled,
+    /// A head waits for a proof, a yes or a holder's tap; it changes nothing meanwhile.
+    Pending,
+    /// The log proves a head and this machine's own counting keeps it back: a safe move here.
+    Held,
+    /// Two acts that did not see each other, on a key with no order, give different values.
+    Conflict,
+    /// Not a standing of its own in step 3: a value that does not decode or does not fit its key.
+    Unreadable,
+}
+
+impl SlotStanding {
+    /// The worse of two standings, for a read that several rows take part in: a row in conflict or that cannot be read
+    /// is never hidden by a healthy one (SG-2).
+    pub fn worse(self, other: SlotStanding) -> SlotStanding {
+        let rank = |s: SlotStanding| s as u8;
+        if rank(other) > rank(self) { other } else { self }
+    }
+}
+
+/// What decided the value in force, so that a receipt can say "the default decided".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    Row(SettingPlace),
+    Default,
+    /// A row on the chain could not be read (`None`: the accepted default could not be read).
+    Unreadable(Option<SettingPlace>),
+    /// The accepted default is gone.
+    DefaultLost,
+    /// Two rows at the same distance on a key with no order disagree.
+    Conflict,
+    /// A rule across keys is broken, and this key reads the rule's repair (Setting's `values_under_rules`).
+    BrokenRule,
+}
+
+/// The input of `setting.set`: a value of a key at a place. A body sends it as the arguments of an input frame
+/// (`core_pack_api::ActInput::args`, encoded with `postcard`), also for a key ANOTHER pack declared.
+/// It can NOT set what the caller could not set by hand: the Gate asks the power `setting.set` of everyone the
+/// call travels under, Setting's own rule judges a risky key (the Owner, or a Grant of the Owner's that names
+/// the key) and the slot must be one of the place the act was made at. It can NOT name a row of a pack's kind
+/// by its key (that is `setting.set_at_row`), and the verb's answer (how Setting classified the change) is not
+/// named here: a body reads that the call is done, held or refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotValue {
+    pub key: Name,
+    pub place: SettingPlace,
+    pub value: Value,
+}
+
+/// The output of `setting.read`, whose input is the key alone (a `Name`): the value in force, with what decided it
+/// and the standing of the deciding row.
+/// It can NOT be read at a place the caller picks: the read walks from the place of the act, for the person the act
+/// is for, on this machine. It tells nothing of who set the value, and a value at a pack's row is not on this walk
+/// (`core_pack_api::CoreCalls::setting_at_row` reads the calling pack's own).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueInForce {
+    pub key: Name,
+    pub value: Value,
+    pub source: Source,
+    pub standing: SlotStanding,
 }
 
 #[cfg(test)]
