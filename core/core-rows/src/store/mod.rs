@@ -489,6 +489,8 @@ mod tests_second_reading;
 mod tests_personal_export;
 #[cfg(test)]
 mod tests_core_only_table;
+#[cfg(test)]
+mod tests_goes_with;
 
 #[cfg(test)]
 mod tests {
