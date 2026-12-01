@@ -146,7 +146,8 @@ pub struct PublicKey {
     bytes: [u8; 32],
 }
 
-codec::one_binary!(PublicKey, "a public key", PublicKey::to_stored, PublicKey::from_stored);
+// Read in pieces no further than its 33 bytes.
+codec::one_binary!(PublicKey, "a public key", PublicKey::to_stored, PublicKey::from_stored, |_: &[u8], _: usize| Some((0, 33)));
 
 impl PublicKey {
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -432,6 +433,10 @@ pub mod words {
     pub const SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE: Name = Name::new("secret.short_lived_value_repeats_a_kept_one");
     /// The key records handed to a seal are not one active record for each part of the list, of one recipient and purpose.
     pub const KEY_RECORDS_NOT_ONE_ACTIVE_SET: Name = Name::new("secret.key_records_not_one_active_set");
+    /// The bytes that would leave after every mark was written still held a known value: nothing of the answer is handed on.
+    pub const ANSWER_WITHHELD: Name = Name::new("secret.answer_withheld");
+    /// A value to keep holds the text of a mark that is written in place of a value; nothing was kept.
+    pub const VALUE_HOLDS_A_MARK: Name = Name::new("secret.value_holds_a_mark");
 }
 
 /// Every word of [`words`].
@@ -508,6 +513,8 @@ pub fn words() -> Vec<Name> {
         WRAPPING_HANDLE_OCCUPIED,
         DECLARED_CLASS_CONFLICTS,
         SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE,
+        ANSWER_WITHHELD,
+        VALUE_HOLDS_A_MARK,
     ]
 }
 

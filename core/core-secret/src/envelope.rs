@@ -180,7 +180,10 @@ fn judged_so_far(sealed: &[u8], judged: usize) -> Option<(usize, usize)> {
         return None;
     }
     let Some((len, frame)) = sealed.get(at..).and_then(|rest| rest.split_first_chunk::<4>()) else { return Some((judged, at + 4)) };
-    let end = at + 4 + u32::from_le_bytes(*len) as usize;
+    // A frame that says a length no part can have is refused before a byte of it is read: a part is a header, a
+    // ciphertext no longer than the leaf's largest plaintext, and a tag, which is far less than twice that plaintext.
+    let len = u32::from_le_bytes(*len) as usize;
+    let end = (at + 4).checked_add(len).filter(|_| len <= 2 * leaf_crypto::MAX_PLAINTEXT_LEN)?;
     if frame.is_empty() || sealed.len() < end {
         return (end > at + 4).then_some((judged, end));
     }
@@ -312,7 +315,8 @@ pub struct ReceivingKey {
     bytes: Vec<u8>,
 }
 
-crate::codec::one_binary!(ReceivingKey, "a machine's receiving key", ReceivingKey::as_bytes, ReceivingKey::from_bytes);
+// Read in pieces no further than the length the leaf gives the key.
+crate::codec::one_binary!(ReceivingKey, "a machine's receiving key", ReceivingKey::as_bytes, ReceivingKey::from_bytes, |_: &[u8], _: usize| Some((0, leaf_crypto::HYBRID_PUBLIC_KEY_LEN)));
 
 /// The purpose under which a receiving key's id is made.
 pub const PURPOSE_RECEIVING_KEY: Purpose = Purpose::new("secret.receiving_key");

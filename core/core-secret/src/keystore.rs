@@ -574,15 +574,35 @@ impl Keystore {
     /// cost is (length of text) x (number of distinct known lengths) keyed hashes, plus one pass
     /// over the pending deposits per call.
     pub fn mask_known_values(&self, text: &str) -> String {
-        String::from_utf8(self.mask_known(text.as_bytes(), &|at| text.is_char_boundary(at))).expect("whole characters were replaced by a handle's text")
+        String::from_utf8(self.mask_known_bytes(text.as_bytes())).expect("a mark is text and cuts no character of a text")
     }
 
     /// [`Keystore::mask_known_values`] for bytes that need not be text (an answer from outside): a kept value is
-    /// bytes, so every window of a known length is tried at EVERY byte, and a value that is no text is masked
-    /// where it stands, between text or between other bytes. It can NOT reach a value: it compares keyed
-    /// fingerprints, as the text door does, and gives back the bytes it was handed with handles in them.
+    /// bytes, so in bytes that are no text every window of a known length is tried at EVERY byte; in bytes that
+    /// are valid text no character is cut. Both doors end in the one final check of a release
+    /// (`broker::release_all`): where the bytes that would leave still hold a known value (one inside a
+    /// character, one a mark completed), they give `broker::WITHHELD` and no byte of what they were handed. It
+    /// can NOT reach a value: it compares keyed fingerprints and gives back bytes with handles in them.
     pub fn mask_known_bytes(&self, bytes: &[u8]) -> Vec<u8> {
-        self.mask_known(bytes, &|_| true)
+        crate::broker::released(Some(self), &[], bytes).unwrap_or_else(|_| crate::broker::withheld_bytes(Some(self), &[]))
+    }
+
+    /// The marks alone, with no check after them (`broker::released` owns it): each known value replaced by its
+    /// handle, at any byte of bytes that are no text and at whole characters of valid text.
+    pub(crate) fn with_known_masked(&self, bytes: &[u8]) -> Vec<u8> {
+        let text = std::str::from_utf8(bytes).ok();
+        self.mask_known(bytes, &|at| text.is_none_or(|text| text.is_char_boundary(at)))
+    }
+
+    /// True when the index of known values holds an entry.
+    pub(crate) fn knows_a_value(&self) -> bool {
+        !self.known.is_empty()
+    }
+
+    /// True when a value this keystore knows stands at any byte of `bytes`: the final check's question.
+    pub(crate) fn holds_known_bytes(&self, bytes: &[u8]) -> bool {
+        let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
+        lengths.iter().any(|&len| len > 0 && bytes.windows(len).any(|window| self.fingerprint(window).is_some_and(|fp| self.known.contains_key(&fp))))
     }
 
     /// The one body of the two doors: a window is tried only where `may_cut` allows both of its ends.

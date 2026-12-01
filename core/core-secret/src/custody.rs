@@ -259,7 +259,7 @@ pub struct Handle(pub SecretId);
 impl Handle {
     /// The text that stands in a write where the value stood.
     pub fn text(&self) -> String {
-        format!("[secret:{}]", self.0.id().short())
+        format!("{}{}]", crate::broker::HANDLE_MARK, self.0.id().short())
     }
 }
 
