@@ -77,7 +77,7 @@ pub struct Tables {
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
 /// (`core_decls::checkin::classes`); an effect, a port and a Setting key resolve where one declaration declares them;
 /// a power is a verb's name, or one of the core's powers of the role table.
-fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool) -> bool {
+fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool, kind: bool) -> bool {
     match table {
         NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
         NameTable::Effect => effect,
@@ -86,6 +86,8 @@ fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: boo
         NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name) || crate::hooks::verb_run_before(name).is_some(),
         NameTable::Port => port,
         NameTable::SettingKey => key,
+        NameTable::Verb => verb,
+        NameTable::Kind => kind,
     }
 }
 
@@ -98,6 +100,7 @@ impl NameTables for Tables {
             self.verbs.get(name).is_some(),
             self.ports.get(name).is_some(),
             self.keys.get(name).is_some(),
+            self.kinds.get(name).is_some(),
         )
     }
 }
@@ -164,7 +167,7 @@ impl Tables {
         let declares = |table: NameTable, name: &Name| {
             let own = |t: NameTable| newcomer.declares(t, name);
             let key = newcomer.keys.iter().any(|k| &k.name == name);
-            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Port), key)
+            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Port), key, own(NameTable::Kind))
         };
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
@@ -336,6 +339,9 @@ struct TablesBuilder {
     work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
+    /// The two references that may WAIT for a pack that is not here (`check_references`), each with its pack: the
+    /// verb a hook names exactly (used by the hook) and a kind a pack hears (used by the pack).
+    may_wait: Vec<(Name, NameUsed)>,
     /// Values for keys, checked against the table of keys at the end.
     values: Vec<(Name, Name, core_decls::setting::Value)>,
     /// The declarations taken, whose names are resolved at the end, when every declaration is in (card T15).
@@ -353,6 +359,7 @@ impl NameTables for TablesBuilder {
             self.verbs.contains_key(name),
             self.ports.contains_key(name),
             self.keys.contains_key(name),
+            self.kinds.contains_key(name),
         )
     }
 }
@@ -392,6 +399,7 @@ impl TablesBuilder {
             hears: BTreeMap::new(),
             work: BTreeMap::new(),
             references: Vec::new(),
+            may_wait: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
             presets_kept: BTreeMap::new(),
@@ -422,6 +430,7 @@ impl TablesBuilder {
             hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
             references: Vec::new(),
+            may_wait: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
             presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p)).cloned().collect())).collect(),
@@ -437,8 +446,10 @@ impl TablesBuilder {
     /// are not declared again (Setting's `check_pack_install` checked them).
     fn add_without_keys(&mut self, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
         self.add_inner(decl, false)?;
-        self.check_references()?;
-        self.resolve_names().map(|(waiting, _)| waiting)
+        let references_that_wait = self.check_references()?;
+        let (mut waiting, _) = self.resolve_names()?;
+        waiting.extend(references_that_wait);
+        Ok(waiting)
     }
 
     fn add_inner(&mut self, decl: &Declaration, with_keys: bool) -> Result<(), Refusal> {
@@ -548,7 +559,7 @@ impl TablesBuilder {
             if let HookAt::Before(s) | HookAt::After(s) = &h.at {
                 for p in &s.verbs {
                     if let VerbPattern::Exact(v) = p {
-                        self.references.push((owner.clone(), "hooked verb", v.clone()));
+                        self.may_wait.push((owner.clone(), NameUsed { table: NameTable::Verb, name: v.clone(), by: h.name.clone() }));
                     }
                 }
                 for key in &s.keys {
@@ -557,7 +568,7 @@ impl TablesBuilder {
             }
         }
         for k in &decl.hears {
-            self.references.push((owner.clone(), "heard kind", k.clone()));
+            self.may_wait.push((owner.clone(), NameUsed { table: NameTable::Kind, name: k.clone(), by: owner.clone() }));
         }
         if !decl.hears.is_empty() {
             self.hears.insert(owner.clone(), decl.hears.clone());
@@ -578,21 +589,29 @@ impl TablesBuilder {
     /// hears. The hook stays idle and the hearing tells nothing until a pack that declares the name is installed;
     /// the tables are built again then, and the hook and the hearing take up by the name alone. A name under the
     /// core's prefixes, the pack's own name or a pack of this build that nobody declares still stops the build.
-    fn check_references(&self) -> Result<(), Refusal> {
+    /// The answer: the references that wait, for the list the Owner is shown (`Tables::waiting`).
+    fn check_references(&self) -> Result<Vec<NameUsed>, Refusal> {
+        let mut waiting = Vec::new();
+        for (owner, used) in &self.may_wait {
+            let under = |p: &Name| used.name.is_under(p);
+            if self.holds(used.table, &used.name) {
+                continue;
+            }
+            if used.name == CORE || CORE_PREFIXES.iter().any(under) || self.owners.iter().any(under) {
+                let sort = if used.table == NameTable::Verb { "verb" } else { "kind" };
+                return Err(Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} names the {sort} {} (in {}), which nobody in this build declares", used.name, used.by)));
+            }
+            waiting.push(used.clone());
+        }
         for (owner, sort, name) in &self.references {
             let found = match *sort {
                 "effect" => self.effects.contains_key(name),
-                "verb" | "hooked verb" => self.verbs.contains_key(name),
-                "kind" | "heard kind" => self.kinds.contains_key(name),
+                "verb" => self.verbs.contains_key(name),
+                "kind" => self.kinds.contains_key(name),
                 "setting key" => self.keys.contains_key(name),
                 "port" => self.ports.contains_key(name),
                 _ => false,
             };
-            let under = |p: &Name| name.is_under(p);
-            let of_a_pack_not_here = !(name == &CORE || CORE_PREFIXES.iter().any(under) || self.owners.iter().any(under));
-            if !found && matches!(*sort, "hooked verb" | "heard kind") && of_a_pack_not_here {
-                continue;
-            }
             if !found {
                 return Err(Refusal::new(
                     words::UNKNOWN_REFERENCE,
@@ -614,7 +633,7 @@ impl TablesBuilder {
                 return Err(Refusal::new(words::KEY_AT_ROW_UNFIT, why));
             }
         }
-        Ok(())
+        Ok(waiting)
     }
 
     /// Card T15: every class, effect, power, port and Setting key a declaration names resolves in the table that owns
@@ -659,6 +678,8 @@ impl TablesBuilder {
         let names: Vec<&Name> = match table {
             NameTable::Effect => self.effects.keys().collect(),
             NameTable::Power => self.verbs.keys().chain(core_decls::grant::powers::CORE).collect(),
+            NameTable::Verb => self.verbs.keys().collect(),
+            NameTable::Kind => self.kinds.keys().collect(),
             NameTable::Port => self.ports.keys().collect(),
             NameTable::SettingKey => self.keys.keys().collect(),
             NameTable::CheckinClass => core_decls::checkin::classes::ALL.iter().collect(),
@@ -688,8 +709,9 @@ impl TablesBuilder {
     }
 
     fn close(self, supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
-        self.check_references()?;
-        let (waiting, core_powers_without_verb) = self.resolve_names()?;
+        let references_that_wait = self.check_references()?;
+        let (mut waiting, core_powers_without_verb) = self.resolve_names()?;
+        waiting.extend(references_that_wait);
         let role_presets = self.role_presets();
         fn register<T>(list: &'static str, map: BTreeMap<Name, (Name, T)>) -> Register<T> {
             let mut b = RegisterBuilder::new(list);

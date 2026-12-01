@@ -44,8 +44,15 @@ fn a_hook_on_a_verb_of_a_pack_that_is_not_in_the_build_waits_for_that_pack() {
     let waits = judge(HookAt::Before(on("courier.send")), &[run_before(&n("courier.send"))]);
     let tables = put_together(&core(), &[waits.clone()]).expect("the build is not refused");
     assert!(tables.hooks_on(&n("courier.send"), Phase::Before).any(|hook| hook.decl.name == n("judge.rule")), "the hook is in the table, by the verb's name");
+    assert_eq!(tables.waiting, vec![NameUsed { table: NameTable::Verb, name: n("courier.send"), by: n("judge.rule") }], "the build says which hook's verb waits");
     let alone = put_together(&core(), &[notes()]).expect("a build without the pack of hooks");
-    check_install(&alone, &waits).expect("and the install of the pack of hooks lands");
+    let told = check_install(&alone, &waits).expect("and the install of the pack of hooks lands");
+    assert_eq!(told, tables.waiting, "the install's answer names the same wait: the Owner is told");
+    // A kind a pack hears, of a pack that is not there, is answered the same way.
+    let mut hears = mail(Version::new(1, 0, 0));
+    hears.hears.push(n("notes.note"));
+    let told = put_together(&core(), &[hears]).expect("the hearing pack builds").waiting;
+    assert!(told.contains(&NameUsed { table: NameTable::Kind, name: n("notes.note"), by: n("mail") }), "the heard kind waits for its pack: {told:?}");
     let misspelt = judge(HookAt::Before(on("notes.nothing")), &[run_before(&n("notes.nothing"))]);
     refused_with(put_together(&core(), &[misspelt, notes()]), words::UNKNOWN_REFERENCE);
 }
