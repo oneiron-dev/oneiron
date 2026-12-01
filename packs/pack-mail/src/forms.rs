@@ -270,6 +270,8 @@ pub struct FetchOutput {
     pub landed: u32,
     pub already_here: u32,
     pub skipped: u32,
+    /// The accounts whose step the mail service refused, each with the word it ended in.
+    pub refused: Vec<(Id, Name)>,
 }
 
 /// `mail.archive.import`: bounded bytes of an mbox archive, as the host hands them, for one account.

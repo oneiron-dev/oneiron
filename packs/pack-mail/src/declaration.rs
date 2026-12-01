@@ -108,6 +108,7 @@ pub mod defaults {
     pub const MEGABYTES_A_DAY: i64 = 2_500;
     pub const UNITS_A_DAY: i64 = 6_480_000;
     pub const REST_AFTER_RATE_LIMIT_MS: i64 = 60_000;
+    pub const LIST_COUNT: i64 = 20;
     pub const PARSE_DEPTH: i64 = 32;
     pub const PARSE_PARTS: i64 = 1_024;
 }
@@ -135,6 +136,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PACE_MEGABYTES_A_DAY, MEGABYTES_A_DAY, CompareRule::NotComparable),
         int(keys::PACE_UNITS_A_DAY, UNITS_A_DAY, CompareRule::NotComparable),
         int(keys::PACE_REST_AFTER_RATE_LIMIT_MS, REST_AFTER_RATE_LIMIT_MS, CompareRule::NotComparable),
+        int(keys::LIST_DEFAULT_COUNT, LIST_COUNT, CompareRule::NotComparable).at(&own),
         KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
         off(keys::EXPORT_MEMBERS_MAILBOXES).risky(),
         off(keys::SEARCH_ORGANISATION_WIDE).risky(),

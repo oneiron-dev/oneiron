@@ -19,7 +19,7 @@ pub mod forms;
 pub mod parse;
 pub mod wire;
 
-pub use body::MailBody;
+pub use body::{MailBody, account_id};
 pub use declaration::declaration;
 
 use core_pack_api::base::register::Name;
@@ -128,6 +128,8 @@ pub mod keys {
     pub const PACE_UNITS_A_DAY: Name = Name::new("mail.pace.units_a_day");
     /// How long a copy rests after the service answers "too many requests".
     pub const PACE_REST_AFTER_RATE_LIMIT_MS: Name = Name::new("mail.pace.rest_after_rate_limit_ms");
+    /// How many threads or messages a read gives when the caller names no number.
+    pub const LIST_DEFAULT_COUNT: Name = Name::new("mail.list.default_count");
     /// The bounds of the parser (nesting depth, parts of one message).
     pub const PARSE_BOUNDS: Name = Name::new("mail.parse.bounds");
     /// Whether an Owner's whole-vault export carries the members' own mailboxes. Starts RISKY.
@@ -141,9 +143,13 @@ pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
     pub const ACCOUNT: Purpose = Purpose::new("mail.account");
     pub const OUTGOING: Purpose = Purpose::new("mail.outgoing");
+    /// The origin of a message's record: the account and the id its service (or its archive) names it by.
+    pub const MESSAGE: Purpose = Purpose::new("mail.message");
+    /// The origin of a draft revision's record: the outgoing message and the revision's number.
+    pub const DRAFT: Purpose = Purpose::new("mail.draft");
+    /// The fingerprint two copies of one message share: its RFC Message-ID and its words.
     pub const CONTENT: Purpose = Purpose::new("mail.content");
-    pub const ARCHIVE: Purpose = Purpose::new("mail.archive");
-    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, CONTENT, ARCHIVE];
+    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, MESSAGE, DRAFT, CONTENT];
 }
 
 /// The words a receipt of its verbs can end in, and the words a refusal can end in.
@@ -169,8 +175,6 @@ pub mod words {
     /// The outgoing message is not in a state the verb acts on (a sent one is not sent again).
     pub const WRONG_STATE: Name = Name::new("mail.wrong_state");
     pub const NO_RECIPIENT: Name = Name::new("mail.no_recipient");
-    /// The frame's recipients are not the draft's.
-    pub const RECIPIENTS_DIFFER: Name = Name::new("mail.recipients_differ");
     /// A message's bytes do not read as mail.
     pub const MESSAGE_UNREADABLE: Name = Name::new("mail.message_unreadable");
     /// The mail service's answer does not read as its declared form.
@@ -185,7 +189,7 @@ pub mod words {
     pub const WIRE_NOT_CARRIED: Name = Name::new("mail.wire_not_carried");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, ACCOUNT_EXISTS, NOT_CONNECTED, BAD_ADDRESS, NO_SUCH_OUTGOING,
-        NOT_THE_CURRENT_REVISION, WRONG_STATE, NO_RECIPIENT, RECIPIENTS_DIFFER, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
+        NOT_THE_CURRENT_REVISION, WRONG_STATE, NO_RECIPIENT, MESSAGE_UNREADABLE, ANSWER_UNREADABLE,
         LOGIN_REFUSED, ANCHOR_TOO_OLD, RATE_LIMITED, WIRE_NOT_CARRIED,
     ];
 }

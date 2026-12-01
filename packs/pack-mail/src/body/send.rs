@@ -1,30 +1,151 @@
-//! Draft, send and the outcome of a send: a draft is a record for each revision; a send names its recipients in
-//! the frame, is bound to its envelope and leaves as an effect outside; its outcome is heard at the entry only the
-//! core calls.
+//! Draft, send and the outcome of a send.
+//!
+//! A draft is a record for each revision, so an approval covers exact words. A send names its recipients in the
+//! frame, is bound to its envelope (the outgoing row at the version that was approved, every recipient, the
+//! account's login, the attachments) and leaves as an effect outside: nothing is sent while the body runs. The
+//! outcome is heard at the entry only the core calls, which proposes the outgoing row's settlement. A send whose
+//! outcome nobody could confirm is not sent again by the pack: the Gate looks it up, and after that a person decides.
 
-use super::{MailBody, not_built};
-use crate::forms::{DraftArgs, OutgoingRef, SendArgs};
-use crate::verbs;
+use super::{MailBody, account_row, done, outgoing_key, with_login, write_context};
+use crate::forms::{DraftArgs, DraftOutput, DraftView, OutgoingRef, OutgoingRow, OutgoingState, SendArgs, SendOutput};
+use crate::parse::{self, DraftToRender, ParsedMessage};
+use crate::wire::gmail;
+use crate::{kinds, ports, purposes, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CoreCalls, OutcomeTold, Recipient};
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriterClass, record_key};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, FarAnswer, OutcomeTold, OutsideOutcome, PortCall, Recipient};
+use std::collections::BTreeMap;
 
-pub(super) fn draft_put(_body: &MailBody, _cx: &ActContext, _view: &dyn View, _core: &dyn CoreCalls, _args: DraftArgs) -> Result<Answer, Refusal> {
-    Err(not_built(&verbs::DRAFT_PUT))
+/// The outgoing row inside the call's place; a row out of reach is answered exactly as one that is not there.
+fn outgoing(cx: &ActContext, view: &dyn View, id: Id) -> Result<(Row, OutgoingRow), Refusal> {
+    let row = view.get(&outgoing_key(id)).filter(|row| row.kind == kinds::OUTGOING && row.place.is_inside(&cx.place));
+    row.and_then(|row| row.read::<OutgoingRow>().map(|read| (row, read))).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "no outgoing message with that id is shown here"))
 }
 
-pub(super) fn draft_read(_cx: &ActContext, _view: &dyn View, _core: &dyn CoreCalls, _args: OutgoingRef) -> Result<Answer, Refusal> {
-    Err(not_built(&verbs::DRAFT_READ))
+fn record_of(view: &dyn View, core: &dyn CoreCalls, record: Id) -> Option<RecordBody> {
+    core.memory().read_row(view, &record_key(RecordId(record)))?.read()
 }
 
-pub(super) fn draft_discard(_cx: &ActContext, _view: &dyn View, _core: &dyn CoreCalls, _args: OutgoingRef) -> Result<Answer, Refusal> {
-    Err(not_built(&verbs::DRAFT_DISCARD))
+/// `mail.draft.put`: a new outgoing message, or the next revision of one that has not left. Each revision is a
+/// record of its own. A reply with no recipient named goes to whom the answered message says a reply goes.
+pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
+    let (_, account) = account_row(view, args.account)?;
+    let id = args.outgoing.unwrap_or_else(|| Id::of(purposes::OUTGOING, &[&cx.act.to_stored()]));
+    let (expected, revision) = match args.outgoing {
+        None => (Expected::Absent, 1),
+        Some(id) => {
+            let (stored, old) = outgoing(cx, view, id)?;
+            if !matches!(old.state, OutgoingState::Drafted | OutgoingState::Discarded) {
+                return Err(Refusal::new(words::WRONG_STATE, "this outgoing message has left: it takes no new revision"));
+            }
+            (Expected::Version(stored.version()), old.revision + 1)
+        }
+    };
+    let mut recipients = Vec::new();
+    for recipient in &args.recipients {
+        let address = parse::normal_address(&recipient.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "a recipient's address does not read as a mail address"))?;
+        recipients.push(Recipient { role: recipient.role, address });
+    }
+    if let (true, Some(answered)) = (recipients.is_empty(), args.answers.and_then(|record| record_of(view, core, record))) {
+        let list = |name: &str| answered.fields.get(name).map(|v| v.split(' ').map(str::to_string).collect()).unwrap_or_default();
+        let message = ParsedMessage { from: list("from"), reply_to: list("reply_to"), to: list("to"), cc: list("cc"), ..ParsedMessage::default() };
+        recipients = parse::reply_recipients(&message, &[account.address.clone()], false);
+    }
+    let fields = BTreeMap::from([("subject".to_string(), args.subject), ("revision".to_string(), revision.to_string())]);
+    let origin = Id::of(purposes::DRAFT, &[&id.to_stored(), &revision.to_be_bytes()]).to_stored().to_vec();
+    let new = NewRecord { place: cx.place, text: args.text, fields, source: Source::Generated, level: level::PRIVATE, written_from: Vec::new(), origin };
+    let (RecordId(draft), put) = core.memory().put_record(view, body.kind(&kinds::DRAFT), &write_context(cx, WriterClass::Agent), new)?;
+    let row = OutgoingRow { account: args.account, revision, draft, recipients, answers: args.answers, state: OutgoingState::Drafted, sent_under: None, message_id: None, provider_id: None, provider_thread: None, failed_with: None, settled_at: None };
+    let key = outgoing_key(id);
+    done(&DraftOutput { outgoing: id, revision }, put.expect(key.clone(), expected).put(Draft::of(key, kinds::OUTGOING, cx.place, &row)))
 }
 
-pub(super) fn send(_cx: &ActContext, _view: &dyn View, _core: &dyn CoreCalls, _args: SendArgs, _recipients: &[Recipient]) -> Result<Answer, Refusal> {
-    Err(not_built(&verbs::MESSAGE_SEND))
+fn view_of(view: &dyn View, core: &dyn CoreCalls, id: Id, stored: &Row, row: &OutgoingRow) -> Result<DraftView, Refusal> {
+    let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
+    let subject = draft.fields.get("subject").cloned().unwrap_or_default();
+    Ok(DraftView { outgoing: id, version: stored.version(), revision: row.revision, state: row.state, recipients: row.recipients.clone(), subject, text: draft.text, message_id: row.message_id.clone(), provider_id: row.provider_id.clone() })
 }
 
-pub(super) fn outcome(_cx: &ActContext, _view: &dyn View, _told: OutcomeTold) -> Result<Answer, Refusal> {
-    Err(not_built(&verbs::MESSAGE_OUTCOME))
+/// `mail.draft.read`: the outgoing message as it stands, with the version of its row that a send names.
+pub(super) fn draft_read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
+    let (stored, row) = outgoing(cx, view, args.outgoing)?;
+    done(&view_of(view, core, args.outgoing, &stored, &row)?, Batch::new())
+}
+
+/// `mail.draft.discard`: a draft that has not left is set aside; `mail.draft.put` takes it up again.
+pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OutgoingRef) -> Result<Answer, Refusal> {
+    let (stored, mut row) = outgoing(cx, view, args.outgoing)?;
+    if row.state != OutgoingState::Drafted {
+        return Err(Refusal::new(words::WRONG_STATE, "only a draft that has not left is discarded"));
+    }
+    let seen = view_of(view, core, args.outgoing, &stored, &row)?;
+    row.state = OutgoingState::Discarded;
+    let key = outgoing_key(args.outgoing);
+    done(&DraftView { state: row.state, ..seen }, Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, stored.place, &row)))
+}
+
+/// `mail.message.send`: the current revision leaves to the outgoing row's recipients, from its account. The
+/// Message-ID is made from the act's id, so the same act always carries the same one and the far side can be asked
+/// for it. The envelope names the row's version that was approved (the caller's, never the version found now): the
+/// Gate refuses a row that changed since, at admission and again before the request leaves.
+pub(super) fn send(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
+    let (stored, mut row) = outgoing(cx, view, args.outgoing)?;
+    if row.state != OutgoingState::Drafted {
+        return Err(Refusal::new(words::WRONG_STATE, "this outgoing message is not a draft: a message that left is not sent again"));
+    }
+    if row.recipients.is_empty() {
+        return Err(Refusal::new(words::NO_RECIPIENT, "the draft names no recipient"));
+    }
+    let (_, account) = account_row(view, row.account)?;
+    if !account.connected {
+        return Err(Refusal::new(words::NOT_CONNECTED, "the account this message leaves from is not connected"));
+    }
+    let draft = record_of(view, core, row.draft).ok_or_else(|| Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here"))?;
+    let answered = row.answers.and_then(|record| record_of(view, core, record));
+    let field = |name: &str| answered.as_ref().and_then(|a| a.fields.get(name)).cloned();
+    let in_reply_to = field("message_id");
+    let references: Vec<String> = field("references").iter().flat_map(|r| r.split(' ')).map(str::to_string).chain(in_reply_to.clone()).collect();
+    let thread = field("thread").and_then(|key| key.strip_prefix("service:").map(str::to_string));
+    let message_id = format!("{}@{}", cx.act.to_hex(), account.address.rsplit('@').next().unwrap_or_default());
+    let subject = draft.fields.get("subject").map(String::as_str).unwrap_or_default();
+    let render = DraftToRender { from: &account.address, recipients: &row.recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &references, at: cx.at };
+    let raw = parse::draft_bytes(&render).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
+    let key = outgoing_key(args.outgoing);
+    let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients: row.recipients.clone(), account: account.login, attachments: Vec::new() };
+    let request = with_login(gmail::send(&raw, thread.as_deref()), row.account, &account);
+    let journalled = core.call_port(&PortCall { port: ports::SERVICE, operation: ports::SEND }, &request.encode(), Some(&envelope)).journalled()?;
+    row.state = OutgoingState::Sending;
+    row.sent_under = Some((journalled.act, journalled.number));
+    row.message_id = Some(message_id.clone());
+    done(&SendOutput { outgoing: args.outgoing, message_id }, Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, stored.place, &row)))
+}
+
+/// `mail.message.outcome`: the core tells how a send ended; the entry proposes the outgoing row's settlement and
+/// keeps what mail needs later of the far side's answer (its id of the message and of the thread). An outcome
+/// nobody could confirm settles the row as "not confirmed": the pack never sends it again.
+pub(super) fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
+    let sending = view.scan(&kinds::TABLE_OUTGOING, b"").into_iter().find_map(|(key, stored)| {
+        let row = stored.read::<OutgoingRow>().filter(|row| row.sent_under == Some((told.act, told.request)))?;
+        Some((Id::from_stored(&key)?, stored, row))
+    });
+    let Some((id, stored, mut row)) = sending else { return Ok(Answer::default()) };
+    if row.state != OutgoingState::Sending {
+        return Ok(Answer::default());
+    }
+    match told.outcome {
+        OutsideOutcome::Sent { answer } => {
+            let sent = FarAnswer::read(&answer).and_then(|answer| gmail::read_sent(&answer));
+            row.state = OutgoingState::Sent;
+            row.provider_thread = sent.as_ref().and_then(|sent| sent.thread.clone());
+            row.provider_id = sent.map(|sent| sent.id);
+        }
+        OutsideOutcome::Failed { word } => (row.state, row.failed_with) = (OutgoingState::Failed, Some(word)),
+        OutsideOutcome::NotConfirmed => row.state = OutgoingState::NotConfirmed,
+    }
+    row.settled_at = Some(cx.at);
+    let key = outgoing_key(id);
+    Ok(Answer { batch: Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(Draft::of(key, kinds::OUTGOING, stored.place, &row)), ..Answer::default() })
 }

@@ -1,16 +1,35 @@
 // PORTED FROM crates/oneiron/src/mail_pack/gmail.rs @ fc850abbb26
-//! The Gmail wire: the requests the pack makes of Gmail's REST interface and the reading of its answers. Pure.
-//! The shapes are the old wire's (`crates/oneiron/src/mail_pack/gmail.rs` for the profile, the listing, the
-//! message and the history; `crates/oneiron/src/channel_identity_provider/gmail/http.rs` for the send and the
-//! search of a sent message by its Message-ID).
+//! The Gmail wire: the requests the pack makes of Gmail's REST interface and the reading of its answers. Pure:
+//! values in, values out. The shapes are the old wire's: `crates/oneiron/src/mail_pack/gmail.rs` for the profile,
+//! the listing, the message and the history; `crates/oneiron/src/channel_identity_provider/gmail/http.rs` for the
+//! send and the search of a sent message by its Message-ID.
+//!
+//! A request built here names no login: the body adds the handle of the account's kept login when it calls the
+//! port, and the broker places the value.
 
-use core_pack_api::RequestFrame;
+use crate::parse::{base64_bytes, base64_url};
+use crate::words;
+use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
+use core_pack_api::{FarAnswer, RequestFrame};
+use serde_json::{Value, json};
 
 /// The host every request of this wire goes to.
 pub const HOST: &str = "gmail.googleapis.com";
 
 const USER: &str = "/gmail/v1/users/me";
+
+/// The page size of the change feed (old `GMAIL_HISTORY_PAGE_SIZE`): a fact of the wire's request, not a bound on
+/// work. The page size of a listing is the Setting `mail.copy.page_size`.
+const HISTORY_PAGE_SIZE: u32 = 500;
+
+/// What a request costs of Gmail's quota, in its units (the provider's published table): the pace counts them.
+pub mod units {
+    pub const PROFILE: u64 = 1;
+    pub const LIST: u64 = 5;
+    pub const GET: u64 = 5;
+    pub const HISTORY: u64 = 2;
+}
 
 /// The table of request classes of this wire: one unambiguous row per request it shapes.
 pub fn requests() -> RequestTable {
@@ -26,13 +45,204 @@ pub fn requests() -> RequestTable {
     }
 }
 
-/// A request of this wire with no login placed yet: the body names the login when it calls the port.
-fn request(method: &str, path: &str, query: &[(&str, String)], body: Vec<u8>) -> RequestFrame {
-    let headers = if body.is_empty() { Vec::new() } else { vec![("content-type".to_string(), "application/json".to_string())] };
-    RequestFrame { host: HOST.into(), method: method.into(), path: format!("{USER}{path}"), query: query.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(), headers, body, login: None }
+fn get(path: &str, query: Vec<(&str, String)>) -> RequestFrame {
+    RequestFrame { host: HOST.into(), method: "GET".into(), path: format!("{USER}{path}"), query: query.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), ..RequestFrame::default() }
 }
 
-/// The account's profile: its address and the anchor of its change feed (`historyId`).
+/// The account's profile: its address and the anchor of its change feed.
 pub fn profile() -> RequestFrame {
-    request("GET", "/profile", &[], Vec::new())
+    get("/profile", Vec::new())
+}
+
+/// One page of the ids of the account's messages, newest first. Trash and spam are left out by Gmail's default;
+/// drafts by the query; `newer_than` (seconds since 1970) cuts the copy of the recent part.
+pub fn list(page_size: u32, newer_than: Option<u64>, page: Option<&str>) -> RequestFrame {
+    let search = newer_than.map_or("-in:drafts".to_string(), |after| format!("-in:drafts after:{after}"));
+    let mut query = vec![("maxResults", page_size.to_string()), ("q", search)];
+    query.extend(page.map(|p| ("pageToken", p.to_string())));
+    get("/messages", query)
+}
+
+/// One message, whole, as its RFC 5322 bytes. `None`: the id is not letters and digits, so it is not put in a path.
+pub fn message(id: &str) -> Option<RequestFrame> {
+    plain(id).then(|| get(&format!("/messages/{id}"), vec![("format", "raw".to_string())]))
+}
+
+/// The changes since `anchor`. `None`: the anchor is not a history id.
+pub fn history(anchor: &str, page: Option<&str>) -> Option<RequestFrame> {
+    if anchor.is_empty() || !anchor.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut query = vec![("startHistoryId", anchor.to_string()), ("maxResults", HISTORY_PAGE_SIZE.to_string())];
+    query.extend(["messageAdded", "messageDeleted", "labelAdded", "labelRemoved"].map(|kind| ("historyTypes", kind.to_string())));
+    query.extend(page.map(|p| ("pageToken", p.to_string())));
+    Some(get("/history", query))
+}
+
+/// One send: the message's RFC 5322 bytes, in the thread it answers when it answers one.
+pub fn send(raw: &[u8], thread: Option<&str>) -> RequestFrame {
+    let mut body = json!({ "raw": base64_url(raw) });
+    if let Some(thread) = thread {
+        body["threadId"] = Value::from(thread);
+    }
+    let headers = vec![("content-type".to_string(), "application/json".to_string())];
+    RequestFrame { host: HOST.into(), method: "POST".into(), path: format!("{USER}/messages/send"), headers, body: body.to_string().into_bytes(), ..RequestFrame::default() }
+}
+
+/// The search of a sent message by the Message-ID its send carried: how the old wire asked what became of a send.
+pub fn find_sent(message_id: &str) -> RequestFrame {
+    get("/messages", vec![("q", format!("rfc822msgid:{message_id}")), ("labelIds", "SENT".to_string()), ("maxResults", "1".to_string())])
+}
+
+/// The account as its service names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub address: String,
+    pub anchor: String,
+}
+
+/// One page of a listing: the ids, and the page after it.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Listed {
+    pub ids: Vec<String>,
+    pub next: Option<String>,
+}
+
+/// One message as the service gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    pub id: String,
+    pub thread: Option<String>,
+    pub labels: Vec<String>,
+    pub raw: Vec<u8>,
+}
+
+/// One page of the change feed.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Changes {
+    pub added: Vec<String>,
+    pub deleted: Vec<String>,
+    /// Messages whose labels changed: each is read again (it may have left Trash, or gone).
+    pub relabelled: Vec<String>,
+    pub next: Option<String>,
+    /// The anchor the feed has reached.
+    pub anchor: Option<String>,
+}
+
+/// What the service named a sent message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub id: String,
+    pub thread: Option<String>,
+}
+
+pub fn read_profile(answer: &FarAnswer) -> Result<Profile, Refusal> {
+    let value = json_of(answer, "the profile")?;
+    match (value.get("emailAddress").and_then(Value::as_str), value.get("historyId").and_then(id_text)) {
+        (Some(address), Some(anchor)) => Ok(Profile { address: address.to_string(), anchor }),
+        _ => Err(unreadable("the profile names no address or no history id")),
+    }
+}
+
+pub fn read_list(answer: &FarAnswer) -> Result<Listed, Refusal> {
+    let value = json_of(answer, "the listing")?;
+    let ids = array(&value, "messages").iter().map(|m| plain_id(m.get("id"))).collect::<Result<_, _>>()?;
+    Ok(Listed { ids, next: text(value.get("nextPageToken")) })
+}
+
+/// The message, or `None` when the service no longer has it (404).
+pub fn read_message(answer: &FarAnswer) -> Result<Option<Fetched>, Refusal> {
+    if answer.status == 404 {
+        return Ok(None);
+    }
+    let value = json_of(answer, "the message")?;
+    let raw = value.get("raw").and_then(Value::as_str).and_then(base64_bytes).ok_or_else(|| unreadable("the message carries no raw bytes"))?;
+    let labels = array(&value, "labelIds").iter().filter_map(Value::as_str).map(str::to_string).collect();
+    Ok(Some(Fetched { id: plain_id(value.get("id"))?, thread: text(value.get("threadId")), labels, raw }))
+}
+
+/// One page of changes; refused with `mail.anchor_too_old` when the service keeps no history from the anchor (404).
+pub fn read_history(answer: &FarAnswer) -> Result<Changes, Refusal> {
+    if answer.status == 404 {
+        return Err(Refusal::new(words::ANCHOR_TOO_OLD, "the mail service keeps no history from this anchor"));
+    }
+    let value = json_of(answer, "the history")?;
+    let mut changes = Changes { next: text(value.get("nextPageToken")), anchor: value.get("historyId").and_then(id_text), ..Changes::default() };
+    for record in array(&value, "history") {
+        for field in ["messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved"] {
+            let into = match field {
+                "messagesAdded" => &mut changes.added,
+                "messagesDeleted" => &mut changes.deleted,
+                _ => &mut changes.relabelled,
+            };
+            for entry in array(record, field) {
+                if let Some(message) = entry.get("message") {
+                    into.push(plain_id(message.get("id"))?);
+                }
+            }
+        }
+    }
+    Ok(changes)
+}
+
+/// What the service named the sent message. `None`: the answer does not name it.
+pub fn read_sent(answer: &FarAnswer) -> Option<Sent> {
+    let value: Value = serde_json::from_slice(&answer.body).ok()?;
+    Some(Sent { id: value.get("id")?.as_str()?.to_string(), thread: text(value.get("threadId")) })
+}
+
+/// The answer to [`find_sent`]: the service's id of the sent message, `Some(None)` when it has none, `None` when
+/// the answer does not say.
+pub fn read_found_sent(answer: &FarAnswer) -> Option<Option<String>> {
+    if !(200..300).contains(&answer.status) {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&answer.body).ok()?;
+    match value.get("messages") {
+        None => Some(None),
+        Some(messages) => match messages.as_array()?.first() {
+            None => Some(None),
+            Some(message) => Some(Some(message.get("id")?.as_str()?.to_string())),
+        },
+    }
+}
+
+/// The JSON of an answer the service gave with a 2xx status; its refusals read with the pack's words.
+fn json_of(answer: &FarAnswer, what: &str) -> Result<Value, Refusal> {
+    match answer.status {
+        200..300 => serde_json::from_slice(&answer.body).map_err(|_| unreadable(&format!("{what} is not JSON"))),
+        401 | 403 => Err(Refusal::new(words::LOGIN_REFUSED, format!("the mail service refused the kept login (status {})", answer.status))),
+        429 => Err(Refusal::new(words::RATE_LIMITED, "the mail service answered: too many requests")),
+        status => Err(unreadable(&format!("{what} was answered with status {status}"))),
+    }
+}
+
+fn unreadable(why: &str) -> Refusal {
+    Refusal::new(words::ANSWER_UNREADABLE, format!("the mail service's answer does not read: {why}"))
+}
+
+fn array<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+    value.get(field).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+fn text(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
+/// A Gmail id that is a string or a number (`historyId`).
+fn id_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// A Gmail message id is letters and digits only, so it is safe in a path.
+fn plain(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn plain_id(value: Option<&Value>) -> Result<String, Refusal> {
+    value.and_then(Value::as_str).filter(|id| plain(id)).map(str::to_string).ok_or_else(|| unreadable("a message id is not letters and digits"))
 }
