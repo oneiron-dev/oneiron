@@ -1,16 +1,16 @@
 # pack-entity-resolution (`resolve`): notes of the first build
 
-- SMALL CODE: 1,315 lines of Rust, tests apart (tests: 648). The pieces built stand for about 3,450 old lines (table
+- SMALL CODE: 1,306 lines of Rust, tests apart (tests: 651). The pieces built stand for about 3,450 old lines (table
   below); the whole brief is 6,628.
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.24 to 0.26 s; its tests 2.3 to 6.0 s
-  (28 tests; `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 1,963 lines in all.
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.32 to 0.37 s; its tests 2.0 to 2.2 s
+  (28 tests; `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran). 1,957 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
 
 ## The gate (the brief's section 6)
 A stand-in in the place of `tag` (`tests/real_vault/tag_stand_in.rs`) keeps an observation as `tag` publishes it
-(its names file as of its commit bd1db567): a derived Record of Memory's naming its turn in the field `turn`, read
+(its names file as of its commit d60e3ae4): a derived Record of Memory's naming its turn in the field `turn`, read
 only through `tag.read` (place from the frame, the key heard, the label map in its answer). "PASSED (stand-in)" below
 means "PASSED against a test pack in the place of tagging (a Record of Memory's)".
 
