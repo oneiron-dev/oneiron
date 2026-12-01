@@ -134,7 +134,10 @@ impl CompiledBody for TagStandIn {
             let (id, batch) = self.entity(cx, view, core, &PERSON, label, None, Vec::new())?;
             done(&id, batch)
         } else if name == &OBSERVE {
-            let observe: Observe = self.args(name, cx, input)?;
+            let mut observe: Observe = self.args(name, cx, input)?;
+            // The messages the tagger read: the turn's, as `tag` reads talk (its field `messages`, keys in hex).
+            let named = view.get(&observe.turn).and_then(|row| row.read::<core_pack_api::rows::memory::EntityBody>()).and_then(|body| body.fields.get("messages").cloned()).unwrap_or_default();
+            observe.observation.messages = named.split(' ').filter_map(unhex).map(|bytes| RowKey::new(TABLE_ENTITY, bytes)).collect();
             let fields = [("turn".to_string(), hex(&observe.turn.key)), ("observation".to_string(), hex(&postcard::to_allocvec(&observe.observation).expect("plain data")))];
             let new = NewRecord { place: cx.place, text: "an observation".into(), fields: fields.into_iter().collect(), source: Source::Observed, level: 0, written_from: vec![observe.turn.clone()], origin: [b"tag.observation/".as_slice(), &observe.turn.key].concat() };
             let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&OBSERVATION), &writer(cx), new)?;

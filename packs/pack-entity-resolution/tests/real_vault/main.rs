@@ -52,7 +52,7 @@ fn observe(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)]) -> Vec<Mentio
     let id = |s: &[u8]| Id::of(Purpose::new("resolve.tests"), &[s]);
     let envelope = Envelope { input_hash: id(b"in"), text_hash: None, reading: Reading::First, made_by: MadeBy::Tagger, model: "stand-in-tagger".into(), stack: None, labels_hash: id(b"labels") };
     let mentions = spans.iter().map(|(start, end)| Mention { message: 0, start: *start, end: *end, label: "person".into(), confidence: 0.9, antecedent: None }).collect();
-    let observation = Observation { envelope, mentions, relations: None, mood: Mood { whole: None, carried: false, parts: vec![] }, context_links: vec![], speaker_links: vec![], observed_at: Moment(0) };
+    let observation = Observation { envelope, mentions, relations: None, mood: Mood { whole: None, carried: false, parts: vec![] }, context_links: vec![], speaker_links: vec![], observed_at: Moment(0), messages: vec![] };
     let _: Id = vault.owner(tag_stand_in::OBSERVE, &Observe { turn: turn.clone(), observation }, home());
     spans.iter().map(|(start, end)| MentionAt { turn: turn.clone(), message: 0, start: *start, end: *end }).collect()
 }

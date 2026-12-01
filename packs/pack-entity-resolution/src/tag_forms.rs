@@ -1,5 +1,5 @@
 //! The forms of `tag.read`, spelt again exactly as the pack `tag` publishes them (its names file, names commit
-//! as of its commit bd1db567): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
+//! as of its commit d60e3ae4): a pack's crate cannot name another pack's crate. This is no second form of an observation: it is the
 //! published one, field by field, in the published order. Only `tag.read` is called.
 
 use core_pack_api::base::fingerprint::Id;
@@ -17,6 +17,8 @@ pub struct Observation {
     pub context_links: Vec<ContextLink>,
     pub speaker_links: Vec<SpeakerLink>,
     pub observed_at: Moment,
+    /// The messages of the turn the tagger read, in order: `Mention.message` indexes this list.
+    pub messages: Vec<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -68,7 +68,7 @@ impl ResolveBody {
     /// The decision for every mention of an observation, in its order. A provisional row still to be made is the
     /// rung `Minted` with no entity (`Candidates([])`), which is also what a reader is served where nothing matched.
     pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation, labels: &BTreeMap<String, String>) -> Vec<Decision> {
-        let texts = message_texts(view, core, turn);
+        let texts = message_texts(view, core, &observation.messages);
         let context: Vec<(u32, Option<Binding>)> = observation
             .context_links
             .iter()
@@ -111,7 +111,7 @@ impl ResolveBody {
     fn mint(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mention: &MentionAt, observed: &RowKey, observation: &Observation, place: Place) -> Result<(Id, Batch), Refusal> {
         let key = provisional_key(mention);
         let id = Id::of(PROVISIONAL_ID, &[&key.key]);
-        let texts = message_texts(view, core, &mention.turn);
+        let texts = message_texts(view, core, &observation.messages);
         let name = mention_text(&texts, mention.message, mention.start, mention.end).unwrap_or("").to_string();
         let label = observation.mentions.iter().find(|m| m.message == mention.message && m.start == mention.start).map(|m| m.label.clone()).unwrap_or_default();
         let row = Provisional { id, label, name, possessor: None, made_at: cx.at };
@@ -142,25 +142,14 @@ pub(super) fn mentions_of(turn: &RowKey, observation: &Observation) -> Vec<Menti
 /// The most messages of one turn this code reads (a ceiling in code; a turn naming more is read as having none).
 pub const MESSAGES_CEILING: usize = 4_096;
 
-/// The texts of a turn's messages, in order. NAMES[talk], read as `tag` publishes it (its names file): a turn is an
-/// entity of Memory whose field `messages` holds the keys of its messages in hex, separated by one space; a message
-/// is an entity whose document is its text. A message the act is not shown reads as no text.
-pub(super) fn message_texts(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey) -> Vec<Option<String>> {
-    let Some(body) = view.get(turn).and_then(|row| row.read::<EntityBody>()) else { return Vec::new() };
-    let named: Vec<&str> = body.fields.get("messages").map(|all| all.split(' ').collect()).unwrap_or_default();
-    if named.len() > MESSAGES_CEILING {
+/// The texts of the messages the tagger read, in the observation's order (`Mention.message` indexes them): each the
+/// document of the message's entity, as this act's view gives it (`None`: not shown). A list past the ceiling reads
+/// as no text.
+pub(super) fn message_texts(view: &dyn View, core: &dyn CoreCalls, messages: &[RowKey]) -> Vec<Option<String>> {
+    if messages.len() > MESSAGES_CEILING {
         return Vec::new();
     }
-    named.into_iter().map(|hex| id_of_hex(hex).and_then(|id| core.memory().read_document(view, EntityId(id)))).collect()
-}
-
-fn id_of_hex(hex: &str) -> Option<Id> {
-    Id::from_stored(&bytes_of_hex(hex)?)
-}
-
-fn bytes_of_hex(hex: &str) -> Option<Vec<u8>> {
-    let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
-    hex.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?)).collect()
+    messages.iter().map(|key| Id::from_stored(key.key.get(..33)?).and_then(|id| core.memory().read_document(view, EntityId(id)))).collect()
 }
 
 /// The text of one mention: its message's text at its byte offsets, trimmed; `None` when there is none.

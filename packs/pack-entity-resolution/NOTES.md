@@ -61,7 +61,8 @@ erase of that entity alone leaves those links until they are written again.
   `resolve.recheck.retry` (3600 s; unreadable: 86,400 s) with G9. The kind `resolve.hint` waits for G9 (no answer, no
   hint). `resolve.recheck.every` is one day from the install, not "at night" (ENTRES-N3).
 - The sound rung (G11), the archived lookup and its restore through `memory.restore` (G11, G129), the role rung's
-  edges and the speaker links (NAMES[talk]: the author of a message), a message after the first (NAMES[talk]).
+  edges and the speaker links (NAMES[talk]: the author of a message). A mention's text is read from the messages the
+  observation names (`Observation.messages`), each the document of the message's entity.
 - The vector floor of the old rung (the vault's evidence floor for a person) has no key in the brief:
   `rank_by_vector` takes it as an argument.
 - The import lookup (`ingest/`) is not started. The brief declares no verb for it. Its candidates need G11 and the
