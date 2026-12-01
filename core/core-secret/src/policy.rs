@@ -433,7 +433,23 @@ impl Policy {
 /// grammar, an algorithm, a family or a cipher this build does not have) is not this build's to judge. The act
 /// counts here, whoever signed it, and its value is unreadable here: the strictest end, under which this build
 /// seals to no public key and opens no capsule. A build that reads the value judges the act in full.
+///
+/// After the eight conditions, the signature line itself: an act that asks the NEXT act for a signature format this
+/// build does not make is refused, whoever signed it, because this build could sign no act after it (the second
+/// format arrives with the switch's piece 11). The refusal says which format this build makes.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
+    conditions(before, after, signer)?;
+    match after.map(|after| Policy::read(after, &rule::catalogue_facts())) {
+        Some(Ok(new)) if new.signed_as > crate::SIGNATURE_FORMAT => {
+            let why = format!("the act asks the next act for signature format {}; this build makes format {} and could sign no act after it", new.signed_as, crate::SIGNATURE_FORMAT);
+            Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The eight conditions of part 8 ([`check`]).
+fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
     let catalogue = &rule::catalogue_facts();
     let by_owner = signer == ChangeSigner::Owner;
     let Some(after) = after else {

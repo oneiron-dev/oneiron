@@ -354,19 +354,39 @@ fn condition_1_an_act_is_one_revision_higher_and_only_the_owner_ends_a_fork() {
 
 /// Condition 2: an act is signed as the revision BEFORE it asks. Once a revision asks for the second format of the
 /// core's signature, an act that carries the first has no effect, also one that states the first format again for
-/// itself: no act lowers the bar for itself.
+/// itself: no act lowers the bar for itself. A revision that asks for the second format is a head only where a
+/// build that makes that format counted it, so the check is handed that head as the value before. In this build
+/// the act that asks does not count, and two machines that hear the three in two orders hold one part.
 #[test]
 fn condition_2_an_act_signed_below_the_signature_line_of_the_revision_before_has_no_effect() {
     let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
-    let chain = Chain::new().then("asks for format 2", asks.clone());
     let (keeps, lowers) = (next(&asks), Policy { signed_as: 1, ..next(&asks) });
-    for attempt in [&keeps, &lowers] {
-        assert_eq!(chain.word(&attempt.to_value(), true), Some(words::POLICY_SIGNED_BELOW));
+    assert_eq!(check(&[asks.to_value()], Some(&lowers.to_value()), ChangeSigner::Owner).unwrap_err().word, words::POLICY_SIGNED_BELOW);
+    assert!(check(&[asks.to_value()], Some(&keeps.to_value()), ChangeSigner::Owner).is_err(), "it carries format 1 as well");
+    let asks_for_2 = asks.to_value();
+    let asks = act("asks for format 2", &asks_for_2, &[], true);
+    let (keeps, lowers) = (act("keeps", &keeps.to_value(), &[asks.name], true), act("lowers", &lowers.to_value(), &[asks.name], true));
+    let (one, other) = (machine(&[&asks, &keeps, &lowers]), machine(&[&asks, &lowers, &keeps]));
+    assert_eq!(one, other, "two machines, two orders, one part");
+    assert_ne!(read(&one).0, SlotRead::Value(asks_for_2), "no machine of this build stands under a line it cannot sign to");
+}
+
+/// The door of the signature line: an act that asks the next act for a signature format this build cannot make
+/// does not count, the Owner's and one under a Grant alike, at the first act and after a change, and the Owner's
+/// refusal says which format this build makes. (After it no act of this build could have counted on the policy.)
+#[test]
+fn an_act_that_asks_for_a_signature_format_this_build_cannot_make_has_no_effect() {
+    let made = crate::SIGNATURE_FORMAT;
+    for chain in [Chain::new(), Chain::new().then("a window opens", window())] {
+        let asks = Policy { signed_as: made + 1, ..next(&chain.head) };
+        chain.refuses(&asks, true, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+        // Under a Grant the line is not changed at all: condition 8 speaks first.
+        chain.refuses(&asks, false, words::POLICY_GRANT_ONLY_TIGHTENS);
+        chain.counts(&Policy { signed_as: made, ..asks }, true);
     }
-    let (keeps, lowers) = (act("keeps", &keeps.to_value(), &chain.seen(), true), act("lowers", &lowers.to_value(), &chain.seen(), true));
-    let (one, other) = (machine(&[&chain.acts[0], &keeps, &lowers]), machine(&[&chain.acts[0], &lowers, &keeps]));
-    assert_eq!(one, other);
-    assert_eq!(read(&one), settled(&asks), "both acts carry format 1: neither counts, on either machine");
+    let asks = Policy { signed_as: made + 1, ..next(&Policy::default_of_the_build()) };
+    let refusal = check(&[], Some(&asks.to_value()), ChangeSigner::Owner).unwrap_err();
+    assert!(refusal.why.contains(&format!("this build makes format {made}")), "{}", refusal.why);
 }
 
 /// Condition 3: in every class, also one with no capsule, the written list and every list under "read" meet the
@@ -463,11 +483,16 @@ fn condition_8_an_act_under_a_grant_only_tightens() {
     let one_classical = Rule::new(vec![Line::at_least(1, PartKind::Classical)], &rule::catalogue_facts()).unwrap();
     let looser_rule = policy(2, class(one_classical, A, &[(A, 1, 2)], &[]), others.clone());
     let other_cipher = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read: vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1] }, ..next(&default) };
-    let attempts = [looser_rule, other_cipher, Policy { signed_as: 2, ..next(&default) }, Policy { withdrawn: vec![AlgorithmId::HQC_5], ..next(&default) }];
+    let attempts = [looser_rule, other_cipher, Policy { withdrawn: vec![AlgorithmId::HQC_5], ..next(&default) }];
     for attempt in &attempts {
         start.refuses(attempt, false, words::POLICY_GRANT_ONLY_TIGHTENS);
         start.counts(attempt, true);
     }
+    // The signature line: no act under a Grant changes it. The Owner's own act that raises it counts in a build
+    // that makes the format it asks for, which this build does not.
+    let signature_line = Policy { signed_as: 2, ..next(&default) };
+    start.refuses(&signature_line, false, words::POLICY_GRANT_ONLY_TIGHTENS);
+    start.refuses(&signature_line, true, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
     // The rule stays and a part leaves a written list: FrodoKEM was written, and today's list is written again.
     let with_frodo = policy(2, class(two(), F, &[(A, 1, 1), (F, 2, 2)], &[]), others);
     let chain = Chain::new().then("FrodoKEM written", with_frodo.clone());

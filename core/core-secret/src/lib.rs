@@ -392,6 +392,8 @@ pub mod words {
     pub const POLICY_NOT_NEXT: Name = Name::new("secret.policy_not_next");
     /// Condition 2: the act is signed below the signature line of the revision before it.
     pub const POLICY_SIGNED_BELOW: Name = Name::new("secret.policy_signed_below");
+    /// The act asks the next act for a signature format this build does not make.
+    pub const POLICY_SIGNATURE_FORMAT_NOT_MADE: Name = Name::new("secret.policy_signature_format_not_made");
     /// Condition 3: a written list or a list under "read" fails its class's rule or names what it may not.
     pub const POLICY_LIST_FAILS: Name = Name::new("secret.policy_list_fails");
     /// Condition 4: "read" does not hold what the revision writes at its own epoch.
@@ -463,6 +465,7 @@ pub fn words() -> Vec<Name> {
         POLICY_UNREADABLE,
         POLICY_NOT_NEXT,
         POLICY_SIGNED_BELOW,
+        POLICY_SIGNATURE_FORMAT_NOT_MADE,
         POLICY_LIST_FAILS,
         POLICY_WRITTEN_NOT_READ,
         POLICY_POINT_RETURNS,
