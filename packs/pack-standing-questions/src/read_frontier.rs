@@ -1,6 +1,6 @@
 // PORTED FROM crates/oneiron/src/llm/decision/questions/standing.rs @ fc850abbb26
 //! The frontier of what an answer was read from: one fingerprint over every source in the order read, the unit
-//! first (`standing.rs` lines 459-541, `StandingFrontier`; the refresh's own frontier of `refresh.rs` lines 432-446 is
+//! first (`standing.rs` lines 459-541, `StandingFrontier`; the refresh's own frontier of `refresh.rs` lines 434-449 is
 //! the same rule over the unit alone). A unit whose frontier is unchanged is not asked again; a changed one is. The
 //! hash is the core's fingerprint, framed by it, not a hasher of this pack's.
 
