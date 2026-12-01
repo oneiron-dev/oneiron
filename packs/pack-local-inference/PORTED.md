@@ -34,6 +34,11 @@ digest as an argument and never computes one.
   `execution_reason(pinned, preferred_away, single, ExecutionPick) -> ExecutionPick`. Not kept: the condvar and the
   async signals (the spine waits); `LIVE_HOLD` (zero, asserted; no holding worker). The queue is kept in ordered maps
   so no step scans it (the old `find` over every ticket per turn). Added: a ceiling of 2^20 waiting claims per class.
+- `dispatch_eligibility` (209) from `crates/oneiron-server/src/oneironer/dispatcher/eligibility.rs` (207). Public:
+  `WorkerState`, `QueuedCall<J>`, `WorkerSlot<J>::{new, fits}`, `EligibleQueues<J>::{new, served, route, next_live,
+  take_bulk, reason, reroute, stranded}`. Not kept: the `Instant` a call was queued (a sequence number orders them),
+  the lock, the pending counts (the caller gives back the room of each stranded call). `take_bulk` is one pass over the
+  queue (the old `remove` at each place it took).
 - `score_read` (218) from `crates/oneiron-server/src/models/decision_read.rs` (about 300 of 866: lines 54-79,
   118-150, 355-441, 470-480, 633-745). Public: `score_request_body(prompt, end_token, n_probs) -> JsonValue`,
   `tokenize_request_body(&str, bool) -> JsonValue`, `read_one_token(&JsonValue) -> Result<u64, ScoreReadFailure>`,
@@ -100,8 +105,8 @@ digest as an argument and never computes one.
 - The tagger's engines (`O/local.rs`, `O/local/`, `O/coreml/`, `O/mlx/`): the forward pass and the decode need Candle,
   the Core ML bindings and the MLX frames, a leaf of the organ's build (brief section 7); the windows are `tagging`'s
   where its brief names `O/local/window/`.
-- Dispatcher: `mod.rs`, `worker.rs`, `lifecycle.rs` (threads, waits, the restart back-off) and `eligibility.rs`
-  (not read in this run; may hold a pure rule).
+- Dispatcher: `mod.rs`, `worker.rs`, `lifecycle.rs` (threads, waits, the restart back-off; not read in this run)
+  and the rest of `capacity.rs` (the claims' waits and their wake-ups).
 - EXL3: `transport.rs` (the socket: replaced), `mod.rs`, `session_ops.rs` (async calls over the channel), `buffer.rs`
   (regions hashed and not changed during a call), `updates.rs`, `evaluator_ops.rs` (not read in this run).
 - Sessions: `commit.rs` (the compare and swap of the one successor), `registry.rs`, `lifecycle.rs`, `restore.rs`,
