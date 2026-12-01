@@ -320,3 +320,18 @@ proptest! {
         prop_assert!(before.passes() || !after.passes());
     }
 }
+
+#[test]
+fn the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_each_failed_row_when_one_fails() {
+    use core_pack_api::HookOutcome;
+    assert_eq!(crate::body::before_send(&[]), vec![HookOutcome::Continue]);
+    let mut r = receiver(Some("US"));
+    r.list_source = None;
+    let failing = verdict(&r, &sender(), "email");
+    let passing = verdict(&receiver(Some("UK")), &sender(), "email");
+    assert_eq!(crate::body::before_send(std::slice::from_ref(&passing)), vec![HookOutcome::Continue]);
+    match crate::body::before_send(&[passing, failing]).as_slice() {
+        [HookOutcome::Ask { question }] => assert!(question.contains("UnknownListSource") && question.contains("US * source_hygiene") || question.contains("US email source_hygiene"), "{question}"),
+        other => panic!("one ask: {other:?}"),
+    }
+}
