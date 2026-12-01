@@ -497,6 +497,10 @@ fn a_batch_of_this_pack_that_names_a_claim_an_entity_or_an_edge_is_refused_by_th
     assert!(read(&mut vault, &turn).turns.is_empty(), "and the observation is out of the reads");
     let stored: Vec<RowKey> = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
     assert!(stored.contains(&turn) && stored.contains(&message), "the turn and its message stand");
+    vault.reopen();
+    // The declared undo of tag.forget: a row the pack deleted itself can be made again at its key.
+    assert_eq!(tag_now(&mut vault, &turn).outcome, Outcome::Saved, "tag.turn after tag.forget observes the turn again");
+    assert_eq!(read(&mut vault, &turn).turns.len(), 1);
     // The same declaration over a body that names Memory's rows: the Gate refuses each batch whole.
     let build = Build::default().with_pack(talk::declaration(), talk::body()).with_pack(pack_tagging::declaration(), Rogue(pack_tagging::declaration()));
     let mut vault = Vault::open(build);
