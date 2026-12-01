@@ -44,11 +44,11 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AlgorithmId(pub u16);
 
-// TRIAL[cw2-c6-keyrec-1]: the ids of today's two parts are the catalogue's to allot (piece 1); these two stand in until Secret gives them, and a change of them changes no signed byte (generation 1 is derived in the fold, no payload carries these ids).
+// TRIAL[cw2-c6-keyrec-1]: the id type and the ids of today's two parts are the catalogue's, passed on by Secret; these carry the catalogue's numbers until then, so the join is a rename. No signed byte carries the two constants: generation 1 is derived in the fold.
 /// X25519, one of the two parts of today's receiving key.
-pub const ALGORITHM_X25519: AlgorithmId = AlgorithmId(0x0103);
+pub const ALGORITHM_X25519: AlgorithmId = AlgorithmId(0x0301);
 /// ML-KEM-1024, the other part of today's receiving key.
-pub const ALGORITHM_ML_KEM_1024: AlgorithmId = AlgorithmId(0x0104);
+pub const ALGORITHM_ML_KEM_1024: AlgorithmId = AlgorithmId(0x0302);
 
 /// The purpose of a machine's receiving key: what is sealed for the machine (a hand-over, a world
 /// key's wrap, a custody deposit). The purpose of generation 1, made from `machine.receiving_key`.
