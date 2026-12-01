@@ -52,8 +52,11 @@ fn two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_co
     assert!(holds(&beas, &in_east, "east", east) && holds(&adas, &in_west, "west", west), "each sees her own world's row: a check that can see");
     assert!(!holds(&beas, &in_west, "west", west), "Bea's frame holds nothing of the west: {beas:?}");
     assert!(!holds(&adas, &in_east, "east", east), "Ada's frame holds nothing of the east: {adas:?}");
+    // The worlds section, drawn from the scope the Gate made for each act: each is shown her own second world by
+    // its label (so the check above can see), and counts her own two worlds and not the third.
+    assert!(beas.state_text.contains(&east.world.short()) && adas.state_text.contains(&west.world.short()), "each is shown the label of her own second world");
     let worlds = |frame: &Frame| frame.sections.iter().find(|section| section.key == "worlds").map(|section| section.total);
-    assert_eq!(worlds(&beas), worlds(&adas), "each counts her own two worlds and not the third");
+    assert_eq!((worlds(&beas), worlds(&adas)), (Some(2), Some(2)), "each counts her own two worlds and not the third");
     // The kept frame of one is not read by the other: its row names a source she is not shown.
     let refusal = refused(vault.call_as(&ada.key, verbs::FRAME_READ, &FrameRef { frame: beas.frame.expect("kept") }, home()));
     assert_eq!(refusal.word.as_str(), "board.frame_gone", "{refusal}");

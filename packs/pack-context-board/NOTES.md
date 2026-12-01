@@ -3,7 +3,7 @@
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
 three times): `cargo check -p pack-context-board` after a one-line edit 0.98, 0.98 and 1.07 s; `cargo test -p
 pack-context-board` 5.4, 5.9 and 6.5 s (54 tests: 33 unit tests and properties, 21 through the base host; measured with
-53); lines of Rust 3,864 (2,631 of code, 1,233 of tests).
+53); lines of Rust 3,867 (2,631 of code, 1,236 of tests).
 
 First build, first run. What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -67,7 +67,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 673 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,631 of code and 1,233 of tests (599 of unit tests and properties, 634 through the base host). The
+Lines of Rust: 2,631 of code and 1,236 of tests (599 of unit tests and properties, 637 through the base host). The
 old lines the built pieces stand for: about 8,500, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
@@ -90,7 +90,8 @@ Rules of the old files that changed on the way, each on purpose:
 
 The seven cases of the old `crates/oneiron/src/context_board/surfaces_tests.rs`: the row ceiling of a restored
 checkpoint is the renderer's and is with it. The worlds filter before the projection and the count is the board's:
-the test of sentence 2 (a world only the other reads has no line, label or count). A pack's row that names no row is
+in the test of sentence 2 each of two members is shown the label of her own second world and counts her own two
+worlds, and a world only the other reads has no line, label or count. A pack's row that names no row is
 the board's: a line names the typed key its filler gave and nothing its text seems to name (the test of the fake
 heading). The other four belong to "what changed since the last frame", a piece of this pack that is not started: a
 refused later write that never answers for a settled proposal and an outcome past a full watch (the Gate's
@@ -125,6 +126,11 @@ whole of `src/turn_opener.rs` (the caller that closes a turn's log is another pa
 - What changed since the last frame (931 old lines), the self brief with the agent's forks (1,334) and the roster of
   people with the stored `about` line (700): not started. The old "what changed" leans on a connection's read set,
   which is a host's now, and on claims' lifecycle; each is a run of its own.
+- THE WORLDS SECTION IS A PART. It is drawn from the sights of the scope the Gate hands the act: a member with Grants
+  at two worlds is shown both and counts two (proved in sentence 2's test), and nothing the scope does not hold has a
+  line or a count. Left: a world's label is its short id, because no row names a world; the old counts for each world
+  (its rows by sort) are not drawn; and the Owner is shown the call's own world alone, because his reach is not a list
+  of sights.
 - Calling every filler for one frame, and the place where a filler declares its section: G66.
 - The route of a frame handed to an agent whose model runs outside: G94. Sentence 8, first half.
 - A count of tokens: the board counts four bytes to a token. The old engine counted with an outside tokenizer; one
