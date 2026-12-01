@@ -262,7 +262,7 @@ pub fn claim_of_key(key: &RowKey) -> Option<(EntityId, ClaimId)> {
     if key.table != TABLE_CLAIM || key.key.len() != 66 {
         return None;
     }
-    Some((EntityId(Id::from_stored(&key.key[..33])?), ClaimId(Id::from_stored(&key.key[33..])?)))
+    Some((EntityId(crate::store::subject_of_key(&key.key)?), ClaimId(Id::from_stored(&key.key[33..])?)))
 }
 
 /// The table edges between entities live in.

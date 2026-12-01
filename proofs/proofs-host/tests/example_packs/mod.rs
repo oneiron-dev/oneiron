@@ -28,6 +28,7 @@ mod large_bytes_on_two_machines;
 mod setting_at_a_row;
 mod sealed_formats;
 mod sealed_edit_then_erase;
+mod document_with_a_hidden_edit;
 mod port_between_packs;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};

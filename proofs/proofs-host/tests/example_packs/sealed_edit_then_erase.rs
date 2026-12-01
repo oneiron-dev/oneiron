@@ -17,12 +17,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// The frame of one of Memory's own verbs: the verb reads its place from the input.
-fn frame<T: Serialize>(args: &T) -> ActInput {
+pub(super) fn frame<T: Serialize>(args: &T) -> ActInput {
     ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
 }
 
 /// One of Memory's own verbs called by the Owner and done: its output.
-fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
+pub(super) fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
     decode(&done(vault.owner_frame(verb.clone(), frame(args), home()), &verb).0)
 }
 
