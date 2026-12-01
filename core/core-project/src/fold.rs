@@ -25,7 +25,7 @@ use crate::revision::{GoalRecord, Proof, RevisionId, RevisionKind, Revision, Sig
 use crate::{ProjectId, Seats, words};
 use core_base::fingerprint::Id;
 use core_grant::GrantPart;
-use core_people::{At, FirstAdmission, PeoplePart, PersonId, Rooting, SignerSeen, whom_signer_proves};
+use core_people::{FirstAdmission, PeoplePart, PersonId, Rooting, SignerSeen, whom_signer_proves};
 use core_secret::PublicKey;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;

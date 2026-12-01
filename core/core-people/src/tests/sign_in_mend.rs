@@ -65,3 +65,18 @@ fn t23_a_persons_key_signs_no_act_of_peoples_for_another_actor() {
     v.w.actor = Some(other);
     assert_ne!(v.fold(&kh, leave(), &h).err().map(|r| r.word), Some(words::KEY_NOT_BOUND));
 }
+
+/// The second reading's sequence, People's side: the first Owner's sign-in and a member's sign-in
+/// are both "the machine's word", and they differ in the one fact a rule about owning reads.
+#[test]
+fn t23_the_two_proofs_by_a_machines_word_are_told_apart_by_owner_grade() {
+    let (mut v, hh, id) = hosted_with_account_invitation();
+    let here = v.signed_in_here();
+    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
+    let hers = v.act_for(&hh, member, vec![accept.id()]);
+    let firsts = v.w.sign_after(&hh, ActDraft::of(Name::new("grant.give"), &1u8), vec![accept.id()], 30);
+    let ancestry = Ancestry::of([&accept, &hers, &firsts]);
+    let (hers, firsts) = (proves(&v, &hers, &ancestry, Some(machine("here"))).unwrap(), proves(&v, &firsts, &ancestry, Some(machine("here"))).unwrap());
+    assert_eq!((hers.person, hers.how(), hers.owner_grade()), (member, HowProved::MachineWord, false));
+    assert_eq!((firsts.person, firsts.how(), firsts.owner_grade()), (v.first, HowProved::MachineWord, true));
+}
