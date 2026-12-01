@@ -82,6 +82,16 @@ pub fn withdraw(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     Ok(done(&Moved { proposal: row.proposal, state: row.state }, act.put_proposal(&row)?.expect(key, expected)))
 }
 
+/// A hold is bound to the one who declared it: only that caller replaces or releases it (the old lease's rule; the
+/// stored row's own stamp says who wrote it, so the form carries no second copy). A hold nobody declared yet is
+/// anyone's to declare.
+fn declared_by_the_caller(act: &Act, key: &core_pack_api::rows::store::RowKey) -> Result<(), Refusal> {
+    match act.view.get(key).filter(|row| row.place.is_inside(&act.cx.place)) {
+        Some(row) if row.stamp.who != act.cx.actor.id => Err(Refusal::new(words::NOT_READY, "a hold is replaced or released by the one who declared it")),
+        _ => Ok(()),
+    }
+}
+
 /// `queue.hold.declare`: one hold for each try and repository; declared again it replaces the symbols and keeps
 /// the moment it was first declared at. It orders later proposals and refuses nobody.
 pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
@@ -89,6 +99,7 @@ pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     within_ceiling(&a.symbols, "symbols")?;
     let key = hold_key(a.repository, a.held_by_try);
     let stands = act.row::<HoldRow>(&key);
+    declared_by_the_caller(act, &key)?;
     let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at: stands.as_ref().map_or(act.cx.at, |row| row.declared_at) };
     let answer = done(&HoldMoved { symbols: row.symbols.len() as u32 }, act.put(kinds::HOLD, a.repository, key, &row)?);
     // A declaration that replaces one changes who waits behind whom: the order is worked out again.
@@ -102,6 +113,7 @@ pub fn hold_release(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     if act.row::<HoldRow>(&key).is_none() {
         return Err(Refusal::new(words::NO_SUCH_ROW, "no such hold here"));
     }
+    declared_by_the_caller(act, &key)?;
     Ok(step::owing_a_step(act, a.repository, done(&HoldMoved { symbols: 0 }, Batch::new().delete(key))))
 }
 

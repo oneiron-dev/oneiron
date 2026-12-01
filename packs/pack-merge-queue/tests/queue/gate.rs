@@ -167,6 +167,11 @@ fn a_hold_on_symbols_is_declared_replaced_and_released_and_a_change_that_names_a
     assert_eq!((again.symbols, status(&mut vault, repository).holds.len()), (1, 1), "declared again, the hold is replaced");
     let second: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "the second try's change", &[symbol], Some(second_try)));
     assert_eq!(second.state, ProposalState::Queued, "a hold refuses nobody");
+    // A hold is bound to the one who declared it: a member of the same project neither replaces nor releases it.
+    let member = vault.let_in("a member", Some(home()));
+    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try }, home())).word.as_str(), "queue.not_ready");
+    assert_eq!(refused(call_as(&mut vault, &member.key, verbs::HOLD_DECLARE, &HoldArgs { repository, held_by_try: first_try, symbols: vec![] }, home())).word.as_str(), "queue.not_ready");
+    assert_eq!(status(&mut vault, repository).holds[0].symbols, vec![symbol], "the hold stands as its declarer left it");
     let released: HoldMoved = owner(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try });
     assert_eq!((released.symbols, status(&mut vault, repository).holds.len()), (0, 0));
     refused(owner_answer(&mut vault, verbs::HOLD_RELEASE, &HoldRef { repository, held_by_try: first_try }));

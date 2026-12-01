@@ -109,6 +109,15 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
 - The two checks the queue answers itself (`contract`, `command`) are named in the lists like any filler and are
   answered inside the body: one pack fills one operation once. Both answer "could not run" in this build.
 - A batch's id names the act that formed it, so a batch formed again after a roll-back is a row of its own.
+- A hold is bound to the one who declared it (the old lease's rule): only that caller replaces or releases it. The
+  stored row's own stamp says who wrote it; the form carries no second copy.
+- The digest of a check's inputs binds the tree, the base, the item and the phase, not the batch and the mask the
+  old digest also named: a verdict on the same tree and inputs stands for a survivors' batch too, which is why the
+  halving of a batch of four needs ten checks and not twenty-two.
+- `queue.drive`'s declared undo (itself, with `roll_back_to_green`) is true of a landing and of every step before
+  green. A green advance has no undo in this pack: green is what a mirror may push.
+- A person's landing reads the queue's own verdicts only: a verdict a run recorded on its caller's word ends
+  nothing (the core's second rule).
 
 ## What stays after an erase of a repository, and why
 
@@ -141,6 +150,8 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
 - A proposal a live batch lists is not withdrawn; a batch whose predecessor ended, or whose survivors need a new
   base, leaves its changes waiting for a person.
 - A queue that starts only on a base whose checks all pass (the old `initialize.rs`): not built.
+- The landed prefix of a batch one of whose changes was erased (the old landing's case of an erased stack): not
+  carried; such a batch does not land.
 - The order of queued proposals is quadratic in their number; no ceiling is set on a repository's queue.
 
 ## The needs of the core

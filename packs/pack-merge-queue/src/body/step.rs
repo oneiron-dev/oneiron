@@ -605,9 +605,10 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         }
         None => return Err(Refusal::new(words::NOT_READY, "the proposal's batch is not ready: its changes are entered again on the head")),
     };
-    // A person's yes does not turn a failed check into a pass.
+    // A person's yes does not turn a failed check into a pass. The queue's own verdicts count: a check a run
+    // recorded on its caller's word ends nothing.
     let trees: Vec<Id> = batch.paths.iter().map(|path| path.tree).collect();
-    if act.verdicts(a.repository).iter().any(|verdict| verdict.stands && verdict.outcome == CheckOutcome::Fail && trees.contains(&verdict.tree)) {
+    if own_verdicts(act, a.repository).iter().any(|verdict| verdict.stands && verdict.outcome == CheckOutcome::Fail && trees.contains(&verdict.tree)) {
         return Err(Refusal::new(words::RED, "a check of this change's tree failed: nobody's yes lands it"));
     }
     match land(act, &batch)? {
