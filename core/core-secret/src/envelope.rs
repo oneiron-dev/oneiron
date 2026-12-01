@@ -363,8 +363,7 @@ pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose
 /// capsule WITH its registration ([`Registered`]), which says what `context.protects` states and
 /// what the seal itself knows. The caller stores both in one commit.
 pub fn seal_for(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
-    must_wrap_its_key(context, plain)?;
-    seal_registered(policy, context, to, purpose, binding, plain)
+    seal_registered_from(policy, context, to, purpose, binding, plain, true, &mut getrandom::SysRng)
 }
 
 /// A capsule registered as a wrap of a key holds that key: the commitment handed in is the one of the bytes
@@ -381,19 +380,20 @@ fn must_wrap_its_key(context: &CapsuleContext, plain: &[u8]) -> Result<(), Refus
 /// [`seal_for`] with every random byte of the seal from the draw handed in (the host's): the seal id and what
 /// the leaf's seal draws. The same draw gives the same capsule. It reaches nothing that [`seal_for`] does not.
 pub fn seal_for_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], draw: &mut leaf_crypto::Draw<'_>) -> Result<Sealing, Refusal> {
-    must_wrap_its_key(context, plain)?;
-    seal_registered_from(policy, context, to, purpose, binding, plain, &mut DrawRng(draw))
+    seal_registered_from(policy, context, to, purpose, binding, plain, true, &mut DrawRng(draw))
 }
 
 /// [`seal_for`] for a typed entry of this crate that made the commitment itself from the key it wraps, where the
 /// bytes sealed are a form of that key and not the key (a world key split by its pad). No caller outside reaches it.
 pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
-    seal_registered_from(policy, context, to, purpose, binding, plain, &mut getrandom::SysRng)
+    seal_registered_from(policy, context, to, purpose, binding, plain, false, &mut getrandom::SysRng)
 }
 
-fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
-    let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
-    let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
+/// The one body of every seal to a public key. The order is the promise: the class and the policy are resolved
+/// FIRST, so a seal that waits has hashed no claimed key and parsed no recipient's key; then the commitment is
+/// checked against the bytes (`plain_is_the_key`: the plain is the key itself that `context.protects` commits
+/// to), the recipient's key is read and the key records are judged; the seal is the last step.
+fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
     let class = policy::class_of(context.by_role, context.declared);
     let under = match policy.seal_under(class) {
         Ok(under) => under,
@@ -402,6 +402,11 @@ fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &Rece
     if class != policy::unstamped_class(purpose) {
         return Ok(Sealing::Waits(WaitsFor::NotBuilt));
     }
+    if plain_is_the_key {
+        must_wrap_its_key(context, plain)?;
+    }
+    let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
+    let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
     let key_records = inventory::key_records_of(context, &under, to)?;
     let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: under.exchange };
     let capsule = seal_parts(&header(FOR_A_MACHINE, under.cipher, under.epoch), &key, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng).map_err(unreadable)?;

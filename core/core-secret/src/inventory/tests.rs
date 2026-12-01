@@ -237,3 +237,18 @@ fn a_packs_declared_class_reaches_the_seal_the_open_and_the_registration() {
     assert_eq!(registration.class, DeclaredClass::BetweenYourMachines);
     assert_eq!(ks.open_sealed_for_this_machine(&policy, HAND_OVER, b"thing", &capsule).unwrap(), b"plain");
 }
+
+/// The reading of the renewal piece, MED on `envelope.rs`: the class and the policy are resolved FIRST. A seal
+/// that waits (a class this form cannot carry, a policy that is not settled) hashes no claimed key and parses no
+/// recipient's key: it answers the wait, also where the bytes handed in are not the key it was told it wraps.
+#[test]
+fn a_seal_that_waits_for_its_class_or_the_policy_reads_no_key_before_it_says_so() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let not_its_key = Protects::Key(KeyCommitment::of(&[7u8; 32]));
+    let someone_else = CapsuleContext { by_role: CapsuleClass::ToSomeoneElse, ..CapsuleContext::between_machines(not_its_key) };
+    assert_eq!(seal_for(&PolicyRead::never_changed(), &someone_else, &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap(), Sealing::Waits(WaitsFor::NotBuilt));
+    let pending = PolicyRead { standing: crate::PolicyStanding::Pending, ..PolicyRead::never_changed() };
+    assert_eq!(seal_for(&pending, &CapsuleContext::between_machines(not_its_key), &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap(), Sealing::Waits(WaitsFor::Pending));
+    // Where the seal would be made, the check of the commitment stands as before.
+    assert_eq!(seal_for(&PolicyRead::never_changed(), &CapsuleContext::between_machines(not_its_key), &to, HAND_OVER, b"thing", &[9u8; 32]).unwrap_err().word, words::WRAP_NOT_OF_ITS_KEY);
+}
