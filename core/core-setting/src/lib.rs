@@ -73,7 +73,7 @@ pub use pack_default::{
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
+    accepted_key_row_key, accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
     row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};
@@ -95,7 +95,7 @@ pub const KIND_VALUE_CONTENT: Name = Name::new("setting.value_content");
 /// The table of the defaults the vault accepted, one row per key.
 pub const TABLE_DEFAULT: Name = Name::new("setting.default");
 pub const KIND_DEFAULT: Name = Name::new("setting.default");
-/// The table of the one list of keys whose default the vault accepted.
+/// The table of the keys whose default the vault accepted: the first commit's row, and one row for each key accepted since.
 pub const TABLE_ACCEPTED: Name = Name::new("setting.accepted");
 pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
 /// The table of the marks the Owner moved, one row per key; no row: the key's declared mark.
