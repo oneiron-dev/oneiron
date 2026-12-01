@@ -27,7 +27,7 @@ How a pack's test uses it (the routes of a provider's wire are the pack's own, i
 11. The service and every login in a test are made up; no request goes to any other machine.
 12. Over TLS: `let authority = Authority::new(); let service = Service::start_over_tls(routes, authority.certificate_for(name));`
     and hand the host `authority.root()` in `Network::more_trusted_roots` with a row that says `over_tls` (`proofs-host`:
-    `Build::reaching_over_tls`). A far side the host must refuse: `certificate_for("another.name")`,
+    `Build::reaching_over_tls`). A far side the host must refuse: `certificate_for("other.example")`,
     `expired_certificate_for(name)`, or a certificate of another `Authority::new()`.
     `service.heard_without_a_session()` gives the raw bytes of each connection whose handshake did not end well (it waits
     until the service let that connection go); `Mode::CloseInTheHandshake` closes after the client's first bytes.
