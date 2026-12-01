@@ -57,6 +57,18 @@ only, so a turn another pack reads must be a row of Memory's: one line for `talk
 - The ledger's running mean of the change and of the confidence; the count is raised by one, overflow refused.
 - The six general ways are the enum `forms::Way` (the old closed `CopingStrategy`): one list, no file.
 
+## Where this build differs from the brief, and why
+- `affect.coping.update` and `affect.coping.withdraw` declare no undo (the brief: withdraw and record): withdrawing
+  the newer claim does not believe the replaced one again, and recording again does not bring a withdrawn claim's
+  count back. `affect.coping.record`'s undo is `affect.coping.withdraw` (true).
+- `affect.rate.pay` declares no undo and is not one-way: a rating is made again from its sources.
+- The entry that hears (`affect.mark`) is standing-Grant work, `Undo::Unstated`, the core's alone (the guide, part 3;
+  the brief said reversible work, one-way).
+- The lookup takes the current turn (the old door's `current_turn_ref`), not a reading. Dropped with NAMES[talk]: the
+  old check that the turn is one the person spoke in, and that the person's entity is a PERSON.
+- Every key sits at the vault: a job reads the values of its one act (the brief put the window at the person).
+- `affect.trigger` and the file of general ways are not declared (above).
+
 ## What stays after an erase, and why
 - An erase of a turn takes every reading by hand on it (each names the turn as its source) and the tagger's
   observation (proved with the body switched off).

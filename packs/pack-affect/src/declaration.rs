@@ -102,9 +102,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::RATE_PAY, form::RATE_ARGS, form::RATE_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::RATING_ROWS]),
         VerbDecl::write(verbs::PROCESSED_MARK, form::PROCESSED_ARGS, form::PROCESSED_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::RATING_ROWS]),
         VerbDecl::write(verbs::COPING_RECORD, form::COPING_RECORD_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_WITHDRAW }, &[effects::COPING_CLAIMS]),
-        // Update and withdraw reach Memory by a nested call of its core verbs (G45: no move of `MemoryCalls`).
-        VerbDecl::write(verbs::COPING_UPDATE, form::COPING_UPDATE_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_WITHDRAW }, &[effects::COPING_CLAIMS]),
-        VerbDecl::write(verbs::COPING_WITHDRAW, form::COPING_WITHDRAW_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_RECORD }, &[effects::COPING_CLAIMS]),
+        // Update and withdraw reach Memory by a nested call of its core verbs (G45: no move of `MemoryCalls`). Neither
+        // names an undo: withdrawing the newer claim does not believe the replaced one again, and recording again
+        // does not bring a withdrawn claim's count back (the brief named both; no verb of this pack undoes them).
+        VerbDecl::write(verbs::COPING_UPDATE, form::COPING_UPDATE_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::COPING_CLAIMS]),
+        VerbDecl::write(verbs::COPING_WITHDRAW, form::COPING_WITHDRAW_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::COPING_CLAIMS]),
     ]
 }
 
