@@ -11,8 +11,8 @@
 
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
-use crate::lineage::{lineage_draft, lineage_for, lineage_key, lineage_of};
-use crate::marks::{Mark, mark_of};
+use crate::lineage::{Held, lineage_draft, lineage_for, lineage_held, lineage_key};
+use crate::marks::mark_of;
 use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, WriteContext, check_origin, entity_id, entity_key};
 use crate::words;
@@ -27,10 +27,19 @@ pub type IsShown<'a> = &'a dyn Fn(&RowKey) -> bool;
 
 /// Memory's side rows (the mark and the lineage row) of ANY row, as the vault holds them: the Gate's whole view,
 /// NEVER the view a body is handed, which gives no side row of a row outside Memory's tables. A move that must
-/// know whether a plain row was erased, deleted or sealed takes this beside the body's view. Only a mark and a
-/// lineage row are read through it, and nothing read through it is answered to the body.
+/// know whether a plain row was erased, deleted or sealed takes this beside the body's view. Only marks, a
+/// lineage row and whether a row stands at the key are read through it, and of what is read the body is answered
+/// ONE word ([`cannot_be_made`]) and no byte: it cannot reach a row's content, nor tell an erased row from a
+/// deleted one or from one it is not shown.
 #[derive(Clone, Copy)]
 pub struct SideRows<'a>(pub &'a dyn View);
+
+/// The ONE answer for a plain row that cannot be made at its key, whatever Memory's side rows say of it: it was
+/// erased, or deleted, or a row stands there that the body's view does not give, or its lineage is sealed or
+/// names a row this reader is not shown. A body must not learn which, so the sentence is one too.
+fn cannot_be_made() -> Refusal {
+    Refusal::new(words::NOT_SHOWN, "no row can be made at this key by this reader")
+}
 
 fn not_shown() -> Refusal {
     Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
@@ -122,11 +131,15 @@ pub fn state_claim_from_shown(view: &dyn View, shown: IsShown<'_>, kind: &KindDe
 
 /// Puts one row of a pack's plain table that names its sources, or rewrites it in place: the row
 /// as the body drafted it and its lineage (which only grows), so that the reader rule of its kind
-/// and an erase, a redaction or a retention drop of a source reach it. A row over a delete or an
-/// erase mark is not made again: an erased row never, a deleted one by the rule a record follows
-/// (ME-4). The row's own mark and lineage are read through `side`, since the body's `view` does
-/// not give them. It writes into no table of Memory's, takes no source the reader is not shown, and
-/// refuses a key that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is exact.
+/// and an erase, a redaction or a retention drop of a source reach it. The row's own mark and lineage
+/// are read through `side`, since the body's `view` does not give them, and what is read there is
+/// answered with one word ([`cannot_be_made`], `memory.not_shown`): a row over a delete or an erase
+/// mark is not made again; a row that stands and that `view` does not give is not written over; and
+/// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
+/// rewritten, so the batch answered holds no byte of a lineage its reader was not shown.
+/// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
+/// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
+/// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
 pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
@@ -141,14 +154,19 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
         return Err(Refusal::new(words::NO_SOURCE_NAMED, format!("a row of {} is read by the readers of its sources and names none", kind.name)));
     }
     let key = row.key.clone();
-    match mark_of(side.0, &key).filter(Mark::keeps_out) {
-        Some(Mark::Erased { .. }) => return Err(Refusal::new(words::ROW_ERASED, "the row was erased; it is never made again")),
-        Some(_) => return Err(Refusal::new(words::ROW_DELETED, "the row was deleted; it is not made again by a later write")),
-        None => {}
+    let kept_out = mark_of(side.0, &key).is_some_and(|mark| mark.keeps_out());
+    let stands_unseen = side.0.get(&key).is_some() && view.get(&key).is_none();
+    let old = match lineage_held(side.0, &key) {
+        Held::Ground => None,
+        Held::Lineage(old) if old.sealed.is_none() && old.sources.keys().chain(&old.written_from).all(|source| shown(source)) => Some(old),
+        Held::Lineage(_) | Held::Unreadable => return Err(cannot_be_made()),
+    };
+    if kept_out || stands_unseen {
+        return Err(cannot_be_made());
     }
     let mut lineage = lineage_for(view, written_from)?;
     let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
-    if let Some(old) = lineage_of(side.0, &key) {
+    if let Some(old) = old {
         lineage.join(old);
     }
     let place = row.place;

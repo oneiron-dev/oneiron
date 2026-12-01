@@ -204,12 +204,12 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     assert_eq!(band_and_sources(level::UNSTAMPED, &lineage_held(&v.view(), &card)).0, level::SEALED);
     assert_eq!(presence(&v.view(), &card), Some(PresenceState::Sealed));
 
-    // An erase of the source reaches the row by its lineage; it is never made again.
+    // An erase of the source reaches the row by its lineage; it is never made again (a body is answered the one word).
     let (statement, taken) = erase_taken(&v.view(), &human(40), &source).expect("the erase is taken");
     assert!(statement.reach.iter().any(|r| r.key == card && r.why == Reach::DerivedFrom(source.clone())));
     v.apply(&human(40), taken);
     assert!(v.view().get(&card).is_none() && v.view().get(&lineage_key(&card)).is_none(), "the row and its lineage are gone");
-    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::ROW_ERASED);
+    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::NOT_SHOWN);
 }
 
 /// The door a seal could slip through: a plain row is rewritten from a view taken BEFORE its source was redacted.
@@ -257,7 +257,7 @@ fn through_the_door_a_body_is_handed_a_source_outside_the_readers_scope_refuses_
 
     let scope = ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: room, window: Window::ALWAYS, floor: level::RESTRICTED }] };
     let view = v.view();
-    let memory = core_memory::narrowed::ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view));
+    let memory = core_memory::narrowed::ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view), Name::new("test"));
     let door: &dyn MemoryCalls = &memory;
     assert_eq!(word(door.put_entity(&view, &page_kind(), &human(20), page_at(room, "act-3/1", vec![in_room.clone(), outside.clone()]))), w::SOURCE_NOT_SHOWN);
     assert_eq!(word(door.state_claim(&view, &claim_kind(), &human(20), NewClaim { place: room, ..claim(subject_outside, vec![], "act-3/2") })), w::SOURCE_NOT_SHOWN);
