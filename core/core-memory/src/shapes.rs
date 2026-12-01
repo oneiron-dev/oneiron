@@ -8,24 +8,20 @@
 //! [`crate::Lineage`], kept beside the row (ARCH-0099 1.3: "In the side table, not in the row's body").
 
 use crate::stored::Body;
-use crate::life::{ApprovalState, BeliefState};
 use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Moment, Window};
 use core_rows::store::{KindDecl, Row, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 
 pub use core_rows::memory::{
-    ClaimId, KIND_ARCHIVE_MARK, KIND_LINEAGE, MEMORY, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_RECORD, WriteContext, Writer,
-    WriterClass, record_key,
+    ClaimBody, ClaimId, EdgeBody, KIND_ARCHIVE_MARK, KIND_LINEAGE, MEMORY, RecordBody, RecordId, Source, Stake, TABLE_CLAIM, TABLE_EDGE, TABLE_RECORD,
+    WriteContext, Writer, WriterClass, claim_key, edge_key, record_key,
 };
 
 /// The table of an entity's text document: one row per stamped edit.
 pub const TABLE_DOCUMENT: Name = Name::new("memory.document");
-/// The table of edges between entities.
-pub const TABLE_EDGE: Name = Name::new("memory.edge");
 /// The table of lineage: one row per derived row, keyed by the derived row's key.
 pub const TABLE_LINEAGE: Name = Name::new("memory.lineage");
 /// The table of marks that keep a row from coming back (delete, erase) or say it was redacted.
@@ -49,38 +45,6 @@ pub const KIND_ERASE_MARK: Name = Name::new("memory.erase_mark");
 pub const KIND_ERASED_BY_KEY: Name = Name::new("memory.erased_by_key");
 pub const KIND_ERASE_SWEPT: Name = Name::new("memory.erase_swept");
 
-/// The body of a claim: a belief about an entity, with two clocks. `holds` is when it is true in
-/// the world; `believed` is when the vault believed it, closed in place when it is replaced or
-/// withdrawn (ME-1 lets a close be written in place, nothing else).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClaimBody {
-    pub subject: EntityId,
-    pub predicate: Name,
-    pub value: String,
-    pub holds: Window,
-    pub believed: Window,
-    pub writer: Writer,
-    pub source: Source,
-    pub level: u8,
-    pub belief: BeliefState,
-    pub approval: ApprovalState,
-    /// The claim this one replaces: the link from new to old.
-    pub supersedes: Option<ClaimId>,
-    /// The claim that replaced this one, written with the close.
-    pub replaced_by: Option<ClaimId>,
-}
-
-impl ClaimBody {
-    /// True when the vault believed this claim at `at` (belief time).
-    pub fn believed_at(&self, at: Moment) -> bool {
-        self.approval == ApprovalState::Approved && self.believed.contains(at)
-    }
-    /// True when the claim says it holds at `at` (valid time).
-    pub fn holds_at(&self, at: Moment) -> bool {
-        self.holds.contains(at)
-    }
-}
-
 /// One stamped edit of an entity's text document: a splice, in characters. The document is the
 /// edits folded in key order (DESIGN.md 3.5: "a correction of wording edits the entity's text
 /// document").
@@ -94,35 +58,9 @@ pub struct DocumentEdit {
     pub source: Source,
 }
 
-/// An edge between two entities. Its weight is written in place (ME-1).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct EdgeBody {
-    pub from: EntityId,
-    pub to: EntityId,
-    pub relation: Name,
-    pub weight: f32,
-    pub level: u8,
-    pub writer: Writer,
-}
-
 /// The key of an entity (the same key [`crate::entity_draft`] writes).
 pub fn entity_key(id: EntityId) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, id.0)
-}
-
-/// The key of a claim: its subject first, so the claims about an entity are one prefix.
-pub fn claim_key(subject: EntityId, id: ClaimId) -> RowKey {
-    let mut k = subject.0.to_stored().to_vec();
-    k.extend_from_slice(&id.0.to_stored());
-    RowKey::new(TABLE_CLAIM, k)
-}
-
-/// The key of an edge: from, to, then the relation.
-pub fn edge_key(from: EntityId, to: EntityId, relation: &Name) -> RowKey {
-    let mut k = from.0.to_stored().to_vec();
-    k.extend_from_slice(&to.0.to_stored());
-    k.extend_from_slice(relation.as_str().as_bytes());
-    RowKey::new(TABLE_EDGE, k)
 }
 
 /// The key of one edit of an entity's document: the entity, the edit's number, its writer.
@@ -238,6 +176,12 @@ pub(crate) fn key_from_bytes(bytes: &[u8]) -> Option<RowKey> {
 /// The tables whose rows are remembered content: what a source and a reader may name.
 pub(crate) fn is_content_table(table: &Name) -> bool {
     [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table)
+}
+
+/// The tables of Memory's that hold no content: lineage, marks, archive marks, the records of a sweep, the index.
+/// A row of one goes with the row it is about and is never asked for, marked or declared by its own key.
+pub(crate) fn is_side_table(table: &Name) -> bool {
+    table.is_under(&MEMORY) && !is_content_table(table)
 }
 
 /// The sensitivity level of a row of any of Memory's tables (third pass, gate-g3-3: the Gate had

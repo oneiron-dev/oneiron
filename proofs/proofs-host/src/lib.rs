@@ -25,11 +25,14 @@
 //! Nothing here writes a row by hand, gives a Grant by hand or lifts a hold by hand: every step is a verb of the
 //! core's, called as the Owner, or a tick.
 
+mod archive;
 pub mod calling_pack;
 mod people;
 mod second_machine;
 mod vault;
 
+pub use core_grant::setting_key_power;
+pub use core_line::{LineId, Unit, UnitClass};
 pub use host_node::outside::{Network, Reached};
 pub use host_node::{Host, Opening};
 pub use people::{LetIn, host_account};

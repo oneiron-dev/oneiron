@@ -196,7 +196,8 @@ pub struct Receipt {
     /// a refusal before any Grant was found.
     pub under: Vec<Id>,
     pub end: ReceiptEnd,
-    /// The declared word a refusal ended in.
+    /// The declared word the act ended in: a refusal's word, or, for a done act (`end` says which), the receipt
+    /// word of its own pack that the body named (`core_pack_api::Answer::ends_in`).
     pub word: Option<Name>,
     /// What changed: the keys the commit put or deleted (never a row's content).
     pub changed: Vec<core_rows::store::RowKey>,

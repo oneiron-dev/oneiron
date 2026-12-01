@@ -50,6 +50,16 @@ impl ActMemory<'_> {
         self.0.get(key).is_some()
     }
 
+    /// What a move of Memory's answered, kept by the act's view before the body is handed it
+    /// (`view::MadeByMemory`): the commit check takes the move's own expectations and its claim and edge rows
+    /// from there, never from the body's word. Every move of this door that answers with a batch passes through it.
+    fn kept<T>(&self, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+        if let Ok(answer) = &answered {
+            self.0.keep_made(batch(answer));
+        }
+        answered
+    }
+
     /// The act's view gives every edit of a document or none, so through it a document its readers are not shown
     /// reads as empty: a body replaces a document whole, and must not write over one it is not shown.
     fn document_shown(&self, kind: &KindDecl, new: &NewEntity) -> Result<(), Refusal> {
@@ -63,10 +73,10 @@ impl ActMemory<'_> {
 
 impl MemoryCalls for ActMemory<'_> {
     fn put_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
-        core_memory::put_record(self.0, self.own_kind(kind)?, cx, new)
+        self.kept(core_memory::put_record(self.0, self.own_kind(kind)?, cx, new), |(_, batch)| batch)
     }
     fn archive(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
-        core_memory::archive(self.0, cx, key)
+        self.kept(core_memory::archive(self.0, cx, key), |batch| batch)
     }
     fn put_entity(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEntity) -> Result<(EntityId, Batch), Refusal> {
         self.put_entity_with_claims(_handed, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
@@ -75,13 +85,20 @@ impl MemoryCalls for ActMemory<'_> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        core_memory::put_entity_with_claims(self.0, &|key| self.shown(key), kind, cx, new, claims)
+        self.kept(core_memory::put_entity_with_claims(self.0, &|key| self.shown(key), kind, cx, new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
-        core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, cx, new)
+        self.kept(core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, cx, new), |(_, batch)| batch)
     }
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
-        core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, cx, row, written_from)
+        self.kept(core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, cx, row, written_from), |batch| batch)
+    }
+    /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
+    /// document with an edit its readers are not shown is answered `None`, not as an empty text.
+    fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        let edits_of = entity.0.to_stored();
+        let every_edit_given = self.0.whole().scan(&TABLE_DOCUMENT, &edits_of).len() == self.0.scan(&TABLE_DOCUMENT, &edits_of).len();
+        every_edit_given.then(|| narrowed::read_document(self.0, entity)).flatten()
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)
