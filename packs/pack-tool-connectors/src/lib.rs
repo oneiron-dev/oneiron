@@ -2,6 +2,7 @@
 
 pub mod bounds;
 pub mod declaration_drift;
+pub mod declaration_staging;
 pub mod http_call;
 pub mod http_operation;
 pub mod issuer_metadata;
