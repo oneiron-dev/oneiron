@@ -2,7 +2,7 @@
 """Check that every test of a baseline is still there, by name, with the same state and ignore reason.
 
 What it does
-  Reads a baseline (`tools/baselines/trial-tests.tsv`: the trial core's 1,019 passing and 18 ignored tests, one row
+  Reads a baseline (`tools/baselines/trial-tests.tsv`: the trial core's 1,026 passing and 11 ignored tests at the end of the core wave (1,019 and 18 when the trial was moved in), one row
   per test: target, test path, state, ignore reason) and the output of `cargo test --workspace --no-fail-fast`.
   A baseline test is found when a test of the same path (module path and function name) is in the target the cut
   sent it to, in the same state (ok or ignored) with the same ignore reason. The cut is the table MOVED below:

@@ -129,9 +129,7 @@ fn item_1_start_b_is_made_by_our_hosts_first_act_with_its_first_owner_and_opened
 /// WHAT HAPPENS NOW: the rooting runs its sealing loop for both ways to start (`open/rooting.rs`, "Project's
 /// share"): in start B our host's key seals the root project for the first Owner, and Project counts the seal by
 /// People's first admission (card T23). No rule refuses it: this test passes when it is run.
-/// WHOSE: the lead's, to turn on; it stays ignored only because the baseline list holds it as ignored.
 #[test]
-#[ignore = "passes when run since the rooting of start B seals the root project for the first Owner with our host's key (card T23); kept ignored only until the lead moves its state in the baseline list"]
 fn item_1_start_b_has_its_root_project_in_force() {
     let f = Folders::new();
     let gate = opened(open_in(&f, Start::HostedFor { account: id("account") }, at(1_000)));

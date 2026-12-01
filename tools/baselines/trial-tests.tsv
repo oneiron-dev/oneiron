@@ -316,7 +316,7 @@ core_gate	walk::ga_across_entries::ga_10_a_joining_copy_claims_no_work_at_tick	o
 core_gate	open::tests::open_takes_what_open_args_lack_from_beside_it_and_a_struct_literal_still_builds	ok	
 core_gate	walk::ga_across_entries::ga_10_a_joining_copy_says_it_has_not_joined	ok	
 core_gate	verbs::tests::pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matches_the_pin	ok	
-core_gate	walk::item_01_made_and_opened::item_1_start_b_has_its_root_project_in_force	ignored	JOIN open/rooting x Project: in start B nobody can seal the root project, so it has no state in force (gate-g6-16, project-2)
+core_gate	walk::item_01_made_and_opened::item_1_start_b_has_its_root_project_in_force	ok	
 core_gate	tick::joined::a_crash_after_the_start_of_a_repeating_job_is_taken_again_and_the_job_counts_on	ok	
 core_gate	fold::tests::va_9_and_gr_3_two_arrival_orders_give_the_same_folded_state	ok	
 core_gate	walk::item_01_made_and_opened::item_1_starts_b_and_c_are_made_with_a_way_back_in	ignored	DESIGN step 1 vs step 2 4.5: starts B and C are made with no way back in
