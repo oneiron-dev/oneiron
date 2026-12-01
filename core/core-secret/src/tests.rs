@@ -68,6 +68,8 @@ mod renewed_login;
 /// A login that renews itself for a client: the client's id and secret, renewal ahead of expiry, a replaced kept value, an ended login.
 mod renewal_client;
 
+mod second_mend;
+
 // ---- the fixed surface --------------------------------------------------------------------
 
 #[test]

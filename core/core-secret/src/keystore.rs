@@ -367,10 +367,14 @@ impl Keystore {
     // -- crate-private custody work --------------------------------------------------------------
 
     /// A new wrapping key, kept in memory; the caller saves before a row names it.
-    /// The handle's seed and the key come from `rng`. `None`, with nothing made, when it gives no bytes.
+    /// The handle's seed and the key come from `rng`. `None`, with nothing made, when it gives no bytes, and when
+    /// it repeats the seed of a handle that is kept: an occupied handle is refused, never replaced.
     pub(crate) fn make_wrapping_key_from(&mut self, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Option<WrapKeyHandle> {
         let (seed, key) = (Secret32::fresh_from(rng)?, Secret32::fresh_from(rng)?);
         let handle = WrapKeyHandle::of(&[&seed.0]);
+        if self.wrapping.contains_key(&handle) {
+            return None;
+        }
         self.wrapping.insert(handle, key);
         self.unsaved = true;
         Some(handle)
