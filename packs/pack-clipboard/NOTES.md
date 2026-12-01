@@ -1,8 +1,11 @@
 # pack-clipboard: notes after the second mend run
 
 Three numbers (tools/crate_seconds.sh pack-clipboard, JOBS=4, median of 3 checks, on the builders' machine shared with
-other builders): check after a one-line edit 0.30 s; tests (build and run) 2.99 s; lines of Rust 1,439
-(code 709, tests 730). The first build's numbers were 0.53 s and 0.71 s, 3.36 s and 4.57 s, 1,038 lines.
+other builders): check after a one-line edit 0.51 s; tests (build and run) 3.50 s; lines of Rust 1,572
+(code 738, tests 834). The first mend run's numbers were 0.30 s, 2.99 s and 1,439 lines (code 709); the first
+build's 0.53 s and 0.71 s, 3.36 s and 4.57 s, 1,038 lines. THE CODE IS NOW 11 LINES OVER the old code it stands for
+(738 against 727): the second mend run added 29 (the refused clips of a remove, the caller's own asked row, the copy
+time in the clean-up); the excess sits in the declaration, names and forms (327 against 282).
 
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
@@ -48,10 +51,10 @@ open): a_firing_whose_inner_delete_is_held_removes_nothing_and_asks_about_each_c
 ## Old lines (OLD at fc850abbb26, crates/oneiron/src/clipboard/ unless named)
 | piece | new | old it stands for |
 |-------|-----|-------------------|
-| capture, list, find, remove, the clean-up's calls (src/body.rs) | 314 | intake.rs 206 + erase.rs 119 = 325 |
-| the clean-up's selection (src/cleanup.rs) | 72 | retention.rs 120 |
-| the declaration, names and forms (src/declaration.rs, lib.rs, forms.rs) | 323 | world.rs 164 + mod.rs 16 + tables.rs 10 + crates/oneiron-verb-wire/src/clipboard/ 92 = 282 |
-| total | 709 | 727 (the Mac watcher's 410 are the Mac host's; read_selection.rs 137 and purpose.rs 26 are dropped) |
+| capture, list, find, remove, the clean-up's calls (src/body.rs) | 335 | intake.rs 206 + erase.rs 119 = 325 |
+| the clean-up's selection (src/cleanup.rs) | 76 | retention.rs 120 |
+| the declaration, names and forms (src/declaration.rs, lib.rs, forms.rs) | 327 | world.rs 164 + mod.rs 16 + tables.rs 10 + crates/oneiron-verb-wire/src/clipboard/ 92 = 282 |
+| total | 738 | 727 (the Mac watcher's 410 are the Mac host's; read_selection.rs 137 and purpose.rs 26 are dropped) |
 
 ## Rules of the old files, and where they stand
 - intake.rs: one ordinary copy is one clip; the same text twice is two clips (the record's origin is the act, CLIP-I5); newest first; a list `before` an exclusive position; zero asks for none; a clip whose value or copy time cannot be read is left out of a list AND of the clean-up (intake.rs:122-131 and 193-196 kept it out of the rows retention.rs:67 selects from; test the_clean_up_leaves_out_a_clip_whose_value_does_not_read_and_reads_a_negative_number_as_absent).
