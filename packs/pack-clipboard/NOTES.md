@@ -24,9 +24,9 @@ the_size_switch_cleans_the_oldest_clips_through_the_job_after_the_owners_word.
 ## Old lines (OLD at fc850abbb26, crates/oneiron/src/clipboard/ unless named)
 | piece | new | old it stands for |
 |-------|-----|-------------------|
-| capture, list, find, remove (src/body.rs) | 265 | intake.rs 206 + erase.rs 119 = 325 |
+| capture, list, find, remove (src/body.rs) | 271 | intake.rs 206 + erase.rs 119 = 325 |
 | the clean-up's selection (src/cleanup.rs) | 72 | retention.rs 120 |
-| the declaration, names and forms (src/declaration.rs, lib.rs, forms.rs) | 313 | world.rs 164 + mod.rs 16 + tables.rs 10 + crates/oneiron-verb-wire/src/clipboard/ 92 = 282 |
+| the declaration, names and forms (src/declaration.rs, lib.rs, forms.rs) | 307 | world.rs 164 + mod.rs 16 + tables.rs 10 + crates/oneiron-verb-wire/src/clipboard/ 92 = 282 |
 | total | 650 | 727 (the Mac watcher's 410 are the Mac host's; read_selection.rs 137 and purpose.rs 26 are dropped) |
 
 ## Rules of the old files, and where they stand
