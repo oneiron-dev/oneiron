@@ -23,6 +23,10 @@ pub(crate) mod defaults {
     pub const COOLDOWN_FIRST_SECS: i64 = 600;
     pub const COOLDOWN_GROWTH: i64 = 2;
     pub const COOLDOWN_LONGEST_SECS: i64 = 691_200;
+    /// Old `crates/oneiron/src/gate/policy_values.rs`, `PROVIDER_COOLDOWN_CEILING_SECONDS`: the longest rest either of
+    /// the two values above may name, a provider's monthly window. A value outside one second to this is read as the
+    /// nearer end.
+    pub const REST_CEILING_SECS: u64 = 31 * 86_400;
     /// Old `models/cooldown/offer_core.rs`: `HEALTH_REST_SECS`, `HEALTH_REST_MAX_SECS`, `STABLE_SUCCESSES`,
     /// `STABLE_SECS`, `PROBE_HOLD_MAX_SECS`.
     pub const HEALTH_REST_FIRST_SECS: i64 = 5;

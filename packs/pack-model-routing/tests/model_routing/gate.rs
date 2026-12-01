@@ -309,3 +309,30 @@ fn an_offers_rest_is_one_row_for_each_place_and_a_clear_in_one_place_leaves_the_
     let _: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
     assert_eq!(requests_at(&mut vault, "filler-a"), 3, "home, elsewhere, and home again after the clear");
 }
+
+fn window_spent(_: u64, at: core_pack_api::rows::scope::Moment) -> SlotAnswer {
+    SlotAnswer::Failed(pack_model_routing::forms::Failure { resets_at: vec![at.0 / 1000 + 5 * 3600], spent: Some(pack_model_routing::forms::SpentKind::Window), ..pack_model_routing::forms::Failure::of(FailureClass::QuotaSpent) })
+}
+
+// The invariant kept from the dropped sign-in of a plan: a plan's spent window is a rest of that offer until its
+// reset, and leads to no charge.
+#[test]
+fn a_plans_spent_window_is_a_rest_of_that_offer_until_its_reset_and_leads_to_no_charge() {
+    let mut vault = vault_with(&[Offered { paid: PaidBy::Plan, ..offered("filler-a", window_spent) }, offered("filler-b", serves)]);
+    let line = open_a_line(&mut vault);
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(answered.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::QuotaSpent))]);
+    assert_eq!(answered.served.cost, None, "the offer that served is free");
+    assert_eq!(held_and_spent(&mut vault, line), (0, 0), "nothing is held or counted on the line for an offer paid by a plan");
+    let rests: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
+    assert_eq!(rests.len(), 1);
+    assert_eq!((rests[0].offer.clone(), rests[0].why), (offer_of("filler-a"), CooldownWhy::SpentWindow));
+    // Five hours is past the longest rest of a rate limit's default, and inside the window's own reset: it still rests
+    // one hour before its reset, and is tried again after it.
+    assert!(vault.tick_after(4 * HOUR_MS).refused.is_empty());
+    let mut again = chat();
+    again.params.insert("temperature".to_string(), "0".to_string());
+    let second: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
+    assert!(matches!(second.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { why: CooldownWhy::SpentWindow, .. }, .. }]), "{:?}", second.served.passed_over);
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the plan's offer was not asked while its window is spent");
+}

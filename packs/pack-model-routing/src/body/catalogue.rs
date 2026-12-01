@@ -110,7 +110,9 @@ impl Act<'_> {
 
     pub(super) fn limit_bounds(&self) -> LimitBounds {
         let count = |key: &Name| self.body.count(self.cx, key);
-        LimitBounds { first_secs: count(&keys::COOLDOWN_FIRST_SECS), growth: count(&keys::COOLDOWN_GROWTH), longest_secs: count(&keys::COOLDOWN_LONGEST_SECS) }
+        // The old engine took a rest of one second to 31 days for these two values and no other.
+        let rest = |key: &Name| count(key).clamp(1, crate::declaration::defaults::REST_CEILING_SECS);
+        LimitBounds { first_secs: rest(&keys::COOLDOWN_FIRST_SECS), growth: count(&keys::COOLDOWN_GROWTH), longest_secs: rest(&keys::COOLDOWN_LONGEST_SECS) }
     }
 
     /// The binding of a bind for this act's caller: the Setting, then the season, then the caller's own list of

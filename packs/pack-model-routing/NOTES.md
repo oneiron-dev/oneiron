@@ -1,18 +1,21 @@
 # The model routing pack: notes of the first build
 
 ## The three numbers (measured on the builders' machine, under load 32 to 38 on 30 threads)
-- Lines of Rust: 2,443 of code (the spine 1,927; the nine pure modules as signatures 516) and 814 of tests. The old code
+- Lines of Rust: 2,449 of code (the spine 1,933; the nine pure modules as signatures 516) and 847 of tests. The old code
   this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.73, 0.77, 0.79 s (three runs).
-- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 26 now (10 of the
-  crate, 16 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
+- `cargo test -p pack-model-routing` after a one-line edit, build and run: 7.3 and 7.9 s, measured when there were 21 tests; there are 27 now (10 of the
+  crate, 17 through the base host in one binary). Measured WITH the pure rules' bodies in place; see the next part.
 
 ## The state of this branch: the pure rules are signatures
 Nine modules (`cooldown`, `call_deadline`, `cache_warmth`, `model_pack`, `quote`, `token_ratio`, `cache_usage`,
 `role_binding`, `model_facts`) hold types and signatures; their bodies are `todo!()` and are ported beside the spine
-by two other builders, whose branches are merged into this one. At this branch's tip the 16 tests through the base
+by two other builders, whose branches are merged into this one. At this branch's tip the 17 tests through the base
 host stop in those `todo!()` (`test_change.py`, run when there were 21 tests: 8 passed, 13 failed). With bodies in place
-all 26 tests pass (run in the working tree with throwaway bodies that are in no commit, to prove the spine against the Gate).
+they pass: first run in the working tree with throwaway bodies that are in no commit, to prove the spine against
+the Gate, and then with the first six bodies of the two porting branches as they stood (the cooldown, the deadline,
+the usage check, the quote, the token estimate, the role binding), copied in for one run with no merge: 17 of 17
+through the base host.
 "PASSES WITH THE RULES" below means exactly that, and no more: the merge must show it again.
 
 ## The gate, sentence by sentence
@@ -53,8 +56,9 @@ What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `o
 
 Dropped, with the invariant kept as a test: a filler sends once and nothing here sends again (the repeated call; the cut
 after the send); a paid key on the free verb is refused (sentence 5); the owner's standing fallback is a value of
-`model.roles` (sentence 4's first test sets it). Dropped with NO test yet: a plan's spent window is a cooldown and no
-charge; the line counts the reported usage (G21: the answer carries the cost, the line counts the hold); a read of who
+`model.roles` (sentence 4's first test sets it). A plan's spent window is a rest until its reset and no charge
+(`gate::a_plans_spent_window_is_a_rest_of_that_offer_until_its_reset_and_leads_to_no_charge`). Dropped with NO test
+yet: the line counts the reported usage (G21: the answer carries the cost, the line counts the hold); a read of who
 serves now agrees with the last receipt.
 
 ## What stays after an erase, and why
@@ -82,8 +86,9 @@ answer holds the model's words.
   already hands on.
 - The join of an attempt to the settlement that paid it: proposed, not ruled, not built. An attempt's answer names
   its own act (`AttemptAnswered::attempt`, `ServedBy::attempt`), so the join has an end to hold.
-- The first and the longest rest (600 s, 8 days) are the design's table; the old engine's shipped values and its two
-  ceilings (a rest of at most 31 days, a wait of at most one hour) were not read into keys in this run.
+- The first and the longest rest (600 s, 8 days) are the design's table; the old engine shipped its values in a file
+  of policy defaults that was not read in this run. Its ceiling on both (one second to 31 days) is kept in code. Its
+  third value, the longest a call waits for a resting chain (at most one hour), has no key here: a body cannot wait.
 - A put and its remove are declared as each other's undo, as the brief says: a remove does not bring back a row that
   a put replaced.
 - Lists read from a Setting or a row are cut at the bounds of `forms::bounds` without a refusal; a name or a call
