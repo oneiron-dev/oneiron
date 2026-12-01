@@ -187,6 +187,7 @@ impl<'a> SignerSeen<'a> {
 ///   key (PE-7). Whether they are an Owner still is Grant's.
 /// - A machine that holds the power to sign people in proves the actor the act names, when that
 ///   person is in and their record binds an account at that machine, by an act this one had seen.
+///   A put-out of that person which the act had not seen reaches it: the act is nobody's.
 /// - Any other signer proves nobody: a machine without that power, a machine's act that names no
 ///   actor or one with no account there, a key enrolled on our host's word and not yet bound by
 ///   the person (PE-6), a removed key, a key of a person who is out.
@@ -223,8 +224,11 @@ pub fn whom_signer_proves(part: &PeoplePart, rooting: &Rooting, seen: &SignerSee
     // roster ever held for a person is no machine's key (PE-13), whatever is handed in.
     let (actor, machine) = (seen.actor?, seen.signs_people_in.filter(|_| part.key_record(key).is_none())?);
     let account = part.account_of(&actor).filter(|a| a.machine == machine && part.is_in(&actor))?;
+    // Card T2: the act had seen the binding, and every put-out of the actor that is held proved
+    // (in the part, or handed in by the Gate): an end reaches every act that had not seen it.
     if let At::Parents { parents, ancestry } = seen.at
-        && !account.by.is_some_and(|bound| had_seen(&bound, parents, ancestry))
+        && (!account.by.is_some_and(|bound| had_seen(&bound, parents, ancestry))
+            || part.erased_by(&actor).iter().chain(seen.actor_put_out_by).any(|end| !had_seen(end, parents, ancestry)))
     {
         return None;
     }
