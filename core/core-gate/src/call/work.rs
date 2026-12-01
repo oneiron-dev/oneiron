@@ -71,6 +71,8 @@ pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: 
     let mut out = Batch::new();
     for work in owed {
         let made = if judged.verb.is_write() {
+            // No Grant is recorded as the start's: the act that started it ran under its CALLER's Grant, which is
+            // not the hook's pack's, and each try of the work is judged anew under the pack's own Grant at the tick.
             enqueue_one(gate, read, &here, &work.pack, &work.piece, judged.input.place, StartedUnder { act: f.call.0, grant: None })
         } else {
             Err(Refusal::new(words::ENQUEUE_REFUSED, format!("a hook after the read {} enqueues nothing", judged.verb.name)))

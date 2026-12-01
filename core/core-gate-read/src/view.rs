@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
 use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Expectation, Row, RowKey, View, Want};
 use core_store::Snapshot;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +119,35 @@ pub struct NarrowedView {
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    made: RefCell<MadeByMemory>,
+}
+
+/// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
+/// (`memory_door::ActMemory`): every expectation of the batches the moves answered with, and, whole, the batch of
+/// every move that drafted a row into Memory's claim or edge table. The commit check holds a pack's batch to it:
+/// an expectation the body wrote by hand asks only about the pack's own rows, and a claim or an edge enters only
+/// as a move of Memory's made it, with everything that move answered beside it.
+/// A body can NOT add to it: only the door writes it, with what Memory itself answered.
+#[derive(Clone, Debug, Default)]
+pub struct MadeByMemory {
+    pub expects: Vec<Expectation>,
+    pub moves: Vec<Batch>,
+}
+
+impl MadeByMemory {
+    /// True when `draft` is a row a move of Memory's drafted in this act, byte for byte, and `batch` holds
+    /// everything that move answered beside it: each row it wants written (the lineage row, the index entries) and
+    /// each expectation. A move's draft taken out of its batch is no move of Memory's.
+    pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
+        let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
+        self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+    }
+
+    /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
+    /// their belief and their writer's class, which the move sets and a draft by hand would choose.
+    pub fn only_by_a_move(table: &Name) -> bool {
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE].contains(table)
+    }
 }
 
 impl NarrowedView {
@@ -133,6 +162,21 @@ impl NarrowedView {
             body,
             readers,
             served: RefCell::new(BTreeMap::new()),
+            made: RefCell::default(),
+        }
+    }
+
+    /// What Memory's moves made for this act so far ([`MadeByMemory`]).
+    pub fn made_by_memory(&self) -> MadeByMemory {
+        self.made.borrow().clone()
+    }
+
+    /// Keeps what one move of Memory's answered with. Only the act's door to Memory calls it.
+    pub(crate) fn keep_made(&self, batch: &Batch) {
+        let mut made = self.made.borrow_mut();
+        made.expects.extend(batch.expects.iter().cloned());
+        if batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+            made.moves.push(batch.clone());
         }
     }
 
