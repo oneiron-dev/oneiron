@@ -26,6 +26,10 @@ fn base() -> CheckpointPin {
 
 fn started(vault: &mut Vault) -> RunOutcome {
     let rows = notes(vault, 12, "rows to train on");
+    started_from(vault, rows)
+}
+
+fn started_from(vault: &mut Vault, rows: Vec<core_pack_api::rows::store::RowKey>) -> RunOutcome {
     let cut = prepare(vault, rows);
     let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
     let answer = vault.owner_answer(verbs::START_OUTSIDE, &args, home());
@@ -60,4 +64,28 @@ fn a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_
     assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
     let results = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).count();
     assert_eq!(results, 0, "no file of a failed custody is kept");
+}
+
+/// The owner's ruling of 30 Nov ("a model is not deleted for an erased row"): an erase of a row its set was cut from
+/// takes that row's words and its part of the set, and the returned result stays, file by file.
+#[test]
+fn a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from() {
+    let mut vault = open_with(false);
+    let mut rows = notes(&mut vault, 11, "rows to train on");
+    let marked = crate::harness::note(&mut vault, None, "okapi-violet-7713 is erased");
+    rows.push(marked.clone());
+    let run = started_from(&mut vault, rows);
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::Returned);
+    assert!(!vault.tables_holding(b"okapi-violet-7713").is_empty(), "the words stand before the erase");
+    vault.reopen();
+    vault.erase(&marked, home());
+    assert!(vault.tables_holding(b"okapi-violet-7713").is_empty(), "no stored row holds the erased words");
+    vault.reopen();
+    let kinds_left: Vec<_> = vault.stored_rows().into_iter().map(|(_, row)| row.kind).collect();
+    assert_eq!(kinds_left.iter().filter(|k| **k == kinds::SET).count(), 1, "the part cut from the erased row went");
+    assert_eq!(kinds_left.iter().filter(|k| **k == kinds::RESULT).count(), connector::files().len(), "the result stays");
+    vault.reopen();
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
+    assert_eq!(seen.row.state, RunState::Returned);
 }

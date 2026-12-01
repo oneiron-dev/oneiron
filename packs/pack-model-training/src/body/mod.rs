@@ -256,8 +256,11 @@ impl TrainBody {
             core_pack_api::PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
             other => return refuse(words::ORDER_REFUSED, format!("train.compute.train: {other:?}")),
         };
-        if let ComputeState::Failed { word } = state {
-            return refuse(words::ORDER_REFUSED, format!("the service refused: {word}"));
+        // "Sent out" is written only from an answer that proves the service holds the run.
+        match state {
+            ComputeState::Running | ComputeState::Ended { .. } => {}
+            ComputeState::Failed { word } => return refuse(words::ORDER_REFUSED, format!("the service refused: {word}")),
+            ComputeState::NotKnown | ComputeState::CannotTell => return refuse(words::ORDER_REFUSED, "the service could not tell whether it holds the run"),
         }
         body.runs_on = RunsOn::Outside { filler: args.filler };
         body.base = Some(args.base);
