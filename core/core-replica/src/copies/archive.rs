@@ -174,8 +174,9 @@ pub struct TakeOut<'a> {
 }
 
 /// What the Gate hands to an export for the kinds that declare their rows personal
-/// (`KindDecl::personal_export_setting`): values the Gate read; this part reads no Setting, no
-/// roster and no blob store.
+/// (`KindDecl::personal_export_setting`): what the Gate read. This part reads no Setting and no
+/// roster, and asks which large bytes a row uses only through `large_bytes_of`, a look-up the
+/// Gate binds (handed on to `core_memory::erased_with`, which takes the same).
 pub struct PersonalRows<'a> {
     /// The person a place names, or none for a place that is no one person's (its rows are carried).
     pub person_of: &'a dyn Fn(&Place) -> Option<Id>,
