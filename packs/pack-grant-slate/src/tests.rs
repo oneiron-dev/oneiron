@@ -1,7 +1,7 @@
 //! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
 
 use crate::body::{StoredSlate, own_reach};
-use crate::charter::{self, compile};
+use crate::charter::{self, compile, in_force};
 use crate::declaration;
 use crate::delta::{self, Unfit, check, diff, powers_widen, thing_widens};
 use crate::draft::{DraftKeys, Rulings, draft};
@@ -161,6 +161,18 @@ fn a_charter_line_compiles_to_its_row() {
             CharterRow::CapSpend { amount: 20, unit: "EUR".into(), period: Period::Month, channel: "card".into() },
         ]
     );
+}
+
+/// FIX 8753: the rows are in force only while the stamp binds both hashes as they are now.
+#[test]
+fn a_changed_text_or_changed_rows_break_the_stamp() {
+    let text = "never delete\n";
+    let c = compile(text).unwrap();
+    let stamp = Some((c.text_hash, c.rows_hash));
+    assert!(in_force(stamp, text, &c.rows));
+    assert!(!in_force(stamp, "never delete\nnever send\n", &c.rows));
+    assert!(!in_force(stamp, text, &[CharterRow::Never { channel: "*".into(), verb: "send".into() }]));
+    assert!(!in_force(None, text, &c.rows));
 }
 
 /// SLATE-I8: the actor a slate bounds does not accept it, nor does the agent or pack that proposed it under

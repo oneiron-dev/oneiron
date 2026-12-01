@@ -1,11 +1,11 @@
 # pack-grant-slate: notes after the mend run (the second reading of the first build)
 
 ## The three numbers
-- Lines of Rust, tests apart: 1,587 (the first build: 1,478); tests 601 (479). The old code it stands for: 5,889 lines
+- Lines of Rust, tests apart: about 1,600 (the first build: 1,478); tests about 660 (479). The old code it stands for: 5,889 lines
   (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit and `cargo test -p pack-grant-slate`: see the hand-in of
   the run (measured on the builders' machine with `tools/crate_seconds.sh`).
-- 25 tests: 13 pure, 12 through the base host.
+- 27 tests: 14 pure, 13 through the base host; 26 pass and 1 is red on the core as merged (SLATE-CR-7, below).
 
 ## The gate (the brief's section 6), sentence by sentence
 | # | sentence (short) | result | test or need |
@@ -16,9 +16,9 @@
 | 4 | an agent's slate of one wider row; its own accept refused | PASSED for the actor the slate bounds | `an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused`. The "agent" of that test is a person let in: the core has no holder of kind agent. |
 | 4 | the agent or pack that PROPOSED a slate under another actor's id does not accept it | PASSED for a pack, a machine and an agent acting for a person (`neither_the_actor_a_slate_bounds_nor_the_agent_or_pack_that_proposed_it_accepts_it`, the rule alone; no door of the set-up calls as one); NOT PASSED for an agent let in as a person that drafts in its own name | SLATE-CR-4 |
 | 4 | a holder narrows a row with no ask | NOT PASSED | G172 |
-| 5 | a charter compiled and staged; the yes stamps the pack's own rows; a new compile changes none in force | PASSED | `a_charter_is_staged_the_yes_stamps_the_pack_s_own_rows_and_a_new_compile_changes_none_in_force` |
-| 5 | the yes stamps only the charter he reviewed | PASSED | `a_charter_compiled_again_between_the_review_and_the_yes_is_not_stamped` (the old `lifecycle/charter_ops.rs`, FIX 8682) |
-| 5 | a change of the charter's document by another hand breaks the stamp | NOT PASSED | SLATE-CR-1 (the stamp is read from the pack's own rows; the document is not read) |
+| 5 | a charter compiled and staged; the yes stamps it; a change of its document by another hand breaks the stamp | PASSED | `a_charter_is_staged_the_yes_stamps_it_and_a_change_of_its_document_by_another_hand_breaks_the_stamp` (the other hand is the core's `memory.edit_document`, called by the Owner; the stamp is read against the document as it reads now) |
+| 5 | the yes stamps only the charter he reviewed | PASSED | `a_charter_changed_between_the_review_and_the_yes_is_not_stamped` (the old `lifecycle/charter_ops.rs`, FIX 8682: other hashes, another agent's slate, a text changed since the review) |
+| 5 | a new compile waits beside the rows in force and changes none | NOT PASSED on the core as merged | SLATE-CR-7: `a_new_compile_waits_beside_the_stamped_rows_and_changes_none_in_force` is RED (the Gate refuses a body's second put of an entity with no source). The same flow passed before the merge that brought that check. The test stays, unignored, and passes when the core takes the second put. |
 | 5 | "for the rows that changed"; an act judged by the compiled rows | NOT PASSED | G6 (the rows become mode rows and lines only through the one yes) |
 | 6 | the key at its default: no "never ask"; an agent cannot switch it; a private class at the public ceiling | PASSED | `with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_switch_it` (the agent's change of a normal key is held for an ask; the risky one ends `setting.risky_needs_owner`) |
 | 7 | a member with no `slate.read` reads nothing | PASSED | `a_member_who_holds_no_slate_read_at_the_place_reads_no_slate` |
@@ -36,8 +36,10 @@ diff: a diff from a superseded slate is refused `slate.not_newest`, an actor wit
 
 ## What the mend run changed, and why
 - THE YES AND THE CHARTER. `slate.accept` carries `charter: Option<CharterYes>` (the charter's id and both hashes he
-  reviewed). The staged block is stamped only when it is the slate's own agent's and both hashes are the staged
-  ones; `None` stamps nothing. A compile writes `<charter>/staged` and never `<charter>/rows`: a proposal changes no
+  reviewed). The staged block is stamped only when it is the slate's own agent's, both hashes are the staged ones
+  and the document still reads the text those rows were compiled from; `None` stamps nothing. The stamp is read
+  against the document as it reads now (`charter::in_force`, called by the read's door): while a proposal waits the
+  document reads the proposal and the block in force stands by its rows; any other text breaks the stamp. A compile writes `<charter>/staged` and never `<charter>/rows`: a proposal changes no
   enforcement. One charter for each (agent, place): the entity's origin is a fingerprint of the two, and both
   blocks are read with one `get` under the entity's id.
 - THE BASE OF A DIFF is the actor's newest accepted slate inside the call's place (by the moment of the write that
@@ -89,9 +91,8 @@ Rules of the old files and where they stand:
 ## Choices
 - `// NAMES[model-routing]`: the drafter asks no model in this build; the rule always answers.
 - No receipt word is declared (SLATE-CR-3). `slate.ruling` is not declared: no code would write it.
-- The charter's document holds the newest text compiled (SLATE-CR-1: a body reads no document, so the text of the
-  block in force cannot be kept beside a newer one); the block in force keeps its rows and the hash of its text. An
-  act is judged by the rows.
+- The charter's document holds the newest text compiled: the text is kept once, in the document. While a proposal
+  waits, the text of the block in force is not readable (its hash and its rows are); an act is judged by the rows.
 - `slate.read` finds a charter by the id `slate.charter.compile` answered, not by its agent (SLATE-CR-6).
 - `// CHOICE[slate-3]`: a tool server gets no Grant; its `powers` are empty.
 
@@ -105,7 +106,8 @@ Rules of the old files and where they stand:
 
 ## Not done
 - Sentence 2 and 8 (G6, G172, CR-agents-at-work-3): the core's writes of the one yes.
-- Sentence 5's half "a change by another hand breaks the stamp" (SLATE-CR-1) and its "rows that changed" (G6).
+- Sentence 5's "a new compile waits beside the rows in force" has no passing test on the core as merged (SLATE-CR-7),
+  and its "rows that changed" waits for G6.
 - The agent named in a compile is not checked against the act's view (SLATE-CR-5).
 - The proposal to widen from repeated refusals (G15). A cap of spend in force (G152).
 - The model call of the drafter (`model-routing`'s names are published; not wired).

@@ -134,12 +134,20 @@ fn an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused() {
     assert_eq!(accept(&mut vault, &proposed).state, SlateState::Accepted, "the Owner accepts it");
 }
 
-/// Sentence 5, the half that passes: the stamp of the pack's OWN rows. A compile stages a proposal, the yes that
-/// names both reviewed hashes stamps it, and a later compile waits beside the rows in force and changes none (the
-/// old `lifecycle/charter_ops.rs`: a proposal never changes enforcement). NOT proved here: a change of the document
-/// by another hand breaks the stamp (SLATE-CR-1: a body reads no document).
+/// Another hand than this pack's changes the charter's document: the core's own verb, called by the Owner.
+fn edit_by_another_hand(vault: &mut Vault, charter: Id) {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    let edit = EditDocumentInput { entity: EntityId(charter), offset: 0, remove: 0, insert: "never send\n".into(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+    done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+}
+
+/// Sentence 5: a compile stages a proposal and nothing is in force; the yes that names the charter and both
+/// reviewed hashes stamps it; a change of the charter's document by another hand breaks the stamp (FIX 8753: the
+/// stamp binds the document as it reads now).
 #[test]
-fn a_charter_is_staged_the_yes_stamps_the_pack_s_own_rows_and_a_new_compile_changes_none_in_force() {
+fn a_charter_is_staged_the_yes_stamps_it_and_a_change_of_its_document_by_another_hand_breaks_the_stamp() {
     let mut vault = with_slate();
     let agent = Id::of(TEST, &[b"own agent"]);
     let first = compile(&mut vault, agent, "never delete\ncap 10 sends per day on email\n");
@@ -150,31 +158,53 @@ fn a_charter_is_staged_the_yes_stamps_the_pack_s_own_rows_and_a_new_compile_chan
     owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&first)));
     let stamped = charter_of(&mut vault, first.charter);
     assert_eq!((stamped.in_force.as_ref().map(|b| b.rows.len()), &stamped.staged), (Some(2), &None), "after the yes the compiled rows are in force");
+    edit_by_another_hand(&mut vault, first.charter);
+    let after = charter_of(&mut vault, first.charter);
+    assert_eq!((after.in_force, after.staged), (None, None), "the document is no longer the one the stamp bound");
+}
+
+/// The old `lifecycle/charter_ops.rs`: a proposal never changes enforcement. A compile over a stamped charter
+/// waits beside the rows in force, and they stand.
+// NOT PASSED on the core as merged (SLATE-CR-7): the Gate refuses a body's second put of an entity that names no
+// source (`gate.not_your_table`, for Memory's own expectation of the entity's lineage row), so no charter is
+// compiled twice. It passed before that merge.
+#[test]
+fn a_new_compile_waits_beside_the_stamped_rows_and_changes_none_in_force() {
+    let mut vault = with_slate();
+    let agent = Id::of(TEST, &[b"own agent"]);
+    let first = compile(&mut vault, agent, "never delete\ncap 10 sends per day on email\n");
+    let slate = agent_slate(&mut vault, agent);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&first)));
+    let stamped = charter_of(&mut vault, first.charter);
     let second = compile(&mut vault, agent, "never delete\ncap 20 sends per day on email\n");
     assert_eq!(second.charter, first.charter, "one charter for the agent at the place");
     let after = charter_of(&mut vault, first.charter);
     assert_eq!(after.in_force, stamped.in_force, "the stamped rows stand under a new proposal");
     assert_eq!(after.staged.map(|b| (b.text_hash, b.rows_hash)), Some((second.text_hash, second.rows_hash)));
+    // The yes on the hashes he reviewed first is refused: the staged charter is another now (FIX 8682).
+    let again = agent_slate(&mut vault, agent);
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&again, reviewed(&first)), home())).word, pack_grant_slate::words::HASH_DIFFERS);
 }
 
-/// The old `lifecycle/charter_ops.rs`, FIX 8682: the yes names both hashes he reviewed and stamps nothing else.
+/// The old `lifecycle/charter_ops.rs`, FIX 8682: the yes names both hashes he reviewed and stamps nothing else. The
+/// charter's text changes between his review and his yes, and the yes is refused.
 #[test]
-fn a_charter_compiled_again_between_the_review_and_the_yes_is_not_stamped() {
+fn a_charter_changed_between_the_review_and_the_yes_is_not_stamped() {
     let mut vault = with_slate();
     let agent = Id::of(TEST, &[b"own agent"]);
     let reviewed_one = compile(&mut vault, agent, "never delete\n");
     let slate = agent_slate(&mut vault, agent);
-    compile(&mut vault, agent, "never delete\ncap 900 sends per day on email\n");
+    // A yes on another agent's slate stamps no charter of this one, and a yes that names other hashes none.
+    let other = agent_slate(&mut vault, Id::of(TEST, &[b"another agent"]));
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&other, reviewed(&reviewed_one)), home())).word, pack_grant_slate::words::NO_SUCH_SLATE);
+    let other_hashes = Some(CharterYes { charter: reviewed_one.charter, text_hash: reviewed_one.rows_hash, rows_hash: reviewed_one.rows_hash });
+    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&slate, other_hashes), home())).word, pack_grant_slate::words::HASH_DIFFERS);
+    edit_by_another_hand(&mut vault, reviewed_one.charter);
     let word = refused(vault.owner_answer(verbs::ACCEPT, &yes(&slate, reviewed(&reviewed_one)), home())).word;
-    assert_eq!(word, pack_grant_slate::words::HASH_DIFFERS, "the staged charter is not the one he read");
+    assert_eq!(word, pack_grant_slate::words::HASH_DIFFERS, "the charter is not the one he read");
     assert_eq!(charter_of(&mut vault, reviewed_one.charter).in_force, None, "nothing was stamped");
     let [waiting] = slates(&mut vault, ReadArgs::Slate { slate: slate.slate }).try_into().expect("one slate");
     assert_eq!(waiting.state, SlateState::Drafted, "the refused yes accepted nothing");
-    // A yes on another agent's slate stamps no charter of this one.
-    let other = agent_slate(&mut vault, Id::of(TEST, &[b"another agent"]));
-    let current = charter_of(&mut vault, reviewed_one.charter).staged.expect("the proposal waits");
-    let named = Some(CharterYes { charter: reviewed_one.charter, text_hash: current.text_hash, rows_hash: current.rows_hash });
-    assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &yes(&other, named), home())).word, pack_grant_slate::words::NO_SUCH_SLATE);
     // A yes that names no charter stamps none.
     accept(&mut vault, &slate);
     assert_eq!(charter_of(&mut vault, reviewed_one.charter).in_force, None);
@@ -240,11 +270,13 @@ fn with_the_pack_switched_off_an_erase_of_a_charter_leaves_none_of_its_words() {
     let compiled = compile(&mut vault, agent, "never quillfeather_send\n");
     let slate = agent_slate(&mut vault, agent);
     owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&compiled)));
-    compile(&mut vault, agent, "never quillfeather_send\nnever quillfeather_pay\n");
+    let staged = compile(&mut vault, Id::of(TEST, &[b"another agent"]), "never quillfeather_pay\n");
     assert!(!vault.tables_holding(b"quillfeather").is_empty(), "the words are stored before the erase");
     vault.reopen();
     switch_off(&mut vault);
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, compiled.charter), home());
+    for charter in [compiled.charter, staged.charter] {
+        vault.erase(&RowKey::by_id(TABLE_ENTITY, charter), home());
+    }
     let holding = vault.tables_holding(b"quillfeather");
     assert!(holding.is_empty(), "rows that still hold the charter's words, in force or staged: {holding:?}");
 }
