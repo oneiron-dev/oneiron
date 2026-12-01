@@ -240,3 +240,24 @@ of card T15 do: the hearing tells nothing and the hook stays idle until that pac
   longer refused: the build is taken. It still asserts the refusal of an effect and of a Setting key nobody declares,
   and now of a heard kind nobody declares under a pack of the build, under the pack's own name and under a notion of
   the core.
+
+## The packs' needs SUM-HELD-ORPHAN and MR-5: an inner held act ends with its outer act (the fan-out, Dec 2026)
+
+A held or waiting act that a body started ends when the act of that body ends without waiting on it (refused, done or
+dropped): it is dropped with `gate.outer_act_ended` and its ask is withdrawn. Before, it stood on alone and the Owner's
+yes ran it for an act nobody waited for. And an act may now wait on an inner act that itself waits (a wait two deep):
+it is kept waiting where it was refused `gate.nested_act_held` while its inner acts stood on. An entry that hears and
+a try of a pack's work, which the core tells again under the same call, keep their held inner acts as before.
+
+- core-gate `call::fill_tests::g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_it_resumes`:
+  the fill of the body that does not wait is asserted dropped with its outer act; the fill that resumes, narrowed by
+  the outer audience as before, is the one its calling act waits on.
+- core-gate `call::fill_tests::g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_taken_back`:
+  the fill is asserted dropped with its outer act (no held row, the word above); no go is said, there is no ask. It
+  still asserts that the entry did not run and was never applied.
+- core-gate `call::fill_tests::g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience`: the outer
+  act is asserted held (it waits on the middle fill), where it was asserted refused. The rest is unchanged.
+- core-gate `call::fill_tests::g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls` and
+  `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the fill a go lets
+  run ends refused and the fill it opened ends with it, so the chain ends inside the bound (asserted: at most the
+  bound, and no held fill left), where it was asserted to reach the bound exactly, one orphaned fill for each go.

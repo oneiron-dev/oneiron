@@ -477,10 +477,12 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
                 pass.receipt(receipt);
                 (Ended::InTheActsCommit, Some(core_run::EndHow::Failed { cause: word }))
             }
+            // The act is gone already: the Gate dropped it in the commit that closed its ask (an erase's sweep, the
+            // end of its outer act). Nothing is refused: the marker is cleared alone.
+            Err(refusal) if refusal.word == crate::words::HELD_ACT_GONE => (Ended::Gone, None),
             Err(refusal) => {
-                let end = if refusal.word == crate::words::HELD_ACT_GONE { Ended::Gone } else { Ended::NotYet };
                 pass.refuse(refusal);
-                (end, None)
+                (Ended::NotYet, None)
             }
         }
     };

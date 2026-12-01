@@ -75,8 +75,9 @@ pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)>
 /// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
 pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, times: Times) -> CallAnswer {
     let view = gate.store.snapshot();
-    let own = super::read_held(&view, &inner)
-        .is_some_and(|(held, _)| held.origin.outer() == Some(f.call));
+    // The inner act is held for its ask, or (a wait two deep, the packs' need MR-5) is itself kept waiting on a
+    // held act of its own: its end owes this act's next run the same way (`Flight::ends_the_wait`).
+    let own = super::read_held(&view, &inner).is_some_and(|(held, _)| held.origin.outer() == Some(f.call)) || waits_under(&view, &inner, &f.call);
     // An act that was itself held for an ask and resumed spends its answer in the commit that keeps it
     // waiting (below): run again, it goes on as an act that asked before and asks nobody again.
     // TRIAL[join-inner-of-held]: an act resumed from its own ask that a further outer act waits on is not kept waiting (its end would have to owe that outer act's next run from a row it no longer has); it ends refused with this word, as before. So does a read (GA-8: a read never waits).
@@ -135,6 +136,12 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         Ok(done) => CallAnswer::Held { held: judge::held_of(f.call), receipt: done.receipt },
         Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
     }
+}
+
+/// True when an act the body of `outer` started is kept waiting and is the act `inner` names (an act that waits is
+/// named by the held id of its own call, as `keep` answers it).
+fn waits_under(view: &dyn View, inner: &HeldId, outer: &CallId) -> bool {
+    view.scan(&TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).any(|act| judge::held_of(act.call) == *inner && act.origin.outer() == Some(*outer))
 }
 
 /// For the commit that ends the held act `inner` (its row leaves in `batch`): when an outer act waits

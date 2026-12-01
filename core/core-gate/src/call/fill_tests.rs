@@ -782,9 +782,11 @@ fn kept_answer(gate: &Gate, call: &CallId) -> String {
 }
 
 /// The outer audience travels with a fill across a hold (the open line `cw2-g1p2-L1` of the mend of need G1, its
-/// first case): a held fill that NO act waits on. A person's act is shown to a contact; its filler's send is held
-/// and the calling body does not wait. After the Owner's go the fill runs alone, and its view is still narrowed by
-/// the contact: the people and contacts of the outer audience are kept in the fill's origin.
+/// first case). A person's act is shown to a contact; its filler's send is held. The condition changed with the
+/// packs' need SUM-HELD-ORPHAN (an inner held act ends with its outer act): a held fill that NO act waits on does
+/// not stand any more, so the calling body that does not wait leaves no held fill and no ask; the fill that
+/// resumes is the one its calling act WAITS on, and after the Owner's go its view is still narrowed by the
+/// contact: the people and contacts of the outer audience are kept in the fill's origin.
 #[test]
 fn g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_it_resumes() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -795,11 +797,14 @@ fn g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_i
 
     let not_waiting = refused(show(&mut gate, &by, &SHOW_POST, vec![by.2], "do not wait, count the records", 2_100));
     assert_eq!(not_waiting.word, Name::new("board.would_not_wait"));
-    let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the filler's send is held").call;
-    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "no act waits on the held fill");
+    let alone = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the filler's send was held").call;
+    assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(alone)).is_none(), "the held fill ended with the act that did not wait on it");
+    assert!(receipts_of(&gate, &of("alpha", "post")).into_iter().any(|r| r.call == alone && r.end == ReceiptEnd::Dropped && r.word == Some(crate::words::OUTER_ACT_ENDED)), "dropped with the word of an outer act that ended");
 
+    let CallAnswer::Held { .. } = show(&mut gate, &by, &SHOW_POST, vec![by.2], "count the records", 2_150) else { panic!("the calling act waits on its held filler") };
+    let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held && r.call != alone).expect("the filler's send is held").call;
     go_and_tick(&mut gate, inner, 2_200);
-    assert_eq!(kept_answer(&gate, &inner), "0 records", "the fill that resumed alone was narrowed by the outer audience");
+    assert_eq!(kept_answer(&gate, &inner), "0 records", "the fill that resumed was narrowed by the outer audience");
 }
 
 /// The second case of `cw2-g1p2-L1`: a middle fill that waited on an inner act of its own and is run again. A
@@ -810,7 +815,9 @@ fn g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience() 
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
     let by = a_reader_whose_send_asks_and_a_contact(&mut gate);
-    refused(show(&mut gate, &by, &SHOW_ENCODE, vec![by.2], "count after a held post", 2_100));
+    // The condition changed with the packs' need MR-5: the outer act is kept waiting on the middle fill (a wait two
+    // deep); it was refused before, and the middle fill and the send stood on with nobody waiting.
+    let CallAnswer::Held { .. } = show(&mut gate, &by, &SHOW_ENCODE, vec![by.2], "count after a held post", 2_100) else { panic!("the outer act waits on the middle fill") };
     let middle = receipts_of(&gate, &of("alpha", "encode")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the middle fill waits on its inner act").call;
     let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the inner send is held").call;
     assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_some_and(|(row, _)| row.call == middle), "the middle fill waits on the inner send");
@@ -990,9 +997,11 @@ fn g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not
 }
 
 /// The second reading of need G1, a medium finding: the bound on calls inside calls holds across holds. A filler's
-/// send calls the port it fills and names itself, and every such fill is held for its own ask. Each go lets one
-/// fill run, which opens the next: the stack of one moment never grows past two. The depth travels with the held
-/// fill, so the chain ends at the bound: no further fill is made, however many times someone says go.
+/// send calls the port it fills and names itself, and every such fill is held for its own ask. The condition
+/// changed with the packs' need SUM-HELD-ORPHAN: a go lets one fill run, which opens the next and cannot wait on
+/// it (it was itself held and an act waits on it); it ends refused, and the fill it opened ENDS WITH IT. So the
+/// chain ends at the first go, well inside the bound: no held fill and no ask is left, however often someone
+/// says go, and nothing is applied.
 #[test]
 fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -1009,18 +1018,22 @@ fn g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_cal
         let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
         let Some(next) = waiting.first().copied() else { break };
         answered.insert(next);
-        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)).expect("the held fill is a row");
+        // A fill whose outer act ended is no row any more: it was dropped with that act, and nobody can say go to it.
+        let Some((row, _)) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)) else { break };
         let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
         done(call(&mut gate, &format!("go {hop}"), "checkin.answer", &go, vault_place(), at(3_000 + hop * 100)));
         gate.tick(at(3_050 + hop * 100), TickBudget::default());
     }
-    assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
+    assert!(answered.len() <= super::nested::MAX_NESTED as usize, "the chain ends inside the bound: {}", answered.len());
+    assert!(gate.store.snapshot().scan(&crate::kinds::TABLE_HELD, &[]).is_empty(), "no held fill is left for a go");
     assert_eq!(marks(&gate, "alpha"), 0, "no fill of the loop was applied");
 }
 
 /// The second reading of the mend of need G1, a MED line: the bound holds with a VERB between two fills. A
 /// filler's send asks a verb of its own pack, which calls the port its pack fills; every such fill is held for its
-/// own ask. The depth travels through the verb between, so the chain ends at the bound however often someone says go.
+/// own ask. The condition changed with the packs' need SUM-HELD-ORPHAN, as in the test above: the fill that a go
+/// lets run ends refused and the acts it opened end with it, so the chain ends inside the bound and leaves no
+/// held fill, however often someone says go.
 #[test]
 fn g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -1036,12 +1049,14 @@ fn g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound(
         let waiting: Vec<CallId> = receipts_of(&gate, &entry).into_iter().filter(|r| r.end == ReceiptEnd::Held).map(|r| r.call).filter(|call| !answered.contains(call)).collect();
         let Some(next) = waiting.first().copied() else { break };
         answered.insert(next);
-        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)).expect("the held fill is a row");
+        // A fill whose outer act ended is no row any more: it was dropped with that act, and nobody can say go to it.
+        let Some((row, _)) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(next)) else { break };
         let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
         done(call(&mut gate, &format!("go {hop}"), "checkin.answer", &go, vault_place(), at(3_000 + hop * 100)));
         gate.tick(at(3_050 + hop * 100), TickBudget::default());
     }
-    assert_eq!(answered.len(), super::nested::MAX_NESTED as usize, "one held fill for each level up to the bound, and none beyond it");
+    assert!(answered.len() <= super::nested::MAX_NESTED as usize, "the chain ends inside the bound: {}", answered.len());
+    assert!(gate.store.snapshot().scan(&crate::kinds::TABLE_HELD, &[]).is_empty(), "no held fill is left for a go");
 }
 
 /// The second reading of need G1, its second heavy finding, the door of the place: the limits of a pack on the way
@@ -1067,9 +1082,10 @@ fn g1_a_calling_pack_limited_to_one_place_cannot_have_a_filler_act_at_another() 
     assert_eq!(marks(&gate, "alpha"), 1, "the filler did not act at the place the calling pack's Grant does not reach");
 }
 
-/// The same limits for a held fill that NO act waits on: the calling body did not wait on its held filler and ended
-/// refused, so the fill is held on its own. The Owner takes back the Grant the second person called under and says
-/// go. The fill asks the holders on the way again for the power they called under: it does not run.
+/// A held fill that NO act waits on: the calling body did not wait on its held filler and ended refused. The
+/// condition changed with the packs' need SUM-HELD-ORPHAN: such a fill is not held on its own any more, it ends
+/// with its outer act and its ask is withdrawn, so there is nothing for the Owner to say go to, before or after a
+/// Grant on the way is taken back: it does not run.
 #[test]
 fn g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_taken_back() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -1089,9 +1105,8 @@ fn g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_t
     for (grant, _) in shown.grants.into_iter().filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing) {
         done(call(&mut gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(2_050)));
     }
-    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the filler's held act is still a row");
-    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
-    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(2_100)));
+    assert!(crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "the filler's held act ended with the act that did not wait on it");
+    assert!(receipts_of(&gate, &entry).into_iter().any(|r| r.call == inner && r.end == ReceiptEnd::Dropped && r.word == Some(crate::words::OUTER_ACT_ENDED)), "dropped with the word of an outer act that ended");
     gate.tick(at(2_200), TickBudget::default());
 
     assert_eq!(marks(&gate, "alpha"), 0, "the entry did not run for a caller whose Grant was taken back");

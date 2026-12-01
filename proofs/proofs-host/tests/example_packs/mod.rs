@@ -6,6 +6,8 @@
 //!   its kept request with it (`held_fill_of_an_erased_row`);
 //! - a HELD ACT THAT READ A ROW: [`platforms`] quotes a page's words and names no row; the page's erase or
 //!   redaction still ends the held fill at every depth (`held_act_that_read_an_erased_row`);
+//! - a HELD INNER ACT ENDS WITH ITS OUTER ACT: [`platforms`] has two verbs that do not wait on a held filler; the
+//!   held entry and its ask go when the verb ends, refused or done (`held_inner_act_ends_with_its_outer_act`);
 //! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
 //! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`);
 //! - a HEARD ROW OF ANOTHER PACK'S PLAIN TABLE (the packs' need C-2): [`shelf_watch`] hears the library's shelves,
@@ -51,6 +53,7 @@ mod claims_about_a_subject;
 mod port_between_packs;
 mod held_fill_of_an_erased_row;
 mod held_act_that_read_an_erased_row;
+mod held_inner_act_ends_with_its_outer_act;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
