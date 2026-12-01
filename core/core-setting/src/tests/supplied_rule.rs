@@ -3,6 +3,7 @@
 
 use super::*;
 use core_rows::act::FoldRule;
+use std::collections::BTreeMap;
 
 const POLICY: Name = Name::new("test.policy");
 const POLICY_RULE: Name = Name::new("test.policy_rule");
@@ -44,14 +45,26 @@ fn level(name: &str, level: i64, seen: &[&str]) -> core_rows::act::ActParts {
     parts(name, write.kind, write.payload)
 }
 
-/// Folds each act as the Owner's (`true`) or as one under a Grant of the Owner's that names the policy.
+/// Folds each act as the Owner's (`true`) or as one under a Grant of the Owner's that names the policy. An act's
+/// ancestors are handed as the Gate proves them: here, the acts it names as seen and theirs.
 fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]) -> SettingPart {
-    let (proofs, none_before) = (owner_proofs(), BTreeSet::new());
+    let named_only: Vec<_> = acts.iter().map(|(act, by_owner)| (*act, *by_owner, &[][..])).collect();
+    folded_after(keys, &named_only)
+}
+
+/// As [`folded`], each act written after the acts of its third value as well, named as seen or not.
+fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&str])]) -> SettingPart {
+    let proofs = owner_proofs();
     let names_policy = [OwnerGrant { grant: id("grant for the policy"), keys: vec![POLICY] }];
     let mut part = SettingPart::new();
-    for (act, by_owner) in acts {
-        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &none_before };
+    let mut before: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+    for (act, by_owner, unnamed) in acts {
+        let named = SettingActPayload::decode(&act.payload).expect("a test act decodes").writes.into_iter().flat_map(|w| w.seen);
+        let parents: Vec<Id> = named.chain(unnamed.iter().map(|s| id(s))).collect();
+        let ancestors: BTreeSet<Id> = parents.iter().flat_map(|p| before.get(p).into_iter().flatten().copied().chain([*p])).collect();
+        let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors };
         SettingFold.fold_act(&mut part, act, &handed).expect("the fold holds the act");
+        before.insert(act.id, ancestors);
     }
     part
 }
@@ -248,4 +261,45 @@ fn the_folded_part_of_a_key_with_no_supplied_rule_keeps_its_bytes() {
     let bytes = encode(&checked).unwrap();
     assert!(bytes.windows(6).any(|w| w == b"signer"));
     assert_eq!(decode::<SettingPart>(&bytes).unwrap(), checked);
+}
+
+/// The promise (the second reading's HIGH): an act under a Grant never puts an older, looser value back in force.
+/// Written after the Owner's act and naming only an older head, it replaces what it was written after and the check
+/// refuses it as the loosening it is. Written beside the Owner's act, neither seeing the other, it never forks it: the
+/// Owner's act counts, in every order of arrival. Two acts under Grants that saw the same head stay a conflict.
+#[test]
+fn an_act_under_a_grant_never_forks_the_owners_act_nor_brings_an_older_value_back() {
+    let keys = policy_table();
+    let settled_at = |part: &SettingPart, level: i64| assert_eq!(policy_read(part, &keys), (SlotRead::Value(Value::Int(level)), SlotStanding::Settled));
+    let (first, nine, eight) = (level("first", 7, &[]), level("nine", 9, &["first"]), level("eight", 8, &["first"]));
+    // 7, then 9 by the Owner, then 8 under a Grant, written after the 9 and naming only the first.
+    let stale = folded_after(&keys, &[(&first, true, &[]), (&nine, true, &[]), (&eight, false, &["nine"])]);
+    settled_at(&stale, 9);
+    // The same between two acts under Grants: the stale name reaches no earlier value either.
+    let stale_under_grants = folded_after(&keys, &[(&first, true, &[]), (&nine, false, &[]), (&eight, false, &["nine"])]);
+    settled_at(&stale_under_grants, 9);
+    // Neither saw the other: the Owner's 9 counts whichever arrives first, and both machines hold the same part.
+    let owner_first = folded(&keys, &[(&first, true), (&nine, true), (&eight, false)]);
+    let grant_first = folded(&keys, &[(&first, true), (&eight, false), (&nine, true)]);
+    assert_eq!(owner_first, grant_first);
+    settled_at(&owner_first, 9);
+    assert!(owner_first.holds(&id("eight")), "the overruled act is held, so a replay changes nothing");
+    // The Owner's act counts also where it is the looser of the two: the rule asks who signed, not which is stricter.
+    let (six, ten) = (level("six", 6, &["first"]), level("ten", 10, &["first"]));
+    for order in [[(&six, true), (&ten, false)], [(&ten, false), (&six, true)]] {
+        settled_at(&folded(&keys, &[(&first, true), order[0], order[1]]), 6);
+    }
+    // An act that saw only the overruled one stands on what that one saw: under a Grant it is still beside the Owner's
+    // act and overruled with it; the Owner's own is a second act of the Owner's on the same head, a conflict.
+    let (after_eight, both) = (level("after eight", 10, &["eight"]), level("both", 10, &["nine", "eight"]));
+    settled_at(&folded(&keys, &[(&first, true), (&nine, true), (&eight, false), (&after_eight, false)]), 9);
+    let owners_fork = folded(&keys, &[(&first, true), (&nine, true), (&eight, false), (&after_eight, true)]);
+    assert_eq!(policy_read(&owners_fork, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
+    // An act that saw both replaces the Owner's value alone, so one under a Grant may tighten from it.
+    settled_at(&folded(&keys, &[(&first, true), (&nine, true), (&eight, false), (&both, false)]), 10);
+    // Two acts under Grants that differ and saw the same head stay a conflict, as two of the Owner's do.
+    for order in [[&nine, &eight], [&eight, &nine]] {
+        let part = folded(&keys, &[(&first, true), (order[0], false), (order[1], false)]);
+        assert_eq!(policy_read(&part, &keys), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
+    }
 }

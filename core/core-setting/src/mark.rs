@@ -237,7 +237,8 @@ pub struct SettingHanded<'a> {
     pub signer_is_owner: bool,
     pub owner_grants: &'a [OwnerGrant],
     /// The acts among this act's ancestors, as the Gate proved them from the log's parents (Vault folds parents first,
-    /// so every ancestor is already held). A value: at least every held move of a mark that is one; more ids do no harm.
+    /// so every ancestor is already held). A value: at least every held move of a mark, and every held write of a key
+    /// that names a supplied rule, that is one; more ids do no harm.
     pub ancestors: &'a BTreeSet<Id>,
 }
 
@@ -282,7 +283,7 @@ impl FoldRule for SettingFold {
             }
         };
         let signer = if h.signer_is_owner { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer)
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer, h.ancestors)
     }
 }
 
