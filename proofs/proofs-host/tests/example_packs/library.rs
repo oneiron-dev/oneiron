@@ -79,6 +79,8 @@ pub struct CardArgs {
     pub made_up_view: bool,
     /// A scan kept with the card as large bytes; empty: none.
     pub scan: Vec<u8>,
+    /// The card's key, when it is not filed under its own page: a card written from one page and kept under another.
+    pub filed_under: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,12 +205,13 @@ impl CompiledBody for LibraryBody {
         } else if name == &verbs::MAKE_CARD {
             // A plain row from a shown source: the row as the body drafted it, and the rows it was written from.
             let card: CardArgs = args(input)?;
-            let draft = Draft::of(card_key(card.page), kinds::CARD, cx.place, &Card { note: card.note });
+            let key = card.filed_under.map_or(card_key(card.page), |key| RowKey::new(kinds::CARD, key));
+            let draft = Draft::of(key.clone(), kinds::CARD, cx.place, &Card { note: card.note });
             let made_up = self.made_up(cx, view, card.page);
             let handed: &dyn View = if card.made_up_view { &made_up } else { view };
             let batch = memory.put_table_row(handed, self.kind(&kinds::CARD), &writer(cx), draft, &[record_key(RecordId(card.page))])?;
             // Large bytes are staged through the contract and bound to a row this batch puts: they go when the row goes.
-            let batch = if card.scan.is_empty() { batch } else { batch.use_blob(card_key(card.page), core.stage_blob(&card.scan)?) };
+            let batch = if card.scan.is_empty() { batch } else { batch.use_blob(key, core.stage_blob(&card.scan)?) };
             done(&(), batch)
         } else if name == &verbs::PUT_SHELF {
             // A plain row of a kind with no reader rule and no source: a draft of the body's own is enough.

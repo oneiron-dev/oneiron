@@ -110,6 +110,9 @@ struct MemorySide {
     /// The rows of Memory's content the batch's archive marks name (put or taken back): the one
     /// move of Memory's that a pack's body makes for a row already there.
     named: BTreeSet<RowKey>,
+    /// The entities whose document an edit of this batch replaces: one the batch does not put must be a row the
+    /// act's own view gave (`check_side_rows_over`).
+    edited: BTreeSet<RowKey>,
 }
 
 impl MemorySide {
@@ -117,6 +120,7 @@ impl MemorySide {
         let mut own = BTreeSet::new();
         let mut named = BTreeSet::new();
         let mut with_lineage = BTreeSet::new();
+        let mut edited = BTreeSet::new();
         for want in &batch.wants {
             match want {
                 Want::Put(d) => {
@@ -129,6 +133,7 @@ impl MemorySide {
                         // An edit of a document hangs from its entity: a row of the pack's kind in this batch, or one
                         // already there, whose kind `check_side_rows_over` reads.
                         named.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
+                        edited.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
                         with_lineage.insert(d.key.clone());
                     } else if d.key.table == TABLE_ARCHIVED {
                         named.extend(row_of_archive_key(&d.key));
@@ -138,7 +143,7 @@ impl MemorySide {
                 _ => {}
             }
         }
-        MemorySide { own, named, with_lineage }
+        MemorySide { own, named, with_lineage, edited }
     }
 
     /// Every row the batch's Memory side rows may hang from.
@@ -271,6 +276,16 @@ pub(crate) fn check_side_rows_over(view: &dyn View, owner: &Name, verb: &VerbDec
             return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; that row is {whose}'s"));
         }
     }
+    // A body replaces a document whole: an edit for an entity this batch does not put is taken only for an entity the
+    // act's own view gave, whatever made the draft (Memory's door asks the same of its own edits).
+    if side.edited.iter().any(|entity| !side.own.contains(entity) && !given(entity)) {
+        return refuse(core_memory::words::NOT_SHOWN, "no document can be written at this entity by this reader".to_string());
+    }
+    // The rows this batch puts a lineage row for: Memory's moves make one beside every plain row written from a source.
+    let with_sources: BTreeSet<RowKey> = batch.wants.iter().filter_map(|w| match w {
+        Want::Put(l) if l.kind == KIND_LINEAGE => row_of_lineage_key(&l.key),
+        _ => None,
+    }).collect();
     for want in &batch.wants {
         let Want::Put(d) = want else { continue };
         let Some(kind) = tables.kinds.get(&d.kind).filter(|k| k.shape == Shape::Table && !k.table.is_under(&MEMORY)) else { continue };
@@ -280,6 +295,11 @@ pub(crate) fn check_side_rows_over(view: &dyn View, owner: &Name, verb: &VerbDec
         }
         if (stands && !kind.readers.is_undeclared() && !given(&d.key)) || core_memory::kept_out_by_a_mark(core_memory::SideRows(view), &d.key) {
             return refuse(core_memory::words::NOT_SHOWN, "no row can be made at this key by this reader".to_string());
+        }
+        // A kind read by the readers of its sources: a new row with no lineage row beside it would be shown to every
+        // reader of its place. A bare draft passes no move of Memory's, so the check asks it here.
+        if !stands && kind.readers == core_rows::store::ReaderRule::ReadersOfSources && !with_sources.contains(&d.key) {
+            return refuse(core_memory::words::NO_SOURCE_NAMED, format!("a new row of {} is read by the readers of its sources: it is put with the lineage row Memory's move makes beside it", d.kind));
         }
     }
     Ok(())
