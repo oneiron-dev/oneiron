@@ -2,4 +2,5 @@
 
 pub mod bounds;
 pub mod http_operation;
+pub mod translate;
 pub mod typescript;
