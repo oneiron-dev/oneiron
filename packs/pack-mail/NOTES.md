@@ -66,7 +66,7 @@ Message-ID; an attachment's description; threads and a discarded draft.
 The pack's own code, its tests and the parsers apart, is 1,763 lines for about 12,000 lines of old code named above.
 Not counted: the parsers (`src/parse/`, the second builder's port of `mail_pack/mime.rs`, `rest.rs`, `reply_mime.rs`,
 `reply_recipients.rs`, `mbox.rs` and the thread key), and what is dropped with the one Check-in and the one Grant
-(`outbound_consent/` 14,172, `outbound_chokepoint/` 6,031, `outbound_grant/` 2,659).
+(the old folder of the ask before a send, 14,172 lines; `outbound_chokepoint/` 6,031; `outbound_grant/` 2,659).
 
 ## The names others lean on
 
