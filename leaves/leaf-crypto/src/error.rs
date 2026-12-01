@@ -180,9 +180,6 @@ pub enum Error {
     /// The algorithm id is not in the catalogue.
     #[error("unknown algorithm id {0:#06x}")]
     UnknownAlgorithm(u16),
-    /// The algorithm is a row of the catalogue whose code this build does not carry.
-    #[error("algorithm {0} is listed, not carried by this build")]
-    AlgorithmNotCarried(&'static str),
     /// A capsule's list has no part or more parts than a list may have.
     #[error("a capsule's list has {0} parts, allowed 1..=8")]
     PartCount(usize),
