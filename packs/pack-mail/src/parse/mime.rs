@@ -63,31 +63,52 @@ pub(super) fn lines(bytes: &[u8]) -> impl Iterator<Item = Line> + '_ {
 
 type Fields = Vec<(String, Vec<u8>)>;
 
-/// A header block's fields (names lowercased, values unfolded, at most `max` kept) and where the body starts.
-fn split_header(bytes: &[u8], max: usize) -> (Fields, usize) {
-    let mut fields: Fields = Vec::new();
-    // Whether the field being read is kept: the folded lines of one that is not belong to no field before it.
-    let mut kept = false;
+/// Reads a header block field by field, to its empty line, and answers where the body starts. For each field,
+/// `hold` is asked with its name (lowercased) how many bytes of its value to hold, or `None` to pass it over; a field
+/// held is handed to `field` with its folded lines joined to it. The folded lines of a field passed over join no
+/// field. The one reader of a header block: the part reader and the address-header reader differ in what they hold.
+fn read_header(bytes: &[u8], mut hold: impl FnMut(&str) -> Option<usize>, mut field: impl FnMut(String, Vec<u8>)) -> usize {
+    let mut current: Option<(String, Vec<u8>, usize)> = None;
+    let mut body = bytes.len();
     for line in lines(bytes) {
         let text = &bytes[line.start..line.end];
         if text.is_empty() {
-            return (fields, line.next);
+            body = line.next;
+            break;
         }
         if matches!(text[0], b' ' | b'\t') {
-            if let Some((_, value)) = fields.last_mut().filter(|_| kept) {
-                value.extend_from_slice(text);
+            if let Some((_, value, room)) = current.as_mut() {
+                value.extend_from_slice(&text[..text.len().min(room.saturating_sub(value.len()))]);
             }
             continue;
         }
-        kept = false;
+        if let Some((name, value, _)) = current.take() {
+            field(name, value);
+        }
         let Some(colon) = text.iter().position(|&b| b == b':') else { continue };
         let name = String::from_utf8_lossy(&text[..colon]).trim().to_ascii_lowercase();
-        if !name.is_empty() && !name.contains(char::is_whitespace) && fields.len() < max {
-            fields.push((name, text[colon + 1..].trim_ascii_start().to_vec()));
-            kept = true;
+        if let Some(room) = hold(&name) {
+            let value = text[colon + 1..].trim_ascii_start();
+            current = Some((name, value[..value.len().min(room)].to_vec(), room));
         }
     }
-    (fields, bytes.len())
+    if let Some((name, value, _)) = current {
+        field(name, value);
+    }
+    body
+}
+
+/// A header block's fields (names lowercased, values unfolded, at most `max` kept) and where the body starts.
+fn split_header(bytes: &[u8], max: usize) -> (Fields, usize) {
+    let (mut fields, mut held): (Fields, usize) = (Vec::new(), 0);
+    let hold = |name: &str| {
+        (!name.is_empty() && !name.contains(char::is_whitespace) && held < max).then(|| {
+            held += 1;
+            usize::MAX
+        })
+    };
+    let body = read_header(bytes, hold, |name, value| fields.push((name, value)));
+    (fields, body)
 }
 
 /// The byte a `=XX` or `%XX` escape at `at` names.
@@ -495,32 +516,16 @@ fn collect(part: &MimePart<'_>, out: &mut MimeBody) {
 /// still names each address field it carries, however late. A field over [`ADDRESS_FIELD_BYTES`] is not held: it
 /// reads as one entry that is no address, so a reply through it is refused, never sent to a cut list.
 pub fn raw_address_headers(bytes: &[u8]) -> AddressHeaders {
+    let slot = |name: &str| ADDRESS_FIELDS.iter().position(|field| *field == name);
     let mut fields: [Option<Vec<u8>>; 4] = Default::default();
-    let mut continued: Option<usize> = None;
-    for line in lines(bytes) {
-        let text = &bytes[line.start..line.end];
-        if text.is_empty() {
-            break;
+    let mut asked = [false; 4];
+    // The first field of each name is held, one byte past the bound at most (so a field over it is known as such).
+    let hold = |name: &str| slot(name).filter(|&slot| !std::mem::replace(&mut asked[slot], true)).map(|_| ADDRESS_FIELD_BYTES + 1);
+    read_header(bytes, hold, |name, value| {
+        if let Some(slot) = slot(&name) {
+            fields[slot] = Some(value);
         }
-        if matches!(text[0], b' ' | b'\t') {
-            if let Some(value) = continued.and_then(|slot| fields[slot].as_mut())
-                && value.len() <= ADDRESS_FIELD_BYTES
-            {
-                value.extend_from_slice(&text[..text.len().min(ADDRESS_FIELD_BYTES + 1)]);
-            }
-            continue;
-        }
-        continued = None;
-        let Some(colon) = text.iter().position(|&b| b == b':') else { continue };
-        let name = String::from_utf8_lossy(&text[..colon]).trim().to_ascii_lowercase();
-        if let Some(slot) = ADDRESS_FIELDS.iter().position(|field| *field == name)
-            && fields[slot].is_none()
-        {
-            let value = text[colon + 1..].trim_ascii_start();
-            fields[slot] = Some(value[..value.len().min(ADDRESS_FIELD_BYTES + 1)].to_vec());
-            continued = Some(slot);
-        }
-    }
+    });
     let [from, reply_to, to, cc] = fields.map(|value| value.as_deref().map(address_values).unwrap_or_default());
     AddressHeaders { from, reply_to, to, cc }
 }
