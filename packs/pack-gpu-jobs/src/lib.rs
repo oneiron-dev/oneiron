@@ -1,0 +1,293 @@
+//! The **GPU jobs** pack: which machine runs a work order, and when.
+//!
+//! The one decision it hides: the typed request of an order, whether an order fits a machine and every reason why
+//! it does not, who starts first and where, and what follows an attempt's end. How one platform fences a workload
+//! is the port [`ports::SCOPE`] (the base host of that platform fills it); renting a box at one provider is a
+//! provider pack behind [`ports::RENT`]; a model that may choose among the lawful options of a slot is behind
+//! [`ports::DECIDE`]. How a lane's seconds are divided is another pack's.
+//!
+//! A host adds the pack with two calls: [`declaration`] and [`body`]. Every name the pack declares is a constant
+//! of this file.
+//!
+//! Modules: [`forms`] (rows, inputs, outputs and the ports' forms); the pure rules, values in and values out:
+//! [`fit`] with [`device`] and [`scope_bounds`] (whether an order fits a machine), [`blocker`] (the one list of
+//! reasons), [`rank`], [`place`] and [`selection`] (who starts first, and where), [`after`] (what follows an
+//! attempt's end), [`decider`] (a slot and its lawful options), [`pin`] (the pinned workload and its shape),
+//! [`quote`], [`step`], [`write_off`] and [`billing`] (the quote, the end and the write-off of a rented attempt);
+//! `body` (the verbs and the two loops).
+
+mod body;
+pub mod declaration;
+pub mod forms;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::GpuBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name.
+// CHOICE[GQ-5]: the name stays `gpu`; every name below is spelled under it, so `compute` is one edit of this file
+// before the first row is stored.
+pub const PACK: Name = Name::new("gpu");
+
+/// Its kinds of row. Every kind sits in a plain table of its own name.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A pinned workload, keyed by its digest. Written once.
+    pub const WORKLOAD: Name = Name::new("gpu.workload");
+    /// An order, keyed by the order's id (made from the placing act's id). Written once.
+    pub const ORDER: Name = Name::new("gpu.order");
+    /// That an order is open, keyed by the order's id.
+    pub const OPEN: Name = Name::new("gpu.open");
+    /// Why an order was cancelled, keyed by the order's id.
+    pub const CANCEL: Name = Name::new("gpu.cancel");
+    /// An order's state, keyed by the order's id; written by the placing side.
+    pub const ORDER_STATE: Name = Name::new("gpu.order_state");
+    /// A placement, keyed by the order's id, `/`, then the attempt's number; written once by the placing side.
+    pub const PLACEMENT: Name = Name::new("gpu.placement");
+    /// An attempt, keyed as its placement; written by the serving side.
+    pub const ATTEMPT: Name = Name::new("gpu.attempt");
+    /// An output that came home, keyed by the order's id, `/`, the attempt's number, `/`, the output's name.
+    pub const OUTPUT: Name = Name::new("gpu.output");
+    /// What a machine can run and what runs there, keyed by the machine's id; made again, never restored.
+    pub const OFFER: Name = Name::new("gpu.offer");
+    /// A rented box, keyed by the box's id (made from the rent act's id).
+    pub const BOX: Name = Name::new("gpu.box");
+    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX];
+    /// The rows that go with an order's erase.
+    pub const OF_AN_ORDER: &[Name] = &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT];
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const WORKLOAD_READ: Name = Name::new("gpu.workload.read");
+    pub const ORDER_READ: Name = Name::new("gpu.order.read");
+    pub const ORDER_LIST: Name = Name::new("gpu.order.list");
+    pub const MACHINE_LIST: Name = Name::new("gpu.machine.list");
+    pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
+    pub const WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
+    pub const WORKLOAD_WITHDRAW: Name = Name::new("gpu.workload.withdraw");
+    pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
+    /// The same body as `place`, for a workload that opens a network: a send, which asks.
+    pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
+    pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
+    pub const ATTEMPT_LAUNCH: Name = Name::new("gpu.attempt.launch");
+    pub const ATTEMPT_STOP: Name = Name::new("gpu.attempt.stop");
+    pub const BOX_RENT: Name = Name::new("gpu.box.rent");
+    pub const BOX_LET_GO: Name = Name::new("gpu.box.let_go");
+    pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
+}
+
+/// Its two jobs, each also a verb of the same name: the placing loop (the home machine) and the serving loop.
+pub mod jobs {
+    use core_pack_api::base::register::Name;
+    pub const LOOP_PLACE: Name = Name::new("gpu.loop.place");
+    pub const LOOP_SERVE: Name = Name::new("gpu.loop.serve");
+}
+
+/// The effects its verbs reach. None is guarded.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const ROWS: Name = Name::new("gpu.rows");
+    pub const LAUNCH: Name = Name::new("gpu.launch");
+    pub const STOP: Name = Name::new("gpu.stop");
+    pub const RENT: Name = Name::new("gpu.rent");
+    pub const ALL: &[Name] = &[ROWS, LAUNCH, STOP, RENT];
+}
+
+/// Its Setting keys. The first five are RISKY.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// RISKY. `off` (default), `on`, `paused`, `draining`: pairing alone makes no machine run work.
+    pub const MACHINE_EXECUTION: Name = Name::new("gpu.machine.execution");
+    /// RISKY. The network modes a workload may open on the machine; default none.
+    pub const MACHINE_NETWORK: Name = Name::new("gpu.machine.network");
+    /// RISKY. A provider account to the lines that may pay under it; default empty: no account is used.
+    pub const RENT_ACCOUNTS: Name = Name::new("gpu.rent.accounts");
+    /// RISKY. How long an attempt's end must stay unconfirmed before the Owner may write it off.
+    pub const WRITE_OFF_WAIT_MS: Name = Name::new("gpu.write_off.wait_ms");
+    /// RISKY. How long a stopped box keeps its disk, inside the quote.
+    pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
+    pub const RISKY: &[Name] = &[MACHINE_EXECUTION, MACHINE_NETWORK, RENT_ACCOUNTS, WRITE_OFF_WAIT_MS, RENT_KEEP_OUTPUT_MS];
+
+    pub const RENT_OVERFLOW_AFTER_MS: Name = Name::new("gpu.rent.overflow_after_ms");
+    pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");
+    pub const MACHINE_WORK_ROLES: Name = Name::new("gpu.machine.work_roles");
+    pub const MACHINE_ACCEPTS: Name = Name::new("gpu.machine.accepts");
+    pub const MACHINE_DRAIN_CLEAR_BY: Name = Name::new("gpu.machine.drain_clear_by");
+    pub const LOOP_PLACE_EVERY: Name = Name::new("gpu.loop.place_every");
+    pub const LOOP_SERVE_EVERY: Name = Name::new("gpu.loop.serve_every");
+    pub const RETRY: Name = Name::new("gpu.retry");
+    pub const CAPS: Name = Name::new("gpu.caps");
+    pub const DECIDE_DEADLINE_MS: Name = Name::new("gpu.decide.deadline_ms");
+    pub const DECIDE_ASKS_PER_HOUR: Name = Name::new("gpu.decide.asks_per_hour");
+    pub const DECIDE_PLACE_WAIT_REASK_MS: Name = Name::new("gpu.decide.place_wait_reask_ms");
+    pub const RANK_OPTIONS_MAX: Name = Name::new("gpu.rank.options_max");
+    pub const PLACE_OPTIONS_MAX: Name = Name::new("gpu.place.options_max");
+    pub const WORKLOAD_ARGS_MAX: Name = Name::new("gpu.workload.args_max");
+    pub const WORKLOAD_ARG_BYTES_MAX: Name = Name::new("gpu.workload.arg_bytes_max");
+    pub const WORKLOAD_OUTPUTS_MAX: Name = Name::new("gpu.workload.outputs_max");
+    pub const REQUEST_DEVICE_CLAIMS_MAX: Name = Name::new("gpu.request.device_claims_max");
+    pub const QUOTE_VALID_MS: Name = Name::new("gpu.quote.valid_ms");
+    pub const SESSION_RENEW_LEAD_MS: Name = Name::new("gpu.session.renew_lead_ms");
+    /// The pack that fills `gpu.scope` on a machine; empty (default): the machine launches nothing.
+    pub const SCOPE_FILLED_BY: Name = Name::new("gpu.scope.filled_by");
+    /// The pack that fills `gpu.decide`; empty (default): the default rule decides every slot.
+    pub const DECIDE_FILLED_BY: Name = Name::new("gpu.decide.filled_by");
+}
+
+/// The ports it offers, each with its operations. Every operation answers inside the vault's machines: ONE pack
+/// fills it for one call, and this pack names that pack from a Setting of its own.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    /// How one platform fences a workload. Filled by the pack `gpu.scope.filled_by` names on the machine.
+    pub const SCOPE: Name = Name::new("gpu.scope");
+    /// What the machine is and what runs there: request nothing, answer `forms::ScopeFacts`. A read.
+    pub const SCOPE_DESCRIBE: Name = Name::new("gpu.scope.describe");
+    /// Start one workload under a key: request `forms::ScopeLaunch`, answer `forms::ScopeState`. A write.
+    pub const SCOPE_LAUNCH: Name = Name::new("gpu.scope.launch");
+    /// Stop the workload of a key: request `forms::ScopeKey`, answer `forms::ScopeState`. A write.
+    pub const SCOPE_STOP: Name = Name::new("gpu.scope.stop");
+    /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeState`. A read.
+    pub const SCOPE_LOOK_UP: Name = Name::new("gpu.scope.look_up");
+    /// A stretch of one output's bytes: request `forms::ScopeOutputAsk`, answer the bytes. A read.
+    pub const SCOPE_OUTPUT: Name = Name::new("gpu.scope.output");
+
+    /// How a box is rented at one provider. Filled by the provider pack an entry of `gpu.rent.accounts` names.
+    pub const RENT: Name = Name::new("gpu.rent");
+    /// What a box of a class costs: request `forms::RentQuoteAsk`, answer `forms::RentTerms`. A read.
+    pub const RENT_QUOTE: Name = Name::new("gpu.rent.quote");
+    /// Bring a box up under a key: request `forms::RentUp`, answer `forms::RentState`. A write.
+    pub const RENT_UP: Name = Name::new("gpu.rent.up");
+    /// Take a box down: request `forms::RentDown`, answer `forms::RentState`. A write.
+    pub const RENT_DOWN: Name = Name::new("gpu.rent.down");
+    /// What became of a key at the provider: request `forms::RentLookUp`, answer `forms::RentState`. A read.
+    pub const RENT_LOOK_UP: Name = Name::new("gpu.rent.look_up");
+
+    /// A model that may choose among the lawful options of a slot. Filled by the pack `gpu.decide.filled_by` names.
+    pub const DECIDE: Name = Name::new("gpu.decide");
+    /// One slot: request `forms::SlotAsk`, answer `forms::SlotAnswer`. A read.
+    pub const DECIDE_CHOOSE: Name = Name::new("gpu.decide.choose");
+}
+
+/// The purposes of its ids.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// An order's id, from the id of the placing act.
+    pub const ORDER: Purpose = Purpose::new("gpu.order");
+    /// A workload's digest, from the bytes of its pin.
+    pub const WORKLOAD: Purpose = Purpose::new("gpu.workload");
+    /// A box's id, from the id of the rent act.
+    pub const BOX: Purpose = Purpose::new("gpu.box");
+    /// The key one attempt is known by at a scope and at a provider: from the order's id and the attempt's number.
+    pub const ATTEMPT_KEY: Purpose = Purpose::new("gpu.attempt_key");
+    pub const ALL: &[Purpose] = &[ORDER, WORKLOAD, BOX, ATTEMPT_KEY];
+}
+
+/// The words a receipt of its verbs ends in.
+pub mod receipt_words {
+    use core_pack_api::base::register::Name;
+    pub const PLACED: Name = Name::new("gpu.placed");
+    pub const LAUNCHED: Name = Name::new("gpu.launched");
+    pub const ENDED: Name = Name::new("gpu.ended");
+    pub const RENTED: Name = Name::new("gpu.rented");
+    pub const LET_GO: Name = Name::new("gpu.let_go");
+    pub const ALL: &[Name] = &[PLACED, LAUNCHED, ENDED, RENTED, LET_GO];
+}
+
+/// The ONE list of words: what a refusal ends in, why an order waits (a blocker's word) and how an attempt ended
+/// (an end's cause). The placing side, the serving side and the reads all use these.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    // A call that cannot be read or names nothing.
+    pub const INPUT_UNREADABLE: Name = Name::new("gpu.input_unreadable");
+    pub const NO_SUCH_ENTRY: Name = Name::new("gpu.no_such_entry");
+    pub const NO_SUCH_WORKLOAD: Name = Name::new("gpu.no_such_workload");
+    pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
+    pub const NO_SUCH_ATTEMPT: Name = Name::new("gpu.no_such_attempt");
+    pub const NO_SUCH_BOX: Name = Name::new("gpu.no_such_box");
+    pub const NO_SUCH_MACHINE: Name = Name::new("gpu.no_such_machine");
+    // A pin or an order that is refused as it stands.
+    pub const WORKLOAD_SHAPE: Name = Name::new("gpu.workload_shape");
+    pub const WORKLOAD_WITHDRAWN: Name = Name::new("gpu.workload_withdrawn");
+    pub const ORDER_CLOSED: Name = Name::new("gpu.order_closed");
+    /// The workload opens a network: place it with `gpu.order.place_open`.
+    pub const NEEDS_PLACE_OPEN: Name = Name::new("gpu.needs_place_open");
+    pub const REQUEST_ABOVE_WORKLOAD: Name = Name::new("gpu.request_above_workload");
+    pub const REQUEST_SHAPE: Name = Name::new("gpu.request_shape");
+    pub const CUTOFF_NEEDED: Name = Name::new("gpu.cutoff_needed");
+    // Why an order cannot run on a machine now (a blocker), and why a launch is refused there.
+    pub const NO_MACHINE: Name = Name::new("gpu.no_machine");
+    pub const NOT_THIS_MACHINE: Name = Name::new("gpu.not_this_machine");
+    pub const MACHINE_NOT_READY: Name = Name::new("gpu.machine_not_ready");
+    pub const MACHINE_DRAINING: Name = Name::new("gpu.machine_draining");
+    /// `gpu.machine.execution` is not `on` there.
+    pub const EXECUTION_OFF: Name = Name::new("gpu.execution_off");
+    /// `gpu.machine.network` does not allow the workload's network there.
+    pub const NETWORK_CLOSED: Name = Name::new("gpu.network_closed");
+    pub const NO_SCOPE: Name = Name::new("gpu.no_scope");
+    pub const BOUND_MISSING: Name = Name::new("gpu.bound_missing");
+    pub const NO_TOOL: Name = Name::new("gpu.no_tool");
+    pub const NO_DEVICE: Name = Name::new("gpu.no_device");
+    pub const ABOVE_CEILING: Name = Name::new("gpu.above_ceiling");
+    pub const DEVICE_BUSY: Name = Name::new("gpu.device_busy");
+    pub const MEMORY_BUSY: Name = Name::new("gpu.memory_busy");
+    pub const THREADS_BUSY: Name = Name::new("gpu.threads_busy");
+    pub const DISK_SHORT: Name = Name::new("gpu.disk_short");
+    pub const KEEP_FREE: Name = Name::new("gpu.keep_free");
+    pub const ROLE_NOT_SERVED: Name = Name::new("gpu.role_not_served");
+    pub const RESUMABLE_ONLY: Name = Name::new("gpu.resumable_only");
+    pub const WARM_INPUT_ABSENT: Name = Name::new("gpu.warm_input_absent");
+    pub const AFTER_ORDER: Name = Name::new("gpu.after_order");
+    pub const CAP_FULL: Name = Name::new("gpu.cap_full");
+    pub const RETRY_NOT_BEFORE: Name = Name::new("gpu.retry_not_before");
+    pub const ATTEMPT_OPEN: Name = Name::new("gpu.attempt_open");
+    /// An attempt whose end is not known: it is not launched again.
+    pub const ATTEMPT_UNCONFIRMED: Name = Name::new("gpu.attempt_unconfirmed");
+    pub const WAIT_OVER: Name = Name::new("gpu.wait_over");
+    // A rented box.
+    /// `gpu.rent.accounts` names no account for the order's line.
+    pub const NO_ACCOUNT: Name = Name::new("gpu.no_account");
+    pub const BOX_HAS_NO_END: Name = Name::new("gpu.box_has_no_end");
+    pub const BOX_ASKED: Name = Name::new("gpu.box_asked");
+    pub const QUOTE_SHORT: Name = Name::new("gpu.quote_short");
+    pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
+    /// A box is not let go before its outputs are held elsewhere or `gpu.rent.keep_output_ms` has passed.
+    pub const OUTPUTS_NOT_HELD: Name = Name::new("gpu.outputs_not_held");
+    pub const WRITE_OFF_TOO_EARLY: Name = Name::new("gpu.write_off_too_early");
+    // How an attempt ended (an end's cause).
+    pub const NEVER_STARTED: Name = Name::new("gpu.never_started");
+    pub const START_WINDOW_PASSED: Name = Name::new("gpu.start_window_passed");
+    pub const LOST: Name = Name::new("gpu.lost");
+    pub const EXITED: Name = Name::new("gpu.exited");
+    pub const MEMORY_LIMIT: Name = Name::new("gpu.memory_limit");
+    pub const DISK_LIMIT: Name = Name::new("gpu.disk_limit");
+    pub const TIME_LIMIT: Name = Name::new("gpu.time_limit");
+    pub const STOPPED: Name = Name::new("gpu.stopped");
+    pub const REVOKED: Name = Name::new("gpu.revoked");
+    pub const OUTPUT_MISMATCH: Name = Name::new("gpu.output_mismatch");
+    // A drain.
+    pub const DRAIN_NOT_CLEARABLE: Name = Name::new("gpu.drain_not_clearable");
+    /// The answer of a port's filler does not read as the port's form.
+    pub const PORT_ANSWER_UNREADABLE: Name = Name::new("gpu.port_answer_unreadable");
+
+    pub const ALL: &[Name] = &[
+        INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_WORKLOAD, NO_SUCH_ORDER, NO_SUCH_ATTEMPT, NO_SUCH_BOX, NO_SUCH_MACHINE,
+        WORKLOAD_SHAPE, WORKLOAD_WITHDRAWN, ORDER_CLOSED, NEEDS_PLACE_OPEN, REQUEST_ABOVE_WORKLOAD, REQUEST_SHAPE, CUTOFF_NEEDED,
+        NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
+        NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE, ROLE_NOT_SERVED,
+        RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
+        NO_ACCOUNT, BOX_HAS_NO_END, BOX_ASKED, QUOTE_SHORT, QUOTE_STALE, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH,
+        DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
+    ];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> GpuBody {
+    GpuBody::new()
+}
