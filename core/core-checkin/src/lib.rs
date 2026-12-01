@@ -58,8 +58,8 @@ pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
-    RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_row_id, mode_row_key,
-    read_mode_rows, row_change_reaches, shipped_role_defaults, standing_row, write_row,
+    RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_in_force_under_standing_grant, mode_row_id, mode_row_key,
+    read_mode_rows, row_change_reaches, shipped_role_defaults, standing_grant_covers, standing_row, write_row,
 };
 
 use core_base::register::{Invariant, Name};

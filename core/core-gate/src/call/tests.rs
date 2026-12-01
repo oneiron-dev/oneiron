@@ -440,11 +440,22 @@ fn ga_3_the_same_request_gives_the_first_answer_another_is_refused_a_refusal_run
 // GA-4, GA-8, GA-9: the held act
 // ---------------------------------------------------------------------------------------------
 
-/// The notes pack, under its own Grant, as a due job: an agent with no role, whose writes always ask.
+/// The notes pack, under its own Grant, as a due job. Its writes are reversible work, which the pack's standing
+/// Grant covers with no ask (card T13); the Owner's row [`always_asks`] holds them, so that the held path is run.
 fn pack_gate() -> Gate {
     let mut gate = bench();
     give(&mut gate, "give notes", judge::pack_holder(&NOTES), &[NOTES_WRITE, NOTES_LIST]);
+    always_asks(&mut gate, &NOTES);
     gate
+}
+
+/// The Owner's policy row at the vault: the reversible work of this pack always asks.
+pub(crate) fn always_asks(gate: &mut Gate, pack: &Name) {
+    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
+    let (about, whom, author) = (Subject::Class(core_checkin::classes::REVERSIBLE_WORK), Whom::Person(PersonId(judge::pack_holder(pack).id)), Author::PolicyHolder(ann()));
+    let row = ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: Mode::AlwaysAsk, author };
+    let change = crate::core_body::part_b::checkin::ModeChange::Put(row);
+    done(gate.call(req(&format!("{pack} always asks"), Name::new("checkin.write_mode_row"), args_frame(&change), None), at(20)));
 }
 
 /// Old fix GA4: a held act is admitted at most once, and only for the effect that was approved.
@@ -478,7 +489,7 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
 #[test]
 fn ga_8_a_read_with_always_ask_in_force_does_not_wait() {
     let mut gate = pack_gate();
-    // The pack has no role: the mode in force for it is "always ask" (Check-in: no default).
+    // The Owner's row makes the pack's reversible work "always ask"; a read is not asked about.
     let (output, receipt) = done(run(&mut gate, req("job list", NOTES_LIST, ActInput::default().encode(), None), job(NOTES_LIST), at(30)));
     assert_eq!(receipt.end, ReceiptEnd::Applied);
     assert_eq!(postcard::from_bytes::<u32>(&output).expect("a count"), 0);

@@ -4,7 +4,7 @@
 //! `#ladder-title`, `#no-answer-title`, `#catastrophe-floor`).
 
 use crate::act::{Act, ActClassDecl, Actor, GuardedEffect, ModelUse, OwnerOwnAct, ProofKind, floor_answer_proofs};
-use crate::mode::{Mode, ModeInForce, ModeRowId};
+use crate::mode::{Mode, ModeInForce, ModeRowId, Start};
 use crate::port::Sureness;
 use core_grant::Verdict;
 use core_people::{PersonId, PersonKind};
@@ -19,6 +19,9 @@ pub enum GoBasis {
     Read,
     /// The mode in force is NeverAsk; `bypassed_by` names an Owner's loosening rows it went under.
     NeverAsk { bypassed_by: Vec<ModeRowId> },
+    /// The pack's standing Grant covers its job's reversible work (card T13, ruling B50): the default of
+    /// [`crate::mode::mode_in_force_under_standing_grant`] was the mode in force, and no row made it so.
+    StandingGrant,
     /// Rung 0: a standing row covers this exact act.
     StandingRow(ModeRowId),
     /// Rung 1: the model was sure. It routes the act; it proves no one's right (A6).
@@ -308,6 +311,8 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return plan(Mode::AlwaysAsk, Silence::Hold);
     }
     match mode {
+        // A loosening row of the Owner's that the act went under is the reason, and is named, before the default is.
+        Mode::NeverAsk if input.mode.start == Start::StandingGrant && input.mode.bypassed_by.is_empty() => Decision::Go(GoBasis::StandingGrant),
         Mode::NeverAsk => Decision::Go(GoBasis::NeverAsk { bypassed_by: input.mode.bypassed_by.clone() }),
         Mode::AskWhenUnsure | Mode::AlwaysAsk => {
             if let Some(row) = input.standing {

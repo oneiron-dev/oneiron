@@ -461,7 +461,6 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
-    let of_the_job = firing.as_ref().is_some_and(|fp| fp.of_the_job);
     let power = match &firing {
         Some(fp) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
         None => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
@@ -494,24 +493,20 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         return Ok(judged);
     }
     judged.wait = if decide_wait {
-        let facts = act_facts(gate, read, f, &judged)?;
-        let own_grant = of_the_job || matches!(f.origin, Origin::Outcome { .. });
-        if own_grant && facts.act.guarded(facts.actor.kind).is_empty() {
-            // The design's ruling B50: "Where a standing Grant covers it, it acts at once". A job's run under the
-            // power the job declares, and a pack hearing the outcome of its own send, from the Grant the pack
-            // was given at the install, ask nobody; an act that reaches a guarded effect still goes to Check-in.
-            // TRIAL[join-standing-grant-acts]: Check-in has no basis "a standing Grant covers it" (a pack has no role, so its mode in force is always-ask); built: the Gate goes on the basis of the mode never-ask, with no row named.
-            Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
-        } else {
-            let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
-            let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-            let wait = judge::does_it_wait(read, &facts, &judged.power, answer.as_ref())?;
-            let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
-            if beyond && matches!(wait, Waits::Ask { .. }) {
-                body_would_answer(gate, read, f, &judged)?;
-            }
-            wait
+        let mut facts = act_facts(gate, read, f, &judged)?;
+        // Card T13, ruling B50 ("Where a standing Grant covers it, it acts at once"): a firing of a pack's own job,
+        // whichever power it is judged under, and a pack's entry hearing the outcome of its own send, are the
+        // pack's acts under its own standing Grant. Check-in decides: for the pack's reversible work its mode
+        // starts at never-ask, and a row of the Owner's still holds the act.
+        facts.standing_grant = matches!(f.actor, ProvedActor::Pack(_)) && (firing.is_some() || matches!(f.origin, Origin::Outcome { .. }));
+        let model = gate.ports.sure_model.as_deref().map(|m| m as &dyn DecisionModel);
+        let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+        let wait = judge::does_it_wait(read, &facts, &judged.power, answer.as_ref())?;
+        let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
+        if beyond && matches!(wait, Waits::Ask { .. }) {
+            body_would_answer(gate, read, f, &judged)?;
         }
+        wait
     } else {
         // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
         Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })

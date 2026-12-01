@@ -35,7 +35,7 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeRows, OwnerOwnAct,
-    RoleDefaults, act_classes, classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, read_mode_rows,
+    RoleDefaults, act_classes, classes, decide_with_guards, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
 use core_base::fingerprint::{Id, Purpose};
@@ -370,10 +370,9 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
 /// Grant, in place of the power of the verb of the same name; and the level its job is declared at:
 /// the vault's own for a job about nothing, the act's place for a subject's job.
 pub struct FiringPower {
+    /// The power the job declares; a job that declares none keeps its verb's. Either way the pack's own Grant gives it.
     pub power: Name,
     pub reach: Reach,
-    /// The job declares the power itself; a job that declares none keeps its verb's.
-    pub of_the_job: bool,
 }
 
 /// `None`: not a pack's firing.
@@ -381,7 +380,7 @@ pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &
     let Origin::Job { pack, job, .. } = origin else { return None };
     let decl = read.tables.jobs.get(job).filter(|_| *pack != core_pack::CORE)?;
     let reach = if decl.place == core_decls::schedule::JobPlace::Vault { Reach::Vault } else { Reach::At(*place) };
-    Some(FiringPower { power: decl.power.clone().unwrap_or_else(|| verb.power.clone()), reach, of_the_job: decl.power.is_some() })
+    Some(FiringPower { power: decl.power.clone().unwrap_or_else(|| verb.power.clone()), reach })
 }
 
 /// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
@@ -685,6 +684,10 @@ pub struct WaitFacts {
     /// the key ([`may_change_key`]) reaches that key's own guard, and the Grant is the standing yes. Beside these,
     /// [`guards_in_force`] reads the Grants that name a guard by its switch's key.
     pub granted: BTreeSet<GuardedEffect>,
+    /// The act is a pack's under its own standing Grant: a firing of its own job, or its entry hearing the outcome
+    /// of its own send (card T13). The door sets it; Check-in then starts the mode of the pack's reversible work at
+    /// never-ask (`mode_in_force_under_standing_grant`), and the Owner's rows still decide.
+    pub standing_grant: bool,
 }
 
 /// The answer of Check-in.
@@ -844,7 +847,7 @@ pub fn wait_facts_reaching(
         owner_own: if checkin_actor.is_owner { owner_own_of(&guarded) } else { None },
         statutory_request: false,
     };
-    WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new() }
+    WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false }
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
@@ -903,7 +906,8 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
-    let mut mode = mode_in_force(&rows, &defaults, &facts.act, &facts.actor, &power.chain);
+    let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
+    let mut mode = compose(&rows, &defaults, &facts.act, &facts.actor, &power.chain);
     // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
     // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
     if power.agent == AgentReach::Proposes && !facts.act.reads_only {
@@ -911,7 +915,9 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
     }
     let standing = standing_row(&rows, &facts.act, &facts.actor, &power.chain);
     let classes = act_classes();
-    // TRIAL[gate-g3-24]: Pack spells Check-in's classes `checkin.<class>` (its own core verbs use `checkin.reversible_work`), Check-in declares `checkin.class.<class>`; a verb spelled Pack's way finds no class and is judged as undeclared. Packs have no table of their own classes.
+    // A class has ONE spelling, `checkin.class.<class>` (`core_decls::checkin::classes`): the mode rows, the role
+    // table, this lookup and the rule of a pack's standing Grant all read it, and Pack's build refuses an install
+    // whose verb names a class that is not in that list. Packs have no table of their own classes.
     let class = classes.iter().find(|c| c.class == facts.act.class);
     let (sure_at, veto) = if facts.act.reads_only {
         (u16::MAX, 0)
