@@ -64,7 +64,9 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
         let list = |name: &str| answered.fields.get(name).map(|v| v.lines().map(str::to_string).collect()).unwrap_or_default();
         let headers = AddressHeaders { from: list("from"), reply_to: list("reply_to"), to: list("to"), cc: list("cc") };
         let most = body.number(cx, &keys::REPLY_MAX_RECIPIENTS) as usize;
-        recipients = parse::reply_recipients_checked(&headers, &[account.address.clone()], false, &[], most).map_err(|why| Refusal::new(words::NO_RECIPIENT, format!("the reply's recipients are not read from the answered message: {why:?}")))?;
+        // Every record the pack lands keeps To and Cc as the message names them (`fetch::fields_of`), so the lists
+        // are retained; the entry refuses a reply to all of a record that kept none.
+        recipients = parse::reply_recipients_retained(&headers, true, &[account.address.clone()], false, &[], most).map_err(|why| Refusal::new(words::NO_RECIPIENT, format!("the reply's recipients are not read from the answered message: {why:?}")))?;
     }
     let mut fields = BTreeMap::from([("subject".to_string(), args.subject), ("revision".to_string(), revision.to_string())]);
     for (field, role) in ROLES {
@@ -106,7 +108,7 @@ pub(super) fn draft_discard(cx: &ActContext, view: &dyn View, args: OutgoingRef)
 }
 
 /// `mail.message.send`: the current revision leaves to the outgoing row's recipients, from its account. The
-/// Message-ID is drawn from the act's id, so the same act always carries the same one. The envelope names the
+/// Message-ID is drawn from the act's id and the revision, so the same act always carries the same one. The envelope names the
 /// row's version that was approved (the caller's, never the version found now): the Gate refuses a row that
 /// changed since, at admission and again before the request leaves.
 pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
@@ -132,7 +134,7 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     let parents: Vec<String> = field("references").iter().flat_map(|r| r.split(' ')).map(str::to_string).collect();
     let references = in_reply_to.as_deref().map(|parent| parse::reply_references(&parents, parent, &bounds)).unwrap_or_default();
     let thread = field("thread").and_then(|key| key.strip_prefix("service:").map(str::to_string));
-    let message_id = parse::message_id_for(&cx.act.to_stored(), &account.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
+    let message_id = parse::message_id_for_revision(&cx.act.to_stored(), &row.revision.to_be_bytes(), &account.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "the account's address does not read as a mail address"))?;
     let subject = draft.fields.get("subject").map(String::as_str).unwrap_or_default();
     let render = DraftToRender { from: &account.address, recipients: &recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &references, at: cx.at };
     let raw = parse::draft_bytes_within(&render, &bounds).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;

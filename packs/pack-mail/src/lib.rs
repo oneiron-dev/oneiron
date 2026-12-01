@@ -170,8 +170,9 @@ pub mod purposes {
     pub const DRAFT: Purpose = Purpose::new("mail.draft");
     /// The fingerprint two copies of one message share: its RFC Message-ID and its words.
     pub const CONTENT: Purpose = Purpose::new("mail.content");
-    /// The Message-ID of a send is drawn from its act under `parse::MESSAGE_ID`.
-    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, MESSAGE, DRAFT, CONTENT, crate::parse::MESSAGE_ID];
+    /// The Message-ID of a send is drawn from its act and its revision under `parse::MESSAGE_ID`; the boundary of a
+    /// send with an HTML alternative under `parse::BODY_BOUNDARY`.
+    pub const ALL: &[Purpose] = &[ACCOUNT, OUTGOING, MESSAGE, DRAFT, CONTENT, crate::parse::MESSAGE_ID, crate::parse::BODY_BOUNDARY];
 }
 
 /// The words a refusal of this pack can end in.
