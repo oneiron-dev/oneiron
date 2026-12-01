@@ -205,6 +205,60 @@ pub fn judge_raised(parts_raised: &[bool]) -> bool {
     parts_raised.iter().any(|r| *r)
 }
 
+/// How a detector groups runs into windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowCut {
+    /// Fixed spans of time: a run belongs to the span its start falls in.
+    Time,
+    /// One conversation: runs that served no turn belong to no window.
+    Session,
+}
+
+/// One run as the cut reads it: its start and, for a turn of a conversation, the conversation's id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunAt {
+    pub started_at: u64,
+    pub conversation: Option<u128>,
+}
+
+/// Cuts runs (in their stored order) into the windows ready to grade at `now`, as lists of indices into `runs`, by
+/// window. A span of time is ready once it has ended (`(n + 1) * span <= now`); a conversation once `span` seconds
+/// passed since its last run. A window with fewer than `consecutive` runs is not graded. Refused when `span` is 0.
+pub fn cut_windows(
+    runs: &[RunAt],
+    cut: WindowCut,
+    span: u64,
+    now: u64,
+    consecutive: u64,
+) -> Result<Vec<Vec<usize>>, Refused> {
+    if span == 0 {
+        return Err(Refused("a detector window must span at least one second"));
+    }
+    let mut groups: std::collections::BTreeMap<u128, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        let group = match cut {
+            WindowCut::Session => match run.conversation {
+                Some(conversation) => conversation,
+                None => continue,
+            },
+            WindowCut::Time => u128::from(run.started_at / span),
+        };
+        groups.entry(group).or_default().push(i);
+    }
+    let ready = |group: u128, window: &[usize]| match cut {
+        WindowCut::Session => window
+            .last()
+            .is_some_and(|last| runs[*last].started_at.saturating_add(span) <= now),
+        WindowCut::Time => (group as u64).saturating_add(1).saturating_mul(span) <= now,
+    };
+    Ok(groups
+        .into_iter()
+        .filter(|(group, window)| ready(*group, window) && window.len() as u64 >= consecutive)
+        .map(|(_, window)| window)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +412,41 @@ mod tests {
         assert_eq!(
             band_verdict(1001, 350, 650),
             Err(Refused("answer probability outside 0 to 1000 per mille"))
+        );
+    }
+
+    #[test]
+    fn only_ended_windows_with_enough_runs_are_cut() {
+        let at = |t: u64, c: Option<u128>| RunAt {
+            started_at: t,
+            conversation: c,
+        };
+        let runs = [
+            at(5, Some(1)),
+            at(12, None),
+            at(15, Some(1)),
+            at(25, Some(2)),
+            at(31, Some(2)),
+        ];
+        assert_eq!(
+            cut_windows(&runs, WindowCut::Time, 10, 30, 1).unwrap(),
+            vec![vec![0], vec![1, 2], vec![3]]
+        );
+        assert_eq!(
+            cut_windows(&runs, WindowCut::Time, 10, 30, 2).unwrap(),
+            vec![vec![1, 2]]
+        );
+        assert_eq!(
+            cut_windows(&runs, WindowCut::Session, 10, 25, 1).unwrap(),
+            vec![vec![0, 2]]
+        );
+        assert_eq!(
+            cut_windows(&runs, WindowCut::Session, 10, 41, 2).unwrap(),
+            vec![vec![0, 2], vec![3, 4]]
+        );
+        assert_eq!(
+            cut_windows(&runs, WindowCut::Time, 0, 30, 1),
+            Err(Refused("a detector window must span at least one second"))
         );
     }
 
