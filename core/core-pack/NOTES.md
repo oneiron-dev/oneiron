@@ -1,8 +1,8 @@
 # core-pack: notes of the builder (notion 18, Pack, the contract)
 
-Numbers of the sixth run of the core wave (1 Dec 2026, a shared build machine; the seconds are the fifth run's, `tools/crate_seconds.sh`
-was not run again): `cargo check -p core-pack` after a warm one-line edit: 0.34 s; `cargo test -p core-pack`: 1.1 s (cargo's own figure);
-lines of Rust: 5,068 (2,898 code, 2,170 tests; 4,892 before the run: 2,877 code, 2,015 tests).
+Numbers of the seventh run of the core wave (1 Dec 2026, a shared build machine): `cargo check -p core-pack` after a warm
+one-line edit: 0.30 s; `cargo test -p core-pack`: 2.55 s, build and run (`tools/crate_seconds.sh`, 4 jobs); lines of Rust: 5,124 (2,910 code,
+2,214 tests; 5,068 before the run: 2,898 code, 2,170 tests).
 
 ## Built
 
@@ -320,6 +320,12 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - cw5-4 | SILENT | light | `replace`, `upgrade` and an upgrade's drop ask the liveness (a scan per kind of each held declaration) only after the cheap refusals, and only when a declaration goes: a replay and an upgrade with nothing to supersede answer without it.
 - cw5-5 | SILENT | light | `row_written(batch, pack)`: the one reading of the catalogue row a batch writes, for the Gate's bodies (`row_after` in core-gate-bodies) and the tests; `signed_give_came_with` decodes the row once.
 
+## The core wave, seventh run (1 Dec 2026): points
+
+- cw7-1 | FAULT | high | Fixed: a pin once in force, installed again as a candidate and replaced while no row of its kinds remained, lost its bytes but stayed in `in_force`, and `kept_kinds` refused the row (`DECLARATION_UNREADABLE`). `CatalogueRow::drop_declaration` is now the one place a held hash's bytes go (a replace, an upgrade's going), and it takes the hash out of `in_force` with them; `kept_kinds` also skips a hash the row no longer holds. Test `pk1_a_hash_whose_bytes_a_replace_drops_leaves_the_record_in_force_with_them` (that exact order); the whole-life property ran 3,000 cases once without a fault (64 stay in the suite).
+- cw7-2 | CONTRACT-GAP | medium | Rows imported into a candidate that never came into force were read by nothing once it was removed. `kept_kinds` now takes, after the pins in force, a live declaration never in force for each kind name no pin in force declares (the row's own pin first, then its upgrade, then the rest in hash order): such rows can only have come under it. A declaration never in force still never reads a kind a pin in force names. Pack does not see a row's write, so "the hash a kind's rows were last written under" is this rule over `in_force` and liveness, not a record per row. Test `pk1_rows_imported_into_a_candidate_are_read_by_the_candidate_after_its_removal`; the whole-life property now allows exactly that leg.
+- cw7-3 | FAULT | medium | Fixed: `read_body` padded three zero bytes to read rows of earlier forms, so an active row cut by 1 or 3 bytes read as another row. It now reads strictly: every field is present and each collection carries its own length, so the body ends where its last field does; any cut runs out and any appended byte is left over, both refused. No vault holds a catalogue row of an earlier form, so none is read (the old-form line of `t13_the_give_an_install_carries_stands_for_its_hash_and_leaves_with_it` is gone; cw4-5 and t13g-3 above are history). Test `a_catalogue_row_reads_whole_or_not_at_all` is back on an active row: cuts of 1, 2 and 3, and every cut.
+
 ## Old-fix properties
 
 - PK11: held by `pk_2_a_verdict_belongs_to_one_content_hash` (a verdict pins the hash it judged) and `pk6_an_upgrade_that_moves_an_operation_of_its_own_port_outside_the_vault_widens` (no change only when no part remains); their doc comments name it.
@@ -342,4 +348,4 @@ Nothing. Sol's lift map has no Pack part, and today's `src/skill_hub/pack_catalo
 - `AtPoint::take`: hook ends taken per point, stops by kind, notices by kind.
 - `removal`, `route_open`: ports halted per removal, removed rows kept for live declarations; routes refused by word.
 - `live_held`, `live_held_for`: rows scanned per removal, replace or upgrade's going (the scan is per kind of each held declaration; the Gate's door makes it once per act).
-- `kept_kinds`: declarations decoded per removed row's rebuild; `held` size per row (the growth of cw5-3).
+- `kept_kinds`: declarations decoded per removed row's rebuild; `held` size and `in_force` length per row (the growth of cw5-3).

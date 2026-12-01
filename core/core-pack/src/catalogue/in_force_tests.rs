@@ -1,15 +1,15 @@
 //! PK1: a kind's rows are read by the declaration they were written under, the last pin in force that declares the
 //! kind; a declaration that never came into force (a candidate, removed or replaced; an upgrade never accepted) never
 //! decides how another declaration's rows are read, whatever its hash.
-use super::tests::coded;
+use super::tests::{a_note, coded};
 use super::{
     CatalogueRow, Verdict, accept_upgrade, drop_upgrade, install, kept_kinds, lift_hold, live_held, live_held_for, read_row,
     record_verdict, remove, remove_given, replace, row_written, switch_off, switch_on, upgrade,
 };
-use crate::declaration::{Declaration, Version};
+use crate::declaration::{ContentHash, Declaration, Version};
 use crate::tests::{apply, notes, place, store_with_core};
 use core_base::register::Name;
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape};
+use core_rows::store::{KindDecl, Shape};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
@@ -23,10 +23,6 @@ fn notes_as(major: u32, carries_code: bool, otherwise: bool) -> Declaration {
     d
 }
 
-fn a_note() -> Batch {
-    let note = RowKey::new(Name::new("notes.note"), b"n1".to_vec());
-    Batch::new().put(Draft::of(note, Name::new("notes.note"), place(), &"a note".to_string()))
-}
 
 #[test]
 fn pk1_a_removed_candidate_never_in_force_never_reads_the_rows_of_the_pin_that_was() {
@@ -141,9 +137,13 @@ proptest! {
                 ever.extend(now.pin_in_force().map(|p| p.hash));
             }
             let live = live_held(&store.snapshot(), &now).expect("reads");
+            let declares = |h: &ContentHash, kind: &KindDecl| now.declaration(h).is_ok_and(|d| d.kinds.contains(kind));
+            let names = |h: &ContentHash, kind: &KindDecl| now.declaration(h).is_ok_and(|d| d.kinds.iter().any(|k| k.name == kind.name));
             for kind in kept_kinds(&now, &live).expect("reads") {
-                let from_one_in_force = ever.iter().any(|h| now.declaration(h).is_ok_and(|d| d.kinds.contains(&kind)));
-                prop_assert!(from_one_in_force, "{:?} of {:?} is read by a declaration never in force", kind, now.state);
+                let from_one_in_force = ever.iter().any(|h| declares(h, &kind));
+                // A declaration never in force reads only a kind no live pin in force names: its own imported rows.
+                let own_rows = live.iter().any(|h| declares(h, &kind)) && !now.was_in_force().iter().any(|h| live.contains(h) && names(h, &kind));
+                prop_assert!(from_one_in_force || own_rows, "{:?} of {:?} is read by a declaration never in force", kind, now.state);
             }
         }
     }

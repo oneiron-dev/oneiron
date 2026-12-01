@@ -5,19 +5,15 @@ use super::{
     accept_upgrade, carry_give, drop_upgrade, drop_upgrade_given, grant_counts, install, live_held_for, remove, remove_given, replace,
     replace_given, replace_judged, row_written, signed_give_came_with, upgrade, upgrade_given, upgrade_judged,
 };
+use super::tests::{a_note, coded};
 use core_base::register::Refusal;
-use crate::declaration::{BodyForm, Declaration, Version};
+use crate::declaration::{Declaration, Version};
 use crate::tests::{apply, notes, place, store_with_core};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_decls::grant::Holder;
-use core_rows::store::{Batch, Draft, RowKey};
+use core_rows::store::Batch;
 
-fn coded() -> Declaration {
-    let mut d = notes();
-    d.body = BodyForm::Compiled;
-    d
-}
 
 fn notes_at(major: u32) -> Declaration {
     let mut d = notes();
@@ -34,10 +30,6 @@ fn installer() -> Holder {
     Holder::person(Id::of(Purpose::new("test.pack.give"), &[b"installer"]))
 }
 
-fn a_note() -> Batch {
-    let note = RowKey::new(Name::new("notes.note"), b"n1".to_vec());
-    Batch::new().put(Draft::of(note, Name::new("notes.note"), place(), &"imported".to_string()))
-}
 
 #[test]
 fn pk1_the_removal_and_the_replace_judge_liveness_on_the_facts_handed_in_not_on_a_narrowed_view() {

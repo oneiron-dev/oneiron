@@ -1,5 +1,5 @@
 //! PK12 and PK1 across replacement and replay: a pack's source rows stay readable and a replay lands nothing new.
-use super::{CarriedGive, PackState, Verdict, carry_give, grant_came_with, grant_counts, install, read_body, read_row, record_verdict, replace};
+use super::{CarriedGive, PackState, Verdict, carry_give, grant_came_with, grant_counts, install, read_row, record_verdict, replace};
 use crate::declaration::{BodyForm, Declaration};
 use crate::tests::{apply, notes, place, refused_with, store_with_core};
 use crate::words;
@@ -10,6 +10,12 @@ pub(super) fn coded() -> Declaration {
     let mut d = notes();
     d.body = BodyForm::Compiled;
     d
+}
+
+/// A row of the notes pack's one kind, as a verb or an import writes it.
+pub(super) fn a_note() -> Batch {
+    let note = RowKey::new(Name::new("notes.note"), b"n1".to_vec());
+    Batch::new().put(Draft::of(note, Name::new("notes.note"), place(), &"a note".to_string()))
 }
 
 #[test]
@@ -57,8 +63,8 @@ fn fp4_a_row_that_files_a_declarations_bytes_under_another_hash_is_not_read_by_t
     refused_with(row.declaration(&first.content_hash()), words::DECLARATION_UNREADABLE);
 }
 
-/// Card T13, "The Grant and the jobs": the give an install act carries stands on the row for its hash alone, a row
-/// that carries none is the bytes of before the field, and a refused candidate keeps nothing.
+/// Card T13, "The Grant and the jobs": the give an install act carries stands on the row for its hash alone, and a
+/// refused candidate keeps nothing.
 #[test]
 fn t13_the_give_an_install_carries_stands_for_its_hash_and_leaves_with_it() {
     use core_base::fingerprint::{Id, Purpose};
@@ -67,9 +73,7 @@ fn t13_the_give_an_install_carries_stands_for_its_hash_and_leaves_with_it() {
     let mut first = coded();
     first.grant_asked.powers.insert(Name::new("memory.read"));
     let (plain, batch) = install(&store.snapshot(), &first, place()).expect("installs");
-    // The bytes of a row written before the field was (the row without its last field) read, with no give.
-    let before = postcard::to_allocvec(&(&plain.choice, &plain.apart, &plain.held, plain.state, &plain.verdict, &plain.upgrade)).expect("encodes");
-    assert_eq!(read_body(&before), Some(plain));
+    assert!(plain.gives.is_empty(), "the give lands with the commit, not with the install's row");
     apply(&mut w, carry_give(batch, &first, who(b"ann")));
     let row = |store: &core_store::Store| read_row(&store.snapshot(), &Name::new("notes")).expect("reads").expect("a row").1;
     let carried = CarriedGive { installer: who(b"ann"), powers: first.grant_asked.powers.clone() };

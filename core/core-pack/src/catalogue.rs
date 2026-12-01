@@ -160,8 +160,8 @@ pub struct CatalogueRow {
     pub verdict: Option<Verdict>,
     pub upgrade: Option<UpgradeCandidate>,
     /// The give each install act carried, by the hash it installed ([`carry_give`]): of the pin chosen and of the
-    /// upgrade beside it, no other. The last field, and written always, as [`Widening::reach`] is: the row is read by
-    /// position, also inside a verb's answer, where a skipped field cannot be. Bytes of before it read: [`read_body`].
+    /// upgrade beside it, no other. Written always, as [`Widening::reach`] is: the row is read by
+    /// position, also inside a verb's answer, where a skipped field cannot be ([`read_body`]).
     #[serde(default)]
     pub gives: BTreeMap<ContentHash, CarriedGive>,
     /// The Grants that came with an install, each with the hash it came with ([`grant_came_with`]). Kept for as long
@@ -199,6 +199,12 @@ impl CatalogueRow {
         let mut was: Vec<ContentHash> = now.into_iter().collect();
         was.extend(self.in_force.iter().rev().filter(|h| Some(**h) != now));
         was
+    }
+    /// Drops the bytes of a declaration this row holds and, with them, the hash from the record of the pins in force:
+    /// a hash whose bytes are gone reads nothing, so no rule ever asks to read by it (PK-1).
+    pub(crate) fn drop_declaration(&mut self, hash: &ContentHash) {
+        self.held.remove(hash);
+        self.in_force.retain(|h| h != hash);
     }
     /// The declaration of a pin this row holds.
     pub fn declaration(&self, hash: &ContentHash) -> Result<Declaration, Refusal> {
@@ -449,15 +455,14 @@ pub fn row_key(pack: &Name) -> RowKey {
     RowKey::new(TABLE_CATALOGUE, pack.as_str().as_bytes())
 }
 
-/// A catalogue row from its stored body. The body is still positional (`Row::read`), and a row written before the
-/// carried gives ends three fields early, one written before `in_force` one field early: three zero bytes after the
-/// bytes are the empty `gives`, `came_with` and `in_force` for such a row, and are past the end of a row that wrote them.
-// TRIAL[seam-T16]: these zero bytes go, and the two maps are skipped when empty, when the catalogue row is written in the named form (`Draft::in_form`), where a defaulted field needs no help.
-/// Every byte is read: a row of before consumes the zero bytes it lacks, a row that wrote all leaves exactly the three, and
-/// anything else (a partial tail, bytes appended) is unreadable.
+/// A catalogue row from its stored body, whole or not at all. The body is positional (`Row::read`) and carries every
+/// field, each collection with its own length, so the body ends exactly where its last field does: a body cut anywhere
+/// runs out before its last field and a body with bytes appended leaves them over; both are unreadable, never read as
+/// another row. No vault holds a catalogue row of an earlier form, so none is read.
+// TRIAL[seam-T16]: the three defaulted fields are skipped when empty once the catalogue row is written in the named form (`Draft::in_form`).
 pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
-    match postcard::take_from_bytes::<CatalogueRow>(&[body, &[0, 0, 0]].concat()) {
-        Ok((row, rest)) if rest.is_empty() || rest == [0, 0] || rest == [0, 0, 0] => Some(row),
+    match postcard::take_from_bytes::<CatalogueRow>(body) {
+        Ok((row, [])) => Some(row),
         _ => None,
     }
 }
@@ -689,13 +694,12 @@ fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&Catalo
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
     let live = live(&old)?;
-    // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
-    let mut held = old.held.clone();
-    if !live.contains(&old.choice.pin.hash) {
-        held.remove(&old.choice.pin.hash);
-    }
-    let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
+    let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, old.held.clone(), S::Candidate);
     (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
+    // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
+    if !live.contains(&old.choice.pin.hash) && old.choice.pin.hash != row.choice.pin.hash {
+        row.drop_declaration(&old.choice.pin.hash);
+    }
     let batch = owing_test_run(write(Some(&found), &mut row, place, false), decl);
     Ok((row, batch))
 }
@@ -834,7 +838,7 @@ pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidat
     row.gives.remove(&up.pin.hash);
     let chosen = |c: &PinChoice| c.pin.hash == up.pin.hash || c.saw.iter().any(|p| p.hash == up.pin.hash);
     if !live.contains(&up.pin.hash) && !chosen(&row.choice) && !row.apart.as_ref().is_some_and(chosen) {
-        row.held.remove(&up.pin.hash);
+        row.drop_declaration(&up.pin.hash);
     }
 }
 
@@ -849,15 +853,21 @@ pub fn live_held_for(view: &dyn View, pack: &Name) -> Result<BTreeSet<ContentHas
 }
 
 /// The kinds a pack's rows are read by, one declaration per kind name: each kind by the declaration its rows were
-/// written under, the last pin in force that declares it ([`CatalogueRow::was_in_force`], the last first). The last in
-/// force counts whether live or not, an older one only while `live` has it (the facts of [`live_held`] or
-/// [`live_held_for`]). A declaration that never came into force (a candidate, removed or replaced; an upgrade never
-/// accepted) is never what reads another declaration's rows, whatever its hash and whatever it declares (PK-1). The
-/// Gate's table of a removed pack carries these.
+/// written under (PK-1). First the pins in force, the last first ([`CatalogueRow::was_in_force`]): the last counts
+/// whether live or not, an older one only while `live` has it (the facts of [`live_held`] or [`live_held_for`]). Then,
+/// for a kind name no pin in force declares, a live declaration that never came into force: the rows of such a kind
+/// can only have come under it (imported into a candidate), the row's own pin and its upgrade before the rest. So a
+/// declaration never in force reads its own rows and never another declaration's. A hash whose bytes are gone is never
+/// read. The Gate's table of a removed pack carries these.
 pub fn kept_kinds(row: &CatalogueRow, live: &BTreeSet<ContentHash>) -> Result<Vec<KindDecl>, Refusal> {
+    let was = row.was_in_force();
+    let in_force = was.iter().enumerate().filter(|(at, h)| *at == 0 || live.contains(*h)).map(|(_, h)| *h);
+    let never = [Some(row.choice.pin.hash), row.upgrade.as_ref().map(|u| u.pin.hash)].into_iter().flatten().chain(live.iter().copied());
+    let never = never.filter(|h| live.contains(h) && !was.contains(h));
+    let mut read = BTreeSet::new();
     let mut kinds = Vec::<KindDecl>::new();
-    for (at, hash) in row.was_in_force().into_iter().enumerate() {
-        if at > 0 && !live.contains(&hash) {
+    for hash in in_force.chain(never) {
+        if !row.held.contains_key(&hash) || !read.insert(hash) {
             continue;
         }
         for kind in row.declaration(&hash)?.kinds {
@@ -922,3 +932,5 @@ mod pin_tests;
 mod read_body_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod written_under_tests;
