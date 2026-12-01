@@ -44,6 +44,8 @@ pub struct ParseBounds {
     pub variants: usize,
     /// Not a key entry yet: the longest tool name, permission or trigger of a declaration, in bytes.
     pub name_bytes: usize,
+    /// Not a key entry yet: the most of a protected-resource metadata reply read; a longer one is not read.
+    pub metadata_bytes: usize,
 }
 
 impl Default for ParseBounds {
@@ -68,6 +70,7 @@ impl Default for ParseBounds {
             merge_depth: 24,
             variants: 64,
             name_bytes: 256,
+            metadata_bytes: 64 * 1024,
         }
     }
 }

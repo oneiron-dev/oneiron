@@ -4,6 +4,7 @@ pub mod bounds;
 pub mod declaration_drift;
 pub mod http_call;
 pub mod http_operation;
+pub mod issuer_metadata;
 pub mod merged_schema;
 pub mod qualification_receipt;
 pub mod reply_wire;
