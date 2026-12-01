@@ -5,7 +5,8 @@
 //! zero seconds, never a wrong start. A fact a machine does not offer limits nothing.
 //!
 //! Ported from the old `crates/oneiron/src/work_order/fit.rs`: values in, values out.
-use crate::forms::{Blocker, NETWORK_NONE, OfferRow, OrderRow, Request, RunningHere, WorkloadPin};
+use crate::forms::{Blocker, NETWORK_NONE, OfferRow, OrderRow, Request, RunningHere, Tool, WorkloadPin};
+use std::collections::BTreeSet;
 use crate::{blocker, device, keys, scope_bounds, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::base::fingerprint::Id;
@@ -49,11 +50,18 @@ pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, n
     if !scope_bounds::missing(&facts.bounds, &scope_bounds::required_of(pin)).is_empty() {
         blocked.push(on(words::BOUND_MISSING));
     }
-    if !order.request.tools.iter().all(|tool| facts.tools.iter().any(|held| held.name == tool.name && (tool.version.is_empty() || held.version == tool.version))) {
+    // Sets, so a long list on either side costs a lookup each, never a scan of the other list.
+    let tools: BTreeSet<(&str, &str)> = facts.tools.iter().map(|tool| (tool.name.as_str(), tool.version.as_str())).collect();
+    let has_tool = |tool: &Tool| match tool.version.as_str() {
+        "" => tools.range((tool.name.as_str(), "")..).next().is_some_and(|(name, _)| *name == tool.name),
+        version => tools.contains(&(tool.name.as_str(), version)),
+    };
+    if !order.request.tools.iter().all(has_tool) {
         blocked.push(on(words::NO_TOOL));
     }
     // A warm input that is no cache and is absent: no launch at zero seconds (#10498); an absent cache blocks nothing.
-    if order.wishes.warm.iter().any(|input| !input.is_cache && !facts.warm.contains(&input.name)) {
+    let warm: BTreeSet<&str> = facts.warm.iter().map(String::as_str).collect();
+    if order.wishes.warm.iter().any(|input| !input.is_cache && !warm.contains(input.name.as_str())) {
         blocked.push(on(words::WARM_INPUT_ABSENT));
     }
     if !order.limits.machines.is_empty() && !order.limits.machines.contains(&machine) {
@@ -135,7 +143,8 @@ pub fn hold(offer: &mut OfferRow, request: &Request, devices: &[String], key: Id
         facts.memory_free_mib = facts.memory_free_mib.saturating_sub(request.memory_mib);
     }
     facts.disk_free_mib = facts.disk_free_mib.saturating_sub(request.disk_mib);
-    for device in facts.devices.iter_mut().filter(|device| request.whole_machine || devices.contains(&device.id)) {
+    let taken: BTreeSet<&String> = devices.iter().collect();
+    for device in facts.devices.iter_mut().filter(|device| request.whole_machine || taken.contains(&device.id)) {
         device.held_by = Some(key);
         device.busy_until = until;
     }

@@ -5,6 +5,7 @@
 //!
 //! Ported from the old `crates/oneiron/src/work_order/place.rs`: values in, values out.
 use crate::fit;
+use std::collections::BTreeSet;
 use crate::forms::{DECIDED_BY_DEFAULT, Decision, OfferRow, OrderRow, Request};
 use core_pack_api::base::fingerprint::Id;
 
@@ -42,9 +43,10 @@ fn score(order: &OrderRow, machine: Id, offer: &OfferRow) -> Score {
         1
     };
     let wanted = &order.wishes.warm;
-    let present = wanted.iter().filter(|input| offer.facts.warm.contains(&input.name)).count();
+    let held: BTreeSet<&String> = offer.facts.warm.iter().collect();
+    let present = wanted.iter().filter(|input| held.contains(&input.name)).count();
     let warm = if present == wanted.len() { 0 } else if present > 0 { 1 } else { 2 };
-    let claimed = fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default();
+    let claimed: BTreeSet<String> = fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default().into_iter().collect();
     let (waste_devices, waste_memory_mib) = offer.facts.devices.iter().filter(|device| !claimed.contains(&device.id)).fold((0, 0_u64), |(count, memory), device| (count + 1, memory.saturating_add(device.memory_mib)));
     let headroom = fit::headroom_after_tenths(offer, &order.request).map_or(0, |tenths| -i64::try_from(tenths).unwrap_or(i64::MAX));
     let unwished = u8::from(order.wishes.machine != Some(machine));

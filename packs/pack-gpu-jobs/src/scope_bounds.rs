@@ -20,7 +20,8 @@ pub fn meets_minimum_contract(offered: &[Name]) -> bool {
 /// The requirements of `required` that `offered` does not meet, in the order asked.
 /// Old: `ScopeCapabilities::missing`, `BoundRequirement::is_met_by`.
 pub fn missing(offered: &[Name], required: &[Name]) -> Vec<Name> {
-    required.iter().filter(|requirement| !is_met(offered, requirement)).cloned().collect()
+    let offered: BTreeSet<&str> = offered.iter().map(Name::as_str).collect();
+    required.iter().filter(|requirement| !is_met(&offered, requirement.as_str())).cloned().collect()
 }
 
 /// The strength a requirement asks for when it ends so: a scope that offers the bound only under supervision does
@@ -29,12 +30,8 @@ const KERNEL_SUFFIX: &str = ".kernel";
 
 /// Whether `offered` meets `requirement`: the bound at kernel strength meets both forms of it; the plain bound meets
 /// only the plain requirement. Old: `BoundRequirement::is_met_by`.
-fn is_met(offered: &[Name], requirement: &Name) -> bool {
-    let text = requirement.as_str();
-    if text.ends_with(KERNEL_SUFFIX) {
-        return offered.contains(requirement);
-    }
-    offered.iter().any(|bound| bound == requirement || bound.as_str().strip_suffix(KERNEL_SUFFIX) == Some(text))
+fn is_met(offered: &BTreeSet<&str>, requirement: &str) -> bool {
+    offered.contains(requirement) || (!requirement.ends_with(KERNEL_SUFFIX) && offered.contains(format!("{requirement}{KERNEL_SUFFIX}").as_str()))
 }
 
 /// What a launch of `pin` requires: the default bounds (`forms::REQUIRE_DEFAULT`), without the closed network

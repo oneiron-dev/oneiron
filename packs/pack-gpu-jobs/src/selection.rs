@@ -48,7 +48,8 @@ pub fn select(request: &Request, machines: &[(Id, &OfferRow)], admitted: &[Id], 
         }
         match device::place_devices(request, &offer.facts.devices, &[]) {
             Ok(devices) => {
-                let memory = offer.facts.devices.iter().filter(|device| devices.contains(&device.id)).map(|device| device.memory_mib).fold(0_u64, u64::saturating_add);
+                let taken: BTreeSet<&String> = devices.iter().collect();
+                let memory = offer.facts.devices.iter().filter(|device| taken.contains(&device.id)).map(|device| device.memory_mib).fold(0_u64, u64::saturating_add);
                 free.push((memory, machine, devices));
             }
             Err(blocked) => reasons.extend(blocked.into_iter().map(|reason| Blocker { machine: Some(machine), ..reason })),

@@ -7,7 +7,7 @@
 
 use crate::forms::{Blocker, DeviceClaim, DeviceFacts, Request, Sharing};
 use crate::{blocker, words};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// True when `device` meets `claim`: the kind, every feature, the least memory. Whether it is free is not asked
 /// here. Old: `DeviceClaim::is_met_by`.
@@ -83,7 +83,8 @@ fn leasable<'a>(devices: &'a [DeviceFacts], allowed: &[String]) -> Vec<&'a Devic
     for device in devices {
         *rows_of.entry(device.id.as_str()).or_default() += 1;
     }
-    devices.iter().filter(|device| rows_of.get(device.id.as_str()) == Some(&1) && (allowed.is_empty() || allowed.contains(&device.id))).collect()
+    let allowed: BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
+    devices.iter().filter(|device| rows_of.get(device.id.as_str()) == Some(&1) && (allowed.is_empty() || allowed.contains(device.id.as_str()))).collect()
 }
 
 /// A matching of every unit to a distinct device that `fits`: for each device, the unit that holds it. `None` when
