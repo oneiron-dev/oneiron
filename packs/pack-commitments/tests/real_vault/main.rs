@@ -96,6 +96,12 @@ fn occurrences(vault: &mut Vault, id: Id) -> Vec<OccurrenceSeen> {
     seen.occurrences
 }
 
+/// Ticks, allowing the one refusal of the core's hearing after an erase (`store.feed_gap`, need C-3) and no other.
+fn ticks_allowing_the_cores_feed_gap(vault: &mut Vault) {
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "no other refusal: {refusals:?}");
+}
+
 #[test]
 fn a_promise_whose_due_time_passes_gets_coming_due_due_and_lapsed_each_once_and_its_claim_is_unchanged() {
     let mut vault = vault();
@@ -227,19 +233,29 @@ fn erasing_the_turn_a_promise_was_born_from_removes_the_promise_its_occurrences_
     vault.ticks(8);
     let first = made.occurrence.expect("a first occurrence");
     let shown = turn(&mut vault, "a row that shows a later one kept");
-    let _ = shown;
+    let open = occurrences(&mut vault, made.promise).into_iter().find(|o| !o.kept).expect("an occurrence to keep");
+    let settled: Settled = vault.owner(verbs::KEEP, &KeepArgs { promise: made.promise, occurrence: open.occurrence, reference: Some(shown) }, home());
+    let evidence = record_key(RecordId(settled.evidence.expect("evidence was written")));
     assert!(!phases_of(&due_rows(&mut vault), first).is_empty(), "due rows stand before the erase");
     assert!(!vault.tables_holding(WORDS.as_bytes()).is_empty(), "the promise's words are stored before the erase");
     vault.reopen();
-    vault.erase(&born, home());
+    vault.erase_confirmed(&born, home());
+    // An erase after a close and an open leaves the core's hearing of a pack that was told nothing one refusal
+    // `store.feed_gap` (the core's, filed as C-3); the test allows that word alone, as `proofs-host` ph-3 does.
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    vault.tick_after(10 * DAY);
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert!(due_rows(&mut vault).is_empty(), "no deadline of theirs fired afterwards");
     let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("commitments.")).map(|(key, _)| key.table.as_str().to_string()).collect();
     vault.reopen();
     assert!(left.is_empty(), "no row of the pack's own tables stays: {left:?}");
+    let promise_row = stored_promise(&mut vault, made.promise);
+    assert!(promise_row.is_none(), "the promise's record is gone");
     assert!(vault.tables_holding(WORDS.as_bytes()).is_empty(), "no stored row holds the promise's words");
     vault.reopen();
-    vault.tick_after(10 * DAY);
-    vault.ticks(8);
-    assert!(due_rows(&mut vault).is_empty(), "no deadline of theirs fires afterwards");
+    let evidence_left = vault.stored_rows().into_iter().any(|(key, _)| key == evidence);
+    vault.reopen();
+    assert!(!evidence_left, "the evidence is gone");
 }
 
 #[test]
@@ -290,6 +306,9 @@ fn a_result_of_a_task_that_a_promise_names_from_the_holder_whose_accept_counts_m
     done(vault.call_as(&cy.key, FINISH, &TaskRef { task: other }, home()), &FINISH);
     vault.tick_after(1_000);
     vault.ticks(8);
+    let seen: tasks_example::TaskSeenHead = vault.owner(tasks_example::GET, &TaskRef { task }, home());
+    let ben_id: Id = ben.person.into();
+    assert_eq!((seen.state, seen.assignee), (5, Some(ben_id)), "the task reads as done, by its assignee");
     let first = occurrences(&mut vault, kept.promise);
     assert_eq!(first.iter().map(|o| o.kept).collect::<Vec<_>>(), vec![true], "the open occurrence reads as kept");
     let second = occurrences(&mut vault, untouched.promise);

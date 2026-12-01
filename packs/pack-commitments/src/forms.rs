@@ -52,6 +52,8 @@ pub enum PartyKind {
 #[serde(deny_unknown_fields)]
 pub struct Content {
     pub text: String,
+    /// Present, even when `null`: the old codec refused a missing key (serde would read a missing `Option` as none).
+    #[serde(deserialize_with = "Option::deserialize")]
     pub payload_ref: Option<String>,
 }
 
@@ -123,6 +125,7 @@ pub struct Promise {
     /// To whom it is owed: the counterpart's entity.
     pub counterpart: Id,
     pub content: Content,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub schedule: Option<Schedule>,
     pub strength: Strength,
     pub stated: Stated,
