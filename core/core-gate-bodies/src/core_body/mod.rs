@@ -83,7 +83,8 @@ pub(crate) fn within_reach<'a>(
 }
 
 impl WithinReach<'_> {
-    fn covers(&self, place: &core_rows::scope::Place) -> bool {
+    /// True when a row at `place` is within the caller's reach for the verb's power.
+    pub(crate) fn covers(&self, place: &core_rows::scope::Place) -> bool {
         place.is_inside(&self.cx.place) || self.holds(&core_grant::Reach::At(*place), place)
     }
 
