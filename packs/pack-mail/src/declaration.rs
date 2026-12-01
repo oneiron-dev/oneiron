@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::parse::{MboxBounds, ParseBounds, SendBounds};
 use crate::{JOB_FETCH, PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
@@ -84,7 +84,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let mut send = VerbDecl::write(verbs::MESSAGE_SEND, form::SEND_ARGS, form::SEND_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DRAFT_ROWS]).calling(ports::SERVICE, ports::ANCHOR).calling(ports::SERVICE, ports::SEND);
     send.reads_recipients = true;
     send.on_outcome = Some(verbs::MESSAGE_OUTCOME);
-    let outcome = VerbDecl { callers: Callers::CoreOnly, ..write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, Undo::OneWay, &[effects::DRAFT_ROWS]) };
+    // The entry that hears the send's outcome: only the core calls it (need G2's class). It settles the outgoing row
+    // once and no verb takes a settlement back.
+    let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::MESSAGE_OUTCOME, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[effects::DRAFT_ROWS]) };
     // A search of the service lands what it finds: reads outside, then rows, like one step of the copy.
     let search = write(verbs::MESSAGE_SEARCH, form::SEARCH_ARGS, form::SEARCH_OUTPUT, Undo::Unstated, &[effects::MESSAGE_ROWS]).calling(ports::SERVICE, ports::ANCHOR).calling(ports::SERVICE, ports::LIST).calling(ports::SERVICE, ports::GET);
     // The search across every mailbox writes its log row with its answer; a log is not taken back. Its answer is

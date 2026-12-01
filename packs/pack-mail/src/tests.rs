@@ -60,7 +60,8 @@ fn the_port_its_operations_and_the_verbs_that_call_them_are_declared_as_the_gate
     let send = verb(&verbs::MESSAGE_SEND);
     assert!(send.reads_recipients && send.on_outcome == Some(verbs::MESSAGE_OUTCOME) && send.holds_on_silence());
     assert!(matches!(&send.access, Access::Write { class, .. } if class == &classes::OUTBOUND_SEND));
-    assert_eq!(verb(&verbs::MESSAGE_OUTCOME).callers, Callers::CoreOnly);
+    let outcome = verb(&verbs::MESSAGE_OUTCOME);
+    assert!(outcome.callers == Callers::CoreOnly && matches!(&outcome.access, Access::Write { class, .. } if class == &classes::STANDING_GRANT_WORK), "the outcome entry is an entry only the core calls, of that class");
     let job = verb(&JOB_FETCH);
     assert!(matches!(&job.access, Access::Write { class, undo } if class == &classes::REVERSIBLE_WORK && *undo != core_pack_api::Undo::OneWay));
     assert!(decl.jobs.iter().any(|j| j.name == JOB_FETCH) && decl.grant_asked.powers.contains(&JOB_FETCH) && decl.grant_asked.powers.contains(&verbs::MESSAGE_OUTCOME));

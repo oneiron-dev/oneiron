@@ -1,6 +1,6 @@
-//! Who calls `mail.fetch`, proved through the Gate. The pack's rule (`src/body/fetch.rs`, `own_act`): "this act is
-//! my own job's, and only then does the fetch run with no person". The pack's own job goes with no ask and copies
-//! every account its act reaches; every other actor calls by hand: a person
+//! Who calls `mail.fetch`, proved through the Gate. The pack's rule (`src/body/fetch.rs`, by the contract's
+//! `cx.is_own_act_of(&PACK)`): "this act is my own job's, and only then does the fetch run with no person". The
+//! pack's own job goes with no ask and copies every account its act reaches; every other actor calls by hand: a person
 //! (`fetch_rules::a_call_by_hand_copies_only_the_accounts_inside_its_place`), a paired machine, and another pack
 //! that holds the power `mail.fetch` and calls it. The machine and the other pack are `proofs-host`'s.
 //!
@@ -136,9 +136,9 @@ fn another_packs_fetch_until_after_the_owners_yes() -> CalledByAnotherPack {
     CalledByAnotherPack { vault, asked, until_held, after_the_yes }
 }
 
-/// The door of `own_act` for another pack: a second pack that holds the power `mail.fetch` calls it from its own
-/// job, through a nested call. The fetch's actor is then that pack, not mail, so the fetch does not run with no
-/// person: the Gate holds it for the Owner. With his yes it runs as a call by hand: at the vault's own place,
+/// The door of `cx.is_own_act_of(&PACK)` for another pack: a second pack that holds the power `mail.fetch` calls it
+/// from its own job, through a nested call. The fetch's actor is then that pack, not mail, so the fetch does not run
+/// with no person: the Gate holds it for the Owner. With his yes it runs as a call by hand: at the vault's own place,
 /// where a job runs, no account is inside, so no account is stepped, the service is asked nothing and no cursor is
 /// written. The pack's own job, fired at a tick, then fetches the same account with no ask.
 #[test]
