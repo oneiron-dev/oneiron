@@ -67,3 +67,23 @@ fn with_no_record_the_tally_answers_three_counts_and_no_mean_and_the_streak_writ
     assert_eq!(vault.open_asks().len(), asks, "a read opens no ask");
     assert!(record_rows(&mut vault).is_empty(), "a read writes no row of the pack's");
 }
+
+/// The one settlement the core has today: an ask of Check-in. The Owner names a real ask's row as the settlement, at
+/// the ask's own place. The pack cannot prove from it whether and how the work was settled (need CORR-SETTLED-ASK:
+/// today the act's view gives the body no such row, and its stored form is not readable from a pack's seat), so the
+/// capture is refused and writes no record: it does not fall back to a caller's word.
+#[test]
+fn a_capture_that_names_an_ask_of_check_in_is_refused_and_writes_no_record_while_the_pack_cannot_read_its_settlement() {
+    let mut vault = vault();
+    let proposed = fork(&mut vault, PROPOSED);
+    let member = vault.let_in("a member", Some(home()));
+    // A member holds no `correction.void`: the call is held and Check-in asks.
+    let held = vault.call_as(&member.key, verbs::VOID, &pack_correction_record::forms::VoidArgs { record: crate::agent() }, home());
+    let asks: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "checkin.ask").collect();
+    vault.reopen();
+    assert_eq!(asks.len(), 1, "one ask of Check-in stands: {held:?}");
+    let (ask, row) = &asks[0];
+    let refusal = refused(vault.owner_answer(verbs::CAPTURE, &capture(ask, &proposed, None), row.place));
+    assert!(["correction.no_such_settlement", "correction.settlement_not_readable"].contains(&refusal.word.as_str()), "refused as not proved: {refusal:?}");
+    assert!(record_rows(&mut vault).is_empty(), "no record of an ask the pack cannot read");
+}

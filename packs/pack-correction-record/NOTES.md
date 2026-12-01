@@ -1,9 +1,9 @@
 # The correction pack (`pack-correction-record`): notes of its first build and its mend run
 
-- Lines of Rust after the mend run: 1,918 code (of them about 615 the COPY of the old text diff), 601 tests; 2,519 in
+- Lines of Rust after the mend run: 1,918 code (of them about 615 the COPY of the old text diff), 621 tests; 2,539 in
   all (the first build: 1,776 and 609). The old code it stands for: about 4,700 lines (the table below).
-- `cargo check -p pack-correction-record` after a one-line edit: 0.53 to 0.75 s; its tests: 2.8 to 6.1 s (25 tests);
-  three runs of `tools/crate_seconds.sh` on the builders' machine under load (load 45 to 60).
+- `cargo check -p pack-correction-record` after a one-line edit: 0.9 s; its tests: 3.4 to 7.2 s with the build
+  (22 tests, 0.7 s of running); `tools/test_change.py` on the builders' machine under load (load 38 to 48).
 - Files opened outside the crate: about 49 (the guide, the briefs, two example packs, the old files of the table, and
   the core and `proofs-host` files whose signatures the code calls), 20 of them only through a search.
 
@@ -29,7 +29,11 @@ NOT PASSED for that need; what the rows alone prove is proved by unit tests over
 | 9 | streak writes nothing and opens no ask | PASSED on a vault with no record; with records NOT PASSED, CORR-SETTLED-ASK | `with_no_record_the_tally_answers_three_counts_and_no_mean_and_the_streak_writes_nothing_and_opens_no_ask` |
 
 The rule the mend run adds a door test for: a capture of a row that is no settlement, or of no row, is refused with
-one word and writes no record (`a_capture_of_a_row_that_is_no_settlement_or_of_no_row_is_refused_with_one_word_and_writes_no_record`).
+one word and writes no record (`a_capture_of_a_row_that_is_no_settlement_or_of_no_row_is_refused_with_one_word_and_writes_no_record`);
+and a capture that names a real ask of Check-in is refused and writes no record
+(`a_capture_that_names_an_ask_of_check_in_is_refused_and_writes_no_record_while_the_pack_cannot_read_its_settlement`).
+In that test the act's view gives the body no row of `checkin.ask` at all (the refusal is the word of a missing row):
+need CORR-SETTLED-ASK is both the row in the view and its readable form.
 
 Owed by every pack: installed and used with no step by hand (every test: `install`, then calls). Close, reopen and
 tick; a second reader with a control record; an erase with the body switched off: each needs a record, NOT PASSED for
