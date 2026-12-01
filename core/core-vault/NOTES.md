@@ -1,7 +1,14 @@
 # core-vault: notes (notion 6, Vault)
 
-Check after a one-line edit: 0.88 s | tests: 2.52 s | lines of Rust: 3,286 (2,103 code, 1,183 tests)
-(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, second run; the whole workspace checks again in 5.50 s.)
+Check after a one-line edit: 0.37 s | tests: 3.05 s | lines of Rust: 3,423 (2,150 code, 1,273 tests)
+(`tools/crate_seconds.sh core-vault` on the build host of the core wave, 4 jobs, 1 Dec 2026, third run; the whole workspace checks again in 6.21 s.)
+
+## Core wave, third run (1 Dec 2026): points, one per line
+
+b07v3-1 | FAULT | heavy | Card T2, "an end that counts is proved": an end stored as `Counted` (counted at the tip, or on one branch before an arrival) had no move to `Proved`, so a refold, a concurrent append or a retry that proved it failed. The act's life now has the row `counted | prove | proved`. `log::record_end_proof(view, id, ends, v)` takes it only when the kind's rule says the kind ends a standing (`FoldRule::ends`), else it refuses with `vault.not_an_end`; `log::record_proof` keeps its signature and takes the same move for a caller that asks it for an end only. No row goes from `Proved` to `Counted` (test `t2_an_end_first_counted_is_proved_in_either_arrival_order_and_never_goes_back_to_counted`).
+b07v3-2 | CONTRACT-GAP | heavy | The owner's ruling that two Owners never leave a vault without an Owner: the Gate's fold voids the later of two proved ends that would; when that end arrived first, its row was stored `Proved` and could not follow. The act's life has the row `proved | no Owner would be left | counts for nothing`, written by `log::record_no_owner_left(view, id, word)`. It is the one move out of `Proved`, and it supersedes "no move out of `Proved`" in b07v2-2 (test `the_later_of_two_proved_ends_that_would_leave_no_owner_counts_for_nothing_in_both_arrival_orders`).
+b07v3-3 | SILENT | light | The vault's id is derived from its first act's id in one place, `vault_id_of_first`; the frame (`vault_id_of`) and the fold (`VaultRule`) call it.
+b07v3-4 | SILENT | light | The tests that hold old fixes VA1, VA3, VA4, VA6, VA8, VA13 (Vault's share), VA14 and VA15 now name the id in their doc comment, as VA2, VA7, VA10, VA12 and VA18 did.
 
 ## Core wave, second run (1 Dec 2026): points, one per line
 
@@ -40,7 +47,7 @@ b07-13 | TYPE-GAP | light | `TRIAL[vault-7]` waits on seam-T5: `Location::Vault`
 
 ## Old fixes of brief 07, as properties
 
-Held by a test of this crate:
+Held by a test of this crate (each test names its id in its doc comment):
 - VA1: `a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum`.
 - VA2: `va2_a_join_of_branches_changes_nothing_but_its_signers_number` (FIX 7908: a join grants and withdraws nothing).
 - VA3: `a_replay_of_an_act_in_the_log_changes_nothing` (a replay writes nothing, so the row's first-seen stamp stays).
