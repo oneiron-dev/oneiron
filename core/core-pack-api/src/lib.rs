@@ -30,7 +30,7 @@ pub use body::{
     HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, check_outcomes, read_input,
 };
-pub use outside::{FarAnswer, LoginUse, PortAnswer, RequestFrame, RequestKey};
+pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
     GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,

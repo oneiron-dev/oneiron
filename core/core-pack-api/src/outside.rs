@@ -29,6 +29,48 @@ pub struct RequestFrame {
     pub body: Vec<u8>,
     /// The kept login the request uses, when it uses one.
     pub login: Option<LoginUse>,
+    /// The question that tells what became of this request when its send ended unknown (card T12, "Unknown after a
+    /// stop: GA-5, by the request's key"). Read for an effect outside whose operation declares `look_up`; it is
+    /// journalled with the request and dropped with it. `None`: the host asks its own question, by the act's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_up: Option<LookUpFrame>,
+}
+
+// CHOICE[T12-look-up]: card T12 says of an effect "whether the far side can be asked by the request's key"; how it is asked and what its answer means differ per service, so the pack shapes the question beside the request and reads the answer in a pure entry of its body.
+/// The look-up of one request, as the pack that sends shapes it: asked of the same host with the same kept login
+/// as the send, with no body. The answer is read by the pack ([`crate::CompiledBody::read_look_up`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookUpFrame {
+    pub method: String,
+    pub path: String,
+    /// The query, as pairs in the order they are sent.
+    pub query: Vec<(String, String)>,
+    /// The look-up's own headers; never the header that carries the kept login.
+    pub headers: Vec<(String, String)>,
+}
+
+/// What the far side's answer to a look-up says of the send it was asked about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LookUpVerdict {
+    /// The far side took the send: the answer that stands as its answer to the send. It is recorded as the send's
+    /// outcome and told to the pack; nothing is sent again.
+    Taken(FarAnswer),
+    /// The far side does not hold it.
+    NotThere,
+    /// The answer does not say.
+    CannotTell,
+}
+
+impl LookUpVerdict {
+    /// The reading by the status alone: one of the 2xx class is "taken" and the look-up's answer stands as the
+    /// send's; 404 is "not there"; with any other nobody can tell.
+    pub fn by_status(answer: &FarAnswer) -> LookUpVerdict {
+        match answer.status {
+            200..=299 => LookUpVerdict::Taken(answer.clone()),
+            404 => LookUpVerdict::NotThere,
+            _ => LookUpVerdict::CannotTell,
+        }
+    }
 }
 
 /// The kept login a request uses: its handle, and what it is bound to. No key is named. The purpose of the use is
@@ -59,6 +101,12 @@ impl RequestFrame {
     }
     pub fn encode(&self) -> Vec<u8> {
         form::encode(self).expect("a request frame is plain data: text, pairs, bytes and ids")
+    }
+    /// The request of this request's look-up, when it carries one: the look-up's method, path, query and headers,
+    /// at this request's host and with its kept login, and no body.
+    pub fn look_up_request(&self) -> Option<RequestFrame> {
+        let asked = self.look_up.clone()?;
+        Some(RequestFrame { host: self.host.clone(), method: asked.method, path: asked.path, query: asked.query, headers: asked.headers, body: Vec::new(), login: self.login.clone(), look_up: None })
     }
 }
 
@@ -131,6 +179,7 @@ mod tests {
             headers: vec![("content-type".into(), "message/rfc822".into())],
             body: b"the message".to_vec(),
             login: Some(LoginUse { login: id("a login"), account: id("an account"), destination: Destination { host: "mail.example".into(), subdomains: false } }),
+            look_up: None,
         };
         assert_eq!(RequestFrame::read(&frame.encode()), Some(frame));
         let answer = FarAnswer { status: 200, body: br#"{"id":"m1"}"#.to_vec() };
@@ -139,6 +188,37 @@ mod tests {
             assert_eq!((RequestFrame::read(opaque), FarAnswer::read(opaque)), (None, None), "{opaque:?} is no form of the contract");
         }
         assert_eq!(RequestFrame::read(&answer.encode()), None, "an answer is no request");
+    }
+
+    /// The contract's promise for a look-up (card T12, "by the request's key"): a request that carries none is
+    /// written exactly as before the field was added, so a request journalled by an earlier build still reads; one
+    /// that carries a look-up reads back with it, and the look-up's own request goes to the same host with the same
+    /// login and no body. The reading by status is the one every body starts with.
+    #[test]
+    fn t12_a_request_carries_its_look_up_and_one_without_is_written_as_before() {
+        #[derive(Serialize)]
+        struct Before<'a> {
+            host: &'a str,
+            method: &'a str,
+            path: &'a str,
+            query: Vec<(String, String)>,
+            headers: Vec<(String, String)>,
+            #[serde(with = "core_rows::form::bytes")]
+            body: Vec<u8>,
+            login: Option<LoginUse>,
+        }
+        let login = Some(LoginUse { login: Id::of(Purpose::new("test.pack_api"), &[b"a login"]), account: Id::of(Purpose::new("test.pack_api"), &[b"an account"]), destination: Destination { host: "mail.example".into(), subdomains: false } });
+        let plain = RequestFrame { host: "mail.example".into(), method: "POST".into(), path: "/send".into(), body: b"the message".to_vec(), login: login.clone(), ..RequestFrame::default() };
+        let before = Before { host: "mail.example", method: "POST", path: "/send", query: Vec::new(), headers: Vec::new(), body: b"the message".to_vec(), login: login.clone() };
+        assert_eq!(plain.encode(), form::encode(&before).expect("plain data"), "no look-up: the bytes of the form before it");
+        assert_eq!(plain.look_up_request(), None);
+        let look_up = LookUpFrame { method: "GET".into(), path: "/messages".into(), query: vec![("q".into(), "rfc822msgid:made-up@mail.example".into())], headers: Vec::new() };
+        let asked = RequestFrame { look_up: Some(look_up), ..plain.clone() };
+        assert_eq!(RequestFrame::read(&asked.encode()), Some(asked.clone()));
+        let own = asked.look_up_request().expect("the look-up's own request");
+        assert_eq!((own.host.as_str(), own.method.as_str(), own.path.as_str(), own.body.len(), &own.login, &own.look_up), ("mail.example", "GET", "/messages", 0, &login, &None));
+        let answered = |status: u16| LookUpVerdict::by_status(&FarAnswer { status, body: b"said".to_vec() });
+        assert_eq!((answered(204), answered(404), answered(500), answered(401)), (LookUpVerdict::Taken(FarAnswer { status: 204, body: b"said".to_vec() }), LookUpVerdict::NotThere, LookUpVerdict::CannotTell, LookUpVerdict::CannotTell));
     }
 
     /// Card T12: one answer type of three cases; the case a body did not expect is a refusal with a word, never
