@@ -1,7 +1,7 @@
 # pack-saved-query: notes of the first build
 
 Three numbers (on the builders' machine, shared, three runs of `tools/crate_seconds.sh pack-saved-query`):
-- lines of Rust: 1,441 of code, 531 of tests (1,972 in the crate), for the brief's 6,116 old lines (of which 596 are
+- lines of Rust: 1,441 of code, 550 of tests (1,991 in the crate), for the brief's 6,116 old lines (of which 596 are
   dropped);
 - `cargo check -p pack-saved-query` after a one-line edit: 0.34 s, 0.39 s, 0.48 s; its tests: 2.50 s, 2.59 s, 2.66 s;
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
