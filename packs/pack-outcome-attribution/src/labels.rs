@@ -290,3 +290,27 @@ pub struct RoutingFacts {
     pub followed_state: Option<FollowedState>,
     pub skill_covered_step: Option<bool>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stored words are the old ones, each label reads back from its word, and each label charges only its own
+    /// target: a changed preference, the surroundings and an unclear share charge no one.
+    #[test]
+    fn each_label_reads_back_from_its_word_and_charges_only_its_own_target() {
+        let words: Vec<&str> = OutcomeLabel::ALL.iter().map(|l| l.word()).collect();
+        assert_eq!(words, ["skill_defect", "execution_lapse", "discovery", "environment", "preference_shift", "unclear"]);
+        for (slot, label) in OutcomeLabel::ALL.into_iter().enumerate() {
+            assert_eq!(OutcomeLabel::from_word(label.word()), Some(label));
+            assert_eq!(label.slot(), slot);
+        }
+        assert_eq!(OutcomeLabel::PreferenceShift.charged(), Charged::Nobody);
+        assert_eq!(OutcomeLabel::ExecutionLapse.charged(), Charged::Agent);
+        assert_eq!(OutcomeLabel::Discovery.charged(), Charged::Skill);
+        assert!(!OutcomeLabel::Discovery.charges_edit_cost() && OutcomeLabel::Discovery.proposes_skill_edit());
+        assert!(!OutcomeLabel::PreferenceShift.admitted_in(JudgedLane::Attempt));
+        assert_eq!(UnclearReason::from_word("outside_lane"), Some(UnclearReason::OutsideLane));
+        assert_eq!(JudgedLane::from_word("amendment"), Some(JudgedLane::Amendment));
+    }
+}
