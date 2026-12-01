@@ -1,5 +1,5 @@
-//! The fetch job, a Run of the pack's own: one bounded step per connected account; and the landing of a message
-//! as a record of Memory's.
+//! The fetch job, a Run of the pack's own: one bounded step per connected account; the landing of a message as a
+//! record of Memory's; and a search of the service that lands what it finds.
 //!
 //! The rules of a step (old `crates/oneiron/src/mail_pack/importer.rs`): the service's anchor is taken before any
 //! listing; the cursor is committed in the batch of the changes it covers; a message that landed once (its state

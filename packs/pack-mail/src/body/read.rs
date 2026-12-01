@@ -1,5 +1,6 @@
-//! The reads: find (the core's search through Memory's door), the list of threads and one thread. What the reader
-//! may see is the view's to decide; the body cuts to the call's place and ranks only what it is handed.
+//! The reads: find (the core's search through Memory's door), the list of threads and one thread, the search
+//! across every mailbox, and an attachment's bytes on open. What the reader may see is the view's to decide; the
+//! body cuts to the call's place (the search across mailboxes alone does not) and ranks only what it is handed.
 
 use super::{MailBody, account_row, done, read_outside};
 use crate::forms::{AttachmentRef, AttachmentSeen, FindQuery, MessageFound, MessageSeen, MessageStateRow, SearchLogRow, ThreadQuery, ThreadRef, ThreadSeen};

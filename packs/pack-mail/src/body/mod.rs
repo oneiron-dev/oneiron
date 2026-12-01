@@ -2,9 +2,9 @@
 //! and the input's frame, and answers with output bytes and a `Batch`. A body does not write, judges no permission
 //! and starts nothing.
 //!
-//! One module per group of verbs: [`account`] (connect, list, disconnect), [`fetch`] (the job and the landing of
-//! a message, a search of the service), [`read`] (find and the reads of threads), [`send`] (draft, send and the outcome of a send),
-//! [`import`] (a mail archive).
+//! One module per group of verbs: [`account`] (connect, list, disconnect), [`fetch`] (the job, the landing of a
+//! message, a search of the service), [`read`] (find, the reads of threads, the search across every mailbox, an
+//! attachment on open), [`send`] (draft, send and the outcome of a send), [`import`] (a mail archive).
 
 mod account;
 mod fetch;
