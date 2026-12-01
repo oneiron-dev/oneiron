@@ -78,3 +78,28 @@ fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of
     assert_eq!(far_side(vault.tables_holding(b"chat-42-of-the-heron")), Vec::<String>::new(), "before the erase: {before:?}");
     assert_eq!(far_side(vault.tables_holding(b"agent@platform.example")), Vec::<String>::new());
 }
+
+/// A turn erased while its send waits for the Owner's answer is not sent: after his yes the send ends refused,
+/// nothing reached the platform, and no stored row holds the turn's words. (This holds at the ask of
+/// `channels.send`. At the platform pack's own second ask it does NOT hold today: requests CHAN-R1 and CHAN-R5,
+/// and the pack's notes.)
+#[test]
+fn a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_row_holds_its_words() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let bea = vault.let_in("Bea", Some(home()));
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
+    assert_eq!(vault.tables_holding(WORDS.as_bytes()), vec!["memory.record (notes.note)".to_string()], "while the send waits, only the turn holds its words");
+    vault.reopen();
+    vault.erase(&turn, home());
+    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "the erase leaves no word of the turn, with its send still waiting");
+    vault.reopen();
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1, "the send's ask is still open: {asks:?}");
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().any(|refusal| refusal.word == pack_channels::words::NO_SUCH_TURN), "after the yes the send ends refused: {refusals:?}");
+    assert!(vault.rows_of::<super::platform::Taken>(&super::platform::table_taken("test-platform")).is_empty(), "nothing reached the platform");
+    assert!(deliveries(&mut vault).is_empty(), "and no delivery claims a send");
+}
