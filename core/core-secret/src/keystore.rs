@@ -15,8 +15,13 @@
 //! Second pass: the witness of a commit ([`witness`], store-15), the file key found by a name kept
 //! beside the store's files and the seals of an image and an archive ([`file_keys`], g6-2,
 //! replica-copies-7), and the one public draw of random bytes ([`Keystore::random`], g6-1).
+//!
+//! The encryption switch, piece 6: the private half of every key record this machine holds, one
+//! key per part ([`part_keys`]). They follow the rest of the contents and only when there is one,
+//! so a keystore file made before them is read and written byte for byte as before.
 
 pub mod file_keys;
+pub mod part_keys;
 pub mod witness;
 
 use crate::codec::{Reader, Writer};
@@ -88,6 +93,8 @@ pub struct Keystore {
     /// What was deposited and is not yet seen named by a committed record (card T27), by the
     /// handle of its wrapping key.
     deposits: BTreeMap<WrapKeyHandle, Deposited>,
+    /// The private half of each key record this machine holds beyond generation 1 of today's two parts.
+    part_keys: part_keys::PartKeys,
     /// The one witness key this keystore gave, in this process only (never saved): store-15.
     witness: Option<witness::WitnessHeld>,
     disk: Option<Disk>,
@@ -121,6 +128,7 @@ impl Keystore {
             index_key: None,
             known: BTreeMap::new(),
             deposits: BTreeMap::new(),
+            part_keys: BTreeMap::new(),
             witness: None,
             disk: None,
             unsaved: false,
@@ -516,7 +524,8 @@ impl Keystore {
             + 1 + 32
             + 4 + self.known.values().map(|k| 33 + 4 + 4 + k.holders.len() * (33 + 4)).sum::<usize>()
             + 1 + 32
-            + 4 + self.deposits.values().map(|d| 33 + 33 + 4 + d.sealed.len() + 1 + 33).sum::<usize>();
+            + 4 + self.deposits.values().map(|d| 33 + 33 + 4 + d.sealed.len() + 1 + 33).sum::<usize>()
+            + part_keys::encoded_len(&self.part_keys);
         let mut w = Writer::with_capacity(size);
         w.u8(CONTENTS_VERSION);
         w.count(self.keys.len());
@@ -571,6 +580,7 @@ impl Keystore {
                 None => w.u8(0),
             }
         }
+        part_keys::encode(&self.part_keys, &mut w);
         w
     }
 
@@ -624,6 +634,7 @@ impl Keystore {
             };
             self.deposits.insert(wrap, Deposited { secret, sealed, known });
         }
+        self.part_keys = part_keys::decode(&mut r)?;
         r.is_done().then_some(())
     }
 }

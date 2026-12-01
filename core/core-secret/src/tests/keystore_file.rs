@@ -9,7 +9,7 @@ use crate::keystore::{CONTENTS_VERSION, MACHINE_KEY_FILE, PURPOSE_KEYSTORE_FILE,
 use core_base::register::Refusal;
 
 /// The plain contents of the keystore file in `folder`, as the disk holds them now.
-fn keystore_file_contents(folder: &std::path::Path) -> Vec<u8> {
+pub(super) fn keystore_file_contents(folder: &std::path::Path) -> Vec<u8> {
     let key: [u8; 32] = std::fs::read(folder.join(MACHINE_KEY_FILE)).unwrap().try_into().unwrap();
     let sealed = std::fs::read(folder.join(SEALED_FILE)).unwrap();
     crate::envelope::open_with(&key, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed).unwrap()
