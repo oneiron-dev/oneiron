@@ -256,6 +256,8 @@ fn json_of(answer: &FarAnswer, what: &str) -> Result<Value, Refusal> {
         429 => Err(Refusal::new(words::RATE_LIMITED, "the mail service answered: too many requests")),
         403 if rate_limit_reason(&answer.body) => Err(Refusal::new(words::RATE_LIMITED, "the mail service answered: a rate limit is spent (status 403)")),
         401 | 403 => Err(Refusal::new(words::LOGIN_REFUSED, format!("the mail service refused the kept login (status {})", answer.status))),
+        // A server's error passes: a word of its own, so that no caller reads it as an answer that does not read.
+        status @ 500..600 => Err(Refusal::new(words::SERVICE_ERROR, format!("the mail service answered {what} with a server's error (status {status})"))),
         status => Err(unreadable(&format!("{what} was answered with status {status}"))),
     }
 }

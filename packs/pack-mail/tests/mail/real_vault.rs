@@ -483,7 +483,7 @@ fn a_step_interrupted_in_the_middle_of_a_page_lands_nothing_and_the_next_one_lan
     vault.fetch();
     assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (0, 0), "nothing of the broken step landed");
     let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
-    assert_eq!(accounts[0].refused_with, Some(pack_mail::words::ANSWER_UNREADABLE), "the account's person sees the word its step was refused with");
+    assert_eq!(accounts[0].refused_with, Some(pack_mail::words::SERVICE_ERROR), "the account's person sees the word its step was refused with: the far side answered 500, a server's error");
     let cursor = vault.rows_of::<pack_mail::forms::CursorRow>(&pack_mail::kinds::TABLE_CURSOR).pop().expect("the account's cursor");
     assert!(cursor.anchor.is_none() && !cursor.listed, "and the cursor did not move: {cursor:?}");
     vault.reopen();

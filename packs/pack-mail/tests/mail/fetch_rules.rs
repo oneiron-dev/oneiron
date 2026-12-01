@@ -529,3 +529,22 @@ fn a_copy_labelled_deleted_whose_record_was_erased_is_not_restored_by_the_change
     let cursor = cursor_of(&mut vault);
     assert!(cursor.refused_with.is_none() && cursor.anchor.as_deref() == Some("102"), "the step went through and the cursor moved: {cursor:?}");
 }
+
+/// A server's passing error is no lasting refusal: a 503 on the profile is counted, the account keeps a word of
+/// its own for it (not the word of an answer that does not read), and it does not rest, so the next firing asks
+/// again.
+#[test]
+fn a_servers_error_on_the_profile_is_counted_and_the_account_does_not_rest() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS)]);
+    let unavailable = json!({ "error": { "code": 503, "message": "The service is currently unavailable.", "status": "UNAVAILABLE" } });
+    let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/profile", move |_| Answer::new(503, unavailable.to_string()))];
+    routes.extend(crate::harness::routes(&vault.far));
+    vault.service = Service::start(routes);
+    vault.reopen();
+    let asked = vault.service.seen().len();
+    vault.fetch();
+    let cursor = cursor_of(&mut vault);
+    assert_eq!((cursor.refused_with.clone(), cursor.rests_until, cursor.minute_units, cursor.anchor.as_deref()), (Some(words::SERVICE_ERROR), None, 1, Some("100")), "the profile is counted, the word is the server's error and the account does not rest: {cursor:?}");
+    vault.fetch();
+    assert_eq!(vault.service.seen().len() - asked, 2, "the next firing asks the service again");
+}
