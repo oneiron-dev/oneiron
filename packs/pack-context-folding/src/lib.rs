@@ -3,5 +3,6 @@
 pub mod flight_window;
 pub mod idle_rule;
 pub mod pressure;
+pub mod summary_checks;
 pub mod turn_pieces;
 pub mod writer_home;

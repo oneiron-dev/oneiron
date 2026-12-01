@@ -2289,6 +2289,7 @@ dependencies = [
  "core-pack-api",
  "postcard",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
