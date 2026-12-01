@@ -138,8 +138,12 @@ fn check_invariant_node(value: &Invariant, depth: usize, nodes: &mut usize) -> R
     match value {
         Invariant::Negative(n) if *n >= 0 => Err(Refused("invariant value is not canonical")),
         Invariant::Float(f) if !f.is_finite() => Err(Refused("invariant float must be finite")),
-        Invariant::List(items) if items.len() > MAX_INVARIANT_WIDTH => Err(Refused("invariant array is too wide")),
-        Invariant::List(items) => items.iter().try_for_each(|item| check_invariant_node(item, depth + 1, nodes)),
+        Invariant::List(items) if items.len() > MAX_INVARIANT_WIDTH => {
+            Err(Refused("invariant array is too wide"))
+        }
+        Invariant::List(items) => items
+            .iter()
+            .try_for_each(|item| check_invariant_node(item, depth + 1, nodes)),
         _ => Ok(()),
     }
 }
@@ -179,7 +183,11 @@ pub struct DiagnosticDraft {
 /// A detector id or an observation kind: 1 to 64 bytes of `a-z`, `0-9`, `_`, `.`.
 pub fn check_token(token: &str, reason: &'static str) -> Result<(), Refused> {
     let fits = !token.is_empty() && token.len() <= MAX_TOKEN_LEN;
-    if fits && token.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') {
+    if fits
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+    {
         Ok(())
     } else {
         Err(Refused(reason))
@@ -192,7 +200,10 @@ pub fn check_ref(text: &str) -> Result<(), Refused> {
     if text.is_empty() || text.len() > MAX_REF_LEN {
         return Err(Refused("replay ref is empty or too long"));
     }
-    if !text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'@')) {
+    if !text
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'@'))
+    {
         return Err(Refused("replay ref is not an id"));
     }
     Ok(())
@@ -207,7 +218,10 @@ pub fn canonical_draft(mut draft: DiagnosticDraft) -> Result<DiagnosticDraft, Re
     if (draft.class == DiagnosticClass::AgentHealth) != draft.signal.is_some() {
         return Err(Refused("a signal rides exactly the agent-health class"));
     }
-    for coordinate in [&draft.replay.run_ref, &draft.replay.checkpoint_ref].into_iter().flatten() {
+    for coordinate in [&draft.replay.run_ref, &draft.replay.checkpoint_ref]
+        .into_iter()
+        .flatten()
+    {
         check_ref(coordinate)?;
     }
     for value in [&draft.expected, &draft.actual, &draft.delta] {
@@ -225,7 +239,8 @@ pub fn canonical_draft(mut draft: DiagnosticDraft) -> Result<DiagnosticDraft, Re
 pub fn diagnostic_id(canonical: &DiagnosticDraft) -> Result<Id, Refused> {
     let mut id = Fingerprinter::new(DIAGNOSTIC_ID_PURPOSE);
     id.part(canonical.detector.as_bytes());
-    id.record(canonical).map_err(|_| Refused("diagnostic body encode failed"))?;
+    id.record(canonical)
+        .map_err(|_| Refused("diagnostic body encode failed"))?;
     Ok(id.finish())
 }
 
@@ -257,7 +272,10 @@ pub fn check_working_set(observations: &[Observation]) -> Result<(), Refused> {
     for observation in observations {
         check_token(&observation.kind, "observation kind is not a token")?;
     }
-    if observations.windows(2).all(|pair| pair[0].order_key() < pair[1].order_key()) {
+    if observations
+        .windows(2)
+        .all(|pair| pair[0].order_key() < pair[1].order_key())
+    {
         Ok(())
     } else {
         Err(Refused("working set order is not pinned"))
@@ -326,7 +344,11 @@ mod tests {
             expected: Invariant::Count(1),
             actual: Invariant::Count(0),
             delta: Invariant::int(-1),
-            replay: ReplayCoordinate { content_hash: [7; 32], run_ref: None, checkpoint_ref: None },
+            replay: ReplayCoordinate {
+                content_hash: [7; 32],
+                run_ref: None,
+                checkpoint_ref: None,
+            },
             evidence: vec![source(2), source(1), source(2)],
             valid_from: 10,
             valid_to: None,
@@ -334,7 +356,12 @@ mod tests {
     }
 
     fn observation(at: u64, n: u64) -> Observation {
-        Observation { source: source(n), kind: "retrieval_miss".into(), observed_at: at, payload_digest: [n as u8; 32] }
+        Observation {
+            source: source(n),
+            kind: "retrieval_miss".into(),
+            observed_at: at,
+            payload_digest: [n as u8; 32],
+        }
     }
 
     struct Fixed(&'static str, Vec<DiagnosticDraft>);
@@ -354,7 +381,10 @@ mod tests {
         }
         assert_eq!(DiagnosticClass::ALL.len(), 16);
         assert_eq!(AgentHealthSignal::ALL.len(), 8);
-        assert_eq!(SourceKind::from_word("self_report"), Some(SourceKind::SelfReport));
+        assert_eq!(
+            SourceKind::from_word("self_report"),
+            Some(SourceKind::SelfReport)
+        );
         assert_eq!(ActorClass::from_word("robot"), None);
         assert_eq!(Criticality::from_word("Critical"), None);
     }
@@ -363,9 +393,15 @@ mod tests {
     fn a_coordinate_with_a_sentence_in_it_is_refused_fix_6() {
         let mut d = draft("retrieval.miss.v1");
         d.replay.run_ref = Some("the search found nothing".into());
-        assert_eq!(canonical_draft(d.clone()), Err(Refused("replay ref is not an id")));
+        assert_eq!(
+            canonical_draft(d.clone()),
+            Err(Refused("replay ref is not an id"))
+        );
         d.replay.run_ref = Some("x".repeat(MAX_REF_LEN + 1));
-        assert_eq!(canonical_draft(d.clone()), Err(Refused("replay ref is empty or too long")));
+        assert_eq!(
+            canonical_draft(d.clone()),
+            Err(Refused("replay ref is empty or too long"))
+        );
         d.replay.run_ref = Some(source(1).to_hex());
         assert!(canonical_draft(d).is_ok());
     }
@@ -373,17 +409,29 @@ mod tests {
     #[test]
     fn the_old_encoders_refusals_hold() {
         let mut d = draft("Retrieval");
-        assert_eq!(canonical_draft(d.clone()), Err(Refused("detector id is not a bounded token")));
+        assert_eq!(
+            canonical_draft(d.clone()),
+            Err(Refused("detector id is not a bounded token"))
+        );
         d.detector = "retrieval.miss.v1".into();
         d.valid_to = Some(10);
-        assert_eq!(canonical_draft(d.clone()), Err(Refused("valid_to must follow valid_from")));
+        assert_eq!(
+            canonical_draft(d.clone()),
+            Err(Refused("valid_to must follow valid_from"))
+        );
         d.valid_to = Some(11);
         d.class = DiagnosticClass::AgentHealth;
-        assert_eq!(canonical_draft(d.clone()), Err(Refused("a signal rides exactly the agent-health class")));
+        assert_eq!(
+            canonical_draft(d.clone()),
+            Err(Refused("a signal rides exactly the agent-health class"))
+        );
         d.signal = Some(AgentHealthSignal::Loop);
         assert!(canonical_draft(d.clone()).is_ok());
         d.class = DiagnosticClass::RetrievalMiss;
-        assert_eq!(canonical_draft(d), Err(Refused("a signal rides exactly the agent-health class")));
+        assert_eq!(
+            canonical_draft(d),
+            Err(Refused("a signal rides exactly the agent-health class"))
+        );
     }
 
     #[test]
@@ -392,13 +440,28 @@ mod tests {
         for _ in 0..=MAX_INVARIANT_DEPTH {
             deep = Invariant::List(vec![deep]);
         }
-        assert_eq!(check_invariant(&deep), Err(Refused("invariant value nests too deeply")));
+        assert_eq!(
+            check_invariant(&deep),
+            Err(Refused("invariant value nests too deeply"))
+        );
         let wide = Invariant::List(vec![Invariant::Nil; MAX_INVARIANT_WIDTH + 1]);
-        assert_eq!(check_invariant(&wide), Err(Refused("invariant array is too wide")));
+        assert_eq!(
+            check_invariant(&wide),
+            Err(Refused("invariant array is too wide"))
+        );
         let many = Invariant::List(vec![Invariant::List(vec![Invariant::Nil; 60]); 5]);
-        assert_eq!(check_invariant(&many), Err(Refused("invariant value has too many nodes")));
-        assert_eq!(check_invariant(&Invariant::Float(f64::NAN)), Err(Refused("invariant float must be finite")));
-        assert_eq!(check_invariant(&Invariant::Negative(3)), Err(Refused("invariant value is not canonical")));
+        assert_eq!(
+            check_invariant(&many),
+            Err(Refused("invariant value has too many nodes"))
+        );
+        assert_eq!(
+            check_invariant(&Invariant::Float(f64::NAN)),
+            Err(Refused("invariant float must be finite"))
+        );
+        assert_eq!(
+            check_invariant(&Invariant::Negative(3)),
+            Err(Refused("invariant value is not canonical"))
+        );
         assert_eq!(Invariant::int(3), Invariant::Count(3));
     }
 
@@ -406,21 +469,33 @@ mod tests {
     fn a_working_set_out_of_its_pinned_order_is_refused_not_sorted() {
         let set = vec![observation(5, 1), observation(4, 2)];
         let d = Fixed("retrieval.miss.v1", vec![]);
-        assert_eq!(run_detectors(&set, &[&d]), Err(Refused("working set order is not pinned")));
+        assert_eq!(
+            run_detectors(&set, &[&d]),
+            Err(Refused("working set order is not pinned"))
+        );
         let repeated = vec![observation(4, 1), observation(4, 1)];
-        assert_eq!(check_working_set(&repeated), Err(Refused("working set order is not pinned")));
+        assert_eq!(
+            check_working_set(&repeated),
+            Err(Refused("working set order is not pinned"))
+        );
         assert!(check_working_set(&pin_order(set)).is_ok());
     }
 
     #[test]
     fn a_draft_that_names_another_detector_is_refused() {
         let d = Fixed("retrieval.miss.v1", vec![draft("consent.storm.v1")]);
-        assert_eq!(run_detectors(&[], &[&d]), Err(Refused("draft detector identity mismatch")));
+        assert_eq!(
+            run_detectors(&[], &[&d]),
+            Err(Refused("draft detector identity mismatch"))
+        );
     }
 
     #[test]
     fn the_same_finding_twice_is_one_row_with_one_id() {
-        let a = Fixed("retrieval.miss.v1", vec![draft("retrieval.miss.v1"), draft("retrieval.miss.v1")]);
+        let a = Fixed(
+            "retrieval.miss.v1",
+            vec![draft("retrieval.miss.v1"), draft("retrieval.miss.v1")],
+        );
         let out = run_detectors(&[], &[&a, &a]).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].1.evidence, {
