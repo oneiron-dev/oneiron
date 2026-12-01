@@ -13,7 +13,7 @@ use crate::stored::Body;
 use crate::marks::{Mark, mark_of};
 use crate::shapes::{
     ClaimBody, KIND_LINEAGE, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, is_content_table,
-    key_bytes, key_from_bytes, level_of,
+    is_taken_by_key, key_bytes, key_from_bytes, level_of,
 };
 use crate::words;
 use crate::life::ApprovalState;
@@ -551,8 +551,10 @@ pub(crate) fn erase_statement_said(
     let mut todo = vec![asked.clone()];
     while let Some(k) = todo.pop() {
         let mut part_keys = parts_of(view, &k);
+        // The parts a held delete mark names are keys a sender wrote (Replica lands the mark as sent): each passes
+        // the fence of an asked key, so no mark walks another notion's row or a side row into a reach.
         if let Some(Mark::Deleted { parts, .. }) = mark_of(view, &k) {
-            part_keys.extend(parts);
+            part_keys.extend(parts.into_iter().filter(|part| is_taken_by_key(&part.table)));
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
         let said = said.filter(|_| k == *asked);
