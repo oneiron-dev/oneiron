@@ -1,6 +1,6 @@
 [package]
 name = "pack-affect"
-description = "Measured feeling as kept facts about a person: a claim's rating from its evidence turns, coping outcomes, a composite state."
+description = "Measured feeling as kept facts about a person: a claim's rating from its evidence turns and coping outcomes."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -15,6 +15,7 @@ serde = { workspace = true }
 postcard = { workspace = true }
 
 [dev-dependencies]
+core-grant = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }

@@ -1,22 +1,28 @@
 //! The sentences of the gate that pass on the core as it is, each named as its sentence, and the four every
 //! pack owes. A sentence that cannot pass is not here: NOTES.md names its need.
 
-use super::{annotate, elsewhere, home, observe, owner_done, person, rows_in_form, turn, vad, with_affect};
+use super::{annotate, elsewhere, home, observe, owner_done, person, rows_in_form, sealed_turn, turn, vad, with_affect};
 use core_pack_api::rows::memory::{ClaimBody, EntityId, TABLE_CLAIM, claim_of_key};
 use core_pack_api::rows::store::RowKey;
 use pack_affect::forms::{CopingOutput, CopingRecordArgs, CopingUpdateArgs, CopingWithdrawArgs, LookupArgs, LookupOutput, ProcessedArgs, ProcessedOutput, ProcessedRow, Standing, VadRow, Way};
 use pack_affect::{kinds, sums, verbs};
-use proofs_host::{Vault, refused};
+use proofs_host::{Vault, done, refused};
 
 /// A person, two turns with readings (one by hand, one the tagger's), and one coping outcome between them.
 fn one_outcome(vault: &mut Vault) -> (core_pack_api::base::fingerprint::Id, RowKey, CopingOutput) {
+    let (who, _, after, out) = one_outcome_and_its_baseline(vault);
+    (who, after, out)
+}
+
+/// The same, with the baseline turn (the turn before) as its second part.
+fn one_outcome_and_its_baseline(vault: &mut Vault) -> (core_pack_api::base::fingerprint::Id, RowKey, RowKey, CopingOutput) {
     let who = person(vault, "a person of the test", home());
     let before = turn(vault, 1, "the turn before", home());
     let after = turn(vault, 2, "the turn after", home());
     annotate(vault, &before, vad(-0.5, 0.8, 0.25), home());
     observe(vault, &after, vad(0.25, 0.25, 0.5), home());
-    let out: CopingOutput = owner_done(vault, verbs::COPING_RECORD, &CopingRecordArgs { person: who, way: Way::CogChg, before, after: after.clone(), confidence: 700 }, home());
-    (who, after, out)
+    let out: CopingOutput = owner_done(vault, verbs::COPING_RECORD, &CopingRecordArgs { person: who, way: Way::CogChg, before: before.clone(), after: after.clone(), confidence: 700 }, home());
+    (who, before, after, out)
 }
 
 fn coping_claims(vault: &mut Vault) -> Vec<(RowKey, ClaimBody)> {
@@ -51,10 +57,10 @@ fn coping_record_with_two_turns_writes_one_claim_about_the_person() {
 fn coping_update_supersedes_the_claim_with_the_count_raised() {
     use core_pack_api::rows::memory::BeliefState;
     let mut vault = with_affect();
-    let (who, after, first) = one_outcome(&mut vault);
+    let (who, before, _, first) = one_outcome_and_its_baseline(&mut vault);
     let later = turn(&mut vault, 3, "a later turn", home());
     annotate(&mut vault, &later, vad(0.5, 0.25, 0.5), home());
-    let second: CopingOutput = owner_done(&mut vault, verbs::COPING_UPDATE, &CopingUpdateArgs { claim: first.claim.clone(), before: after, after: later, confidence: 900 }, home());
+    let second: CopingOutput = owner_done(&mut vault, verbs::COPING_UPDATE, &CopingUpdateArgs { claim: first.claim.clone(), before, after: later, confidence: 900 }, home());
     assert_eq!(second.seen, 2, "the count raised");
     assert_ne!(second.claim, first.claim, "a newer claim");
     let claims = coping_claims(&mut vault);
@@ -201,9 +207,9 @@ fn with_the_body_switched_off_an_erase_of_the_turn_reaches_every_reading_of_it()
 fn its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves() {
     use pack_affect::forms::{AnnotateArgs, RemoveArgs, RemoveOutput};
     let mut vault = with_affect();
-    let (who, after, first) = one_outcome(&mut vault);
+    let (who, after, _, first) = one_outcome_and_its_baseline(&mut vault);
     // The core's own records of every call (the call, the caller's proof): a plain call of the stand-in writes them.
-    let plain = vault.owner_answer(super::stand_ins::TURN_PUT, &super::stand_ins::TurnArgs { number: 3, words: "a later turn".into() }, home());
+    let plain = vault.owner_answer(super::stand_ins::TURN_PUT, &super::stand_ins::TurnArgs { number: 3, words: "a later turn".into(), sealed: false }, home());
     let (bytes, receipt) = proofs_host::done(plain, &super::stand_ins::TURN_PUT);
     let later: RowKey = proofs_host::decode(&bytes);
     let every_call: Vec<String> = receipt.changed.iter().map(|k| k.table.as_str().to_string()).filter(|t| !t.starts_with("memory.")).collect();
@@ -228,8 +234,10 @@ fn its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves() {
     assert!(tables(&verbs::ANNOTATE).contains(&kinds::VAD.as_str().to_string()), "{:?}", tables(&verbs::ANNOTATE));
     assert!(tables(&verbs::PROCESSED_MARK).contains(&kinds::PROCESSED.as_str().to_string()), "{:?}", tables(&verbs::PROCESSED_MARK));
     assert!(tables(&verbs::COPING_LOOKUP).iter().all(|t| every_call.contains(t)), "a read changes nothing of its own");
-    // The coping claims are changed by the nested acts of Memory's own verbs (their own receipts), not by this pack's batch.
-    assert!(tables(&verbs::COPING_UPDATE).iter().chain(tables(&verbs::COPING_WITHDRAW).iter()).all(|t| t != TABLE_CLAIM.as_str()), "{changed:?}");
+    // An update changes the coping claims by the nested act of Memory's own verb (its own receipt), not by this pack's
+    // batch; a withdraw closes the claim by Memory's move in this pack's batch.
+    assert!(tables(&verbs::COPING_UPDATE).iter().all(|t| t != TABLE_CLAIM.as_str()), "{changed:?}");
+    assert!(tables(&verbs::COPING_WITHDRAW).contains(&TABLE_CLAIM.as_str().to_string()), "{changed:?}");
     for (verb, keys) in &changed {
         for key in keys {
             let table = key.table.as_str();
@@ -253,4 +261,160 @@ fn a_reading_off_the_scale_or_on_a_row_that_is_no_turn_is_refused() {
     let person_row = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, who);
     let not_a_turn = vault.owner_answer(verbs::ANNOTATE, &AnnotateArgs { target: person_row, vad: vad(0.5, 0.5, 0.5) }, home());
     assert_eq!(refused(not_a_turn).word, pack_affect::words::NOT_A_TURN);
+}
+
+/// Old `affect/coping.rs`, "ordered, non-future turns", through the Gate: the same turn twice is refused, and so is a
+/// baseline whose reading is newer than the later turn's; nothing is written for either.
+#[test]
+fn a_coping_outcome_of_one_turn_or_of_a_baseline_read_after_the_later_turn_is_refused() {
+    let mut vault = with_affect();
+    let who = person(&mut vault, "a person of the test", home());
+    let (first, second) = (turn(&mut vault, 1, "a turn", home()), turn(&mut vault, 2, "the next turn", home()));
+    annotate(&mut vault, &second, vad(0.25, 0.25, 0.5), home());
+    vault.tick_after(1_000);
+    annotate(&mut vault, &first, vad(-0.5, 0.75, 0.25), home());
+    let record = |vault: &mut Vault, before: &RowKey, after: &RowKey| vault.owner_answer(verbs::COPING_RECORD, &CopingRecordArgs { person: who, way: Way::AttDep, before: before.clone(), after: after.clone(), confidence: 500 }, home());
+    assert_eq!(refused(record(&mut vault, &first, &first)).word, pack_affect::words::TURNS_NOT_ORDERED, "the same turn twice");
+    assert_eq!(refused(record(&mut vault, &first, &second)).word, pack_affect::words::TURNS_NOT_ORDERED, "the baseline was read after the later turn");
+    assert!(coping_claims(&mut vault).is_empty(), "a refused outcome writes no claim");
+    vault.reopen();
+    done(record(&mut vault, &second, &first), &verbs::COPING_RECORD);
+}
+
+/// Old `memory/coping_doors.rs`: the person is read. A person the caller is not shown (a member of one world, an
+/// entity of another) is refused at the record and at the lookup, with the pack's own word.
+#[test]
+fn a_person_the_caller_is_not_shown_is_refused_at_the_record_and_at_the_lookup() {
+    let mut vault = with_affect();
+    let (_, before, after, _) = one_outcome_and_its_baseline(&mut vault);
+    let stranger = person(&mut vault, "a person of another world", elsewhere());
+    let here = vault.let_in("a member here", Some(home()));
+    let record = vault.call_as(&here.key, verbs::COPING_RECORD, &CopingRecordArgs { person: stranger, way: Way::SitSel, before, after: after.clone(), confidence: 500 }, home());
+    assert_eq!(refused(record).word, pack_affect::words::NO_SUCH_ROW);
+    let lookup = vault.call_as(&here.key, verbs::COPING_LOOKUP, &LookupArgs { person: stranger, turn: after }, home());
+    assert_eq!(refused(lookup).word, pack_affect::words::NO_SUCH_ROW);
+    assert_eq!(coping_claims(&mut vault).len(), 1, "only the first outcome's claim");
+}
+
+/// Old `affect/coping.rs` (the baseline must match the claim's own): an update from another baseline turn is refused,
+/// and the claim stands as it was.
+#[test]
+fn an_update_whose_baseline_turn_is_not_the_claims_own_is_refused() {
+    let mut vault = with_affect();
+    let (_, _, after, first) = one_outcome_and_its_baseline(&mut vault);
+    let later = turn(&mut vault, 3, "a later turn", home());
+    annotate(&mut vault, &later, vad(0.5, 0.25, 0.5), home());
+    let update = vault.owner_answer(verbs::COPING_UPDATE, &CopingUpdateArgs { claim: first.claim.clone(), before: after, after: later, confidence: 900 }, home());
+    assert_eq!(refused(update).word, pack_affect::words::NOT_THE_BASELINE);
+    let claims = coping_claims(&mut vault);
+    assert_eq!(claims.len(), 1);
+    assert_eq!(sums::coping_of_text(&claims[0].1.value).expect("the value reads back").seen, 1, "the count is not raised");
+}
+
+/// Old `coping_lookup.rs`: the lookup reads the baseline turn's reading as it stands; a claim whose baseline carries
+/// no reading any more is skipped and not counted toward the cold start.
+#[test]
+fn the_lookup_skips_a_claim_whose_baseline_reading_was_taken_away() {
+    use pack_affect::forms::{RemoveArgs, RemoveOutput};
+    let mut vault = with_affect();
+    let (who, before, now, first) = one_outcome_and_its_baseline(&mut vault);
+    let look = |vault: &mut Vault| -> LookupOutput { owner_done(vault, verbs::COPING_LOOKUP, &LookupArgs { person: who, turn: now.clone() }, home()) };
+    assert_eq!(look(&mut vault).ways[0].claim, Some(first.claim), "offered while its baseline carries a reading");
+    let removed: RemoveOutput = owner_done(&mut vault, verbs::ANNOTATE_REMOVE, &RemoveArgs { target: before }, home());
+    assert!(removed.removed);
+    let ways = look(&mut vault).ways;
+    assert!(ways.len() == 6 && ways.iter().all(|w| w.general), "only the general ways: {ways:?}");
+}
+
+/// The member preset, proved for a member: he withdraws a coping claim of his place (Memory's move from the pack's
+/// seat, under the verb's own power).
+#[test]
+fn a_member_updates_and_withdraws_a_coping_claim_of_his_place() {
+    use core_pack_api::rows::memory::BeliefState;
+    let mut vault = with_affect();
+    let (_, before, _, first) = one_outcome_and_its_baseline(&mut vault);
+    let later = turn(&mut vault, 3, "a later turn", home());
+    annotate(&mut vault, &later, vad(0.5, 0.25, 0.5), home());
+    let here = vault.let_in("a member here", Some(home()));
+    let second: CopingOutput = vault.done_by(Some(here.key), verbs::COPING_UPDATE, &CopingUpdateArgs { claim: first.claim, before, after: later, confidence: 900 }, home());
+    assert_eq!(second.seen, 2);
+    let gone: CopingOutput = vault.done_by(Some(here.key), verbs::COPING_WITHDRAW, &CopingWithdrawArgs { claim: second.claim.clone() }, home());
+    assert_eq!(gone.claim, second.claim);
+    assert!(coping_claims(&mut vault).iter().all(|(_, c)| c.belief != BeliefState::Believed), "no believed coping claim is left");
+}
+
+/// Owed 3, the reader's half: a member in the SAME place who may not read a turn (it is sealed) gets nothing of it:
+/// no reading of the turn, and no claim written from it, which the Owner at the same place is offered.
+#[test]
+fn a_member_in_the_same_place_who_may_not_read_a_turn_gets_no_reading_and_no_claim_from_it() {
+    use pack_affect::forms::{ReadArgs, ReadOutput};
+    let mut vault = with_affect();
+    let who = person(&mut vault, "a person of the test", home());
+    let closed = sealed_turn(&mut vault, 1, "a turn only the Owner reads", home());
+    let open = turn(&mut vault, 2, "a turn the place reads", home());
+    annotate(&mut vault, &closed, vad(-0.5, 0.75, 0.25), home());
+    annotate(&mut vault, &open, vad(0.25, 0.25, 0.5), home());
+    let out: CopingOutput = owner_done(&mut vault, verbs::COPING_RECORD, &CopingRecordArgs { person: who, way: Way::CogChg, before: closed.clone(), after: open.clone(), confidence: 700 }, home());
+    let owners: LookupOutput = owner_done(&mut vault, verbs::COPING_LOOKUP, &LookupArgs { person: who, turn: open.clone() }, home());
+    assert_eq!(owners.ways[0].claim, Some(out.claim.clone()), "the Owner is offered the outcome");
+    let here = vault.let_in("a member here", Some(home()));
+    let members: LookupOutput = vault.done_by(Some(here.key), verbs::COPING_LOOKUP, &LookupArgs { person: who, turn: open.clone() }, home());
+    assert!(members.ways.len() == 6 && members.ways.iter().all(|w| w.general), "the member is offered no claim written from the sealed turn: {:?}", members.ways);
+    let word = refused(vault.call_as(&here.key, verbs::COPING_LOOKUP, &LookupArgs { person: who, turn: closed.clone() }, home())).word;
+    assert_eq!(word, pack_affect::words::NO_READING, "the sealed turn's reading is not shown");
+    let word = refused(vault.call_as(&here.key, verbs::COPING_WITHDRAW, &CopingWithdrawArgs { claim: out.claim.clone() }, home())).word;
+    assert_eq!(word, pack_affect::words::NO_SUCH_ROW, "the claim is not shown");
+    let read: ReadOutput = vault.done_by(Some(here.key), verbs::READ, &ReadArgs { claims: vec![out.claim] }, home());
+    assert!(read.ratings.is_empty());
+}
+
+/// `affect.read` and `affect.rate.pay` through the host. A claim with no rating and a claim that is not shown both
+/// answer nothing. A call by hand of the rating for a claim it is not shown is refused and clears nothing; for a
+/// believed claim it ends on the open need; for a withdrawn one the receipt ends in `affect.cleared`.
+#[test]
+fn a_read_answers_nothing_for_an_unrated_or_unshown_claim_and_a_rating_by_hand_clears_only_what_it_is_shown() {
+    use pack_affect::forms::{RateOutcome, RateOutput, ReadArgs, ReadOutput};
+    let mut vault = with_affect();
+    let (_, _, _, here) = one_outcome_and_its_baseline(&mut vault);
+    let far_person = person(&mut vault, "a person of another world", elsewhere());
+    let (b, a) = (turn(&mut vault, 8, "a turn in another world", elsewhere()), turn(&mut vault, 9, "the next one there", elsewhere()));
+    annotate(&mut vault, &b, vad(0.0, 0.5, 0.5), elsewhere());
+    annotate(&mut vault, &a, vad(0.25, 0.5, 0.5), elsewhere());
+    let far: CopingOutput = owner_done(&mut vault, verbs::COPING_RECORD, &CopingRecordArgs { person: far_person, way: Way::SitMod, before: b, after: a, confidence: 500 }, elsewhere());
+    let read: ReadOutput = owner_done(&mut vault, verbs::READ, &ReadArgs { claims: vec![here.claim.clone(), far.claim.clone()] }, home());
+    assert!(read.ratings.is_empty(), "no rating and not shown answer alike: {:?}", read.ratings);
+    // A member of this world, given the rating's power by the Owner with the core's own verb, is not shown the claim
+    // of the other world.
+    let member = vault.let_in("a member here", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::RATE_PAY], core_grant::Reach::At(home()));
+    let read: ReadOutput = vault.done_by(Some(member.key), verbs::READ, &ReadArgs { claims: vec![here.claim.clone(), far.claim.clone()] }, home());
+    assert!(read.ratings.is_empty());
+    // His call under a power by name is held for the Owner's yes; the ticks then run it, and it ends refused.
+    let _held = vault.call_as(&member.key, verbs::RATE_PAY, &far.claim, home());
+    let refusals = vault.confirm_every_open_ask().1;
+    assert!(refusals.iter().any(|r| r.word == pack_affect::words::NO_SUCH_ROW), "not shown is not gone: {refusals:?}");
+    assert_eq!(refused(vault.owner_answer(verbs::RATE_PAY, &here.claim, home())).word, pack_affect::words::EVIDENCE_UNREADABLE);
+    let _: CopingOutput = owner_done(&mut vault, verbs::COPING_WITHDRAW, &CopingWithdrawArgs { claim: here.claim.clone() }, home());
+    let (output, receipt) = done(vault.owner_answer(verbs::RATE_PAY, &here.claim, home()), &verbs::RATE_PAY);
+    assert_eq!(proofs_host::decode::<RateOutput>(&output), RateOutput { outcome: RateOutcome::Cleared, generation: 0 });
+    assert_eq!(receipt.word, Some(pack_affect::receipts::CLEARED), "the receipt ends in the pack's word");
+}
+
+/// Whose reading a turn's is: the caller's own reading by hand first, else the newest by hand the act is shown.
+#[test]
+fn a_callers_own_reading_by_hand_comes_before_another_writers() {
+    use pack_affect::forms::AnnotateArgs;
+    let mut vault = with_affect();
+    let who = person(&mut vault, "a person of the test", home());
+    let (before, after) = (turn(&mut vault, 1, "the turn before", home()), turn(&mut vault, 2, "the turn after", home()));
+    annotate(&mut vault, &before, vad(0.0, 0.5, 0.5), home());
+    annotate(&mut vault, &after, vad(0.5, 0.5, 0.5), home());
+    let here = vault.let_in("a member here", Some(home()));
+    let _: pack_affect::forms::AnnotateOutput = vault.done_by(Some(here.key), verbs::ANNOTATE, &AnnotateArgs { target: after.clone(), vad: vad(-0.5, 0.5, 0.5) }, home());
+    let record = CopingRecordArgs { person: who, way: Way::AttDep, before, after, confidence: 500 };
+    let owners: CopingOutput = owner_done(&mut vault, verbs::COPING_RECORD, &record, home());
+    let members: CopingOutput = vault.done_by(Some(here.key), verbs::COPING_RECORD, &record, home());
+    let claims = coping_claims(&mut vault);
+    let valence = |key: &RowKey| sums::coping_of_text(&claims.iter().find(|(k, _)| k == key).expect("the claim").1.value).expect("the value").delta.valence;
+    assert_eq!((valence(&owners.claim), valence(&members.claim)), (0.5, -0.5), "each caller's outcome is from their own reading of the later turn");
 }

@@ -4,13 +4,14 @@
 //! no field of a core row is written (AFFECT-I6).
 
 use super::{AffectBody, done, refuse, writer};
-use crate::forms::{ClaimRating, ClaimVadRow, MAX_ASKED, MAX_RESOLUTION_BYTES, Marked, ProcessedArgs, ProcessedOutput, ProcessedRow, RateOutcome, RateOutput, ReadArgs, ReadOutput, Standing};
-use crate::{kinds, verbs, words};
+use crate::forms::{ClaimRating, ClaimVadRow, MAX_ASKED, MAX_RESOLUTION_BYTES, ProcessedArgs, ProcessedOutput, ProcessedRow, RateOutcome, RateOutput, ReadArgs, ReadOutput, Standing};
+use crate::{PACK, kinds, receipts, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, claim_of_key};
-use core_pack_api::rows::scope::{Moment, Place};
+use crate::sums::ratable;
+use core_pack_api::rows::memory::{ClaimBody, claim_of_key};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, HeardChanges, armed_about};
+use core_pack_api::{ActContext, Answer, CoreCalls, armed_about};
 
 /// The keys of a claim's rows in `table` start with the claim's key bytes and this part.
 fn generations_prefix(table: &Name, claim: &RowKey) -> Vec<u8> {
@@ -70,11 +71,6 @@ fn claim_shown(view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Result<Op
     Ok(core.memory().read_row(view, key).and_then(|row| Some((row.place, row.read::<ClaimBody>()?))))
 }
 
-/// A claim a rating may stand on: approved and still believed (old `claim_consolidatable`).
-fn ratable(claim: &ClaimBody, at: Moment) -> bool {
-    claim.approval == ApprovalState::Approved && claim.belief == BeliefState::Believed && claim.believed_at(at)
-}
-
 impl AffectBody {
     /// `affect.read`: the live rating of each asked claim the caller is shown, in the order asked. Writes nothing.
     pub(super) fn read(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -113,7 +109,7 @@ impl AffectBody {
         let put = |row: &ProcessedRow, place: Place, batch: Batch| -> Result<Batch, Refusal> {
             let draft = Draft::in_form(generation_key(&kinds::PROCESSED, &a.claim, row.generation), kinds::PROCESSED, place, row)
                 .map_err(|_| refuse(words::INPUT_UNREADABLE, "the mark's row".into()))?;
-            Ok(batch.and(core.memory().put_table_row(view, kind, &writer(cx), draft, std::slice::from_ref(&a.claim))?))
+            Ok(batch.and(core.memory().put_table_row(view, kind, &writer(cx, core), draft, std::slice::from_ref(&a.claim))?))
         };
         for (_, row_place, row) in standing.iter().filter(|(_, _, r)| r.standing == Standing::Live) {
             batch = put(&ProcessedRow { standing: Standing::Superseded, ..row.clone() }, *row_place, batch)?;
@@ -123,29 +119,23 @@ impl AffectBody {
         done(&ProcessedOutput { row: generation_key(&kinds::PROCESSED, &a.claim, generation), generation }, batch)
     }
 
-    /// The entry that hears `tag.observation`. A new reading of a turn should arm `affect.rate.pay` for every
-    /// claim the turn is evidence of; the core gives no read of the rows written from a row (NEED[AFFECT-N3]),
-    /// and an approved claim of another pack's kind is not heard (NEED[AFFECT-N1]). So it arms nothing and
-    /// acknowledges the stretch; an erased observation needs nothing here (the rows that name its turn go with
-    /// the turn's erase).
-    pub(super) fn mark(&self, input: &[u8]) -> Result<Answer, Refusal> {
-        let _heard = HeardChanges::read(input)?;
-        done(&Marked { armed: 0 }, Batch::new())
-    }
-
-    /// `affect.rate.pay`, armed for one claim. A claim no longer ratable loses its rows (FIX 9598: the work
-    /// owed settles with the cleared outputs). Its evidence turns are its sources, which no call of the core
-    /// reads yet (NEED[AFFECT-N2]): the act ends refused, and the rating is written by `sums::plan_rating` once
-    /// they are read.
+    /// `affect.rate.pay`, armed for one claim or called by hand for one. A claim no longer ratable loses its rows
+    /// (FIX 9598: the work owed settles with the cleared outputs) and the receipt ends in `affect.cleared`. A call
+    /// by hand is cut to the call's place: a claim it is not shown is not gone, and nothing is cleared for it. The
+    /// evidence turns of a ratable claim are its sources, which no call of the core reads yet (NEED[AFFECT-N2]):
+    /// the act ends refused, and the rating is written by `sums::plan_rating` once they are read.
     pub(super) fn rate_pay(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let claim = armed_about(input)?;
-        let standing = generations::<ClaimVadRow>(view, &kinds::CLAIM_VAD, &claim);
         let shown = claim_shown(view, core, &claim)?;
-        if !shown.as_ref().is_some_and(|(_, body)| ratable(body, cx.at)) {
-            let generation = standing.last().map_or(0, |(_, _, r)| r.generation);
-            let batch = standing.into_iter().fold(Batch::new(), |b, (key, _, _)| b.delete(key));
-            return done(&RateOutput { outcome: RateOutcome::Cleared, generation }, batch);
+        if shown.is_none() && !cx.is_own_act_of(&PACK) {
+            return Err(refuse(words::NO_SUCH_ROW, "the claim is not shown to this act".into()));
         }
-        Err(refuse(words::EVIDENCE_UNREADABLE, "NEED[AFFECT-N2]: the core gives no read of a claim's sources (its evidence turns)".into()))
+        if shown.is_some_and(|(_, body)| ratable(&body, cx.at)) {
+            return Err(refuse(words::EVIDENCE_UNREADABLE, "NEED[AFFECT-N2]: the core gives no read of a claim's sources (its evidence turns)".into()));
+        }
+        let standing = generations::<ClaimVadRow>(view, &kinds::CLAIM_VAD, &claim);
+        let generation = standing.last().map_or(0, |(_, _, r)| r.generation);
+        let batch = standing.into_iter().fold(Batch::new(), |b, (key, _, _)| b.delete(key));
+        Ok(done(&RateOutput { outcome: RateOutcome::Cleared, generation }, batch)?.ending_in(receipts::CLEARED))
     }
 }

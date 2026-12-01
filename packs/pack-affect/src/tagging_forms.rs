@@ -1,14 +1,15 @@
-//! The forms of `tag.read`, spelt again EXACTLY from the published names file of the pack `tag`
-//! (`shared/names/tagging.md`, names commit 68efccbf, forms as of its commit 76815538): a pack's crate cannot name
-//! another pack's crate.
-//! NAMES[tagging]: postcard, fields in the order written there. Only `tag.read` is called; no other form of
-//! an observation is defined here, and nothing of it is stored by this pack: only its mood is read.
+//! The forms of `tag.read`, spelt again EXACTLY from the published names file of the pack `tag` (as of its commit
+//! f607acda): a pack's crate cannot name another pack's crate.
+//! NAMES[tagging]: postcard, fields in the order written there. Only `tag.read` is called, with its place in the
+//! frame; no other form of an observation is defined here, and nothing of it is stored by this pack: only its mood
+//! and its moment are read.
 
 use crate::forms::Vad;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadArgs {
@@ -18,6 +19,10 @@ pub struct ReadArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadOutput {
     pub turns: Vec<TurnObserved>,
+    /// The label map in force: label -> the kind of thing it names.
+    pub labels: BTreeMap<String, String>,
+    /// The relation map in force: relation label -> predicate.
+    pub relations: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +47,8 @@ pub struct Observation {
     pub context_links: Vec<ContextLink>,
     pub speaker_links: Vec<SpeakerLink>,
     pub observed_at: Moment,
+    /// The messages of the turn the tagger read, in order.
+    pub messages: Vec<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

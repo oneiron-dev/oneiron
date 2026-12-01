@@ -1,16 +1,16 @@
 //! The declaration of the affect pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, keys, kinds, tagging, verbs, words};
+use crate::{PACK, effects, keys, kinds, receipts, tagging, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::TABLE_CLAIM;
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -37,18 +37,12 @@ pub fn declaration() -> Declaration {
         .collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![
-        // The entry that hears: on the home machine, at the vault's level, under the pack's own Grant.
-        JobDecl::hearing(verbs::MARK).under_power(verbs::MARK),
-        // Armed for one claim by the entry that hears; fires once at the claim's place.
-        JobDecl::new(verbs::RATE_PAY, When::PerArming).at_its_subject().under_power(verbs::RATE_PAY).on_the_home_machine().may_be_taken_again(),
-        // NOT DECLARED in this build: `affect.state.derive` (and its cadence `affect.state.every`), `affect.state.get`,
-        // `affect.state.window`, `affect.state.weights`: the state's inputs are rows of `talk` and `tasks`, whose
-        // names this pack cannot read yet (NAMES[talk]). NOTES.md, "What is NOT done".
-    ];
-    // NAMES[tagging]: a new reading of a turn arrives as a change of `tag.observation`.
-    // NEED[AFFECT-N1]: a claim approved of ANY kind cannot be heard (`hears` names kinds, not Memory's claim table).
-    d.hears = vec![tagging::OBSERVATION];
+    // Armed for one claim; fires once at the claim's place. NOT DECLARED in this build (NOTES.md, "What is NOT
+    // done"): the entry that hears `tag.observation` and arms this job, with `hears`: it can arm nothing while a
+    // claim's sources cannot be read (NEED[AFFECT-N2], NEED[AFFECT-N3]), and an entry that acknowledges a stretch
+    // without doing its work loses that stretch for good. Nor the state (`affect.state`, its verbs, keys and job).
+    d.jobs = vec![JobDecl::new(verbs::RATE_PAY, When::PerArming).at_its_subject().under_power(verbs::RATE_PAY).on_the_home_machine().may_be_taken_again()];
+    d.words.receipt_words = vec![receipts::CLEARED];
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = vec![RolePreset {
         role: MEMBER,
@@ -64,9 +58,7 @@ pub fn declaration() -> Declaration {
         .into_iter()
         .collect(),
     }];
-    // `memory.write`: the nested calls of `memory.supersede_claim` and `memory.withdraw_claim` (G45) pass through
-    // the pack as a holder on the way, which must hold their power; the caller must hold it too.
-    d.grant_asked.powers = [verbs::MARK, verbs::RATE_PAY, powers::READ, powers::WORK, tagging::READ].into_iter().collect();
+    d.grant_asked.powers = [verbs::RATE_PAY, powers::READ, powers::WORK, tagging::READ].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -78,33 +70,27 @@ fn declared_kinds() -> Vec<KindDecl> {
     let claim_vad = KindDecl::new(kinds::CLAIM_VAD, kinds::CLAIM_VAD, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     // `// CHOICE[AFFECT-processed]`: the processed mark stays here as the brief gives it.
     let processed = KindDecl::new(kinds::PROCESSED, kinds::PROCESSED, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    let graph = Indexed { words: false, vector: false, graph: true };
     let mut coping = KindDecl::new(kinds::COPING, TABLE_CLAIM, Shape::Claim);
-    coping.indexed = graph.clone();
-    let mut state = KindDecl::new(kinds::STATE, TABLE_CLAIM, Shape::Claim);
-    state.indexed = graph;
-    vec![vad, claim_vad, processed, coping, state]
+    coping.indexed = Indexed { words: false, vector: false, graph: true };
+    vec![vad, claim_vad, processed, coping]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
-    let entry = |name: Name, input: Name, output: Name, effect: Name| VerbDecl {
-        callers: Callers::CoreOnly,
-        ..VerbDecl::write(name, input, output, STANDING_GRANT_WORK, Undo::Unstated, &[effect])
-    };
     vec![
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_OUTPUT),
         VerbDecl::read(verbs::COPING_LOOKUP, form::LOOKUP_ARGS, form::LOOKUP_OUTPUT),
-        VerbDecl::write(verbs::ANNOTATE, form::ANNOTATE_ARGS, form::ANNOTATE_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ANNOTATE_REMOVE }, &[effects::VAD_ROWS]),
+        // One row per target and writer: a writer's second reading replaces their first, and taking it away brings
+        // no earlier reading back. So no undo is stated for the write; taking away is undone by writing again.
+        VerbDecl::write(verbs::ANNOTATE, form::ANNOTATE_ARGS, form::ANNOTATE_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::VAD_ROWS]),
         VerbDecl::write(verbs::ANNOTATE_REMOVE, form::REMOVE_ARGS, form::REMOVE_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ANNOTATE }, &[effects::VAD_ROWS]),
-        // The entry that hears is the core's alone (the guide, part 3: standing-Grant work, no undo stated).
-        entry(verbs::MARK, form::HEARD, form::MARKED, effects::RATING_ROWS),
         // The rating is made again from its sources: no verb takes it back, so no undo is stated; it is not one-way.
+        // The job's firing and a call by hand of one claim the caller is shown: the body asks whose act it is.
         VerbDecl::write(verbs::RATE_PAY, form::RATE_ARGS, form::RATE_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::RATING_ROWS]),
         VerbDecl::write(verbs::PROCESSED_MARK, form::PROCESSED_ARGS, form::PROCESSED_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::RATING_ROWS]),
         VerbDecl::write(verbs::COPING_RECORD, form::COPING_RECORD_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::COPING_WITHDRAW }, &[effects::COPING_CLAIMS]),
-        // Update and withdraw reach Memory by a nested call of its core verbs (G45: no move of `MemoryCalls`). Neither
-        // names an undo: withdrawing the newer claim does not believe the replaced one again, and recording again
-        // does not bring a withdrawn claim's count back (the brief named both; no verb of this pack undoes them).
+        // An update is a nested call of Memory's core verb `memory.supersede_claim` (no move of `MemoryCalls`
+        // supersedes); a withdraw is Memory's move from this pack's seat. Neither names an undo: withdrawing the
+        // newer claim does not believe the replaced one again, and recording again does not bring a count back.
         VerbDecl::write(verbs::COPING_UPDATE, form::COPING_UPDATE_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::COPING_CLAIMS]),
         VerbDecl::write(verbs::COPING_WITHDRAW, form::COPING_WITHDRAW_ARGS, form::COPING_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::COPING_CLAIMS]),
     ]

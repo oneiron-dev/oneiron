@@ -66,14 +66,12 @@ fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() })
 }
 
-/// Who writes: the proved caller of this act (FIX 8222: a reading is written as the caller who made it).
-fn writer(cx: &ActContext) -> WriteContext {
-    use core_pack_api::decls::grant::HolderKind;
-    let class = match cx.actor.kind {
-        HolderKind::Person => WriterClass::Human,
-        HolderKind::Pack | HolderKind::Machine => WriterClass::Agent,
-    };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+/// Who writes: the proved writer of this act, as the Gate filled it (FIX 8222: a reading is written as the caller
+/// who made it; an agent's act writes as an agent, the pack's own job as outside the vault's people). A Memory
+/// made for no act (a stand-in of a test) names none: the actor then writes as outside, which claims no person.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside });
+    WriteContext { writer, at: cx.at }
 }
 
 impl CompiledBody for AffectBody {
@@ -91,8 +89,6 @@ impl CompiledBody for AffectBody {
             self.read(cx, view, input, core)
         } else if is(&verbs::PROCESSED_MARK) {
             self.processed_mark(cx, view, input, core)
-        } else if is(&verbs::MARK) {
-            self.mark(input)
         } else if is(&verbs::RATE_PAY) {
             self.rate_pay(cx, view, input, core)
         } else if is(&verbs::COPING_RECORD) {

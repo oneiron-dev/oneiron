@@ -1,6 +1,7 @@
 //! The pure sums of the pack: values in, values out. Each rule names the old file it keeps.
 
 use crate::forms::{ClaimVadRow, CopingValue, RateOutcome, Standing, Vad, Way, WayOffered};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 
@@ -20,11 +21,25 @@ pub fn out_of_range(vad: &Vad) -> Option<&'static str> {
     }
 }
 
-/// One evidence turn's reading, and whether it was read from text the turn no longer shows.
+/// A claim a rating may stand on, and a coping claim that is offered, counted and updated: approved and still
+/// believed (old `claim_consolidatable`). One that waits for approval or was rejected, replaced or withdrawn is not.
+pub fn ratable(claim: &ClaimBody, at: Moment) -> bool {
+    claim.approval == ApprovalState::Approved && claim.belief == BeliefState::Believed && claim.believed_at(at)
+}
+
+/// One turn's reading, whether it was read from text the turn no longer shows, and when it was taken (a reading
+/// by hand: when it was written; the tagger's: when it observed).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading {
     pub vad: Vad,
     pub stale: bool,
+    pub at: Moment,
+}
+
+/// The two readings of a coping outcome are of two turns, the baseline's taken no later than the later turn's,
+/// and none taken after `now` (old `oneiron/src/affect/coping.rs`: "ordered, non-future turns").
+pub fn ordered(before: (&RowKey, &Reading), after: (&RowKey, &Reading), now: Moment) -> bool {
+    before.0 != after.0 && before.1.at <= after.1.at && after.1.at <= now
 }
 
 /// The mean of readings, summed in f64 and clamped to the page's scale (old
@@ -72,7 +87,7 @@ pub fn with_outcome(old: &CopingValue, delta: Vad, confidence: u32) -> Option<Co
     let run = |was: f32, now: f32| ((f64::from(was) * prior + f64::from(now)) / next) as f32;
     let delta = Vad { valence: run(old.delta.valence, delta.valence), arousal: run(old.delta.arousal, delta.arousal), dominance: run(old.delta.dominance, delta.dominance) };
     let confidence = ((f64::from(old.confidence) * prior + f64::from(confidence)) / next).round() as u32;
-    Some(CopingValue { way: old.way, helped: coping_helped(&delta), delta, confidence, seen, before: old.before })
+    Some(CopingValue { way: old.way, helped: coping_helped(&delta), delta, confidence, seen, baseline: old.baseline.clone() })
 }
 
 /// The distance between two states on the three axes (the nearest-state lookup's metric: Euclidean PAD).
@@ -81,39 +96,39 @@ pub fn distance(a: &Vad, b: &Vad) -> f64 {
     (f64::from(d.valence).powi(2) + f64::from(d.arousal).powi(2) + f64::from(d.dominance).powi(2)).sqrt()
 }
 
-/// The text a coping claim's value is written as: every field, in a fixed order; the floats as their
-/// exact bits so a value read back is the value written.
+/// The ceiling in code on the bytes of a coping claim's text that is parsed: it keeps the process alive, no policy.
+pub const MAX_COPING_TEXT: usize = 4_096;
+
+/// The text a coping claim's value is written as, which a person reads at an approval: every field by its name, in
+/// a fixed order, the numbers in plain decimal (the shortest that reads back to the same value); the baseline turn
+/// last, as the hex of its key. NAMES: `way=<Way> valence=<f32> arousal=<f32> dominance=<f32> confidence=<0..1000>
+/// helped=<bool> seen=<u32> baseline=<hex of the postcard bytes of the turn's RowKey>`, one space between fields.
 pub fn coping_text(v: &CopingValue) -> String {
+    let baseline: String = postcard::to_allocvec(&v.baseline).expect("plain data").iter().map(|b| format!("{b:02x}")).collect();
     format!(
-        "way={:?} dv={:08x} da={:08x} dd={:08x} confidence={} helped={} seen={} bv={:08x} ba={:08x} bd={:08x}",
-        v.way,
-        v.delta.valence.to_bits(),
-        v.delta.arousal.to_bits(),
-        v.delta.dominance.to_bits(),
-        v.confidence,
-        v.helped,
-        v.seen,
-        v.before.valence.to_bits(),
-        v.before.arousal.to_bits(),
-        v.before.dominance.to_bits()
+        "way={:?} valence={} arousal={} dominance={} confidence={} helped={} seen={} baseline={baseline}",
+        v.way, v.delta.valence, v.delta.arousal, v.delta.dominance, v.confidence, v.helped, v.seen
     )
 }
 
-/// The value back from [`coping_text`]; `None` for any other text.
+/// The value back from [`coping_text`]; `None` for any other text and for one over [`MAX_COPING_TEXT`].
 pub fn coping_of_text(text: &str) -> Option<CopingValue> {
-    const NAMES: [&str; 10] = ["way", "dv", "da", "dd", "confidence", "helped", "seen", "bv", "ba", "bd"];
-    let fields: Vec<&str> = text.split(' ').zip(NAMES).map(|(f, name)| f.strip_prefix(name)?.strip_prefix('=')).collect::<Option<_>>()?;
-    if fields.len() != NAMES.len() {
+    const NAMES: [&str; 8] = ["way", "valence", "arousal", "dominance", "confidence", "helped", "seen", "baseline"];
+    if text.len() > MAX_COPING_TEXT {
         return None;
     }
-    let bits = |i: usize| u32::from_str_radix(fields[i], 16).ok().map(f32::from_bits);
+    let fields: Vec<&str> = text.split(' ').zip(NAMES).map(|(f, name)| f.strip_prefix(name)?.strip_prefix('=')).collect::<Option<_>>()?;
+    if fields.len() != NAMES.len() || !fields[7].is_ascii() {
+        return None;
+    }
+    let key: Vec<u8> = fields[7].as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect::<Option<_>>()?;
     let value = CopingValue {
         way: Way::ALL.into_iter().find(|w| format!("{w:?}") == fields[0])?,
-        delta: Vad { valence: bits(1)?, arousal: bits(2)?, dominance: bits(3)? },
+        delta: Vad { valence: fields[1].parse().ok()?, arousal: fields[2].parse().ok()?, dominance: fields[3].parse().ok()? },
         confidence: fields[4].parse().ok()?,
         helped: fields[5].parse().ok()?,
         seen: fields[6].parse().ok()?,
-        before: Vad { valence: bits(7)?, arousal: bits(8)?, dominance: bits(9)? },
+        baseline: postcard::from_bytes(&key).ok()?,
     };
     (coping_text(&value) == text).then_some(value)
 }
@@ -124,6 +139,8 @@ pub struct Head {
     pub claim: RowKey,
     pub learned_at: Moment,
     pub value: CopingValue,
+    /// The reading of the claim's baseline turn as it stands at the lookup: the state the lookup compares by.
+    pub state: Vad,
 }
 
 /// The lookup's answer (old `memory/coping_lookup.rs`): the outcomes nearest the current state first, then
@@ -132,8 +149,8 @@ pub struct Head {
 pub fn offered_ways(current: &Vad, mut heads: Vec<Head>, cold_start: i64, prior: i64) -> Vec<WayOffered> {
     let observed: u64 = heads.iter().map(|h| u64::from(h.value.seen)).sum();
     heads.sort_by(|a, b| {
-        distance(current, &a.value.before)
-            .total_cmp(&distance(current, &b.value.before))
+        distance(current, &a.state)
+            .total_cmp(&distance(current, &b.state))
             .then_with(|| b.value.helped.cmp(&a.value.helped))
             .then_with(|| b.learned_at.cmp(&a.learned_at))
             .then_with(|| b.value.confidence.cmp(&a.value.confidence))

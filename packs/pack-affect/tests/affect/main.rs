@@ -50,7 +50,12 @@ pub fn owner_done<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Na
 
 /// A turn put through the stand-in of `talk`, at `place`.
 pub fn turn(vault: &mut Vault, number: u32, words: &str, place: Place) -> RowKey {
-    owner_done(vault, TURN_PUT, &TurnArgs { number, words: words.into() }, place)
+    owner_done(vault, TURN_PUT, &TurnArgs { number, words: words.into(), sealed: false }, place)
+}
+
+/// A turn of the Owner's alone (sealed), at `place`.
+pub fn sealed_turn(vault: &mut Vault, number: u32, words: &str, place: Place) -> RowKey {
+    owner_done(vault, TURN_PUT, &TurnArgs { number, words: words.into(), sealed: true }, place)
 }
 
 /// A person's entity put through the stand-in of `talk`.

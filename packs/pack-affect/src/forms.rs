@@ -15,14 +15,10 @@ pub mod names {
     pub const READ_OUTPUT: Name = Name::new("affect.form.read_output");
     pub const LOOKUP_ARGS: Name = Name::new("affect.form.lookup_args");
     pub const LOOKUP_OUTPUT: Name = Name::new("affect.form.lookup_output");
-    pub const STATE_GET_ARGS: Name = Name::new("affect.form.state_get_args");
-    pub const STATE_GET_OUTPUT: Name = Name::new("affect.form.state_get_output");
     pub const ANNOTATE_ARGS: Name = Name::new("affect.form.annotate_args");
     pub const ANNOTATE_OUTPUT: Name = Name::new("affect.form.annotate_output");
     pub const REMOVE_ARGS: Name = Name::new("affect.form.remove_args");
     pub const REMOVE_OUTPUT: Name = Name::new("affect.form.remove_output");
-    pub const HEARD: Name = Name::new("affect.form.heard");
-    pub const MARKED: Name = Name::new("affect.form.marked");
     pub const RATE_ARGS: Name = Name::new("affect.form.rate_args");
     pub const RATE_OUTPUT: Name = Name::new("affect.form.rate_output");
     pub const PROCESSED_ARGS: Name = Name::new("affect.form.processed_args");
@@ -31,8 +27,6 @@ pub mod names {
     pub const COPING_UPDATE_ARGS: Name = Name::new("affect.form.coping_update_args");
     pub const COPING_WITHDRAW_ARGS: Name = Name::new("affect.form.coping_withdraw_args");
     pub const COPING_OUTPUT: Name = Name::new("affect.form.coping_output");
-    pub const DERIVE_ARGS: Name = Name::new("affect.form.derive_args");
-    pub const DERIVE_OUTPUT: Name = Name::new("affect.form.derive_output");
 }
 
 /// The ceiling in code on a list the caller hands in (claims asked, turns named): it keeps the process
@@ -86,8 +80,10 @@ pub struct ClaimRating {
 
 // ---------------------------------------------------------------- the stored rows
 
-/// A row of `affect.vad`: a reading by hand on a turn or a message, written as the caller who made it.
-/// KEY: table `affect.vad`, key bytes = the target's key bytes, then `/by/`, then the writer's id.
+/// A row of `affect.vad`: a reading by hand on a turn or a message, written as the caller who made it. One row
+/// for each target and writer: a writer's second reading of a target replaces their first.
+/// KEY: table `affect.vad`, key bytes = the target's TABLE NAME, then `/`, then the target's key bytes, then
+/// `/by/`, then the writer's id as stored (`Id::to_stored`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VadRow {
     pub target: RowKey,
@@ -170,7 +166,7 @@ pub struct ProcessedOutput {
 
 // ---------------------------------------------------------------- the job for one claim
 
-/// What `affect.rate.pay` (and `affect.mark`) answer. Counts and states, never words.
+/// What `affect.rate.pay` answers. Counts and states, never words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RateOutcome {
     /// A new generation was written.
@@ -179,7 +175,7 @@ pub enum RateOutcome {
     Unchanged,
     /// No evidence turn carries a reading: nothing written (`affect.no_evidence`).
     NoEvidence,
-    /// The claim is gone or no longer believed: its rows were deleted (`affect.cleared`).
+    /// The claim is gone or no longer believed: its rows were deleted; the receipt ends in `affect.cleared`.
     Cleared,
 }
 
@@ -187,12 +183,6 @@ pub enum RateOutcome {
 pub struct RateOutput {
     pub outcome: RateOutcome,
     pub generation: u32,
-}
-
-/// What the entry that hears answers: how many claims it armed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Marked {
-    pub armed: u32,
 }
 
 // ---------------------------------------------------------------- coping
@@ -233,8 +223,9 @@ pub struct CopingValue {
     pub helped: bool,
     /// How many outcomes this claim stands for (at least 1).
     pub seen: u32,
-    /// The reading before (the baseline turn's), the state the lookup compares by.
-    pub before: Vad,
+    /// The baseline turn (the `before` of the first outcome): every later outcome names the same one, and the
+    /// lookup compares by this turn's reading as it stands when it looks.
+    pub baseline: RowKey,
 }
 
 /// `affect.coping.record`: the person the claim is about (their entity), the way, and the two turns.
@@ -249,7 +240,8 @@ pub struct CopingRecordArgs {
     pub confidence: u32,
 }
 
-/// `affect.coping.update`: the live claim and the two turns of the new outcome.
+/// `affect.coping.update`: the live claim and the two turns of the new outcome; `before` is the claim's own
+/// baseline turn (another is refused `affect.not_the_baseline`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopingUpdateArgs {
     pub claim: RowKey,
@@ -295,52 +287,4 @@ pub struct WayOffered {
     pub general: bool,
     /// The claim it is read from; `None` for a general way.
     pub claim: Option<RowKey>,
-}
-
-// ---------------------------------------------------------------- state
-
-/// The value of an `affect.state` claim, written in the claim's text by `sums::state_text`.
-/// Every share is in thousandths; the parts are counts over the person's own records.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StateValue {
-    /// The joined value, thousandths.
-    pub composite: u32,
-    /// The mean reading of the window.
-    pub vad: Vad,
-    /// The share of the window's tasks completed against the window before (`affect.state.goal_velocity`).
-    pub goal_velocity: u32,
-    /// The share of the window's days on which the person spoke (`affect.state.engagement`).
-    pub engagement: u32,
-    pub window_from: Moment,
-    pub window_to: Moment,
-    pub readings: u32,
-}
-
-/// `affect.state.get`: the person.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StateGetArgs {
-    pub person: Id,
-}
-
-/// The live state, when the caller may read every row it was made from.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-pub struct StateGetOutput {
-    pub state: Option<StateSeen>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StateSeen {
-    pub claim: RowKey,
-    pub value: StateValue,
-}
-
-/// `affect.state.derive`: by hand, the persons to derive for (every person with readings when empty).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct DeriveArgs {
-    pub persons: Vec<Id>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeriveOutput {
-    pub states: u32,
 }

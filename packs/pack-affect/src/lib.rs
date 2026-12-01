@@ -1,8 +1,9 @@
 //! The **affect** pack: measured feeling as kept, revisable facts about a person. The tagger reads a
 //! mood off each turn (`tag.observation`); this pack turns those readings into a rating of a claim
-//! (the mean reading of its evidence turns), a record of which way of coping helped, and one composite
-//! state per person and window, each with its evidence. It decides no behaviour: it sets no agent's
-//! mode and changes no stored confidence, access or Grant (`// CHOICE[AFFECT-2]`).
+//! (the mean reading of its evidence turns) and a record of which way of coping helped, each with its
+//! evidence. It decides no behaviour: it sets no agent's mode and changes no stored confidence, access or
+//! Grant (`// CHOICE[AFFECT-2]`). NOT in this build (NOTES.md): the composite state of a person
+//! (`affect.state`) and the entry that hears new readings; nothing of either is declared.
 //!
 //! Every name the pack declares is a constant here; the declaration is in `declaration.rs`, the forms
 //! in `forms.rs`, the pure sums in `sums.rs`, the verbs in `body/`.
@@ -35,8 +36,6 @@ pub mod kinds {
     pub const PROCESSED: Name = Name::new("affect.processed");
     /// A way of coping and what it did: a claim in Memory's claim table, about a person.
     pub const COPING: Name = Name::new("affect.coping");
-    /// The composite state of a person over one window: a claim in Memory's claim table, about a person.
-    pub const STATE: Name = Name::new("affect.state");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -46,15 +45,12 @@ pub mod verbs {
     pub const READ: Name = Name::new("affect.read");
     /// Read: the ways of coping that helped in the nearest state; below the cold-start count also the general ways.
     pub const COPING_LOOKUP: Name = Name::new("affect.coping.lookup");
-    /// Read: a person's state, for whoever may read every row it was made from.
-    pub const STATE_GET: Name = Name::new("affect.state.get");
     /// Write: a reading by hand on a turn or a message, written as the caller who made it.
     pub const ANNOTATE: Name = Name::new("affect.annotate");
     /// Write: takes a reading by hand away.
     pub const ANNOTATE_REMOVE: Name = Name::new("affect.annotate.remove");
-    /// The entry that hears: arms `affect.rate.pay` for a claim approved or whose evidence got a new reading.
-    pub const MARK: Name = Name::new("affect.mark");
-    /// The job armed for one claim: rates it from its evidence; the next rating supersedes.
+    /// The job armed for one claim, or a person's call for one claim the caller is shown: rates it from its
+    /// evidence (the next rating supersedes) and clears the rows of a claim that is no longer believed.
     pub const RATE_PAY: Name = Name::new("affect.rate.pay");
     /// Write: marks a claim as worked through; a new mark supersedes the old one.
     pub const PROCESSED_MARK: Name = Name::new("affect.processed.mark");
@@ -64,30 +60,21 @@ pub mod verbs {
     pub const COPING_UPDATE: Name = Name::new("affect.coping.update");
     /// Write: withdraws a coping claim.
     pub const COPING_WITHDRAW: Name = Name::new("affect.coping.withdraw");
-    /// The job (or a person now): one state for each person with readings in the window.
-    pub const STATE_DERIVE: Name = Name::new("affect.state.derive");
 }
 
 /// Its Setting keys. Every one is NORMAL (the brief's ruling (a)).
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// The length of a state's window, in days (`// CHOICE[AFFECT-4]`: 7).
-    pub const STATE_WINDOW: Name = Name::new("affect.state.window");
-    /// How the three parts of a state are joined: a map of weights in thousandths.
-    pub const STATE_WEIGHTS: Name = Name::new("affect.state.weights");
     /// Below this count of outcomes the lookup also offers the general ways.
     pub const COPING_COLD_START: Name = Name::new("affect.coping.cold_start");
     /// The confidence a general way is offered with, in thousandths.
     pub const COPING_PRIOR_CONFIDENCE: Name = Name::new("affect.coping.prior_confidence");
-    /// The cadence of `affect.state.derive`.
-    pub const STATE_EVERY: Name = Name::new("affect.state.every");
 }
 
-/// The kinds of another pack it hears and the verb it reads them through (`shared/names/tagging.md`).
+/// The verb of another pack it reads the tagger's observations through (the published names of the pack `tag`).
 pub mod tagging {
     use core_pack_api::base::register::Name;
     // NAMES[tagging]: spelt again from the published names file; the crate is no dependency.
-    pub const OBSERVATION: Name = Name::new("tag.observation");
     pub const READ: Name = Name::new("tag.read");
 }
 
@@ -97,6 +84,13 @@ pub mod effects {
     pub const VAD_ROWS: Name = Name::new("affect.vad_rows");
     pub const RATING_ROWS: Name = Name::new("affect.rating_rows");
     pub const COPING_CLAIMS: Name = Name::new("affect.coping_claims");
+}
+
+/// The words a done act's receipt can end in.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    /// `affect.rate.pay` found the claim gone or no longer believed and cleared its ratings.
+    pub const CLEARED: Name = Name::new("affect.cleared");
 }
 
 /// The words a refusal of this pack can end in.
@@ -123,7 +117,26 @@ pub mod words {
     /// A claim's evidence (its sources) cannot be read on the core as it is (NEED[AFFECT-N2]).
     pub const EVIDENCE_UNREADABLE: Name = Name::new("affect.evidence_unreadable");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, READING_OUT_OF_RANGE, NO_SUCH_ROW, NOT_A_CLAIM, TOO_MANY, NO_READING, NOT_A_TURN, NOT_COPING, EVIDENCE_UNREADABLE];
+    /// The two turns of a coping outcome are one turn, or the baseline's reading is newer than the later turn's,
+    /// or a reading is from after now.
+    pub const TURNS_NOT_ORDERED: Name = Name::new("affect.turns_not_ordered");
+    /// The baseline turn of a new outcome is not the coping claim's own.
+    pub const NOT_THE_BASELINE: Name = Name::new("affect.not_the_baseline");
+
+    pub const ALL: &[Name] = &[
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+        READING_OUT_OF_RANGE,
+        NO_SUCH_ROW,
+        NOT_A_CLAIM,
+        TOO_MANY,
+        NO_READING,
+        NOT_A_TURN,
+        NOT_COPING,
+        EVIDENCE_UNREADABLE,
+        TURNS_NOT_ORDERED,
+        NOT_THE_BASELINE,
+    ];
 }
 
 /// The compiled body a host adds beside [`declaration`].
