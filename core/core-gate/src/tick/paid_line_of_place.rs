@@ -33,6 +33,10 @@ const UNIT: Name = Name::new("linecase.credit");
 /// The Setting that holds the amount of one send.
 const PRICE: Name = Name::new("linecase.price");
 
+/// The one moment of the test's clock at which the pack's body refuses, with this word.
+const REFUSING: u64 = 3_777;
+const BODY_REFUSED: Name = Name::new("linecase.body_refused");
+
 fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -43,7 +47,7 @@ fn declaration() -> Declaration {
     send.losses = vec![Loss::MoneyLeaving];
     send.money = Some(MoneyOut { quote: Quote::Setting { key: PRICE, unit: UNIT }, payer: PayerLine::OfPlace });
     d.verbs = vec![send];
-    d.jobs = vec![JobDecl::new(SEND, When::Every { period_ms: 3_600_000 }).under_power(powers::WORK).paid()];
+    d.jobs = vec![JobDecl::new(SEND, When::Every { period_ms: 3_600_000 }).under_power(powers::WORK).paid().may_be_taken_again()];
     d.grant_asked.powers.insert(powers::WORK);
     d
 }
@@ -56,6 +60,9 @@ impl CompiledBody for Body {
         declaration().pin()
     }
     fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if cx.at.0 == REFUSING {
+            return Err(Refusal::new(BODY_REFUSED, "the body refuses every act of this one moment of the test's clock"));
+        }
         let key = RowKey::new(SENT, cx.act.to_stored().to_vec());
         Ok(Answer { batch: Batch::new().put(Draft::of(key, SENT, cx.place, &cx.at.0)), ..Answer::default() })
     }
@@ -202,4 +209,37 @@ fn an_installed_packs_paid_job_fires_at_a_tick_with_a_hold_on_the_line_of_its_pl
     let tries = view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?)));
     assert_eq!(tries.map(|t| t.record().hold).collect::<Vec<_>>(), [Some(held[0].hold)], "the one try was claimed with that hold");
     assert_eq!(counted(&mut gate, "read", line, at(3_100)), (0, 5), "held before the work was claimed, spent by the act's commit");
+}
+
+/// CHOICE C75 and LN-6 at the tick: a hold that was given back never blocks a new try. The first firing of a paid
+/// job takes its hold, its act is refused in the body, and the door gives the hold back; when the Schedule fires the
+/// same occurrence again after its back-off, the same act takes its hold again on the line, its act lands, and the
+/// line counts one spend and nothing held.
+#[test]
+fn a_paid_jobs_second_try_after_a_refused_first_takes_its_hold_again_and_its_act_lands() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = candidate(&dir);
+    gate.tick(at(1_110), TickBudget::default());
+    let line = open_line(&mut gate, "line", judge::pack_holder(&PACK).id, vault_place(), at(2_100));
+    let report = gate.tick(at(REFUSING), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == BODY_REFUSED), "the first firing's act was refused in the body: {:?}", report.refused);
+    assert_eq!(sent(&gate), 0, "the refused act wrote nothing");
+    assert_eq!(counted(&mut gate, "after the refusal", line, at(REFUSING + 1)), (0, 0), "the refused act's hold was given back");
+    // The Schedule fires the occurrence again after its back-off; each tick here is a minute later than the last.
+    let mut refused = Vec::new();
+    for minute in 1..=120 {
+        if sent(&gate) == 1 {
+            break;
+        }
+        refused = gate.tick(at(REFUSING + 1 + minute * 60_000), TickBudget::default()).refused;
+    }
+    assert_eq!(sent(&gate), 1, "the second try's act landed: {refused:?}");
+    let held = holds(&gate);
+    assert_eq!(held.iter().map(|h| (h.line, h.amount)).collect::<Vec<_>>(), [(line, 5)], "one hold for the one act, taken again");
+    let view = gate.store.snapshot();
+    let tries: Vec<_> = view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?))).collect();
+    assert_eq!(tries.len(), 2, "the occurrence took two tries");
+    assert!(tries.iter().all(|t| t.record().hold == Some(held[0].hold)), "each try was claimed with the act's hold");
+    drop(view);
+    assert_eq!(counted(&mut gate, "read", line, at(REFUSING + 9_000_000)), (0, 5), "one spend, nothing left held");
 }

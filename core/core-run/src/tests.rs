@@ -674,7 +674,7 @@ fn due_now(b: &Bench, now: u64) -> Vec<core_schedule::DueItem> {
 }
 
 fn due_start(machine: MachineId) -> DueStart<'static> {
-    DueStart { act: id("firing"), holder: worker(machine, "boot 1"), lease_ms: LEASE, paid: false, hold: None, home: Home::ThisMachine }
+    DueStart { act: id("firing"), holder: worker(machine, "boot 1"), lease_ms: LEASE, hold: None, home: Home::ThisMachine }
 }
 
 /// The Machine part with two machines in and `home` picked, built through Machine's own door.

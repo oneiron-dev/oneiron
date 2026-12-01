@@ -652,50 +652,69 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     Ok(facts)
 }
 
-/// From the judgement to the end: hooks, the wait, the hold, the body, the write.
-fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
-    let read = gate.read_state(times);
-    let mut judged = match judge_flight(gate, &read, &f, !f.went_on_before()) {
+/// What stopped an act before its hold: the refusal, the judgement when it was reached, and the stage it is recorded at.
+type Stopped = (Refusal, Option<Box<Judged>>, Stage);
+
+/// The door's one order from the judgement to the hold's step: the judgement, then for a first run the hooks and the
+/// wait, and for a resumed act the check that it is still the effect that was asked about. [`go_on`] and
+/// [`hold_before`] both take these steps here, so the tick's hold of a paid firing is taken only for an act the door
+/// itself would hold for. An act that waits for an ask comes back judged, with `Waits::Ask`: the caller holds it or
+/// refuses it, and takes no hold of money for it.
+fn to_the_hold(gate: &Gate, read: &ReadState, f: &mut Flight) -> Result<(Judged, Vec<HookNote>), Stopped> {
+    let mut judged = match judge_flight(gate, read, f, !f.went_on_before()) {
         Ok(j) => j,
         Err(r) => {
             let stage = if f.went_on_before() { Stage::Write } else { Stage::Judging };
-            return refuse(gate, &f, None, r, stage, times);
+            return Err((r, None, stage));
         }
     };
     let mut notes = Vec::new();
     if !f.went_on_before() {
         // The hooks ran before the act was held; a resumed act runs the frozen (rewritten) input.
-        let hooked = hooks::before(gate, &read, &mut f, &mut judged, &mut notes);
+        let hooked = hooks::before(gate, read, f, &mut judged, &mut notes);
         f.notes = notes.clone();
         if let Err(r) = hooked {
-            return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+            return Err((r, Some(Box::new(judged)), Stage::Judging));
         }
-        if let Waits::Ask { plan, ladder } = &judged.wait {
-            if let VerbBody::Core(_) = &f.row.body
-                && hands::route_of(&judged.verb.name, read.folded.rooted).is_some_and(hands::carries_a_value)
-            {
-                let r = Refusal::new(words::VALUE_NEVER_HELD, format!("{} carries a secret's value in its input and would wait for an ask; it is never held", judged.verb.name));
-                return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
-            }
-            return held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
+        if matches!(judged.wait, Waits::Ask { .. })
+            && let VerbBody::Core(_) = &f.row.body
+            && hands::route_of(&judged.verb.name, read.folded.rooted).is_some_and(hands::carries_a_value)
+        {
+            let r = Refusal::new(words::VALUE_NEVER_HELD, format!("{} carries a secret's value in its input and would wait for an ask; it is never held", judged.verb.name));
+            return Err((r, Some(Box::new(judged)), Stage::Judging));
         }
     } else if let Some((held, _)) = &f.resumed {
         // GA-4: only for the exact effect that was asked about.
         let effect = judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
         if effect != held.effect {
             let r = Refusal::new(core_checkin::words::OTHER_EFFECT, "the held act's frozen input is not the effect that was asked about");
-            return refuse(gate, &f, Some(&judged), r, Stage::Write, times);
+            return Err((r, Some(Box::new(judged)), Stage::Write));
         }
         // The same door as at the hold: what the act reaches on today's rows is what was asked about.
-        let more = act_facts(gate, &read, &f, &judged).map(|facts| facts.act.reaches.into_iter().find(|n| !held.reaches.contains(n)));
+        let more = act_facts(gate, read, f, &judged).map(|facts| facts.act.reaches.into_iter().find(|n| !held.reaches.contains(n)));
         match more {
             Ok(None) => {}
             Ok(Some(effect)) => {
                 let r = Refusal::new(core_checkin::words::OTHER_EFFECT, format!("the held act now reaches {effect}, which the ask it waited for did not name"));
-                return refuse(gate, &f, Some(&judged), r, Stage::Write, times);
+                return Err((r, Some(Box::new(judged)), Stage::Write));
             }
-            Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Write, times),
+            Err(r) => return Err((r, Some(Box::new(judged)), Stage::Write)),
         }
+    }
+    Ok((judged, notes))
+}
+
+/// From the judgement to the end: hooks, the wait, the hold, the body, the write.
+fn go_on(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
+    let read = gate.read_state(times);
+    let (judged, notes) = match to_the_hold(gate, &read, &mut f) {
+        Ok(reached) => reached,
+        Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
+    };
+    if !f.went_on_before()
+        && let Waits::Ask { plan, ladder } = &judged.wait
+    {
+        return held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
     }
     if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {
         return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
@@ -767,10 +786,15 @@ fn hold_money(gate: &mut Gate, read: &ReadState, f: &mut Flight, judged: &Judged
     }
 }
 
+/// A paid job's firing that would wait for an ask is not held for money and does not fire.
+pub(crate) const PAID_FIRING_WOULD_WAIT: Name = Name::new("gate.paid_firing_would_wait");
+
 /// The hold of an act, taken before the act is called: the tick's firing of a job declared paid (card T17), whose
-/// work is claimed only with its hold (LN-4). The act is admitted and judged as [`run`] does it and its hold is
-/// committed by [`hold_money`]; the act's own run then finds that hold (LN-6: one per act). A repeat of an act that
-/// landed or is held takes nothing: its hold was taken when it first ran.
+/// work is claimed only with its hold (LN-4). The act is admitted as [`run`] admits it and goes through the door's
+/// own steps up to the hold ([`to_the_hold`]): an act a hook refuses holds nothing, and one that would wait for an
+/// ask is refused with a word of its own before any hold. Its hold is then committed by [`hold_money`]; the act's
+/// own run finds that hold (LN-6: one held per act). A repeat of an act that landed takes nothing: its hold was
+/// taken, and spent, when it first ran.
 pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: Times) -> Result<(), Refusal> {
     let mut f = match admit(gate, req, origin, false, times) {
         Ok(flight) => flight,
@@ -778,7 +802,11 @@ pub(crate) fn hold_before(gate: &mut Gate, req: CallReq, origin: Origin, times: 
         Err(_) => return Ok(()),
     };
     let read = gate.read_state(times);
-    let judged = judge_flight(gate, &read, &f, false)?;
+    let (judged, _) = to_the_hold(gate, &read, &mut f).map_err(|(refusal, ..)| refusal)?;
+    if matches!(judged.wait, Waits::Ask { .. }) {
+        let why = format!("the paid job {} would wait for an ask; nothing is held on a line for a firing that waits, and it does not fire", judged.verb.name);
+        return Err(Refusal::new(PAID_FIRING_WOULD_WAIT, why));
+    }
     hold_money(gate, &read, &mut f, &judged, times)
 }
 
