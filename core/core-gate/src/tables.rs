@@ -101,6 +101,9 @@ pub mod keys {
     pub const RECOVERY_WAIT_MS: Name = core_people::acts::RECOVERY_WAIT;
     /// How long an invitation waits for its answer (verbs-b-5: the caller named it).
     pub const INVITATION_LASTS_MS: Name = Name::new("people.invitation_lasts_ms");
+    /// "Keep what was sent" (card T12, card T21): on, an intent keeps its request and the far side's answer after
+    /// the outcome's mark has ended, and so does the act's kept answer. Off (the default): both are dropped then.
+    pub const KEEP_WHAT_WAS_SENT: Name = Name::new("gate.keep_what_was_sent");
 }
 
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
@@ -220,6 +223,13 @@ fn invitation_lasts_key() -> KeyDecl {
     };
     KeyDecl::new(keys::INVITATION_LASTS_MS, Value::Int(INVITATION_LASTS_DEFAULT_MS), Value::Int(0), CompareRule::SmallerIsStricter)
         .refuses_work(WorkBound::Expiry, Some(carrier))
+}
+
+/// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
+/// Gate keeps of a send only what proves it; on, it keeps the request and the answer until the row the send was
+/// bound to is erased.
+fn keep_what_was_sent_key() -> KeyDecl {
+    KeyDecl::new(keys::KEEP_WHAT_WAS_SENT, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Vault])
 }
 
 /// The jobs the Gate declares for a notion below Schedule: one-time deadlines, run late once (SC-3),
@@ -405,7 +415,7 @@ fn gate_part() -> NotionPart {
     let mut p = empty("gate");
     p.part.kinds = crate::kinds::kinds();
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
-    p.part.keys = vec![core_setting::undo_send_window_key()];
+    p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key()];
     p.part.effects = vec![effect(effects::GATE)];
     p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
     p.part.words.error_words = gate_words();

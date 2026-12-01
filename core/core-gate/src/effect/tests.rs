@@ -374,7 +374,7 @@ fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
     let view = g.store.snapshot();
     let row = view.get(&key("act", 0).row_key()).expect("the intent");
     assert_eq!(row.stamp.basis, receipt.id.0, "the outcome is written by the receipt's commit");
-    assert_eq!(row.read::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: b"queued as 42".to_vec() }));
+    assert_eq!(row.read::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: Vec::new() })); // card T12: no entry hears this outcome, so the answer left the intent with the outcome
     let tr_key = core_run::try_key(core_run::read_work(&view, key("act", 0).work()).expect("the work").latest().expect("a try").id);
     assert_eq!(view.get(&tr_key).expect("the try").stamp.basis, receipt.id.0, "the try is closed in the same commit");
     assert_eq!(view.get(&core_line::hold_key(&hold)).expect("the hold").stamp.basis, receipt.id.0, "the hold is settled in it");
@@ -403,7 +403,7 @@ fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
     let kept = commit::find_call(&g.store.snapshot(), &CallId(id("act"))).expect("the key of the call");
     assert_eq!(kept.end, ReceiptEnd::OutcomeRecorded);
     let answer: Vec<(u16, IntentOutcome)> = postcard::from_bytes(&kept.answer.expect("an answer is kept")).expect("it reads");
-    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: b"queued as 42".to_vec() })]);
+    assert_eq!(answer, vec![(0, IntentOutcome::Sent { answer: Vec::new() })]); // card T12: no entry hears this outcome, so the answer left the intent with the outcome
     assert_eq!(script.sends(), 1);
 }
 
@@ -476,7 +476,7 @@ fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
     assert_eq!(asks(&g), 0, "an idempotent verb asks nobody");
     tick(&mut g, 2_000);
     assert_eq!(script.sends_under(id("act")), 2, "sent again under the same act's id");
-    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"queued".to_vec() }));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: Vec::new() })); // card T12: no entry hears this outcome, so the answer left the intent with the outcome
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
     assert_eq!(intent(&g, key("act", 0)).tries, 2);
 }
@@ -489,7 +489,7 @@ fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
     let hold = hold_for(&mut g, "act");
     journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
     tick(&mut g, 1_000);
-    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"found 42".to_vec() }));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: Vec::new() })); // card T12: no entry hears this outcome, so the answer left the intent with the outcome
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
     tick(&mut g, 2_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1));
@@ -526,7 +526,7 @@ fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
     crash_after_start(&mut g, key("act", 0), 200);
     tick(&mut g, 1_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1), "not there: intent written, and sent");
-    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: b"queued as 42".to_vec() }));
+    assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: Vec::new() })); // card T12: no entry hears this outcome, so the answer left the intent with the outcome
     let work = core_run::read_work(&g.store.snapshot(), key("act", 0).work()).expect("the work");
     assert_eq!(work.tries(), 2, "the crashed try closed by the check, a next try for the send");
 }

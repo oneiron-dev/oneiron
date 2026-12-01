@@ -70,7 +70,7 @@ fn mail_3_a_framed_answer_that_says_the_login_back_is_stripped_in_its_body_and_s
     let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("sent") };
     let far = FarAnswer::read(&answer).expect("the stripped answer is still the contract's form");
     assert_eq!(far.status, 200);
-    assert!(far.body.starts_with(b"you sent Bearer ") && far.body.ends_with(b" and it was taken"), "the rest of the body is whole");
+    assert!(far.body.is_empty(), "card T12: no entry hears this outcome, so the body left the intent with the outcome");
     for (k, r) in g.store.snapshot().raw_rows() {
         assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the login: {}", k.table);
     }
@@ -96,7 +96,7 @@ fn mail_3_a_look_up_is_handed_the_request_with_the_login_placed_and_its_framed_a
     let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("found by the look-up") };
     let far = FarAnswer::read(&answer).expect("the stripped answer is still the contract's form");
     assert_eq!(far.status, 200);
-    assert!(far.body.starts_with(b"found, sent with Bearer ") && far.body.ends_with(b" earlier"), "the rest of the body is whole");
+    assert!(far.body.is_empty(), "card T12: no entry hears this outcome, so the body left the intent with the outcome");
     for (k, r) in g.store.snapshot().raw_rows() {
         assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the login: {}", k.table);
     }

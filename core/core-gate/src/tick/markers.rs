@@ -696,6 +696,8 @@ fn outcomes_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
 pub(crate) fn end_owed_outcome(gate: &mut Gate, request_key: &[u8], why: Name, times: Times) -> Result<crate::types::CommitDone, Refusal> {
     let view = gate.store.snapshot();
     let batch = core_run::let_outcome_go(&view, &super::due::run_here(gate, times.authority), super::due::run_home(gate, &view), request_key).map(core_run::LetGo::batch)?;
+    // The mark ends in this commit: what the intent kept for the entry goes with it (card T12).
+    let batch = batch.and(crate::effect::mark_ended(gate, &view, request_key));
     drop(view);
     land(gate, CoreCommit::new(gate, why, request_key).batch(batch), times)
 }
@@ -797,6 +799,8 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
             // The first end: the entry landed.
             let view = gate.store.snapshot();
             let batch = core_run::deliver_outcome(&view, &here, super::due::run_home(gate, &view), request_key, at, &holder)?;
+            // The mark ends in this commit: what the intent kept for the entry goes with it (card T12).
+            let batch = batch.and(crate::effect::mark_ended(gate, &view, request_key));
             drop(view);
             pass.landed(land(gate, CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch), pass.times)?);
             pass.drained(1);

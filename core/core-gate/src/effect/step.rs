@@ -679,6 +679,9 @@ pub(super) fn record(
     if row.told.is_none() {
         row.told = told_now(gate, &row.verb);
     }
+    // Card T12, "How the answer comes back": the request and the answer stay on the intent until the outcome's mark
+    // has ended; with no mark (no entry hears it, or Run refused the owed work) that is this commit.
+    let mut mark_open = false;
     if row.told.is_some() {
         let owed = core_run::OwedOutcome {
             request_key: &row.key.bytes(),
@@ -690,11 +693,17 @@ pub(super) fn record(
         // The record of an outcome never waits (GA-1), also not for its own mark: where Run
         // refuses the owed work the outcome is recorded without it, and the report says why.
         match crate::tick::lease_ms(gate).and_then(|lease_ms| core_run::owe_outcome(&view, &here, owed, lease_ms)) {
-            Ok((_, owing)) => batch = batch.and(owing),
+            Ok((_, owing)) => {
+                batch = batch.and(owing);
+                mark_open = true;
+            }
             Err(refusal) => report.refused.push(refusal),
         }
     }
     row.outcome = Some(outcome);
+    if !mark_open && !super::keeps_what_was_sent(gate) {
+        row = row.without_content();
+    }
     batch = batch.and(put_intent(gate, &row)?);
     let mut clear = extra_clear;
     clear.extend(marker_of(&view, &row.key));

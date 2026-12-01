@@ -203,6 +203,13 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
         return Err(Refusal::new(core_memory::words::NO_SUCH_ERASE, "the erase is not purged yet; nothing is swept before the purge"));
     }
     let this = MachineId(gate.machine);
+    // Card T12: what the Gate kept of a send bound to the erased row (the request and the far side's answer on its
+    // intents, the act's kept answer) leaves in a commit of its own BEFORE the log is compacted, so that the
+    // compaction below drops the old carriers of these bytes with the erased row's.
+    let kept = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &asked);
+    if !kept.is_empty() {
+        land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;
+    }
     let mut batch = core_rows::store::Batch::new();
     if stage == S::ErasedSweepOwed {
         crate::commit::compact_when_larger(gate, 0)?;

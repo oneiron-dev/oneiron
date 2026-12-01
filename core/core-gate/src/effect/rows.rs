@@ -204,6 +204,33 @@ pub struct IntentRow {
     pub bound: Option<Bound>,
 }
 
+impl IntentRow {
+    /// True while the row holds a byte of its request or of the far side's answer.
+    pub fn holds_content(&self) -> bool {
+        !self.request.is_empty() || self.outcome.as_ref().is_some_and(|o| *o != outcome_without_content(o.clone()))
+    }
+    /// What is left of an intent once its outcome's mark has ended (card T12, "How the answer comes back"): what
+    /// proves the send (the request's key, the port, the operation, the digest of the request, the outcome's kind
+    /// and the far side's status, the binding), and no byte of the request or of the answer.
+    pub fn without_content(mut self) -> IntentRow {
+        self.request = Vec::new();
+        self.outcome = self.outcome.map(outcome_without_content);
+        self
+    }
+}
+
+/// An outcome with the far side's answer cut to its status: an answer in the contract's form keeps the status and
+/// an empty body; any other answer keeps nothing.
+pub fn outcome_without_content(outcome: IntentOutcome) -> IntentOutcome {
+    match outcome {
+        IntentOutcome::Sent { answer } => {
+            let status = core_pack_api::FarAnswer::read(&answer).map(|far| core_pack_api::FarAnswer { status: far.status, body: Vec::new() }.encode());
+            IntentOutcome::Sent { answer: status.unwrap_or_default() }
+        }
+        other => other,
+    }
+}
+
 // CHOICE[bound-envelope]: the intent keeps the id of the admitted envelope and what the Gate can read again (the row's revision, the account); the addresses stay in the pack's row.
 /// What a send to people was bound to when it was admitted (`core_pack_api::BoundEnvelope`), as its intent keeps
 /// it: the id of the whole envelope, the outgoing row at its admitted revision, and the account. The recipients

@@ -381,6 +381,67 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// What an intent keeps (card T12, "How the answer comes back"; card T21, "keep what was sent")
+// ---------------------------------------------------------------------------------------------
+
+/// The Setting "keep what was sent" in force in this vault. Off when the tables declare no such key, when no value
+/// was set and when the value does not read.
+pub(crate) fn keeps_what_was_sent(gate: &Gate) -> bool {
+    let key = crate::tables::keys::KEEP_WHAT_WAS_SENT;
+    gate.tables.keys.get(&key).is_some()
+        && core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, &key, &core_setting::ReadAt::vault()).is_ok_and(|v| v.value.as_bool() == Some(true))
+}
+
+/// For the commit that ends an outcome's mark (the pack's entry landed, the pack was removed, a holder let it go):
+/// the request and the answer leave the intent and the act's kept answer, unless "keep what was sent" is on.
+pub(crate) fn mark_ended(gate: &Gate, view: &dyn View, request_key: &[u8]) -> Batch {
+    match IntentKey::from_bytes(request_key) {
+        Some(key) if !keeps_what_was_sent(gate) => drop_kept(view, &[key]),
+        _ => Batch::new(),
+    }
+}
+
+/// For an erase's sweep: the request and the answer of every intent bound to the erased row leave the store,
+/// whatever "keep what was sent" says and whether or not the outcome's mark has ended. An intent not sent yet is
+/// not sent after it: its outgoing row is gone, which is a changed envelope.
+pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKey) -> Batch {
+    let bound: Vec<IntentKey> = view
+        .scan(&crate::kinds::TABLE_INTENT, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<IntentRow>())
+        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased))
+        .map(|intent| intent.key)
+        .collect();
+    drop_kept(view, &bound)
+}
+
+/// The batch that leaves of each named intent what proves its send ([`IntentRow::without_content`]) and cuts the
+/// same requests' answers out of their acts' kept answers (`gate.call`). A row that holds no content is not written.
+fn drop_kept(view: &dyn View, keys: &[IntentKey]) -> Batch {
+    use core_rows::store::{Draft, RowKey};
+    let mut batch = Batch::new();
+    let mut acts: std::collections::BTreeMap<CallId, Vec<u16>> = std::collections::BTreeMap::new();
+    for key in keys {
+        acts.entry(key.call).or_default().push(key.number);
+        let Some(stored) = view.get(&key.row_key()) else { continue };
+        let Some(intent) = stored.read::<IntentRow>().filter(IntentRow::holds_content) else { continue };
+        batch = batch.expect(key.row_key(), Expected::Version(stored.version())).put(intent_draft(&intent.without_content()));
+    }
+    for (call, numbers) in acts {
+        let at = RowKey::by_id(crate::kinds::TABLE_CALL, call.0);
+        let Some(stored) = view.get(&at) else { continue };
+        let Some(mut kept) = stored.read::<crate::commit::KeptCall>() else { continue };
+        let Some(outcomes) = kept.answer.as_deref().and_then(|a| postcard::from_bytes::<Vec<(u16, IntentOutcome)>>(a).ok()) else { continue };
+        let cut: Vec<(u16, IntentOutcome)> = outcomes.iter().cloned().map(|(n, o)| if numbers.contains(&n) { (n, rows::outcome_without_content(o)) } else { (n, o) }).collect();
+        if cut != outcomes {
+            kept.answer = Some(postcard::to_allocvec(&cut).expect("outcomes encode: plain data"));
+            batch = batch.expect(at.clone(), Expected::Version(stored.version())).put(Draft::of(at, crate::kinds::KIND_CALL, stored.place, &kept));
+        }
+    }
+    batch
+}
+
 /// The outcomes of an act's outside requests, by number (`None`: not known yet). For a host; a
 /// pack's body cannot read them (see the notes, gate-g7-14).
 pub fn outcomes_of(view: &dyn View, call: &CallId) -> Result<Vec<(u16, Option<IntentOutcome>)>, Refusal> {
