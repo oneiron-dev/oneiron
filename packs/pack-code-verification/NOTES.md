@@ -43,11 +43,11 @@ brief or its design states. The design was written by one session and has not be
 | # | state | need | what is proved, and where |
 |---|---|---|---|
 | 1 | NOT PASSED | READ-VERB merge-queue; G23 (the adapter's `list` runs in a checker image) | the list's rule: `the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_at_rungs_two_two_and_three` (pure); the pack adds no file to a repository |
-| 2 | NOT PASSED | G23, G3; `sandbox-runner` not built | the verdict file's fields and the sentence: `a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words`, `a_verdict_file_reads_back_strictly`; the readers: `the_runners_output_gives_each_test_its_verdict_and_proptests_minimal_input`, `libfuzzers_output_gives_a_crash_as_violated_and_a_finished_run_as_its_sample` (pure) |
-| 3 | NOT PASSED | G23, G4; waits for `sandbox-runner`, `code-history`, `merge-queue` | `keep_counterexample` built; `a_violation_counts_only_with_its_plain_test` (pure) |
+| 2 | NOT PASSED | waits for the pack `sandbox-runner`; G23, G3 | the verdict file's fields and the sentence: `a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words`, `a_verdict_file_reads_back_strictly`; the readers: `the_runners_output_gives_each_test_its_verdict_and_proptests_minimal_input`, `libfuzzers_output_gives_a_crash_as_violated_and_a_finished_run_as_its_sample` (pure) |
+| 3 | NOT PASSED | waits for the packs `sandbox-runner`, `code-history`, `merge-queue`; G23, G4 | `keep_counterexample` built; `a_violation_counts_only_with_its_plain_test` (pure) |
 | 4 | NOT PASSED | READ-VERB merge-queue; waits for `merge-queue` to land (the port) | the judge: `each_weakening_of_the_brief_is_held_and_each_strengthening_is_not`, the properties of `direction`, `the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement`, `a_proof_with_any_gap_is_no_holds_at_rung_four` (pure) |
-| 5 | NOT PASSED | NEW (a reserved exit status says "no verdict"), G23 | this side: no verdict and error are neither pass nor red (`next_follows_the_ladder`, the sentence test); a bound too small is no verdict, never a counterexample (`kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample`); a read that waits is `NoVerdict`, asked again (in the entry's test); a statement with no run reads "not checked on this tree" (`a_statement_with_no_run_reads_not_checked_on_this_tree`) |
-| 6 | NOT PASSED | G4; waits for `tasks`, `code-workspace` | the raise's nested `tasks.create` is reached through the Gate: `installed_and_used_with_no_step_by_hand` (refused `gate.no_such_verb` with no `tasks` in the build) |
+| 5 | NOT PASSED | waits for the pack `sandbox-runner`; NEW (a reserved exit status says "no verdict"), G23 | this side: no verdict and error are neither pass nor red (`next_follows_the_ladder`, the sentence test); a bound too small is no verdict, never a counterexample (`kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample`); a read that waits is `NoVerdict`, asked again (in the entry's test); a statement with no run reads "not checked on this tree" (`a_statement_with_no_run_reads_not_checked_on_this_tree`) |
+| 6 | NOT PASSED | waits for the pack `tasks`; the last clause waits for the pack `code-workspace`; G4 | the raise's nested `tasks.create` is reached through the Gate: `installed_and_used_with_no_step_by_hand` (refused `gate.no_such_verb` with no `tasks` in the build) |
 | 7 | NOT PASSED | READ-VERB merge-queue (the reader who may read cannot be shown a list yet) | the reader who may not read is refused: `a_second_reader_who_must_not_see_does_not_see`; the pack keeps no row: `an_erase_reaches_everything_with_the_body_switched_off` |
 | 8 | NOT PASSED | waits for `tasks` and a model's verb (money), `sandbox-runner` (network `none`) | no verb of the pack deletes (every write is reversible work and writes no row: the owed tests find no row of the pack); a removed statement is held (pure); no RISKY key |
 
@@ -66,9 +66,15 @@ Nothing of this pack's: it declares no kind and writes no row. Its writes leave 
 
 ## Readings and choices (marked in the code)
 - `// CHOICE[FV-direction]`, `[FV-no-kind]`, `[FV-first-adapters]`, `[FV-one-crate]`: as the brief rules.
-- `// CHOICE[FV-undo-unstated]`: the brief's undo (`tasks.cancel`, `queue.withdraw`) is refused by the build while
-  those packs are not in it (a hard reference; FV-N1). `Unstated` holds on silence: never looser. Note too that
-  `tasks.cancel` is itself `OneWay` in `tasks`' names.
+- `// CHOICE[FV-undo-unstated]`, the undo of each write, against the brief (the lead's answer of 07:4x):
+  - `verification.raise`, `.try_faults`, `.campaign`: the brief names ByVerb `tasks.cancel`. It cannot be declared
+    while `tasks` is not in the build (FV-N1, and the landing of `tasks`), and it would stay untrue after: a cancel
+    moves the task to Cancelled and keeps it (it is itself `OneWay` in `tasks`' names); it does not take back the act
+    that made the task. So `Unstated`, for good unless a verb that removes the task is published.
+  - `verification.keep_counterexample`: the brief names ByVerb `queue.withdraw`. FV-N1 and the landing of
+    `merge-queue` block it, and a withdraw takes back only the proposal: the change opened by `code.change.open`
+    stays. So `Unstated` for good, unless one verb undoes both.
+  - `Unstated` holds on silence: never looser than the brief's.
 - `// CHOICE[FV-raise-money]`: the money of a raise is held at the model's verb the task's agent calls; the raise's own
   act spends nothing and declares no money loss (a declared `MoneyLeaving` needs a money frame of its own).
 - `// CHOICE[FV-member-writes]`: "whoever holds `queue.enter` holds the four writes": the member preset holds them,
