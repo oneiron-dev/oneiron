@@ -1,0 +1,149 @@
+//! The **linear** pack: one task of the vault mirrored to one Linear issue, both ways.
+//!
+//! The one decision it hides: how a change on either side meets the other. The link of a task keeps two watermarks
+//! and, for each of the five mirrored fields, the hash of the value Linear is known to hold; a field changed on both
+//! sides is kept as a clash and overwrites neither (old `crates/oneiron/src/linear_sync/engine.rs`, the merge).
+//!
+//! A host adds the pack with two calls: [`declaration`] and [`body`]. The pack shapes the GraphQL text of each
+//! request ([`wire`]); the base host sends it through the broker, which places the login. The pack holds no client,
+//! no socket and no credential.
+//!
+//! Where to look: [`kinds`], [`verbs`], [`keys`], [`ports`] and [`words`] are every name the pack declares;
+//! `declaration.rs` is the declaration item by item; `forms.rs` its forms; `tasks_forms.rs` the forms of the
+//! `tasks` pack it calls, spelled again; `merge.rs` the pure merge; `wire.rs` the pure request and answer shapes;
+//! `body.rs` the entries.
+
+mod body;
+mod declaration;
+pub mod forms;
+pub mod merge;
+pub mod tasks_forms;
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::LinearBody;
+pub use declaration::{declaration, defaults};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("linear");
+
+/// Its kinds of row, each in a table of its own.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One task and one issue: the watermarks, the field hashes Linear is known to hold, the clashes, the mapping
+    /// revision. No field value. Travels; goes with the task.
+    pub const LINK: Name = Name::new("linear.link");
+    /// One row per consumed delivery, sent push, mapping edit: direction, digest, task, time. No field value.
+    /// Travels; goes with the task.
+    pub const EVENT: Name = Name::new("linear.event");
+    /// The team and the last page cursor of the pull. Stays on the machine that pulls.
+    pub const CURSOR: Name = Name::new("linear.cursor");
+    /// The handle of the kept login the requests use (never its value). One row, at the vault.
+    pub const ACCOUNT: Name = Name::new("linear.account");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const CONNECT: Name = Name::new("linear.connect");
+    pub const BIND: Name = Name::new("linear.bind");
+    pub const UNBIND: Name = Name::new("linear.unbind");
+    /// The send: one task to Linear now.
+    pub const PUSH: Name = Name::new("linear.push");
+    /// The entry that hears the outcome of a push. Only the core calls it.
+    pub const PUSH_OUTCOME: Name = Name::new("linear.push.outcome");
+    /// The filler's entry of `tasks.tracker.changed`: notes that a push is owed; sends nothing.
+    pub const TASK_CHANGED: Name = Name::new("linear.task_changed");
+    /// One issue change, from the pull or from a verified delivery, through the merge.
+    pub const APPLY: Name = Name::new("linear.apply");
+    pub const MAPPING: Name = Name::new("linear.mapping");
+    pub const MAPPING_EDIT: Name = Name::new("linear.mapping.edit");
+    pub const PROVENANCE: Name = Name::new("linear.provenance");
+}
+
+/// The pull job (also a write verb of the same name).
+pub const JOB_PULL: Name = Name::new("linear.pull");
+
+/// Its effects. None is guarded.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    pub const LINK_ROWS: Name = Name::new("linear.link_rows");
+    pub const SEND: Name = Name::new("linear.send");
+}
+
+/// The port a request to Linear leaves through, and the port of `tasks` it fills.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    pub const API: Name = Name::new("linear.api");
+    /// A GraphQL query: a read outside.
+    pub const QUERY: Name = Name::new("linear.api.query");
+    /// A GraphQL mutation: an effect outside that can be looked up.
+    pub const MUTATE: Name = Name::new("linear.api.mutate");
+    // NAMES[tasks]: shared/names/tasks.md, section 5.
+    pub const TASKS_TRACKER: Name = Name::new("tasks.tracker");
+    pub const TASKS_TRACKER_CHANGED: Name = Name::new("tasks.tracker.changed");
+}
+
+/// Its Setting keys. Every one NORMAL (the brief's ruling a).
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    pub const TEAM: Name = Name::new("linear.team");
+    pub const PULL_EVERY: Name = Name::new("linear.pull_every");
+    pub const PAGE_SIZE: Name = Name::new("linear.page_size");
+    pub const STATUS_MAP: Name = Name::new("linear.status_map");
+    pub const ASSIGNEE_MAP: Name = Name::new("linear.assignee_map");
+    pub const PROVENANCE_PAGE: Name = Name::new("linear.provenance_page");
+}
+
+/// The purposes of its fingerprints.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// The hash of one field's value (old `LINEAR_SYNC_FIELD_DOMAIN`).
+    pub const FIELD: Purpose = Purpose::new("linear.field");
+    /// The digest of one inbound change: issue and event id (old `LINEAR_SYNC_EVENT_DOMAIN`).
+    pub const EVENT: Purpose = Purpose::new("linear.event");
+    /// The id of one operation: direction, task, revision, issue, `updatedAt`, event (old
+    /// `LINEAR_SYNC_OPERATION_DOMAIN`).
+    pub const OPERATION: Purpose = Purpose::new("linear.operation");
+    pub const ALL: &[Purpose] = &[FIELD, EVENT, OPERATION];
+}
+
+/// The words a receipt or a refusal of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const PUSHED: Name = Name::new("linear.pushed");
+    pub const APPLIED: Name = Name::new("linear.applied");
+    pub const IGNORED: Name = Name::new("linear.ignored");
+    pub const CLASH_KEPT: Name = Name::new("linear.clash_kept");
+    pub const NOOP_ECHO: Name = Name::new("linear.noop_echo");
+    pub const RECEIPT_WORDS: &[Name] = &[PUSHED, APPLIED, IGNORED, CLASH_KEPT, NOOP_ECHO];
+
+    pub const NOT_BOUND: Name = Name::new("linear.not_bound");
+    pub const MAPPING_STALE: Name = Name::new("linear.mapping_stale");
+    pub const INPUT_UNREADABLE: Name = Name::new("linear.input_unreadable");
+    pub const NO_SUCH_ENTRY: Name = Name::new("linear.no_such_entry");
+    pub const NO_SUCH_TASK: Name = Name::new("linear.no_such_task");
+    pub const NOT_OWNER: Name = Name::new("linear.not_owner");
+    pub const ISSUE_TAKEN: Name = Name::new("linear.issue_taken");
+    pub const ALREADY_BOUND: Name = Name::new("linear.already_bound");
+    pub const NOT_CONNECTED: Name = Name::new("linear.not_connected");
+    pub const ANSWER_UNREADABLE: Name = Name::new("linear.answer_unreadable");
+    pub const SERVICE_ERROR: Name = Name::new("linear.service_error");
+    pub const RATE_LIMITED: Name = Name::new("linear.rate_limited");
+    pub const LOGIN_REFUSED: Name = Name::new("linear.login_refused");
+    pub const SENT_NOT_PROVED: Name = Name::new("linear.sent_not_proved");
+    pub const ROW_UNREADABLE: Name = Name::new("linear.row_unreadable");
+    pub const ERROR_WORDS: &[Name] = &[
+        NOT_BOUND, MAPPING_STALE, INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_TASK, NOT_OWNER, ISSUE_TAKEN, ALREADY_BOUND,
+        NOT_CONNECTED, ANSWER_UNREADABLE, SERVICE_ERROR, RATE_LIMITED, LOGIN_REFUSED, SENT_NOT_PROVED, ROW_UNREADABLE,
+    ];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> LinearBody {
+    LinearBody::new()
+}

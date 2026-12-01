@@ -1,0 +1,29 @@
+[package]
+name = "pack-linear"
+description = "The Linear mirror: one task of the vault to one Linear issue, both ways, through the Gate."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The Gate, the
+# broker and the base host are reached only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# Reads Linear's GraphQL answers and writes the JSON of a query or a mutation. Already in the workspace.
+serde_json = { workspace = true }
+# Reads the RFC 3339 `updatedAt` of an issue, as the old wire did (old lock file: chrono 0.4.45; no feature that
+# reads a clock).
+chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
+
+# The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real vault through the
+# base host against a Linear-shaped service on this machine's loopback (`tests/`). Only the tests see these crates.
+[dev-dependencies]
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
