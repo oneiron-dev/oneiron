@@ -48,8 +48,23 @@ use core_store::Store;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+/// Written while a process that a test started runs, read while a test opens a keystore or a vault. A started
+/// process holds, from its start until a moment after it runs its own program, a copy of every lock file the
+/// tests of this process have open: a keystore or a Store that a test closes inside that moment stays locked, and
+/// its next open is refused ("another process holds this keystore"). The system lets the starter go on before
+/// the copies are closed, so the lock is kept until the process has ended: an open that waits here starts after.
+static NO_STARTED_PROCESS_RUNS: RwLock<()> = RwLock::new(());
+
+/// Runs `program` to its end, as `Command::output` does; no test of this process opens a keystore or a vault
+/// before it has ended.
+pub fn output_of(program: &mut Command) -> Output {
+    let _it_runs = NO_STARTED_PROCESS_RUNS.write().unwrap_or_else(PoisonError::into_inner);
+    program.output().expect("the program runs")
+}
 
 /// A clock the test sets: the host reads its time from the value it is handed.
 pub struct SetClock(AtomicU64);
@@ -126,6 +141,7 @@ impl Machine {
     /// The Store of the CLOSED vault: its folder opened again with the machine's keystore (no verb shows every
     /// row). The host must be closed first: the folder has one writer.
     pub fn closed_store(&self) -> Store {
+        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
         let mut keystore = Keystore::open(&self.keys()).expect("the keystore opens again");
         let (_, key) = keystore.file_key_for_folder(&self.data()).expect("the Store's file key, found by the folder");
         Store::open(&self.data(), key, FORMAT_STAMP).expect("the Store opens again").0
@@ -151,6 +167,7 @@ impl Machine {
 
 /// Opens a vault with the base host; a refusal fails the test with its words.
 pub fn open(opening: Opening) -> Host {
+    let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
     Host::open(opening).unwrap_or_else(|refusal| panic!("the vault opens: {refusal}"))
 }
 
