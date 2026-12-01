@@ -1210,20 +1210,36 @@ pub(crate) fn sign_in_changes_risky_settings(setting: &core_setting::SettingPart
 /// the vault held before its root, so a vault rooted past the declared default reads what it had on every machine.
 fn is_the_rootings_batch(f: &Folded, act: &SignedAct, ancestors: &BTreeSet<Id>) -> bool {
     let (ancestry, signer) = (&f.values.ancestry, act.body.signer.id());
-    let signed_the_first_act = f.vault.first().is_some_and(|first| ancestry.acts_of(&core_vault::part::KIND_FIRST_ACT, &signer).contains(&first));
     act.body.kind == core_setting::ACT_BATCH
-        && signed_the_first_act
+        && signed_the_first_act(f, &signer)
         && ancestors.len() as u64 + 1 == act.body.seq
         && !ancestry.acts_of(&core_setting::ACT_BATCH, &signer).iter().any(|batch| ancestors.contains(&batch.0))
 }
 
-/// True for an act of the rooting's own chain: the key that roots the vault signed it, and no batch of Setting's by
-/// that key is among its ancestors (the batch is the rooting's last act; every later act of that key has it among
-/// its ancestors, for Vault's rule takes an act only when it builds on its signer's last act: one that names
-/// parents from before the batch counts for nothing, `vault.sequence_off_chain`, and a test of the Gate's holds it).
+/// True for an act of the rooting's own chain, known by the chain's own acts: the signer of the vault's first act
+/// signed it, and it is the rooting's batch act or one of that batch's ancestors (the batch is the rooting's last
+/// act). While the batch is not held yet (the rooting is being folded act by act) every act of that signer is the
+/// rooting's. An act of that key that names parents from before the batch is NOT among the batch's ancestors and
+/// is no act of the rooting, whatever it names; Vault's rule refuses such an act before this is asked
+/// (`vault.sequence_off_chain`; a test of the Gate's holds it). Two batches of that signer that each have no
+/// other among their ancestors leave no chain that is the rooting's.
 fn in_the_rooting(f: &Folded, act: &SignedAct) -> bool {
-    let (id, key) = (act.id(), &act.body.signer);
-    f.vault.root().is_some_and(|r| r.key == *key) && !f.values.ancestry.acts_of(&core_setting::ACT_BATCH, &key.id()).iter().any(|batch| f.values.ancestry.is_ancestor(batch, &id))
+    let (id, ancestry, signer) = (act.id(), &f.values.ancestry, act.body.signer.id());
+    if !signed_the_first_act(f, &signer) {
+        return false;
+    }
+    let batches = ancestry.acts_of(&core_setting::ACT_BATCH, &signer);
+    let mut first_batches = batches.iter().filter(|batch| !batches.iter().any(|other| ancestry.is_ancestor(other, batch)));
+    match (first_batches.next(), first_batches.next()) {
+        (None, _) => true,
+        (Some(batch), None) => *batch == id || ancestry.is_ancestor(&id, batch),
+        (Some(_), Some(_)) => false,
+    }
+}
+
+/// True when the key of this id signed the vault's first act: the rooting's signer, whoever holds the root now.
+fn signed_the_first_act(f: &Folded, signer: &Id) -> bool {
+    f.vault.first().is_some_and(|first| f.values.ancestry.acts_of(&core_vault::part::KIND_FIRST_ACT, signer).contains(&first))
 }
 
 fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
