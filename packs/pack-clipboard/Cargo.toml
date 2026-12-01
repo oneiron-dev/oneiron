@@ -18,5 +18,6 @@ core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-grant = { workspace = true }
 core-setting = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

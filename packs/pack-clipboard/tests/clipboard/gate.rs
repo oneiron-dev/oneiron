@@ -12,31 +12,31 @@ use pack_clipboard::forms::{CaptureArgs, Captured, Cleaned, ClipSeen, ListArgs, 
 use pack_clipboard::{body, declaration, keys, verbs};
 use proofs_host::{Build, Vault, decode, holds, refused};
 
-const TEST: Purpose = Purpose::new("pack_clipboard.tests");
+pub const TEST: Purpose = Purpose::new("pack_clipboard.tests");
 
-fn home() -> Place {
+pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"a person's clipboard"]))
 }
 
-fn installed() -> Vault {
+pub fn installed() -> Vault {
     installed_with_report().0
 }
 
-fn installed_with_report() -> (Vault, core_gate::tick::TickReport) {
+pub fn installed_with_report() -> (Vault, core_gate::tick::TickReport) {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     let report = vault.install(&declaration());
     (vault, report)
 }
 
 /// The tables holding `value` after a close; the vault is open again after it.
-fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
+pub fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
     let tables = vault.tables_holding(value);
     vault.reopen();
     tables
 }
 
 /// The tables under `memory.index` whose rows name the clip's id in their key or body, after a close; reopened.
-fn index_rows_naming(vault: &mut Vault, clip: Id) -> Vec<String> {
+pub fn index_rows_naming(vault: &mut Vault, clip: Id) -> Vec<String> {
     let id = clip.to_stored();
     let tables = vault
         .stored_rows()
@@ -48,24 +48,24 @@ fn index_rows_naming(vault: &mut Vault, clip: Id) -> Vec<String> {
     tables
 }
 
-fn capture(vault: &mut Vault, text: &str, copied_at_ms: u64, marks: &[&str]) -> CallAnswer {
+pub fn capture(vault: &mut Vault, text: &str, copied_at_ms: u64, marks: &[&str]) -> CallAnswer {
     let args = CaptureArgs { text: text.to_owned(), copied_at_ms, marks: marks.iter().map(|m| (*m).to_owned()).collect() };
     vault.owner_answer(verbs::CAPTURE, &args, home())
 }
 
-fn list(vault: &mut Vault) -> Vec<ClipSeen> {
+pub fn list(vault: &mut Vault) -> Vec<ClipSeen> {
     vault.owner(verbs::LIST, &ListArgs { before: None, limit: 100 }, home())
 }
 
-fn texts(clips: &[ClipSeen]) -> Vec<&str> {
+pub fn texts(clips: &[ClipSeen]) -> Vec<&str> {
     clips.iter().map(|c| c.text.as_str()).collect()
 }
 
-fn three_captured() -> Vault {
+pub fn three_captured() -> Vault {
     three_captured_with_report().0
 }
 
-fn three_captured_with_report() -> (Vault, core_gate::tick::TickReport) {
+pub fn three_captured_with_report() -> (Vault, core_gate::tick::TickReport) {
     let (mut vault, report) = installed_with_report();
     // The copying machine's clock runs backwards here: the list's order must not follow it.
     for (text, at) in [("first heron copy", 3_000), ("sandpiper on the jetty", 2_000), ("third heron copy", 1_000)] {
