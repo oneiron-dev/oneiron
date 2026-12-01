@@ -78,29 +78,29 @@ impl Envelope {
     }
     /// Asks `holds` of the point of every part (its list of parts, its object epoch) with the cipher of its
     /// payload: what the policy is asked before any key. The frames are walked on the borrowed bytes and each
-    /// header is read alone ([`leaf_crypto::Header::parse_prefix`]): no ciphertext is copied, and no list of
+    /// header is judged where it lies ([`leaf_crypto::HeaderRef`]): no ciphertext and no name is copied, and no list of
     /// frames or of points is made. The walk ends at the first point that does not hold. `None` when a part is
     /// no capsule (it was sealed under a key of a machine's own, and no private key opens it). It needs no key
     /// and opens nothing.
     pub(crate) fn every_capsule_point(&self, holds: &dyn Fn(&CapsulePoint) -> bool) -> Option<bool> {
         let mut any = false;
         for frame in frames(&self.bytes)?.1 {
-            let (header, _) = leaf_crypto::Header::parse_prefix(frame?).ok()?;
-            header.wrap_params.exchange()?;
-            if !holds(&CapsulePoint { list: list_of(&header), epoch: header.epoch, cipher: header.suite }) {
+            let seen = leaf_crypto::HeaderRef::parse_prefix(frame?).ok()?;
+            seen.exchange?;
+            if !holds(&CapsulePoint { list: seen.algorithms().collect(), epoch: seen.epoch, cipher: seen.suite }) {
                 return Some(false);
             }
             any = true;
         }
         any.then_some(true)
     }
-    /// True when every part's header stands under what the open of a capsule holds it to ([`with_open_policy`]:
-    /// the payload cipher this build opens, the wrap of a capsule, today's exchange, the header's purpose and
-    /// names). Asked on the borrowed headers BEFORE the receiving key is derived, so a capsule that the leaf's
-    /// open would refuse for its header costs no key. It needs no key and opens nothing.
+    /// True when every part's header stands under what the open of a capsule holds it to ([`with_open_policy`]),
+    /// by the leaf's own key-free check ([`leaf_crypto::OpenPolicy::check_header`], the one its open runs first).
+    /// Asked BEFORE the receiving key is derived, so a capsule that the leaf's open would refuse for its header
+    /// costs no key. It needs no key and opens nothing.
     pub(crate) fn opens_as_a_capsule(&self) -> bool {
         let stands = |policy: &leaf_crypto::OpenPolicy<'_>| {
-            let under = |part: Option<&[u8]>| part.and_then(|part| leaf_crypto::Header::parse_prefix(part).ok()).is_some_and(|(header, _)| header_stands_under(&header, policy));
+            let under = |part: Option<&[u8]>| part.and_then(|part| leaf_crypto::Header::parse_prefix(part).ok()).is_some_and(|(header, _)| policy.check_header(&header).is_ok());
             frames(&self.bytes).is_some_and(|(_, mut parts)| parts.all(under))
         };
         with_open_policy(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, stands) == Some(true)
@@ -133,13 +133,8 @@ impl fmt::Debug for Envelope {
 /// reader, before a keystore is asked for anything. The list here is the first half of a capsule's
 /// point (list, object epoch): the reader takes every list this build opens at every epoch, and
 /// the open of a capsule then asks the policy for the exact point ([`PolicyRead::reads`]).
-fn is_opened_here(header: &leaf_crypto::Header) -> bool {
-    header.wrap_params.exchange().is_none_or(|exchange| policy::exchange_of(&list_of(header)) == Some(exchange))
-}
-
-/// The list of parts of a capsule, in the order its bytes carry them; empty for a part that is no capsule.
-fn list_of(header: &leaf_crypto::Header) -> Vec<AlgorithmId> {
-    header.wrap_params.encapsulations().into_iter().map(|(algorithm, _)| algorithm).collect()
+fn is_opened_here(seen: &leaf_crypto::HeaderRef<'_>) -> bool {
+    seen.exchange.is_none_or(|exchange| leaf_crypto::parts_of(exchange).is_ok_and(|parts| policy::exchange_of(parts) == Some(exchange) && seen.algorithms().eq(parts.iter().copied())))
 }
 
 /// The frames of a stored envelope after its format byte and its seal id, walked on the borrowed bytes: the ONE
@@ -167,15 +162,16 @@ fn frames(sealed: &[u8]) -> Option<(&[u8; SEAL_ID_LEN], Frames<'_>)> {
 }
 
 /// The borrowed preflight of a stored envelope, run before any part is copied, collected or opened: every frame
-/// is whole and is EXACTLY one envelope of the leaf (its header as the leaf reads a header alone, and then its
-/// ciphertext to the frame's last byte) that this build opens ([`is_opened_here`]). Gives the count of the parts,
-/// at least one. The verdict is the one the leaf's whole parse of each part gives; no ciphertext is copied for it.
+/// is whole and is EXACTLY one envelope of the leaf (its header as the leaf judges a header on borrowed bytes,
+/// [`leaf_crypto::HeaderRef`], and then its ciphertext to the frame's last byte) that this build opens
+/// ([`is_opened_here`]). Gives the count of the parts, at least one. The verdict is the one the leaf's whole parse
+/// of each part gives; nothing is allocated for it: no name, no header and no ciphertext is copied.
 fn whole_parts(sealed: &[u8]) -> Option<usize> {
     let mut count = 0;
     for frame in frames(sealed)?.1 {
         let frame = frame?;
-        let (header, header_len) = leaf_crypto::Header::parse_prefix(frame).ok()?;
-        if header_len + header.ciphertext_len as usize != frame.len() || !is_opened_here(&header) {
+        let seen = leaf_crypto::HeaderRef::parse_prefix(frame).ok()?;
+        if seen.envelope_len() != frame.len() || !is_opened_here(&seen) {
             return None;
         }
         count += 1;
@@ -272,17 +268,6 @@ fn with_open_policy<R>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::Wr
         min_epoch: policy::REVISION_1,
         argon2_max: leaf_crypto::Argon2Cost::RFC9106_SECOND,
     }))
-}
-
-/// The conditions the leaf's open holds a header to that need no key, on a header read alone.
-// TRIAL[cw2-c9-secret-2]: the leaf asks these only inside its open, after the caller obtained the key (`leaf-crypto`, `src/envelope/seal.rs`, `opening_key`). Until the leaf gives the check on a header alone, the same conditions stand here against the same policy value; then this function goes.
-fn header_stands_under(header: &leaf_crypto::Header, policy: &leaf_crypto::OpenPolicy<'_>) -> bool {
-    policy.aead_suites.contains(&header.suite)
-        && policy.wraps.contains(&header.wrap)
-        && header.wrap_params.exchange().is_none_or(|exchange| policy.kem_suites.contains(&exchange))
-        && header.epoch >= policy.min_epoch
-        && header.purpose == policy.purpose
-        && (&header.vault_id[..], &header.recipient[..], &header.key_id[..]) == (policy.vault_id, policy.recipient, policy.key_id)
 }
 
 /// Seals `plain` under `key` for `purpose` and `binding`.
