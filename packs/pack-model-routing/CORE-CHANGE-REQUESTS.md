@@ -8,3 +8,10 @@ MR-3 | the core's port `memory.index.embedder` declares an operation a pack's ve
 MR-4 | a place for a pack's rows that contains every world (the vault's level above the worlds) | a catalogue put once should serve every world | none of the gate; today a catalogue is put in each world
 MR-5 | a body can wait on a nested act that itself waits on a held act (a wait two deep): today `gate.nested_act_held` | the walk waits on an attempt that waits on its held filler | none of the nine; any call whose filler's entry is held for an ask
 MR-6 | an inner act whose answer is not kept hands its answer once to the act that waited on it, after the hold is decided: today `DoneNotAtHand` | a held filler's answer is lost and its request was sent | none of the nine; sentence 8's "no kept answer" together with a held filler
+
+Known by their ids and not filed again (the second mend run): G35 (a route the Gate attests: sentence 3, and the hosted
+"own server" of sentence 7), G114's rest (a receipt that names the offer served and the one passed over: sentence 1),
+G115 (a kept answer bound to the rows a call was served from: sentence 8), G213 (a verb only its own pack calls: the
+mark of a probe that is out across acts), MW-1 (a paid request sent and answered inside its act: sentences 5, 6, 9).
+Built by the core since and in use: the word a done act's receipt ends in (`Answer::ending_in`, landing 7). Nothing
+else of the core's landings 7 and 11 was waited for by a line of this file: MR-1 to MR-6 stand as written.
