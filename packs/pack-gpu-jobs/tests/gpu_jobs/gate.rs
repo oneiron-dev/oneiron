@@ -140,6 +140,7 @@ fn with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_do
     assert_eq!((attempt.phase, attempt.end.as_ref().map(|end| (end.cause.clone(), end.exit))), (AttemptPhase::Ended, Some((words::EXITED, Some(0)))));
     let home_bytes: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: bytes.len() as u64 }, home());
     assert_eq!(home_bytes.bytes, bytes, "the output came home, byte for byte");
+    assert!(matches!(runs(&mut vault).as_slice(), [Run { forgotten: true, .. }]), "and the scope was then told it may clean the payload");
     assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "the scope was asked to launch once");
     assert_eq!(line_rows(&mut vault), before, "no row of Line changed");
 }
@@ -260,9 +261,8 @@ fn an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_
         vault.erase(&RowKey::by_id(kinds::ORDER, order), home());
         assert_eq!(rows_of_the_order(&mut vault, order), Vec::<String>::new(), "no row of the pack is left of the erased order");
     }
-    // The scope's own copy on the machine is not the vault's: the stand-in keeps it in its row. Nothing else holds it.
-    let holding = vault.tables_holding(b"what the attempt returned");
-    assert_eq!(holding, vec![format!("{RUN} ({RUN})")], "no row of the vault but the scope's own holds the output's bytes");
+    // The scope was told it may clean its payload once the output was home, so its own row holds the bytes no more.
+    assert_eq!(vault.tables_holding(b"what the attempt returned"), Vec::<String>::new(), "no stored row holds the output's bytes");
 }
 
 #[test]
@@ -324,4 +324,18 @@ fn the_owner_writes_off_an_unconfirmed_attempt_only_after_the_wait_and_its_order
     assert_eq!(read.state.state, OrderState::GivenUp { why: words::WRITTEN_OFF });
     assert_eq!(read.attempts.iter().map(|(_, attempt)| (attempt.phase, attempt.end.as_ref().map(|end| end.cause.clone()))).collect::<Vec<_>>(), vec![(AttemptPhase::Ended, Some(words::WRITTEN_OFF))]);
     assert_eq!((read.placements.len(), runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>()), (1, vec![1]), "no second attempt, and the key was not sent again");
+}
+
+#[test]
+fn an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_refused_and_holds_no_bytes() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    // The machine states one length and hash and serves other bytes: the stand-in is told so by the output's name.
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), scope_filler::SERVED_OTHERWISE.to_vec())] }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    let listed: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: None, from: 0, len: 0 }, home());
+    assert_eq!(listed.outputs.iter().map(|(n, name, row)| (*n, name.as_str(), row.refused.clone())).collect::<Vec<_>>(), vec![(1, "model.bin", Some(words::OUTPUT_MISMATCH))]);
+    let bytes = refused(vault.owner_answer(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: 4 }, home()));
+    assert_eq!(bytes.word, words::OUTPUT_MISMATCH, "no byte of it is read");
 }

@@ -22,6 +22,9 @@ pub const LOSE: Name = Name::new("scope-stand-in.lose");
 const ROWS: Name = Name::new("scope-stand-in.rows");
 const UNREADABLE: Name = Name::new("scope-stand-in.unreadable");
 
+/// An output with these bytes is served one byte short of what the scope stated: a machine whose bytes do not match.
+pub const SERVED_OTHERWISE: &[u8] = b"bytes that the machine serves otherwise than it stated";
+
 /// The machine this scope fences.
 pub fn machine() -> Id {
     Id::of(Purpose::new("scope-stand-in.machine"), &[b"the one machine"])
@@ -34,6 +37,8 @@ pub struct Run {
     /// How often a launch of this key was asked.
     pub asked: u32,
     pub outputs: Vec<(String, Vec<u8>)>,
+    /// The scope was told it may clean the payload, and did.
+    pub forgotten: bool,
 }
 
 /// The input of `finish`.
@@ -60,13 +65,14 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         read("describe", ports::SCOPE_DESCRIBE, form::NOTHING, form::SCOPE_FACTS),
         write(entry("launch"), form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
         write(entry("stop"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_STOP),
+        write(entry("forget"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_FORGET),
         read("look_up", ports::SCOPE_LOOK_UP, form::SCOPE_KEY, form::SCOPE_STATE),
         read("output", ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES),
         write(FINISH, form::SCOPE_KEY),
         write(LOSE, form::SCOPE_KEY),
     ];
     d.ports_filled = vec![ports::SCOPE];
-    d.grant_asked.powers = ["describe", "launch", "stop", "look_up", "output"].into_iter().map(entry).collect();
+    d.grant_asked.powers = ["describe", "launch", "stop", "forget", "look_up", "output"].into_iter().map(entry).collect();
     d.words.error_words = vec![UNREADABLE];
     (d.clone(), ScopeFiller(d))
 }
@@ -106,8 +112,9 @@ impl CompiledBody for ScopeFiller {
         if name == &entry("describe") {
             let runs: Vec<(Id, Run)> = view.scan(&RUN, &[]).into_iter().filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read()?))).collect();
             let running: Vec<RunningHere> = runs.iter().filter_map(|(key, run)| matches!(run.state, ScopeState::Running { .. }).then_some(RunningHere { key: *key, cutoff_at: None })).collect();
+            let ended: Vec<Id> = runs.iter().filter(|(_, run)| matches!(run.state, ScopeState::Ended { .. }) && !run.forgotten).map(|(key, _)| *key).collect();
             let device = DeviceFacts { id: "gpu0".into(), kind: Name::new("gpu"), memory_mib: 24_000, features: vec!["cuda".into()], held_by: running.first().map(|run| run.key), busy_until: None };
-            let facts = ScopeFacts { machine: machine(), scopes: vec![SCOPE_FORM], bounds: offered, tools: Vec::new(), warm: Vec::new(), devices: vec![device], threads_total: 16, threads_free: 16, memory_total_mib: 64_000, memory_free_mib: 64_000, disk_free_mib: 100_000, running, ready: true, drained_since: None };
+            let facts = ScopeFacts { machine: machine(), scopes: vec![SCOPE_FORM], bounds: offered, tools: Vec::new(), warm: Vec::new(), devices: vec![device], threads_total: 16, threads_free: 16, memory_total_mib: 64_000, memory_free_mib: 64_000, disk_free_mib: 100_000, running, ended, ready: true, drained_since: None };
             return Ok(Answer { output: encode(&facts), ..Answer::default() });
         }
         if name == &entry("launch") {
@@ -118,14 +125,15 @@ impl CompiledBody for ScopeFiller {
             // One key starts at most once: a repeat is counted and answers the state.
             let run = match run(view, ask.key) {
                 Some(before) => Run { asked: before.asked + 1, ..before },
-                None => Run { state: ScopeState::Running { cutoff_at: ask.cutoff_at }, asked: 1, outputs: Vec::new() },
+                None => Run { state: ScopeState::Running { cutoff_at: ask.cutoff_at }, asked: 1, outputs: Vec::new(), forgotten: false },
             };
             return Ok(put(cx, view, ask.key, &run));
         }
         if name == &entry("output") {
             let ask: ScopeOutputAsk = read(input)?;
             let bytes = run(view, ask.key).and_then(|run| run.outputs.into_iter().find(|(name, _)| name == &ask.name)).map(|(_, bytes)| bytes).unwrap_or_default();
-            let stretch = bytes.get(ask.from as usize..(ask.from + ask.len) as usize).unwrap_or_default().to_vec();
+            let served = if bytes == SERVED_OTHERWISE { &bytes[1..] } else { &bytes[..] };
+            let stretch = served.get(ask.from as usize..(ask.from + ask.len) as usize).unwrap_or_default().to_vec();
             return Ok(Answer { output: stretch, ..Answer::default() });
         }
         if name == &FINISH {
@@ -141,6 +149,9 @@ impl CompiledBody for ScopeFiller {
             return Ok(Answer { output: encode(&state.map_or(ScopeState::NotKnown, |run| run.state)), ..Answer::default() });
         }
         let Some(before) = state else { return Ok(Answer { output: encode(&ScopeState::NotKnown), ..Answer::default() }) };
+        if name == &entry("forget") {
+            return Ok(put(cx, view, key, &Run { outputs: Vec::new(), forgotten: true, ..before }));
+        }
         let after = if name == &LOSE { ScopeState::CannotTell } else { ScopeState::Ended { end: End { cause: words::STOPPED, occupied_ms: 0, exit: None, checkpoint: None }, outputs: Vec::new() } };
         Ok(put(cx, view, key, &Run { state: after, ..before }))
     }

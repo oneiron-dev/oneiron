@@ -321,6 +321,9 @@ pub struct OutputRow {
     pub bytes: u64,
     /// The workload's pin names this output.
     pub declared: bool,
+    /// Why the output did not come home (`gpu.output_mismatch`: its bytes were not of the stated length and hash,
+    /// or the machine did not serve them). Such an output holds no bytes and is never asked for again.
+    pub refused: Option<Name>,
 }
 
 /// One device a machine offers.
@@ -369,6 +372,8 @@ pub struct ScopeFacts {
     pub memory_free_mib: u64,
     pub disk_free_mib: u64,
     pub running: Vec<RunningHere>,
+    /// The keys that ended and whose payload the scope still keeps.
+    pub ended: Vec<Id>,
     pub ready: bool,
     /// The moment a drain of the machine began, when it is drained.
     pub drained_since: Option<Moment>,

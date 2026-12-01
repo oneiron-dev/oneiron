@@ -155,6 +155,9 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let mut bytes = Vec::new();
     if let Some(name) = &ask.name {
         let (_, _, row) = outputs.iter().find(|(n, held, _)| *n == ask.n && held == name).ok_or_else(|| refuse(words::NO_SUCH_ATTEMPT, "the attempt returned no output of this name"))?;
+        if let Some(word) = &row.refused {
+            return Err(refuse(word.clone(), "this output did not come home: its bytes did not match what the machine stated"));
+        }
         bytes = call.core.read_blob(call.view, &output_key(ask.order, ask.n, name), &row.hash, ByteRange { from: ask.from, len: ask.len })?;
     }
     Ok(answer(&OutputsSeen { outputs, bytes }))

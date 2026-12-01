@@ -200,7 +200,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let offer = offer_now(call, facts);
     let mut report = PassReport::default();
     let mut batch = Batch::new().put(call.draft(RowKey::by_id(kinds::OFFER, machine), &offer)?);
-    let mut known = Vec::new();
+    let (mut known, mut settled_keys) = (Vec::new(), Vec::new());
     for (key, placement) in call.rows::<PlacementRow>(&kinds::PLACEMENT, &[]) {
         let Some((id, n)) = parted(&key).and_then(|(id, n)| Some((id, u16::from_be_bytes(n.try_into().ok()?)))) else { continue };
         if placement.machine != machine {
@@ -223,6 +223,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             continue;
         };
         if attempt.end.is_some() || attempt.phase == AttemptPhase::Unconfirmed {
+            settled_keys.extend(attempt.end.is_some().then_some(attempt.key));
             continue;
         }
         let state: ScopeState = match call.ask_port(ports::SCOPE, ports::SCOPE_LOOK_UP, &filler, &ScopeKey { key: attempt.key }) {
@@ -248,9 +249,14 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         if let ScopeState::Ended { outputs, .. } = &state {
             let declared = call.row::<OrderRow>(&order_key).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|row| row.pin.outputs).unwrap_or_default();
             for output in outputs.iter().filter(|output| declared.contains(&output.name)) {
-                if let Some(hash) = brought_home(call, &filler, attempt.key, output)? {
-                    let row_key = output_key(id, n, &output.name);
-                    batch = batch.put(call.draft_beside(&order_key, row_key.clone(), &OutputRow { hash, bytes: output.bytes, declared: true })?).use_blob(row_key, hash);
+                let row_key = output_key(id, n, &output.name);
+                // An output whose bytes do not match, or that the machine does not serve, is recorded as refused
+                // and never asked for again.
+                let home = brought_home(call, &filler, attempt.key, output)?;
+                let row = OutputRow { hash: output.hash, bytes: output.bytes, declared: true, refused: home.is_none().then_some(words::OUTPUT_MISMATCH) };
+                batch = batch.put(call.draft_beside(&order_key, row_key.clone(), &row)?);
+                if let Some(hash) = home {
+                    batch = batch.use_blob(row_key, hash);
                 }
             }
             report.ended.push((id, n));
@@ -260,6 +266,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     // A key this machine runs that no placement knows is stopped.
     for running in offer.facts.running.iter().filter(|running| !known.contains(&running.key)) {
         let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_STOP).filled_by(filler.clone()), &encode(&ScopeKey { key: running.key }), None);
+    }
+    // An ended key whose end and outputs an earlier pass committed owes nothing more: the scope may clean its
+    // payload. So may it for an ended key that no placement knows.
+    for key in offer.facts.ended.iter().filter(|key| settled_keys.contains(key) || !known.contains(key)) {
+        let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_FORGET).filled_by(filler.clone()), &encode(&ScopeKey { key: *key }), None);
     }
     Ok(Answer { batch, ..answer(&report) })
 }

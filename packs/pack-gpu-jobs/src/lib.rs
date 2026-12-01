@@ -172,6 +172,9 @@ pub mod ports {
     pub const SCOPE_LOOK_UP: Name = Name::new("gpu.scope.look_up");
     /// A stretch of one output's bytes: request `forms::ScopeOutputAsk`, answer the bytes. A read.
     pub const SCOPE_OUTPUT: Name = Name::new("gpu.scope.output");
+    /// The scope may clean the payload of an ended key, no output of which is owed any more: request
+    /// `forms::ScopeKey`, answer `forms::ScopeState`. A write.
+    pub const SCOPE_FORGET: Name = Name::new("gpu.scope.forget");
 
     /// How a box is rented at one provider. Filled by the provider pack an entry of `gpu.rent.accounts` names.
     pub const RENT: Name = Name::new("gpu.rent");
