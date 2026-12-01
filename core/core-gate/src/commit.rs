@@ -60,7 +60,7 @@ pub use call_key::KeptCall;
 pub(crate) use call_key::{find_call, request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
-pub(crate) use check::check_side_rows_over;
+pub(crate) use check::{Within, check_side_rows_over};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 
