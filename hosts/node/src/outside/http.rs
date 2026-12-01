@@ -17,7 +17,9 @@
 //! Where a request goes is said by the same row ([`Address`]): to one socket address the opener handed in, or
 //! to an address the destination's name has when the request leaves. The host is where the network lives, so it
 //! is the one place that asks a resolver ([`Resolver`]: this machine's, or the fixed addresses an opener hands
-//! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`].
+//! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`]. The resolver
+//! is asked last: a send that the row's own rule refuses, or whose side of a TLS session this host cannot make,
+//! fails with that why, and nobody is asked for the name.
 //!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
 //! status; `Failed` when no byte of the request left (no row for the name, a name that has no address, a
@@ -67,7 +69,9 @@ pub const CERTIFICATE_REFUSED: &str = "outside.certificate_refused";
 pub const NO_TLS_SESSION: &str = "outside.no_tls_session";
 
 /// The word the why of a failed send starts with when the destination's row says that its name is resolved when
-/// a request leaves, and the name has no address. Nobody was connected to: no byte of the request left.
+/// a request leaves, and the name has no address. Nobody was connected to: no byte of the request left. A send
+/// that fails before the resolver is asked (the row lets no request leave; this host's side of the TLS session
+/// is not made: [`NO_TLS_SESSION`]) fails with that earlier why, whether the name has an address or not.
 pub const NAME_NOT_RESOLVED: &str = "outside.name_not_resolved";
 
 /// The socket address of a destination: the one the opener hands in, or the ones its name has when a request
