@@ -270,8 +270,9 @@ pub fn who_else_holds(
 /// ([`Carriage::ever`] over Grant's part of the fold): any other machine does not hold the bytes,
 /// whether or not it can be reached and whatever its holding row says, so an erase does not wait
 /// for a machine that never could hold them. A machine whose Grant was taken back or narrowed is
-/// still asked: it may hold what it took before. Not counted: bytes a machine holds from a copy
-/// brought back (an image, an archive) of a world its own Grant never reached.
+/// still asked: it may hold what it took before. A row of the whole vault is held by every
+/// machine, so each is asked as in [`who_else_holds`]. Not counted: bytes a machine holds from a
+/// copy brought back (an image, an archive) of a world its own Grant never reached.
 pub fn who_else_holds_by_grant(
     view: &dyn View,
     this: MachineId,
@@ -298,7 +299,7 @@ fn who_holds(
         // What a level holds is the one table's (`crate::RESIDENCE_LEVELS`): thin holds no copy;
         // only the level that holds everything its Grant admits can be said to hold the bytes.
         let answer = match holding_of(view, m) {
-            _ if grants.is_some_and(|g| !Carriage::ever(g, m).admits_world(place.world)) => HolderAnswer::DoesNotHold,
+            _ if *place != log_place() && grants.is_some_and(|g| !Carriage::ever(g, m).admits_world(place.world)) => HolderAnswer::DoesNotHold,
             _ if !reachable.contains(&m) => HolderAnswer::Unknown,
             None => HolderAnswer::Unknown,
             Some(h) if residence_level(h.level).level == Level::Thin || !h.carriage.admits(place) => HolderAnswer::DoesNotHold,

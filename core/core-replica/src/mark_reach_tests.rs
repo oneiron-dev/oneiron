@@ -112,4 +112,7 @@ fn an_erase_waits_only_for_the_machines_whose_grant_ever_reached_the_world() {
     assert_eq!(who.must_confirm(), BTreeSet::from([mid("b"), mid("c")]), "D and E never could hold a row of w1");
     assert_eq!((who.machines[&mid("d")], who.machines[&mid("e")]), (HolderAnswer::DoesNotHold, HolderAnswer::DoesNotHold));
     assert_eq!(who.machines[&mid("c")], HolderAnswer::Unknown, "a machine whose Grant was taken back may still hold them");
+    // A row of the whole vault is on every machine: each is asked.
+    let vault_wide = who_else_holds_by_grant(&a.view(), mid("a"), &v.machines, &part, &log_place(), &BTreeSet::new(), 0);
+    assert_eq!(vault_wide.must_confirm(), BTreeSet::from([mid("b"), mid("c"), mid("d"), mid("e")]));
 }

@@ -5,6 +5,20 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## The fan-out (three findings of the read of the whole core: a row beside a unit, a redaction that arrives, a mark and a narrowed Grant)
+
+check_s: 1.05 | test_s: 3.53 | rust_lines: 13495 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+beside other builds, not on the measuring machine)
+
+- fo-replica-1 | FAULT | heavy | mended: beside a unit's own row only that row's lineage lands (`receive::may_ride`, `is_lineage_of`), held to the sender's Grant, this machine's Grant and the removal cut; anything else refuses the unit (`replica.not_its_lineage`). The same in a fresh state of a part (`behind::replacement_rows`).
+- fo-replica-2 | FAULT | heavy | mended: a redaction that arrives is Memory's own move (`core_memory::redaction_arrived`), also where a stronger mark stands here; `Removal::seal` and `reach::redaction_reach` (replica-23) are gone. Before, a sealed edit's words stayed in its entity's index entry, and nothing was sealed where a delete mark stood.
+- fo-replica-3 | FAULT | heavy | mended, Replica's half: a mark that keeps a row out lands whatever this machine's Grant reaches now (`receive::Carried::MarkThatKeepsOut`) and is sent to every machine that is in and above thin (`behind::unit_for_peer`); `holding::who_else_holds_by_grant` asks only machines whose Grant ever reached the world (`Carriage::ever`). The Gate's tick still calls `who_else_holds`.
+- fo-replica-4 | CROSS-NOTION | medium | open: a redaction does not reach a machine whose Grant no longer reaches the row's world (the redacted row is an ordinary row; the redaction mark is carried by world). It needs a ruling: carry it like an erase, or drop what a machine holds of a world when its Grant stops reaching it.
+- fo-replica-5 | SILENT | medium | open: `take_replacement`, an image over a live vault and an approval of retained rows land a redaction mark as a row and seal nothing derived here (`MarkChain::take` takes only marks that keep a row out).
+- fo-replica-6 | SILENT | medium | open: a machine whose Grant does not reach a world now holds that world's marks and sends them on; a third machine refuses each (`replica.sender_may_not_carry`) at every exchange. `units_for_peer` is handed no value for the sender's own Grant.
+- fo-replica-7 | DOCS-DIFFER | medium | RP-6's sentence (`life::INVARIANTS`, the design's words: "a machine whose Grant was taken back is sent nothing new") is kept as the design has it; the code now sends such a machine the marks that keep a row out.
+- fo-replica-8 | CONTRACT-GAP | light | a lineage beside its row with fewer sources and a later stamp replaces the held lineage unless a source was erased, redacted or dropped here (`seal_arrival`): what a machine that is in may write is not decided here.
+
 ## Second core wave, run 4 (three lines of the second reading of run 3: a plain put over a record, one place for one content, what was opened judged for one row)
 
 check_s: 0.77 | test_s: 2.31 | rust_lines: 13095 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
