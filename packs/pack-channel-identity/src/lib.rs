@@ -8,3 +8,4 @@ pub mod address_life;
 pub mod assignment;
 pub mod passport;
 pub mod selection;
+pub mod alias;
