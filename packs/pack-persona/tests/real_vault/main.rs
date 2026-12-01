@@ -9,7 +9,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_persona::forms::{StandingBlock, StandingCompileArgs, ClaimState, ExpressionChange, ExpressionValue, ExpressionWritten, StandingClaimArgs};
+use pack_persona::forms::{StandingBlock, StandingCompileArgs, StandingWritten, ClaimState, ExpressionChange, ExpressionValue, ExpressionWritten, StandingClaimArgs};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
@@ -187,4 +187,24 @@ fn a_second_value_for_the_same_person_lands_beside_the_first() {
     assert_ne!(first.claim, second.claim);
     let subjects = vault.stored_rows().iter().filter(|(_, row)| row.kind == kinds::SUBJECT).count();
     assert_eq!(subjects, 1, "one entity for one person");
+}
+
+/// A standing claim is about an agent AT A WORLD: the same agent's claims at two worlds both land, each at its own
+/// world, and neither write reaches outside the place it was judged at.
+#[test]
+fn an_agents_standing_claims_at_two_worlds_land_each_at_its_world() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let mut written = Vec::new();
+    for (world, text) in [(home(), "keeps the harbour log"), (elsewhere(), "speaks for the orchard")] {
+        let args = StandingClaimArgs { agent: me, text: text.into(), sources: Vec::new() };
+        let out: StandingWritten = decode(&done(vault.call(None, verbs::STANDING_SET, framed(&args, world), world), &verbs::STANDING_SET).0);
+        assert_eq!(out.state, ClaimState::Live, "an Owner's set is live at once");
+        written.push((world, out.claim));
+    }
+    let rows = vault.stored_rows();
+    for (world, claim) in written {
+        let (_, row) = rows.iter().find(|(k, _)| k == &claim).expect("the claim is stored");
+        assert!(row.place.is_inside(&world));
+    }
 }

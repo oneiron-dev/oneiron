@@ -11,6 +11,9 @@ use core_pack_api::rows::scope::{Moment, Window, level};
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View, Want};
 use core_pack_api::{ActContext, Answer};
 
+/// The most sources one claim names: a ceiling in code that keeps the act's reads bounded, set high; no policy.
+pub const SOURCES_MAX: usize = 4096;
+
 /// What a write of a claim needs from the body.
 pub struct ClaimWrite<'a> {
     pub cx: &'a ActContext,
@@ -72,13 +75,18 @@ impl ClaimWrite<'_> {
         written(&ExpressionWritten { claim: claim.0, state }, claim.1)
     }
 
-    /// States the claim about the subject's entity, put again in the same batch (made from the subject's id, so the
-    /// same person or agent is one entity). Answers the claim's key, the batch and its state.
+    /// States the claim about the subject's entity, put again in the same batch. The entity is made from the subject's
+    /// id AND the act's place: one entity for one person or agent at one place, so a write stays at the place it was
+    /// judged at (an agent's standing at two worlds is two entities, each at its world). Answers the claim's key, the
+    /// batch and its state.
     #[allow(clippy::too_many_arguments)]
     fn state(&self, kind: &KindDecl, subject: Id, predicate: Name, value: String, from: Moment, sources: Vec<RowKey>, stance: Stance) -> Result<((RowKey, Batch), ClaimState), Refusal> {
+        if sources.len() > SOURCES_MAX {
+            return Err(Refusal::new(words::VALUE_REFUSED, format!("a claim names at most {SOURCES_MAX} sources (the ceiling SOURCES_MAX)")));
+        }
         let cx = WriteContext { writer: Writer { id: self.cx.actor.id, class: stance.class }, at: self.cx.at };
         let entity = NewEntity {
-            origin: subject.to_stored().to_vec(),
+            origin: [subject.to_stored().as_slice(), &postcard::to_allocvec(&self.cx.place).expect("plain data encodes")].concat(),
             place: self.cx.place,
             label: String::new(),
             fields: Default::default(),
