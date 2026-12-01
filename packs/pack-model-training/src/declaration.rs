@@ -19,9 +19,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The entry that hears an order of `gpu-jobs` change state: it takes a returned run and scores a taken one.
 pub const HEARD_ORDER: Name = Name::new("train.heard_order");
 
-/// The core's verb that sets a Setting key: a bind sets the seat's key by a nested call of it.
-pub const SETTING_SET: Name = Name::new("setting.set");
-
 /// Today's values of the numbers the old code held as constants.
 pub mod defaults {
     /// Old `crates/oneiron-server/src/ai_host/training_pack/question_trial.rs`, `READ_BUDGET`.
@@ -45,7 +42,10 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::hearing(HEARD_ORDER).under_power(HEARD_ORDER)];
     d.ports_offered = vec![compute_port()];
     d.words = Words {
-        purposes: Vec::new(),
+        purposes: [crate::pure::PURPOSE_SIDE, crate::pure::PURPOSE_CHECKPOINT, crate::pure::PURPOSE_SPEC, crate::pure::PURPOSE_RUN]
+            .iter()
+            .map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name"))
+            .collect(),
         receipt_words: words::RECEIPT_WORDS.to_vec(),
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
@@ -61,11 +61,15 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds. A set part is a record made from the rows it was cut from: an erase of one of them takes the set.
-/// The result and its score are records made from the run alone: the owner's ruling keeps a model whose set lost a row.
+/// The kinds. A set part is a record of Memory's made from the rows it was cut from: an erase of one of them takes
+/// the part and its large bytes. A result (one row per returned file, with its large bytes) and a score hold no word
+/// of a person: they are rows beside the run in the pack's own table (`<run>/result/<file>`, `<run>/score`), and go
+/// with the run's row. Under the owner's ruling (TRAIN-Q1, 30 Nov) a model is not deleted for an erased row, so no
+/// erase of a source reaches them.
 fn declared_kinds() -> Vec<KindDecl> {
-    let record = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
-    vec![KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table), record(kinds::SET), record(kinds::RESULT), record(kinds::SCORE)]
+    let set = KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::SET, TABLE_RECORD, Shape::Record) };
+    let run = KindDecl { erased_with: vec![kinds::RESULT, kinds::SCORE], ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table) };
+    vec![run, set, KindDecl::new(kinds::RESULT, kinds::TABLE_RUN, Shape::Table), KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table)]
 }
 
 /// The port an outside service trains through. A connector pack fills it; its own port leaves the vault.

@@ -1,1 +1,293 @@
-//! The pure parts: values in, values out.
+//! The pure parts: values in, values out. Each rule names the old file it was ported from (paths in the old
+//! repository); the cases a numbered fix comment guarded are properties in `src/tests.rs`.
+
+use crate::forms::{CheckpointPin, FilePin, Measure, RunState, Score};
+use crate::words;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::BlobHash;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The purposes of the ids this pack makes (declared once in `words.purposes`).
+pub const PURPOSE_SIDE: Purpose = Purpose::new("train.side");
+pub const PURPOSE_CHECKPOINT: Purpose = Purpose::new("train.checkpoint");
+pub const PURPOSE_SPEC: Purpose = Purpose::new("train.spec");
+pub const PURPOSE_RUN: Purpose = Purpose::new("train.run");
+
+/// The most rows one cut takes, and the most bytes of one line: ceilings that keep the process alive (rule 5 of
+/// the core's page for every pack), set high; no policy.
+pub const CUT_ROWS_MAX: usize = 1_000_000;
+pub const LINE_BYTES_MAX: usize = 1 << 20;
+/// The most files a checkpoint may pin, the same kind of ceiling.
+pub const CHECKPOINT_FILES_MAX: usize = 4_096;
+
+/// Why a row was left out of a cut.
+pub const LEFT_DUPLICATE: Name = Name::new("train.left.duplicate");
+pub const LEFT_NOT_SHOWN: Name = Name::new("train.left.not_shown");
+
+/// One row offered to a cut: the group it splits with (its source), its content as one line, and the name of the
+/// source's entry in `train.sources.others` when the row holds another person (`None`: the caller's own row, which
+/// has no switch, `CHOICE[own-data]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CutRow {
+    pub group: Vec<u8>,
+    pub line: Vec<u8>,
+    pub others: Option<String>,
+}
+
+/// One side of a cut: its lines (sorted by content hash, one per line), how many rows and groups.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Side {
+    pub bytes: Vec<u8>,
+    pub rows: u32,
+    pub groups: u32,
+}
+
+/// A cut: the two sides, the exact-hash overlaps between them, what was left out and why, and the entries of
+/// `train.sources.others` that let rows in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    pub training: Side,
+    pub held_out: Side,
+    pub exact_overlaps: u64,
+    pub left_out: BTreeMap<Name, u64>,
+    pub others_joined: Vec<String>,
+}
+
+/// The side of a group: held out when its id's first two bytes, read as a number below 1000, fall under the share.
+/// Made from the group alone, so the same rows give the same split in any order (ported from old
+/// `crates/oneiron/src/training_pack/export.rs`: the family decides the side, never the order of arrival).
+pub fn held_out(group: &[u8], held_out_permille: u16) -> bool {
+    let id = Id::of(PURPOSE_SIDE, &[group]).to_stored();
+    let n = u16::from_be_bytes([id[1], id[2]]) % 1000;
+    n < held_out_permille
+}
+
+/// One line of a part: the row's content with `\` and the line end escaped, so one row is one line.
+pub fn line_of(content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len());
+    for &b in content {
+        match b {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+/// Cuts a set (ported from old `training_pack/export.rs` `split_bytes` and `detector_corpus.rs`): the split groups
+/// rows by source so near-duplicates stay on one side; a row whose content hash already stands on its side is left
+/// out as a duplicate; content hashes on both sides are counted as exact overlaps; a row of another person enters
+/// only while its source's entry in `train.sources.others` is on (old FIX 10194: the owner's tick before the split,
+/// and the spec pins what was left out). Both sides must hold a row (old: "a training pack needs training and
+/// held-out rows in separate source families").
+pub fn cut(rows: &[CutRow], held_out_permille: u16, others_on: &BTreeSet<String>) -> Result<Cut, (Name, String)> {
+    if rows.len() > CUT_ROWS_MAX {
+        return Err((words::TOO_LARGE, format!("a cut takes at most {CUT_ROWS_MAX} rows")));
+    }
+    let mut cut = Cut::default();
+    let mut joined = BTreeSet::new();
+    // By side: content hash -> line, and the groups seen.
+    let mut sides: [(BTreeMap<[u8; 32], Vec<u8>>, BTreeSet<&[u8]>); 2] = Default::default();
+    for row in rows {
+        if row.line.len() > LINE_BYTES_MAX {
+            return Err((words::TOO_LARGE, format!("one row's content is at most {LINE_BYTES_MAX} bytes")));
+        }
+        if let Some(source) = &row.others {
+            if !others_on.contains(source) {
+                *cut.left_out.entry(words::SOURCE_OFF).or_default() += 1;
+                continue;
+            }
+            joined.insert(source.clone());
+        }
+        let side = &mut sides[held_out(&row.group, held_out_permille) as usize];
+        let hash = BlobHash::of(&row.line).0;
+        if side.0.contains_key(&hash) {
+            *cut.left_out.entry(LEFT_DUPLICATE).or_default() += 1;
+            continue;
+        }
+        side.0.insert(hash, line_of(&row.line));
+        side.1.insert(&row.group);
+    }
+    cut.exact_overlaps = sides[0].0.keys().filter(|hash| sides[1].0.contains_key(*hash)).count() as u64;
+    let part = |(lines, groups): &(BTreeMap<[u8; 32], Vec<u8>>, BTreeSet<&[u8]>)| Side {
+        bytes: lines.values().flat_map(|line| line.iter().copied().chain([b'\n'])).collect(),
+        rows: lines.len() as u32,
+        groups: groups.len() as u32,
+    };
+    cut.training = part(&sides[0]);
+    cut.held_out = part(&sides[1]);
+    cut.others_joined = joined.into_iter().collect();
+    if cut.training.rows == 0 || cut.held_out.rows == 0 {
+        return Err((words::SET_EMPTY, "a set needs training and held-out rows in separate sources".into()));
+    }
+    Ok(cut)
+}
+
+/// A checkpoint file's name (ported from old `training_pack/custody.rs` `file_name`): relative, plain segments, no
+/// control character, no back slash.
+pub fn file_name_plain(name: &str) -> bool {
+    !(name.is_empty()
+        || name.starts_with('/')
+        || name.contains('\\')
+        || name.chars().any(char::is_control)
+        || name.split('/').any(|part| matches!(part, "" | "." | "..")))
+}
+
+/// A weight shard (old: `CheckpointFileKind::Weights` must be `.safetensors`).
+pub fn is_weights(name: &str) -> bool {
+    name.ends_with(".safetensors")
+}
+
+/// A checkpoint as declared (ported from old `custody.rs` `keep_checkpoint` and `PinnedCheckpoint::verify`): every
+/// file plain and named once, at least one weight shard.
+pub fn checkpoint_well_formed(pin: &CheckpointPin) -> Result<(), String> {
+    if pin.files.is_empty() || pin.files.len() > CHECKPOINT_FILES_MAX {
+        return Err(format!("a checkpoint pins between 1 and {CHECKPOINT_FILES_MAX} files"));
+    }
+    let mut names = BTreeSet::new();
+    for file in &pin.files {
+        if !file_name_plain(&file.name) {
+            return Err(format!("checkpoint file name is not plain: {:?}", file.name));
+        }
+        if !names.insert(&file.name) {
+            return Err(format!("duplicate checkpoint file name: {:?}", file.name));
+        }
+    }
+    if !pin.files.iter().any(|file| is_weights(&file.name)) {
+        return Err("a checkpoint needs at least one safetensors weight shard".into());
+    }
+    Ok(())
+}
+
+/// The digest of a checkpoint: its model and every file's name, length and hash, sorted by name (old
+/// `PinnedCheckpoint::content_hash` pinned the complete load set the same way).
+pub fn checkpoint_digest(pin: &CheckpointPin) -> Id {
+    let mut files: Vec<&FilePin> = pin.files.iter().collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    let encoded: Vec<Vec<u8>> = files.iter().map(|f| postcard::to_allocvec(f).expect("a file pin encodes")).collect();
+    let mut parts: Vec<&[u8]> = vec![pin.model.as_bytes()];
+    parts.extend(encoded.iter().map(Vec::as_slice));
+    Id::of(PURPOSE_CHECKPOINT, &parts)
+}
+
+/// One returned file checked against its pin (old `custody.rs` `read_pin`: "content hash or length mismatch").
+pub fn file_matches(pin: &FilePin, bytes: &[u8]) -> bool {
+    bytes.len() as u64 == pin.bytes && BlobHash::of(bytes) == pin.hash
+}
+
+/// One probe as read from a checkpoint or its export: the hash of its tokens, its raw logits, its argmax.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeRead {
+    pub id: String,
+    pub tokens: [u8; 32],
+    pub logits: Vec<f64>,
+    pub argmax: u64,
+}
+
+/// How many probes of the export reproduce the checkpoint's (ported from old
+/// `crates/oneiron-server/src/ai_host/training_pack/parity.rs` `candle_parity`): the same tokens, every logit within
+/// the tolerance of a finite reference, the same argmax. A probe the export did not read is a mismatch; a
+/// tolerance that is not finite or below zero matches nothing.
+pub fn probes_matched(reference: &[ProbeRead], export: &[ProbeRead], tolerance: f64) -> u32 {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return 0;
+    }
+    reference
+        .iter()
+        .filter(|probe| {
+            export.iter().find(|read| read.id == probe.id).is_some_and(|read| {
+                read.tokens == probe.tokens
+                    && read.logits.len() == probe.logits.len()
+                    && probe.logits.iter().zip(&read.logits).all(|(r, a)| r.is_finite() && (a - r).abs() <= tolerance)
+                    && read.argmax == probe.argmax
+            })
+        })
+        .count() as u32
+}
+
+/// Every measure named and finite (intent #8773: a number that is not finite has no form and is refused).
+pub fn measures_finite(measures: &[Measure]) -> bool {
+    measures.iter().all(|m| !m.name.trim().is_empty() && m.value.is_finite())
+}
+
+/// A score counts only for the exact checkpoint and held-out part, with cases equal to the held-out rows and
+/// finite measures (ported from old `training_pack/promotion.rs` `validate_eval`).
+pub fn score_counts(score: &Score, checkpoint: Id, held_out: BlobHash, held_out_rows: u32) -> Result<(), Name> {
+    if score.checkpoint != checkpoint
+        || score.held_out != held_out
+        || score.cases != u64::from(held_out_rows)
+        || score.cases == 0
+        || score.result.is_empty()
+        || score.harness.trim().is_empty()
+    {
+        return Err(words::NOT_THIS_RESULT);
+    }
+    if !measures_finite(&score.result) || !measures_finite(&score.replaced) {
+        return Err(words::NOT_FINITE);
+    }
+    Ok(())
+}
+
+/// A paired trial of a question's head against the answerer it would replace (ported from old
+/// `training_pack/question_trials.rs` `QuestionTrialMeasure`): every number that can be unknown is an `Option`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trial {
+    pub cases: u64,
+    pub unknown_cases: u64,
+    pub quality_low: Option<f64>,
+    pub noise: Option<f64>,
+    pub head_cost: f64,
+    pub incumbent_cost: Option<f64>,
+    pub head_latency_ms: f64,
+    pub incumbent_latency_ms: f64,
+}
+
+/// The head wins: quality not worse within the noise, cost and time strictly lower, on a complete set of finite
+/// numbers with no unknown case (old `QuestionTrialMeasure::wins`, kept rule for rule).
+pub fn trial_wins(t: &Trial) -> bool {
+    let (Some(low), Some(noise), Some(incumbent_cost)) = (t.quality_low, t.noise, t.incumbent_cost) else {
+        return false;
+    };
+    [low, noise, incumbent_cost, t.head_cost, t.head_latency_ms, t.incumbent_latency_ms].iter().all(|v| v.is_finite())
+        && t.cases > 0
+        && t.unknown_cases == 0
+        && noise >= 0.0
+        && low >= -noise
+        && t.head_cost < incumbent_cost
+        && t.head_latency_ms < t.incumbent_latency_ms
+}
+
+/// A result may be bound (TRAIN-I5): a scored run with no overlap; against a score that did not pass only by the
+/// Owner's explicit choice. Overlap, a custody failure and every other state refuse whatever the choice.
+pub fn may_bind(state: &RunState, exact_overlaps: u64, against_the_score: bool) -> Result<(), Name> {
+    if exact_overlaps > 0 {
+        return Err(words::OVERLAP);
+    }
+    match state {
+        RunState::Scored { better: true } => Ok(()),
+        RunState::Scored { better: false } if against_the_score => Ok(()),
+        RunState::Scored { better: false } => Err(words::NOT_BETTER),
+        RunState::Overlap => Err(words::OVERLAP),
+        _ => Err(words::WRONG_STATE),
+    }
+}
+
+/// The state a run in "binding" settles to at the next read (`CHOICE[bind-two-commits]`): "bound" when the seat's
+/// key names this result, else "scored" (the nested set did not land, or another bind stands).
+pub fn settle_binding(seat_names_result: bool, passed: bool) -> RunState {
+    if seat_names_result { RunState::Bound } else { RunState::Scored { better: passed } }
+}
+
+/// What `train.unbind` puts back: the value the bind replaced, only while the seat still names this result; after
+/// someone changed the seat, nothing is set back.
+pub fn unbind_value(seat_now: &[String], offer: &str, replaced: &[String]) -> Option<Vec<String>> {
+    (seat_now.len() == 1 && seat_now[0] == offer).then(|| replaced.to_vec())
+}
+
+/// The offer name a bound result is served under, by the checkpoint's digest. // NAMES[local-inference]
+pub fn offer_of(checkpoint: Id) -> String {
+    format!("train/{}", checkpoint.to_hex())
+}

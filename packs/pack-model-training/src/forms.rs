@@ -173,6 +173,9 @@ pub struct RunRow {
     pub checkpoint: Option<Id>,
     /// The seat's value before a bind, put back by `train.unbind`.
     pub replaced: Option<Vec<String>>,
+    /// The records of the set's two parts (training, then held-out); a part an erase took is gone from Memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<Id>,
 }
 
 /// `train.read`'s answer.
