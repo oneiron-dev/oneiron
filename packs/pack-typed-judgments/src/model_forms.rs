@@ -1,6 +1,8 @@
 //! The forms of `model-routing` this pack calls (`model.score`, `model.generate`, `model.offers`), spelt again as its
-//! published names give them (`shared/names/model-routing.md`, commit 1d3de1fc): a pack's crate cannot name another
-//! pack's crate. Postcard, fields and variants in the published order. Only the forms the calls need.
+//! published names give them (its names at its commit 1d3e86e4: `CallAsked` ends in `voice`, `Part` in the variant
+//! `ImageMask`): a pack's crate cannot name another pack's crate. Postcard, fields and variants in the published
+//! order. Only the forms the calls need. `tests::the_forms_of_model_routing_are_spelt_byte_for_byte` compares one
+//! request and one answer with the published bytes, written out.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
@@ -65,6 +67,8 @@ pub enum Part {
     Audio { media_type: String, data: String },
     Vector { values: Vec<f32> },
     Score { index: u32, score: f32 },
+    /// In an Image call: the mask of the reference image before it.
+    ImageMask { media_type: String, image: ImageContent },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +93,8 @@ pub struct CallAsked {
     pub schema: Option<String>,
     pub deadline: Option<Moment>,
     pub nobody_waits: bool,
+    /// A Speak call's voice, by the provider's own name; none for every call of this pack.
+    pub voice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

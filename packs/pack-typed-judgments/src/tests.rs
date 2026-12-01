@@ -453,6 +453,57 @@ fn the_generating_rung_asks_the_person_question_last_and_its_chance_of_yes_is_th
     assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::AskUp)));
 }
 
+/// The guide's mistake 15: another pack's forms are spelt from its published names and compared byte for byte. The
+/// bytes here are written out by hand from the names of `model-routing` at its commit 1d3e86e4 (postcard, fields in
+/// the published order, variants numbered from 0): one request of each verb this pack calls, and one answer.
+#[test]
+fn the_forms_of_model_routing_are_spelt_byte_for_byte() {
+    use crate::model_forms::{Bind, CallAsked, CallKind, ImageContent, Message, OfferAble, OffersAsked, OffersShown, PaidBy, PassedOver, Role, Unable};
+    const ROLE: &[u8] = b"judge.rung.large";
+    // CallAsked: bind Role (variant 0) and its text; one message of role User (1) with one Text part (variant 0) "q"
+    // and no signature; no tools; no params; no schema; a deadline at moment 300 (varint AC 02); somebody waits; and,
+    // LAST, no voice.
+    let asked = CallAsked {
+        bind: Bind::Role("judge.rung.large".into()),
+        messages: vec![Message { role: Role::User, parts: vec![Part::Text { text: "q".into(), signature: None }] }],
+        tools: Vec::new(),
+        params: Default::default(),
+        schema: None,
+        deadline: Some(Moment(300)),
+        nobody_waits: false,
+        voice: None,
+    };
+    let published = [&[0x00, 0x10][..], ROLE, &[0x01, 0x01, 0x01, 0x00, 0x01, b'q', 0x00, 0x00, 0x00, 0x00, 0x01, 0xAC, 0x02, 0x00, 0x00]].concat();
+    assert_eq!(postcard::to_allocvec(&asked).unwrap(), published, "model.form.call_asked");
+    let score = crate::rung_read::score_request(Rung::Large, &question(AnswerContract::Noul), &[], 256, "{}", "judge.rung.large", Some(Moment(300))).expect("a request");
+    assert_eq!(postcard::to_allocvec(&score).unwrap().last(), Some(&0x00), "a score request ends in the voice, none");
+    // OffersAsked: the bind, then the kind Score (variant 4).
+    let offers = OffersAsked { bind: Bind::Role("judge.rung.large".into()), kind: CallKind::Score };
+    assert_eq!(postcard::to_allocvec(&offers).unwrap(), [&[0x00, 0x10][..], ROLE, &[0x04]].concat(), "model.form.offers_asked");
+    // CallAnswered: two parts, Score (variant 7) of index 1 at 0.5 (f32, little end first) and the ninth variant
+    // ImageMask (8) of "image/png" at a Url (variant 1) "u"; finish Stop (0); no usage; served by offer "o", model
+    // "m", on the device (0), nothing passed over, no cost, and the attempt's id as the core writes an id.
+    let attempt = Id::of(T, &[b"attempt"]);
+    let answered = CallAnswered {
+        parts: vec![Part::Score { index: 1, score: 0.5 }, Part::ImageMask { media_type: "image/png".into(), image: ImageContent::Url { url: "u".into() } }],
+        finish: Finish::Stop,
+        usage: None,
+        served: ServedBy { offer: "o".into(), model: "m".into(), locality: Locality::OnDevice, passed_over: vec![], cost: None, attempt },
+    };
+    let published = [&[0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x3F, 0x08, 0x09][..], b"image/png", &[0x01, 0x01, b'u', 0x00, 0x00, 0x01, b'o', 0x01, b'm', 0x00, 0x00, 0x00], &postcard::to_allocvec(&attempt).unwrap()].concat();
+    assert_eq!(postcard::to_allocvec(&answered).unwrap(), published, "model.form.call_answered");
+    assert_eq!(postcard::from_bytes::<CallAnswered>(&published).unwrap(), answered, "and the published bytes read back");
+    // OffersShown: the role "r"; one able offer "o" of model "m" at provider "p", a third party's (2), paid by a plan
+    // (1); one passed over, "x", for a failure (variant 7) of the class Timeout (3).
+    let shown = OffersShown {
+        role: "r".into(),
+        able: vec![OfferAble { offer: "o".into(), model: "m".into(), provider: "p".into(), locality: Locality::ThirdParty, paid: PaidBy::Plan }],
+        unable: vec![PassedOver { offer: "x".into(), why: Unable::Failed(crate::model_forms::FailureClass::Timeout) }],
+    };
+    let published = [0x01, b'r', 0x01, 0x01, b'o', 0x01, b'm', 0x01, b'p', 0x02, 0x01, 0x01, 0x01, b'x', 0x07, 0x03];
+    assert_eq!(postcard::to_allocvec(&shown).unwrap(), published, "model.form.offers_shown");
+}
+
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
     LabelledAnswer {
         question: "example.question.is_spam".into(),

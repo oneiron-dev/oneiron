@@ -82,6 +82,7 @@ pub fn generate_request(question: &DecisionQuestion, state: &str, role: &str, de
         schema: Some(schema.to_string()),
         deadline,
         nobody_waits: false,
+        voice: None,
     })
 }
 

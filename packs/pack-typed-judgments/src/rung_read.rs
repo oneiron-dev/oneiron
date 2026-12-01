@@ -94,6 +94,7 @@ pub fn score_request(rung: Rung, question: &DecisionQuestion, levels: &[String],
         schema: None,
         deadline,
         nobody_waits: false,
+        voice: None,
     })
 }
 

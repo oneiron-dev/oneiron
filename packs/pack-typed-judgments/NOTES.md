@@ -178,6 +178,11 @@ rule is `note::note`; the bounds of a review's notes belong to the callers' prom
 Read by its failure and abstention lines and its seat provider only: `decision_host/adapters.rs`. Not compared: the
 numbered fixes 12262, 1586, 1587 (`types.rs`) and 9526, 2181, 303 (`read.rs`).
 
+The forms of `model-routing` (`src/model_forms.rs`) follow its names at its commit 1d3e86e4: `CallAsked` ends in
+`voice` and `Part` in the variant `ImageMask`. `the_forms_of_model_routing_are_spelt_byte_for_byte` compares the
+request of each verb this pack calls and one answer with the published bytes, written out by hand from the names. The
+same test against that pack's own crate (a dev-dependency) waits until it is in the tree.
+
 NOT carried, found in `seat.rs` and waiting for a ruling: the old single-seat path (`decide_at_remote_seat`, a typed
 decision at the decision wire's or the precision seat alone, apart from the ladder) asked a SECOND, fresh measurement
 for a negative answer to an accept-type yes/no below the band's low end; a second answer that disagreed abstained, and
