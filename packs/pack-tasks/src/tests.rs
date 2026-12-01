@@ -349,3 +349,13 @@ fn the_guard_on_an_asks_text_matches_the_old_cases() {
     assert_eq!(BindingGeneration::meet(BindingGeneration::from_bindings([[1; 32], [2; 32]]), BindingGeneration::from_bindings([[2; 32], [3; 32]])).map(|met| met.bindings().to_vec()), Some(vec![[2; 32]]));
     assert_eq!(BindingGeneration::meet(BindingGeneration::from_bindings([[1; 32]]), None).map(|met| met.bindings().len()), Some(0), "one fact with no binding and one with some meet on none");
 }
+
+#[test]
+fn an_accept_that_proves_nothing_is_no_try_whatever_number_it_claims() {
+    // A fact that arrived from elsewhere names a try number 99 by one who was never assigned: it is skipped, so
+    // the next try follows the last try that counts and not this one.
+    let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None), accepted(13, CAL, 77, 99, None)];
+    let standing = fold(&facts, &BTreeSet::from([id(50)]), &FoldRules::default());
+    assert_eq!(standing.tries.iter().map(|holder| (holder.attempt, holder.number)).collect::<Vec<_>>(), [(id(50), 1)]);
+    assert_eq!(standing.holder, None, "the counting try is closed and the other never counted");
+}

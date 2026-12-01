@@ -178,9 +178,10 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// The try that an Accepted fact named last: the one a next try follows.
+    /// The last try whose Accepted fact COUNTS: the one a next try follows. A fact that proves nothing (an accept by
+    /// one who was never assigned, whatever number it claims) is not followed, so it cannot stand in a next try's way.
     pub fn last_try(&self) -> Option<(Id, u32)> {
-        self.facts.iter().filter_map(|seen| if let Fact::Accepted { attempt, number, .. } = &seen.fact { Some((*number, *attempt)) } else { None }).max().map(|(number, attempt)| (attempt, number))
+        self.standing.tries.last().map(|holder| (holder.attempt, holder.number))
     }
 
     /// The result that closes the task, with its text.
