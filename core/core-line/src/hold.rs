@@ -159,12 +159,16 @@ fn hold_within(
         return Err(Refusal::new(words::ZERO_AMOUNT, "a hold of nothing is not a hold"));
     }
     let id = request.held_for.hold_id();
-    if let Some(seen) = view.get(&hold_key(&id)) {
+    let hold_seen = view.get(&hold_key(&id));
+    if let Some(seen) = &hold_seen {
         let existing: HoldRow = seen.read().ok_or_else(|| unreadable("the hold of this act"))?;
-        if existing.line == request.line && existing.amount == request.amount && existing.held_for == request.held_for {
-            return Ok(HoldAnswer::Exists(existing.summary()));
+        // CHOICE[C75]: a hold that was given back holds nothing, so the act that runs again takes its hold again, under the same id and within the cap as it stands now; LN-6 counts the holds that are held, and that is still one.
+        if existing.stage != HoldStage::GivenBack {
+            if existing.line == request.line && existing.amount == request.amount && existing.held_for == request.held_for {
+                return Ok(HoldAnswer::Exists(existing.summary()));
+            }
+            return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
         }
-        return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act or try already has another hold (LN-6)"));
     }
     if let IssuerIs::Another(issuer) = issuer_is(line.issuer, here)? {
         return Ok(HoldAnswer::AskIssuer(IssuerRequest { issuer, generation: line.generation, hold: request.clone() }));
@@ -210,7 +214,7 @@ fn hold_within(
     let mut batch = Batch::new()
         .expect(line_key(&line.line), as_seen(Some(&line_seen)))
         .expect(count_key(&line.line, line.generation), as_seen(Some(&count_seen)))
-        .expect(hold_key(&id), Expected::Absent)
+        .expect(hold_key(&id), as_seen(hold_seen.as_ref()))
         .put(count_draft(&count, line.place))
         .put(hold_draft(&row, line.place));
     if let Some((work, seen)) = work_seen {
