@@ -1,0 +1,20 @@
+[package]
+name = "pack-git-bridge"
+description = "The git bridge: what a stock git peer reads and writes. This build holds the pure parts only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The two outside crates are the ones the old code used
+# for the same parsing and encoding: `serde_json` for the Git LFS batch API's JSON and `sha2` for the SHA-256 that
+# Git LFS names an object by (the old `LfsOid::digest`).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10.9"
