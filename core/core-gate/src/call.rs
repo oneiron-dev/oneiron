@@ -321,6 +321,9 @@ pub(crate) struct FromOuter {
     pub(crate) inside_own_work: bool,
     /// For a fill (need G1): the yes the outer act was judged with, cited beside the filler's own.
     pub(crate) allowed: Option<Allowed>,
+    /// For a fill: the readers of the outer act's audience, and those that act carried itself. They narrow the
+    /// filler's view as they narrowed the caller's, so its answer holds nothing the audience may not see.
+    pub(crate) readers: Vec<crate::view::Reader>,
 }
 
 /// Where in the life of the act a refusal comes, for the move it passes in `GATE_LIFE`.
@@ -637,7 +640,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
     let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
-    let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).collect();
+    let readers = power.holders.iter().map(|h| judge::scope_of(read, h, &power.role_table)).chain(f.from_outer.readers.iter().cloned()).collect();
     // TRIAL[gate-g6-2]: no notion stores the route a call that leaves would take (the world's choice of routes, seam 4), so the audience is bound with no route and `Route::check_all` never runs.
     let audience = judge::audience_and_route(read, &verb, &input, &power.role_table, None, &gate.public_places)?;
     let money = judge::money(read, &verb, &input, &f.actor, &power)?;
@@ -1029,7 +1032,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
             // route the act was judged on, the rows its view served so far, and the act as its commits name it.
             let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, allowed: judged.power.allowed.clone() };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), own_work, allowed: judged.power.allowed.clone(), readers: judged.audience.readers.iter().chain(&f.from_outer.readers).cloned().collect() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);

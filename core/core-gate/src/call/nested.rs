@@ -56,6 +56,8 @@ pub(crate) struct PortFacts<'g> {
     pub own_work: bool,
     /// The yes the act was judged with: a fill it starts cites these Grants beside the filler's own.
     pub allowed: core_grant::Allowed,
+    /// The readers of the act's audience and those it carried from further out: a fill's view is narrowed by them.
+    pub readers: Vec<crate::view::Reader>,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -152,7 +154,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()) };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), allowed: fills.as_ref().map(|_| self.header.allowed.clone()), readers: fills.as_ref().map(|_| self.header.readers.clone()).unwrap_or_default() };
         let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone() });
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why)) => InnerCall::DoneNotAtHand(why),
