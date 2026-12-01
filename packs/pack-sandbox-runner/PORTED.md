@@ -59,6 +59,12 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   and the reading of the attributes (files: the host's); the entry's name inside a reason (reasons are fixed text;
   the caller adds the name); a file's spool is opened by the caller after `EntryStep::SpoolFile` (the old code spooled
   before the conflict check; both refuse). NEW ceiling: a folder past 4096 bytes of path is not walked.
+- `container_run` | `AR/microvm/container.rs` 189-238 and 321-365 (95) | `container_guest(GuestBudget, relay_armed:
+  bool) -> Result<ContainerGuest, &str>`, `container_run_end(Result<GuestExit, ExchangeRefusal>, abandoned: bool,
+  output_failed: bool) -> ContainerRunEnd` (`Abandoned`, `Refused`, `Exited { exit, keep_proposals }`) | NOT KEPT: the
+  check that a run is armed and not yet consumed (state of the process: the port's instance, G23); starting the
+  container, its standard streams, the two copying threads and the watcher that holds it until its input closes and
+  ends an abandoned one (FIX 8013, 8674): the host entry of section 5; the manifest's pressure record (the host's).
 - `step_output` | `AR/wasmtime_runtime/mod.rs` 239-281 and 560-660 (144) | `HeldOutput::take(StepStream, &[u8]) ->
   Result<(), &str>`, `HeldOutput::into_deadline_outcome(&[&str]) -> Result<StepOutcome, &str>`,
   `HeldOutput::into_outcome(StepOutcome) -> Result<StepOutcome, &str>`, `step_deadline_observation(&[&str]) ->
@@ -82,8 +88,8 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   before boot, staging, custody), `AR/firecracker/config.rs` (file checks, artifact pins: hashing is the core's),
   `AR/firecracker/oci_session.rs`, `AR/firecracker/oci_mounts.rs`, `AR/firecracker/snapshot.rs` (files, processes,
   sockets): they wait for the host entry that starts a process (NEW line of section 5).
-- The fenced container: `AR/microvm/container.rs` whole (a process, threads and the watcher of FIX 8013 and 8674):
-  the same host entry.
+- The fenced container: the rest of `AR/microvm/container.rs` (a process, threads and the watcher of FIX 8013 and
+  8674): the same host entry.
 - The choice of fence: `SB/foreign.rs` (runs foreign code against a vault, an egress relay and credentials: the core
   and the broker, G25, G123).
 - What a foreign guest wrote: `SB/proposal/body.rs`, `spool.rs`, `spooled_edit.rs`, `body/text.rs`,
@@ -91,8 +97,9 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
 
 ## Numbers (on the builders' machine)
 
-- Lines of Rust: code 1,389 (doc comments included), tests 1,193, in 10 files. The old lines these modules stand
-  for: about 1,690.
+- Lines of Rust: code 1,490 (doc comments included), tests 1,280, in 11 files. The old lines these modules stand
+  for: about 1,785.
 - `cargo check -p pack-sandbox-runner`: 3.2 s cold (with `serde_json` and the contract below it).
-- `cargo test -p pack-sandbox-runner --lib`: 43 tests, 0.2 s to run.
+- `cargo check -p pack-sandbox-runner` after a one-line edit: 0.17 s; `cargo test -p pack-sandbox-runner` after one:
+  0.62 s (`tools/crate_seconds.sh`, median of 3). 47 unit tests.
 - Outside crate: `serde_json` (the guest protocol's encoding, as the old code had it), from the workspace.
