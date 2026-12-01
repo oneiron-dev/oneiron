@@ -26,7 +26,7 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::Axis;
 #[cfg(test)]
 use core_scope::ParentChain;
-use core_decls::setting::{SetBy, Sync, Value};
+use core_decls::setting::{ChangeSigner, SetBy, Sync, Value};
 use core_grant::{Giver, Reach};
 use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotStanding, SlotWrite, Source};
 pub use core_setting::MarkMove;
@@ -325,9 +325,11 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     }
     // Setting's own checks of the key, the place and the value's type are its row moves'; their batch
     // is the row write, kept only when the change is a row.
+    // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
+    let signer = if actor_is_owner(cx, facts) { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
     let row_write = match &value {
-        Some(v) => core_setting::set(view, keys, &key, place, v.clone())?,
-        None => core_setting::clear(view, keys, &key, place)?,
+        Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer)?,
+        None => core_setting::clear_as(view, keys, &key, place, signer)?,
     };
     // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
     let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
@@ -353,6 +355,9 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     // that names a risky key, and a normal key's under the power to set, by the same Grants as the act knew them).
     // TRIAL[join-change-list-1]: a machine's signed change is counted by its proofs (a move to the stricter on its own row, else a proposal) and is not listed here; the fold's views would add the entry where the projection moves a row.
     let batch = if cx.actor.as_person().is_some() { listed(relied_on)? } else { relied_on };
+    // The check the key's owning notion supplies, on the values the fold of this act will hand it: an act the fold
+    // would not count is refused here, before it is drafted and signed.
+    facts.folded.setting.check_next(&SlotId { key: key.clone(), place }, keys, value.as_ref(), signer)?;
     let seen = facts.folded.setting.heads(&SlotId { key: key.clone(), place });
     let write = match &value {
         Some(v) => SlotWrite::set(key, place, v, seen),
