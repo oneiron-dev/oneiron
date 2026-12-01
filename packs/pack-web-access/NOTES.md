@@ -47,10 +47,10 @@ the renderer as the old ladder went on after a transport error. The providers' r
 | --- | --- | --- | --- | --- |
 | PORT the ladder and the walk | `F/ladder.rs`, `F/context.rs`, `web_fetch.rs` | 989 | `src/body/ladder.rs`, the walk in `src/body/land.rs` | 270 |
 | PORT the plain read hop by hop | `F/rungs.rs`, with `web_acquisition/url.rs` | 263 (+140) | `src/address.rs` | 239 |
-| PORT the six providers | `S/providers/` | 796 | `src/providers.rs`, `src/body/search.rs` | 181 |
+| PORT the six providers | `S/providers/` | 796 | `src/providers.rs`, `src/body/search.rs` | 193 |
 | PORT landing a page | `crates/oneiron/src/memory/web_fetch.rs` | 300 | `src/body/land.rs` (land, keep) | 50 |
 | COPY decoding and extraction | `F/render.rs` | 558 | `src/render.rs` | 120 |
-| REWRITE the declaration, verbs, switch | `S/mod.rs`, `V/*`, `F/door.rs`, the verb wire | 674 | `src/lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 629 |
+| REWRITE the declaration, verbs, switch | `S/mod.rs`, `V/*`, `F/door.rs`, the verb wire | 674 | `src/lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 670 |
 | DROP the client and egress guard | `F/client.rs`, `F/egress.rs` | 653 | the hop rules and their properties | - |
 | DROP charging, usage, keys; restore | `S/charge.rs`, `S/keys.rs`, `V/usage.rs`, `V/tables.rs`, `V/archive_restore.rs` | 338 | the core's Line and custody | - |
 
