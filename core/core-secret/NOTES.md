@@ -1,8 +1,8 @@
 # core-secret: notes of the builder (notion 4, Secret)
 
 **The three numbers (second core wave, the crypto policy, 1 Dec 2026; `RUNS=3 JOBS=5 tools/crate_seconds.sh core-secret`, on the builders' host):**
-`cargo check -p core-secret` after a warm one-line edit **0.44 s**; `cargo test -p core-secret` **3.53 s**; lines of Rust **10,365**
-(`cargo check --workspace` after such an edit: 3.91 s. The tests now build `core-setting` too, for the policy's check in Setting's fold.)
+`cargo check -p core-secret` after a warm one-line edit **0.40 s**; `cargo test -p core-secret` **3.06 s**; lines of Rust **10,411**
+(`cargo check --workspace` after such an edit: 3.69 s. The tests now build `core-setting` too, for the policy's check in Setting's fold.)
 (`src/policy.rs` and `src/policy/tests.rs` are new). Before this run: 8,923 (key handles per record). Before that: 8,464 (the rule). Before the second core wave: 7,658. Before the core wave: 4,568.
 The second to sixth runs' changes are the parts "Core wave, second run" to "Core wave, sixth run".
 
