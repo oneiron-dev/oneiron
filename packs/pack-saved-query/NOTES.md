@@ -52,7 +52,8 @@ that worked it out; the change travels.
 
 The four every pack owes: `installed_and_used_with_no_step_by_hand_and_the_armed_sweep_fires_as_the_packs_own_act`,
 `close_reopen_and_tick_give_the_same_result_once`, `a_second_reader_without_the_power_or_in_another_place_does_not_see_the_query`,
-`an_erase_reaches_everything_with_the_body_switched_off`. The watch: `a_watch_on_one_row_says_it_changed_...`.
+`an_erase_reaches_everything_with_the_body_switched_off`. The watch: `a_watch_on_one_row_says_it_changed_...`. Pause, resume (each the other's undo), read and health:
+`a_pause_stops_evaluation_and_a_resume_undoes_it_...`.
 
 ## The table of old lines (paths in the old repository, `S/` = `crates/oneiron/src/saved_query/`)
 

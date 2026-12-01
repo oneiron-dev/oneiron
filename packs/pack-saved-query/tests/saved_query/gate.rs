@@ -172,3 +172,22 @@ fn a_watch_on_one_row_says_it_changed_once_the_row_is_written_again_and_a_clear_
     let _: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_CLEAR, &pack_saved_query::forms::WatchArgs { row });
     assert!(list(&mut vault).is_empty());
 }
+
+#[test]
+fn a_pause_stops_evaluation_and_a_resume_undoes_it_and_read_and_health_answer_the_query_as_it_stands() {
+    use pack_saved_query::forms::{Health, QueryState, QueryView};
+    let mut vault = opened();
+    person(&mut vault, "p0", "Berlin");
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    let paused: StateAnswer = owner(&mut vault, verbs::PAUSE, &QueryRef { query });
+    assert_eq!(paused.state, QueryState::Paused);
+    let answer = vault.owner_answer(verbs::EVALUATE, &pack_saved_query::forms::EvaluateArgs { query, version: 0, entity: None, after: None }, home());
+    assert_eq!(word_of(answer), words::NOT_ACTIVE.as_str(), "a paused query is not evaluated");
+    let resumed: StateAnswer = owner(&mut vault, verbs::RESUME, &QueryRef { query });
+    assert_eq!((resumed.state, resumed.version), (QueryState::Active, 1), "the resume undoes the pause, the version stands");
+    assert_eq!(sweep(&mut vault, query).entered, 1);
+    let read: QueryView = owner(&mut vault, verbs::READ, &QueryRef { query });
+    assert_eq!((read.query, read.filter.as_str(), read.state), (query, IN_BERLIN, QueryState::Active));
+    let health: Health = owner(&mut vault, verbs::HEALTH, &QueryRef { query });
+    assert_eq!((health.verdicts, health.members, health.changes), (1, 1, 1));
+}
