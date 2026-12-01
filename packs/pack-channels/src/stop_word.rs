@@ -40,12 +40,13 @@ pub fn after_leading_mention(text: &str) -> Option<(&str, &str)> {
     (!account.is_empty() && account.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some((account, rest))
 }
 
-/// The whole rule for the words of one message that came in: they are a stop word, or they are one after the reply
-/// prefixes of a subject are cut.
+/// The whole rule for one message that came in: its own words are a stop word and nothing else, or, for a
+/// message that has a subject (a mail), its subject is one after its reply prefixes are cut. The prefixes are cut
+/// off a SUBJECT only: a chat message `Re: STOP` is no stop.
 /// Old `stop_reply.rs`, `message_is_stop_reply` (the text and the subject rule; the provider's own evidence is the
 /// platform pack's).
-pub fn message_is_a_stop(text: &str, stop_words: &[String]) -> bool {
-    is_stop_word(text, stop_words) || is_stop_word(&without_reply_prefixes(text), stop_words)
+pub fn message_is_a_stop(text: &str, subject: Option<&str>, stop_words: &[String]) -> bool {
+    is_stop_word(text, stop_words) || subject.is_some_and(|subject| is_stop_word(&without_reply_prefixes(subject), stop_words))
 }
 
 #[cfg(test)]
@@ -65,7 +66,7 @@ mod tests {
         let words = old_words();
         for text in ["STOP", " stop\n", "Ｓｔｏｐ", "unsubscribe", "配信停止", "\t停止 "] {
             assert!(is_stop_word(text, &words), "{text:?}");
-            assert!(message_is_a_stop(text, &words), "{text:?}");
+            assert!(message_is_a_stop(text, None, &words), "{text:?}");
         }
         for text in ["please stop", "STOP!", "", "stopp", "s t o p"] {
             assert!(!is_stop_word(text, &words), "{text:?}");
@@ -82,10 +83,16 @@ mod tests {
         assert_eq!(without_reply_prefixes("RE:fw:  FWD: stop "), "stop ");
         assert_eq!(without_reply_prefixes("Ｒｅ: STOP"), "STOP", "the fold comes before the cut");
         assert_eq!(without_reply_prefixes("Reply: STOP"), "Reply: STOP");
-        assert!(message_is_a_stop("Re: Fwd: STOP", &words));
-        assert!(message_is_a_stop("re: 配信停止", &words));
-        assert!(!message_is_a_stop("Re:", &words));
-        assert!(!message_is_a_stop("Re: please STOP sending", &words));
+        assert!(message_is_a_stop("see the subject", Some("Re: Fwd: STOP"), &words));
+        assert!(message_is_a_stop("", Some("re: 配信停止"), &words));
+        assert!(!message_is_a_stop("", Some("Re:"), &words));
+        assert!(!message_is_a_stop("", Some("Re: please STOP sending"), &words));
+        // The old rule the first port widened: the prefixes are cut off a subject only. A chat message that
+        // reads `Re: STOP` is no stop; the same words as a mail's subject are; a stop word as the message's own
+        // words is one with or without a subject.
+        assert!(!message_is_a_stop("Re: STOP", None, &words), "a chat message with a reply prefix is no stop");
+        assert!(!message_is_a_stop("Re: STOP", Some("our meeting"), &words), "nor are a mail's own words with a prefix");
+        assert!(message_is_a_stop("STOP", Some("our meeting"), &words));
     }
 
     /// A leading mention names one account of ASCII letters and digits and hands back the rest; anything else

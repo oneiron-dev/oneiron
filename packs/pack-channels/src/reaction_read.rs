@@ -116,7 +116,9 @@ fn place_of_cursor(cursor: &str) -> Result<(u64, Vec<u8>, u8), BadCursor> {
 }
 
 /// What is new for `me`: the signals strictly after `after`, in feed order (by moment, then by entry, a put
-/// before its take-back), never one `me` made (FIX 15412), with the cursor of the last one given. A cursor that
+/// before its take-back), never one `me` made, with the cursor of the last one given. (The old FIX 15412 also
+/// guards an imported message, which names who its source says spoke and is not the reader's own turn: that is the
+/// rule of whoever picks the reader's own turns, the body that hands the signals in.) A cursor that
 /// is no signal cursor is refused (FIX 1435). The caller hands in only signals of turns the reader may read, so
 /// a cursor never names a signal the reader was not shown.
 /// Old `reaction/signal.rs`, `ReactionSignalPaging::checked`, `page` and `page_reaction_signals`.

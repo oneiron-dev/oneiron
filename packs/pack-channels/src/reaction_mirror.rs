@@ -14,6 +14,8 @@ pub struct MirroredReaction {
     /// The platform's own id of the add: an add carries its own, a removal names the add it removes.
     pub reaction_id: String,
     pub taken_back: bool,
+    /// The platform's own time of the fact (`EventIn::at`).
+    pub occurred_at: Moment,
 }
 
 /// What a mirrored fact asks of the entries on its turn.
@@ -63,8 +65,13 @@ pub fn mirror_move(entries: &[ReactionEntry], sent_from_here: &[String], fact: &
         // An echo of an add binds to the entry that stands: nothing is written.
         (false, true) => Ok(MirrorMove::Known),
         // A replayed add of a known id writes nothing; a new id is a new entry of the chain (a re-add carries a
-        // new id). A put on a live chain supersedes its newest put, as the old retract-then-write did.
-        (false, false) => Ok(if last_named.is_some() { MirrorMove::Known } else { MirrorMove::Put }),
+        // new id). A put on a live chain supersedes its newest put, as the old retract-then-write did. A platform
+        // holds one add per reactor and mark, so an add OLDER than the chain's live put is stale and writes
+        // nothing (old `ProviderAdd`: `*occurred_at < live.value.occurred_at`).
+        (false, false) => {
+            let stale = is_live(&chain) && chain.last().is_some_and(|live| fact.occurred_at < live.occurred_at);
+            Ok(if last_named.is_some() || stale { MirrorMove::Known } else { MirrorMove::Put })
+        }
         // A removal on the platform of a reaction sent from here takes the chain back while it stands, once.
         (true, true) => Ok(match last_named {
             Some(_) => MirrorMove::Known,
@@ -79,21 +86,6 @@ pub fn mirror_move(entries: &[ReactionEntry], sent_from_here: &[String], fact: &
             Some(_) => Ok(MirrorMove::Known),
         },
     }
-}
-
-/// [`mirror_move`] with the platform's own time of an add, which keeps one more rule of the old file: a platform
-/// holds one add per reactor and mark, so an add OLDER than the chain's live put is stale and writes nothing.
-/// Beside the committed signature because [`MirroredReaction`] carries no time.
-/// Old `reaction/mirror.rs`, `ProviderAdd`: `*occurred_at < live.value.occurred_at`.
-pub fn mirror_move_at(entries: &[ReactionEntry], sent_from_here: &[String], fact: &MirroredReaction, occurred_at: Moment) -> Result<MirrorMove, MirrorFault> {
-    let verdict = mirror_move(entries, sent_from_here, fact)?;
-    if verdict == MirrorMove::Put {
-        let chain = chain_of(entries, &fact.by, &fact.mark);
-        if is_live(&chain) && chain.last().is_some_and(|live| occurred_at < live.occurred_at) {
-            return Ok(MirrorMove::Known);
-        }
-    }
-    Ok(verdict)
 }
 
 #[cfg(test)]
@@ -118,8 +110,13 @@ mod tests {
         }
     }
 
+    /// A fact dated later than every entry of the tests, so that only the tests of a stale add meet that rule.
     fn fact(by: &str, mark: &str, id: &str, taken_back: bool) -> MirroredReaction {
-        MirroredReaction { by: reactor(by), mark: mark.to_owned(), reaction_id: id.to_owned(), taken_back }
+        fact_at(by, mark, id, taken_back, u64::MAX)
+    }
+
+    fn fact_at(by: &str, mark: &str, id: &str, taken_back: bool, at: u64) -> MirroredReaction {
+        MirroredReaction { by: reactor(by), mark: mark.to_owned(), reaction_id: id.to_owned(), taken_back, occurred_at: Moment(at) }
     }
 
     /// An add lands once by its id; a re-add with a new id is a new entry; a removal takes back the add its id
@@ -167,9 +164,9 @@ mod tests {
     #[test]
     fn an_add_older_than_the_live_put_is_stale() {
         let entries = [entry("a", "👍", true, Some("x1"), 100)];
-        assert_eq!(mirror_move_at(&entries, &[], &fact("a", "👍", "x0", false), Moment(99)), Ok(MirrorMove::Known));
-        assert_eq!(mirror_move_at(&entries, &[], &fact("a", "👍", "x2", false), Moment(100)), Ok(MirrorMove::Put));
-        assert_eq!(mirror_move_at(&[], &[], &fact("a", "👍", "x2", false), Moment(0)), Ok(MirrorMove::Put));
+        assert_eq!(mirror_move(&entries, &[], &fact_at("a", "👍", "x0", false, 99)), Ok(MirrorMove::Known));
+        assert_eq!(mirror_move(&entries, &[], &fact_at("a", "👍", "x2", false, 100)), Ok(MirrorMove::Put));
+        assert_eq!(mirror_move(&[], &[], &fact_at("a", "👍", "x2", false, 0)), Ok(MirrorMove::Put));
     }
 
     proptest! {
