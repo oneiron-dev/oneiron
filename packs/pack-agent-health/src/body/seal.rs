@@ -80,9 +80,12 @@ impl HealthBody {
         let origin = [b"health.seal/".as_slice(), &id_part(agent), b"/", &id_part(args.try_id)].concat();
         let new = NewRecord { place: cx.place, text, fields: Default::default(), source, level: level::PRIVATE, written_from: Vec::new(), origin };
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::SEAL).expect("the seal is declared");
-        let (RecordId(seal), batch) = core.memory().put_record(view, kind, &WriteContext { writer, at: cx.at }, new)?;
+        // Memory refuses a second record of one origin (`memory.row_exists`): said here in the pack's own word.
+        let (RecordId(seal), batch) = core.memory().put_record(view, kind, &WriteContext { writer, at: cx.at }, new).map_err(|refusal| {
+            if refusal.word.as_str() == "memory.row_exists" { already_sealed() } else { refusal }
+        })?;
         if view.get(&record_key(RecordId(seal))).is_some() || view.get(&check_key(seal)).is_some() {
-            return Err(Refusal::new(words::ALREADY_SEALED, "this agent sealed this try already: a seal is written once"));
+            return Err(already_sealed());
         }
         let row = CheckRow {
             agent,
@@ -172,11 +175,11 @@ impl HealthBody {
     }
 }
 
-/// Every check row inside the call's place, as the view gives them.
+/// Every check row inside the call's place, as the view gives them; the pack's own job (at the vault) walks them all.
 fn check_rows(cx: &ActContext, view: &dyn View) -> Vec<(RowKey, Row, CheckRow)> {
     view.scan(&kinds::TABLE_CHECK, b"")
         .into_iter()
-        .filter(|(_, row)| row.kind == kinds::CHECK && row.place.is_inside(&cx.place))
+        .filter(|(_, row)| row.kind == kinds::CHECK && super::in_reach(cx, row))
         .filter_map(|(key, row)| Some((RowKey::new(kinds::TABLE_CHECK, key), row.clone(), row.read_in_form::<CheckRow>().ok()?)))
         .collect()
 }
@@ -185,6 +188,10 @@ fn check_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Row, Chec
     let row = view.get(key).filter(|row| row.kind == kinds::CHECK && row.place.is_inside(&cx.place)).ok_or_else(no_such_check)?;
     let check = row.read_in_form::<CheckRow>().map_err(|_| no_such_check())?;
     Ok((row, check))
+}
+
+fn already_sealed() -> Refusal {
+    Refusal::new(words::ALREADY_SEALED, "this agent sealed this try already: a seal is written once")
 }
 
 fn no_such_check() -> Refusal {

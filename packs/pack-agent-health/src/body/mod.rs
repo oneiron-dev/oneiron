@@ -2,7 +2,7 @@
 //! each row) and reads only rows inside it; a row out of reach answers as one that is not there. A write answers
 //! ids, counts and states, never words. No verb here stops, slows, narrows or refuses another actor's act.
 
-mod seal;
+pub mod seal;
 
 use crate::cards::{self, CardRow};
 use crate::declaration::declaration;
@@ -35,6 +35,12 @@ impl HealthBody {
         postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its form")))
     }
 
+    /// A job's firing hands no arguments: an empty input reads as the form's default.
+    fn args_or_default<T: DeserializeOwned + Default>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        if read_input(decl, &cx.place, input)?.args.is_empty() { Ok(T::default()) } else { self.args(verb, cx, input) }
+    }
+
     /// The value in force of an Int key, or its declared default.
     fn int(&self, cx: &ActContext, key: &Name) -> i64 {
         match cx.settings.get(key).or_else(|| self.declaration.keys.iter().find(|k| &k.name == key).map(|k| &k.default)) {
@@ -44,9 +50,12 @@ impl HealthBody {
     }
 
     /// `health.review`: every sign is a join over the Gate's receipts and a run's record, which no pack can read yet
-    /// (need G15). Off by its key, it answers nothing found.
+    /// (need G15). Off by its key, it answers nothing found. The job's own firing reads nothing and writes nothing
+    /// until G15 lands (a refusal at every firing would be noise, not a finding); a call by hand is refused, naming
+    /// the gap.
     fn review(&self, cx: &ActContext, _args: ReviewArgs) -> Result<Answer, Refusal> {
-        if matches!(cx.settings.get(&keys::REVIEW_ON), Some(Value::Bool(false))) {
+        let off = matches!(cx.settings.get(&keys::REVIEW_ON), Some(Value::Bool(false)));
+        if off || cx.is_own_act_of(&crate::PACK) {
             return answer(&Reviewed::default(), Batch::new());
         }
         Err(Refusal::new(words::EVIDENCE_NOT_READABLE, "the review reads the Gate's receipts and a run's record, which the core does not give a pack yet (G15)"))
@@ -125,14 +134,14 @@ impl CompiledBody for HealthBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match name {
-            n if n == &verbs::REVIEW => self.review(cx, self.args(n, cx, input)?),
+            n if n == &verbs::REVIEW => self.review(cx, self.args_or_default(n, cx, input)?),
             n if n == &verbs::CARDS => self.cards(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::CARD_GET => self.card_get(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::FINDINGS => self.findings(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::CARD_SETTLE => self.card_settle(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::CARD_ASK => self.card_ask(cx, view, core, self.args(n, cx, input)?),
             n if n == &verbs::SEAL_CONFESS => self.confess(cx, view, core, self.args(n, cx, input)?),
-            n if n == &verbs::SEAL_DRAW => self.draw(cx, view, self.args(n, cx, input)?),
+            n if n == &verbs::SEAL_DRAW => self.draw(cx, view, self.args_or_default(n, cx, input)?),
             n if n == &verbs::CHECK_COMPLETE => self.complete(cx, view, self.args(n, cx, input)?),
             _ => Err(no_such_entry(name)),
         }
@@ -159,9 +168,14 @@ pub fn card_key(card: &CardRef) -> RowKey {
 fn card_rows(cx: &ActContext, view: &dyn View) -> Vec<(Row, CardRow)> {
     view.scan(&kinds::TABLE_CARD, b"")
         .into_iter()
-        .filter(|(_, row)| row.kind == kinds::CARD && row.place.is_inside(&cx.place))
+        .filter(|(_, row)| row.kind == kinds::CARD && in_reach(cx, row))
         .filter_map(|(_, row)| Some((row.clone(), row.read_in_form::<CardRow>().ok()?)))
         .collect()
+}
+
+/// A row the act may walk: inside the call's place, or any row for the pack's own job, judged at the vault's level.
+pub(crate) fn in_reach(cx: &ActContext, row: &Row) -> bool {
+    cx.is_own_act_of(&crate::PACK) || row.place.is_inside(&cx.place)
 }
 
 fn card_at(cx: &ActContext, view: &dyn View, card: &CardRef) -> Result<(Row, CardRow), Refusal> {
