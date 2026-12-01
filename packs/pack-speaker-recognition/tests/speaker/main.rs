@@ -77,7 +77,7 @@ fn roster_of(session: Id, coverage: Coverage, segments: Vec<SegmentHeard>, depar
 }
 
 fn heard(segment: &str, key: &str, start: u64, angle: f32) -> SegmentHeard {
-    SegmentHeard { segment_id: segment.into(), label: "diarized".into(), speaker_key: key.into(), start_ms: start, end_ms: start + 900, vector: voice(angle) }
+    SegmentHeard { segment_id: segment.into(), speaker_key: key.into(), start_ms: start, end_ms: start + 900, vector: voice(angle) }
 }
 
 fn matching(segments: Vec<SegmentHeard>) -> MatchArgs {
@@ -137,15 +137,13 @@ fn after_enrolment_match_names_the_subject_at_or_above_known_and_unknown_below_n
     assert_ne!(unknown[0], unknown[1], "the far voice is not linked to them (cos 1.1 = 0.45)");
     // No score: the answer's form (`SegmentTold`) and the roster's (`SegmentKept`) hold ids, spans and how a
     // speaker was told, and no number of a comparison. The roster's put tells the segments itself, as the match
-    // did, and keeps neither the caller's label nor a vector.
+    // did, and keeps no vector; a caller hands in no label and no word of how a speaker was told.
     let kept: RosterPut = vault.owner(verbs::ROSTER_PUT, &roster_of(Id::of(TEST, &[b"session"]), Coverage::WholeRecording, segments, &[]), place());
     assert_eq!((kept.revision, kept.speakers), (1, 4));
     let roster = the_roster(&mut vault);
     let as_matched: Vec<(&str, &ToldBy)> = matched.segments.iter().map(|s| (s.segment_id.as_str(), &s.told)).collect();
     let as_kept: Vec<(&str, &ToldBy)> = roster.segments.iter().map(|s| (s.segment_id.as_str(), &s.told)).collect();
     assert_eq!(as_kept, as_matched, "the roster keeps what the telling answered");
-    assert!(vault.tables_holding(b"diarized").is_empty(), "the caller's label is in no stored row");
-    vault.reopen();
     // The known threshold is the Setting's: at 0.700 the voice at 0.697 is unknown.
     done(vault.set(None, keys::MATCH_KNOWN, Value::Int(700)), &SET);
     let stricter: Matched = vault.owner(verbs::MATCH, &matching(vec![heard("s1", "near", 0, 0.8)]), place());

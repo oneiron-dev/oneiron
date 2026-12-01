@@ -118,8 +118,8 @@ pub fn admit_segments(segments: &[SegmentHeard], dimension: usize) -> Result<Vec
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut admitted = Vec::with_capacity(segments.len());
     for segment in segments {
-        if segment.segment_id.trim().is_empty() || segment.segment_id.len() > MAX_SESSION_KEY_BYTES || segment.label.len() > MAX_SESSION_KEY_BYTES {
-            return Err(VectorError::Invalid("a segment id is empty, or an id or a label is over 128 bytes"));
+        if segment.segment_id.trim().is_empty() || segment.segment_id.len() > MAX_SESSION_KEY_BYTES {
+            return Err(VectorError::Invalid("a segment id is empty or over 128 bytes"));
         }
         if !session_key_holds(&segment.speaker_key) {
             return Err(VectorError::Invalid("a speaker key must be non-empty, trimmed and at most 128 bytes"));

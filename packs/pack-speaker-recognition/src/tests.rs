@@ -42,7 +42,7 @@ fn enrol_args(vectors: &[(&str, &str, Vec<f32>)]) -> EnrollArgs {
 }
 
 fn heard(segment: &str, key: &str, start: u64, vector: Vec<f32>) -> SegmentHeard {
-    SegmentHeard { segment_id: segment.into(), label: "d".into(), speaker_key: key.into(), start_ms: start, end_ms: start + 10, vector }
+    SegmentHeard { segment_id: segment.into(), speaker_key: key.into(), start_ms: start, end_ms: start + 10, vector }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 # pack-speaker-recognition: notes after the mend run of the second reading
 
 Check after a one-line edit: 0.43 to 0.56 s (three runs). Tests, built and run after a one-line edit: 3.0 s (30 tests: 16 of the pure parts, 14 through the base
-host). Lines of Rust: 2,258, of which 714 are tests (1,544 of code; the first build had 1,401 of code and 512 of tests).
+host). Lines of Rust: 2,255, of which 716 are tests (1,539 of code; the first build had 1,401 of code and 512 of tests).
 Measured on the builders' machine while other builds ran (load 49).
 
 ## The gate (the brief's section 6), sentence by sentence
@@ -45,7 +45,7 @@ nor deleted from there (`a_print_that_sits_at_another_place_is_not_replaced_from
 | An attendee's first entry, "who is this?" | REWRITE | `attendee_entry.rs` 288, `attendee_late_ask.rs` 179 | `roster.rs` entries 15 | PART: the first entry is a field of the roster row; the question is `voice`'s ask |
 | The index of speakers' entries by container | DROP | `speaker_entry_index.rs` 167 | `body.rs` `speaker.roster.entered` 20 | DONE: a read verb answered from the roster rows, cut to the call's place |
 
-About 4,500 old lines stand behind 1,544 new ones.
+About 4,500 old lines stand behind 1,539 new ones.
 
 ## Choices and readings (`id | kind | weight | one line`)
 
@@ -59,7 +59,7 @@ spkr-7 | SILENT | medium | Old fix 10215 (a print sits in the world its sources 
 spkr-8 | DOCS-DIFFER | light | `speaker.enroll` is declared `Undo::OneWay`: an enrolment replaces the subject's print whole and no verb brings the replaced print back. A first print is taken away again by `speaker.forget` (the caller's own) or `speaker.forget.other` (another subject's); no one verb undoes both cases, so none is named.
 spkr-9 | SILENT | light | `speaker.roster.put` takes the heard vectors and tells them itself, with the same routine as `speaker.match`, in the act that keeps the roster (old `vault.rs` computed the evidence and wrote the roster in one act). How a speaker was told is never the caller's word; the word `speaker.print_changed` is gone with the case it refused. An earlier segment stays only while the print it was told by is a candidate now (that subject, that enrolment's generation, this space and purpose, inside its keeping time). The invitees are the caller's list, as in a match: an invitee named by elimination is named from that list.
 spkr-10 | SILENT | light | The owner's departure of one speaker (old fix 1522) is `depart` on the roster's put: every earlier segment of the speaker keys named leaves and the revision moves; a session with no roster, or a speaker it holds no segment of, departs no one and nothing is written; a later run that hears the speaker places them again.
-spkr-11 | SILENT | light | Labels: the answer of a match labels a matched speaker by the subject's id, an invitee by theirs, an unknown one `unknown speaker N` (old: `anonymous speaker N`, cluster `residual.N`; now `unknown.N`). A roster keeps no label and no free text: ids, spans and how each speaker was told.
+spkr-11 | SILENT | light | Labels: the answer of a match labels a matched speaker by the subject's id, an invitee by theirs, an unknown one `unknown speaker N` (old: `anonymous speaker N`, cluster `residual.N`; now `unknown.N`). A caller hands in no label (`SegmentHeard` has none any more: no code read it), and a roster keeps no label and no free text: ids, spans and how each speaker was told.
 spkr-13 | CROSS-NOTION | heavy | `speaker.forget`, `speaker.forget.other` and `speaker.expire` DELETE a print; on a vault with two machines a deleted row comes back from the other machine at the next exchange (only an erase travels). Every "the print is gone" of the gate is proved on one machine and NOT PASSED on two until the core's delete travels (the table above says so sentence by sentence). Nothing is built around it.
 spkr-12 | SILENT | light | Ruling (e) of the brief (a roster made from a transcript the engine could not read is sealed) is not built: the roster names no source row yet.
 spkr-14 | SILENT | medium | `// CHOICE[SPKR-6]`: whether a written release is asked for a third party's voice is the Setting `speaker.enroll.release_asked` at the place (default on: today's rule), never the call's input. A release counts only when it names this subject and this enrolment (`print::enrolment_id`: the subject, the purpose, the space, every sample's id and source hash), a document and a signing moment; one that does not is not kept on the print. The jurisdiction a call names is kept as a record and decides nothing. The key is built NORMAL (the brief marks one key risky); one line for the lead to confirm the mark. The pack cannot open a document: the reference is the enroller's statement, on record.

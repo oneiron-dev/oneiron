@@ -136,7 +136,6 @@ pub struct Enrolled {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SegmentHeard {
     pub segment_id: String,
-    pub label: String,
     /// The capture's key for one physical speaker in the session: the same for every segment of that speaker.
     pub speaker_key: String,
     pub start_ms: u64,
