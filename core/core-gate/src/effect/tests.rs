@@ -559,6 +559,8 @@ fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
     assert_eq!(work.executor().map(|e| e.fence), Some(2), "taken again under the next fence before the send");
 }
 
+/// GA29: a send whose outcome is unknown and that the Owner leaves is closed as NOT CONFIRMED, never
+/// as not delivered, and its hold stays held.
 #[test]
 fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
     let script = Script::new();
@@ -595,6 +597,8 @@ fn ga_10_on_a_copy_that_has_not_joined_nothing_is_sent() {
     assert_eq!((script.sends(), script.look_ups()), (0, 0));
 }
 
+/// GA29 (with RN-13): a pending send stops when its try is no longer this machine's to run; the
+/// intent is left as written, so nothing is said about a delivery nobody saw.
 #[test]
 fn rn_13_an_intent_whose_work_another_machine_executes_is_not_sent_here() {
     let script = Script::new();
@@ -631,6 +635,9 @@ fn a_port_not_filled_here_is_reported_once_and_the_intent_is_left_as_it_is() {
     assert_eq!(intent(&g, key("act", 0)).state, IntentState::IntentWritten);
 }
 
+/// GA28: a send leaves only under what is allowed now for the payload it actually carries and the
+/// route it actually takes: a route that may not carry a row the act was served is refused before
+/// the port is called.
 #[test]
 fn a_route_that_may_not_carry_a_row_the_act_was_served_refuses_before_the_send() {
     let script = Script::new();
@@ -700,6 +707,8 @@ fn a_secret_is_placed_only_at_the_send_and_stripped_from_the_answer_before_it_is
     assert_eq!(script.sends(), 1);
 }
 
+/// GA28, for a secret: the value is placed only under a binding that is the value's own; any other
+/// binding is refused before the send.
 #[test]
 fn a_secret_named_under_a_binding_that_is_not_the_values_is_refused_before_the_send() {
     let script = Script::new();
