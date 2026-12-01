@@ -3,7 +3,7 @@
 //! the path between them.
 
 use crate::{Machine, Vault};
-use core_gate::core_body::part_b::machine::ShowLinkArgs;
+use core_gate::core_body::part_b::machine::{REDEEM, SHOW_LINK, ShowLinkArgs};
 use core_gate::types::CallAnswer;
 use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
@@ -11,7 +11,6 @@ use core_machine::{MachineClass, MachineId};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::Place;
-use core_people::{PersonId, PersonKind};
 use core_replica::path::MemoryPort;
 use host_node::outside::SharedPath;
 use serde::Serialize;
@@ -22,17 +21,19 @@ impl Vault {
     /// This vault is closed and opened again on a path in memory that the two hosts share; the copies are
     /// exchanged until they rest ([`Vault::exchange_with`]). The second machine holds no Grant but the one the
     /// pairing gives it: a power a test wants it to hold is given by the Owner ([`Vault::give`] to
-    /// [`Vault::this_machine`]) and carried over by one more exchange.
+    /// [`Vault::this_machine`]) and carried over by one more exchange. One vault of a test pairs ONE second
+    /// machine: a second pairing would take the first pair's path away and number two machines alike.
     pub fn pair_a_second_machine(&mut self) -> Vault {
+        assert!(!self.paired && !self.joining, "the first machine of a test pairs one second machine, once");
+        self.paired = true;
         self.path = SharedPath::new(MemoryPort::new());
         self.reopen();
         let mut second = Vault::on(Machine::beside(&self.machine), self.build.clone(), true, self.path.clone(), self.device.clone(), self.number + 1);
         let place = core_vault::log::log_place();
-        let people: Vec<(PersonId, PersonKind)> = self.owner(Name::new("people.read"), &(), place);
-        let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: people[0].0, class: MachineClass::Yours }), temporary: None };
-        let offer: ChallengeBoundPin = self.owner(Name::new("machine.show_link"), &link, place);
+        let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: self.owner_person(), class: MachineClass::Yours }), temporary: None };
+        let offer: ChallengeBoundPin = self.owner(SHOW_LINK, &link, place);
         let answer = second.host().answer_pairing(&offer).unwrap_or_else(|refusal| panic!("the joining machine answers the link: {refusal}"));
-        let joined: MachineId = self.owner(Name::new("machine.redeem"), &answer, place);
+        let joined: MachineId = self.owner(REDEEM, &answer, place);
         assert_eq!(second.this_machine(), Holder::machine(joined.0), "the joining machine knows itself as the machine paired");
         self.exchange_with(&mut second);
         let report = second.host().gate().open_report().expect("the report of the joining copy");
@@ -62,8 +63,8 @@ impl Vault {
         Holder::machine(self.host().gate().machine())
     }
 
-    /// One call proved by the key this machine signs with: on a paired machine, a call "as a machine". The Gate's
-    /// answer as it is.
+    /// [`Vault::owner_answer`] under the name it has on a paired machine, where the key this machine signs with is
+    /// the machine's own and not the Owner's: a call "as a machine". The Gate's answer as it is.
     pub fn as_this_machine<T: Serialize>(&mut self, verb: Name, args: &T, place: Place) -> CallAnswer {
         self.owner_answer(verb, args, place)
     }

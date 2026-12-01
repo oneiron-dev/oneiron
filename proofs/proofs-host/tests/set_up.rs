@@ -8,6 +8,8 @@ use core_pack_api::rows::scope::Place;
 use core_people::{PersonId, PersonKind};
 use proofs_host::calling_pack::{self, Called, calling};
 use core_gate::core_body::part_a::memory::SearchQuery;
+use core_gate::core_body::part_b::secret::{self as secret_verbs, PutArgs, PutDone, UseArgs};
+use core_secret::broker::{Binding, Destination, OutsideRequest, Placement};
 use core_pack_api::rows::memory::TABLE_RECORD;
 use proofs_host::{Answer, Build, Route, Service, Vault, done, refused};
 
@@ -103,13 +105,22 @@ fn the_calling_packs_job_calls_the_verb_it_was_given_as_the_pack() {
     assert_eq!((called.verb.clone(), called.done.clone(), called.refused.as_deref()), (Name::new("people.read"), None, Some("grant.missing_power")));
 }
 
-/// The stand-in service joined in: a build that reaches a destination leads its name to the service on loopback.
+/// The door of the stand-in service joined in: a build that reaches a destination leads its name to the service on
+/// loopback. Nothing leaves by itself; ONE request of the vault's for that name (a made-up login the Owner keeps
+/// and uses once through the broker) is seen by the service once, under the name.
 #[test]
 fn a_build_that_reaches_a_destination_leads_its_name_to_the_stand_in_service() {
-    let service = Service::start(vec![Route::new("GET", "/*", |_| Answer::new(200, "here"))]);
-    let build = Build::default().reaching("mail.example", &service);
-    assert_eq!(build.network.leads_to["mail.example"].address, service.address());
-    let mut vault = Vault::open(build);
+    let service = Service::start(vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]);
+    let mut vault = Vault::open(Build::default().reaching("mail.example", &service));
     let _ = refused(vault.owner_answer(Name::new("no.such_verb"), &(), vault_place()));
-    assert!(service.seen().is_empty(), "nothing leaves by itself");
+    let binding = Binding { account: Id::of(Purpose::new("proofs.host_test"), &[b"an account"]), destination: Destination { host: "mail.example".into(), subdomains: false }, purpose: secret_verbs::USE };
+    let put = PutArgs { bindings: vec![binding.clone()], placement: Placement::BearerHeader, paid: false, value: b"stand-in-token-0001".to_vec() };
+    let kept: PutDone = vault.owner(secret_verbs::PUT, &put, vault_place());
+    let request = OutsideRequest { host: "mail.example".into(), method: "POST".into(), path: "/send".into() };
+    done(vault.owner_answer(secret_verbs::USE, &UseArgs { secret: kept.secret, binding, request }, vault_place()), &secret_verbs::USE);
+    assert!(service.seen().is_empty(), "nothing leaves by itself, nor inside a call");
+    vault.ticks(4);
+    let seen = service.seen();
+    assert_eq!(seen.len(), 1, "the one request for the name reached the stand-in, once: {seen:?}");
+    assert_eq!((seen[0].path.as_str(), seen[0].header("host"), seen[0].header("authorization")), ("/send", Some("mail.example"), Some("Bearer stand-in-token-0001")));
 }

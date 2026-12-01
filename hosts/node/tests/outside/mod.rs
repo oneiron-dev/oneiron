@@ -27,7 +27,7 @@ use core_pack_api::FarAnswer;
 use core_pack_api::decls::setting::Value;
 use host_node::outside::{ACT_HEADER, Network, Reached};
 use host_node::{Host, Opening};
-use proofs_host::{Answer, Mode, Route, Service, holds, open, owner_answer, owner_call};
+use proofs_host::{Answer, Mode, Route, Service, holds, open, owner_answer_on_host, owner_call};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -125,7 +125,7 @@ fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothin
     host.close();
     assert_eq!(seen[0].header(ACT_HEADER).map(str::to_string), intents(&m).first().map(|intent| intent.key.sent_under().to_hex()), "the act's id travels");
     assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec() })], "the intent keeps the far side's status and body");
-    assert!(m.a_stored_row_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
+    assert!(m.a_stored_body_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
     assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
     let mut host = open(reaching(&m, &service, None, ANSWERED));
     tick(&m, &mut host, 4_000);
@@ -211,7 +211,7 @@ fn a_host_that_reaches_nothing_fills_no_leaving_port_and_a_use_is_refused_at_the
     let m = Machine::new();
     let mut host = open(m.opening());
     let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() } };
-    let CallAnswer::Refused { refusal, .. } = owner_answer(&mut host, "use", "secret.use", &args) else { panic!("the use is refused at the call") };
+    let CallAnswer::Refused { refusal, .. } = owner_answer_on_host(&mut host, "use", "secret.use", &args) else { panic!("the use is refused at the call") };
     assert_eq!(refusal.word, core_gate::words::NOT_AVAILABLE_HERE);
     host.close();
     assert!(kept_answers(&m).is_empty(), "no intent is written");

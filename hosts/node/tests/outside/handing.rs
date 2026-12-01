@@ -36,7 +36,7 @@ fn a_lend_with_no_sandbox_and_a_reveal_with_no_recipient_are_refused_with_secret
     let m = Machine::new();
     let mut host = open(m.opening());
     let secret = keep(&mut host);
-    for (answer, word) in [(owner_answer(&mut host, "lend", "secret.lend", &lend(secret)), NO_SANDBOX), (owner_answer(&mut host, "reveal", "secret.reveal", &reveal(secret)), NO_RECIPIENT)] {
+    for (answer, word) in [(owner_answer_on_host(&mut host, "lend", "secret.lend", &lend(secret)), NO_SANDBOX), (owner_answer_on_host(&mut host, "reveal", "secret.reveal", &reveal(secret)), NO_RECIPIENT)] {
         let CallAnswer::Refused { refusal, .. } = answer else { panic!("refused: {answer:?}") };
         assert_eq!(refusal.word, word);
     }

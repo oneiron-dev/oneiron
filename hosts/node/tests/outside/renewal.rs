@@ -101,7 +101,7 @@ fn a_forced_renewal_leaves_neither_value_in_a_row_in_the_bodys_answer_or_in_a_re
     assert!(answer.status == 200 && answer.body.starts_with(b"two new for ") && neither_value(&answer.body), "{:?}", String::from_utf8_lossy(&answer.body));
     assert!(neither_value(format!("{receipt:?}").as_bytes()), "the receipt holds a value: {receipt:?}");
     host.close();
-    assert!(m.a_stored_row_holds(b"two new for "), "the scan reads the rows: the pack kept the answer");
+    assert!(m.a_stored_body_holds(b"two new for "), "the scan reads the rows: the pack kept the answer");
     assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 
@@ -205,7 +205,7 @@ fn a_short_lived_value_said_back_to_a_request_of_another_login_is_cut_out_of_the
     let answer = FarAnswer::read(&output).expect("the body read an answer in the contract's form");
     assert!(answer.body.starts_with(b"the other one is ") && neither_value(&answer.body), "{:?}", String::from_utf8_lossy(&answer.body));
     host.close();
-    assert!(m.a_stored_row_holds(b"the other one is "), "the scan reads the rows: the pack kept the answer");
+    assert!(m.a_stored_body_holds(b"the other one is "), "the scan reads the rows: the pack kept the answer");
     assert!(!m.a_stored_row_holds(REFRESH) && !m.a_stored_row_holds(SHORT_LIVED), "a row holds a value of the login");
 }
 

@@ -136,9 +136,15 @@ impl Machine {
         self.closed_store().snapshot().raw_rows().map(|(key, row)| (key.clone(), row.clone())).collect()
     }
 
-    /// True when a row of the closed vault holds `value`, in its body or in its key.
+    /// True when a row of the closed vault holds `value`, in its body or in its key: for "no row holds the login".
     pub fn a_stored_row_holds(&self, value: &[u8]) -> bool {
         self.stored_rows().iter().any(|(key, row)| holds(&row.body, value) || holds(&key.key, value))
+    }
+
+    /// True when the BODY of a row of the closed vault holds `value`: for "the pack kept the answer", which a
+    /// row's key alone does not prove.
+    pub fn a_stored_body_holds(&self, value: &[u8]) -> bool {
+        self.stored_rows().iter().any(|(_, row)| holds(&row.body, value))
     }
 }
 
@@ -149,19 +155,27 @@ pub fn open(opening: Opening) -> Host {
 
 /// The frame of a call around a verb's own arguments.
 pub fn frame(args: Vec<u8>) -> Vec<u8> {
-    ActInput { args, ..ActInput::default() }.encode()
+    frame_of_bytes(args).encode()
 }
 
-/// One call of the Owner on a host a test holds itself, proved by the key this machine signs with, at the place
-/// of the vault's own rows: the Gate's answer as it is. `name` makes the call's id.
-pub fn owner_answer<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
-    let input = frame(postcard::to_allocvec(args).expect("plain data"));
-    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), input, core_vault::log::log_place()).expect("this machine keeps the Owner's key")
+fn frame_of_bytes(args: Vec<u8>) -> ActInput {
+    ActInput { args, ..ActInput::default() }
+}
+
+/// The one place a verb's arguments become the frame of a call.
+pub(crate) fn frame_of<T: Serialize>(args: &T) -> ActInput {
+    frame_of_bytes(postcard::to_allocvec(args).expect("plain data"))
+}
+
+/// One call of the Owner on a HOST A TEST HOLDS ITSELF (no [`Vault`]), proved by the key this machine signs with,
+/// at the place of the vault's own rows: the Gate's answer as it is. `name` makes the call's id.
+pub fn owner_answer_on_host<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> CallAnswer {
+    host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), Name::new(verb), frame_of(args).encode(), core_vault::log::log_place()).expect("this machine keeps the Owner's key")
 }
 
 /// The same call, which must be done: its output and its receipt.
 pub fn owner_call<T: Serialize>(host: &mut Host, name: &str, verb: &'static str, args: &T) -> (Vec<u8>, Receipt) {
-    done(owner_answer(host, name, verb, args), &Name::new(verb))
+    done(owner_answer_on_host(host, name, verb, args), &Name::new(verb))
 }
 
 /// An output read as its form.
@@ -179,8 +193,13 @@ pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {
 
 /// The refusal of a call that must be refused.
 pub fn refused(answer: CallAnswer) -> Refusal {
+    refused_with_receipt(answer).0
+}
+
+/// The refusal of a call that must be refused, with the receipt the Gate wrote of it when it wrote one.
+pub fn refused_with_receipt(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
-        CallAnswer::Refused { refusal, .. } => refusal,
+        CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
         other => panic!("the call is refused: {other:?}"),
     }
 }
