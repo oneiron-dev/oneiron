@@ -1,8 +1,8 @@
 # core-memory: notes of the builders
 
-`cargo check -p core-memory` after a warm one-line edit: 0.78 s | `cargo test -p core-memory`: 8.41 s | 12,616 lines of Rust
+`cargo check -p core-memory` after a warm one-line edit: 1.04 s | `cargo test -p core-memory`: 5.97 s | 13,110 lines of Rust
 
-(`tools/crate_seconds.sh core-memory` at the code commit of "the erase marks found by a row's key", on the builders' host at 5 jobs, beside other builders; the workspace checks again in 5.88 s after a one-line edit here. At the last code commit of "three things the joins lean on": 0.46 s, 5.19 s, 12,230 lines; the workspace checked again in 2.58 s. At the last commit of the third mend that touches code: 0.37 s, 5.14 s, 12,071 lines; at the last code commit of the second mend: 0.70 s, 8.24 s, 11,978 lines, on a busier host; the host's load moves the seconds more than the change does.)
+(`tools/crate_seconds.sh core-memory` at the last code commit of the fan-out's four mends, on the builders' host at 5 jobs, beside other builders; the workspace checks again in 6.31 s after a one-line edit here. At the code commit of "the erase marks found by a row's key": 0.78 s, 8.41 s, 12,616 lines; the workspace checked again in 5.88 s. At the last code commit of "three things the joins lean on": 0.46 s, 5.19 s, 12,230 lines; the workspace checked again in 2.58 s. At the last commit of the third mend that touches code: 0.37 s, 5.14 s, 12,071 lines; at the last code commit of the second mend: 0.70 s, 8.24 s, 11,978 lines, on a busier host; the host's load moves the seconds more than the change does.)
 
 ## Fan-out: four mends from the core audit of 2 Dec 2026 (memory findings 1, 4, 5, 6)
 
