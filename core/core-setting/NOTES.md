@@ -1,6 +1,6 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.30 s. Tests (`cargo test -p core-setting`): 1.08 s. Lines of Rust: 5,438 (code 3,058; tests 2,380 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders built beside it; the same edit across the workspace 3.07 s.
+Check after a warm one-line edit: 0.42 s. Tests (`cargo test -p core-setting`): 1.72 s. Lines of Rust: 5,788 (code 3,201; tests 2,587 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders built beside it; the same edit across the workspace 3.07 s.
 
 ## The second core wave: a signed write at a row names the row in clear (need G80; fixed form `id | kind | weight | one line`)
 
