@@ -265,6 +265,8 @@ pub mod words {
     pub const PURGE_UNDER_HOLD: Name = Name::new("replica.purge_under_hold");
     /// A catalogue row's declaration is not the one its digest pins.
     pub const CATALOGUE_DIGEST: Name = Name::new("replica.catalogue_digest");
+    /// A catalogue unit's key is not in the catalogue's table: a row of another table never lands as one.
+    pub const NOT_IN_THE_CATALOGUE: Name = Name::new("replica.not_in_the_catalogue");
     /// A mark unit whose mark row is not a mark, or does not name the row it marks.
     pub const NOT_A_MARK: Name = Name::new("replica.not_a_mark");
     /// Only the home machine sends a replacement of a part (ARCH-0023b).
@@ -315,6 +317,7 @@ pub fn words() -> Vec<Name> {
         CUSTODY_NEEDS_ACT,
         PURGE_UNDER_HOLD,
         CATALOGUE_DIGEST,
+        NOT_IN_THE_CATALOGUE,
         NOT_A_MARK,
         NOT_HOME,
         NOT_COMPARED,

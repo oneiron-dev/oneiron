@@ -68,6 +68,9 @@ pub struct Handed<'a> {
     pub removed_through: &'a BTreeMap<MachineId, Moment>,
     /// The content hash the fold pinned for each catalogue row.
     pub pins: &'a BTreeMap<RowKey, [u8; 32]>,
+    /// The catalogue's table, the one [`crate::units_for_peer`] is handed for the sending side: a
+    /// catalogue unit lands only at a key of it. None: no catalogue unit lands here.
+    pub catalogue_table: Option<&'a Name>,
     /// The recording clock of this commit, for Replica's own rows.
     pub at: Moment,
 }
@@ -799,6 +802,12 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
     }
     if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
         return refuse(r.word, r.why);
+    }
+    // A catalogue unit is asked no Grant, no cut and no rule of a row: it lands only in the
+    // catalogue's own table. At any other key it would land a row of that table by the later stamp
+    // (a lineage over the one sealed here, a Grant, a Setting, a secret's custody).
+    if h.catalogue_table != Some(&c.key.table) {
+        return refuse(words::NOT_IN_THE_CATALOGUE, "a catalogue unit lands only at a key of the catalogue's table");
     }
     if let Err(r) = keeps_out(view, &c.key) {
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;

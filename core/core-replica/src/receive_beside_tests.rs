@@ -8,7 +8,7 @@ use crate::behind::{move_copy, take_replacement};
 use crate::life::{BehindMove, BehindState};
 use crate::holding::Carriage;
 use crate::tests::{Copy, NOTE, TAG, Vault, mid, note_key, row_by, world};
-use crate::unit::{CarriedRow, Unit};
+use crate::unit::{CarriedRow, CatalogueUnit, Unit};
 use crate::{MergeRule, words};
 use core_base::register::Name;
 use crate::receive::Outcome;
@@ -174,4 +174,24 @@ fn a_lineage_sealed_here_is_not_written_again_at_the_next_exchange() {
     assert_eq!(b.take(&v, mid("a"), &unit).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
     assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceRedacted));
     assert_eq!(b.take(&v, mid("a"), &unit).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the seal is written once");
+}
+
+/// The door of the third reading (HIGH): a catalogue unit was asked no table, so a row of any
+/// table landed as one by the later stamp: a lineage over the one sealed here, a Grant, a Setting,
+/// a secret's custody. It lands only at a key of the catalogue's own table.
+#[test]
+fn a_catalogue_unit_lands_only_in_the_catalogues_table() {
+    let v = Vault::of(&["a", "b"]);
+    let mut b = Copy::new("b", true, false);
+    let own = lineage_key(&note_key("n"));
+    let sealed = lineage_from("a", 2, &["s"], Some(SealCause::SourceErased));
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), sealed)])).expect("a row with its sealed lineage");
+    let mut elsewhere = rows_that_may_not_ride();
+    elsewhere.push((own.clone(), lineage_from("a", 9_000_000, &[], None)));
+    for (key, row) in elsewhere {
+        let refused = b.take(&v, mid("a"), &Unit::Catalogue(CatalogueUnit::new(key.clone(), row)));
+        assert_eq!(refused.map_err(|r| r.word), Err(words::NOT_IN_THE_CATALOGUE), "a row of {} as a catalogue unit", key.table);
+        assert_eq!(b.view().get(&key).is_some(), key == own, "nothing of {} landed", key.table);
+    }
+    assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceErased), "the seal held here stands");
 }
