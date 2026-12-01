@@ -4,6 +4,7 @@
 pub mod campaign_verdict;
 pub mod goal_vector;
 pub mod judge_statistics;
+pub mod live_give_up;
 pub mod output_archive;
 pub mod parent_selection;
 pub mod speech_scoring;
