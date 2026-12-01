@@ -12,6 +12,10 @@ The whole workspace checks again in 2.57 s after a one-line edit here (same mach
 Second core wave, after the reader rule of a plain kind and a body's moves entered the seam (`tools/crate_seconds.sh core-rows`,
 the builders' host at 5 jobs, beside other builders): check 0.25 s, tests 0.50 s, 1,958 lines of Rust.
 
+Second core wave, after the personal line of a kind entered the seam (`KindDecl::personal_export_setting`, the mail pack's
+request R3; `tools/crate_seconds.sh core-rows`, the builders' host at 5 jobs, beside other builders): check 0.32 s, tests
+0.61 s, 2,028 lines of Rust. The whole workspace checks again in 4.35 s after a one-line edit here.
+
 ## What stands for what
 
 The crate started as the trial's values, cut out by the lead (931 lines: `scope` 145, `store` 520, `memory` 231,
