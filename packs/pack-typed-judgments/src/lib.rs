@@ -125,8 +125,11 @@ pub mod words {
     /// A stored row of `judge.fit` does not read as its form.
     pub const ROW_UNREADABLE: Name = Name::new("judge.row_unreadable");
 
+    /// More label rows than one run of the fit reads (a ceiling in code, `LABELS_READ_CEILING`).
+    pub const LABELS_OVER_CEILING: Name = Name::new("judge.labels_over_ceiling");
+
     pub const RECEIPTS: &[Name] = &[ANSWERED, ABSTAINED];
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ROW_UNREADABLE];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ROW_UNREADABLE, LABELS_OVER_CEILING];
 }
 
 /// The compiled body a host adds beside [`declaration`].

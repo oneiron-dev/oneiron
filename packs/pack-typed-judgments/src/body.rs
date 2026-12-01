@@ -22,6 +22,10 @@ const FIT_ROW_KEY: Purpose = Purpose::new("judge.fit.row");
 /// The table the fit reads its labelled answers from.
 pub const TABLE_LABEL: Name = Name::new("standq.label");
 
+/// The most label rows one run of the fit reads: a ceiling that keeps the process alive, not a policy (rule 5 of the
+/// core page). A run over it is refused with [`words::LABELS_OVER_CEILING`] and fits nothing.
+pub const LABELS_READ_CEILING: usize = 1 << 20;
+
 /// The key of the fit row of `key` at `place`.
 pub fn fit_row_key(place: &Place, key: &crate::forms::FitKey) -> RowKey {
     let place = postcard::to_allocvec(place).expect("a place encodes");
@@ -144,8 +148,11 @@ impl JudgeBody {
     /// and delete the rows of a group that is no longer fitted (its rows were erased, or too few stand). A call by
     /// hand is cut to the call's place, as the job's own act is at the vault's.
     fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
-        let labelled: Vec<LabelledAnswer> = view
-            .scan(&TABLE_LABEL, &[])
+        let rows = view.scan(&TABLE_LABEL, &[]);
+        if rows.len() > LABELS_READ_CEILING {
+            return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} label rows; one run reads at most {LABELS_READ_CEILING}", rows.len())));
+        }
+        let labelled: Vec<LabelledAnswer> = rows
             .into_iter()
             .filter(|(_, row)| row.place.is_inside(&cx.place))
             .filter_map(|(_, row)| row.read::<LabelledAnswer>())
