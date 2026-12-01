@@ -159,7 +159,8 @@ pub struct Exported {
     pub file_hash: Option<Id>,
 }
 
-/// `lens.list`: the versions of a slot at the call's place, newest first, from `after` on.
+/// `lens.list`: the versions of a slot that stand at the call's place (a withdrawn one is archived and not listed),
+/// newest first, from `after` on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListArgs {
     pub slot: Slot,
@@ -180,7 +181,6 @@ pub struct Listed {
 pub struct ListedVersion {
     pub version: Id,
     pub fingerprint: Id,
-    pub archived: bool,
 }
 
 /// Which lens to draw.

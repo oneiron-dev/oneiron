@@ -11,7 +11,6 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Sourc
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
-use std::collections::BTreeSet;
 
 /// The named facts of a version's entity: its slot and its fingerprint, so that a list reads no document.
 const FIELD_PACK: &str = "slot.pack";
@@ -84,17 +83,15 @@ impl LensBody {
     pub(super) fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ListArgs) -> Result<Answer, Refusal> {
         let page = self.number(cx, &keys::LIST_PAGE_MAX);
         let count = args.count.map_or(page, |asked| (asked as usize).min(page));
-        // What Memory shows of the kind is live; what the view holds beside it is archived.
+        // What Memory shows of the kind at this place: a withdrawn version is archived and is not among them.
         let filter = Filter { kinds: vec![kinds::LENS], inside: Some(cx.place), ..Filter::default() };
-        let live: BTreeSet<RowKey> = core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0).into_iter().map(|seen| seen.key).collect();
-        let mut versions: Vec<(u64, ListedVersion)> = view
-            .scan(&TABLE_ENTITY, b"")
+        let mut versions: Vec<(u64, ListedVersion)> = core
+            .memory()
+            .read_rows(view, &TABLE_ENTITY, &filter, 0)
             .into_iter()
-            .filter(|(_, row)| filter.selects(row))
-            .filter_map(|(key, row)| {
-                let entity = row.read::<EntityBody>().filter(|entity| of_slot(entity, &args.slot))?;
-                let version = ListedVersion { version: Id::from_stored(&key)?, fingerprint: fingerprint_of(&entity)?, archived: !live.contains(&RowKey::new(TABLE_ENTITY, key)) };
-                Some((row.stamp.when.0, version))
+            .filter_map(|seen| {
+                let entity = seen.row.read::<EntityBody>().filter(|entity| of_slot(entity, &args.slot))?;
+                Some((seen.row.stamp.when.0, ListedVersion { version: Id::from_stored(&seen.key.key)?, fingerprint: fingerprint_of(&entity)? }))
             })
             .collect();
         // Newest first; two of one moment by their id, so the same rows give the same page.

@@ -33,23 +33,30 @@ fn two_trees_with_another_layout_and_the_same_reads_have_the_same_fingerprint_an
     assert_eq!(listed.versions.len(), 3, "the three versions that passed, and no fourth");
 }
 
+/// Sentence 7, third part, is NOT PASSED as worded (request LENS-N5): the version is archived by Memory's own move
+/// and kept, but no call of the contract gives a pack's body an archived row, so it cannot be read by its id.
+/// What this proves: a withdrawn version is no longer listed or drawn, and its words are still stored.
 #[test]
-fn a_withdrawn_version_is_archived_and_can_be_read_by_its_id() {
+fn a_withdrawn_version_is_archived_it_is_listed_and_drawn_no_more_and_its_rows_are_kept() {
     let mut vault = vault();
-    let lens = file("ledger", tree(section("root", "Notes", vec![words("list", "every note")])), Vec::new(), Vec::new());
+    let lens = file("ledger", tree(section("root", "Notes", vec![words("list", "zanzibar-quince-lantern")])), Vec::new(), Vec::new());
     let proposed = propose(&mut vault, home(), &lens);
-    let withdrawn: Withdrawn = vault.owner(verbs::WITHDRAW, &VersionArgs { version: proposed.version }, home());
-    assert_eq!(withdrawn.version, proposed.version);
-    let listed: Listed = vault.owner(verbs::LIST, &ListArgs { slot: lens.slot.clone(), after: None, count: None }, home());
-    assert_eq!(listed.versions.iter().map(|v| (v.version, v.archived)).collect::<Vec<_>>(), [(proposed.version, true)], "the version is listed as archived");
-    // By its id it is still read: its ids and its fingerprint.
+    let list = |vault: &mut proofs_host::Vault| -> Listed { vault.owner(verbs::LIST, &ListArgs { slot: lens.slot.clone(), after: None, count: None }, home()) };
+    assert_eq!(list(&mut vault).versions.iter().map(|v| v.version).collect::<Vec<_>>(), [proposed.version]);
     let exported: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home());
-    assert_eq!((exported.version, exported.fingerprint), (proposed.version, proposed.fingerprint));
-    assert_eq!(exported.file, Some(lens.clone()), "the frozen file of the archived version");
+    assert_eq!((exported.version, exported.fingerprint, exported.file.clone()), (proposed.version, proposed.fingerprint, Some(lens.clone())));
     // The prompt it was compiled from travels only when the caller says so; the hash is of the file as it leaves.
     let bare: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: false }, home());
-    assert_eq!(bare.file, Some(LensFile { intent: String::new(), ..lens }));
+    assert_eq!(bare.file, Some(LensFile { intent: String::new(), ..lens.clone() }));
     assert_ne!(bare.file_hash, exported.file_hash);
+
+    let withdrawn: Withdrawn = vault.owner(verbs::WITHDRAW, &VersionArgs { version: proposed.version }, home());
+    assert_eq!(withdrawn.version, proposed.version);
+    assert!(list(&mut vault).versions.is_empty(), "a withdrawn version is not listed");
+    assert_eq!(refused(vault.owner_answer(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home())).word, lens_words::NO_SUCH);
+    // Archived, not deleted: Memory keeps its rows.
+    let kept = vault.tables_holding(b"zanzibar-quince-lantern");
+    assert!(kept.iter().any(|table| table.starts_with("memory.")), "the archived version's rows are kept: {kept:?}");
 }
 
 #[test]
@@ -82,7 +89,7 @@ fn after_a_close_a_reopen_and_a_tick_a_version_is_there_once_with_the_same_finge
     vault.reopen();
     vault.ticks(2);
     let listed: Listed = vault.owner(verbs::LIST, &ListArgs { slot: lens.slot.clone(), after: None, count: None }, home());
-    assert_eq!(listed.versions.iter().map(|v| (v.version, v.fingerprint, v.archived)).collect::<Vec<_>>(), [(proposed.version, proposed.fingerprint, false)]);
+    assert_eq!(listed.versions.iter().map(|v| (v.version, v.fingerprint)).collect::<Vec<_>>(), [(proposed.version, proposed.fingerprint)]);
     let exported: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home());
     assert_eq!(exported.file, Some(lens));
 }
