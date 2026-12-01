@@ -9,7 +9,7 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -40,8 +40,12 @@ pub fn declaration() -> Declaration {
     // The Grant it asks for itself: the sweep's power alone. No `memory.read`: an evaluation reads as the query's
     // owner (G12), never with a read of the pack's own that is wider than the owner's.
     d.grant_asked = GrantAsked { powers: [verbs::SWEEP].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
+
+/// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The kinds. A verdict and a change name the query and the entity as their sources: the reader rule shows them
 /// only to a reader of both, and an erase of either takes them in its commit.

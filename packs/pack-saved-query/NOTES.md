@@ -102,5 +102,4 @@ NOTES ph-15). A write's kept answer holds ids, counts, versions, states and mome
 - `savedquery.watch.timeline`: G28; not declared.
 - The archive DELETES verdicts and changes: on two machines a deleted change comes back at the next exchange (the
   rules page: an erase travels, a plain delete does not yet).
-- `PACK.md` (text for models) is not written.
 - The old text bound (512) is a constant, not a key: a question for the lead (rule 5's new text).
