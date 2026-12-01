@@ -397,3 +397,28 @@ fn the_search_across_every_mailbox_is_off_until_the_owner_opens_it_and_each_use_
     assert!(vault.stored_rows().iter().filter(|(key, _)| key.table == pack_mail::kinds::TABLE_SEARCH_LOG).all(|(_, row)| !holds(&row.body, b"fourteen")), "the log holds no word of the query");
     assert_eq!(vault.tables_holding(b"fourteen herons"), ["memory.record (mail.message)"], "the search's kept answer holds no word of what it showed");
 }
+
+/// The envelope of a send names every recipient with its role, Bcc included: the frame, the envelope the Gate
+/// compares and the bytes that leave agree. A frame that leaves the Bcc out is refused by the Gate, and nothing
+/// leaves.
+#[test]
+fn a_send_names_every_recipient_with_its_role_and_a_frame_that_leaves_one_out_is_refused() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::{Recipient, RecipientRole};
+    use pack_mail::forms::{DraftArgs, DraftOutput, DraftView, OutgoingRef};
+    let mut vault = with_mail();
+    let named = |role, address: &str| Recipient { role, address: address.into() };
+    let recipients = vec![named(RecipientRole::To, "bob@example.org"), named(RecipientRole::Cc, "carol@example.org"), named(RecipientRole::Bcc, "dora@example.org")];
+    let put: DraftOutput = vault.owner(pack_mail::verbs::DRAFT_PUT, &DraftArgs { outgoing: None, account: Vault::account(), recipients: recipients.clone(), subject: "Sunday".into(), text: "Until Sunday.".into(), answers: None }, home());
+    let draft: DraftView = vault.owner(pack_mail::verbs::DRAFT_READ, &OutgoingRef { outgoing: put.outgoing }, home());
+    assert_eq!(draft.recipients, recipients, "the draft's revision keeps each recipient under its role");
+    let without_bcc = DraftView { recipients: recipients[..2].to_vec(), ..draft.clone() };
+    let refusal = refused(vault.send(None, &without_bcc));
+    assert_eq!(refusal.word, core_gate::effect::words::ENVELOPE_RECIPIENTS_DIFFER, "{}", refusal.why);
+    assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }));
+    vault.ticks(6);
+    assert_eq!(vault.sends_seen(), 1);
+    let sent = vault.sent(0);
+    assert_eq!((sent.to, sent.cc), (vec!["bob@example.org".to_string()], vec!["carol@example.org".to_string()]));
+    assert!(holds(&vault.far.lock().expect("the mailbox").sent[0], b"dora@example.org"), "the Bcc reaches the service in the bytes it reads its envelope from");
+}
