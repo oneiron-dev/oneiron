@@ -787,7 +787,8 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// such Grant refuses the act, so the key's guard is never granted on one holder's Grant alone. An Owner on the way
 /// names nothing and takes nothing away. Everyone else is refused here with Setting's word
 /// `setting.risky_needs_owner`, in either direction of the change, so no ask is opened that no answer could turn
-/// into leave; the body judges the same again at the write, where the mark and the Grant are expected as seen.
+/// into leave; the body judges the act's actor again at the write (the actor alone: the door is the stricter of the
+/// two), where the mark and the Grant are expected as seen.
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
     let keys = &read.tables.keys;
     let mark = match read.folded.rooted {

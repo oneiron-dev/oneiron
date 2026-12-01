@@ -496,6 +496,28 @@ fn t13_a_packs_job_asks_for_a_send_and_for_reversible_work_the_owners_row_holds(
     assert_eq!(again.end, ReceiptEnd::Applied, "with the row taken away it goes again");
 }
 
+/// "A judgement takes values, not handles", at the sure-model port: the door asks the port a host plugged, once, for
+/// a write whose mode composed is "ask when unsure" (`judge::reads_a_model`), and hands the judgement its answer; a
+/// model that is not sure makes the act ask. With the Owner's row turned to "never ask" the same work goes and the
+/// port is not called again.
+#[test]
+fn the_door_asks_the_sure_model_port_once_and_only_under_ask_when_unsure() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let model = Arc::new(CountingModel::default());
+    let mut gate = installed_with(&dir, Ports { sure_model: Some(model.clone()), ..Ports::default() });
+    let pack = core_people::PersonId(judge::pack_holder(&PACK).id);
+    let asked = || model.0.load(std::sync::atomic::Ordering::SeqCst);
+
+    policy_row(&mut gate, pack, core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::AskWhenUnsure, at(2_000));
+    let unsure = fire(&mut gate, "a sweep under ask when unsure", &SWEEP, at(2_100));
+    assert!(matches!(unsure, CallAnswer::Held { .. }), "a model that is not sure makes the act ask: {unsure:?}");
+    assert_eq!(asked(), 1, "the port is asked once for the act");
+
+    policy_row(&mut gate, pack, core_checkin::classes::REVERSIBLE_WORK, core_checkin::Mode::NeverAsk, at(2_200));
+    done(fire(&mut gate, "a sweep under never ask", &SWEEP, at(2_300)));
+    assert_eq!(asked(), 1, "under \"never ask\" no answer is read, so the port is not called");
+}
+
 /// Card T21 (what a receipt tells its caller): a caller is handed the receipt of its act as it may see it. Bob
 /// reads and writes in the home world; in a second world he may write and read nothing. The stored receipt of
 /// each write names every key its commit changed. The receipt Bob is handed names them where he may read, and
