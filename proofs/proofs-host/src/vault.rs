@@ -2,7 +2,7 @@
 //! `Host::open`, `call` and `tick`.
 
 use crate::{Authority, Machine, Service, decode, done, frame_of, holds, open};
-use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
+use core_checkin::{AskId, Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
 use core_gate::core_body::part_a::memory as memory_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange, OpenAskSeen};
@@ -10,7 +10,7 @@ use core_gate::core_body::part_b::people as people_verbs;
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
-use core_gate::types::{CallAnswer, CallId, CallReq, Receipt, ReceiptEnd};
+use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, Receipt, ReceiptEnd};
 use core_grant::fold::Give;
 use core_grant::{GrantKind, Reach};
 use core_pack_api::base::register::{Name, Refusal};
@@ -256,14 +256,26 @@ impl Vault {
         self.ticks(8)
     }
 
+    /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.
+    pub fn answer_the_ask_of(&mut self, held: HeldId) {
+        let asks = self.open_asks();
+        // An ask's id is made from the held act and the effect it asks about (`core_checkin::ask::ask_id`).
+        let of_the_held_act = |ask: &&OpenAskSeen| ask.ask == AskId::of(&[&held.0.to_stored(), &ask.effect.to_stored()]);
+        let Some(ask) = asks.iter().find(of_the_held_act) else { panic!("no open ask of the held act {held:?}: {asks:?}") };
+        self.answer(ask);
+    }
+
     /// An act of the Owner's with `verb` that is done at once, or held for his own confirm and then confirmed:
-    /// the held act came back applied, once, in the ticks after the confirm.
+    /// the ask that is answered is the one of THIS held act, and THIS call came back applied, once, in the ticks
+    /// after the confirm. An answer of another verb fails the test.
     pub fn done_or_confirmed(&mut self, answer: CallAnswer, verb: &Name) {
         match answer {
-            CallAnswer::Done { .. } => {}
-            CallAnswer::Held { .. } => {
-                let receipts = self.confirm_the_one_open_ask();
-                assert_eq!(receipts.iter().filter(|r| &r.verb == verb && r.end == ReceiptEnd::Applied).count(), 1, "the held {verb} is applied once after the Owner's confirm: {receipts:?}");
+            CallAnswer::Done { receipt, .. } => assert_eq!(&receipt.verb, verb, "the act that is done is the {verb} that was asked for"),
+            CallAnswer::Held { held, receipt } => {
+                assert_eq!(&receipt.verb, verb, "the act that is held is the {verb} that was asked for");
+                self.answer_the_ask_of(held);
+                let receipts = self.ticks(8);
+                assert_eq!(receipts.iter().filter(|r| r.call == receipt.call && r.end == ReceiptEnd::Applied).count(), 1, "the held {verb} is applied once after the Owner's confirm: {receipts:?}");
             }
             other => panic!("the Owner's {verb} is done or held for his confirm: {other:?}"),
         }

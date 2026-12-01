@@ -1,6 +1,7 @@
 //! Each helper of the crate, used once on the core alone: what a pack's test leans on holds before a pack is there.
 
 mod example_packs;
+mod second_reading;
 
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
