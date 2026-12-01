@@ -228,6 +228,21 @@ fn a_key_that_names_a_supplied_rule_the_table_was_not_handed_is_refused() {
     assert_eq!(refused(policy_key(), vec![(POLICY_RULE, RULE), (POLICY_RULE, RULE)]).word, words::DECLARED_TWICE);
 }
 
+/// The door (the second reading, key.rs:52): a key ordered and never merged takes a value at the vault alone. Below
+/// the vault the narrowest value would decide, and could be looser than the vault's with nothing on the taint line.
+#[test]
+fn a_key_ordered_and_never_merged_is_declared_at_the_vault_alone() {
+    use PlaceKind::*;
+    for places in [&[Vault, Person][..], &[Project], &[Vault, Machine], &[Vault, Item]] {
+        let refused = KeyTable::build_with(vec![(CORE, policy_key().at(places))], [(POLICY_RULE, RULE)]).unwrap_err();
+        assert_eq!(refused.word, words::DECLARATION_INVALID);
+        assert!(refused.to_string().contains("at the vault alone"), "{refused}");
+    }
+    let at_a_row = policy_key().at(&[Vault, Row]).rows_of(&[Name::new("test.account")]);
+    assert!(KeyTable::build_with(vec![(CORE, at_a_row)], [(POLICY_RULE, RULE)]).unwrap_err().to_string().contains("at the vault alone"));
+    assert!(KeyTable::build_with(vec![(CORE, policy_key().at(&[Vault]))], [(POLICY_RULE, RULE)]).is_ok());
+}
+
 /// The door for the key the encryption switch declares: a key ordered and never merged may declare its absent value
 /// as the strictest end (and only there), the absent value ranks there without being handed to the supplied order,
 /// and a strictest value wider than the default by the supplied order does not enter the table of keys.

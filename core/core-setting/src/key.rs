@@ -52,6 +52,12 @@ impl KeyDeclRules for KeyDecl {
         if self.rule == CompareRule::OrderedNeverMerged && self.supplied_rule.is_none() {
             return invalid("its order is supplied by its owning notion and it names no supplied rule");
         }
+        // The read of a key with no meet lets the narrowest value decide, so a value below the vault could be looser
+        // than the vault's by the supplied order while the taint line reads the vault alone. Until the design says how
+        // such a key combines along the chain, it is declared at the vault and nowhere else.
+        if self.rule == CompareRule::OrderedNeverMerged && self.places != [PlaceKind::Vault] {
+            return invalid("it is ordered and never merged, and such a key takes a value at the vault alone");
+        }
         if self.absent == Some(AbsentEnd::Loosest) && self.strictest == Value::Absent {
             return invalid("its strictest value is the absent value at the loosest end of its order");
         }
