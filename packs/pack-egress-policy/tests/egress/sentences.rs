@@ -127,12 +127,19 @@ fn a_route_to_help_writes_one_row_of_egress_help_with_its_tier_that_stays_once_o
     vault.reopen();
     vault.ticks(2);
     assert_eq!(help_rows(&mut vault), rows, "the same row, once, after a close, a reopen and a tick");
+    // A second reader: in the same place without the power, and holding the power at another place.
     let member = vault.let_in("bob", Some(home()));
     let refusal = refused(vault.call_as(&member, verbs::JUDGE, &JudgeArgs { text: text.into(), about: Some(about.clone()) }, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "no role preset gives the verb: {refusal:?}");
-    assert_eq!(help_rows(&mut vault).len(), 1, "the member's call wrote nothing");
+    let other = vault.vault_mut().let_in("carol", Some(crate::mail::elsewhere()));
+    vault.give(core_pack_api::decls::grant::Holder::person(other.person), None, &[verbs::JUDGE], core_grant::Reach::At(crate::mail::elsewhere()));
+    let refusal = refused(vault.call_as(&other.key, verbs::JUDGE, &JudgeArgs { text: text.into(), about: Some(about.clone()) }, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "a power at another place is no power here: {refusal:?}");
+    assert_eq!(help_rows(&mut vault).len(), 1, "the members' calls wrote nothing");
     assert_eq!(vault.tables_holding(text.as_bytes()), ["memory.record (mail.draft)"], "the scan sees the draft's words");
     vault.reopen();
+    // The erase reaches the row with this pack's body switched off.
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_egress_policy::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase_confirmed(&about);
     vault.ticks_and_refusals(6);
     assert!(help_rows(&mut vault).is_empty(), "the erase of the source took its help row");
