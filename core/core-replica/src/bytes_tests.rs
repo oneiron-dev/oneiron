@@ -4,7 +4,7 @@
 
 use crate::behind::{Level, fresh_state_for, move_copy, take_replacement_with};
 use crate::life::{BehindMove, BehindState};
-use crate::bytes::{BytesBound, BytesHere, Gathering, Piece, PieceAsk, Step, name_uses, piece_to_serve};
+use crate::bytes::{BytesBound, BytesHere, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Step, decode_ask, decode_piece, encode_ask, encode_piece, name_uses, piece_to_serve};
 use crate::holding::Carriage;
 use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
@@ -105,8 +105,10 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
                 match step {
                     Step::Whole(whole) => break gathered.push(whole),
                     Step::More(more) => {
-                        let piece = serve(v, from, &v.full(to.me), &more.next_ask(bound), self::bound(SENDERS))?;
-                        step = more.take(wire(piece), bound)?;
+                        // The ask and the piece cross the port in their own encoding.
+                        let ask = decode_ask(&encode_ask(&more.next_ask(bound)))?;
+                        let piece = encode_piece(&serve(v, from, &v.full(to.me), &ask, self::bound(SENDERS))?);
+                        step = more.take(wire(decode_piece(&piece)?), bound)?;
                     }
                 }
             }
@@ -153,6 +155,14 @@ fn a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
     assert_eq!(b.view().get(&key), a.view().get(&key), "the row stands on the second machine as on the first");
     assert_eq!(b.store.blobs_of_row(&key), vec![hash], "and uses its bytes there");
     assert_eq!(b.store.blob(&hash), Ok(Some(bytes)), "which are the bytes of the first machine");
+
+    // An ask and a piece have a versioned encoding of their own: another version is not read.
+    let ask = PieceAsk { row: key.clone(), hash, from: 0, len: 64 };
+    let mut later = encode_ask(&ask);
+    assert_eq!((later[0], decode_ask(&later)), (PIECE_FORMAT_VERSION, Ok(ask.clone())));
+    later[0] += 1;
+    assert_eq!(decode_ask(&later).map_err(|r| r.word), Err(words::UNIT_FORMAT));
+    assert_eq!(decode_piece(&encode_ask(&ask)[..3]).map_err(|r| r.word), Err(words::UNIT_UNREADABLE));
 
     // The same unit again changes nothing and asks for nothing.
     let none = |_: Piece| -> Piece { panic!("bytes this machine holds for the row are not asked again") };

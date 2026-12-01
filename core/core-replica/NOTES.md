@@ -7,7 +7,7 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## Second core wave, run 1 (large bytes travel with their row; an arriving mark takes what the kinds declare)
 
-check_s: 0.77 | test_s: 3.59 | rust_lines: 12528 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
+check_s: 0.79 | test_s: 3.19 | rust_lines: 12573 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
 beside other builds, not on the measuring machine)
 
 Large bytes (`src/bytes.rs`, need G3 on a second machine; the order of the exchange is that module's first lines). The

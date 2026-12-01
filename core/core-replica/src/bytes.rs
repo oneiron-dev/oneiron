@@ -70,7 +70,39 @@ pub struct PieceAsk {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
     pub ask: PieceAsk,
+    #[serde(with = "core_rows::form::bytes")]
     pub bytes: Vec<u8>,
+}
+
+/// The version of the encoding of an ask and of a piece. A new form is added beside the old one, never in its place.
+pub const PIECE_FORMAT_VERSION: u8 = 1;
+
+fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
+    [vec![PIECE_FORMAT_VERSION], postcard::to_allocvec(value).expect("an ask and a piece encode")].concat()
+}
+
+fn decoded<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T, Refusal> {
+    match bytes.split_first() {
+        Some((&PIECE_FORMAT_VERSION, rest)) => postcard::from_bytes(rest).map_err(|_| Refusal::new(words::UNIT_UNREADABLE, "the bytes of an ask or of a piece do not decode")),
+        _ => Err(Refusal::new(words::UNIT_FORMAT, "an ask or a piece of a format this build does not read")),
+    }
+}
+
+/// An ask as it travels to the sender: the format version, then the ask.
+pub fn encode_ask(ask: &PieceAsk) -> Vec<u8> {
+    encoded(ask)
+}
+/// Reads an ask. Refused when its format is not this build's or its bytes do not decode.
+pub fn decode_ask(bytes: &[u8]) -> Result<PieceAsk, Refusal> {
+    decoded(bytes)
+}
+/// A piece as it travels back: the format version, then the piece.
+pub fn encode_piece(piece: &Piece) -> Vec<u8> {
+    encoded(piece)
+}
+/// Reads a piece. Refused when its format is not this build's or its bytes do not decode.
+pub fn decode_piece(bytes: &[u8]) -> Result<Piece, Refusal> {
+    decoded(bytes)
 }
 
 fn no_such_bytes() -> Refusal {

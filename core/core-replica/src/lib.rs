@@ -101,7 +101,10 @@ pub use life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState, BEHIND_LIFE, BehindMove,
 pub use merge::{DeleteMark, MergeRule, Merged, mark_delete, merge_rows, rule_for, with_delete_marks};
 pub use path::{MemoryPort, Port, jobs, predict, retry_exchange};
 pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
-pub use bytes::{BytesBound, BytesHere, Gathered, Gathering, Piece, PieceAsk, Received, Step, name_uses, piece_to_serve};
+pub use bytes::{
+    BytesBound, BytesHere, Gathered, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Received, Step, decode_ask, decode_piece, encode_ask, encode_piece,
+    name_uses, piece_to_serve,
+};
 pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_bytes, receive_with_cuts, relink, retry_held};
 pub use unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit, decode, encode};
 
