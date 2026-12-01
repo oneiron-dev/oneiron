@@ -17,12 +17,14 @@
 //! Design: the adaptive switch, version 2, part 7 ("The catalogue, our marks, and
 //! what counts in his vault") and part 3 ("The record a capsule carries").
 
-use zeroize::Zeroizing;
-
 use crate::error::{Error, Result};
+use crate::keys::PartSecret;
 use crate::suite::SuiteId;
 
+mod known_answers;
 mod providers;
+
+pub(crate) use self::providers::{ML_KEM_1024_SIZES, ROWS, X25519_SIZES};
 
 /// The id of one algorithm. Wire form: big-endian `u16`. Any value can be constructed;
 /// only the ids of [`catalogue`] select code. Ids are never reused, and they share
@@ -118,13 +120,13 @@ pub struct AlgorithmFacts {
 /// A recipient's key pair for one part, as its provider made it.
 pub struct PartKeyPair {
     pub public_key: Vec<u8>,
-    pub secret_key: Zeroizing<Vec<u8>>,
+    pub secret_key: PartSecret,
 }
 
 /// What one part gives a sender: the bytes for the capsule and the part's secret.
 pub struct PartEncapsulation {
     pub encapsulation: Vec<u8>,
-    pub shared_secret: Zeroizing<Vec<u8>>,
+    pub shared_secret: PartSecret,
 }
 
 /// Where a provider draws its randomness: fills the whole buffer or fails with
@@ -146,30 +148,37 @@ pub trait PartProvider: Sync {
     fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation>;
     /// Recipient side. A failure the algorithm can see is [`Error::OpenFailed`]; one
     /// it cannot (implicit rejection) gives a secret that opens nothing.
-    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<Zeroizing<Vec<u8>>>;
+    fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret>;
     /// Runs the algorithm against known answers that are part of the provider.
     fn self_test(&self) -> Result<()>;
 }
 
 /// One part as a value: the facts of a row and its provider. The rows of
-/// [`catalogue`] are the engine's; any other value is its maker's own and is never
-/// found by an id.
-#[derive(Clone, Copy)]
+/// [`catalogue`] are the engine's; any other value is its maker's own
+/// ([`Algorithm::new`]) and is never found by an id. The provider is private: its
+/// code is reached only through the methods here, and every length that goes in and
+/// every length that comes out is the row's, or the call is refused. A row is
+/// neither `Clone` nor `Copy`, and the catalogue hands it out by shared reference,
+/// so no caller holds a row whose facts it could change.
 pub struct Algorithm<'a> {
     pub facts: AlgorithmFacts,
-    pub provider: &'a dyn PartProvider,
+    provider: &'a dyn PartProvider,
 }
+
+/// The parts a capsule of exchange `0x0101` is read as, in the order its bytes carry
+/// them. The one place that names the pair: the default list of every class.
+pub const KEM_X25519_MLKEM1024_V1_PARTS: [AlgorithmId; 2] =
+    [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024];
 
 /// The engine's catalogue: every row, in rising order of id. The only door to it;
 /// nothing adds a row.
 pub fn catalogue() -> &'static [Algorithm<'static>] {
-    &providers::ROWS
+    &ROWS
 }
 
 /// The row of this id, or [`Error::UnknownAlgorithm`].
 pub fn algorithm(id: AlgorithmId) -> Result<&'static Algorithm<'static>> {
-    providers::ROWS
-        .iter()
+    ROWS.iter()
         .find(|row| row.facts.id == id)
         .ok_or(Error::UnknownAlgorithm(id.0))
 }
@@ -185,7 +194,7 @@ pub fn facts_of(id: AlgorithmId) -> Result<&'static AlgorithmFacts> {
 /// [`Error::UnknownSuite`] here, as every other id is.
 pub fn parts_of(exchange: SuiteId) -> Result<&'static [AlgorithmId]> {
     match exchange {
-        SuiteId::KEM_X25519_MLKEM1024_V1 => Ok(&[AlgorithmId::X25519, AlgorithmId::ML_KEM_1024]),
+        SuiteId::KEM_X25519_MLKEM1024_V1 => Ok(&KEM_X25519_MLKEM1024_V1_PARTS),
         other => Err(Error::UnknownSuite(other.0)),
     }
 }
@@ -251,51 +260,80 @@ impl AlgorithmFacts {
     }
 }
 
-impl Algorithm<'_> {
+impl<'a> Algorithm<'a> {
+    /// A part that is no row of the catalogue: its maker's facts and provider. It is
+    /// a value its maker hands to a function that takes parts; no read of the
+    /// catalogue finds it.
+    pub const fn new(facts: AlgorithmFacts, provider: &'a dyn PartProvider) -> Self {
+        Self { facts, provider }
+    }
+
     /// Makes a recipient's key pair for this part.
     pub fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
-        self.provider.generate_key(draw)
+        let keys = self.provider.generate_key(draw)?;
+        made(keys.public_key.len(), self.facts.sizes.public_key)?;
+        made(keys.secret_key.expose().len(), self.facts.sizes.secret_key)?;
+        Ok(keys)
     }
 
     /// Sender side: the bytes for the capsule and the part's secret. A public key one
     /// byte over or under the row's size is refused before the provider is called.
     pub fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
-        self.check(
-            "part public key",
-            public_key.len(),
-            self.facts.sizes.public_key,
-        )?;
-        self.provider.encapsulate(public_key, draw)
+        let sizes = self.facts.sizes;
+        exact("part public key", public_key.len(), sizes.public_key)?;
+        let sealed = self.provider.encapsulate(public_key, draw)?;
+        made(sealed.encapsulation.len(), sizes.encapsulation)?;
+        made(sealed.shared_secret.expose().len(), sizes.shared_secret)?;
+        Ok(sealed)
     }
 
     /// Recipient side: the part's secret. A private key or an encapsulation one byte
     /// over or under the row's size is refused before the provider is called.
-    pub fn decapsulate(
-        &self,
-        secret_key: &[u8],
-        encapsulation: &[u8],
-    ) -> Result<Zeroizing<Vec<u8>>> {
-        self.check(
-            "part secret key",
-            secret_key.len(),
-            self.facts.sizes.secret_key,
-        )?;
+    pub fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
+        let sizes = self.facts.sizes;
+        exact("part secret key", secret_key.len(), sizes.secret_key)?;
         self.check_encapsulation(encapsulation.len())?;
-        self.provider.decapsulate(secret_key, encapsulation)
+        let shared_secret = self.provider.decapsulate(secret_key, encapsulation)?;
+        made(shared_secret.expose().len(), sizes.shared_secret)?;
+        Ok(shared_secret)
     }
 
     /// Refuses an encapsulation length that is not the row's, before anything is
     /// allocated for it.
     pub fn check_encapsulation(&self, len: usize) -> Result<()> {
-        self.check("part encapsulation", len, self.facts.sizes.encapsulation)
+        exact("part encapsulation", len, self.facts.sizes.encapsulation)
     }
 
-    /// Runs the provider against its known answers.
+    /// Runs the provider against its known answers, after the sizes its own code
+    /// states: a part whose facts differ from its provider's sizes fails here.
     pub fn self_test(&self) -> Result<()> {
+        if self.provider.sizes() != self.facts.sizes {
+            return Err(Error::Primitive(
+                "a part's sizes differ from its provider's",
+            ));
+        }
         self.provider.self_test()
     }
+}
 
-    fn check(&self, field: &'static str, len: usize, exact: usize) -> Result<()> {
-        crate::codec::check_len(field, len, exact, exact)
+fn exact(field: &'static str, len: usize, exact: usize) -> Result<()> {
+    crate::codec::check_len(field, len, exact, exact)
+}
+
+/// What a provider made is of the row's size, or nothing of it leaves the door: a
+/// capsule's bytes and the combiner's inputs never carry a length a row does not
+/// state.
+fn made(len: usize, exact: usize) -> Result<()> {
+    if len == exact {
+        Ok(())
+    } else {
+        Err(Error::Primitive("a part's provider made a wrong size"))
     }
 }
+
+#[cfg(all(
+    test,
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod tests;

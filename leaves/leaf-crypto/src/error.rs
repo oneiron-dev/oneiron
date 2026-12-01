@@ -2,7 +2,7 @@
 //! The one error type. Every parser and policy refusal has its own variant; every
 //! cryptographic failure on open is the single opaque [`Error::OpenFailed`].
 
-use crate::envelope::{Purpose, WrapType};
+use crate::envelope::{CapsuleClass, Purpose, WrapType};
 use crate::keys::Argon2Cost;
 use crate::record::SigPurpose;
 use crate::suite::SuiteKind;
@@ -180,9 +180,25 @@ pub enum Error {
     /// The algorithm id is not in the catalogue.
     #[error("unknown algorithm id {0:#06x}")]
     UnknownAlgorithm(u16),
-    /// The algorithm is a row of the catalogue whose code this build does not carry.
-    #[error("algorithm {0} is listed, not carried by this build")]
-    AlgorithmNotCarried(&'static str),
+    /// A capsule's list has no part or more parts than a list may have.
+    #[error("a capsule's list has {count} parts, allowed 1..={max}")]
+    PartCount { count: usize, max: usize },
+    /// An algorithm appears twice in a capsule's list.
+    #[error("algorithm {0:#06x} appears twice in a capsule's list")]
+    PartRepeated(u16),
+    /// The parts of a capsule's list are not in rising order of algorithm id.
+    #[error("the parts of a capsule's list are not in rising order of algorithm id")]
+    PartsOutOfOrder,
+    /// The class stamped into a capsule is not the one its reader worked out.
+    #[error("capsule class {found:?} where {expected:?} is expected")]
+    ClassMismatch {
+        expected: CapsuleClass,
+        found: CapsuleClass,
+    },
+    /// A capsule in the list form is read by this build and neither sealed nor
+    /// opened: the combiner for a list of parts is not built.
+    #[error("a capsule in the list form is read, not sealed or opened, by this build")]
+    PartListNotBuilt,
     /// The class byte of a capsule in the list form is not registered.
     #[error("unknown capsule class {0}")]
     UnknownClass(u8),

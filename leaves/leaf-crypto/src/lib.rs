@@ -7,6 +7,11 @@
 //! signatures, capsules) call into it. The byte format, the suite table and the
 //! key schedule are specified in `README.md` next to this crate.
 //!
+//! The algorithms a capsule's parts may name are the rows of one closed table, the
+//! catalogue ([`catalogue`]): every size is read from a row and every algorithm's code
+//! is reached through its row ([`Algorithm`]). A capsule is the pair of `0x0101` or a
+//! list of parts ([`CapsuleList`]).
+//!
 //! Every refusal is a typed [`Error`]. No error, `Debug` or `Display` output carries
 //! key bytes or plaintext; secret types zeroize on drop.
 
@@ -28,19 +33,19 @@ mod stretch;
 mod suite;
 
 pub use crate::catalogue::{
-    Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, Group, PartEncapsulation,
-    PartKeyPair, PartKind, PartProvider, PartSizes, algorithm, catalogue, draw_from, facts_of,
-    parts_of,
+    Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, Group,
+    KEM_X25519_MLKEM1024_V1_PARTS, PartEncapsulation, PartKeyPair, PartKind, PartProvider,
+    PartSizes, algorithm, catalogue, draw_from, facts_of, parts_of,
 };
 pub use crate::envelope::{
-    CapsuleClass, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
-    ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, Purpose, SealKey,
-    SealParams, WrapParams, WrapType, seal, seal_with_aad, seal_with_aad_into,
+    CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, KEY_RECORD_REFERENCE_LEN, Kdf,
+    MAX_PARTS, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, Purpose,
+    SealKey, SealParams, WrapParams, WrapType, seal, seal_with_aad, seal_with_aad_into,
 };
 pub use crate::error::{Error, Result};
 pub use crate::keys::{
-    Argon2Cost, HYBRID_PUBLIC_KEY_LEN, HybridPublicKey, HybridSecretKey, Kek,
-    MLKEM1024_CIPHERTEXT_LEN, MLKEM1024_ENCAPSULATION_KEY_LEN, Passphrase, RecoverySecret,
+    Argon2Cost, HYBRID_PUBLIC_KEY_LEN, HybridPublicKey, HybridSecretKey, Kek, PartSecret,
+    Passphrase, RecoverySecret,
 };
 pub use crate::nonce::NonceLedger;
 pub use crate::record::{

@@ -10,16 +10,18 @@ use rand_core::TryCryptoRng;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
+use crate::catalogue::{ML_KEM_1024_SIZES, X25519_SIZES};
 use crate::codec::check_len;
 use crate::error::{Error, Result};
 
-/// ML-KEM-1024 encapsulation key length (FIPS 203).
-pub const MLKEM1024_ENCAPSULATION_KEY_LEN: usize = 1568;
-/// ML-KEM-1024 ciphertext length (FIPS 203).
-pub const MLKEM1024_CIPHERTEXT_LEN: usize = 1568;
-/// Wire length of a [`HybridPublicKey`]: the ML-KEM-1024 encapsulation key, then the
-/// X25519 public key.
-pub const HYBRID_PUBLIC_KEY_LEN: usize = MLKEM1024_ENCAPSULATION_KEY_LEN + 32;
+/// ML-KEM-1024 encapsulation key length: the catalogue's.
+pub(crate) const MLKEM1024_ENCAPSULATION_KEY_LEN: usize = ML_KEM_1024_SIZES.public_key;
+/// ML-KEM-1024 ciphertext length: the catalogue's.
+pub(crate) const MLKEM1024_CIPHERTEXT_LEN: usize = ML_KEM_1024_SIZES.encapsulation;
+/// Wire length of a [`HybridPublicKey`], the recipient key of exchange `0x0101`: the
+/// ML-KEM-1024 encapsulation key, then the X25519 public key. Worked out from the
+/// catalogue's two rows; no other exchange has a bundle.
+pub const HYBRID_PUBLIC_KEY_LEN: usize = MLKEM1024_ENCAPSULATION_KEY_LEN + X25519_SIZES.public_key;
 
 macro_rules! redacted_debug {
     ($ty:ty) => {
@@ -94,6 +96,26 @@ impl Passphrase {
     }
 
     pub(crate) fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// The secret bytes of one part of a capsule: a recipient's private key for the part,
+/// or the secret the part yields. The storage is private and wiped on drop, and
+/// `Debug` is redacted; the bytes are read only through [`PartSecret::expose`].
+pub struct PartSecret(Zeroizing<Vec<u8>>);
+redacted_debug!(PartSecret);
+
+impl PartSecret {
+    /// Copies secret bytes into guarded storage. The caller's own bytes stay the
+    /// caller's to wipe.
+    pub fn from_slice(bytes: &[u8]) -> Self {
+        Self(Zeroizing::new(bytes.to_vec()))
+    }
+
+    /// The secret bytes: for the holder of a private key that must store it, and for
+    /// the combine of a capsule. Never print or log them.
+    pub fn expose(&self) -> &[u8] {
         &self.0
     }
 }

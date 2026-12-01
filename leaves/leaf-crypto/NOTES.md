@@ -1,9 +1,11 @@
 # leaf-crypto: notes
 
-Measured by hand with `time` on the builders' host at 8 jobs (`tools/crate_seconds.sh` is not in NEW yet):
-- `cargo check -p leaf-crypto` after a warm one-line edit: 0.3 s (from nothing, with its 61 outside crates: 8.2 s)
-- `cargo test -p leaf-crypto`: 104 s to 146 s for the tests alone (44 tests; two runs, the second while other builders used the machine), about 10 s more with the build. With the outside crates optimised as in the old root manifest: 38 s (C-2)
-- lines of Rust: 5,421 (source 3,426 in 17 files, tests 1,995 in 4 files)
+Measured on the builders' host with `tools/crate_seconds.sh leaf-crypto` at 5 jobs, other builders building beside it (second core wave, the encryption switch's pieces 1 and 2):
+- `cargo check -p leaf-crypto` after a warm one-line edit: 0.25 s (the first check after the two new outside crates were added: 3.5 s)
+- `cargo test -p leaf-crypto`: 42.9 s after a one-line edit, build and run together; with nothing to build, 32 s for the 70 tests in 6 binaries (29 s before the switch's two pieces, 44 tests)
+- lines of Rust: 8,104 (source 4,397 in 17 files; tests 3,707 in 10 files, the unit-test modules among them)
+
+Before the switch's pieces (the copy, measured by hand at 8 jobs): check 0.3 s, tests 104 s to 146 s without the optimised outside crates, 5,421 lines.
 
 Copied from `crates/oneiron-crypto/` @ fc850abbb26: the whole of `src/` except `totp.rs`, `legal_clone.rs` and `backup/` (2,343 lines left behind), the four test files, and byte for byte `tests/vectors/` (`kat.json`, `golden_envelopes.json`, `golden_envelopes.py`). 5,403 old lines. Each copied `*.rs` file's first line names the old file. The fuzz folder did not come (the lead's ruling).
 Edits (17 lines): in `lib.rs` the three module lines of the adapters that did not come, and the stack probe's gate (C-4); the tests name `leaf_crypto`.
@@ -20,3 +22,11 @@ C-5 | CONTRACT-GAP | light | `error.rs` keeps three variants only the backup ada
 C-6 | SILENT | light | The byte strings `oneiron-crypto/v1/aead-key`, `oneiron-crypto/v1/extra-aad`, `oneiron-crypto/v1/sig` and `oneiron-crypto/kem-x25519-mlkem1024-v1` are inputs of the key schedule and of signatures, not names: renaming one breaks every sealed envelope and every signature record.
 C-7 | SILENT | light | `stack_probe` and the three unit-test modules that use it are compiled only on x86_64 or aarch64 with Linux or macOS, as in OLD; elsewhere the crate has one unit test.
 C-8 | CROSS-NOTION | light | The tests keep the dev-dependency `hex = "0.4"`: a second hex beside `core_base::hex`, in tests only, because the tests come unchanged; the leaf itself names no crate of the core.
+C-9 | SILENT | medium | The known answer of the FrodoKEM-1344-AES provider is a pin of what the pinned release of `frodo-kem` makes for a fixed draw, not an independent vector: the crate's package ships no known-answer file and the reference vectors need the NIST AES-CTR generator. X25519 (RFC 7748), ML-KEM-1024 (ACVP, through the interface in `tests/capsule_parts.rs`) and HQC-5 (the reference file's first vector) are independent.
+C-10 | CROSS-NOTION | light | `hqc-kem` 0.1.0-rc.0 needs `sha3` 0.12, so two releases of `sha3` (0.11.0 and 0.12.0) compile for this leaf; `frodo-kem` brings `serdect` and with it `serde` into the leaf's tree, though nothing here serialises. 69 packages build for the leaf (61 before).
+C-11 | SILENT | medium | HQC-5 works on the stack: its deepest step reaches 177 KB below its caller in a release build and 345 KB in a dev build, and its wipe covers 384 KB and 640 KB. A thread that runs an HQC-5 step needs that much stack; ML-KEM-1024 needs 53 KB and 154 KB (wipe 96 KB and 256 KB). `catalogue::tests` fails where a step outgrows its constant, for example where the outside crates are built unoptimised.
+C-12 | CONTRACT-GAP | medium | `ONEV_HEADER_PREFIX_MAX` rose from 1,877 to 38,084 bytes: it is now the header of a capsule that names every row of the catalogue once. A reader that fetches "the most a header takes" fetches that much.
+C-13 | CONTRACT-GAP | light | `HYBRID_PUBLIC_KEY_LEN` stays a public name because the baseline test `tests/envelope.rs` names it; its value is worked out from the catalogue's two rows. The two ML-KEM lengths left the public interface.
+C-14 | ORDER | medium | The seal and the open of a capsule in the list form refuse with `Error::PartListNotBuilt`: the combiner for a list (the switch's piece 3) is not built. `0x0101` still runs its two steps in `envelope/hybrid.rs`, beside the two providers that do the same work.
+C-15 | SILENT | light | The byte values this leaf now fixes for stored data: algorithm ids `0x0301` to `0x0304`, the exchange id `0x0110` of the list form, the class bytes 1 to 3, and the list's framing (class, count, then per part id, 16-byte key record reference, 4-byte length, encapsulation). None is reused or renumbered.
+C-16 | CONTRACT-GAP | medium | A part's code is reached only through `Algorithm`: the provider is a private field, a row is neither `Clone` nor `Copy`, and each call checks every length that goes in and comes out against the row. Every secret a provider gives is a `PartSecret` (private storage wiped on drop, a redacted `Debug`, read through `expose()`). Adding `Clone` to `Algorithm`, or a public way to its provider, reopens the way past the length checks; `tests/capsule_parts.rs` stops compiling where `Algorithm` becomes `Clone`.
