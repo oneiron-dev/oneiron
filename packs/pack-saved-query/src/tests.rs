@@ -1,7 +1,7 @@
 //! The declaration and the pure parts, on their own. Each property is a rule of an old file the port keeps.
 
 use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
-use crate::filter::{self, Comparison, Evidence, Filter, Hidden, MAX_DEPTH, MAX_TEXT_BYTES, RANKED_OPERATORS, Refused};
+use crate::filter::{self, Comparison, Evidence, Filter, Hidden, MAX_DEPTH, RANKED_OPERATORS, Refused, TEXT_BYTES_CEILING};
 use crate::forms::{Matcher, QueryState, QueryView};
 use crate::{body, declaration, kinds};
 use core_pack_api::CompiledBody;
@@ -11,6 +11,13 @@ use core_pack_api::rows::scope::Place;
 use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("savedquery.unit_test");
+
+/// The default of `savedquery.filter.text_max_bytes` (old `MAX_TEXT_BYTES`).
+const TEXT_MAX: usize = crate::declaration::FILTER_TEXT_MAX_BYTES as usize;
+
+fn parse(text: &str) -> Result<Filter, Refused> {
+    filter::parse(text, TEXT_MAX)
+}
 
 #[test]
 fn the_declaration_validates_and_the_body_is_pinned_to_it() {
@@ -23,9 +30,10 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     assert!(!travels(kinds::VERDICT) && travels(kinds::CHANGE));
 }
 
-/// Sentence 9, its second half: a secret leaving, data with no copy and the owner locked out are not reached. No
-/// key is risky (ruling (a)), no effect is guarded, the pack asks for no read of its own, and no write is one way but
-/// the archive (a verdict is remade from evidence).
+/// Sentence 9, its second half, ON THE DECLARATION ONLY (what is declared, not what is reached through the host): a
+/// secret leaving, data with no copy and the owner locked out are not reached. No key is risky (ruling (a)), no
+/// effect is guarded, the pack asks for no read of its own, and no write is one way but the archive (a verdict is
+/// remade from evidence).
 #[test]
 fn s9_a_secret_leaving_data_with_no_copy_and_the_owner_locked_out_are_not_reached() {
     use core_pack_api::Undo;
@@ -51,10 +59,10 @@ proptest! {
         for _ in 0..depth {
             text = format!(r#"{{"op":"all","terms":[{},{text}]}}"#, field("city", "exists", ""));
         }
-        prop_assert!(matches!(filter::parse(&text), Err(Refused::Ranked(_))));
+        prop_assert!(matches!(parse(&text), Err(Refused::Ranked(_))));
         // A claim predicate spelt as a ranked operator is refused the same way (old `validate_per_entity_decidable`).
         let predicate = format!(r#"{{"op":"claim","predicate":"{op}","cmp":"exists"}}"#);
-        prop_assert!(matches!(filter::parse(&predicate), Err(Refused::Ranked(_))));
+        prop_assert!(matches!(parse(&predicate), Err(Refused::Ranked(_))));
     }
 
     /// Old `witnessed`: a hidden dependency makes an unwitnessed term undecided, never false; a witnessed one holds.
@@ -83,12 +91,35 @@ proptest! {
         prop_assert_eq!(filter::evaluate(&term(Comparison::NotEq), &none_equal, &Hidden { claims: true, ..Hidden::default() }), None);
     }
 
-    /// Old `validate_bounded_text`: a name over 512 bytes, empty, or with a control character is refused.
+    /// Old `validate_bounded_text`: a name over 512 bytes, empty, or with a control character is refused. The 512
+    /// are the Setting's default: its refusal names the Setting, a larger value of it lets the text through, and
+    /// over the ceiling in code no value does (the refusal names the ceiling).
     #[test]
     fn a_name_out_of_bounds_is_refused(extra in 1usize..64) {
-        let long = "a".repeat(MAX_TEXT_BYTES + extra);
-        prop_assert!(matches!(filter::parse(&field(&long, "exists", "")), Err(Refused::Unreadable(_))));
-        prop_assert!(filter::parse(&field(&"a".repeat(MAX_TEXT_BYTES), "exists", "")).is_ok());
+        let long = field(&"a".repeat(TEXT_MAX + extra), "exists", "");
+        let Err(Refused::Unreadable(why)) = parse(&long) else { panic!("a name over the Setting is refused") };
+        prop_assert!(why.contains("savedquery.filter.text_max_bytes"), "{}", why);
+        prop_assert!(filter::parse(&long, TEXT_MAX + extra).is_ok(), "the Setting lets it through");
+        prop_assert!(parse(&field(&"a".repeat(TEXT_MAX), "exists", "")).is_ok());
+        let over = field("city", "eq", &"a".repeat(TEXT_BYTES_CEILING + extra));
+        let Err(Refused::Unreadable(why)) = filter::parse(&over, usize::MAX) else { panic!("an operand over the ceiling is refused") };
+        prop_assert!(why.contains("TEXT_BYTES_CEILING"), "{}", why);
+    }
+
+    /// Old filter.rs lines 347 and 364: an operand that is absent matched no text. A comparison with no value is
+    /// refused (read as the empty text, `contains` would admit every entity that has the field); `exists` needs none.
+    #[test]
+    fn a_comparison_without_a_value_is_refused_and_exists_needs_none(which in 0usize..8, null in any::<bool>(), claim in any::<bool>()) {
+        let cmp = ["exists", "eq", "not_eq", "lt", "lte", "gt", "gte", "contains"][which];
+        let (op, name_key) = if claim { ("claim", "predicate") } else { ("field", "name") };
+        let value = if null { r#","value":null"# } else { "" };
+        let parsed = parse(&format!(r#"{{"op":"{op}","{name_key}":"city","cmp":"{cmp}"{value}}}"#));
+        if cmp == "exists" {
+            prop_assert!(parsed.is_ok());
+        } else {
+            prop_assert!(matches!(parsed, Err(Refused::Unreadable(_))), "{:?}", parsed);
+            prop_assert!(parse(&format!(r#"{{"op":"{op}","{name_key}":"city","cmp":"{cmp}","value":""}}"#)).is_ok(), "an empty text that is written is a value");
+        }
     }
 
     /// Numbers compare as numbers; a value or an operand that is no number satisfies no order (old `as_f64`).
@@ -115,11 +146,12 @@ fn a_filter_deeper_than_its_ceiling_is_refused() {
     for _ in 0..=MAX_DEPTH {
         text = format!(r#"{{"op":"not","term":{text}}}"#);
     }
-    assert!(matches!(filter::parse(&text), Err(Refused::Unreadable(_))));
+    assert!(matches!(parse(&text), Err(Refused::Unreadable(_))));
 }
 
 fn definition(filter_text: &str) -> Definition {
-    Definition::read(QueryView {
+    Definition::read(
+        QueryView {
         query: Id::of(TEST, &[b"query"]),
         owner: Id::of(TEST, &[b"owner"]),
         label: "q".into(),
@@ -129,7 +161,9 @@ fn definition(filter_text: &str) -> Definition {
         version: 1,
         seen_version: 0,
         state: QueryState::Active,
-    })
+        },
+        TEXT_MAX,
+    )
     .expect("a filter of the grammar")
 }
 

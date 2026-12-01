@@ -1,7 +1,7 @@
 //! The four doors every pack owes (the guide, part 6).
 
 use crate::set_up::*;
-use core_gate::CallAnswer;
+use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::rows::scope::Place;
 use pack_saved_query::forms::{QueryRef, VerdictsArgs};
 use pack_saved_query::{PACK, verbs, words};
@@ -16,9 +16,10 @@ fn installed_and_used_with_no_step_by_hand_and_the_armed_sweep_fires_as_the_pack
     // The put armed the sweep: a tick past its cadence fires it, as the pack's own act (G12: it evaluates nothing
     // and cannot arm the next firing).
     let report = vault.tick_after(61_000);
-    let text = format!("{report:?}");
-    assert!(text.contains(verbs::SWEEP.as_str()), "the armed sweep fired: {text}");
-    assert!(!text.contains("Refused"), "the firing was refused nothing: {text}");
+    let own = |receipt: &&core_gate::types::Receipt| receipt.verb == verbs::SWEEP && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack;
+    let fired: Vec<_> = report.receipts.iter().filter(own).map(|receipt| receipt.end).collect();
+    assert_eq!(fired, vec![ReceiptEnd::Applied], "the armed sweep fired once, as the pack's own act, and was applied: {report:?}");
+    assert!(report.refused.is_empty(), "the firing was refused nothing: {report:?}");
 }
 
 #[test]

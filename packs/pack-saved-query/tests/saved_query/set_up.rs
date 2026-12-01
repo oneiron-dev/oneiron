@@ -6,7 +6,7 @@ use core_memory::contact::KIND_CONTACT;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::RowKey;
 use pack_saved_query::forms::{EvaluateAnswer, EvaluateArgs, Matcher, PutAnswer, PutArgs, SweepArgs, Verdict, VerdictsArgs};
 use pack_saved_query::{body, declaration, verbs};
@@ -18,6 +18,11 @@ const TEST: Purpose = Purpose::new("savedquery.door_test");
 
 pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
+}
+
+/// One relationship of the home world: a place inside `home()`.
+pub fn nook() -> Place {
+    Place { relationship: Axis::One(Id::of(TEST, &[b"a nook"])), ..home() }
 }
 
 /// A vault with the pack installed by the core's verb and one tick: no step by hand.
@@ -35,7 +40,11 @@ pub fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
 }
 
 pub fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
-    done_as(vault.owner_answer(verb, args, home()))
+    owner_at(vault, verb, args, home())
+}
+
+pub fn owner_at<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T, place: Place) -> O {
+    done_as(vault.owner_answer(verb, args, place))
 }
 
 /// A person (a contact of the core's own kind) with one fact, `city`, put by the Owner with the core's verb at `place`.
@@ -100,7 +109,7 @@ pub fn verdict_rows(vault: &mut Vault) -> Vec<(RowKey, core_pack_api::rows::stor
 }
 
 pub fn changes(vault: &mut Vault, query: Id) -> Vec<pack_saved_query::forms::Change> {
-    owner(vault, verbs::CHANGES, &pack_saved_query::forms::ChangesArgs { query, entity: None, limit: 0 })
+    owner(vault, verbs::CHANGES, &pack_saved_query::forms::ChangesArgs { query, entity: None, after: None, limit: 0 })
 }
 
 pub fn entity_key(id: Id) -> RowKey {

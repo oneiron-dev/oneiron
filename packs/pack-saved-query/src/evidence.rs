@@ -15,8 +15,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Place;
 use serde::Serialize;
 
-/// The "why" of a no that is never kept (old `SAVED_QUERY_WHY_*`, fixed text).
-pub const WHY_OUTSIDE_SCOPE: &str = "entity is outside the effective scope";
+/// The "why" of a verdict (old `SAVED_QUERY_WHY_*`, fixed text).
 pub const WHY_DEPENDENCY_UNREADABLE: &str = "a relevant row is not readable under the owner's authority";
 pub const WHY_FILTER_NO: &str = "stage-1 filter did not match";
 pub const WHY_MATCHED: &str = "stage-1 filter and the hard matcher matched";
@@ -31,11 +30,12 @@ pub struct Definition {
 }
 
 impl Definition {
-    /// Reads a stored definition; a filter that no longer parses is refused as the put would have refused it.
-    pub fn read(view: QueryView) -> Result<Definition, filter::Refused> {
-        let filter = filter::parse(&view.filter)?;
+    /// Reads a definition; a filter that does not parse is refused as the put refuses it.
+    /// `text_max`: the longest text of a term, in bytes (a put: the Setting; a stored definition: the ceiling).
+    pub fn read(view: QueryView, text_max: usize) -> Result<Definition, filter::Refused> {
+        let filter = filter::parse(&view.filter, text_max)?;
         let matcher = match &view.matcher {
-            Matcher::Hard { expression } => Some(filter::parse(expression)?),
+            Matcher::Hard { expression } => Some(filter::parse(expression, text_max)?),
             _ => None,
         };
         let deps = Dependencies::of(&[Some(&filter), matcher.as_ref()].into_iter().flatten().collect::<Vec<_>>());

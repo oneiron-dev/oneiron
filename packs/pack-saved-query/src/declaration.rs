@@ -19,6 +19,8 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 pub const SWEEP_EVERY_SECS: i64 = 60;
 pub const SWEEP_PAGE_ROWS: i64 = 256;
 pub const WHY_MAX_BYTES: i64 = 512;
+/// Old `crates/oneiron-store/src/query_memo_codec.rs`, `MAX_TEXT_BYTES`.
+pub const FILTER_TEXT_MAX_BYTES: i64 = 512;
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -72,9 +74,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::WATCH_LIST, form::QUERY_REF, form::WATCHES),
         // A put of the version before undoes a put: it writes that definition again as the next version.
         write(verbs::PUT, form::PUT_ARGS, form::PUT_ANSWER, Undo::ByVerb { verb: verbs::PUT }),
-        write(verbs::PAUSE, form::QUERY_REF, form::STATE_ANSWER, Undo::ByVerb { verb: verbs::RESUME }),
-        write(verbs::RESUME, form::QUERY_REF, form::STATE_ANSWER, Undo::ByVerb { verb: verbs::PAUSE }),
-        write(verbs::ARCHIVE, form::QUERY_REF, form::STATE_ANSWER, Undo::OneWay),
+        write(verbs::PAUSE, form::STATE_ARGS, form::STATE_ANSWER, Undo::ByVerb { verb: verbs::RESUME }),
+        write(verbs::RESUME, form::STATE_ARGS, form::STATE_ANSWER, Undo::ByVerb { verb: verbs::PAUSE }),
+        write(verbs::ARCHIVE, form::STATE_ARGS, form::STATE_ANSWER, Undo::OneWay),
         // Verdicts and changes are worked out from evidence: no verb takes them back.
         write(verbs::EVALUATE, form::EVALUATE_ARGS, form::EVALUATE_ANSWER, Undo::Unstated),
         write(verbs::SWEEP, form::SWEEP_ARGS, form::EVALUATE_ANSWER, Undo::Unstated),
@@ -86,7 +88,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The keys: every one NORMAL, at the vault, a preference that refuses nothing.
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name, value| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
-    vec![int(keys::SWEEP_EVERY_SECS, SWEEP_EVERY_SECS), int(keys::SWEEP_PAGE_ROWS, SWEEP_PAGE_ROWS), int(keys::WHY_MAX_BYTES, WHY_MAX_BYTES)]
+    vec![
+        int(keys::SWEEP_EVERY_SECS, SWEEP_EVERY_SECS),
+        int(keys::SWEEP_PAGE_ROWS, SWEEP_PAGE_ROWS),
+        int(keys::WHY_MAX_BYTES, WHY_MAX_BYTES),
+        int(keys::FILTER_TEXT_MAX_BYTES, FILTER_TEXT_MAX_BYTES),
+    ]
 }
 
 /// Every person and agent may keep queries and watches of their own (CHOICE[SQ-4]).

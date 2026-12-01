@@ -1,17 +1,18 @@
 //! The life of a query: put (a new one, or a new version), pause, resume, archive, read, health. PORT of old
 //! `crates/oneiron/src/saved_query/lifecycle.rs` (269): active, paused, disabled, archived; only an active query is
-//! evaluated; a new version names the version its owner saw (an older one is refused as stale).
+//! evaluated; a new version, a pause, a resume and an archive name the version the owner saw (another one is refused
+//! as stale); an archive is a new version.
 
-use super::{Act, done, pair_key, query_key};
+use super::{Act, Query, done, pair_key, query_key, seen};
 use crate::filter::{self, Refused};
-use crate::forms::{Health, Matcher, PutAnswer, PutArgs, QueryRef, QueryState, StateAnswer, StoredDefinition, Transition};
+use crate::forms::{Health, Matcher, PutAnswer, PutArgs, QueryRef, QueryState, StateAnswer, StateArgs, StoredDefinition, Transition};
 use crate::{declaration, keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{NewEntity, Source};
-use core_pack_api::rows::scope::{Moment, level};
-use core_pack_api::rows::store::Batch;
+use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::store::{Batch, RowKey};
 
 pub(crate) fn refused(refused: Refused) -> Refusal {
     match refused {
@@ -21,12 +22,13 @@ pub(crate) fn refused(refused: Refused) -> Refusal {
 }
 
 impl Act<'_> {
-    /// Writes the query's entity with its definition: the first put, a new version, or a new state.
-    fn write_query(&self, label: String, stored: &StoredDefinition) -> Result<(Id, Batch), Refusal> {
+    /// Writes the query's entity with its definition at `place`: the call's place for the first put; the row's own
+    /// place for a new version or a new state, so a rewrite sent from a wider place does not widen the query's reach.
+    fn write_query(&self, label: String, stored: &StoredDefinition, place: Place) -> Result<(Id, Batch), Refusal> {
         let definition = core_pack_api::base::hex::encode(&postcard::to_allocvec(stored).expect("plain data"));
         let new = NewEntity {
             origin: stored.origin.clone(),
-            place: self.cx.place,
+            place,
             label,
             fields: [("definition".to_string(), definition)].into_iter().collect(),
             level: level::PRIVATE,
@@ -38,6 +40,13 @@ impl Act<'_> {
         Ok((id.0, batch))
     }
 
+    /// A new state of a query, written at the row's own place.
+    fn write_state(&self, mut query: Query, state: QueryState) -> Result<(StateAnswer, Batch), Refusal> {
+        query.stored.state = state;
+        let (id, batch) = self.write_query(query.label, &query.stored, query.row.place)?;
+        Ok((StateAnswer { query: id, state, version: query.stored.version }, batch))
+    }
+
     /// The next firing of the query's sweep, `savedquery.sweep.every_secs` from now.
     pub(crate) fn arm_sweep(&self, answer: Answer, query: Id) -> Answer {
         let every_ms = self.setting(&keys::SWEEP_EVERY_SECS, declaration::SWEEP_EVERY_SECS).max(1) as u64 * 1000;
@@ -46,21 +55,19 @@ impl Act<'_> {
 
     pub(crate) fn put(&self, args: PutArgs) -> Result<Answer, Refusal> {
         // A ranked operator is refused before anything is read or written (SQ-I2).
-        filter::parse(&args.filter).map_err(refused)?;
+        filter::parse(&args.filter, self.text_max()).map_err(refused)?;
         if let Matcher::Hard { expression } = &args.matcher {
-            filter::parse(expression).map_err(refused)?;
+            filter::parse(expression, self.text_max()).map_err(refused)?;
         }
-        let (origin, version, seen_version) = match args.query {
-            None => (Id::of(purposes::QUERY, &[&self.cx.act.to_stored()]).to_stored().to_vec(), 1, 0),
+        let (origin, version, seen_version, place) = match args.query {
+            None => (Id::of(purposes::QUERY, &[&self.cx.act.to_stored()]).to_stored().to_vec(), 1, 0, self.cx.place),
             Some(id) => {
                 let old = self.own_query(id)?;
                 if old.stored.state == QueryState::Archived {
                     return Err(Refusal::new(words::NOT_ACTIVE, "an archived query takes no new version"));
                 }
-                if args.seen_version != old.stored.version {
-                    return Err(Refusal::new(words::STALE_VERSION, format!("the query is at version {}, not {}", old.stored.version, args.seen_version)));
-                }
-                (old.stored.origin, old.stored.version + 1, old.stored.version)
+                seen(&old, args.seen_version)?;
+                (old.stored.origin, old.stored.version + 1, old.stored.version, old.row.place)
             }
         };
         let stored = StoredDefinition {
@@ -73,40 +80,41 @@ impl Act<'_> {
             seen_version,
             state: QueryState::Active,
         };
-        let (id, batch) = self.write_query(args.label, &stored)?;
+        let (id, batch) = self.write_query(args.label, &stored, place)?;
         let answer = Answer { output: postcard::to_allocvec(&PutAnswer { query: id, version }).expect("plain data"), batch, ..Answer::default() };
         Ok(self.arm_sweep(answer, id))
     }
 
-    /// Pause or resume: a resume arms the sweep again, a pause takes it off.
-    pub(crate) fn set_state(&self, args: QueryRef, state: QueryState) -> Result<Answer, Refusal> {
-        let mut query = self.own_query(args.query)?;
+    /// Pause or resume: a resume arms the sweep again, a pause takes it off. The version stands.
+    pub(crate) fn set_state(&self, args: StateArgs, state: QueryState) -> Result<Answer, Refusal> {
+        let query = self.own_query(args.query)?;
         if query.stored.state == QueryState::Archived {
             return Err(Refusal::new(words::NOT_ACTIVE, "an archived query is not paused or resumed"));
         }
-        query.stored.state = state;
-        let (id, batch) = self.write_query(query.label.clone(), &query.stored)?;
-        let out = StateAnswer { query: id, state, version: query.stored.version };
+        seen(&query, args.seen_version)?;
+        let (out, batch) = self.write_state(query, state)?;
         let answer = Answer { output: postcard::to_allocvec(&out).expect("plain data"), batch, ..Answer::default() };
         Ok(match state {
-            QueryState::Active => self.arm_sweep(answer, id),
-            _ => answer.disarming(verbs::SWEEP, query_key(id)),
+            QueryState::Active => self.arm_sweep(answer, out.query),
+            _ => answer.disarming(verbs::SWEEP, query_key(out.query)),
         })
     }
 
-    /// Archive: one way. Its verdicts and changes are deleted in the same commit and its sweep is taken off.
-    pub(crate) fn archive(&self, args: QueryRef) -> Result<Answer, Refusal> {
+    /// Archive: one way, and a new version (old `archive_saved_query`). The verdicts and changes this act's view
+    /// gives are deleted in the same commit and its sweep is taken off.
+    pub(crate) fn archive(&self, args: StateArgs) -> Result<Answer, Refusal> {
         let mut query = self.own_query(args.query)?;
-        query.stored.state = QueryState::Archived;
-        let (id, mut batch) = self.write_query(query.label.clone(), &query.stored)?;
-        let prefix = id.to_stored();
+        seen(&query, args.seen_version)?;
+        query.stored.seen_version = query.stored.version;
+        query.stored.version += 1;
+        let (out, mut batch) = self.write_state(query, QueryState::Archived)?;
+        let prefix = out.query.to_stored();
         for table in [kinds::VERDICT, kinds::CHANGE] {
             for (key, _) in self.view.scan(&table, &prefix) {
-                batch = batch.delete(core_pack_api::rows::store::RowKey::new(table.clone(), key));
+                batch = batch.delete(RowKey::new(table.clone(), key));
             }
         }
-        let out = StateAnswer { query: id, state: QueryState::Archived, version: query.stored.version };
-        Ok(Answer { output: postcard::to_allocvec(&out).expect("plain data"), batch, ..Answer::default() }.disarming(verbs::SWEEP, query_key(id)))
+        Ok(Answer { output: postcard::to_allocvec(&out).expect("plain data"), batch, ..Answer::default() }.disarming(verbs::SWEEP, query_key(out.query)))
     }
 
     pub(crate) fn read(&self, args: QueryRef) -> Result<Answer, Refusal> {
@@ -134,7 +142,8 @@ impl Act<'_> {
     }
 }
 
-/// The key of a verdict: `<query><entity>/verdict`.
-pub(crate) fn verdict_key(query: Id, entity: Id) -> core_pack_api::rows::store::RowKey {
-    pair_key(kinds::VERDICT, query, entity, b"verdict")
+/// The key of a verdict: `<query><entity>/<evidence>`, the three the brief names. No clock, count or order of arrival
+/// is in it: the verdict in force for a pair is the one at the key of the evidence as it stands now.
+pub(crate) fn verdict_key(query: Id, entity: Id, evidence: Id) -> RowKey {
+    pair_key(kinds::VERDICT, query, entity, &evidence.to_stored())
 }

@@ -7,10 +7,10 @@
 //! query instead of a loop and a cursor in a worker's memory.
 
 use super::query::{refused, verdict_key};
-use super::{Act, Query, done, pair_key, query_key};
+use super::{Act, Query, done, page_limit, pair_key, query_key, seen};
 use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
-use crate::filter::{Evidence, Hidden};
-use crate::forms::{Cause, Change, ChangesArgs, EvaluateAnswer, EvaluateArgs, QueryState, SweepArgs, Transition, Verdict, VerdictsArgs};
+use crate::filter::{Evidence, Hidden, TEXT_BYTES_CEILING};
+use crate::forms::{Cause, Change, ChangesArgs, EvaluateAnswer, EvaluateArgs, PAGE_ROWS_CEILING, QueryState, SweepArgs, Transition, Verdict, VerdictsArgs};
 use crate::{PACK, declaration, keys, kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -20,8 +20,8 @@ use core_pack_api::{Answer, armed_about};
 
 /// What working out one entity came to.
 enum Outcome {
-    /// Decided, now or from the kept verdict; with the version of the verdict it replaced, if one was kept.
-    Decided { matched: bool, replaced_version: Option<u64> },
+    /// Decided, now or from the kept verdict; with the settled version of the verdict that stood before, if one did.
+    Decided { matched: bool, settled: Option<u64> },
     /// The entity is shown but outside the query's reach (its place or its kind): no, never kept.
     OutsideScope,
     /// Not shown, or a dependency is hidden, or the judge cannot be called: no verdict used, none written.
@@ -43,18 +43,34 @@ impl Act<'_> {
         self.view.scan(&kinds::CHANGE, &prefix).into_iter().filter_map(|(_, row)| row.read_in_form::<Change>().ok()).collect()
     }
 
-    /// Stage 0 to stage 2 for one entity; a new verdict joins `batch`.
-    fn work_out(&self, query: &Query, definition: &Definition, entity: Id, answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<Outcome, Refusal> {
-        answer.evaluated += 1;
+    /// Deletes the pair's verdicts that this act's view gives (a verdict is remade from evidence); answers the
+    /// settled version of one that stood.
+    fn drop_verdicts(&self, query: Id, entity: Id, batch: &mut Batch) -> Option<u64> {
+        let prefix = pair_key(kinds::VERDICT, query, entity, b"").key;
+        let mut settled = None;
+        for (key, row) in self.view.scan(&kinds::VERDICT, &prefix) {
+            settled = row.read_in_form::<Verdict>().ok().map(|verdict| verdict.settled_version).max(settled);
+            *batch = std::mem::take(batch).delete(RowKey::new(kinds::VERDICT, key));
+        }
+        settled
+    }
+
+    /// Stage 0 to stage 2 for one entity; a new verdict joins `batch`. `reporting`: a sweep, which settles the
+    /// pair's membership at the query's version.
+    fn work_out(&self, query: &Query, definition: &Definition, entity: Id, reporting: bool, answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<Outcome, Refusal> {
         // Stage 0: the reader's view gives the entity, and it is inside the query's reach. Never kept: authority is
         // read fresh every time.
         let Some((row, body)) = read_entity(self.view, &EntityId(entity)) else {
+            answer.evaluated += 1;
             answer.undecided += 1;
             return Ok(Outcome::Undecided);
         };
         if body.kind != query.stored.entity_kind || !row.place.is_inside(&query.row.place) {
+            // Not the query's to evaluate (and not counted): a verdict kept from when it was inside goes.
+            self.drop_verdicts(query.id, entity, batch);
             return Ok(Outcome::OutsideScope);
         }
+        answer.evaluated += 1;
         // The evidence the definition reads. The entity's own facts come whole with it. Claims and edges cannot be
         // read by a pack yet (CORE-CHANGE-REQUESTS SQ-N1, SQ-N2): they count as hidden, so a term on them is
         // undecided and the verdict fails closed.
@@ -66,46 +82,56 @@ impl Act<'_> {
             answer.undecided += 1;
             return Ok(Outcome::Undecided);
         }
+        // The verdict in force is the one at the key of the evidence as it stands now: found, it is kept and
+        // nothing is written or judged (SQ-I3).
         let evidence_id = fingerprint(definition, &query.row.place, entity, &row.place, &evidence);
-        let key = verdict_key(query.id, entity);
-        let kept = self.view.get(&key).and_then(|row| row.read_in_form::<Verdict>().ok());
-        if let Some(kept) = kept.as_ref().filter(|kept| kept.evidence == evidence_id) {
+        let key = verdict_key(query.id, entity, evidence_id);
+        if let Some(kept) = self.view.get(&key).and_then(|row| row.read_in_form::<Verdict>().ok()) {
             answer.kept += 1;
-            return Ok(Outcome::Decided { matched: kept.matched, replaced_version: Some(kept.version) });
+            return Ok(Outcome::Decided { matched: kept.matched, settled: Some(kept.settled_version) });
         }
         let (matched, why) = match decide(definition, &evidence, &hidden) {
             Decision::Decided { matched, why } => (matched, why),
-            Decision::Undecided(_) => {
-                answer.undecided += 1;
-                return Ok(Outcome::Undecided);
-            }
-            // NAMES[typed-judgments]: one call of its verb, paid on the owner's line (G9). Not callable yet: the
-            // entity stays undecided and no verdict is written.
-            Decision::Judge => {
+            // `Judge`: NAMES[typed-judgments], one call of its verb, paid on the owner's line (G9). Not callable
+            // yet: the entity stays undecided and no verdict is written.
+            Decision::Undecided(_) | Decision::Judge => {
                 answer.undecided += 1;
                 return Ok(Outcome::Undecided);
             }
         };
+        // Not found: a NEW row, and the pair's older verdicts go in the same batch.
+        let settled = self.drop_verdicts(query.id, entity, batch);
+        let version = query.stored.version;
+        let settled_version = if reporting { version } else { settled.unwrap_or(version) };
         let max = self.setting(&keys::WHY_MAX_BYTES, declaration::WHY_MAX_BYTES).max(0) as usize;
-        let verdict = Verdict { query: query.id, entity, version: query.stored.version, evidence: evidence_id, matched, why: cut_why(why, max), judge: None };
+        let verdict = Verdict { query: query.id, entity, version, settled_version, evidence: evidence_id, matched, why: cut_why(why, max), judge: None };
         let draft = Draft::in_form(key, kinds::VERDICT, query.row.place, &verdict).map_err(form_refusal)?;
         let sources = [query_key(query.id), RowKey::by_id(TABLE_ENTITY, entity)];
         let put = self.core.memory().put_table_row(self.view, self.body.kind(&kinds::VERDICT), &self.writer(), draft, &sources)?;
         *batch = std::mem::take(batch).and(put);
         answer.written += 1;
-        Ok(Outcome::Decided { matched, replaced_version: kept.map(|kept| kept.version) })
+        Ok(Outcome::Decided { matched, settled })
     }
 
     /// Writes a change when membership turns: once for each epoch, the next epoch after the last one shown.
-    fn report(&self, query: &Query, entity: Id, member: bool, cause: Cause, answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<(), Refusal> {
+    /// `settled`: `None` for an entity outside the query's reach (the cause is "scope"); else the settled version of
+    /// the verdict that stood. The cause is "definition" when the membership was last settled (by the last change,
+    /// or by a sweep that found no turn) at another version than the query's; else "data".
+    fn report(&self, query: &Query, entity: Id, member: bool, settled: Option<Option<u64>>, answer: &mut EvaluateAnswer, batch: &mut Batch) -> Result<(), Refusal> {
         let last = self.changes_of(query.id, Some(entity)).into_iter().max_by_key(|change| change.epoch);
         if last.as_ref().is_some_and(|last| last.transition == Transition::Entered) == member {
             return Ok(());
         }
+        let version = query.stored.version;
+        let cause = match settled {
+            None => Cause::Scope,
+            Some(settled) if last.as_ref().map(|last| last.version).max(settled).is_some_and(|at| at != version) => Cause::Definition,
+            Some(_) => Cause::Data,
+        };
         let epoch = last.map_or(1, |last| last.epoch + 1);
         let transition = if member { Transition::Entered } else { Transition::Left };
         let id = Id::of(purposes::CHANGE, &[&query.id.to_stored(), &entity.to_stored(), &epoch.to_be_bytes()]);
-        let change = Change { id, query: query.id, entity, epoch, transition, cause, version: query.stored.version, detected_at: self.cx.at.0 };
+        let change = Change { id, query: query.id, entity, epoch, transition, cause, version, detected_at: self.cx.at.0 };
         let key = pair_key(kinds::CHANGE, query.id, entity, &epoch.to_be_bytes());
         let draft = Draft::in_form(key, kinds::CHANGE, query.row.place, &change).map_err(form_refusal)?;
         let sources = [query_key(query.id), RowKey::by_id(TABLE_ENTITY, entity)];
@@ -115,55 +141,47 @@ impl Act<'_> {
         Ok(())
     }
 
-    /// One entity, or a page of the query's place after a cursor. `changes`: the sweep also reports the turns.
-    fn run(&self, query: Id, version: u64, entity: Option<Id>, after: Option<Id>, changes: bool) -> Result<Answer, Refusal> {
+    /// One entity, or a page of the entity table after a cursor. `reporting`: the sweep also reports the turns.
+    fn run(&self, query: Id, version: u64, entity: Option<Id>, after: Option<Id>, reporting: bool) -> Result<Answer, Refusal> {
         // Every evaluation runs for the query's owner: another reader's call reads the query as none.
         let query = self.own_query(query)?;
         if query.stored.state != QueryState::Active {
             return Err(Refusal::new(words::NOT_ACTIVE, "only an active query is evaluated"));
         }
-        if version != 0 && version != query.stored.version {
-            return Err(Refusal::new(words::STALE_VERSION, format!("the query is at version {}, not {version}", query.stored.version)));
+        if version != 0 {
+            seen(&query, version)?;
         }
-        let definition = Definition::read(query.view()).map_err(refused)?;
+        // A stored definition was bounded by the Setting when it was put: it is read under the ceiling alone.
+        let definition = Definition::read(query.view(), TEXT_BYTES_CEILING).map_err(refused)?;
         let mut answer = EvaluateAnswer::default();
         let entities = match entity {
             Some(entity) => vec![entity],
-            None => self.page(&query, after, &mut answer),
+            None => self.page(after, &mut answer),
         };
         let mut batch = Batch::new();
         for entity in entities {
-            let mut verdict = Batch::new();
-            let outcome = self.work_out(&query, &definition, entity, &mut answer, &mut verdict)?;
-            if !changes {
-                batch = batch.and(verdict);
-                continue;
-            }
+            let outcome = self.work_out(&query, &definition, entity, reporting, &mut answer, &mut batch)?;
             match outcome {
-                Outcome::Decided { matched, replaced_version } => {
-                    let cause = if replaced_version.is_some_and(|v| v != query.stored.version) { Cause::Definition } else { Cause::Data };
-                    self.report(&query, entity, matched, cause, &mut answer, &mut batch)?;
-                }
-                Outcome::OutsideScope => self.report(&query, entity, false, Cause::Scope, &mut answer, &mut batch)?,
-                Outcome::Undecided => {}
+                Outcome::Decided { matched, settled } if reporting => self.report(&query, entity, matched, Some(settled), &mut answer, &mut batch)?,
+                // An entity that entered and is no longer inside the query's kind or place, still shown: "left",
+                // with the cause "scope".
+                Outcome::OutsideScope if reporting => self.report(&query, entity, false, None, &mut answer, &mut batch)?,
+                _ => {}
             }
-            batch = batch.and(verdict);
         }
         done(&answer, batch)
     }
 
-    /// The entities of the query's kind inside its place, in key order, from the key after the cursor: one page of
-    /// `savedquery.sweep.page_rows` rows of Memory's entity table as the reader's view gives them. A full page leaves
-    /// the last key read as the cursor.
-    fn page(&self, query: &Query, after: Option<Id>, answer: &mut EvaluateAnswer) -> Vec<Id> {
-        let page_rows = self.setting(&keys::SWEEP_PAGE_ROWS, declaration::SWEEP_PAGE_ROWS).max(1) as usize;
+    /// One page of Memory's entity table as the reader's view gives it, in key order, from the key after the cursor:
+    /// `savedquery.sweep.page_rows` rows, under the ceiling in code. Every entity shown is on it, also one outside
+    /// the query's kind or place: it may have entered when it was inside. A full page leaves the last key read as
+    /// the cursor.
+    fn page(&self, after: Option<Id>, answer: &mut EvaluateAnswer) -> Vec<Id> {
+        let page_rows = self.setting(&keys::SWEEP_PAGE_ROWS, declaration::SWEEP_PAGE_ROWS).clamp(1, PAGE_ROWS_CEILING as i64) as usize;
         let from = after.map_or_else(Vec::new, |id| [id.to_stored().as_slice(), &[0]].concat());
         let read = self.view.scan_range(&TABLE_ENTITY, &from, None, page_rows);
         answer.next = if read.len() == page_rows { read.last().and_then(|(key, _)| Id::from_stored(key)) } else { None };
-        read.into_iter()
-            .filter(|(_, row)| row.kind == query.stored.entity_kind && row.place.is_inside(&query.row.place))
-            .filter_map(|(key, _)| Id::from_stored(&key))
-            .collect()
+        read.into_iter().filter_map(|(key, _)| Id::from_stored(&key)).collect()
     }
 
     pub(crate) fn evaluate(&self, args: EvaluateArgs) -> Result<Answer, Refusal> {
@@ -185,26 +203,26 @@ impl Act<'_> {
         self.run(args.query, args.version, None, args.after, true)
     }
 
-    /// The kept verdicts the reader's view gives: a verdict whose evidence the reader may not read is not shown.
+    /// The kept verdicts the reader's view gives, from the entity after the cursor: a verdict whose evidence the
+    /// reader may not read is not shown.
     pub(crate) fn verdicts(&self, args: VerdictsArgs) -> Result<Answer, Refusal> {
         let query = self.query(args.query)?;
-        let after = args.after.map(|id| [query.id.to_stored().as_slice(), id.to_stored().as_slice()].concat());
-        let limit = if args.limit == 0 { usize::MAX } else { args.limit as usize };
-        let verdicts: Vec<Verdict> = self
-            .view
-            .scan(&kinds::VERDICT, &query.id.to_stored())
-            .into_iter()
-            .filter(|(key, _)| after.as_ref().is_none_or(|after| key.as_slice() > after.as_slice()))
-            .filter_map(|(_, row)| row.read_in_form::<Verdict>().ok())
-            .take(limit)
-            .collect();
-        done(&verdicts, Batch::new())
+        let prefix = query.id.to_stored();
+        // Every key of one entity ends `/<evidence>`: the byte after `/` starts the keys after that entity's.
+        let from = args.after.map_or(prefix.to_vec(), |id| [prefix.as_slice(), id.to_stored().as_slice(), &[b'/' + 1]].concat());
+        let rows = self.rows_from(&kinds::VERDICT, &prefix, &from, page_limit(args.limit)?);
+        done(&rows.iter().filter_map(|row| row.read_in_form::<Verdict>().ok()).collect::<Vec<_>>(), Batch::new())
     }
 
+    /// The changes the reader's view gives, of the query or of one entity under it, from the change after the cursor.
     pub(crate) fn changes(&self, args: ChangesArgs) -> Result<Answer, Refusal> {
         let query = self.query(args.query)?;
-        let limit = if args.limit == 0 { usize::MAX } else { args.limit as usize };
-        let changes: Vec<Change> = self.changes_of(query.id, args.entity).into_iter().take(limit).collect();
-        done(&changes, Batch::new())
+        let mut prefix = query.id.to_stored().to_vec();
+        if let Some(entity) = args.entity {
+            prefix.extend_from_slice(&entity.to_stored());
+        }
+        let from = args.after.map_or(prefix.clone(), |(entity, epoch)| [pair_key(kinds::CHANGE, query.id, entity, &epoch.to_be_bytes()).key.as_slice(), &[0]].concat());
+        let rows = self.rows_from(&kinds::CHANGE, &prefix, &from, page_limit(args.limit)?);
+        done(&rows.iter().filter_map(|row| row.read_in_form::<Change>().ok()).collect::<Vec<_>>(), Batch::new())
     }
 }

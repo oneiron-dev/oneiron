@@ -15,10 +15,10 @@ use std::collections::BTreeSet;
 /// depend on every other entity's, which no per-entity verdict or entered/left change can honestly represent.
 pub const RANKED_OPERATORS: [&str; 8] = ["top_k", "topk", "ppr_score", "ppr", "rank", "percentile", "global_count", "relative_score"];
 
-/// The longest predicate, field name, edge kind or operand (old `MAX_TEXT_BYTES`).
-pub const MAX_TEXT_BYTES: usize = 512;
-/// Ceilings in code on what a caller chooses (rule 5): the filter's JSON bytes, the depth of nested terms and the
-/// number of terms. The old reader had none; these are well above any query the old tests wrote.
+/// Ceilings in code on what a caller chooses (rule 5): the filter's JSON bytes, the depth of nested terms, the
+/// number of terms, and the bytes of one text (a predicate, field name, edge kind or operand) whatever the Setting
+/// `savedquery.filter.text_max_bytes` says (old `MAX_TEXT_BYTES`, 512: the key's default). No Setting lifts them.
+pub const TEXT_BYTES_CEILING: usize = 16 * 1024;
 pub const MAX_FILTER_BYTES: usize = 64 * 1024;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_TERMS: usize = 1024;
@@ -83,17 +83,32 @@ fn unreadable<T>(why: impl Into<String>) -> Result<T, Refused> {
     Err(Refused::Unreadable(why.into()))
 }
 
-/// Reads a filter from its JSON text, within the bounds above.
-pub fn parse(text: &str) -> Result<Filter, Refused> {
+/// Reads a filter from its JSON text, within the bounds above; `text_max` is the Setting's bound on one text.
+pub fn parse(text: &str, text_max: usize) -> Result<Filter, Refused> {
     if text.len() > MAX_FILTER_BYTES {
         return unreadable(format!("a filter is at most {MAX_FILTER_BYTES} bytes"));
     }
     let value: Value = serde_json::from_str(text).or_else(|_| unreadable("the filter is not JSON"))?;
     let mut terms = 0;
-    parse_term(&value, 0, &mut terms)
+    parse_term(&value, 0, &mut terms, &TextBound(text_max))
 }
 
-fn parse_term(raw: &Value, depth: usize, terms: &mut usize) -> Result<Filter, Refused> {
+/// The bound on one text of a term: the Setting's, under the ceiling in code.
+struct TextBound(usize);
+
+impl TextBound {
+    fn check(&self, text: &str, what: &str) -> Result<(), Refused> {
+        if text.len() > TEXT_BYTES_CEILING {
+            return unreadable(format!("the {what} is longer than the ceiling in code TEXT_BYTES_CEILING, {TEXT_BYTES_CEILING} bytes"));
+        }
+        if text.len() > self.0 {
+            return unreadable(format!("the {what} is longer than {} bytes (the Setting savedquery.filter.text_max_bytes)", self.0));
+        }
+        Ok(())
+    }
+}
+
+fn parse_term(raw: &Value, depth: usize, terms: &mut usize, bound: &TextBound) -> Result<Filter, Refused> {
     *terms += 1;
     if depth > MAX_DEPTH || *terms > MAX_TERMS {
         return unreadable(format!("a filter is at most {MAX_DEPTH} deep and {MAX_TERMS} terms"));
@@ -105,28 +120,28 @@ fn parse_term(raw: &Value, depth: usize, terms: &mut usize) -> Result<Filter, Re
     }
     let nested = |key: &str, terms: &mut usize| -> Result<Vec<Filter>, Refused> {
         let list = object.get(key).and_then(Value::as_array).map_or_else(|| unreadable("a boolean term requires a terms array"), Ok)?;
-        list.iter().map(|term| parse_term(term, depth + 1, terms)).collect()
+        list.iter().map(|term| parse_term(term, depth + 1, terms, bound)).collect()
     };
     match op {
         "all" => Ok(Filter::All(nested("terms", terms)?)),
         "any" => Ok(Filter::Any(nested("terms", terms)?)),
         "not" => {
             let term = object.get("term").map_or_else(|| unreadable("not requires a term"), Ok)?;
-            Ok(Filter::Not(Box::new(parse_term(term, depth + 1, terms)?)))
+            Ok(Filter::Not(Box::new(parse_term(term, depth + 1, terms, bound)?)))
         }
         "claim" => {
-            let (predicate, cmp, value) = compared(object, "predicate")?;
+            let (predicate, cmp, value) = compared(object, "predicate", bound)?;
             if RANKED_OPERATORS.contains(&predicate.as_str()) {
                 return Err(Refused::Ranked(format!("the claim predicate {predicate:?} is a ranked operator")));
             }
             Ok(Filter::Claim { predicate, cmp, value })
         }
         "field" => {
-            let (name, cmp, value) = compared(object, "name")?;
+            let (name, cmp, value) = compared(object, "name", bound)?;
             Ok(Filter::Field { name, cmp, value })
         }
         "edge_exists" => {
-            let edge_kind = bounded(object.get("edge_kind").and_then(Value::as_str), "edge_kind")?;
+            let edge_kind = bounded(object.get("edge_kind").and_then(Value::as_str), "edge_kind", bound)?;
             let target = match object.get("target") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(entity_ref(value)?),
@@ -138,26 +153,27 @@ fn parse_term(raw: &Value, depth: usize, terms: &mut usize) -> Result<Filter, Re
     }
 }
 
-fn compared(object: &Map<String, Value>, name_key: &str) -> Result<(String, Comparison, String), Refused> {
-    let name = bounded(object.get(name_key).and_then(Value::as_str), name_key)?;
+fn compared(object: &Map<String, Value>, name_key: &str, bound: &TextBound) -> Result<(String, Comparison, String), Refused> {
+    let name = bounded(object.get(name_key).and_then(Value::as_str), name_key, bound)?;
     let cmp = object.get("cmp").and_then(Value::as_str).and_then(Comparison::parse).map_or_else(|| unreadable("a term requires a known cmp"), Ok)?;
-    // An absent operand reads as empty (old: `Value::Null`); a number or a boolean as its JSON text.
+    // A number or a boolean reads as its JSON text. An absent operand compares with nothing (old: JSON null, which
+    // matched no text): only `exists` goes without one. Read as the empty text it would admit every entity that has
+    // the field (`contains`), so a comparison with no value is refused.
     let value = match object.get("value") {
-        None | Some(Value::Null) => String::new(),
+        None | Some(Value::Null) if cmp == Comparison::Exists => String::new(),
+        None | Some(Value::Null) => return unreadable(format!("the comparison {} requires a value", cmp.as_str())),
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(),
     };
-    if value.len() > MAX_TEXT_BYTES {
-        return unreadable(format!("an operand is at most {MAX_TEXT_BYTES} bytes"));
-    }
+    bound.check(&value, "operand")?;
     Ok((name, cmp, value))
 }
 
-/// Old `validate_bounded_text`: present, not empty, at most 512 bytes, no control character.
-fn bounded(text: Option<&str>, field: &str) -> Result<String, Refused> {
+/// Old `validate_bounded_text`: present, not empty, within the text bound, no control character.
+fn bounded(text: Option<&str>, field: &str, bound: &TextBound) -> Result<String, Refused> {
     match text {
-        Some(text) if !text.is_empty() && text.len() <= MAX_TEXT_BYTES && !text.chars().any(char::is_control) => Ok(text.to_string()),
-        _ => unreadable(format!("the {field} is missing, empty, longer than {MAX_TEXT_BYTES} bytes or holds a control character")),
+        Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => bound.check(text, field).map(|()| text.to_string()),
+        _ => unreadable(format!("the {field} is missing, empty or holds a control character")),
     }
 }
 

@@ -9,7 +9,7 @@ fn s1_a_hard_filter_over_ten_people_gives_yes_to_the_matching_ones_and_a_second_
     let people: Vec<_> = (0..10).map(|n| person(&mut vault, &format!("p{n}"), if n % 2 == 0 { "Berlin" } else { "Lyon" })).collect();
     let query = put_query(&mut vault, IN_BERLIN).query;
     let first = evaluate(&mut vault, query);
-    assert_eq!((first.evaluated, first.written, first.kept, first.judged, first.undecided), (10, 10, 0, 0, 0), "{first:?}");
+    assert_eq!((first.evaluated, first.written, first.kept, first.undecided), (10, 10, 0, 0), "{first:?}");
     let kept = verdicts(&mut vault, query);
     let yes: Vec<_> = kept.iter().filter(|v: &&Verdict| v.matched).map(|v| v.entity).collect();
     let mut expected: Vec<_> = people.iter().step_by(2).cloned().collect();
@@ -20,14 +20,14 @@ fn s1_a_hard_filter_over_ten_people_gives_yes_to_the_matching_ones_and_a_second_
     let rows_before = verdict_rows(&mut vault);
     vault.reopen();
     let second = evaluate(&mut vault, query);
-    assert_eq!((second.evaluated, second.written, second.kept, second.judged), (10, 0, 10, 0), "the same evidence is not judged twice: {second:?}");
+    assert_eq!((second.evaluated, second.written, second.kept, second.undecided), (10, 0, 10, 0), "the same evidence is not worked out twice: {second:?}");
     let rows_after = verdict_rows(&mut vault);
     assert_eq!(rows_before, rows_after, "the second evaluate wrote no verdict row");
 }
 
 use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
-use pack_saved_query::forms::{Cause, PutAnswer, QueryRef, StateAnswer, SweepArgs, Transition, VerdictsArgs};
+use pack_saved_query::forms::{Cause, ChangesArgs, PAGE_ROWS_CEILING, PutAnswer, QueryRef, QueryState, StateAnswer, StateArgs, SweepArgs, Transition, VerdictsArgs};
 use pack_saved_query::{kinds, purposes, verbs, words};
 use proofs_host::refused;
 
@@ -50,10 +50,147 @@ fn s2_a_filter_with_top_k_is_refused_with_ranked_operator_and_no_query_is_writte
     assert_eq!(put.version, 1);
 }
 
-// Sentence 3 is NOT PASSED with SQ-N6, and its door is left out: after a person's entity is rewritten, the sweep that
-// must write that person's verdict again is refused `memory.not_shown` by Memory's `put_table_row`, in some runs at the
-// first rewrite and in every run at the second (CORE-CHANGE-REQUESTS.md has the steps). An answer that changes from
-// run to run cannot be asserted. The change's id is asserted in sentence 4's door.
+/// A verdict is keyed by the query, the entity and the evidence, so changed evidence is a NEW row (the pair's older
+/// verdict goes in the same commit) and no row is written again in place. The person's evidence changes twice.
+#[test]
+fn s3_one_persons_evidence_changes_and_the_next_sweep_writes_one_new_verdict_and_one_entered_with_a_new_epoch_once_by_its_id() {
+    let mut vault = opened();
+    let people: Vec<_> = (0..4).map(|n| person(&mut vault, &format!("p{n}"), if n < 2 { "Berlin" } else { "Lyon" })).collect();
+    let moved = people[0];
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    assert_eq!(sweep(&mut vault, query).entered, 2);
+    person(&mut vault, "p0", "Lyon");
+    let away = sweep(&mut vault, query);
+    assert_eq!((away.written, away.kept, away.entered, away.left), (1, 3, 0, 1), "one new verdict, one left: {away:?}");
+    person(&mut vault, "p0", "Berlin");
+    let back = sweep(&mut vault, query);
+    assert_eq!((back.written, back.kept, back.entered, back.left), (1, 3, 1, 0), "one new verdict, one entered: {back:?}");
+    let of_moved = |vault: &mut proofs_host::Vault| -> Vec<_> { changes(vault, query).into_iter().filter(|c| c.entity == moved).collect() };
+    let turns = of_moved(&mut vault);
+    let seen: Vec<_> = turns.iter().map(|c| (c.epoch, c.transition, c.cause)).collect();
+    assert_eq!(seen, vec![(1, Transition::Entered, Cause::Data), (2, Transition::Left, Cause::Data), (3, Transition::Entered, Cause::Data)], "the re-entry is a new epoch");
+    for change in &turns {
+        assert_eq!(change.id, Id::of(purposes::CHANGE, &[&query.to_stored(), &moved.to_stored(), &change.epoch.to_be_bytes()]), "a hearer keys its row by this id");
+    }
+    // The same change a second time is the same row: a sweep over the same evidence writes nothing.
+    let again = sweep(&mut vault, query);
+    assert_eq!((again.written, again.kept, again.entered, again.left), (0, 4, 0, 0), "{again:?}");
+    assert_eq!(of_moved(&mut vault), turns);
+    // One verdict stands for the pair: the older ones went in the commits that wrote the new ones.
+    let stored: Vec<_> = verdict_rows(&mut vault).into_iter().filter(|(key, _)| key.key[33..].starts_with(&moved.to_stored())).collect();
+    assert_eq!(stored.len(), 1, "one stored verdict for the pair");
+    assert!(stored[0].1.read_in_form::<Verdict>().expect("a verdict").matched);
+}
+
+/// The part of sentence 6 that needs no G12: a person who entered and was moved out of the query's place, and is
+/// still shown to the query's owner, is reported "left" with the cause "scope", and the kept verdict goes.
+#[test]
+fn s6_part_a_person_who_entered_and_is_moved_out_of_the_querys_place_leaves_with_the_cause_scope() {
+    let mut vault = opened();
+    let moved = person_at(&mut vault, "p0", "Berlin", nook());
+    let stays = person_at(&mut vault, "p1", "Berlin", nook());
+    let put: PutAnswer = owner_at(&mut vault, verbs::PUT, &put_args(None, 0, IN_BERLIN), nook());
+    let query = put.query;
+    let first: pack_saved_query::forms::EvaluateAnswer = owner_at(&mut vault, verbs::SWEEP, &SweepArgs { query, version: 0, after: None }, nook());
+    assert_eq!((first.evaluated, first.entered), (2, 2), "{first:?}");
+    // The person moves to the whole world: outside the query's nook, still the owner's to read.
+    assert_eq!(person_at(&mut vault, "p0", "Berlin", home()), moved);
+    let second = sweep(&mut vault, query);
+    assert_eq!((second.evaluated, second.kept, second.written, second.left, second.entered), (1, 1, 0, 1, 0), "{second:?}");
+    let turns: Vec<_> = changes(&mut vault, query).into_iter().map(|c| (c.entity, c.epoch, c.transition, c.cause)).collect();
+    assert!(turns.contains(&(moved, 2, Transition::Left, Cause::Scope)), "left, with the cause scope: {turns:?}");
+    assert_eq!(turns.iter().filter(|turn| turn.0 == stays).count(), 1, "the person who stayed has the one change: {turns:?}");
+    let kept: Vec<Id> = verdicts(&mut vault, query).into_iter().map(|v| v.entity).collect();
+    assert_eq!(kept, vec![stays], "no verdict is kept for a person outside the query's place");
+    // Once: the next sweep reports nothing.
+    let third = sweep(&mut vault, query);
+    assert_eq!((third.left, third.entered, third.written), (0, 0, 0), "{third:?}");
+}
+
+/// A rewrite of a query keeps the row's own place: only the first put takes the call's place.
+#[test]
+fn a_pause_and_a_new_version_sent_from_a_wider_place_leave_the_stored_querys_place_as_it_was() {
+    let mut vault = opened();
+    let put: PutAnswer = owner_at(&mut vault, verbs::PUT, &put_args(None, 0, IN_BERLIN), nook());
+    let place_of = |vault: &mut proofs_host::Vault| -> core_pack_api::rows::scope::Place {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.into_iter().find(|(key, _)| *key == entity_key(put.query)).expect("the query's row").1.place
+    };
+    assert_eq!(place_of(&mut vault), nook(), "the first put takes the call's place");
+    let paused: StateAnswer = owner(&mut vault, verbs::PAUSE, &StateArgs { query: put.query, seen_version: 1 });
+    assert_eq!(paused.state, QueryState::Paused, "the door is open: the pause from the whole world is taken");
+    assert_eq!(place_of(&mut vault), nook(), "a pause from a wider place does not move the query");
+    let _: StateAnswer = owner(&mut vault, verbs::RESUME, &StateArgs { query: put.query, seen_version: 1 });
+    let v2: PutAnswer = owner(&mut vault, verbs::PUT, &put_args(Some(put.query), 1, IN_BERLIN));
+    assert_eq!(v2.version, 2);
+    assert_eq!(place_of(&mut vault), nook(), "a new version from a wider place does not move the query");
+}
+
+/// Old `require_expected_version` (old `S/lifecycle.rs`): a pause, a resume and an archive name the version the owner
+/// saw; another one is refused as stale, as a put is. An archive is a new version.
+#[test]
+fn a_pause_a_resume_and_an_archive_that_saw_another_version_are_refused_as_stale_and_an_archive_is_a_new_version() {
+    let mut vault = opened();
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    let v2: PutAnswer = owner(&mut vault, verbs::PUT, &put_args(Some(query), 1, IN_BERLIN));
+    assert_eq!(v2.version, 2);
+    for verb in [verbs::PAUSE, verbs::RESUME, verbs::ARCHIVE] {
+        for stale in [1, 3] {
+            let answer = vault.owner_answer(verb.clone(), &StateArgs { query, seen_version: stale }, home());
+            assert_eq!(word_of(answer), words::STALE_VERSION.as_str(), "{verb} that saw version {stale}");
+        }
+    }
+    let read: pack_saved_query::forms::QueryView = owner(&mut vault, verbs::READ, &QueryRef { query });
+    assert_eq!((read.state, read.version), (QueryState::Active, 2), "a stale call changed nothing");
+    let archived: StateAnswer = owner(&mut vault, verbs::ARCHIVE, &StateArgs { query, seen_version: 2 });
+    assert_eq!((archived.state, archived.version), (QueryState::Archived, 3), "the archive is a new version");
+}
+
+/// The reads go from a cursor, and a limit over the ceiling in code is refused by its name.
+#[test]
+fn verdicts_and_changes_are_read_in_pages_from_a_cursor_and_a_limit_over_the_ceiling_is_refused() {
+    let mut vault = opened();
+    for n in 0..5 {
+        person(&mut vault, &format!("p{n}"), "Berlin");
+    }
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    assert_eq!(sweep(&mut vault, query).entered, 5);
+    let all: Vec<Id> = verdicts(&mut vault, query).into_iter().map(|v| v.entity).collect();
+    assert_eq!(all.len(), 5);
+    let (mut paged, mut after) = (Vec::new(), None);
+    for expected in [2, 2, 1] {
+        let page: Vec<Verdict> = owner(&mut vault, verbs::VERDICTS, &VerdictsArgs { query, after, limit: 2 });
+        assert_eq!(page.len(), expected);
+        after = page.last().map(|v| v.entity);
+        paged.extend(page.into_iter().map(|v| v.entity));
+    }
+    assert_eq!(paged, all, "the pages are the whole, in order, each row once");
+    let first: Vec<pack_saved_query::forms::Change> = owner(&mut vault, verbs::CHANGES, &ChangesArgs { query, entity: None, after: None, limit: 3 });
+    let last = first.last().map(|c| (c.entity, c.epoch));
+    let rest: Vec<pack_saved_query::forms::Change> = owner(&mut vault, verbs::CHANGES, &ChangesArgs { query, entity: None, after: last, limit: 0 });
+    assert_eq!((first.len(), rest.len()), (3, 2));
+    assert_eq!(first.into_iter().chain(rest).collect::<Vec<_>>(), changes(&mut vault, query));
+    let over = PAGE_ROWS_CEILING as u32 + 1;
+    let refusal = refused(vault.owner_answer(verbs::VERDICTS, &VerdictsArgs { query, after: None, limit: over }, home()));
+    assert_eq!(refusal.word, words::INPUT_UNREADABLE);
+    assert!(refusal.why.contains("PAGE_ROWS_CEILING"), "the refusal names the ceiling: {refusal:?}");
+    assert_eq!(word_of(vault.owner_answer(verbs::CHANGES, &ChangesArgs { query, entity: None, after: None, limit: over }, home())), words::INPUT_UNREADABLE.as_str());
+}
+
+/// The old text bound of 512 bytes is the Setting `savedquery.filter.text_max_bytes`: a put over it is refused, and
+/// the Setting lets it through.
+#[test]
+fn a_filter_text_over_its_setting_is_refused_and_the_setting_lets_it_through() {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = opened();
+    let long = format!(r#"{{"op":"field","name":"city","cmp":"eq","value":"{}"}}"#, "b".repeat(600));
+    let refusal = refused(vault.owner_answer(verbs::PUT, &put_args(None, 0, &long), home()));
+    assert_eq!(refusal.word, words::INPUT_UNREADABLE);
+    assert!(refusal.why.contains(pack_saved_query::keys::FILTER_TEXT_MAX_BYTES.as_str()), "the refusal names the Setting: {refusal:?}");
+    proofs_host::done(vault.set(None, pack_saved_query::keys::FILTER_TEXT_MAX_BYTES, Value::Int(1024)), &core_gate::core_body::part_a::setting::SET);
+    assert_eq!(put_query(&mut vault, &long).version, 1);
+}
 
 /// The claim, edge_exists and task_owner terms cannot be read by a pack yet (SQ-N1, SQ-N2): each fails closed, so the
 /// entity is undecided, no verdict is written and none is used.
@@ -96,8 +233,12 @@ fn s4_a_new_version_works_every_verdict_out_again_with_the_cause_definition_and_
     // A put that names the version before is stale; so is a sweep that read it.
     assert_eq!(word_of(vault.owner_answer(verbs::PUT, &put_args(Some(query), 1, IN_BERLIN), home())), words::STALE_VERSION.as_str());
     assert_eq!(word_of(vault.owner_answer(verbs::SWEEP, &SweepArgs { query, version: 1, after: None }, home())), words::STALE_VERSION.as_str());
-    let redone = sweep(&mut vault, query);
-    assert_eq!((redone.written, redone.kept, redone.entered, redone.left), (4, 0, 2, 2), "every verdict is worked out again: {redone:?}");
+    // An evaluate between the put and the sweep works every verdict out again and reports nothing; the sweep then
+    // keeps them, and the turns still carry the cause "definition".
+    let redone = evaluate(&mut vault, query);
+    assert_eq!((redone.written, redone.kept, redone.entered, redone.left), (4, 0, 0, 0), "every verdict is worked out again: {redone:?}");
+    let reported = sweep(&mut vault, query);
+    assert_eq!((reported.written, reported.kept, reported.entered, reported.left), (0, 4, 2, 2), "{reported:?}");
     let latest: Vec<_> = changes(&mut vault, query).into_iter().filter(|c| c.version == 2).collect();
     assert_eq!(latest.len(), 4);
     assert!(latest.iter().all(|c| c.cause == Cause::Definition), "{latest:?}");
@@ -105,10 +246,14 @@ fn s4_a_new_version_works_every_verdict_out_again_with_the_cause_definition_and_
     // person are epochs 1 and 2, never epoch 1 again.
     for change in changes(&mut vault, query) {
         assert_eq!(change.id, Id::of(purposes::CHANGE, &[&query.to_stored(), &change.entity.to_stored(), &change.epoch.to_be_bytes()]));
-        assert_eq!((change.epoch, change.transition), if change.version == 1 { (1, Transition::Entered) } else { (change.epoch, change.transition) });
     }
     let p0_epochs: Vec<_> = changes(&mut vault, query).into_iter().filter(|c| c.entity == first_person).map(|c| (c.epoch, c.transition)).collect();
     assert_eq!(p0_epochs, vec![(1, Transition::Entered), (2, Transition::Left)]);
+    // A person whose evidence moves under the same version turns with the cause "data".
+    person(&mut vault, "p0", "Lyon");
+    assert_eq!(sweep(&mut vault, query).entered, 1);
+    let last = changes(&mut vault, query).into_iter().filter(|c| c.entity == first_person).last().expect("a third change");
+    assert_eq!((last.epoch, last.transition, last.cause), (3, Transition::Entered, Cause::Data));
 }
 
 #[test]
@@ -142,18 +287,34 @@ fn s8_an_erase_of_one_evidence_row_takes_its_verdict_and_an_archive_takes_verdic
     let before = pack_tables(&mut vault);
     assert!(before.iter().any(|t| t.starts_with("savedquery.verdict")) && before.iter().any(|t| t.starts_with("savedquery.change")), "first, the rows that name the person are there: {before:?}");
     vault.reopen();
-    vault.erase(&entity_key(people[0]), home());
-    assert_eq!(pack_tables(&mut vault), Vec::<String>::new(), "the erase took the person's verdict and changes");
+    // The Owner's erase is confirmed, then taken on by a tick. At the first tick after which the person's own row is
+    // gone, no row of the pack names the person: the verdict and the changes went at the tick that landed the erase.
+    vault.erase_confirmed(&entity_key(people[0]), home());
+    let mut ticks = 0;
+    loop {
+        vault.ticks(1);
+        ticks += 1;
+        let rows = vault.stored_rows();
+        vault.reopen();
+        let names_the_person = |key: &core_pack_api::rows::store::RowKey| key.key.windows(gone.len()).any(|part| part == gone);
+        if rows.iter().all(|(key, _)| *key != entity_key(people[0])) {
+            let left: Vec<_> = rows.iter().filter(|(key, _)| key.table.as_str().starts_with("savedquery.") && names_the_person(key)).collect();
+            assert!(left.is_empty(), "the tick that landed the erase (tick {ticks}) took the person's verdict and changes: {left:?}");
+            break;
+        }
+        assert!(ticks < 8, "the erase landed within its ticks");
+    }
+    assert_eq!(pack_tables(&mut vault), Vec::<String>::new(), "no row of the pack holds the person's id, in a key or a body");
     vault.reopen();
     assert_eq!(verdicts(&mut vault, query).len(), 2);
     // Archive: one way; its verdicts, changes and sweep go.
-    let archived: StateAnswer = owner(&mut vault, verbs::ARCHIVE, &QueryRef { query });
-    assert_eq!(archived.state, pack_saved_query::forms::QueryState::Archived);
+    let archived: StateAnswer = owner(&mut vault, verbs::ARCHIVE, &StateArgs { query, seen_version: 1 });
+    assert_eq!(archived.state, QueryState::Archived);
     let left = vault.stored_rows().into_iter().filter(|(key, _)| (key.table == kinds::VERDICT || key.table == kinds::CHANGE) && key.key.starts_with(&query.to_stored())).count();
     assert_eq!(left, 0, "no verdict and no change of the archived query is left");
     vault.reopen();
     let fired = vault.tick_after(3_600_000);
-    assert!(!format!("{fired:?}").contains(verbs::SWEEP.as_str()), "the sweep was taken off: {fired:?}");
+    assert!(fired.receipts.iter().all(|receipt| receipt.verb != verbs::SWEEP), "the sweep was taken off: {fired:?}");
 }
 
 #[test]
@@ -169,21 +330,25 @@ fn a_watch_on_one_row_says_it_changed_once_the_row_is_written_again_and_a_clear_
     vault.tick_after(1_000);
     person(&mut vault, "p0", "Berlin");
     assert_eq!(list(&mut vault).iter().map(|w| w.changed).collect::<Vec<_>>(), vec![true], "the row was written since");
+    // A set over a watch that is on keeps what it saw: "it changed" is not lost by setting again.
+    let kept: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_SET, &pack_saved_query::forms::WatchArgs { row: row.clone() });
+    assert_eq!(kept.seen_version, set.seen_version);
+    assert_eq!(list(&mut vault).iter().map(|w| w.changed).collect::<Vec<_>>(), vec![true], "still changed after a second set");
     let _: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_CLEAR, &pack_saved_query::forms::WatchArgs { row });
     assert!(list(&mut vault).is_empty());
 }
 
 #[test]
 fn a_pause_stops_evaluation_and_a_resume_undoes_it_and_read_and_health_answer_the_query_as_it_stands() {
-    use pack_saved_query::forms::{Health, QueryState, QueryView};
+    use pack_saved_query::forms::{Health, QueryView};
     let mut vault = opened();
     person(&mut vault, "p0", "Berlin");
     let query = put_query(&mut vault, IN_BERLIN).query;
-    let paused: StateAnswer = owner(&mut vault, verbs::PAUSE, &QueryRef { query });
+    let paused: StateAnswer = owner(&mut vault, verbs::PAUSE, &StateArgs { query, seen_version: 1 });
     assert_eq!(paused.state, QueryState::Paused);
     let answer = vault.owner_answer(verbs::EVALUATE, &pack_saved_query::forms::EvaluateArgs { query, version: 0, entity: None, after: None }, home());
     assert_eq!(word_of(answer), words::NOT_ACTIVE.as_str(), "a paused query is not evaluated");
-    let resumed: StateAnswer = owner(&mut vault, verbs::RESUME, &QueryRef { query });
+    let resumed: StateAnswer = owner(&mut vault, verbs::RESUME, &StateArgs { query, seen_version: 1 });
     assert_eq!((resumed.state, resumed.version), (QueryState::Active, 1), "the resume undoes the pause, the version stands");
     assert_eq!(sweep(&mut vault, query).entered, 1);
     let read: QueryView = owner(&mut vault, verbs::READ, &QueryRef { query });

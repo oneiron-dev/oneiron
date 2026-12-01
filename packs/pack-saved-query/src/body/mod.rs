@@ -5,8 +5,8 @@ mod evaluate;
 mod query;
 mod watch;
 
-use crate::forms::{QueryState, QueryView, StoredDefinition};
-use crate::{declaration, kinds, verbs, words};
+use crate::forms::{PAGE_ROWS_CEILING, QueryState, QueryView, StoredDefinition};
+use crate::{declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
@@ -120,6 +120,35 @@ pub(crate) fn pair_key(table: Name, query: Id, entity: Id, part: &[u8]) -> RowKe
     RowKey::new(table, [query.to_stored().as_slice(), entity.to_stored().as_slice(), b"/", part].concat())
 }
 
+/// The first key after every key that starts with `prefix` (`None`: the table's end).
+fn end_of(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < u8::MAX {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// A caller's limit under the ceiling in code: 0 asks for the ceiling, more is refused by its name.
+pub(crate) fn page_limit(limit: u32) -> Result<usize, Refusal> {
+    match limit as usize {
+        0 => Ok(PAGE_ROWS_CEILING),
+        limit if limit <= PAGE_ROWS_CEILING => Ok(limit),
+        _ => Err(Refusal::new(words::INPUT_UNREADABLE, format!("a page is at most {PAGE_ROWS_CEILING} rows (the ceiling in code PAGE_ROWS_CEILING)"))),
+    }
+}
+
+/// Old `require_expected_version`: the caller saw the query as it stands.
+pub(crate) fn seen(query: &Query, seen_version: u64) -> Result<(), Refusal> {
+    if seen_version == query.stored.version {
+        return Ok(());
+    }
+    Err(Refusal::new(words::STALE_VERSION, format!("the query is at version {}, not {seen_version}", query.stored.version)))
+}
+
 impl Act<'_> {
     fn writer(&self) -> WriteContext {
         let class = match self.cx.actor.kind {
@@ -135,6 +164,16 @@ impl Act<'_> {
             Some(Value::Int(value)) => *value,
             _ => default,
         }
+    }
+
+    /// The longest text of a filter's term that a put takes: the Setting's (the ceiling in code is the parser's).
+    fn text_max(&self) -> usize {
+        self.setting(&keys::FILTER_TEXT_MAX_BYTES, declaration::FILTER_TEXT_MAX_BYTES).max(0) as usize
+    }
+
+    /// At most `limit` rows of `table` under `prefix`, in key order, from the key `from`: a range read, not the table.
+    fn rows_from(&self, table: &Name, prefix: &[u8], from: &[u8], limit: usize) -> Vec<Row> {
+        self.view.scan_range(table, from, end_of(prefix).as_deref(), limit).into_iter().map(|(_, row)| row).collect()
     }
 
     /// The query at `id`, as the act's view gives it, cut to the call's place: a query out of reach reads as none.

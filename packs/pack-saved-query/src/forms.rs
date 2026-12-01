@@ -12,6 +12,7 @@ pub mod names {
     pub const PUT_ARGS: Name = Name::new("savedquery.form.put_args");
     pub const PUT_ANSWER: Name = Name::new("savedquery.form.put_answer");
     pub const QUERY_REF: Name = Name::new("savedquery.form.query_ref");
+    pub const STATE_ARGS: Name = Name::new("savedquery.form.state_args");
     pub const STATE_ANSWER: Name = Name::new("savedquery.form.state_answer");
     pub const QUERY_VIEW: Name = Name::new("savedquery.form.query_view");
     pub const EVALUATE_ARGS: Name = Name::new("savedquery.form.evaluate_args");
@@ -75,6 +76,14 @@ pub struct QueryRef {
     pub query: Id,
 }
 
+/// `savedquery.pause`, `savedquery.resume`, `savedquery.archive`: the query and the version its owner saw; another
+/// one is refused `savedquery.stale_version`, as a put is (old `require_expected_version`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateArgs {
+    pub query: Id,
+    pub seen_version: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateAnswer {
     pub query: Id,
@@ -113,7 +122,6 @@ pub struct EvaluateAnswer {
     pub evaluated: u32,
     /// Answered from a kept verdict: the same evidence is not judged twice (SQ-I3).
     pub kept: u32,
-    pub judged: u32,
     /// New verdicts written.
     pub written: u32,
     /// A dependency the reader may not read: no verdict used, none written (SQ-I4).
@@ -124,6 +132,10 @@ pub struct EvaluateAnswer {
     pub next: Option<Id>,
 }
 
+/// The most rows one call reads of a table: a ceiling in code that no Setting lifts and no caller's limit passes
+/// (rule 5: it keeps the process alive, it is no policy). A `limit` of 0 asks for this many.
+pub const PAGE_ROWS_CEILING: usize = 4096;
+
 /// The judge's envelope kept with a verdict: which rubric and model decided. `// NAMES[typed-judgments]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JudgeEnvelope {
@@ -132,11 +144,17 @@ pub struct JudgeEnvelope {
 }
 
 /// A kept verdict (the stored row of `savedquery.verdict`, and what `savedquery.verdicts` answers).
+/// Key: table `savedquery.verdict`, bytes `<query id, stored><entity id, stored>/<evidence, stored>`: the three the
+/// brief names. The verdict in force for a pair is the one keyed by the evidence as it stands now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     pub query: Id,
     pub entity: Id,
     pub version: u64,
+    /// The query's version at which a sweep last compared this pair's answer with its membership; a verdict that
+    /// `savedquery.evaluate` writes carries on the one of the verdict it replaces. The cause of a later change
+    /// ("definition" or "data") is read from it and from the last change's version.
+    pub settled_version: u64,
     /// The fingerprint of the evidence it was worked out from (purpose `savedquery.evidence`).
     pub evidence: Id,
     pub matched: bool,
@@ -146,6 +164,7 @@ pub struct Verdict {
     pub judge: Option<JudgeEnvelope>,
 }
 
+/// `after`: the entity of the last verdict read. `limit`: 0 asks for `PAGE_ROWS_CEILING`; more is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictsArgs {
     pub query: Id,
@@ -194,6 +213,9 @@ pub struct ChangesArgs {
     pub query: Id,
     /// Only the changes of one entity; `None`: every one.
     pub entity: Option<Id>,
+    /// The entity and the epoch of the last change read.
+    pub after: Option<(Id, u64)>,
+    /// 0 asks for `PAGE_ROWS_CEILING`; more is refused.
     pub limit: u32,
 }
 
@@ -226,8 +248,9 @@ pub struct Watch {
     pub watcher: Id,
     pub row: RowKey,
     pub on: bool,
-    /// The stamp's moment of the row when the watch was set; `changed` is true when the row was written since.
-    pub seen_at: u64,
+    /// The row's version (`Row::version`) when the watch was set; `changed` is true when the row stands at another.
+    /// A set over a watch that is on keeps it; a set after a clear watches from the row as it stands then.
+    pub seen_version: Id,
     #[serde(default)]
     pub changed: bool,
 }

@@ -64,6 +64,8 @@ pub mod keys {
     pub const SWEEP_PAGE_ROWS: Name = Name::new("savedquery.sweep.page_rows");
     /// The length of a verdict's "why"; a longer text is cut, not refused.
     pub const WHY_MAX_BYTES: Name = Name::new("savedquery.verdict.why_max_bytes");
+    /// The longest predicate, field name, edge kind or operand of a filter that a put takes (old `MAX_TEXT_BYTES`).
+    pub const FILTER_TEXT_MAX_BYTES: Name = Name::new("savedquery.filter.text_max_bytes");
 }
 
 /// The effects its writes reach: the pack's rows change. Unguarded.
@@ -78,16 +80,15 @@ pub mod words {
     pub const UNREADABLE: Name = Name::new("savedquery.unreadable");
     /// The input does not read as the verb's form, or the filter's JSON does not read as the grammar.
     pub const INPUT_UNREADABLE: Name = Name::new("savedquery.input_unreadable");
-    /// A put or a sweep that names a version older than the query's: the caller saw an older definition.
+    /// A put, a pause, a resume, an archive or a sweep that names another version than the query's: the caller saw
+    /// an older definition.
     pub const STALE_VERSION: Name = Name::new("savedquery.stale_version");
     /// The query is not active (paused, disabled or archived): it is not evaluated.
     pub const NOT_ACTIVE: Name = Name::new("savedquery.not_active");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("savedquery.no_such_entry");
-    /// The judge's verb of `typed-judgments` cannot be called yet (need G9).
-    pub const JUDGE_UNAVAILABLE: Name = Name::new("savedquery.judge_unavailable");
 
-    pub const ERRORS: &[Name] = &[RANKED_OPERATOR, UNREADABLE, INPUT_UNREADABLE, STALE_VERSION, NOT_ACTIVE, NO_SUCH_ENTRY, JUDGE_UNAVAILABLE];
+    pub const ERRORS: &[Name] = &[RANKED_OPERATOR, UNREADABLE, INPUT_UNREADABLE, STALE_VERSION, NOT_ACTIVE, NO_SUCH_ENTRY];
 
     pub const EVALUATED: Name = Name::new("savedquery.evaluated");
     pub const ENTERED: Name = Name::new("savedquery.entered");
@@ -100,7 +101,8 @@ pub mod words {
 /// The purposes of the ids the pack makes.
 pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
-    /// A verdict's evidence fingerprint: the query, its version and owner, the entity, its evidence (SQ-I3).
+    /// A verdict's evidence fingerprint: the query, its version and owner, the entity, its evidence (SQ-I3). A
+    /// verdict is keyed by it, after the query and the entity.
     pub const EVIDENCE: Purpose = Purpose::new("savedquery.evidence");
     /// A change's id: the query, the entity and the epoch. A repeat of one change is one row.
     pub const CHANGE: Purpose = Purpose::new("savedquery.change");

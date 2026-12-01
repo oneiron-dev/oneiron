@@ -19,20 +19,27 @@ fn watch_key(watcher: core_pack_api::base::fingerprint::Id, row: &RowKey) -> Row
 }
 
 impl Act<'_> {
-    /// Set (`on`) or clear a watch on a row the reader is shown, inside the call's place.
+    /// Set (`on`) or clear a watch on a row the reader is shown, inside the call's place. A watch that is on and is
+    /// set again stands as it is: "it changed" is not lost by setting twice. A clear keeps the version the watch
+    /// saw; a set after a clear watches from the row as it stands then. A rewrite keeps the watch's own place.
     pub(crate) fn set_watch(&self, args: WatchArgs, on: bool) -> Result<Answer, Refusal> {
         let stands = self.view.get(&args.row).filter(|row| row.place.is_inside(&self.cx.place)).ok_or_else(unreadable)?;
-        let watch = Watch { watcher: self.cx.for_whom.id, row: args.row.clone(), on, seen_at: stands.stamp.when.0, changed: false };
-        let key = watch_key(watch.watcher, &args.row);
-        // A put over the watch already there is taken only where this act's view gave it.
-        let _shown = self.view.get(&key);
-        let draft = Draft::in_form(key, kinds::WATCH, self.cx.place, &watch).map_err(|_| unreadable())?;
+        let key = watch_key(self.cx.for_whom.id, &args.row);
+        let kept_row = self.view.get(&key);
+        let kept = kept_row.as_ref().and_then(|row| row.read_in_form::<Watch>().ok());
+        if let Some(kept) = kept.as_ref().filter(|kept| kept.on && on) {
+            return done(kept, Batch::new());
+        }
+        let seen_version = if on { stands.version() } else { kept.map_or(stands.version(), |kept| kept.seen_version) };
+        let watch = Watch { watcher: self.cx.for_whom.id, row: args.row.clone(), on, seen_version, changed: false };
+        let place = kept_row.map_or(self.cx.place, |row| row.place);
+        let draft = Draft::in_form(key, kinds::WATCH, place, &watch).map_err(|_| unreadable())?;
         let batch = self.core.memory().put_table_row(self.view, self.body.kind(&kinds::WATCH), &self.writer(), draft, &[args.row])?;
         done(&watch, batch)
     }
 
-    /// The caller's watches that are on, each with "it changed" since it was set; a row the reader is no longer
-    /// shown takes its watch out of the answer with it.
+    /// The caller's watches that are on, each with "it changed": the row stands at another version than the one the
+    /// watch saw. A row the reader is no longer shown takes its watch out of the answer with it.
     pub(crate) fn watches(&self) -> Result<Answer, Refusal> {
         let watches: Vec<Watch> = self
             .view
@@ -40,7 +47,7 @@ impl Act<'_> {
             .into_iter()
             .filter_map(|(_, row)| row.read_in_form::<Watch>().ok())
             .filter(|watch| watch.on)
-            .map(|watch| Watch { changed: self.view.get(&watch.row).is_some_and(|row| row.stamp.when.0 > watch.seen_at), ..watch })
+            .map(|watch| Watch { changed: self.view.get(&watch.row).is_some_and(|row| row.version() != watch.seen_version), ..watch })
             .collect();
         done(&watches, Batch::new())
     }
