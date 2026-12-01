@@ -205,11 +205,16 @@ fn a_step_interrupted_in_the_middle_of_a_page_lands_nothing_and_the_next_one_lan
     vault.far.lock().expect("the mailbox").broken = Some("m2".to_string());
     vault.fetch();
     assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (0, 0), "nothing of the broken step landed");
-    assert!(vault.rows_of::<pack_mail::forms::CursorRow>(&pack_mail::kinds::TABLE_CURSOR).is_empty(), "and no cursor moved");
+    let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!(accounts[0].refused_with, Some(pack_mail::words::ANSWER_UNREADABLE), "the account's person sees the word its step was refused with");
+    let cursor = vault.rows_of::<pack_mail::forms::CursorRow>(&pack_mail::kinds::TABLE_CURSOR).pop().expect("the account's cursor");
+    assert!(cursor.anchor.is_none() && !cursor.listed, "and the cursor did not move: {cursor:?}");
     vault.reopen();
     vault.far.lock().expect("the mailbox").broken = None;
     vault.fetch();
     assert_eq!((vault.find("herons").len(), vault.find("keel").len()), (1, 1), "the next firing lands the page");
+    let accounts: Vec<pack_mail::forms::AccountSeen> = vault.owner(pack_mail::verbs::ACCOUNT_LIST, &(), home());
+    assert_eq!(accounts[0].refused_with, None, "a step that went through clears the word");
 }
 
 /// The account's life and the copy policy: a disconnected account is not copied and is listed as such; connected

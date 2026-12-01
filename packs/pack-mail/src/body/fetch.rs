@@ -28,7 +28,7 @@ const HISTORY: usize = 3;
 const MINUTE_MS: u64 = 60_000;
 const DAY_MS: u64 = 86_400_000;
 
-fn cursor_key(account: Id) -> RowKey {
+pub(super) fn cursor_key(account: Id) -> RowKey {
     RowKey::by_id(kinds::TABLE_CURSOR, account)
 }
 
@@ -65,7 +65,16 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
                 out.already_here += landing.out.already_here;
                 out.skipped += landing.out.skipped;
             }
-            Err(refusal) => out.refused.push((account, refusal.word)),
+            // Nothing of the refused step lands. The account's cursor keeps the word, where its person sees it
+            // (`mail.account.list`), and stays where it was.
+            Err(refusal) => {
+                let at = cursor_key(account);
+                let stored = view.get(&at);
+                let cursor = CursorRow { refused_with: Some(refusal.word.clone()), ..stored.as_ref().and_then(|row| row.read()).unwrap_or_default() };
+                let expected = stored.map_or(Expected::Absent, |row| Expected::Version(row.version()));
+                batch = batch.expect(at.clone(), expected).put(Draft::of(at, kinds::CURSOR, row.place, &cursor));
+                out.refused.push((account, refusal.word));
+            }
         }
     }
     done(&out, batch)
@@ -81,7 +90,7 @@ fn step(landing: &mut Landing<'_>, account: &AccountRow) -> Result<(), Refusal> 
     if cursor.rests_until.is_some_and(|until| cx.at < until) {
         return Ok(());
     }
-    cursor.rests_until = None;
+    (cursor.rests_until, cursor.refused_with) = (None, None);
     let mut pace = Pace::open(body, cx, &mut cursor);
     let (core, id) = (landing.core, landing.account);
     let ask = move |operation, request, sort: usize, pace: &mut Pace<'_>| {

@@ -69,6 +69,8 @@ pub struct CursorRow {
     pub day_from: Moment,
     pub day_units: u64,
     pub day_bytes: u64,
+    /// The word the account's last step ended in when the service refused it; `None` after a step that went through.
+    pub refused_with: Option<Name>,
 }
 
 /// The labelled state of one message's copy.
@@ -160,6 +162,9 @@ pub struct AccountSeen {
     pub address: String,
     pub service: Name,
     pub connected: bool,
+    /// The word the account's last copy step was refused with (a login the service refuses, an answer that does
+    /// not read); `None` when the last step went through or none ran yet.
+    pub refused_with: Option<Name>,
 }
 
 /// `mail.thread.list`: the newest threads at the call's place.
