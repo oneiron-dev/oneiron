@@ -103,3 +103,23 @@ fn a_returned_timeline_whose_restart_names_no_reason_ends_the_run_in_train_custo
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
     assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
 }
+
+/// Half of sentence 8: `train.start.outside` is a send, so a member's call of it asks and is held; nothing is
+/// written before the Owner's word, and the run stays prepared. (The paying verb's hold, the other half, needs a
+/// connector pack of a real service: none is designed.)
+#[test]
+fn a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_owners_word() {
+    let mut vault = open_with(false);
+    let member = vault.let_in("a member", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person.0), None, &[verbs::PREPARE, verbs::START_OUTSIDE], core_grant::Reach::At(home()));
+    let rows: Vec<_> = (0..12).map(|i| crate::harness::note(&mut vault, Some(member.key), &format!("a member's own words {i}"))).collect();
+    // The Owner's own row "reversible work never asks": so a hold below is the send's, not the class's of all work.
+    vault.never_ask_for_reversible_work();
+    let prepare = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "chat".into() }, rows, held_out_permille: 300 };
+    let prepared: pack_model_training::forms::Prepared = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::PREPARE, &prepare, home()), &verbs::PREPARE).0);
+    let args = StartOutsideArgs { run: prepared.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    let answer = vault.call_as(&member.key, verbs::START_OUTSIDE, &args, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks: {answer:?}");
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
+    assert_eq!(seen.row.state, RunState::Prepared, "nothing is written before the Owner's word");
+}
