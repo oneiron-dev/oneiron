@@ -132,3 +132,145 @@ fn a_cover_edited_after_the_landing_marks_the_summary_stale() {
     assert_eq!(covers.covers[0].key, note_key(note));
     assert!(!covers.covers[0].stands);
 }
+
+use core_gate::core_body::part_a::memory::{self as memory_verbs, SearchHit, SearchQuery};
+
+/// The Owner finds a landed summary by its words through the core's search.
+#[test]
+fn the_owner_finds_a_landed_summary_by_its_words_and_summary_covers_shows_him_every_cover() {
+    let (mut vault, _) = vault(true);
+    let s = session("found");
+    post(&mut vault, s, "First line.");
+    post(&mut vault, s, "Second line.");
+    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary }, home());
+    assert_eq!(covers.covers.len(), 2);
+    assert!(search(&mut vault, None, "Quillfeather").iter().any(|hit| hit.key == note_key(summary)), "the summary is found by its words");
+}
+use pack_span_summary::forms::{Changed, EditAsked, Status};
+
+fn search(vault: &mut Vault, who: Option<core_secret::KeyHandle>, words: &str) -> Vec<SearchHit> {
+    let query = SearchQuery { words: Some(words.into()), vector: None, tables: Vec::new(), limit: 0 };
+    vault.done_by(who, memory_verbs::SEARCH, &query, home())
+}
+
+#[test]
+fn an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit() {
+    let (mut vault, _) = vault(true);
+    let s = session("erase");
+    let first = post(&mut vault, s, "Marigold tea at four.");
+    post(&mut vault, s, "Rain after six.");
+    let _summary = landed(&mut vault, &request(Span::Session { session: s }));
+    assert!(!vault.tables_holding(WRITER_WORDS.as_bytes()).is_empty(), "the summary's words are stored before the erase");
+    assert!(!vault.tables_holding(b"Marigold").is_empty(), "the turn's words are stored before the erase");
+    vault.reopen();
+    // The Owner's erase, confirmed by him; it runs at the next tick.
+    vault.erase_confirmed(&turn_key(first), home());
+    assert!(!vault.tables_holding(b"Marigold").is_empty(), "before the erase runs, the turn stands");
+    vault.reopen();
+    vault.ticks_and_refusals(8);
+    let summary_left = vault.tables_holding(WRITER_WORDS.as_bytes());
+    let turn_left = vault.tables_holding(b"Marigold");
+    assert!(turn_left.is_empty(), "the erase ran: {turn_left:?}");
+    assert!(summary_left.is_empty(), "no stored row holds the summary's words once the erase of its cover ran: {summary_left:?}");
+}
+
+#[test]
+fn an_arc_reads_session_summaries_and_not_its_own_earlier_text_and_does_not_land_in_part() {
+    let (mut vault, _) = vault(true);
+    let (a, b) = (session("arc a"), session("arc b"));
+    post(&mut vault, a, "Monday: the bridge was painted.");
+    post(&mut vault, b, "Tuesday: the paint dried.");
+    let arc = request(Span::Arc { sessions: vec![a, b] });
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &arc, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::SPAN_UNKNOWN, "no session summary stands: the arc does not land in part");
+    let one = landed(&mut vault, &request(Span::Session { session: a }));
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &arc, home()));
+    assert_eq!(refusal.word, pack_span_summary::words::SPAN_UNKNOWN, "one of two session summaries stands: the arc does not land in part");
+    let answer = vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: b }), home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let answer = vault.owner_answer(verbs::REQUEST, &arc, home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let found = summaries(&mut vault);
+    assert_eq!(found.len(), 3, "two session summaries and the arc");
+    let arc_id = *found.iter().find(|id| {
+        let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary: **id }, home());
+        covers.covers.iter().all(|c| c.key.table == TABLE_ENTITY)
+    }).expect("the arc's covers are summaries");
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary: arc_id }, home());
+    assert_eq!(covers.covers.len(), 2, "the arc covers the two session summaries");
+    assert!(covers.covers.iter().all(|c| c.key != note_key(arc_id)), "never its own earlier text");
+    assert!(covers.covers.iter().any(|c| c.key == note_key(one)));
+}
+
+#[test]
+fn a_persons_edit_is_a_version_stamped_as_that_person_and_a_later_composing_does_not_replace_it_and_its_text_waits_beside_the_edit_as_a_proposal() {
+    let (mut vault, _) = vault(true);
+    let note: Id = vault.owner(NOTE_PUT, &NotePut { name: "orchard".into(), text: "Apples ripen in the east row.".into() }, home());
+    let asked = request(Span::Notes { notes: vec![note] });
+    let summary = landed(&mut vault, &asked);
+    let edited: Changed = vault.owner(verbs::EDIT, &EditAsked { summary, text: "My own words on the orchard.".into() }, home());
+    assert_eq!(edited.summary, summary);
+    let _: Id = vault.owner(NOTE_PUT, &NotePut { name: "orchard".into(), text: "Pears ripen in the west row.".into() }, home());
+    let answer = vault.owner_answer(verbs::REQUEST, &asked, home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let after = read(&mut vault, summary);
+    let proposals: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::PROPOSAL).map(|(k, _)| k).collect();
+    vault.reopen();
+    assert_eq!(proposals.len(), 1, "one proposal is stored");
+    assert_eq!(after.text.as_deref(), Some("My own words on the orchard."), "the person's edit stands");
+    let held_in_a_proposal = vault.stored_rows().into_iter().any(|(_, row)| row.kind == kinds::PROPOSAL && row.body.windows(WRITER_WORDS.len()).any(|w| w == WRITER_WORDS.as_bytes()));
+    vault.reopen();
+    assert!(held_in_a_proposal, "the composed text waits beside the edit as a proposal");
+    let stamped = vault.stored_rows().into_iter().any(|(key, row)| key.table.as_str() == "memory.document" && key.key.starts_with(&summary.to_stored()) && row.body.windows(b"My own words".len()).any(|w| w == b"My own words"));
+    vault.reopen();
+    assert!(stamped, "the edit is a row of the summary's document");
+}
+
+#[test]
+fn data_with_no_copy_a_withdraw_archives_the_summary_and_changes_no_source_row() {
+    let (mut vault, _) = vault(true);
+    let s = session("withdraw");
+    post(&mut vault, s, "A line that stays.");
+    let summary = landed(&mut vault, &request(Span::Session { session: s }));
+    let turns_before: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == stand_ins::TURN).collect();
+    vault.reopen();
+    let withdrawn: Changed = vault.owner(verbs::WITHDRAW, &SummaryNamed { summary }, home());
+    assert_eq!(withdrawn.summary, summary);
+    let rows = vault.stored_rows();
+    let turns_after: Vec<_> = rows.iter().filter(|(_, row)| row.kind == stand_ins::TURN).cloned().collect();
+    assert_eq!(turns_before, turns_after, "no source row changed");
+    assert!(rows.iter().any(|(key, _)| key.table.as_str() == "memory.archive_mark" || key.key.ends_with(&summary.to_stored())), "the summary is archived");
+    vault.reopen();
+}
+
+/// The installed pack used by a member through the role preset, with no step by hand: the request lands.
+#[test]
+fn a_member_with_the_preset_asks_for_the_summary_of_a_session_and_it_lands_with_one_call_of_the_writer() {
+    let (mut vault, calls) = vault(true);
+    let bob = vault.let_in("Bob", Some(home()));
+    let s = session("member");
+    let _: Id = vault.done_by(Some(bob.key), TURN_POST, &TurnPosted { session: s, text: "Bob's own turn.".into(), summary_reply: false }, home());
+    let answer = vault.call_as(&bob.key, verbs::REQUEST, &request(Span::Session { session: s }), home());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Done { .. }), "the member's request is done: {answer:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "one call of the writer");
+    assert_eq!(summaries(&mut vault).len(), 1);
+}
+
+#[test]
+fn after_a_close_a_reopen_and_a_tick_one_summary_stands_for_the_span() {
+    let (mut vault, calls) = vault(true);
+    let s = session("reopen");
+    post(&mut vault, s, "Before the close.");
+    let asked = request(Span::Session { session: s });
+    let summary = landed(&mut vault, &asked);
+    vault.close();
+    vault.reopen();
+    vault.ticks_and_refusals(4);
+    let again: Requested = vault.owner(verbs::REQUEST, &asked, home());
+    assert_eq!(again, Requested::Unchanged { summary });
+    assert_eq!(summaries(&mut vault), vec![summary], "one summary stands for the span");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let status: Status = vault.owner(verbs::STATUS, &SummaryNamed { summary }, home());
+    assert_eq!(status.state, Some(State::Landed));
+}

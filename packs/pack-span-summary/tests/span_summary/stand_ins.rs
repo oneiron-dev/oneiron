@@ -23,7 +23,7 @@ pub const TURN_POST: Name = Name::new("talk.turn.post");
 pub const READ_THREAD: Name = Name::new("talk.read.thread");
 pub const NOTE: Name = Name::new("notes.note");
 pub const NOTE_PUT: Name = Name::new("notes.create");
-pub const GENERATE: Name = Name::new("model.generate");
+pub const GENERATE: Name = Name::new("model.generate.unkept");
 const FORM: Name = Name::new("test.form");
 
 #[derive(Serialize, Deserialize)]
@@ -169,8 +169,10 @@ pub fn model(offers: bool) -> (Declaration, ModelBody, Arc<AtomicUsize>) {
     d.body = BodyForm::Compiled;
     let fx = Name::new("model.request_sent");
     d.effects = vec![EffectDecl { name: fx.clone(), guarded: false }];
-    let generate = VerbDecl::write(GENERATE, Name::new("model.form.call_asked"), Name::new("model.form.call_answered"), classes::REVERSIBLE_WORK, Undo::OneWay, &[fx]);
+    let generate = VerbDecl { answer_not_kept: true, ..VerbDecl::write(GENERATE, Name::new("model.form.call_asked"), Name::new("model.form.call_answered"), classes::REVERSIBLE_WORK, Undo::OneWay, &[fx]) };
     d.verbs = vec![generate];
+    // As model-routing's role presets would: a member may call the writer.
+    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![GENERATE] }];
     let calls = Arc::new(AtomicUsize::new(0));
     (d.clone(), ModelBody(d, calls.clone(), offers), calls)
 }

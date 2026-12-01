@@ -82,8 +82,9 @@ pub mod calls {
     pub const TALK_READ_THREAD: Name = Name::new("talk.read.thread");
     // NAMES[notes]: `notes` has no names file; its note is an Entity with a text document of this kind.
     pub const NOTES_NOTE: Name = Name::new("notes.note");
-    /// `model-routing`'s verb (its names file, part 2).
-    pub const MODEL_GENERATE: Name = Name::new("model.generate");
+    /// `model-routing`'s verb (its names file, part 2), the twin whose answer the Gate keeps nowhere: the writer's
+    /// words would otherwise stay in the Gate's kept answer past an erase of a cover.
+    pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
     /// The core's reads and moves of Memory.
     pub const MEMORY_READ: Name = Name::new("memory.read");
     pub const MEMORY_READ_DOCUMENT: Name = Name::new("memory.read_document");
