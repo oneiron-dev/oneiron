@@ -3,7 +3,7 @@
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
 three times): `cargo check -p pack-context-board` after a one-line edit 0.98, 0.98 and 1.07 s; `cargo test -p
 pack-context-board` 5.4, 5.9 and 6.5 s (54 tests: 33 unit tests and properties, 21 through the base host; measured with
-53); lines of Rust 3,871 (2,638 of code, 1,233 of tests).
+53); lines of Rust 3,864 (2,631 of code, 1,233 of tests).
 
 First build, first run. What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -67,7 +67,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 673 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,638 of code and 1,233 of tests (599 of unit tests and properties, 634 through the base host). The
+Lines of Rust: 2,631 of code and 1,233 of tests (599 of unit tests and properties, 634 through the base host). The
 old lines the built pieces stand for: about 8,500, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
