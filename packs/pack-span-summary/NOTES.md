@@ -61,6 +61,11 @@ an erase reaches everything with the body switched off
   refuses a put over a row the act's view was not given (`memory.not_shown`), and it would do so after the writer was
   paid. The body sees a withheld summary by its cover list; LIMIT: a summary that only ever had a keep line and was
   archived has no cover list, and a request for it still ends refused at the landing. The way back is Memory's restore.
+- AFTER AN ERASE OF A COVER the span has no summary again (need SUM-ERASED-KEY): the summary went with the cover,
+  and Memory uses the keys of an erased row for no row again; the summary's id is made from the span and the purpose,
+  so it is the same key. A composing therefore makes its landing ONCE WITH NO WORDS before the writer is called and
+  throws it away: where Memory refuses a row of it, the request ends `summary.withheld` and the writer is not paid
+  (before this, the writer was called and the landing then refused). Asserted at the end of sentence 6's test.
 - The receipt's word: a done request names it with `Answer::ending_in` (`summary.landed`, `summary.unchanged`), each
   asserted on the receipt.
 - The status: only `Landed` is written. Queued and failed (the old status's other two) are NOT DONE until owed work

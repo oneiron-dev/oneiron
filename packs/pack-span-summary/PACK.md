@@ -13,8 +13,9 @@ waits beside it as a proposal.
   WAS called once after the ask, its answer is kept nowhere and did not reach the request, and no summary landed.
   Do not ask again on your own: a new request calls the writer a second time and ends the same way for as long as
   the writer's call asks first. Say this to the person.
-- `summary.withheld`: the summary of that span was withdrawn, or one of its sources is not shown to you. Nothing is
-  composed over it; Memory's restore brings a withdrawn summary back.
+- `summary.withheld`: no summary of that span and purpose can be made for you, and the writer was not called. Its
+  summary was withdrawn (Memory's restore brings it back), or one of its sources is not shown to you, or it was
+  erased together with a record it was written from: then no summary of that span and purpose is made again.
 - An arc reads the standing summaries of its sessions FOR THE ARC'S OWN PURPOSE and is refused
   (`summary.span_unknown`) while one is missing or its session changed since it landed: ask for each session's
   summary with the arc's purpose first. A period reads the standing arcs of its own purpose.

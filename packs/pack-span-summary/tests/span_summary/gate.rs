@@ -181,7 +181,7 @@ fn search(vault: &mut Vault, who: Option<core_secret::KeyHandle>, words: &str) -
 
 #[test]
 fn an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit() {
-    let (mut vault, _) = vault(true);
+    let (mut vault, calls) = vault(true);
     let s = session("erase");
     let first = post(&mut vault, s, "Marigold tea at four.");
     post(&mut vault, s, "Rain after six.");
@@ -208,6 +208,11 @@ fn an_erase_of_one_covered_turn_removes_the_summarys_words_in_that_commit() {
         assert!(!summary_left.is_empty(), "the summary's words are gone before the turn's");
     }
     assert!(erased, "the erase ran within eight ticks");
+    // The keys of the erased summary are not used again (need SUM-ERASED-KEY): a request for the span is refused
+    // BEFORE the writer is called, not after it was paid for a text that cannot land.
+    let refusal = refused(vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: s }), home()));
+    assert_eq!(refusal.word, pack_span_summary::words::WITHHELD);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the writer is not called for a summary that cannot land");
 }
 
 #[test]

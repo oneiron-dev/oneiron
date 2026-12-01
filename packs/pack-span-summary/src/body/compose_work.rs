@@ -11,9 +11,9 @@ use super::records::{Read, covers_of};
 use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, Standing, cover_list_draft, to_hex, with_state};
 use crate::compose::{read_reply, schema, user_text};
 use crate::declaration::{EFFORT_DEFAULT, WRITER_TEXT};
-use crate::forms::{Span, State};
+use crate::forms::{Cover, Span, State};
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
-use crate::{calls, keys, kinds};
+use crate::{calls, keys, kinds, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, Source, WriteContext, Writer, WriterClass};
@@ -47,6 +47,12 @@ impl At<'_> {
                 return Ok(Composing::Unchanged(s.id));
             }
         }
+        // BEFORE the writer is called: the landing is made once with no words, and thrown away. Memory answers here
+        // whether this reader can make the summary's rows at their keys; where it cannot (a summary of the span was
+        // erased with a cover: its keys are not used again), the writer would be paid for a text that cannot land.
+        if let Err(refusal) = self.landing(span, purpose, standing, &covers, String::new()) {
+            return Err(Refusal::new(words::WITHHELD, format!("no summary of this span can be made by this reader (one was erased with a record it was written from, or is withheld): the writer is not called ({})", refusal.word)));
+        }
         let keep = standing.map(|s| s.field(F_KEEP)).unwrap_or_default();
         let texts: Vec<&str> = read.iter().map(|r| r.text.as_str()).collect();
         let answered: CallAnswered = match self.call(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts)) {
@@ -61,31 +67,38 @@ impl At<'_> {
         // The durable name of a record: its key's own bytes (its id), in hex. No label of the call lands.
         let names: Vec<String> = read.iter().map(|r| to_hex(&r.key.key)).collect();
         let Ok(text) = read_reply(&answered.text(), &names) else { return Ok(Composing::NoWriter) };
-        // ONE batch: every cover expected at the version read, the summary, its cover list.
+        let (id, batch) = self.landing(span, purpose, standing, &covers, text)?;
+        Ok(Composing::Landed(id, batch))
+    }
+
+    /// ONE batch: every cover expected at the version read, the summary with `text` (or, beside a person's edit,
+    /// its proposal), its cover list.
+    fn landing(&self, span: &Span, purpose: &str, standing: Option<&Standing>, covers: &[Cover], text: String) -> Result<(EntityId, Batch), Refusal> {
         let mut batch = covers.iter().fold(Batch::new(), |b, c| b.expect(c.key.clone(), Expected::Version(c.version)));
         let sources: Vec<RowKey> = covers.iter().map(|c| c.key.clone()).collect();
-        let mut fields = with_state(standing.map(|s| s.entity.fields.clone()).unwrap_or_default(), &State::Landed);
-        fields.insert(F_PURPOSE.into(), purpose.to_string());
-        fields.insert(F_SPAN.into(), to_hex(&postcard::to_allocvec(span).expect("plain data")));
-        let id = if standing.is_some_and(|s| s.entity.fields.contains_key(F_EDITED)) {
+        let id = match standing.filter(|s| s.entity.fields.contains_key(F_EDITED)) {
             // A person's edit stands; the composed text waits beside it as a proposal (ruling SUM-4).
             // The proposal names the covers alone: a row written from a changed cover AND from the summary made from
             // that cover before it changed is read by no one (Memory's limit, core news 01 item 2). It goes with any
             // cover; an erase of the summary alone leaves it (it is its own entity, erased by its own key).
-            let id = standing.map(|s| s.id).expect("a standing summary");
-            let _ = fields;
-            let new = self.new_proposal(id, Some(text), sources.clone());
-            batch = batch.and(self.memory().put_entity(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), new)?.1);
-            id
-        } else {
-            let new = self.new_entity(span, purpose, fields, Some(text), Source::Generated, sources.clone());
-            let (id, put) = self.memory().put_entity(self.view, self.span_kind(), &self.generated(), new)?;
-            batch = batch.and(put);
-            id
+            Some(edited) => {
+                let new = self.new_proposal(edited.id, Some(text), sources.clone());
+                batch = batch.and(self.memory().put_entity(self.view, self.body.kind(&kinds::PROPOSAL), &self.generated(), new)?.1);
+                edited.id
+            }
+            None => {
+                let mut fields = with_state(standing.map(|s| s.entity.fields.clone()).unwrap_or_default(), &State::Landed);
+                fields.insert(F_PURPOSE.into(), purpose.to_string());
+                fields.insert(F_SPAN.into(), to_hex(&postcard::to_allocvec(span).expect("plain data")));
+                let new = self.new_entity(span, purpose, fields, Some(text), Source::Generated, sources.clone());
+                let (id, put) = self.memory().put_entity(self.view, self.span_kind(), &self.generated(), new)?;
+                batch = batch.and(put);
+                id
+            }
         };
-        let list = cover_list_draft(id, self.cx.place, &covers)?;
+        let list = cover_list_draft(id, self.cx.place, covers)?;
         batch = batch.and(self.memory().put_table_row(self.view, self.body.kind(&kinds::COVER_LIST), &self.generated(), list, &sources)?);
-        Ok(Composing::Landed(id, batch))
+        Ok((id, batch))
     }
 
     /// The writer's call: the pack's instruction, the purpose, the keep line first, the records under labels.
