@@ -224,3 +224,29 @@ fn a_key_removal_signed_at_parents_from_before_the_give_reaches_no_key_of_an_own
         assert_eq!(m.folded.owners().len(), 2, "two Owners, arrival {n}");
     }
 }
+
+/// The same door on GRANT's side, open and shown here: not a put-out, the take-back of an Owner's ROLE. The first
+/// Owner takes the second person's role as Owner back; at parents from before that take-back the second person
+/// takes back the role of the third, an Owner. Each is an end of Grant's, proved on its own branch, and card T2
+/// lands both ends of one moment: the third person is an Owner no more. `CHOICE[H4-FOLD]` judges People's removals
+/// where they land; whether a take-back of an Owner's role is judged so too is a ruling this test waits for.
+#[test]
+#[ignore = "waits for a ruling: card T2 lands both take-backs of one moment, so a former Owner signing at parents from before the take-back of their own role still takes an Owner's role back"]
+fn a_former_owners_take_back_of_an_owners_role_signed_at_parents_from_before_their_own_take_back_reaches_no_owner() {
+    let AdminAndOwner { mut m, mut a, admin, owner, mut acts, before_the_give, .. } = an_admin_and_a_second_owner();
+    let before = acts.iter().position(|act| act.body.parents == before_the_give).expect("the first act after those heads");
+    // After the enrolment of the third person's first key comes the give of their role as Owner.
+    let owners_give = acts[before + 1].id();
+    let p2 = PersonId::of(&[b"second"]);
+    let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+    assert_eq!(m.take(&give), FoldOutcome::Counted);
+    let (old_key, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &admin);
+    acts.extend([vec![give.clone()], by_kit].concat());
+    let heads = log::heads(&m.view());
+    let take_back = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: GrantId::of(&[&give.id().0.to_stored()]) }), heads.clone());
+    let back_dated = a.s.sign(&old_key, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: GrantId::of(&[&owners_give.0.to_stored()]) }), heads);
+    let m = every_arrival_order(&acts, &[take_back.clone(), back_dated.clone()]);
+    assert_eq!(log::verdict(&m.view(), &take_back.id()), Some(Verdict::Proved), "the second person's role as Owner is taken back");
+    assert_ne!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::Proved), "the former Owner's take-back does not land on an Owner");
+    assert!(m.folded.owners().contains(&owner) && !m.folded.owners().contains(&p2), "the third person is still an Owner, the second is none");
+}
