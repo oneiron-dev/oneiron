@@ -21,7 +21,7 @@ use crate::types::{CallAnswer, CallId, CallReq, Origin};
 use crate::Gate;
 use core_base::register::{Name, Refusal};
 use core_decls::schedule::{JobDecl, When};
-use core_pack_api::{ActInput, AskedToRead, HeardChange, HeardChanges, HeardHow};
+use core_pack_api::{AskedToRead, HeardChange, HeardChanges, HeardHow};
 use core_rows::store::{Batch, Op, View};
 use core_run::WorkId;
 use core_schedule::{DueItem, DueKey, Trigger};
@@ -55,19 +55,10 @@ struct Stretch {
 /// stretch is one act, and a firing after the stretch landed is another act. The place is the vault's own level.
 fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: HeardChanges) -> (CallReq, Origin) {
     let from = gate.store.cursor(&reader(pack)).map_or(0, |c| c.through);
-    let place = crate::open::vault_place();
-    let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
     let args = postcard::to_allocvec(&changes).expect("a stretch encodes: plain data");
-    let req = CallReq {
-        // Named by the pack, the cursor's place and the stretch itself: a stretch cut inside one commit leaves the cursor where it was, and the stretch after it is another act.
-        call: CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &args]),
-        verb: job.name.clone(),
-        input: ActInput { place: in_frame.then_some(place), args, ..ActInput::default() }.encode(),
-        presented: core_people::Presented::OneMachine,
-        for_whom: None,
-        place,
-    };
-    (req, Origin::Job { pack: pack.clone(), job: job.name.clone(), work: work.0 })
+    // Named by the pack, the cursor's place and the stretch itself: a stretch cut inside one commit leaves the cursor where it was, and the stretch after it is another act.
+    let call = CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &args]);
+    super::due::job_call(gate, job, pack.clone(), crate::open::vault_place(), call, args, work)
 }
 
 /// The next stretch for `pack`, from its cursor. `Err`: the reader has no cursor, the feed has a gap, or the

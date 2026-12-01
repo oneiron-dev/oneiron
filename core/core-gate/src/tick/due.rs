@@ -618,26 +618,24 @@ fn owner_of(gate: &Gate, job: &JobDecl) -> Name {
 /// with no place is refused for such a verb before it is judged).
 fn firing_call(gate: &Gate, item: &DueItem, job: &JobDecl, act: Id, work: WorkId) -> (CallReq, Origin) {
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
+    job_call(gate, job, owner_of(gate, job), place, CallId(act), item.cursor.clone().unwrap_or_default(), work)
+}
+
+/// The request of a job's firing, whoever names the act and its arguments (the due row's firing above, a stretch
+/// of the job that hears): the verb of the job's name, called at `place`, which its frame carries too when the
+/// verb reads its place from its input.
+pub(super) fn job_call(gate: &Gate, job: &JobDecl, pack: Name, place: core_rows::scope::Place, call: CallId, args: Vec<u8>, work: WorkId) -> (CallReq, Origin) {
     let in_frame = gate.verbs.get(&job.name).is_some_and(|row| row.entry.decl.place == core_pack_api::PlaceFrom::Input);
-    let input = core_pack_api::ActInput {
-        place: in_frame.then_some(place),
-        audience: Vec::new(),
-        payer: None,
-        amount: None,
-        args: item.cursor.clone().unwrap_or_default(),
-        recipients: Vec::new(),
-    }
-    .encode();
     let req = CallReq {
-        call: CallId(act),
+        call,
         verb: job.name.clone(),
-        input,
+        input: core_pack_api::ActInput { place: in_frame.then_some(place), args, ..core_pack_api::ActInput::default() }.encode(),
         // TRIAL[gate-g7-tick-8]: a job presents no proof and `CallReq.presented` must hold one; built: `OneMachine`, which `call` must read under `Origin::Job` as "no person": the act runs under the pack's own Grant or the armer's.
         presented: core_people::Presented::OneMachine,
         for_whom: None,
         place,
     };
-    (req, Origin::Job { pack: owner_of(gate, job), job: job.name.clone(), work: work.0 })
+    (req, Origin::Job { pack, job: job.name.clone(), work: work.0 })
 }
 
 /// The firing as an act.
