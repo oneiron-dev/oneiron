@@ -426,18 +426,14 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
     let (key, place, value) = if *verb == SET {
         args::<SlotValue>(&set_decl(), cx, input).map(|a| (a.key, a.place, Some(a.value)))?
     } else if *verb == SET_AT_ROW {
-        at_row_of(args::<RowSlotValue>(&set_at_row_decl(), cx, input).map(|a| (a.at, Some(a.value))), at_row)?
+        args::<RowSlotValue>(&set_at_row_decl(), cx, input).and_then(|a| at_row(a.at, Some(a.value)))?
     } else if *verb == CLEAR_AT_ROW {
-        at_row_of(args::<RowSlot>(&clear_at_row_decl(), cx, input).map(|a| (a, None)), at_row)?
+        args::<RowSlot>(&clear_at_row_decl(), cx, input).and_then(|a| at_row(a, None))?
     } else {
         args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?
     };
     let class = core_setting::classify_change(view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
     Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
-}
-
-fn at_row_of<T>(read: Result<(RowSlot, Option<Value>), Refusal>, slot: impl FnOnce(RowSlot, Option<Value>) -> Result<T, Refusal>) -> Result<T, Refusal> {
-    read.and_then(|(at, value)| slot(at, value))
 }
 
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
