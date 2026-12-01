@@ -11,8 +11,8 @@ use core_base::register::Refusal;
 use core_run::{TryId, TryState};
 use core_schedule::{DueKey, DueRow};
 use core_secret::LendRecord;
-use core_secret::custody::{TABLE_LEND, WORK_LEND_CLEANUP};
-use core_rows::store::{Batch, Marker, RowKey, View};
+use core_secret::custody::{KIND_LEND, TABLE_LEND, WORK_LEND_CLEANUP, cleanup_seen_by};
+use core_rows::store::{Batch, Draft, Expected, Marker, RowKey, View};
 
 /// One marker cleared, with a batch, in one commit of its own.
 fn clear_with(gate: &mut Gate, pass: &mut Pass<'_>, marker: &Marker, batch: Batch) {
@@ -31,23 +31,30 @@ fn clear_with(gate: &mut Gate, pass: &mut Pass<'_>, marker: &Marker, batch: Batc
 // ---------------------------------------------------------------------------------------------
 
 /// `secret.lend_cleanup` (step 3, 1.2: "tried again until it is seen done"). A marker whose lend
-/// needs no clean-up (no row here, not ended, seen done already) is cleared. A clean-up owed
-/// stays: only a sandbox or the file's host can say it was done, and `Ports` has no such port.
-// TRIAL[gate-j2-7]: `Ports` holds no sandbox port, so `cleanup_seen_done` is never called and an ended lend's row and its marker stay for good; only markers that need no clean-up are drained.
+/// needs no clean-up (no row here, not ended, seen done already) is cleared. A clean-up owed is
+/// seen done through the host's sandbox port (Secret's `cleanup_seen_by`): once the sandbox says
+/// so, the lend's row is recorded as cleaned up and its marker goes in the same commit; until
+/// then, and on a machine whose host filled no sandbox, the marker stays and the next tick asks
+/// again.
 pub(super) fn lend_cleanups(gate: &mut Gate, pass: &mut Pass<'_>) {
     for marker in gate.store.markers(&WORK_LEND_CLEANUP) {
         let Some(id) = Id::from_stored(&marker.key) else {
             pass.refuse(Refusal::new(words::MARKER_UNREADABLE, "a lend's clean-up marker names no lend"));
             continue;
         };
-        let lend = gate.store.snapshot().get(&RowKey::by_id(TABLE_LEND, id)).and_then(|r| r.read::<LendRecord>());
-        if lend.as_ref().is_some_and(LendRecord::cleanup_owed) {
-            continue;
-        }
+        let key = RowKey::by_id(TABLE_LEND, id);
+        let owed = gate.store.snapshot().get(&key).and_then(|row| Some((row.place, row.version(), row.read::<LendRecord>().filter(LendRecord::cleanup_owed)?)));
+        let batch = match owed {
+            None => Batch::new(),
+            Some((place, version, lend)) => match gate.ports.with_sandbox(|sandbox| cleanup_seen_by(sandbox, &lend)) {
+                Ok(cleaned) => Batch::new().expect(key.clone(), Expected::Version(version)).put(Draft::of(key, KIND_LEND, place, &cleaned)),
+                Err(_) => continue,
+            },
+        };
         if !pass.take() {
             return;
         }
-        clear_with(gate, pass, &marker, Batch::new());
+        clear_with(gate, pass, &marker, batch);
     }
 }
 

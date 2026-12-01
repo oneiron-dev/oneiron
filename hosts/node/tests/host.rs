@@ -22,6 +22,8 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod outside;
+
 /// A clock the test sets: the host reads its time from the value it is handed.
 struct SetClock(AtomicU64);
 

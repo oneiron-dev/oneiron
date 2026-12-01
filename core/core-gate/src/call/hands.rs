@@ -7,10 +7,12 @@
 //! does after the commit. [`run`] is the step in place of the body; [`after_commit`] spends a
 //! ticket against `Writer::last_proof()` once the act's commit landed.
 //!
-//! What a host gets: a lend's or a reveal's bytes come back in the act's output as a
-//! [`HandedValue`], never in the kept answer (a repeat of the call gives the answer without the
-//! bytes); an archive or an image comes back as its bytes and is not kept at all (C74: a repeat
-//! gives an empty output).
+//! What a host gets: a lend's bytes go to the sandbox port and a reveal's to the recipient port the
+//! host filled (`Ports::sandbox`, `Ports::reveal_recipient`), through Secret's `hand_over_to` and
+//! `hand_reveal_to`, and the act's output holds no byte of the value; with no such port the lend or
+//! the reveal is refused with Secret's word before a row is written. A link's secret comes back
+//! beside the invite's answer as a [`HandedValue`], never in the kept answer; an archive or an image
+//! comes back as its bytes and is not kept at all (C74: a repeat gives an empty output).
 
 use super::{BodyOut, Flight};
 use crate::core_body::part_a::pack as pack_verbs;
@@ -22,8 +24,8 @@ use crate::types::{CoreFacts, CoreVerbFn, ReadState, Times};
 use crate::Gate;
 use core_people::{ProofKind, Strength};
 use core_base::register::{Name, Refusal};
-use core_secret::custody::{PendingLend, PendingReveal, TABLE_CUSTODY};
-use core_secret::{CustodyRecord, PublicKey, SecretId};
+use core_secret::custody::{PendingLend, PendingReveal, TABLE_CUSTODY, TABLE_LEND, hand_over_to, hand_reveal_to};
+use core_secret::{CustodyRecord, LendRecord, PublicKey, SecretId};
 use core_rows::store::{Batch, KindDecl, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -101,8 +103,8 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("secret.erase", Hands::Keystore, Step::Erase, false, "secret::erase_rows (custody::prepare_erase)", "every version's key retired on the Gate's keystore against the witness of the commit that says erased (secret::finish_erase_witnessed); the marker secret.retire_keys finishes it at tick after a stop"),
     route("secret.use", Hands::Ticket, Step::Use { paid: false }, false, "secret::use_outside_body", "admitted now; journalled as an intent; placed, sent and stripped by effect::work"),
     route("secret.use_paid", Hands::Ticket, Step::Use { paid: true }, false, "secret::use_outside_body (paid)", "as secret.use, under this act's hold"),
-    route("secret.lend", Hands::Ticket, Step::Lend, false, "secret::lend_outside_body", "custody::hand_over against Writer::last_proof(); the bytes to the host, never kept"),
-    route("secret.reveal", Hands::Ticket, Step::Reveal, false, "secret::reveal_outside_body", "custody::hand_reveal against Writer::last_proof(); the bytes to the host, never kept"),
+    route("secret.lend", Hands::Ticket, Step::Lend, false, "secret::lend_outside_body", "custody::hand_over_to against Writer::last_proof(); the bytes to the host's sandbox port only"),
+    route("secret.reveal", Hands::Ticket, Step::Reveal, false, "secret::reveal_outside_body", "custody::hand_reveal_to against Writer::last_proof(); the bytes to the host's recipient port only"),
     route("replica.export", Hands::WholeView, Step::Export, false, "replica::export_outside_body", "the archive to the host, not kept"),
     route("replica.export_with_secrets", Hands::WholeView, Step::ExportWithSecrets, false, "replica::export_outside_body (with the owner's secrets)", "not built: no door opens the owner's values for an archive"),
     route("replica.import", Hands::WholeView, Step::Import, false, "replica::import_outside_body", "the archive's rows in the act's one commit; its secrets and files not built"),
@@ -175,8 +177,7 @@ pub(super) fn strength_of(actor: &ProvedActor) -> Strength {
     }
 }
 
-/// What a lend or a reveal hands the host after the commit: the verb's own answer and the bytes.
-// TRIAL[gate-j1-3]: the fixed `Ports` has no port for a lent value (the core's `gate.sandbox_runner` takes a sandboxed call, not a value), so the bytes of a lend and of a reveal go back to the host in the act's output, never in the kept answer.
+/// What an invite by link hands the host after the commit: the verb's own answer and the link's secret.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedValue {
     pub answer: Vec<u8>,
@@ -192,9 +193,9 @@ impl std::fmt::Debug for HandedValue {
 /// What the Gate does once the act's commit landed.
 pub(crate) enum After {
     Nothing,
-    /// Secret's lend ticket, spent with `hand_over` against the proof of the commit (SE-7).
+    /// Secret's lend ticket, spent with `hand_over_to` against the proof of the commit (SE-7).
     Lend { secret: SecretId, pending: PendingLend },
-    /// Secret's reveal ticket, spent with `hand_reveal` against the proof (SE-1).
+    /// Secret's reveal ticket, spent with `hand_reveal_to` against the proof (SE-1).
     Reveal { secret: SecretId, pending: PendingReveal },
     /// Bytes for the host (an archive, an image), never kept as the act's answer.
     ForHost(Vec<u8>),
@@ -336,6 +337,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             Ok(out)
         }
         Step::Lend => {
+            // No sandbox on this machine, no lend: refused before a row says that one is open.
+            if gate.ports.sandbox.is_none() {
+                return Err(Refusal::new(core_secret::words::NO_SANDBOX, "no sandbox is filled on this machine: no lend"));
+            }
             let (answer, pending) = secret::lend_outside_body(&cx, &view, input, &facts)?;
             let a: secret::LendArgs = part_b::args(&route.verb, input)?;
             let mut out = plain(answer.output, answer.batch, &view);
@@ -343,6 +348,10 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             Ok(out)
         }
         Step::Reveal => {
+            // No recipient on this machine, no reveal: refused before the record counts one.
+            if gate.ports.reveal_recipient.is_none() {
+                return Err(Refusal::new(core_secret::words::NO_RECIPIENT, "no recipient of a reveal is filled on this machine: no reveal"));
+            }
             let (answer, pending) = secret::reveal_outside_body(&cx, &view, input, &facts)?;
             let a: secret::RevealArgs = part_b::args(&route.verb, input)?;
             let mut out = plain(answer.output, answer.batch, &view);
@@ -526,12 +535,20 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>) -> Re
         After::RetireKeys(_) | After::RetireRotated(_) => Ok(output),
         After::Link(secret) => Ok(postcard::to_allocvec(&HandedValue { answer: output, value: secret.to_vec() }).expect("plain data encodes")),
         After::Lend { secret, pending } => {
-            let lent = core_secret::custody::hand_over(&gate.keystore, &record(secret)?, pending, proof()?)?;
-            Ok(postcard::to_allocvec(&HandedValue { answer: output, value: lent.expose().to_vec() }).expect("plain data encodes"))
+            let lend = gate
+                .store
+                .snapshot()
+                .get(&RowKey::by_id(TABLE_LEND, pending.lend().0))
+                .and_then(|r| r.read::<LendRecord>())
+                .ok_or_else(|| Refusal::new(part_b::words::ROW_MISSING, "the lend row the commit wrote is not here"))?;
+            let (record, proof) = (record(secret)?, proof()?);
+            gate.ports.with_sandbox(|sandbox| hand_over_to(sandbox, &gate.keystore, &record, &lend, pending, proof))?;
+            Ok(output)
         }
         After::Reveal { secret, pending } => {
-            let shown = core_secret::custody::hand_reveal(&gate.keystore, &record(secret)?, pending, proof()?)?;
-            Ok(postcard::to_allocvec(&HandedValue { answer: output, value: shown.expose().to_vec() }).expect("plain data encodes"))
+            let (record, proof) = (record(secret)?, proof()?);
+            gate.ports.with_reveal_recipient(|recipient| hand_reveal_to(recipient, &gate.keystore, &record, pending, proof))?;
+            Ok(output)
         }
     }
 }
