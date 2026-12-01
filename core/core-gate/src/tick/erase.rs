@@ -207,12 +207,15 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // intents, the act's kept answer) leaves in a commit of its own BEFORE the log is compacted, so that the
     // compaction below drops the old carriers of these bytes with the erased row's.
     // The packs' need CHAN-R5: a held fill keeps its request, which was made from the row it is bound to. Those whose
-    // row no longer stands end here, each in the commit of its own drop, before the log is compacted too.
-    crate::call::drop_fills_of_rows_gone(gate, times)?;
+    // row no longer stands end here, each in the commit of its own drop, before the log is compacted too. That
+    // reaches every bound fill of the vault: a drop that refuses (a fill bound to ANOTHER row) is answered only
+    // after this erase's own kept bytes have left, and the sweep is then tried again at the next tick.
+    let fills_dropped = crate::call::drop_fills_of_rows_gone(gate, times);
     let kept = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &asked);
     if !kept.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;
     }
+    fills_dropped?;
     let mut batch = core_rows::store::Batch::new();
     if stage == S::ErasedSweepOwed {
         crate::commit::compact_when_larger(gate, 0)?;

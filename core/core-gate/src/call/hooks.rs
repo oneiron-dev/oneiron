@@ -120,7 +120,8 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
             continue;
         }
         for passed in fired[..n].iter().filter(|earlier| blocks(&earlier.decl)) {
-            if ask_before(gate, read, f, judged, passed, notes)? {
+            // Asked again for its stop and its rewrite alone: its notes were written when it was first asked.
+            if ask_before(gate, read, f, judged, passed, &mut Vec::new())? {
                 return Err(Refusal::new(crate::words::HOOK_REWROTE_AGAIN, format!("the hook {} rewrote the input, and the hook {}, asked again for the act as rewritten, rewrote it once more: the hooks that may stop an act are asked again once", hook.decl.name, passed.decl.name)));
             }
         }
