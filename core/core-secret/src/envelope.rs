@@ -278,18 +278,29 @@ impl Sealing {
 /// is of the class "between your machines". No key of this machine is used: only
 /// `Keystore::open_sealed_for_this_machine` on the receiving machine opens it.
 pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
-    seal_for(policy, policy::class_of(CapsuleClass::BetweenYourMachines, None), to, purpose, binding, plain)
+    seal_for(policy, CapsuleClass::BetweenYourMachines, None, to, purpose, binding, plain)
 }
 
 /// The ONE place that seals to a public key. `policy` is the read of the vault's crypto policy
-/// made for this seal; `class` is the capsule's class ([`policy::class_of`]). The capsule is
-/// written to the list the policy writes for the class, with its payload cipher, at the policy's
-/// revision as the object epoch. Where the read is not settled (or empty with the declared
+/// made for this seal. The capsule's class is worked out here and never handed in whole:
+/// `by_role` is the class the recipient's role in its signed key record gives, and `declared` what
+/// the purpose or a pack's declaration of the sealed format states ([`policy::class_of`]). The
+/// capsule is written to the list the policy writes for the class, with its payload cipher, at the
+/// policy's revision as the object epoch. Where the read is not settled (or empty with the declared
 /// default), in a restored copy, or where this build cannot seal the list, NOTHING is sealed and
 /// the answer is [`Sealing::Waits`]: never a capsule under another list.
-pub fn seal_for(policy: &PolicyRead, class: CapsuleClass, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
+///
+/// Today's capsule carries no class, and its open works the class out again
+/// ([`policy::unstamped_class`]). A capsule whose class is not that one (a recipient that is no
+/// machine of the Owner's, under a purpose that does not declare "kept for years") is therefore
+/// not written in this form: the seal waits for the list form (`WaitsFor::NotBuilt`).
+pub fn seal_for(policy: &PolicyRead, by_role: CapsuleClass, declared: Option<CapsuleClass>, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
     let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
     let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
+    let class = policy::class_of(by_role, declared);
+    if class != policy::unstamped_class(declared) {
+        return Ok(Sealing::Waits(WaitsFor::NotBuilt));
+    }
     let SealUnder { cipher, exchange, epoch } = match policy.seal_under(class) {
         Ok(under) => under,
         Err(why) => return Ok(Sealing::Waits(why)),

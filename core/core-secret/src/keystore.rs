@@ -296,7 +296,16 @@ impl Keystore {
     /// Refused with `secret.not_sealed_for_this_machine` when this keystore has no receiving key,
     /// or the envelope was sealed for another machine, purpose or thing, or was changed.
     pub fn open_sealed_for_this_machine(&self, policy: &crate::PolicyRead, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
-        if !sealed.is_read_under(policy, crate::CapsuleClass::BetweenYourMachines) {
+        self.open_sealed_as(policy, None, purpose, binding, sealed)
+    }
+
+    /// [`Keystore::open_sealed_for_this_machine`] for a purpose whose capsules have a declared class
+    /// (`declared`: what the purpose or a pack's declaration of the sealed format states, the same
+    /// value its seal was handed). The capsule is read under the class its seal wrote it under: the
+    /// one both ends work out for a capsule that carries none ([`crate::policy::unstamped_class`]).
+    /// It opens nothing that the other door does not: only what was sealed for this machine's key.
+    pub fn open_sealed_as(&self, policy: &crate::PolicyRead, declared: Option<crate::CapsuleClass>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
+        if !sealed.is_read_under(policy, crate::policy::unstamped_class(declared)) {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }

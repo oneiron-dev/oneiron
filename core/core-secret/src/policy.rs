@@ -63,6 +63,15 @@ pub fn class_of(by_role: CapsuleClass, declared: Option<CapsuleClass>) -> Capsul
     if declared == Some(CapsuleClass::KeptForYears) { CapsuleClass::KeptForYears } else { by_role }
 }
 
+/// The class of a capsule that carries none (today's exchange `0x0101`), as BOTH its seal and its open work it out:
+/// between your machines, because the one keystore that opens such a capsule is a machine's of the same Owner,
+/// raised to kept for years by what its purpose declares. One fixed class per purpose. A capsule of any other class
+/// needs the list form, whose header carries the class under its authentication; the open of that form requires
+/// the stamped class to be the one worked out here from the recipient's role and the purpose.
+pub fn unstamped_class(declared: Option<CapsuleClass>) -> CapsuleClass {
+    class_of(CapsuleClass::BetweenYourMachines, declared)
+}
+
 /// The exchange id the leaf writes a list as. Today's two parts are `0x0101`; every other list is the list form,
 /// whose seal the leaf does not build yet (the switch's piece 3).
 pub(crate) fn exchange_of(list: &[AlgorithmId]) -> Option<SuiteId> {
@@ -557,7 +566,8 @@ pub enum WaitsFor {
     Conflict,
     /// The policy in force cannot be read by this build, is absent, or does not stand by itself.
     Unreadable,
-    /// The policy writes a list for this class, or a payload cipher, that this build cannot seal and open yet.
+    /// The policy writes a list for this class, or a payload cipher, that this build cannot seal and open yet; or
+    /// the capsule's class is one that only the list form can carry.
     NotBuilt,
 }
 
@@ -570,7 +580,7 @@ impl WaitsFor {
             WaitsFor::Held => "this machine's own counting lets the act on the policy through",
             WaitsFor::Conflict => "an act of the Owner's that saw both differing acts on the policy states it whole",
             WaitsFor::Unreadable => "a policy this build can read is in force",
-            WaitsFor::NotBuilt => "this build can seal the list and the payload cipher the policy writes",
+            WaitsFor::NotBuilt => "this build can seal the list, the payload cipher and the form of capsule that the policy and the capsule's class ask for",
         }
     }
 }
