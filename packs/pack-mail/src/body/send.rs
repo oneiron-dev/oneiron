@@ -114,7 +114,7 @@ pub(super) fn send(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
     let render = DraftToRender { from: &account.address, recipients: &row.recipients, subject, text: &draft.text, message_id: &message_id, in_reply_to: in_reply_to.as_deref(), references: &references, at: cx.at };
     let raw = parse::draft_bytes(&render).map_err(|why| Refusal::new(words::MESSAGE_UNREADABLE, format!("the draft does not render as mail: {why}")))?;
     let key = outgoing_key(args.outgoing);
-    let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients: row.recipients.clone(), account: account.login, attachments: Vec::new() };
+    let envelope = BoundEnvelope { row: key.clone(), revision: args.version, recipients: row.recipients.clone(), account: row.account, attachments: Vec::new() };
     let request = with_login(gmail::send(&raw, thread.as_deref()), row.account, &account);
     let journalled = core.call_port(&PortCall { port: ports::SERVICE, operation: ports::SEND }, &request.encode(), Some(&envelope)).journalled()?;
     row.state = OutgoingState::Sending;

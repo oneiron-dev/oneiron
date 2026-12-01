@@ -17,3 +17,19 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # Reads the mail service's JSON answers and writes the JSON of a send (the Gmail wire). Already in the workspace.
 serde_json = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real vault
+# through the base host against a Gmail-shaped service on this machine's loopback (`tests/`). Only the tests see
+# these crates.
+[dev-dependencies]
+core-checkin = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-people = { workspace = true }
+core-secret = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+host-node = { workspace = true }
+proofs-outside-service = { workspace = true }
+tempfile = { workspace = true }
