@@ -22,6 +22,8 @@
 //! - [`broker`]: the binding a Grant must name, the pack's table of request classes (D10), the
 //!   admitted use, the key placed for one request, and stripping of a brokered answer.
 //! - [`acts`]: the rules of Secret's own kinds of signed act (step 2, seam 3).
+//! - [`rule`]: the rule of a class of capsule (the encryption switch): its grammar and stored form, the check of
+//!   a list against it, the comparison of two rules, and what a list stands on. It holds no secret bytes.
 //!
 //! Second pass (NOTES.md, "Second pass"), all added beside the fixed surface: the witness of a
 //! commit ([`CommitWitnessKey`], [`Keystore::verify_commit`]; store-15); the erase in two phases,
@@ -58,6 +60,7 @@ mod codec;
 pub mod custody;
 pub mod envelope;
 mod keystore;
+pub mod rule;
 pub mod scan;
 pub mod settings;
 pub mod world_key;
