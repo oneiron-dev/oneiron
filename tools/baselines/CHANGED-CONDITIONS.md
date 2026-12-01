@@ -159,3 +159,15 @@ Each test below proves the same promise at the door that hands to a port, with a
   and his call is proved by that key. The read is asked at the place his role reaches (it was asked at the place
   of the vault's own rows, which a role at one world does not reach), and the test also holds that the act runs
   under a Grant.
+
+## The stack promise of the crypto leaf's combine, for an optimized build (the second core wave, Dec 2026)
+
+A list's wrap secret is written by reference into wiped heap storage and is no longer returned by value. The two
+tests assert no depth that a build's frame layout decides, so they hold or fail for the build they are compiled in.
+
+- leaf-crypto `envelope::parts::tests::the_loop_and_the_combine_copy_no_parts_secret_to_the_stack`: it asserted that
+  the wrap secret lay less than 512 bytes below the loop's caller; it asserts now that no copy of the wrap secret
+  lies anywhere in the 64 KB below the caller. The parts' secrets and the bound of the wipe are held as before.
+- leaf-crypto `envelope::parts::tests::refusal::a_refused_seal_and_a_refused_open_leave_no_parts_secret_on_the_stack`:
+  as before, and also that a seal, an open, a refused seal and a refused open leave no copy of the capsule's wrap
+  secret below their caller.

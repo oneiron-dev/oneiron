@@ -96,10 +96,3 @@ opt-level = 1
 # to the same code for a test as for a build.
 [profile.dev.package."*"]
 opt-level = 3
-
-# The crypto leaf stays unoptimized, as it was: its tests look on the stack for a copy of a secret, and what lies on
-# the stack depends on how the leaf is compiled. At opt-level 1 its test
-# `the_loop_and_the_combine_copy_no_parts_secret_to_the_stack` fails (a copy of the wrap secret lies deeper than
-# the bound); unoptimized it passes. The leaf compiles to the same code as before this profile changed.
-[profile.dev.package.leaf-crypto]
-opt-level = 0
