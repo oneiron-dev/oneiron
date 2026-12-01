@@ -20,3 +20,8 @@ proptest = { workspace = true }
 core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
+pack-mail = { path = "../pack-mail" }
+
+[[test]]
+name = "delivery"
+path = "tests/delivery/main.rs"
