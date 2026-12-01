@@ -140,3 +140,28 @@ fn t12_a_ports_answer_that_is_not_the_contracts_form_is_no_success() {
     let refusal = read(&mut g, "a read", &frame_of("GET", "/status", Vec::new(), b"")).expect_err("no answer its body can read");
     assert_eq!(refusal.word, words::READ_OUTCOME_UNKNOWN);
 }
+
+/// The intent is kept in the stored form, read by the one strict reader: its bytes name every field, so a field
+/// added with a default is left out when it says nothing and a row written before it reads on. An intent of the
+/// Gate's own (no operation, no envelope, no declared look-up) does not name the three fields card T12 added, and
+/// reads back whole; one that names them reads back whole too.
+#[test]
+fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_bytes() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    let named = OutsideRequest { look_up: Some(true), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
+    journal_act(&mut g, &header("named", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 110);
+    let view = g.store.snapshot();
+    let plain = view.get(&key("act", 0).row_key()).expect("the intent is stored");
+    assert_eq!(plain.body.first(), Some(&core_rows::form::FORM_V1), "the stored form, version 1");
+    for field in [&b"look_up"[..], b"operation"] {
+        assert!(!contains(&plain.body, field), "a field that says nothing is not in the bytes");
+    }
+    let row = plain.read_in_form::<IntentRow>().expect("it reads without the fields it does not name");
+    assert_eq!((row.look_up, row.operation.clone(), row.bound.clone()), (None, None, None));
+    assert_eq!(core_rows::form::encode(&row).expect("it has a stored form"), plain.body, "and is written again unchanged");
+    let with = view.get(&key("named", 0).row_key()).expect("the intent is stored");
+    assert!(contains(&with.body, b"look_up") && contains(&with.body, b"operation"));
+    assert_eq!(with.read_in_form::<IntentRow>().expect("it reads").look_up, Some(true));
+}

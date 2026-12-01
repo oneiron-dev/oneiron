@@ -848,7 +848,7 @@ pub(super) fn settle_unknown(gate: &mut Gate, key: IntentKey, send_again: bool, 
 pub(super) fn intent_of_ask(view: &dyn View, ask: &core_checkin::AskId) -> Option<IntentKey> {
     view.scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
-        .filter_map(|(_, row)| row.read::<IntentRow>())
+        .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
         .find(|row| row.ask.is_some_and(|a| a.ask == *ask))
         .map(|row| row.key)
 }

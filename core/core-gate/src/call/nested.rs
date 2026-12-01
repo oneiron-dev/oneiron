@@ -20,7 +20,7 @@
 //! (`effect::read_outside`), after the short commit that records that it leaves.
 
 use super::run_nested;
-use crate::effect::{Carried, CarriedRow, OutsideRequest};
+use crate::effect::{Carried, OutsideRequest};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
 use crate::Gate;
 use core_decls::grant::Holder;
@@ -229,7 +229,7 @@ impl GateCalls<'_> {
         let number = self.reads.get();
         self.reads.set(number.saturating_add(1));
         let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
-        let carried = self.header.route.clone().map(|route| Carried { route, rows: (self.header.shown)().iter().map(CarriedRow::from_shown).collect() });
+        let carried = self.header.route.clone().map(|route| Carried::of(route, &(self.header.shown)()));
         crate::effect::read_outside(&mut gate, &self.header.act, carried.as_ref(), call, number, request, self.times).map(PortAnswer::Answered)
     }
 }

@@ -147,6 +147,13 @@ pub struct Carried {
     pub rows: Vec<CarriedRow>,
 }
 
+impl Carried {
+    /// What a request carries out: the route the act was judged on, and the rows its view served.
+    pub fn of(route: Route, shown: &[Shown]) -> Carried {
+        Carried { route, rows: shown.iter().map(CarriedRow::from_shown).collect() }
+    }
+}
+
 /// The intent of one outside request of one act: a row of `gate.intent`. It travels, so that the
 /// line's issuer on another machine can settle the hold when the outcome arrives (step 3, 1.11).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +172,7 @@ pub struct IntentRow {
     pub port: Name,
     /// The request bytes, frozen at the bind (a changed request is a new act, not a new try).
     // TRIAL[gate-g7-10]: the bytes sit in the row; a large request would be a blob, and a batch cannot say that a row uses one (store-10).
+    #[serde(with = "core_rows::form::bytes")]
     pub request: Vec<u8>,
     /// [`request_digest`] of the port and the request.
     pub request_digest: Id,
@@ -198,13 +206,16 @@ pub struct IntentRow {
     /// between the bind and the outcome changes neither whether the outcome is owed nor to which entry.
     pub told: Option<ToldTo>,
     /// The operation of the port this request is (card T12); `None`: a request a step of the Gate's own made.
-    // TRIAL[gate-T12-intent-form]: an intent's body is positional bytes (`Draft::of`, as TRIAL[seam-T16] says of every row of the Gate), so a field cannot be left out of the bytes when it is empty; the two fields card T12 adds stand last and are always written. When the intent is kept in the stored form (`Draft::in_form`), they take `#[serde(default, skip_serializing_if = ...)]`.
+    // The intent is kept in the stored form (`Draft::in_form`, read by the one strict reader): a field added from
+    // here on carries `#[serde(default, skip_serializing_if = ...)]`, as the three below do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<Name>,
     /// What a send to people was admitted with: compared again before the request leaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound: Option<Bound>,
     /// Whether the operation declares a look-up (card T12), frozen at the bind: a port is asked what became of an
-    /// unknown send only when it does. `None`: a request of the Gate's own, looked up as before. Last and always
-    /// written, as the two fields above (TRIAL[gate-T12-intent-form]).
+    /// unknown send only when it does. `None`: a request of the Gate's own, looked up as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_up: Option<bool>,
 }
 
@@ -354,17 +365,14 @@ impl WireRequest {
 // ---------------------------------------------------------------------------------------------
 
 pub fn intent_draft(row: &IntentRow) -> Draft {
-    Draft::of(row.key.row_key(), KIND_INTENT, row.place, row)
+    Draft::in_form(row.key.row_key(), KIND_INTENT, row.place, row).expect("an intent has a stored form: ids, names, numbers and bytes")
 }
 
 /// An intent as stored; `None` when there is none under the key.
 pub fn read_intent(view: &dyn View, key: &IntentKey) -> Result<Option<IntentRow>, Refusal> {
     match view.get(&key.row_key()) {
         None => Ok(None),
-        Some(row) => row
-            .read::<IntentRow>()
-            .map(Some)
-            .ok_or_else(|| Refusal::new(words::INTENT_UNREADABLE, "a stored intent could not be read")),
+        Some(row) => row.read_in_form::<IntentRow>().map(Some).map_err(|_| Refusal::new(words::INTENT_UNREADABLE, "a stored intent could not be read")),
     }
 }
 
@@ -372,7 +380,7 @@ pub fn read_intent(view: &dyn View, key: &IntentKey) -> Result<Option<IntentRow>
 pub fn intents_of_act(view: &dyn View, call: &CallId) -> Result<Vec<IntentRow>, Refusal> {
     view.scan(&TABLE_INTENT, &call.0.to_stored())
         .into_iter()
-        .map(|(_, row)| row.read::<IntentRow>().ok_or_else(|| Refusal::new(words::INTENT_UNREADABLE, "a stored intent could not be read")))
+        .map(|(_, row)| row.read_in_form::<IntentRow>().map_err(|_| Refusal::new(words::INTENT_UNREADABLE, "a stored intent could not be read")))
         .collect()
 }
 

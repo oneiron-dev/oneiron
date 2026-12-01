@@ -708,7 +708,7 @@ fn tell_outcome(gate: &mut Gate, pass: &mut Pass<'_>, request_key: &[u8], work: 
     let view = gate.store.snapshot();
     let intent = core_rows::store::View::scan(&view, &crate::kinds::TABLE_INTENT, request_key)
         .into_iter()
-        .find_map(|(_, row)| row.read::<crate::effect::IntentRow>())
+        .find_map(|(_, row)| row.read_in_form::<crate::effect::IntentRow>().ok())
         .ok_or_else(|| Refusal::new(words::MARKER_UNREADABLE, "an outcome is owed for an intent that is not in the store"))?;
     let (Some(told), Some(outcome)) = (intent.told.clone(), intent.outcome.clone()) else { return Ok(true) };
     // The second end: the pack was removed (its row says so, or the catalogue holds none).

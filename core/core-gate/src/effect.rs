@@ -455,7 +455,7 @@ pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKe
     let bound: Vec<IntentKey> = view
         .scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
-        .filter_map(|(_, row)| row.read::<IntentRow>())
+        .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
         .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased))
         .map(|intent| intent.key)
         .collect();
@@ -471,7 +471,7 @@ fn drop_kept(view: &dyn View, keys: &[IntentKey]) -> Batch {
     for key in keys {
         acts.entry(key.call).or_default().push(key.number);
         let Some(stored) = view.get(&key.row_key()) else { continue };
-        let Some(intent) = stored.read::<IntentRow>().filter(IntentRow::holds_content) else { continue };
+        let Some(intent) = stored.read_in_form::<IntentRow>().ok().filter(IntentRow::holds_content) else { continue };
         batch = batch.expect(key.row_key(), Expected::Version(stored.version())).put(intent_draft(&intent.without_content()));
     }
     for (call, numbers) in acts {

@@ -363,7 +363,7 @@ fn ga_1_the_intents_of_one_act_land_with_the_acts_own_commit_or_not_at_all() {
     for n in 0..2 {
         let stored = view.get(&key("act", n).row_key()).expect("the intent is stored");
         assert_eq!(stored.stamp.basis, receipt.id.0, "the intent is written by the act's own commit");
-        let row: IntentRow = stored.read().expect("it reads");
+        let row: IntentRow = stored.read_in_form().expect("it reads");
         assert_eq!(row.state, IntentState::IntentWritten);
         assert_eq!(row.hold, Some(hold), "both requests carry the act's one hold (LN-6)");
         assert_eq!((row.verb.clone(), row.actor, row.for_whom, row.place, row.port.clone()), (MAIL_SEND, person("ada"), person("ada"), place(), SMTP));
@@ -396,7 +396,7 @@ fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
     let view = g.store.snapshot();
     let row = view.get(&key("act", 0).row_key()).expect("the intent");
     assert_eq!(row.stamp.basis, receipt.id.0, "the outcome is written by the receipt's commit");
-    assert_eq!(row.read::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: status_only() })); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
+    assert_eq!(row.read_in_form::<IntentRow>().expect("it reads").outcome, Some(IntentOutcome::Sent { answer: status_only() })); // card T12: no entry hears this outcome, so the answer's body left the intent with the outcome
     let tr_key = core_run::try_key(core_run::read_work(&view, key("act", 0).work()).expect("the work").latest().expect("a try").id);
     assert_eq!(view.get(&tr_key).expect("the try").stamp.basis, receipt.id.0, "the try is closed in the same commit");
     assert_eq!(view.get(&core_line::hold_key(&hold)).expect("the hold").stamp.basis, receipt.id.0, "the hold is settled in it");
