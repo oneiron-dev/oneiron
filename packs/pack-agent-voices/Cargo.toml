@@ -1,0 +1,22 @@
+[package]
+name = "pack-agent-voices"
+description = "An agent's own voice: reference clips kept in the vault, and pointers to a provider's copy that can be dropped and made again."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "agent_voices"
+path = "tests/agent_voices/main.rs"

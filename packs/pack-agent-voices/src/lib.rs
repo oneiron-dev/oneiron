@@ -1,0 +1,124 @@
+//! The **agent-voices** pack: an agent speaks with one voice, whoever renders it. The vault keeps that voice as
+//! reference clips (`agentvoice.ref`); a provider's copy of it is a pointer (`agentvoice.target`) that can be dropped
+//! and made again. A call to speak asks `agentvoice.voice_for` which voice it gets: the provider's id of the copy, or
+//! the clips to send with the call.
+//!
+//! It offers the port `agentvoice.cloner` (inside the vault): a speech wire fills it for a provider, and the pack
+//! calls the ONE filler a target row names. The pack names no outside request; the filler's own wire does.
+//!
+//! Every name the pack declares is a constant here; the forms are in [`forms`].
+
+mod body;
+mod declaration;
+pub mod forms;
+mod intake;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::AgentVoicesBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("agentvoice");
+
+/// Its kinds of row, each in a table of its own.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One pack of reference clips of a voice in one register. Not changed once stored.
+    pub const REF: Name = Name::new("agentvoice.ref");
+    /// One pointer to a provider's copy of a voice: its id there and its state.
+    pub const TARGET: Name = Name::new("agentvoice.target");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// Keep a pack of clips for a voice in a register.
+    pub const REF_ADD: Name = Name::new("agentvoice.ref.add");
+    /// Remove a voice's pack of clips in a register.
+    pub const REF_REMOVE: Name = Name::new("agentvoice.ref.remove");
+    /// Make a voice's copy at a provider, through the filler named in the input. Money may leave.
+    pub const TARGET_MAKE: Name = Name::new("agentvoice.target.make");
+    /// Drop the pointer and ask the provider, through the same filler, to delete its copy.
+    pub const TARGET_DROP: Name = Name::new("agentvoice.target.drop");
+    /// Which voice a call to speak gets: the provider's id of the copy, or the clips to send with the call.
+    pub const VOICE_FOR: Name = Name::new("agentvoice.voice_for");
+}
+
+/// The port this pack offers, its operations and their forms. All three answer inside the vault (`Reach::Inside`).
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const CLONER: Name = Name::new("agentvoice.cloner");
+    /// Make a voice at the provider from clips: request [`crate::forms::CloneMake`], answer [`crate::forms::CloneMade`].
+    pub const MAKE: Name = Name::new("agentvoice.cloner.make");
+    /// What became of a make, asked by the make's act id: request [`crate::forms::CloneLook`], answer
+    /// [`crate::forms::CloneSeen`]. A read.
+    pub const LOOK: Name = Name::new("agentvoice.cloner.look");
+    /// Delete a voice at the provider by its id there: request [`crate::forms::CloneDelete`], answer
+    /// [`crate::forms::CloneDeleted`].
+    pub const DELETE: Name = Name::new("agentvoice.cloner.delete");
+    pub const FORM_MAKE_REQUEST: Name = Name::new("agentvoice.form.clone_make");
+    pub const FORM_MADE: Name = Name::new("agentvoice.form.clone_made");
+    pub const FORM_LOOK_REQUEST: Name = Name::new("agentvoice.form.clone_look");
+    pub const FORM_SEEN: Name = Name::new("agentvoice.form.clone_seen");
+    pub const FORM_DELETE_REQUEST: Name = Name::new("agentvoice.form.clone_delete");
+    pub const FORM_DELETED: Name = Name::new("agentvoice.form.clone_deleted");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The six intake rows: a pack of clips past one is kept whole and the crossing is reported, not refused.
+    pub const REF_INTAKE: Name = Name::new("agentvoice.ref.intake");
+    /// The designed voice a call to speak gets when it has no voice it may use; empty: none, and the call is refused.
+    pub const FALLBACK_VOICE: Name = Name::new("agentvoice.fallback_voice");
+    /// The Owner's one confirmation for our cloud's voice rendering and cloning. RISKY. No verb of this pack reads it.
+    pub const RIGHTS_CONFIRMED: Name = Name::new("agentvoice.rights_confirmed");
+}
+
+/// The effects its writes reach.
+pub mod effects {
+    use core_pack_api::base::register::Name;
+    /// The rows of reference clips change.
+    pub const REF_ROWS: Name = Name::new("agentvoice.ref_rows");
+    /// A voice is made or deleted at a provider (through the filler of `agentvoice.cloner`).
+    pub const VOICE_AT_PROVIDER: Name = Name::new("agentvoice.voice_at_provider");
+}
+
+/// The words a refusal or a receipt of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// A call to speak has no voice it may use, and `agentvoice.fallback_voice` names none.
+    pub const NO_VOICE: Name = Name::new("agentvoice.no_voice");
+    /// The voice exists, and the route to that provider is closed for the place.
+    pub const NOT_ALLOWED: Name = Name::new("agentvoice.not_allowed");
+    /// A receipt word: the provider holds the voice (made, verified or awaiting its own verification).
+    pub const MADE: Name = Name::new("agentvoice.made");
+    /// The input, a stored row or a filler's answer does not read as its form.
+    pub const UNREADABLE: Name = Name::new("agentvoice.unreadable");
+    /// A pack of clips is not changed once stored: this voice and register already hold one.
+    pub const REF_EXISTS: Name = Name::new("agentvoice.ref_exists");
+    /// A pack of clips that is not the row it says it is (no clip, a clip with no audio, a name past the ceiling).
+    pub const REF_INVALID: Name = Name::new("agentvoice.ref_invalid");
+    /// No pack of clips for this voice and register at the call's place.
+    pub const NO_SUCH_REF: Name = Name::new("agentvoice.no_such_ref");
+    /// No pointer for this voice and provider at the call's place.
+    pub const NO_SUCH_TARGET: Name = Name::new("agentvoice.no_such_target");
+    /// The voice already has a pointer at this provider: drop it first.
+    pub const TARGET_EXISTS: Name = Name::new("agentvoice.target_exists");
+    /// The filler refused, or answered that the make failed.
+    pub const MAKE_FAILED: Name = Name::new("agentvoice.make_failed");
+    /// The body was called with a name that is not one of its verbs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("agentvoice.no_such_entry");
+
+    pub const ERRORS: &[Name] =
+        &[NO_VOICE, NOT_ALLOWED, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, MAKE_FAILED, NO_SUCH_ENTRY];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> AgentVoicesBody {
+    AgentVoicesBody::new()
+}
