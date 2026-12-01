@@ -64,6 +64,9 @@ pub enum SampleOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sample {
     pub sample_id: String,
+    /// The reference of the material the sample was cut from, and the SHA-256 of that material, 64 hex characters.
+    pub source: String,
+    pub source_sha256: String,
     /// The language tag of the sample (`ja`, `en`).
     pub language: String,
     pub origin: SampleOrigin,

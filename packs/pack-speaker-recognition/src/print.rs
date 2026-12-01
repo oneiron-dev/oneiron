@@ -44,6 +44,8 @@ pub fn space_holds(space: &EmbeddingSpace) -> Result<(), VectorError> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeptSample {
     pub sample_id: String,
+    pub source: String,
+    pub source_sha256: String,
     pub language: String,
     pub origin: SampleOrigin,
     pub duration_ms: u64,
@@ -104,6 +106,12 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, min_languages: i64, pre
         if sample.sample_id.trim().is_empty() || sample.language.trim().is_empty() || sample.sample_id.len().max(sample.language.len()) > matching::MAX_SESSION_KEY_BYTES {
             return Err(VectorError::Invalid("a sample needs its id and its language, each at most 128 bytes"));
         }
+        if sample.source.trim().is_empty() || sample.source.len() > matching::MAX_SESSION_KEY_BYTES {
+            return Err(VectorError::Invalid("a sample names its source in at most 128 bytes"));
+        }
+        if sample.source_sha256.len() != 64 || !sample.source_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(VectorError::Invalid("a sample's source_sha256 is 64 hex characters"));
+        }
         if sample.duration_ms == 0 {
             return Err(VectorError::Invalid("a sample's duration must be positive"));
         }
@@ -125,7 +133,7 @@ pub fn enrol(args: &EnrollArgs, subject: Id, at: Moment, min_languages: i64, pre
         centroid,
         samples: ordered
             .iter()
-            .map(|s| KeptSample { sample_id: s.sample_id.clone(), language: s.language.clone(), origin: s.origin.clone(), duration_ms: s.duration_ms, vector: s.vector.clone() })
+            .map(|s| KeptSample { sample_id: s.sample_id.clone(), source: s.source.clone(), source_sha256: s.source_sha256.clone(), language: s.language.clone(), origin: s.origin.clone(), duration_ms: s.duration_ms, vector: s.vector.clone() })
             .collect(),
         calibration,
         generation,

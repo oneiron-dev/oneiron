@@ -44,6 +44,8 @@ fn enrol(subject: Option<Id>, angle: f32, ends: Option<u64>) -> EnrollArgs {
         space: space(),
         samples: vec![Sample {
             sample_id: "sample-1".into(),
+            source: "material-1".into(),
+            source_sha256: "ab".repeat(32),
             language: "en".into(),
             origin: SampleOrigin::OwnSoloSession { session: "solo-1".into(), speaker_count: 1 },
             duration_ms: 3_000,

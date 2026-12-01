@@ -21,7 +21,7 @@ fn space(dimension: u32) -> EmbeddingSpace {
 }
 
 fn sample(idn: &str, language: &str, vector: Vec<f32>) -> Sample {
-    Sample { sample_id: idn.into(), language: language.into(), origin: SampleOrigin::OwnSoloSession { session: "s".into(), speaker_count: 1 }, duration_ms: 1_000, vector }
+    Sample { sample_id: idn.into(), source: "material-1".into(), source_sha256: "ab".repeat(32), language: language.into(), origin: SampleOrigin::OwnSoloSession { session: "s".into(), speaker_count: 1 }, duration_ms: 1_000, vector }
 }
 
 fn enrol_args(vectors: &[(&str, &str, Vec<f32>)]) -> EnrollArgs {
