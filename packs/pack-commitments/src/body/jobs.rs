@@ -5,16 +5,17 @@
 //! whose task was done by the one whose accept counts.
 
 use super::writes::{Act, arm_all};
-use super::{CommitmentsBody, Held, due_key, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, read_promise, state_draft, writer};
+use super::{CommitmentsBody, Held, encode, id_then_rest, kept, occurrence_of_key, occurrences_of, read_promise, state_draft, writer};
 use crate::forms::{DueRow, OccurrenceRow, Phase, Stated, StateRow};
 use crate::{PACK, jobs, kinds, receipts, schedule, tasks};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::TABLE_RECORD;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::memory::{NewRecord, RecordId, Source, TABLE_RECORD};
+use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 impl CommitmentsBody {
     /// The promise a firing is about, from the key of the row it was armed for (a row of `table`). `Ok(None)`: the
@@ -52,7 +53,7 @@ impl CommitmentsBody {
         let (_, occurrence) = occurrence_of_key(&key).ok_or_else(|| super::unreadable("the occurrence's key"))?;
         let row = view.get(&key).and_then(|row| row.read_in_form::<OccurrenceRow>().ok());
         // An occurrence kept, or of a promise released or replaced, acts no more; one with no due time never fires.
-        let Some((row, due)) = row.and_then(|row| row.due.map(|due| (row, due))) else { return Ok(nothing) };
+        let Some((mut row, due)) = row.and_then(|row| row.due.map(|due| (row, due))) else { return Ok(nothing) };
         if kept(view, &row) || matches!(held.reads_as, Stated::Released | Stated::Replaced) {
             return Ok(nothing);
         }
@@ -64,14 +65,18 @@ impl CommitmentsBody {
                 next = Some(at);
                 break;
             }
-            // Each phase is committed once: its row's key is the occurrence's and the phase's.
-            let due_row = due_key(held.id, occurrence, phase);
-            if view.get(&due_row).is_none() {
-                let draft = Draft::in_form(due_row, kinds::DUE, held.row.place, &DueRow { promise: held.id, occurrence, phase, at }).expect("a due row encodes");
-                batch = batch.and(core.memory().put_table_row(view, self.kind(&kinds::DUE), &writer(cx), draft, std::slice::from_ref(&held.key))?);
+            // Each phase is committed once: the occurrence names the due record of every phase it passed, and
+            // the record's id comes from the occurrence and the phase.
+            if row.committed.iter().all(|(passed, _)| *passed != phase) {
+                let (id, put) = self.put_due(cx, view, core, &held, &DueRow { promise: held.id, occurrence, phase, at })?;
+                batch = batch.and(put);
+                row.committed.push((phase, id));
                 written += 1;
                 lapsed = phase == Phase::Lapsed;
             }
+        }
+        if written > 0 {
+            batch = batch.put(Draft::in_form(key.clone(), kinds::OCCURRENCE, held.row.place, &row).expect("an occurrence row encodes"));
         }
         // CHOICE[lapse-row]: a lapse is a due row beside the promise; the promise's claim is not moved.
         let answer = Answer { output: encode(&written), batch, ..Answer::default() };
@@ -80,6 +85,17 @@ impl CommitmentsBody {
             Some(at) => answer.arming(jobs::PHASE, key, at),
             None => answer,
         })
+    }
+
+    /// One `commitments.due` record: a derived record of Memory's whose source is the promise, so that its readers
+    /// are the promise's, an erase of the promise takes it, and a pack that hears the kind is told it. It holds
+    /// ids, a phase and a moment, and no word of the promise.
+    fn put_due(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, held: &Held, due: &DueRow) -> Result<(Id, Batch), Refusal> {
+        let origin = [held.id.to_stored().as_slice(), &due.occurrence.to_stored(), &[due.phase as u8]].concat();
+        let fields = BTreeMap::from([(DueRow::FIELD.to_string(), serde_json::to_string(due).expect("a due row encodes as JSON"))]);
+        let new = NewRecord { place: held.row.place, text: String::new(), fields, source: Source::Inferred, level: level::PRIVATE, written_from: vec![held.key.clone()], origin };
+        let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&kinds::DUE), &writer(cx), new)?;
+        Ok((id, batch))
     }
 
     /// The entry that hears `tasks.result`. A body is shown no row of another pack's table: the task's id is read

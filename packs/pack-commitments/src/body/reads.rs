@@ -2,12 +2,12 @@
 //! read from the promise, its state row, its occurrences, the evidence that stands and the due rows; nothing is
 //! stored by a read.
 
-use super::{CommitmentsBody, due_key, encode, kept, occurrences_of, read_promise};
-use crate::forms::{Ledger, LedgerArgs, LedgerLine, OccurrenceRow, OccurrenceSeen, Occurrences, PartyKind, Phase, PromiseRef, PromiseSeen, Stated};
-use crate::kinds;
+use super::{CommitmentsBody, encode, kept, occurrences_of, phases, read_promise};
+use crate::forms::{DueRef, DueRow, Ledger, LedgerArgs, LedgerLine, OccurrenceRow, OccurrenceSeen, Occurrences, PartyKind, Phase, PromiseRef, PromiseSeen, Stated};
+use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{Filter, TABLE_RECORD};
+use core_pack_api::rows::memory::{Filter, RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
@@ -21,7 +21,7 @@ impl CommitmentsBody {
     pub(crate) fn occurrences(&self, cx: &ActContext, view: &dyn View, args: PromiseRef) -> Result<Answer, Refusal> {
         let held = read_promise(cx, view, args.promise)?;
         let released = held.reads_as == Stated::Released;
-        let occurrences = occurrences_of(view, held.id).into_iter().map(|(_, id, row)| seen(view, held.id, id, row, released)).collect();
+        let occurrences = occurrences_of(view, held.id).into_iter().map(|(_, id, row)| seen(view, id, row, released)).collect();
         Ok(Answer { output: encode(&Occurrences { promise: held.id, occurrences }), ..Answer::default() })
     }
 
@@ -37,7 +37,7 @@ impl CommitmentsBody {
             let to = held.promise.counterpart == args.counterpart;
             let by = held.promise.obligor.kind == PartyKind::ThirdParty && held.promise.obligor.entity == args.counterpart;
             for (_, occurrence, row) in occurrences_of(view, held.id) {
-                let line = LedgerLine { promise: held.id, text: held.promise.content.text.clone(), occurrence: seen(view, held.id, occurrence, row, false) };
+                let line = LedgerLine { promise: held.id, text: held.promise.content.text.clone(), occurrence: seen(view, occurrence, row, false) };
                 if line.occurrence.kept || line.occurrence.phases.contains(&Phase::Lapsed) {
                     continue;
                 }
@@ -54,10 +54,17 @@ impl CommitmentsBody {
         ledger.owed_by.sort_by_key(due);
         Ok(Answer { output: encode(&ledger), ..Answer::default() })
     }
+
+    /// One `commitments.due` record, for a pack that heard its key: the promise, the occurrence, the phase and the
+    /// moment, as the act's view gives the record and inside the call's place.
+    pub(crate) fn get_due(&self, cx: &ActContext, view: &dyn View, args: DueRef) -> Result<Answer, Refusal> {
+        let row = view.get(&record_key(RecordId(args.due))).filter(|row| row.kind == kinds::DUE && row.place.is_inside(&cx.place));
+        let due = row.and_then(|row| DueRow::of_record(&row)).ok_or_else(|| Refusal::new(words::NO_SUCH_PROMISE, "no due record with that id at the call's place"))?;
+        Ok(Answer { output: encode(&due), ..Answer::default() })
+    }
 }
 
 /// One occurrence as a read shows it: its window and the phases committed for it.
-fn seen(view: &dyn View, promise: Id, occurrence: Id, row: OccurrenceRow, released: bool) -> OccurrenceSeen {
-    let phases = [Phase::ComingDue, Phase::Due, Phase::Lapsed].into_iter().filter(|phase| view.get(&due_key(promise, occurrence, *phase)).is_some()).collect();
-    OccurrenceSeen { occurrence, ordinal: row.ordinal, from: row.from, to: row.to, due: row.due, phases, kept: kept(view, &row), released }
+fn seen(view: &dyn View, occurrence: Id, row: OccurrenceRow, released: bool) -> OccurrenceSeen {
+    OccurrenceSeen { occurrence, ordinal: row.ordinal, from: row.from, to: row.to, due: row.due, phases: phases(view, &row), kept: kept(view, &row), released }
 }

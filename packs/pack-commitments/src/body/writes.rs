@@ -115,7 +115,7 @@ impl CommitmentsBody {
     pub(crate) fn open_slots(&self, cx: &ActContext, view: &dyn View, (id, place): (Id, Place), promise: &Promise, state: &StateRow, first: bool) -> Opened {
         let (opened_at, from_slot) = (state.opened_at, state.next_slot);
         let mut out = Opened { batch: Batch::new(), arms: Vec::new(), first: None, next_slot: from_slot };
-        let occurrence_row = |slot: &schedule::Slot| OccurrenceRow { promise: id, ordinal: slot.ordinal, from: slot.from, to: slot.to, due: slot.due, settled: None };
+        let occurrence_row = |slot: &schedule::Slot| OccurrenceRow { promise: id, ordinal: slot.ordinal, from: slot.from, to: slot.to, due: slot.due, settled: None, committed: Vec::new() };
         let draft = |key: RowKey, row: &OccurrenceRow| Draft::in_form(key, kinds::OCCURRENCE, place, row).expect("an occurrence row encodes");
         let Some(s) = promise.schedule.as_ref().filter(|_| schedule::comes_due(promise.schedule.as_ref(), promise.strength)) else {
             // It comes due at no time: one occurrence with no due moment, so that it can be kept.

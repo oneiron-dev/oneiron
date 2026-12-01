@@ -16,7 +16,7 @@ use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::ActInput;
 use pack_commitments::forms::{
-    Birth, BirthKind, Content, DueRow, KeepArgs, Ledger, LedgerArgs, LinkArgs, MakeArgs, Made, Moved, OccurrenceSeen, Occurrences, Party, PartyKind, Phase, Promise, PromiseRef, PromiseSeen, QuotaWindow, ReleaseArgs, ReplaceArgs, Replaced,
+    Birth, BirthKind, Content, DueRef, DueRow, KeepArgs, Ledger, LedgerArgs, LinkArgs, MakeArgs, Made, Moved, OccurrenceSeen, Occurrences, Party, PartyKind, Phase, Promise, PromiseRef, PromiseSeen, QuotaWindow, ReleaseArgs, ReplaceArgs, Replaced,
     Schedule, Settled, Stated, Strength,
 };
 use pack_commitments::{FIELD_RELEASES, declaration, jobs, keys, kinds, receipts, verbs, words};
@@ -97,7 +97,7 @@ fn a_task(vault: &mut Vault, name: &[u8], holder: Id) -> Id {
 
 /// The due rows as they are stored, after a close; the vault is opened again.
 fn due_rows(vault: &mut Vault) -> Vec<DueRow> {
-    let rows: Vec<DueRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::DUE).map(|(_, row)| row.read_in_form::<DueRow>().expect("a due row reads")).collect();
+    let rows: Vec<DueRow> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::DUE).map(|(_, row)| DueRow::of_record(&row).expect("a due record reads")).collect();
     vault.reopen();
     rows
 }
@@ -670,7 +670,7 @@ fn the_ledger_gives_what_is_owed_to_and_by_one_counterpart_sorted_by_due_time() 
 }
 
 /// The one row this pack exists to publish: whoever reminds hears `commitments.due`. An example pack that hears the
-/// kind is told each phase row once.
+/// kind is told each phase's record once, and reads what it says through `commitments.get_due`.
 #[test]
 fn another_pack_that_hears_commitments_due_is_told_each_phase_row_once() {
     let build = Build::default().with_pack(tasks_example::declaration(), tasks_example::body()).with_pack(declaration(), pack_commitments::body()).with_pack(hearer_example::declaration(), hearer_example::body());
@@ -687,5 +687,13 @@ fn another_pack_that_hears_commitments_due_is_told_each_phase_row_once() {
     vault.reopen();
     let of = |kind: &Name| told.iter().filter(|key| key.starts_with(kind.as_str().as_bytes())).count();
     assert_eq!(of(&kinds::PROMISE), 1, "the example hears: it was told the promise's record, a row of Memory's");
-    assert_eq!(of(&kinds::DUE), 3, "and it is told each due row (today it is told none: a plain table, need C-2)");
+    assert_eq!(of(&kinds::DUE), 3, "and it is told each due record");
+    let prefix = kinds::DUE.as_str().len() + 1;
+    let mut said: Vec<DueRow> = told.iter().filter(|key| key.starts_with(kinds::DUE.as_str().as_bytes())).map(|key| {
+        let due = Id::from_stored(&key[prefix..]).expect("the heard key is the record's id");
+        vault.owner(verbs::GET_DUE, &DueRef { due }, home())
+    }).collect();
+    said.sort_by_key(|due| due.phase);
+    assert!(said.iter().all(|due| due.promise == made.promise && Some(due.occurrence) == made.occurrence), "each names the promise and its occurrence: {said:?}");
+    assert_eq!(said.iter().map(|due| due.phase).collect::<Vec<_>>(), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed]);
 }

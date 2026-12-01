@@ -1,6 +1,6 @@
 # pack-commitments: notes after the mend run
 
-- Lines of Rust: 1,579 of code (tests apart) and 1,043 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
+- Lines of Rust: 1,645 of code (tests apart) and 1,132 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
 - `cargo check -p pack-commitments` after a one-line edit: 0.42 s; `cargo test -p pack-commitments`: 3.77 s, build
   and run (`tools/crate_seconds.sh`, 4 jobs, the median of 3, on the builders' machine at a load of 17 to 25).
@@ -26,8 +26,10 @@ close, reopen and tick with the same result once (2); a second reader who must n
 power and at another place (6); an erase reaches everything with the pack's body switched off, by a scan of every
 stored row for the promise's words and for every table of the pack, and no deadline fires after it is switched on (7).
 
-NOT PASSED beside the gate: that ANOTHER pack is told a `commitments.due` row. It is a plain table read by the readers
-of its promise, the shape C-2 says a hearing pack's feed does not tell today; no test of it is written.
+PASSED beside the gate: ANOTHER pack is told each `commitments.due` row and reads it through `commitments.get_due`
+(`another_pack_that_hears_commitments_due_is_told_each_phase_row_once`, with an example pack of the test set-up that
+hears the kind). While the due row was a row of a plain table that pack was told none of the three (C-2); as the derived
+record of Memory's that the brief names, it is told each.
 
 Sentence 5 is written against `tests/real_vault/tasks_example.rs`, an example pack of this test set-up named `tasks`
 that carries the PUBLISHED rows of `tasks` whole (`ResultRow` with `behind` and `judged`, `TaskSeen` in its order), lets
@@ -62,18 +64,20 @@ vault holds (the old `UserDone` with a row beside it).
 
 | Piece | Mark | Old lines | New lines |
 | --- | --- | --- | --- |
-| The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 318 (all forms of the pack) |
-| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 317, `body/mod.rs` 236 |
+| The promise (`commitment/types.rs`, `codec.rs`, `mod.rs`) | PORT | 774 | `forms.rs` 342 (all forms of the pack) |
+| The writes and the rule of evidence (`commitment/write.rs`, `commitment_lifecycle.rs`, `commitment/instance_state.rs`) | PORT | 1,076 | `body/writes.rs` 317, `body/mod.rs` 245 |
 | The schedule and its evaluator (`commitment_schedule.rs`, `commitment_schedule/payload.rs`, `projection/occurrences.rs`) | PORT | 1,096 | `schedule.rs` 146 |
-| The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 63 |
-| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 138, `lib.rs` 142 |
-| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 219 (93 of them the published forms of `tasks.get`) |
+| The ledger (`commitment_ledger.rs`) | PORT | 299 | `body/reads.rs` 70 |
+| The declaration and its keys (`commitment/setting_keys.rs`) | REWRITE | 159 | `declaration.rs` 142, `lib.rs` 145 |
+| Occurrences and phases (`commitment_schedule/projection.rs`, `projection/doors.rs`, `due.rs`, `commitment/lapse_batch.rs`) | REWRITE | 1,422 | `body/jobs.rs` 238 (93 of them the published forms of `tasks.get`) |
 | The due index and its sweep (`store/commitment_due.rs`) | DROP | 521 | none: one deadline per promise and per occurrence |
 
 ## The kinds, and what `commitments.state` holds
 
-Five kinds. `commitments.promise` and `commitments.evidence` are records of Memory's; `commitments.occurrence`,
-`commitments.due` and `commitments.state` are tables of the pack's own, keyed under the promise.
+Five kinds. `commitments.promise` is a record of Memory's; `commitments.due` and `commitments.evidence` are DERIVED
+records of Memory's (the brief's shape: their source is the promise, so its readers read them, its erase takes them and
+a pack that hears them is told); `commitments.occurrence` and `commitments.state` are tables of the pack's own, keyed
+under the promise. An occurrence row names the due record of each phase it passed and the evidence that settled it.
 - `commitments.state` holds, for one promise: the state a move set (not yet open, open, released, replaced; NEVER kept),
   the id of the task that works for it, the id of the promise that replaced it, the index of the next slot
   `commitments.project` makes, and the moment it was opened. Ids, a number, a moment and a state: no word of content.
@@ -83,7 +87,8 @@ Five kinds. `commitments.promise` and `commitments.evidence` are records of Memo
   result both go through `settle` (`body/writes.rs`), the one place an occurrence is settled.
 
 Choices (marked in the code): `CHOICE[promise-record]` a promise is a Memory record, not a claim (see NOT done);
-`CHOICE[occurrence-row]` occurrences, states and due rows are tables of the pack's own keyed under the promise;
+`CHOICE[occurrence-row]` occurrences and states are tables of the pack's own keyed under the promise (the brief has
+the occurrence as a derived claim: see NOT done);
 `CHOICE[deadlines]` one armed job per promise and per occurrence, no scan; `CHOICE[lapse-row]` a lapse is a due row,
 the promise is not moved; `CHOICE[calendar-rule]` a calendar rule, and a quota week in a zone other than UTC, are
 refused with `commitments.calendar_rule_not_built`; `CHOICE[release-word]` a row is "about this promise" by the field
@@ -95,23 +100,23 @@ the promise.
 
 ## What stays after an erase, and why
 
-Nothing of the pack's: the promise is a record whose `written_from` names the turn; its occurrences, state and due rows
-are keyed under its id and declared `erased_with`; the evidence is a record that names the promise and the row it rests
-on as sources. Test 7 scans every stored row for the promise's words and for every table `commitments.*`, with the
+Nothing of the pack's: the promise is a record whose `written_from` names the turn; its occurrences and its state row
+are keyed under its id and declared `erased_with`; a due row is a record that names the promise as its source; the
+evidence is a record that names the promise and the row it rests on as sources. Test 7 scans every stored row for the promise's words and for every table `commitments.*`, with the
 pack's body switched off. An erase of the row a keep rested on takes the evidence, and the occurrence and the promise
 read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_occurrence_behind`).
 
 ## NOT done, each with its reason
 
-- THE PROMISE AS A CLAIM, the occurrence as a derived claim and the due row as a derived record (the brief, section 2).
-  The claim's form reads now (C-1 is met). Two things are missing: a claim is about an ENTITY the reader is shown, and
+- THE PROMISE AS A CLAIM and the occurrence as a derived claim (the brief, section 2); the due row IS the derived
+  record the brief names. The claim's form reads now (C-1 is met). Two things are missing: a claim is about an ENTITY the reader is shown, and
   the brief names no entity a promise is about (C-7 asks the lead which); and a move of a promise as "a newer claim"
   needs a move of the contract that supersedes a claim (`MemoryCalls` has `state_claim` only; the core's verbs
   `memory.supersede_claim` and `memory.withdraw_claim` take forms a pack cannot name). `CHOICE[promise-record]` stays.
 - NO INDEX BY TASK: the entry that hears still scans the pack's state rows for each heard result (C-6). An index row
   `<task>/<promise>` must go with its promise in an erase with the body switched off, so it must name the promise as
   its source; a row cannot name a source put in the same batch, which is where `make` and `replace` would write it.
-- Sentence 5 and the telling of a `commitments.due` row to another pack (C-2).
+- Sentence 5 (C-2: the entry that hears is told no row of the plain table `tasks.result`).
 - The deadlines of an occurrence whose evidence was erased are not armed again: it reads as open and will not lapse.
   The pack is not told of the erase of a row it only named as a source.
 - A promise archived and later restored is armed for nothing: its phases were dropped while it was archived.
@@ -127,6 +132,6 @@ read as open again (`an_erase_of_the_row_the_evidence_rests_on_leaves_no_kept_oc
 ## Names others lean on
 
 `NAMES.md` in the builder's folder; in short: `commitments.make`, `commitments.open`, `commitments.release` (e-sign,
-meetings) with the forms of `src/forms.rs`; the kind `commitments.due` (`DueRow`, stored by name; whoever reminds hears
-it and reads the occurrence through `commitments.occurrences`, the promise through `commitments.get`: the promise's id
-is the first 33 bytes of a due row's key); the field `commitments.releases` of a record that releases a promise.
+meetings) with the forms of `src/forms.rs`; the kind `commitments.due` (a record of Memory's; whoever reminds hears it,
+takes the record's id from the heard key and reads `DueRow` through `commitments.get_due`, the promise through
+`commitments.get`); the field `commitments.releases` of a record that releases a promise.

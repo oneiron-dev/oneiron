@@ -31,7 +31,8 @@ pub mod kinds {
     /// One occurrence of a promise: a row of the pack's table, keyed under its promise, its id the fingerprint of
     /// the promise and its window.
     pub const OCCURRENCE: Name = Name::new("commitments.occurrence");
-    /// One phase an occurrence passed (coming due, due, lapsed), written once: the row other packs hear.
+    /// One phase an occurrence passed (coming due, due, lapsed), written once: a derived record of Memory's whose
+    /// source is its promise. The row other packs hear; they read it with `commitments.get_due`.
     pub const DUE: Name = Name::new("commitments.due");
     /// This occurrence was kept, or this promise was released, and the row it rests on: a record of Memory's.
     pub const EVIDENCE: Name = Name::new("commitments.evidence");
@@ -51,6 +52,8 @@ pub mod verbs {
     pub const GET: Name = Name::new("commitments.get");
     pub const OCCURRENCES: Name = Name::new("commitments.occurrences");
     pub const LEDGER: Name = Name::new("commitments.ledger");
+    /// The read of one `commitments.due` record, for a pack that heard its key.
+    pub const GET_DUE: Name = Name::new("commitments.get_due");
 }
 
 /// Its jobs, each also a write verb of the same name that only the core calls.
@@ -121,7 +124,7 @@ pub mod words {
     /// The input does not read as the verb's form (an unknown, doubled, missing or wrongly typed field; an empty
     /// text; a schedule that cannot hold).
     pub const INPUT_UNREADABLE: Name = Name::new("commitments.input_unreadable");
-    /// No promise (or occurrence) with that id at the call's place.
+    /// No promise (or occurrence, or due record) with that id at the call's place.
     pub const NO_SUCH_PROMISE: Name = Name::new("commitments.no_such_promise");
     /// The promise's state does not allow this move (a closed promise is not opened, kept or replaced again).
     pub const NOT_OPEN: Name = Name::new("commitments.not_open");

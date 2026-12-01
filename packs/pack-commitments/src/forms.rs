@@ -3,8 +3,9 @@
 //! (the stored form by name). An enum's variants are numbered in the order written, from 0.
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::memory::RecordBody;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{Row, RowKey};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration lists them.
@@ -28,6 +29,8 @@ pub mod names {
     pub const CORE_FRAME: Name = Name::new("commitments.form.core_frame");
     /// The output of a job's firing: how many rows it wrote.
     pub const COUNT: Name = Name::new("commitments.form.count");
+    pub const DUE_REF: Name = Name::new("commitments.form.due_ref");
+    pub const DUE_ROW: Name = Name::new("commitments.form.due_row");
 }
 
 /// Who owes: the kind of party and its entity.
@@ -290,16 +293,37 @@ pub struct OccurrenceRow {
     /// The evidence that settled it (kept), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<Id>,
+    /// The phases committed for it, each with the id of its `commitments.due` record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub committed: Vec<(Phase, Id)>,
 }
 
-/// A row of `commitments.due` (stored form by name): the row other packs hear. Ids, a phase and a moment.
+/// One phase an occurrence passed: what a `commitments.due` record says (the row other packs hear) and the answer
+/// of `commitments.get_due`. Ids, a phase and a moment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DueRow {
     pub promise: Id,
     pub occurrence: Id,
     pub phase: Phase,
-    /// The moment the phase was reached (not the moment it was committed).
+    /// The moment the phase was reached (not the moment it was committed); for "lapsed", the first moment after
+    /// the window closed.
     pub at: Moment,
+}
+
+impl DueRow {
+    /// The field of a `commitments.due` record that holds this form, as JSON.
+    pub const FIELD: &'static str = "due";
+
+    /// The due row a `commitments.due` record says.
+    pub fn of_record(row: &Row) -> Option<DueRow> {
+        serde_json::from_str(row.read::<RecordBody>()?.fields.get(DueRow::FIELD)?).ok()
+    }
+}
+
+/// The input of `commitments.get_due`: the id of a `commitments.due` record (the 33 stored bytes of a heard key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DueRef {
+    pub due: Id,
 }
 
 /// A row of `commitments.state` (stored form by name): the promise's moves after its birth.

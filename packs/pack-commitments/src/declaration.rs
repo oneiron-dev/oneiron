@@ -9,7 +9,7 @@ use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -64,17 +64,20 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut promise = KindDecl::new(kinds::PROMISE, TABLE_RECORD, Shape::Record);
     promise.indexed = Indexed { words: true, vector: false, graph: false };
     promise.erased_with = vec![kinds::OCCURRENCE, kinds::DUE, kinds::STATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // CHOICE[occurrence-row]: an occurrence, a state and a due row hold ids, a window, a state and a phase, no word:
-    // tables of the pack's own keyed under the promise, so a firing finds a phase again by its key and an erase of
-    // the promise takes them. The occurrence and the state are read by this pack alone (no reader rule: they are
-    // put in the commit of the promise, whose record is not yet a source a view gives); every read of them goes
-    // through the promise, which the view narrows. The due row is the one other packs hear: it is read by the
-    // readers of its promise.
+    // CHOICE[occurrence-row]: an occurrence and a state hold ids, a window, a state and the phases passed, no word:
+    // tables of the pack's own keyed under the promise, so a firing finds its occurrence by its key and an erase
+    // of the promise takes them. They are read by this pack alone (no reader rule: they are put in the commit of
+    // the promise, whose record is not yet a source a view gives); every read of them goes through the promise,
+    // which the view narrows.
     let own = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
-    let due = own(kinds::DUE).read_by(ReaderRule::ReadersOfSources);
-    let mut evidence = KindDecl::new(kinds::EVIDENCE, TABLE_RECORD, Shape::Record);
-    evidence.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    vec![promise, own(kinds::OCCURRENCE), due, own(kinds::STATE), evidence]
+    // The due row is the one other packs hear, and the evidence is what a close rests on: derived records of
+    // Memory's (the brief's shape), read by the readers of their sources and erased with them.
+    let derived = |kind: Name| {
+        let mut record = KindDecl::new(kind, TABLE_RECORD, Shape::Record);
+        record.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+        record
+    };
+    vec![promise, own(kinds::OCCURRENCE), derived(kinds::DUE), own(kinds::STATE), derived(kinds::EVIDENCE)]
 }
 
 /// The verbs. Every write is reversible work at the call's place and reaches only the pack's own rows.
@@ -95,6 +98,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::GET, form::PROMISE_REF, form::PROMISE_SEEN),
         VerbDecl::read(verbs::OCCURRENCES, form::PROMISE_REF, form::OCCURRENCES),
         VerbDecl::read(verbs::LEDGER, form::LEDGER_ARGS, form::LEDGER),
+        VerbDecl::read(verbs::GET_DUE, form::DUE_REF, form::DUE_ROW),
         // The two armed jobs: also callable by hand. A key a caller hands in is read through the act's view and
         // cut to the call's place like any other; only the pack's own firing (`is_own_act_of`) ends quietly on a
         // promise it is not given.
@@ -133,6 +137,6 @@ fn declared_jobs() -> Vec<JobDecl> {
 /// Who may make, move and read promises: an admin, a member, and an agent's Grant (`delegate`).
 fn role_presets() -> Vec<RolePreset> {
     let all: Vec<Name> =
-        [verbs::MAKE, verbs::OPEN, verbs::REPLACE, verbs::KEEP, verbs::RELEASE, verbs::LINK, verbs::GET, verbs::OCCURRENCES, verbs::LEDGER].to_vec();
+        [verbs::MAKE, verbs::OPEN, verbs::REPLACE, verbs::KEEP, verbs::RELEASE, verbs::LINK, verbs::GET, verbs::OCCURRENCES, verbs::LEDGER, verbs::GET_DUE].to_vec();
     [ADMIN, MEMBER, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
 }

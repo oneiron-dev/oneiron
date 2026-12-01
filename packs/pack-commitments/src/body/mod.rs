@@ -80,6 +80,7 @@ impl CompiledBody for CommitmentsBody {
             n if n == &verbs::GET => self.get(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::OCCURRENCES => self.occurrences(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::LEDGER => self.ledger(cx, view, self.args(n, cx, input)?, core),
+            n if n == &verbs::GET_DUE => self.get_due(cx, view, self.args(n, cx, input)?),
             n if n == &job::PROJECT => self.project(cx, view, input),
             n if n == &job::PHASE => self.phase(cx, view, input, core),
             n if n == &job::HEARD => self.heard(cx, view, input, core),
@@ -153,10 +154,6 @@ pub(crate) fn occurrences_prefix(promise: Id) -> Vec<u8> {
     [promise.to_stored().as_slice(), b"/o/"].concat()
 }
 
-pub(crate) fn due_key(promise: Id, occurrence: Id, phase: Phase) -> RowKey {
-    under(kinds::DUE, promise, &[b"/d/".as_slice(), &occurrence.to_stored(), &[phase as u8]].concat())
-}
-
 /// The promise at `id`, as the act's view gives it and inside the call's place; one out of reach reads as one
 /// that is not there.
 pub(crate) fn read_promise(cx: &ActContext, view: &dyn View, id: Id) -> Result<Held, Refusal> {
@@ -183,10 +180,22 @@ fn one_occurrence(promise: &Promise) -> bool {
     !schedule::comes_due(promise.schedule.as_ref(), promise.strength) || matches!(promise.schedule, Some(Schedule::Once { .. }))
 }
 
+/// Whether the derived record `id` of `kind` (an evidence, a due row) stands in the act's view.
+fn stands(view: &dyn View, id: Id, kind: &Name) -> bool {
+    view.get(&record_key(RecordId(id))).is_some_and(|row| &row.kind == kind)
+}
+
 /// Whether an occurrence reads as kept: the evidence its row names STANDS in the act's view. An erase of the row
 /// the evidence rested on took the evidence, and the occurrence is kept no more.
 pub(crate) fn kept(view: &dyn View, occurrence: &OccurrenceRow) -> bool {
-    occurrence.settled.is_some_and(|evidence| view.get(&record_key(RecordId(evidence))).is_some_and(|row| row.kind == kinds::EVIDENCE))
+    occurrence.settled.is_some_and(|evidence| stands(view, evidence, &kinds::EVIDENCE))
+}
+
+/// The phases committed for an occurrence, in order: those whose `commitments.due` record stands.
+pub(crate) fn phases(view: &dyn View, occurrence: &OccurrenceRow) -> Vec<Phase> {
+    let mut passed: Vec<Phase> = occurrence.committed.iter().filter(|(_, due)| stands(view, *due, &kinds::DUE)).map(|(phase, _)| *phase).collect();
+    passed.sort();
+    passed
 }
 
 /// The form of a promise's record: its JSON field read by the strict reader (an unknown, doubled, missing or
