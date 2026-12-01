@@ -144,7 +144,8 @@ fn a_reader_with_no_grant_at_the_tasks_place_gets_no_placement_of_that_task() {
     let member = vault.let_in("a member of the orchard", Some(orchard));
     let stranger = vault.let_in("a person with no grant", None);
     let task = a_task(&mut vault, "build the shed", garden);
-    place_it(&mut vault, &task, "build the shed", garden);
+    let shed = place_it(&mut vault, &task, "build the shed", garden);
+    assert_eq!(of(&mut vault, None, &task, garden).placed, Some(shed), "first: the placement is there for a reader who may see it");
     // At the task's place, without the power: refused.
     assert!(matches!(at(&mut vault, Some(member.key), &verbs::OF, &PlacedRef { placed: task.clone() }, garden), core_gate::CallAnswer::Refused { .. }));
     assert!(matches!(at(&mut vault, Some(stranger.key), &verbs::OF, &PlacedRef { placed: task.clone() }, garden), core_gate::CallAnswer::Refused { .. }));
