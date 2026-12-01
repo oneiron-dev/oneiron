@@ -23,6 +23,9 @@ pub enum EventFault {
     NoMark,
     /// An id or an address over [`MAX_OUTSIDE_ID_BYTES`], or one with a control character.
     NotAnId,
+    /// A reaction that names no id of its add, or a blank one: the id of the event's delivery is never taken
+    /// in its place.
+    NoReactionId,
 }
 
 impl EventFault {
@@ -36,6 +39,7 @@ impl EventFault {
             EventFault::NoTarget => "no_target",
             EventFault::NoMark => "no_mark",
             EventFault::NotAnId => "not_an_id",
+            EventFault::NoReactionId => "no_reaction_id",
         }
     }
 }
@@ -72,11 +76,9 @@ pub fn check_event(event: &EventIn) -> Result<(), EventFault> {
         None => {}
     }
     // A reaction carries the platform's own id of its add, never the id of the event's delivery (old
-    // `ingest_surface_reaction` and `ReactionExternalId::validate`: not blank, at most 1,024 bytes). There is no
-    // fault of its own for a missing one: it is not an id.
+    // `ingest_surface_reaction` and `ReactionExternalId::validate`: not blank, at most 1,024 bytes).
     if event.sort == EventSort::Reaction {
-        let reaction_id = event.reaction_id.as_deref().unwrap_or_default();
-        check_id(reaction_id, EventFault::NotAnId)?;
+        check_id(event.reaction_id.as_deref().unwrap_or_default(), EventFault::NoReactionId)?;
     }
     Ok(())
 }
@@ -139,8 +141,10 @@ mod tests {
         assert_eq!(check_event(&EventIn { mark: None, about: None, ..reaction() }), Err(EventFault::NoMark));
         assert_eq!(check_event(&EventIn { mark: Some(String::new()), ..reaction() }), Err(EventFault::NoMark));
         assert_eq!(check_event(&EventIn { about: None, ..reaction() }), Err(EventFault::NoTarget));
-        assert_eq!(check_event(&EventIn { reaction_id: None, ..reaction() }), Err(EventFault::NotAnId));
-        assert_eq!(check_event(&EventIn { reaction_id: Some(" ".into()), ..reaction() }), Err(EventFault::NotAnId));
+        assert_eq!(check_event(&EventIn { reaction_id: None, ..reaction() }), Err(EventFault::NoReactionId));
+        assert_eq!(check_event(&EventIn { reaction_id: Some(" ".into()), ..reaction() }), Err(EventFault::NoReactionId));
+        assert_eq!(check_event(&EventIn { reaction_id: Some("a".repeat(MAX_OUTSIDE_ID_BYTES + 1)), ..reaction() }), Err(EventFault::NotAnId), "an id over the ceiling is no id");
+        assert_eq!(EventFault::NoReactionId.word(), "no_reaction_id");
         assert_eq!(check_event(&event(EventSort::Tap)), Err(EventFault::NoTarget));
         assert_eq!(check_event(&event(EventSort::CardDone)), Err(EventFault::NoTarget));
         assert_eq!(check_event(&EventIn { about: Some("m".into()), ..event(EventSort::Tap) }), Ok(()));

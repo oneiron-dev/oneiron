@@ -91,11 +91,6 @@ rule that a platform pack sends once under one key. The engine's send id is the 
   wake is `agent-dispatch`'s, whose names are not published; the contact and its stop mark are need G87. The
   forms of the landing are fixed in `forms.rs`. It is the next piece.
 - An erase of a turn whose send is held at the platform pack's own ask: request CHAN-R5 (point 1 above).
-- A mirrored reaction's echo is checked against its reactor and mark, not against the one entry it was sent for,
-  and a platform's removal of an earlier sent reaction that arrives after the person put the mark again takes
-  back the newer one (the old code replays). `reaction_mirror::mirror_move` needs each service id paired with
-  its entry; nothing calls it until a reaction can be stated. A reaction with no id of its add is refused with
-  the word of a bad id, not with one of its own.
 - The guard of the old FIX 15412 for an imported message (it names who its source says spoke, so it is not the
   reader's own turn) is the rule of the body that picks a reader's own turns: not built.
 - `channels.reaction` and the reads of pills and signals: request CHAN-R3. The word `react` reaches the platform
