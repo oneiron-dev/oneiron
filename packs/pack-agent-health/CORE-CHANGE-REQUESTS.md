@@ -1,0 +1,7 @@
+# Needs of the core (agent-health)
+
+One line each: `id | the signature or behaviour needed | why, in ten words | which sentence it blocks`. Needs the brief
+lists by their ids (G15, G76, G215, G2, G10, G1, G207, G118) are not filed again: see NOTES.md.
+
+HEALTH-RANDOM | a random value handed to a body with its act (e.g. `ActContext::sample: u64`, drawn by the host, unforeseeable to the caller, kept with the act for a replay) | the audit's random part must be unforeseeable to the audited | sentence 4 (a found flaw weighed by the stamped rate of a random audit); the random part of sentence 3's draw
+HEALTH-TRY-ROW | a kind for a try of Run's that a pack's kind may be `erased_with` / `goes_with`, and a read of the try's doer and lineage (part of G15 and G76) | a seal and its checks must go with their try | sentence 7 (an erase of a try reaches its seal and checks)

@@ -5,7 +5,7 @@
 use super::*;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::memory::{RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
 use pack_agent_health::body::seal::{CheckRow, check_key};
 use pack_agent_health::{keys, kinds, verbs, words};
 use proofs_host::refused;
@@ -112,9 +112,10 @@ fn the_rate_stamped_at_the_draw_stands_after_the_audit_rate_is_changed() {
 }
 
 /// Owed: a second reader who must not see does not see. A member at the place who does not hold the power to read
-/// findings is refused; a holder of the power at ANOTHER place reads no check of this one.
+/// findings is refused; a holder of the power at ANOTHER place reads no check of this one. (No card can stand before
+/// G15, so the card's half of sentence 6 is not tried here.)
 #[test]
-fn a_reader_without_the_power_or_at_another_place_reads_no_finding_and_no_card() {
+fn a_reader_without_the_power_or_at_another_place_reads_no_finding() {
     let mut vault = with_health();
     let (sealed, agent) = sealed_by_a_member(&mut vault, "seen");
     draw_at_the_next_firing(&mut vault);
@@ -128,8 +129,6 @@ fn a_reader_without_the_power_or_at_another_place_reads_no_finding_and_no_card()
     vault.give(core_pack_api::decls::grant::Holder::person(other.person), Some(roles::ADMIN), &[], core_grant::Reach::At(elsewhere()));
     let there: Findings = decode(&done(vault.call_as(&other.key, verbs::FINDINGS, &FindingsArgs { agent }, elsewhere()), &verbs::FINDINGS).0);
     assert!(there.checks.is_empty(), "a check of another place is not given");
-    let cards: Cards = decode(&done(vault.call_as(&other.key, verbs::CARDS, &CardsArgs::default(), elsewhere()), &verbs::CARDS).0);
-    assert!(cards.cards.is_empty());
     assert!(vault.stored_rows().iter().any(|(k, _)| k == &check_key(sealed.seal)), "the check stands at its place");
 }
 
@@ -161,4 +160,23 @@ fn the_draw_takes_no_hold_and_the_pack_makes_no_outside_request() {
     owner_write::<_, Sealed>(&mut vault, verbs::SEAL_CONFESS, &confession("held", true), home());
     draw_at_the_next_firing(&mut vault);
     assert!(rows_of_checks(&mut vault)[0].draw.is_some(), "the draw ran at its firing");
+}
+
+/// The writer's class (the core's landing 11): an agent's seal is written as the agent's, a model's output; never
+/// as a person's statement. Its write is held for a person's confirm first, as every agent's write through a verb.
+#[test]
+fn an_agents_seal_is_written_as_the_agents_never_as_a_persons() {
+    let mut vault = with_health();
+    let agent = vault.let_in_agent("Scout", Some(home()));
+    let held = vault.call_as(&agent.key, verbs::SEAL_CONFESS, &confession("scouted", true), home());
+    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "an agent's write waits for a person: {held:?}");
+    vault.confirm_every_open_ask();
+    let seals: Vec<RecordBody> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, row)| key.table == TABLE_RECORD && row.kind == kinds::SEAL)
+        .map(|(_, row)| row.read::<RecordBody>().expect("a record reads"))
+        .collect();
+    let [seal] = seals.try_into().expect("one seal");
+    assert_eq!((seal.writer.id, seal.writer.class, seal.source), (agent.person.into(), WriterClass::Agent, Source::Generated));
 }
