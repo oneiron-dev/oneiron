@@ -140,13 +140,10 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
 
     let mut head = Map::new();
     for (key, value) in &request.params {
-        // The chat names of the output cap are one Responses field.
-        let key = match key.as_str() {
-            "max_tokens" | "max_completion_tokens" => "max_output_tokens",
-            other => other,
-        };
-        head.insert(key.to_owned(), json_text(value)?);
+        head.insert(key.clone(), json_text(value)?);
     }
+    // The chat names of the output cap are one Responses field.
+    crate::wire_common::apply_output_cap(&mut head, "max_output_tokens", limits, None);
     for (key, value) in options.to_wire_fields() {
         head.insert(key, value);
     }

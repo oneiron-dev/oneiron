@@ -4,7 +4,7 @@
 //! whole answer is read through the stream's accumulator, as the old `parse_response` did.
 
 use crate::capabilities::admit;
-use crate::wire_common::{Assembly, fail, limit_failure, response_format, wire_params};
+use crate::wire_common::{Assembly, apply_output_cap, fail, limit_failure, response_format, wire_params};
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, ModelLimits, OutputUsage, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, Served, SpentKind, StreamEvent, Usage, WireReply, WireRequest, WireResult};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -48,9 +48,10 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) 
         }
     }
     let mut generation = serde_json::Map::new();
-    for (name, value) in wire_params(request, &["reasoning_effort"])? {
+    let mut params = wire_params(request, &["reasoning_effort"])?;
+    apply_output_cap(&mut params, "maxOutputTokens", limits, None);
+    for (name, value) in params {
         let wire_name = match name.as_str() {
-            "max_tokens" | "max_output_tokens" => "maxOutputTokens",
             "top_p" => "topP",
             "top_k" => "topK",
             "presence_penalty" => "presencePenalty",

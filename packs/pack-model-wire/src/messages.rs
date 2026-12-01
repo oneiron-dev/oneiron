@@ -6,7 +6,7 @@
 //! [`crate::chat`].
 
 use crate::capabilities::admit;
-use crate::wire_common::{Assembly, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
+use crate::wire_common::{Assembly, apply_output_cap, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireReply, WireRequest, WireResult};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -167,12 +167,9 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, default_max_ou
     // Anthropic takes no audio part: no format is named, so an audio part is refused.
     admit(request, limits, &format, options.requires_reasoning(), stream, |_| None)?;
 
-    let mut body = wire_params(request, &["reasoning_effort", "max_output_tokens"])?;
-    let max_tokens = match request.params.get("max_output_tokens") {
-        Some(text) => serde_json::from_str::<Value>(text).ok().and_then(|value| value.as_u64()).ok_or_else(|| fail(FailureClass::InvalidRequest, "max_output_tokens"))?,
-        None => default_max_output_tokens,
-    };
-    body.insert("max_tokens".into(), json!(max_tokens));
+    // The protocol must name a cap: the Setting `wire_messages.max_output_tokens` stands only when none is asked.
+    let mut body = wire_params(request, &["reasoning_effort"])?;
+    apply_output_cap(&mut body, "max_tokens", limits, Some(default_max_output_tokens));
     for (key, value) in options.to_wire_fields() {
         body.insert(key, value);
     }

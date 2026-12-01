@@ -3,7 +3,7 @@
 //! 316 lines) and the one assembly of a streamed answer (PORT of `crates/oneiron-model/src/llm/assembly.rs`, 366).
 //! Moved here from the foot of the chat codec's module: one place, named for what it holds.
 
-use crate::forms::{Failure, FailureClass, Finish, Message, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, SpentKind, StreamEvent, Terminal, Usage, WireResult};
+use crate::forms::{Failure, FailureClass, Finish, Message, ModelLimits, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, SpentKind, StreamEvent, Terminal, Usage, WireResult};
 use serde_json::Value;
 
 /// Old `limit.rs` `stream_error_status`: the status an error inside an open stream stands for: its own numeric
@@ -45,6 +45,40 @@ pub fn wire_params(request: &SlotRequest, skip: &[&str]) -> WireResult<serde_jso
         fields.insert(key.clone(), value);
     }
     Ok(fields)
+}
+
+/// The spellings of an output cap a caller may write (old `LIMIT_KEYS`).
+const OUTPUT_CAP_KEYS: [&str; 3] = ["max_tokens", "max_completion_tokens", "max_output_tokens"];
+
+/// Old `OutputCap::apply` (`crates/oneiron-server/src/models/output_cap.rs`), for every codec: every spelling of
+/// the output cap leaves the body, read or not (an endpoint that reads a spelling left behind would generate past
+/// the ceiling); the tightest one asked, else `fallback`, is held to the ceiling of the offer's model and written
+/// once as `field`, the name the endpoint reads. The old ceiling was the provider's configured one and was sent
+/// also when nothing was asked; the port's request carries the model's own maximum, which its provider holds by
+/// itself, so with nothing asked and no fallback no cap is written.
+pub fn apply_output_cap(body: &mut serde_json::Map<String, Value>, field: &str, limits: &ModelLimits, fallback: Option<u64>) {
+    // No ceiling is stated by 0 (the walk has no row of the model) and by the largest number (no bound drawn).
+    let ceiling = Some(limits.max_output_tokens).filter(|ceiling| (1..u64::MAX).contains(ceiling));
+    let mut asked: Option<u64> = None;
+    for key in OUTPUT_CAP_KEYS.into_iter().chain([field]) {
+        if let Some(limit) = body.remove(key).as_ref().and_then(token_count) {
+            asked = Some(asked.map_or(limit, |seen| seen.min(limit)));
+        }
+    }
+    if let Some(limit) = asked.or(fallback) {
+        body.insert(field.to_owned(), ceiling.map_or(limit, |ceiling| limit.min(ceiling)).into());
+    }
+}
+
+/// Old `token_count`: a limit however the caller wrote the number (`4096`, `4096.0`, `"4096"`); a fraction allows
+/// its whole tokens.
+fn token_count(value: &Value) -> Option<u64> {
+    let number = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    (number.is_finite() && number >= 0.0).then_some(number as u64)
 }
 
 /// The form a reply must have: the request's schema (old `envelope.response_format`), plain text when none.

@@ -254,6 +254,42 @@ mod capabilities {
         (media_type == "audio/wav").then_some("wav")
     }
 
+    /// Old `OutputCap::apply` (`crates/oneiron-server/src/models/output_cap.rs`), in every codec: every spelling of
+    /// the output cap leaves the body and the tightest one asked is written once, as the field the endpoint reads,
+    /// held to the ceiling of the offer's model; a number written as `4096.0` or `"4096"` is read. With none
+    /// asked, the Messages protocol (which must name one) takes its Setting, held to the same ceiling.
+    #[test]
+    fn the_output_cap_is_the_tightest_one_asked_held_to_the_models_ceiling_in_every_codec() {
+        use serde_json::{Value, json};
+        let capped = |ceiling: u64| ModelLimits { max_output_tokens: ceiling, ..ModelLimits::not_stated() };
+        let asking = |params: &[(&str, &str)]| {
+            let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
+            asked.params = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+            asked
+        };
+        let body = |built: crate::forms::WireRequest| serde_json::from_slice::<Value>(&built.body).expect("JSON");
+        // What each codec writes as its cap, and that no other spelling is left in the body.
+        let caps = |asked: &SlotRequest, limits: &ModelLimits| -> [Value; 4] {
+            let chat = body(crate::chat::build_request(asked, limits, false).expect("chat"));
+            let messages = body(crate::messages::build_request(asked, limits, 4096, false).expect("messages"));
+            let gemini = body(crate::gemini::build_request(asked, limits, false).expect("gemini"));
+            let responses = body(crate::responses::build_turn(asked, limits, &crate::responses::ResponsesChain::default(), false, false).expect("responses").request);
+            assert!(chat.get("max_completion_tokens").is_none() && chat.get("max_output_tokens").is_none(), "{chat}");
+            assert!(messages.get("max_completion_tokens").is_none() && messages.get("max_output_tokens").is_none(), "{messages}");
+            assert!(gemini["generationConfig"].get("max_completion_tokens").is_none() && gemini["generationConfig"].get("max_tokens").is_none(), "{gemini}");
+            assert!(responses.get("max_tokens").is_none() && responses.get("max_completion_tokens").is_none(), "{responses}");
+            [chat["max_tokens"].clone(), messages["max_tokens"].clone(), gemini["generationConfig"]["maxOutputTokens"].clone(), responses["max_output_tokens"].clone()]
+        };
+        let three = asking(&[("max_tokens", "9000"), ("max_completion_tokens", "\"300\""), ("max_output_tokens", "500.0")]);
+        assert_eq!(caps(&three, &ModelLimits::not_stated()), [json!(300), json!(300), json!(300), json!(300)], "the tightest of the three spellings");
+        assert_eq!(caps(&three, &capped(200)), [json!(200), json!(200), json!(200), json!(200)], "above the ceiling: the ceiling");
+        assert_eq!(caps(&asking(&[("max_output_tokens", "9000")]), &capped(8192)), [json!(8192), json!(8192), json!(8192), json!(8192)]);
+        assert_eq!(caps(&asking(&[("max_output_tokens", "100")]), &capped(8192)), [json!(100), json!(100), json!(100), json!(100)], "below the ceiling: as asked");
+        // None asked: only the Messages protocol names one, its Setting held to the ceiling.
+        assert_eq!(caps(&asking(&[]), &ModelLimits::not_stated()), [Value::Null, json!(4096), Value::Null, Value::Null]);
+        assert_eq!(caps(&asking(&[]), &capped(1024)), [Value::Null, json!(1024), Value::Null, Value::Null]);
+    }
+
     #[test]
     fn a_request_asks_each_capability_its_parts_need_and_not_stated_limits_admit_all() {
         let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://images.example.com/1.png".into() } };
