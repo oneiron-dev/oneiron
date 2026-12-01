@@ -1,12 +1,12 @@
 # pack-typed-judgments (pack `judge`): notes after the mend run of the second reading
 
-- Lines of Rust: 2,359 of code (src without `src/tests.rs`), 942 of tests; against 7,808 old lines of the pieces it
+- Lines of Rust: 2,359 of code (src without `src/tests.rs`), 1,057 of tests; against 7,808 old lines of the pieces it
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
-  arithmetic). 3,854 old lines are dropped. The mend run added 77 lines of code and 339 of tests.
+  arithmetic). 3,854 old lines are dropped. The mend run added 77 lines of code and 454 of tests.
 - Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, a shared machine at a load of about 50 to
   80, two measurements): check after a one-line edit 0.46 to 0.57 s, workspace check 0.66 to 0.70 s, tests 1.96 to
   2.66 s (build and run); `test_change.py`:
-  41 tests, 0 failed, 0 ignored.
+  42 tests, 41 passed, 1 failed (the one kept red for JUDGE-N1), 0 ignored.
 - Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15), on the
   label rows of `standing-questions`, or on need JUDGE-N1 (a body is shown no row of another pack's plain table). The
   pure rules behind each are proved as values.
@@ -14,6 +14,10 @@
   and tick; the second reader; the erase) need a fit row that exists, and through the Gate the job is shown no label
   row yet: NOT PASSED, need JUDGE-N1 and the pack `standing-questions`. No test of them stays that holds on an empty
   vault. The fit on rows that exist is proved as values (`tests::on_rows`).
+- ONE TEST IS RED ON PURPOSE, kept on the lead's word:
+  `the_fit_job_reads_the_label_rows_another_pack_keeps_and_writes_their_fit_at_their_place` (through the host, with
+  a fixture pack that declares `standq.label` and stores 60 label rows). It shows that the fit job is given none of
+  them (JUDGE-N1) and turns green, unchanged, when the core gives a body another pack's plain-table rows.
 
 ## The gate (brief section 6)
 
