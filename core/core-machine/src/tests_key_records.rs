@@ -85,6 +85,11 @@ fn r3_a_key_record_is_refused_for_a_wrong_signature_another_vault_recipient_purp
     assert_eq!(word(w.fold(&zero, PLAIN)), words::KEY_GENERATION_NOT_HIGHER);
     let unknown = w.sign_next(&owner, key_activation_draft(stated(&w, escrow(), THIRD_PART, 7, b"never published").id()));
     assert_eq!(word(w.fold(&unknown, PLAIN)), words::UNKNOWN_KEY_RECORD);
+    // An act of another vault moves no record of this one.
+    let here = std::mem::replace(&mut w.vault, VaultId::of(&[b"another vault"]));
+    let from_elsewhere = w.sign_next(&owner, key_activation_draft(first.id()));
+    w.vault = here;
+    assert_eq!(word(w.fold(&from_elsewhere, PLAIN)), words::KEY_RECORD_OTHER_VAULT);
     // Active, the record is chosen for its own recipient, purpose and algorithm and for no other.
     let active = w.sign_next(&owner, key_activation_draft(first.id()));
     w.fold(&active, PLAIN).unwrap();
@@ -327,6 +332,26 @@ fn two_machines_fold_the_same_acts_in_every_order_to_the_same_records() {
     assert_eq!(part.chosen_key(&escrow(), &kept(), THIRD_PART), None);
     assert_eq!(part.key_record(&two.id()).unwrap().state, KeyRecordState::OpeningOnly);
     assert_eq!(part.key_record(&one.id()).unwrap().state, KeyRecordState::OpeningOnly);
+
+    // Two staged generations made active apart: the higher one is active whichever arrives first,
+    // the lower one only opens (something may be sealed to it) and is retired like any other.
+    let (four, five) = (stated(&w, escrow(), ALGORITHM_X25519, 4, b"key four"), stated(&w, escrow(), ALGORITHM_X25519, 5, b"key five"));
+    for draft in [key_record_draft(&four), key_record_draft(&five)] {
+        let a = w.sign_next(&owner, draft);
+        w.fold(&a, PLAIN).unwrap();
+    }
+    let base = w.head.unwrap();
+    let open_four = w.sign(&owner, key_activation_draft(four.id()), vec![base], 40);
+    let open_five = w.sign(&second, key_activation_draft(five.id()), vec![base], 40);
+    let retire_four = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id(), open_five.id()], 41);
+    let too_early = w.sign(&owner, key_retirement_draft(four.id()), vec![open_four.id()], 41);
+    let back_to_four = w.sign(&owner, key_activation_draft(four.id()), vec![open_five.id()], 41);
+    let (part, refused) = fold_in_every_order(&w, &[&open_four, &open_five, &retire_four, &too_early, &back_to_four]);
+    assert_eq!(refused, BTreeSet::from([3, 4]), "an act that saw generation 4 active alone does not retire it, and one that saw 5 active does not bring 4 in");
+    assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::Retired);
+    assert_eq!(part.chosen_key(&escrow(), &kept(), ALGORITHM_X25519).map(|r| r.id), Some(five.id()));
+    let (part, _) = fold_in_every_order(&w, &[&open_four, &open_five]);
+    assert_eq!(part.key_record(&four.id()).unwrap().state, KeyRecordState::OpeningOnly);
 
     // A machine that states two receiving keys apart: two records of generation 1, in either order.
     let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);

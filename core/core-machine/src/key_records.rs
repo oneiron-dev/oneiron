@@ -179,8 +179,9 @@ pub struct KeyRecordRef {
 }
 
 /// The states of a key record. `NotPublished` is "no record": the state before the act that
-/// publishes it; a record read from the part is never in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// publishes it; a record read from the part is never in it. A state is derived from the acts
+/// taken in and stored nowhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRecordState {
     NotPublished,
     /// Published and never chosen by a sender.
@@ -472,11 +473,13 @@ pub(crate) fn published(p: &mut MachinePart, act: &Seen<'_>, x: KeyStated, h: &H
     })
 }
 
-/// The slot and the stated record an act names, with the state the act saw it in.
+/// The slot and the stated record an act names, with the states the act saw in that slot. Refused
+/// when the act did not see the record published, or is of another vault than the record.
 fn named(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>, record: &KeyRecordId) -> Result<(Slot, KeyStated, BTreeMap<KeyRecordId, KeyRecordState>), Refusal> {
     let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
     let found = p.key_records.slot_of(record).map(|(slot, facts)| (slot.clone(), facts.published[record].0.clone(), facts.states(&seen)));
     match found {
+        Some(found) if act.vault != Some(found.1.vault) => refuse(words::KEY_RECORD_OTHER_VAULT, "the act names a key record of another vault than its own"),
         Some(found) if found.2.contains_key(record) => Ok(found),
         _ => refuse(words::UNKNOWN_KEY_RECORD, "no such key record among the acts this act saw"),
     }
