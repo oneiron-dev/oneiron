@@ -285,6 +285,9 @@ pub mod words {
     pub const OUTCOME_UNKNOWN: Name = Name::new("run.outcome_unknown");
     /// The batch does not leave the try closed: read coverage is written only at the close.
     pub const NOT_A_CLOSE: Name = Name::new("run.not_a_close");
+    /// A try of this work of a pack landed and asked for a next one, which its kind (not taken again) does not
+    /// allow: the work keeps what that try left, and its kind and key enqueue nothing.
+    pub const NOT_SAFE_TO_REPEAT: Name = Name::new("run.not_safe_to_repeat");
 }
 
 /// Every word a refusal of the Run can end in.
@@ -330,6 +333,7 @@ pub fn words() -> Vec<Name> {
         ANOTHER_KIND,
         OUTCOME_UNKNOWN,
         NOT_A_CLOSE,
+        NOT_SAFE_TO_REPEAT,
     ]
 }
 

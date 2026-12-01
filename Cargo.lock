@@ -2426,6 +2426,67 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "pack-affect"
+version = "0.0.1"
+dependencies = [
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-clipboard"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-correction-record"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-grant-slate"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-lens"
 version = "0.0.1"
 dependencies = [
@@ -2487,6 +2548,68 @@ dependencies = [
  "postcard",
  "proofs-host",
  "serde",
+]
+
+[[package]]
+name = "pack-saved-query"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-span-summary"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-speaker-recognition"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-typed-judgments"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2791,6 +2914,7 @@ dependencies = [
  "core-checkin",
  "core-gate",
  "core-grant",
+ "core-line",
  "core-machine",
  "core-pack",
  "core-pack-api",
