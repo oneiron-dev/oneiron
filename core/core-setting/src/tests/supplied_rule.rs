@@ -52,21 +52,36 @@ fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]) -> Settin
     folded_after(keys, &named_only)
 }
 
-/// As [`folded`], each act written after the acts of its third value as well, named as seen or not.
+/// As [`folded`], each act written after the acts of its third value as well, named as seen or not. The ancestry is
+/// worked out from all the acts, so it is the same in whatever order they are folded.
 fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&str])]) -> SettingPart {
     let proofs = owner_proofs();
     let names_policy = [OwnerGrant { grant: id("grant for the policy"), keys: vec![POLICY] }];
+    let parents: BTreeMap<Id, Vec<Id>> = acts
+        .iter()
+        .map(|(act, _, unnamed)| {
+            let named = SettingActPayload::decode(&act.payload).expect("a test act decodes").writes.into_iter().flat_map(|w| w.seen);
+            (act.id, named.chain(unnamed.iter().map(|s| id(s))).collect())
+        })
+        .collect();
     let mut part = SettingPart::new();
-    let mut before: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-    for (act, by_owner, unnamed) in acts {
-        let named = SettingActPayload::decode(&act.payload).expect("a test act decodes").writes.into_iter().flat_map(|w| w.seen);
-        let parents: Vec<Id> = named.chain(unnamed.iter().map(|s| id(s))).collect();
-        let ancestors: BTreeSet<Id> = parents.iter().flat_map(|p| before.get(p).into_iter().flatten().copied().chain([*p])).collect();
+    for (act, by_owner, _) in acts {
+        let (mut ancestors, mut todo) = (BTreeSet::new(), vec![act.id]);
+        while let Some(next) = todo.pop() {
+            todo.extend(parents.get(&next).into_iter().flatten().filter(|p| ancestors.insert(**p)));
+        }
         let handed = SettingHanded { keys, proofs: &proofs, signer_is_owner: *by_owner, owner_grants: &names_policy, ancestors: &ancestors, rows: &BTreeMap::new() };
         SettingFold.fold_act(&mut part, act, &handed).expect("the fold holds the act");
-        before.insert(act.id, ancestors);
     }
     part
+}
+
+/// Every order of `n` things.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![Vec::new()];
+    }
+    orders(n - 1).into_iter().flat_map(|o| (0..n).map(move |at| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
 }
 
 fn policy_read(part: &SettingPart, keys: &KeyTable) -> (SlotRead, SlotStanding) {
@@ -356,4 +371,33 @@ fn an_act_that_arrives_after_the_acts_that_saw_it_is_held_and_they_count_as_in_t
     // One act that waited: the slot goes from empty to settled at its value.
     let one = folded(&keys, &[(&three, false), (&owners, true)]);
     assert_eq!(policy_read(&one, &keys), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+}
+
+/// The promise (SG-1) of the two rules above, in every order of arrival and not only in two: the fold holds every act
+/// and the slot reads the same, whichever act arrives first; and in every order the Gate folds in (each act after the
+/// acts it was written after) the part is the same to the byte. One set ends with an act that saw the Owner's act and
+/// the overruled one; the other has the Owner's act beside two acts under Grants that fork each other.
+#[test]
+fn a_checked_slot_reads_the_same_in_every_order_of_arrival() {
+    let keys = policy_table();
+    let (first, nine, eight) = (level("first", 7, &[]), level("nine", 9, &["first"]), level("eight", 8, &["first"]));
+    let (both, six) = (level("both", 10, &["nine", "eight"]), level("six", 6, &["first"]));
+    let ends_at_ten = [(&first, true), (&nine, true), (&eight, false), (&both, false)];
+    let owner_beside_two = [(&first, true), (&nine, false), (&eight, false), (&six, true)];
+    let named = |act: &core_rows::act::ActParts| SettingActPayload::decode(&act.payload).unwrap().writes.into_iter().flat_map(|w| w.seen).collect::<Vec<Id>>();
+    for (acts, level) in [(ends_at_ten, 10), (owner_beside_two, 6)] {
+        let in_order = folded(&keys, &acts);
+        assert_eq!(policy_read(&in_order, &keys), (SlotRead::Value(Value::Int(level)), SlotStanding::Settled));
+        let mut parents_first = 0;
+        for order in orders(acts.len()) {
+            let arrived: Vec<_> = order.iter().map(|at| acts[*at]).collect();
+            let part = folded(&keys, &arrived);
+            assert_eq!(policy_read(&part, &keys), policy_read(&in_order, &keys), "the order {order:?}");
+            if arrived.iter().enumerate().all(|(n, (act, _))| named(act).iter().all(|s| arrived[..n].iter().any(|(a, _)| a.id == *s))) {
+                assert_eq!(part, in_order, "the order {order:?}");
+                parents_first += 1;
+            }
+        }
+        assert!(parents_first > 1, "more than one order of the Gate's was folded");
+    }
 }
