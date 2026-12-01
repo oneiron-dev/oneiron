@@ -36,7 +36,7 @@
 //! the fixed `CallAnswer` has no variant for it); a due job enters [`run`] as `Origin::Job`, its
 //! verb the job's own name, its actor the pack under its own Grant.
 
-mod arming;
+pub(crate) mod arming;
 mod hands;
 pub(crate) mod heard;
 mod held;
@@ -834,19 +834,23 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
         return Ok(());
     }
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
+    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
-/// The key a `setting.set` or a `setting.clear` changes, read from the act's arguments; another
-/// verb changes none.
+/// The key a `setting.set` or a `setting.clear` changes, at a place or at a row (`setting.set_at_row`,
+/// `setting.clear_at_row`), read from the act's arguments; another verb changes none.
 fn setting_key_changed(judged: &Judged) -> Option<Name> {
-    use crate::core_body::part_a::setting::{CLEAR, SET, Slot, SlotValue};
+    use crate::core_body::part_a::setting::{CLEAR, CLEAR_AT_ROW, RowSlot, RowSlotValue, SET, SET_AT_ROW, Slot, SlotValue};
     let args = &judged.input.args;
     if judged.verb.name == SET {
         postcard::from_bytes::<SlotValue>(args).ok().map(|a| a.key)
     } else if judged.verb.name == CLEAR {
         postcard::from_bytes::<Slot>(args).ok().map(|a| a.key)
+    } else if judged.verb.name == SET_AT_ROW {
+        postcard::from_bytes::<RowSlotValue>(args).ok().map(|a| a.at.key)
+    } else if judged.verb.name == CLEAR_AT_ROW {
+        postcard::from_bytes::<RowSlot>(args).ok().map(|a| a.key)
     } else {
         None
     }
@@ -867,7 +871,7 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
         let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer };
+        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
@@ -1134,7 +1138,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
+            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
@@ -1176,7 +1180,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries_owner_grade(), f.for_whom, judged.input.place, times, dropped, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
@@ -1262,7 +1266,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     // The check reads the store too (join C): the kind of a row that is already there, so that a
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
     let seen = gate.store.snapshot();
-    if let Err(r) = commit::check_side_rows_over(&seen, &judged.owner, &judged.verb, &out.batch, &gate.tables) {
+    if let Err(r) = commit::check_side_rows_over(&seen, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     if !judged.verb.is_write() && !out.outside.is_empty() {
@@ -1296,7 +1300,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
-    let armed = match arming::batch_of(gate, &judged.view(&read), &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
+    // What is armed about a row this commit takes away is disarmed by the commit door (`arming::disarmed_with`).
+    let armed = match arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };

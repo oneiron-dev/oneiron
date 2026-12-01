@@ -118,8 +118,8 @@ pub(super) fn attachment(body: &MailBody, cx: &ActContext, view: &dyn View, core
     let (account, service_id) = view
         .scan(&kinds::TABLE_MESSAGE_STATE, b"")
         .into_iter()
-        .filter(|(key, row)| key.get(33) == Some(&b'p') && row.read::<MessageStateRow>().is_some_and(|state| state.record == args.message && state.state == CopyState::Present))
-        .find_map(|(key, _)| Some((Id::from_stored(&key[..33])?, String::from_utf8(key[34..].to_vec()).ok()?)))
+        .filter(|(key, row)| key.get(33..35) == Some(b"/p".as_slice()) && row.read::<MessageStateRow>().is_some_and(|state| state.record == args.message && state.state == CopyState::Present))
+        .find_map(|(key, _)| Some((Id::from_stored(&key[..33])?, String::from_utf8(key[35..].to_vec()).ok()?)))
         .ok_or_else(none)?;
     let (_, account_row) = account_row(cx, view, account)?;
     // Opened only from a connected account whose login opens the account's own mailbox now: the profile is read

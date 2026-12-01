@@ -31,7 +31,7 @@ pub(super) fn run(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn 
         }
         landing.land(&[b"archive", args.archive.as_bytes(), &at.to_be_bytes()], None, &format!("{}:{at}", args.archive), &message.raw, Source::Imported, None)?;
     }
-    let key = RowKey::new(kinds::TABLE_IMPORT, [&args.account.to_stored()[..], args.archive.as_bytes()].concat());
+    let key = RowKey::new(kinds::TABLE_IMPORT, [&args.account.to_stored()[..], b"/", args.archive.as_bytes()].concat());
     let stored = view.get(&key);
     let before: ImportRow = stored.as_ref().and_then(|row| row.read()).unwrap_or_default();
     let row = ImportRow { next: before.next.max(reader.resume_offset()), landed: before.landed + u64::from(landing.out.landed) };

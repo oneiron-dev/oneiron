@@ -563,6 +563,13 @@ impl TablesBuilder {
                 let why = format!("the setting key {} of the pack {owner} takes a value at a row of the kind {kind}, which that pack does not declare", key.name);
                 return Err(Refusal::new(words::UNKNOWN_REFERENCE, why));
             }
+            // A value at a pack's row is never signed: it is kept on the machine it was set on and leaves with its
+            // row. So the key says `sync: install`, at every place it admits; and the core's own keys name no rows,
+            // since the rows of the core's notions travel as signed acts.
+            if !key.row_kinds.is_empty() && (key.sync != core_decls::setting::Sync::Install || owner == &crate::CORE) {
+                let why = format!("the setting key {} of {owner} takes a value at a row: such a key is declared `sync: install` (its values stay on the machine they were set on), and by a pack, for kinds of its own", key.name);
+                return Err(Refusal::new(words::KEY_AT_ROW_UNFIT, why));
+            }
         }
         Ok(())
     }

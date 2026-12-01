@@ -58,6 +58,8 @@ pub mod words {
     pub const NO_SETTLE_ENTRY: Name = Name::new("pack.no_settle_entry");
     /// A port call answered in another of its three ways than the body read it as.
     pub const PORT_ANSWERED_OTHERWISE: Name = Name::new("pack.port_answered_otherwise");
+    /// The core a body was handed reads no Setting at a row (a stand-in of a test; the Gate reads it).
+    pub const NO_SETTING_AT_ROW: Name = Name::new("pack.no_setting_at_row");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW];
 }

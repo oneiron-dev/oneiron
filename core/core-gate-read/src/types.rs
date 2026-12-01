@@ -134,6 +134,9 @@ pub struct CoreFacts<'a> {
     pub times: Times,
     /// The public key the Gate will sign this act's drafts with, if it holds one for the actor.
     pub signer: Option<core_secret::PublicKey>,
+    /// The large bytes a row uses at the act's moment, as hashes (the Store's `blobs_of_row`): for the statement of
+    /// an erase, which names what goes. It reads no byte.
+    pub large_bytes_of: &'a dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>,
 }
 
 /// The body of one of the core's own verbs.

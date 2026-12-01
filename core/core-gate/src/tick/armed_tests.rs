@@ -115,6 +115,10 @@ impl CompiledBody for TimerBody {
             (_, "their loot") => Answer::default().arming(RING, RowKey::new(LOOT, b"gold".to_vec()), Moment(due_at)),
             (_, "a job of the core") => answer(put(&what)).arming(Name::new("checkin.rung"), item(&what), Moment(due_at)),
             (_, "a job at the vault's level") => answer(put(&what)).arming(SWEEP, item(&what), Moment(due_at)),
+            // Armed for a row of the pack's own that stands at another place than the act's: the act only reads it.
+            (_, "tea elsewhere") => Answer::default().arming(RING, item("tea"), Moment(due_at)),
+            // The item "jam" is kept again, and nothing is armed.
+            (_, "jam again") => answer(put("jam")),
             // The item is kept and the job armed for it, in one answer.
             _ => answer(put(&what)).arming(RING, item(&what), Moment(due_at)),
         })
@@ -235,7 +239,7 @@ fn g81_armed_twice_is_one_row_with_the_later_arming_and_a_past_due_time_fires_la
 }
 
 /// Disarmed, it never runs; a disarm of what is not armed is no fault. The delete of the row it is about ends an
-/// arming with no firing.
+/// arming with no firing, in the delete's own commit: a row put again at the key is not fired for.
 #[test]
 fn g81_a_disarmed_job_never_runs_and_the_delete_of_its_row_ends_the_arming() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -248,11 +252,33 @@ fn g81_a_disarmed_job_never_runs_and_the_delete_of_its_row_ends_the_arming() {
 
     done(set(&mut gate, "set jam", &SET, "jam", 6_000, 3_000));
     done(set(&mut gate, "drop jam", &DROP, "jam", 0, 3_100));
-    assert_eq!(armed(&gate), [6_000], "the arming stands until its time");
+    assert!(armed(&gate).is_empty(), "the arming ends in the commit that deletes its row");
+    // A new row put at the same key before the due time is another row: the old arming does not fire for it.
+    done(set(&mut gate, "jam again", &SET, "jam again", 0, 3_200));
     for ms in [5_000, 6_000, 6_100, 90_000] {
         quiet_tick(&mut gate, ms);
     }
-    assert!(rang(&gate).is_empty() && armed(&gate).is_empty(), "neither ran, and the arming for the deleted row is gone");
+    assert!(rang(&gate).is_empty() && armed(&gate).is_empty(), "neither ran, and nothing fired for the row put again");
+}
+
+/// The erase of the row an arming is about ends the arming in the erase's own commit: from then on no due row
+/// holds the erased row's key, which a due row keeps in clear until it goes.
+#[test]
+fn g81_the_erase_of_a_row_ends_its_arming_and_no_due_row_keeps_its_key() {
+    use crate::core_body::part_b::checkin::AnswerArgs;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    done(set(&mut gate, "set", &SET, "a name to forget", 50_000, 2_000));
+    let due_rows_hold_the_key = |gate: &Gate| gate.store.snapshot().scan(&core_schedule::TABLE_DUE, b"").iter().any(|(_, row)| crate::g1::kept::holds(&row.body, b"a name to forget"));
+    assert!(armed(&gate) == [50_000] && due_rows_hold_the_key(&gate), "armed, and the due row names its row");
+    let crate::types::CallAnswer::Held { receipt, .. } = call(&mut gate, "erase", "memory.erase", &item("a name to forget"), home(), at(3_000)) else { panic!("an erase waits for the Owner's own confirm") };
+    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(receipt.call)).expect("the held erase is a row");
+    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
+    done(call(&mut gate, "go erase", "checkin.answer", &go, vault_place(), at(3_100)));
+    gate.tick(at(3_200), TickBudget::default());
+    assert!(armed(&gate).is_empty() && !due_rows_hold_the_key(&gate), "the erase's commit ended the arming, long before its due time");
+    quiet_tick(&mut gate, 50_000);
+    assert!(rang(&gate).is_empty(), "and nothing fired");
 }
 
 /// "With the back-off a job already has": a firing whose entry fails is tried again after the job's back-off, for
@@ -291,6 +317,10 @@ fn g81_a_job_of_another_pack_and_a_row_the_act_may_not_write_to_are_refused() {
     assert_eq!(word(set(&mut gate, "a row that does not stand", &SET, "a ghost", 5_000, 2_300)), crate::call::words::ARM_REFUSED);
     done(set(&mut gate, "set tea", &SET, "tea", 50_000, 2_400));
     assert_eq!(word(set(&mut gate, "from a read", &LOOK, "tea", 5_000, 2_500)), crate::call::words::ARM_REFUSED);
+    // The Owner reads every world: at another place the view gives the item, and the act may not write to its place.
+    let elsewhere = Place::whole_world(Id::of(Purpose::new("test.gate.armed"), &[b"another world"]));
+    let outside = refused(call(&mut gate, "a row at another place", SET.as_str(), &("tea elsewhere".to_string(), 5_000u64), elsewhere, at(2_600)));
+    assert!(outside.word == crate::call::words::ARM_REFUSED && outside.why.contains("outside the place of the act"), "a row the act reads at a place it is not made at: {outside}");
     assert_eq!(armed(&gate), [50_000], "only the arming the pack may make stands, with its own due time");
 }
 

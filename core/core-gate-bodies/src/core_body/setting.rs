@@ -3,10 +3,16 @@
 //!
 //! A set or a clear of a `sync: vault` key in a rooted vault is a signed act: the body answers with
 //! an `ActDraft` of Setting's kind (`setting.set`) naming the heads of the slot it saw, and the Gate
-//! signs it, folds it (`core_setting::fold_act`) and writes the rows of the fold (`projection`) in
+//! signs it, folds it (`core_setting::SettingFold`) and writes the rows of the fold (`projection`) in
 //! the act's commit. With no root, and for a `sync: install` key, it is a row. Either way the output
 //! carries Setting's classification of the change (tightens or loosens, and whose row it is), so the
 //! Gate can ask before an agent's loosening (ARCH-0086 1.5).
+//!
+//! A value at a row of a pack's own kind (need G80): `setting.read_at_row`, `setting.set_at_row` and
+//! `setting.clear_at_row` name the key, the kind and the row. The row is fetched within the caller's reach, Setting
+//! makes the place and the slot (`core_setting::slot_at_row`), and the write is a stored row of this machine in every
+//! vault, rooted or not: a pack's row has no making, so nothing at it is signed, and its values leave in the commit
+//! by which the row leaves (the commit door's `values_leaving`).
 //!
 //! The mark of a Setting (design chapter 2, "Unsafe switches and the list of changes", where a switch reads "a risky
 //! Setting"): before a set or a clear, on the row's path and on the signed act's, Setting judges who may change the key
@@ -23,6 +29,7 @@ use core_checkin::classes;
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
+#[cfg(test)]
 use core_rows::scope::Axis;
 #[cfg(test)]
 use core_scope::ParentChain;
@@ -46,6 +53,10 @@ pub const SET: Name = Name::new("setting.set");
 pub const CLEAR: Name = Name::new("setting.clear");
 /// The Owner's move of a key's mark, risky or normal. The move is a row of `setting.mark`: an entry in the list of changes.
 pub const MOVE_MARK: Name = Name::new("setting.move_mark");
+/// The three verbs for a value at one row of a pack's own kind (need G80).
+pub const READ_AT_ROW: Name = Name::new("setting.read_at_row");
+pub const SET_AT_ROW: Name = Name::new("setting.set_at_row");
+pub const CLEAR_AT_ROW: Name = Name::new("setting.clear_at_row");
 
 const F_KEY: Name = Name::new("setting.key");
 const F_NOTHING: Name = Name::new("setting.nothing");
@@ -58,6 +69,8 @@ const F_SLOT: Name = Name::new("setting.slot");
 const F_CHANGE: Name = Name::new("setting.change");
 const F_MARK_MOVE: Name = Name::new("setting.mark_move");
 const F_MARK: Name = Name::new("setting.mark");
+const F_ROW_SLOT: Name = Name::new("setting.row_slot");
+const F_ROW_SLOT_VALUE: Name = Name::new("setting.row_slot_value");
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
@@ -68,6 +81,9 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: set_decl(), run: set },
         CoreVerb { decl: clear_decl(), run: clear },
         CoreVerb { decl: move_mark_decl(), run: move_mark },
+        CoreVerb { decl: read_at_row_decl(), run: read_at_row },
+        CoreVerb { decl: set_at_row_decl(), run: set_at_row },
+        CoreVerb { decl: clear_at_row_decl(), run: clear_at_row },
     ]
 }
 
@@ -97,6 +113,17 @@ fn move_mark_decl() -> VerbDecl {
     VerbDecl::write(MOVE_MARK, F_MARK_MOVE, F_MARK, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: MOVE_MARK }, &[EFFECT_VALUE])
 }
 
+fn read_at_row_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(READ_AT_ROW, F_ROW_SLOT, F_IN_FORCE) }
+}
+/// A set and a clear at a row are changes of a value under the one power to set, as [`clear_decl`] says.
+fn set_at_row_decl() -> VerbDecl {
+    VerbDecl { power: SET, ..VerbDecl::write(SET_AT_ROW, F_ROW_SLOT_VALUE, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_AT_ROW }, &[EFFECT_VALUE]) }
+}
+fn clear_at_row_decl() -> VerbDecl {
+    VerbDecl { power: SET, ..VerbDecl::write(CLEAR_AT_ROW, F_ROW_SLOT, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_AT_ROW }, &[EFFECT_VALUE]) }
+}
+
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing;
@@ -112,6 +139,23 @@ pub struct SlotValue {
 pub struct Slot {
     pub key: Name,
     pub place: SettingPlace,
+}
+
+/// The input of `setting.read_at_row` and `setting.clear_at_row`: a key, and the row of a kind the key names; with
+/// `person`, that person's own value at the row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowSlot {
+    pub key: Name,
+    pub kind: Name,
+    pub row: RowKey,
+    pub person: Option<core_base::fingerprint::Id>,
+}
+
+/// The input of `setting.set_at_row`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowSlotValue {
+    pub at: RowSlot,
+    pub value: Value,
 }
 
 /// The input of `setting.read_item`: a key of a family and the item (a line) whose value is read.
@@ -151,26 +195,31 @@ pub(crate) fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -
     Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine), item: None, row: None })
 }
 
-/// The slot a change writes must be the act's own: the vault's slot at a whole world, a project's
-/// at that project, a person's for the actor or the one the act is for, a machine's on that machine.
+/// The slot a change writes must be the act's own: Setting's one rule (`core_setting::slot_fits`), asked with what
+/// the Gate proved of the act and the row it names, when it names one.
 // TRIAL[verbs-a-16]: a Setting's place (vault, project, person, machine) is no `core_rows::scope::Place` (setting-2), so `PlaceFrom` cannot read it; the act is made at the call's place and the body checks the slot belongs to it.
-fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace) -> Result<(), Refusal> {
-    let p = &cx.place;
-    let fits = match place {
-        SettingPlace::Vault => p.facet == Axis::Whole && p.relationship == Axis::Whole && p.project == Axis::Whole,
-        SettingPlace::Project(id) => p.project == Axis::One(*id),
-        SettingPlace::Person(id) => *id == cx.actor.id || *id == cx.for_whom.id,
-        SettingPlace::Machine(id) => *id == facts.machine,
-        // TRIAL[join-setting-item]: an item's row (a line's) sits at the level of the whole vault; until the family's own verbs judge whose item it is, it is the vault's slot.
-        SettingPlace::Item(_) => p.facet == Axis::Whole && p.relationship == Axis::Whole && p.project == Axis::Whole,
-        // TRIAL[cw2-s1-setting-1]: a value at a pack's row (need G80) is not yet named by this verb; until the join reads the row and makes its place (`core_setting::row_place`), such a slot fits no act.
-        SettingPlace::Row(_) | SettingPlace::PersonAtRow { .. } => false,
-    };
-    if fits {
+fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace, row: Option<&core_setting::RowPlace>) -> Result<(), Refusal> {
+    let act = core_setting::ActAt { place: &cx.place, actor: cx.actor.id, for_whom: cx.for_whom.id, machine: facts.machine, row };
+    if core_setting::slot_fits(&act, place) {
         Ok(())
     } else {
         Err(Refusal::new(words::OUTSIDE_THE_PLACE, "the slot named is not one of the place the act was made at"))
     }
+}
+
+/// The place and the slot a verb at a row names. A body of the core is handed the whole view, so the row is fetched
+/// as THE CALLER IS SHOWN IT: within the caller's reach for the verb's power, and given by Memory's own read rule
+/// (a row of Memory's content by the caller's scope: its place, band, sources and marks; a row of a plain table by
+/// the reader rule its kind declares). A row the caller is not shown is, for Setting, not there, and the refusal is
+/// the one word for all of it (`setting.no_row_there`): it tells nothing of a row that is sealed, archived or
+/// beyond reach. A pack's row has no making: Setting is handed none.
+fn row_slot(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, at: &RowSlot) -> Result<(core_setting::RowPlace, SettingPlace), Refusal> {
+    let shown = |row: &core_rows::store::Row| match at.row.table.is_under(&core_rows::memory::MEMORY) {
+        true => core_memory::read_row(view, &cx.scope, &at.row).is_some(),
+        false => facts.tables.kinds.get(&row.kind).is_some_and(|kind| core_memory::plain_row_shown_to(view, kind, &at.row, row, [&cx.scope])),
+    };
+    let held = crate::core_body::within_reach(cx, view, facts, power).get(&at.row).filter(shown);
+    core_setting::slot_at_row(&facts.tables.keys, &at.key, &at.kind, &at.row, held.as_ref(), None, at.person)
 }
 
 /// The proved actor as Setting's `Actor`.
@@ -311,9 +360,10 @@ fn item_exists(view: &dyn View, key: &Name, place: &SettingPlace) -> Result<(), 
     Err(Refusal::new(core_line::words::NO_SUCH_LINE, format!("the setting key {key} is set at a line, and no line of that id is here")))
 }
 
-/// A set (`value: Some`) or a clear (`None`) of one slot.
-fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>) -> Result<CoreAnswer, Refusal> {
-    slot_fits(cx, facts, &place)?;
+/// A set (`value: Some`) or a clear (`None`) of one slot. `row`: the row the act names, for a slot at a row; such a
+/// change is a stored row of this machine in every vault and is never signed.
+fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>, row: Option<&core_setting::RowPlace>) -> Result<CoreAnswer, Refusal> {
+    slot_fits(cx, facts, &place, row)?;
     let keys = &facts.tables.keys;
     // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
     let class = core_setting::classify_change(view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
@@ -329,7 +379,7 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
     let signer = if actor_is_owner(cx, facts) { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-    let folded = facts.folded.rooted.then_some(&facts.folded.setting);
+    let folded = facts.folded.rooted.then_some(&facts.folded.setting).filter(|_| row.is_none());
     let row_write = match &value {
         Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer, folded)?,
         None => core_setting::clear_as(view, keys, &key, place, signer, folded)?,
@@ -346,7 +396,7 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     };
     let listed = |batch: Batch| core_setting::record_change(view, keys, batch, &key, core_setting::value_change(view, keys, &key, place, value.as_ref())?, under);
     // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
-    let signed = facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
+    let signed = row.is_none() && facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
     let out = Change { direction: class.direction, relation: class.relation, signed };
     if !signed {
         return Ok(answer(&out, listed(relied_on.and(row_write))?));
@@ -372,9 +422,15 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
 /// is "a security control switched off"; a tightening and a normal key's change reach nothing. The
 /// Gate asks it through [`crate::core_body::reaches`].
 pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
-    let (key, place, value) = match *verb == SET {
-        true => args::<SlotValue>(&set_decl(), cx, input).map(|a| (a.key, a.place, Some(a.value)))?,
-        false => args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?,
+    let at_row = |at: RowSlot, value: Option<Value>| row_slot(cx, view, facts, SET, &at).map(|(_, slot)| (at.key, slot, value));
+    let (key, place, value) = if *verb == SET {
+        args::<SlotValue>(&set_decl(), cx, input).map(|a| (a.key, a.place, Some(a.value)))?
+    } else if *verb == SET_AT_ROW {
+        args::<RowSlotValue>(&set_at_row_decl(), cx, input).and_then(|a| at_row(a.at, Some(a.value)))?
+    } else if *verb == CLEAR_AT_ROW {
+        args::<RowSlot>(&clear_at_row_decl(), cx, input).and_then(|a| at_row(a, None))?
+    } else {
+        args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?
     };
     let class = core_setting::classify_change(view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
     Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
@@ -382,18 +438,41 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
 
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SlotValue = args(&set_decl(), cx, input)?;
-    change(cx, view, facts, a.key, a.place, Some(a.value))
+    change(cx, view, facts, a.key, a.place, Some(a.value), None)
 }
 
 fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: Slot = args(&clear_decl(), cx, input)?;
-    change(cx, view, facts, a.key, a.place, None)
+    change(cx, view, facts, a.key, a.place, None, None)
+}
+
+fn read_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RowSlot = args(&read_at_row_decl(), cx, input)?;
+    let (row, slot) = row_slot(cx, view, facts, powers::READ, &a)?;
+    // A person's own value at a row is read by that person or for them, as a person's value is at every place.
+    if a.person.is_some() {
+        slot_fits(cx, facts, &slot, Some(&row))?;
+    }
+    let chain = crate::core_body::chain_at(view, row.place())?;
+    read_one(view, facts, a.key, &ReadAt { chain, person: a.person, machine: Some(facts.machine), item: None, row: Some(row) })
+}
+
+fn set_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RowSlotValue = args(&set_at_row_decl(), cx, input)?;
+    let (row, slot) = row_slot(cx, view, facts, SET, &a.at)?;
+    change(cx, view, facts, a.at.key, slot, Some(a.value), Some(&row))
+}
+
+fn clear_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
+    let (row, slot) = row_slot(cx, view, facts, SET, &a)?;
+    change(cx, view, facts, a.key, slot, None, Some(&row))
 }
 
 /// The Owner moves a key's mark. Setting's rule refuses everyone else (`setting.mark_needs_owner`), whatever Grant they hold.
 fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
-    slot_fits(cx, facts, &SettingPlace::Vault)?;
+    slot_fits(cx, facts, &SettingPlace::Vault, None)?;
     let keys = &facts.tables.keys;
     let caller = Caller { is_owner: actor_is_owner(cx, facts), owner_grants: &[] };
     // Setting's rule refuses here on both paths; with no root its batch (the mark's row and the entry in the list) is the move.

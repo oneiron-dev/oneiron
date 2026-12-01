@@ -58,6 +58,42 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
     Ok(out)
 }
 
+/// Need G80: the stored values at every row of a keyed kind that leaves this machine's view in this commit, taken
+/// in the same commit (`core_setting::end_values_at_row`): a row of a pack's kind has no making, so a row made again
+/// under the same key is the same place, and its read leans on the old value having left with the old row. Every
+/// path is seen here: a delete of a body's or of the core's, an erase, and a delete that arrived from another
+/// machine. The row's kind is read from the row as it stands before the commit. A row deleted and put again in the
+/// same commit does not leave. Nothing is signed and no power to change a Setting is asked: the values go with their row.
+pub(super) fn values_leaving(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[Op]) -> Batch {
+    if !tables.keys.iter().any(|key| !key.row_kinds.is_empty()) {
+        return Batch::new();
+    }
+    // The last thing this commit does at each key: true for a delete.
+    let mut last: std::collections::BTreeMap<&RowKey, bool> = std::collections::BTreeMap::new();
+    for want in &batch.wants {
+        match want {
+            Want::Put(d) => drop(last.insert(&d.key, false)),
+            Want::Delete(key) => drop(last.insert(key, true)),
+            Want::Owe { .. } => {}
+        }
+    }
+    for op in arrived {
+        match op {
+            Op::Put { key, .. } => drop(last.insert(key, false)),
+            Op::Delete { key } => drop(last.insert(key, true)),
+            _ => {}
+        }
+    }
+    let mut out = Batch::new();
+    for (row, _) in last.into_iter().filter(|(_, leaves)| *leaves) {
+        let Some(held) = view.get(row) else { continue };
+        if tables.keys.iter().any(|key| key.row_kinds.contains(&held.kind)) {
+            out = out.and(core_setting::end_values_at_row(view, &tables.keys, None, &held.kind, row, None, core_setting::RowLeaves::Removed).0);
+        }
+    }
+    out
+}
+
 /// The value the hook arms from, or `None` when the change leaves the slot's value as it was.
 // TRIAL[gate-g5-7]: the hook arms every due row of a job from the slot's new value, whatever place the slot is at; Schedule's move takes one value, not the value in force for each due row.
 fn new_value(view: &dyn View, decl: &KeyDecl, key: &RowKey, body: Option<&[u8]>) -> Option<Value> {

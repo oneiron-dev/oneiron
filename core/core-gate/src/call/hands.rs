@@ -245,7 +245,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let view = judged.view(read);
     let cx = judged.context();
     let signer = super::sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer };
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
     let out = (|| match route.step {

@@ -123,6 +123,9 @@ impl Vault {
         done(vault.act(&no_device, Who::Owner, &core_pack::verbs::INSTALL, pack_notes::declaration().encode(), vault_place()));
         // A pack that carries code lands as a candidate; the Owner lifts its hold.
         done(vault.act(&no_device, Who::Owner, &core_pack::verbs::LIFT_HOLD, encode(&pack_notes::PACK), vault_place()));
+        // The bench's own small pack, for a Setting at a row.
+        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::INSTALL, crate::plots::declaration().encode(), vault_place()));
+        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::LIFT_HOLD, encode(&crate::plots::PACK), vault_place()));
         vault
     }
 
@@ -282,8 +285,8 @@ fn open_in(dir: &Path, t: Times) -> Gate {
     let keystore = Keystore::open(&dir.join("keys")).expect("the machine's keystore");
     let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(pack_notes::body());
     OpenArgs::new(StoreAt::Folder(dir.join("vault")), keystore, t)
-        .compiled(vec![pack_notes::declaration()])
-        .bodies(vec![body])
+        .compiled(vec![pack_notes::declaration(), crate::plots::declaration()])
+        .bodies(vec![body, Arc::new(crate::plots::PlotsBody)])
         .start(Start::OwnersKey)
         .first_person("fixture-owner")
         .fresh(Arc::new(SameDraws))

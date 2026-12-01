@@ -139,3 +139,7 @@ Each test below proves the same promise at the door that hands to a port, with a
   handed"); "no record handed" is the case of no state handed. A staged record is one the lookup does not answer,
   so the staged cases of the test became "one part's alone" and "two records of one algorithm" (the reading of
   the second mend, MED on `inventory.rs:190`).
+- core-gate-bodies `core_body::part_a::memory::tests::erase_gives_the_first_commit_and_the_statement`: the output of
+  `memory.erase` is the statement AND the large bytes the reached rows use (`Erased { statement, large_bytes }`, join
+  line B8); the test reads the statement from that form and also holds that the bytes named are those of the rows
+  the erase reaches and no other row's. What it held of the statement, the marks and the report stands.

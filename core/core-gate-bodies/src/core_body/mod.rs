@@ -29,7 +29,7 @@ pub fn reaches(
 ) -> Result<std::collections::BTreeSet<core_base::register::Name>, core_base::register::Refusal> {
     if *verb == part_b::checkin::WRITE_MODE_ROW {
         part_b::checkin::mode_change_reaches(view, input)
-    } else if *verb == part_a::setting::SET || *verb == part_a::setting::CLEAR {
+    } else if [part_a::setting::SET, part_a::setting::CLEAR, part_a::setting::SET_AT_ROW, part_a::setting::CLEAR_AT_ROW].contains(verb) {
         part_a::setting::change_reaches(verb, cx, view, input, facts)
     } else if *verb == part_a::scope::ADD_TO_ROOM || *verb == part_a::scope::ADD_TO_THREAD {
         part_a::scope::add_reaches(verb, cx, input, facts)
@@ -83,7 +83,8 @@ pub(crate) fn within_reach<'a>(
 }
 
 impl WithinReach<'_> {
-    fn covers(&self, place: &core_rows::scope::Place) -> bool {
+    /// True when a row at `place` is within the caller's reach for the verb's power.
+    pub(crate) fn covers(&self, place: &core_rows::scope::Place) -> bool {
         place.is_inside(&self.cx.place) || self.holds(&core_grant::Reach::At(*place), place)
     }
 

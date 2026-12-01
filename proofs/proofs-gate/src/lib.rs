@@ -13,6 +13,7 @@
 //! [`scene`] is the one weave the tests of this crate read: a reader, the rows the reader may read, and the hidden
 //! acts. [`read_verbs`] is the list every test walks: it comes from the declarations.
 
+pub mod plots;
 pub mod scene;
 mod vault;
 

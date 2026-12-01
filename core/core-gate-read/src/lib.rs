@@ -14,6 +14,7 @@ pub mod verbs; // G2: the table of verbs for the bodies this machine has
 
 pub mod judge; // G3: fetching values and judging one call
 pub mod view; // G3: the narrowed view and the list of rows served
+pub mod memory_door; // the door to Memory a pack's body is handed for one act
 
 pub mod fold; // G4: the fold step
 pub mod folded; // G4: the folded state as one value

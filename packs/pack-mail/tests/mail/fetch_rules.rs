@@ -38,7 +38,7 @@ fn copied(messages: &[(&str, &str, &str)]) -> Vault {
 
 /// The state row the vault keeps for the message its service names `id`, as it is stored.
 fn state_of(vault: &mut Vault, id: &str) -> Option<MessageStateRow> {
-    let fence = [&Vault::account().to_stored()[..], b"p", id.as_bytes()].concat();
+    let fence = [&Vault::account().to_stored()[..], b"/p", id.as_bytes()].concat();
     let found = vault.stored_rows().into_iter().find(|(key, _)| key.table == kinds::TABLE_MESSAGE_STATE && key.key == fence).and_then(|(_, row)| row.read());
     vault.reopen();
     found

@@ -13,7 +13,7 @@
 
 use crate::executor::fence_check;
 use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, in_form};
-use crate::tries::{cancel, deleted_if_here, end, enqueue};
+use crate::tries::{cancel, deleted_if_here, end, ended, enqueue};
 use crate::{EndHow, Here, Holder, WorkId, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -117,7 +117,8 @@ pub enum PackTryEnd {
     /// The entry answered "try again after": the try ends failed with [`CAUSE_TRY_AGAIN`], and the index keeps
     /// what it left and the moment before which no next try is made.
     TryAgain { not_before: Moment, left: Vec<u8> },
-    /// The entry answered "give up": the try ends failed with the word, and the work leaves the index.
+    /// The entry answered "give up": the try ends failed with the word, the work is over as a cancelled one is (no
+    /// try follows on any machine), and it leaves the index.
     GaveUp { word: Name },
     /// The entry refused, and nothing of its act landed: the try ends failed with the refusal's word; the index
     /// keeps the work, with nothing left for the next try.
@@ -135,7 +136,14 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
     let keep = |row: &PackWorkRow, batch: Batch| Ok(batch.expect(key.clone(), Expected::Version(stored.version())).put(in_form(key.clone(), KIND_PACK_WORK, stored.place, row)?));
     match how {
         PackTryEnd::Done => Ok(deleted_if_here(view, key, end(view, here, at, holder, EndHow::Done)?)),
-        PackTryEnd::GaveUp { word } => Ok(deleted_if_here(view, key, end(view, here, at, holder, EndHow::Failed { cause: word })?)),
+        PackTryEnd::GaveUp { word } => {
+            // The try's end says the word. The work's row says it is over whatever its kind is tried again on, as
+            // a cancel does: the row travels, and every other machine takes its queued row away on it
+            // ([`pack_work_left_behind`]); the delete of the queued row here does not travel.
+            let mut closing = ended(view, here, at, holder, EndHow::Failed { cause: word })?;
+            closing.work.outcome = closing.work.outcome.max(Some(crate::WorkOutcome::Cancelled));
+            Ok(deleted_if_here(view, key, closing.batch()?))
+        }
         PackTryEnd::TryAgain { not_before, left } => {
             (row.left, row.not_before) = (Some(Bytes(left)), Some(not_before));
             keep(&row, end(view, here, at, holder, EndHow::Failed { cause: CAUSE_TRY_AGAIN })?)
@@ -148,7 +156,7 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
 }
 
 /// The queued row of work that is over here, removed: `None` while the work has no row, is not done and not
-/// cancelled, or has no queued row. On the executor the row leaves with the work's end; on another machine the
+/// cancelled (a work whose entry gave up is over as a cancelled one), or has no queued row. On the executor the row leaves with the work's end; on another machine the
 /// end arrives with the work's row, and this takes the queued row away there.
 pub fn pack_work_left_behind(view: &dyn View, work: WorkId) -> Option<Batch> {
     let over = matches!(crate::rows::read_work(view, work)?.outcome(), Some(crate::WorkOutcome::Done | crate::WorkOutcome::Cancelled));

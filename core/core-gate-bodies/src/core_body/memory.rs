@@ -294,6 +294,15 @@ pub struct EraseReport {
     pub case: core_memory::EraseCase,
 }
 
+/// The output of `memory.erase`: Memory's statement of every row the erase reached on this machine (the asked row
+/// first, then its parts, what was derived from it and the rows its kind declares as erased with it), and the large
+/// bytes those rows used, as hashes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Erased {
+    pub statement: core_memory::EraseStatement,
+    pub large_bytes: Vec<core_rows::store::BlobHash>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redaction {
     pub key: RowKey,
@@ -463,15 +472,37 @@ fn restore(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_
     Ok(answer(&key, batch))
 }
 
-fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey) -> Result<CoreAnswer, Refusal> {
-    let batch = core_memory::delete(view, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;
+/// The delete of one row with what the kinds in force declare as going with it (`KindDecl::erased_with`; need
+/// G85), every row it reaches judged before the batch is answered ([`judge_reach`]).
+fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name) -> Result<CoreAnswer, Refusal> {
+    let (statement, batch) = core_memory::delete_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;
+    judge_reach(cx, view, facts, power, &statement)?;
     Ok(answer(&key, batch))
+}
+
+/// Every row a delete or an erase takes beside the asked one is judged by the test of the asked row, and ONE row
+/// that fails refuses the whole act: its place is within the caller's reach for the verb's power, and for "one's
+/// own" its writer is the actor. Memory's own side rows of a reached row (its lineage, marks and index entries)
+/// are no one's statement and are not asked for a writer. A row this machine no longer holds has neither.
+fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, statement: &core_memory::EraseStatement) -> Result<(), Refusal> {
+    let own = power == powers::DELETE_OWN;
+    let reach = crate::core_body::within_reach(cx, view, facts, power);
+    for reached in statement.reach.iter().filter(|reached| reached.key != statement.asked) {
+        if reached.place.is_some_and(|place| !reach.covers(&place)) {
+            return Err(Refusal::new(super::words::OUTSIDE_THE_PLACE, "a row that goes with the row named sits beyond the caller's reach"));
+        }
+        let a_statement = !reached.key.table.is_under(&core_rows::memory::MEMORY) || core_memory::keys::row_of_side_key(&reached.key).is_none() && !reached.key.table.is_under(&core_memory::index::INDEX_PREFIX);
+        if own && a_statement && reached.writer.is_some_and(|writer| writer != cx.actor.id) {
+            return Err(Refusal::new(super::words::NOT_OWN_ROW, "a row that goes with the row named was written by someone else"));
+        }
+    }
+    Ok(())
 }
 
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
     row_inside(view, cx, &key)?;
-    delete_row(cx, view, facts, key)
+    delete_row(cx, view, facts, key, powers::DELETE)
 }
 
 /// "Delete one's own items" (ARCH-0043 `#delete-own-items`): a row the actor wrote, by the stamp.
@@ -482,11 +513,11 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
     }
-    delete_row(cx, view, facts, key)
+    delete_row(cx, view, facts, key, powers::DELETE_OWN)
 }
 
 /// Memory's erase, TAKEN in one commit (card T11): the mark, the purge, the owed sweep and the
-/// carry are one batch of Memory's. Its output is the erase statement: Memory's half of what the
+/// carry are one batch of Memory's, for the row and for every row the kinds in force declare as erased with it. Its output is the erase statement: Memory's half of what the
 /// erase reaches (Replica's half, who else holds the bytes, is not here). When the row erased is a
 /// person's, the same commit holds Check-in's one batch for that person (CK23) and Scope's line in
 /// every roster that names them (SC5).
@@ -497,8 +528,13 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
     if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
-    let (statement, batch) = core_memory::erase_taken(view, &write_context(cx, facts)?, &key)?;
-    let mut erased = answer(&statement, batch);
+    // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
+    // kinds an erase of a row whose kind is not in it takes what every kind of its table declares.
+    let (statement, batch) = core_memory::erase_taken_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key)?;
+    judge_reach(cx, view, facts, powers::ERASE, &statement)?;
+    // What the erase names beside the rows: the large bytes they use (Memory's closure, asked over the same view).
+    let large_bytes = core_memory::erased_with(view, &facts.tables.kinds, facts.large_bytes_of, &key, core_memory::Walk::Erase(core_memory::DERIVED_ON_ERASE)).large_bytes;
+    let mut erased = answer(&Erased { statement, large_bytes }, batch);
     let person = found.filter(|row| row.kind == core_people::person::KIND_PERSON).and_then(|_| core_base::fingerprint::Id::from_stored(&key.key));
     if let Some(person) = person {
         let (rosters, acts) = super::scope::roster_erasures(view, facts, person, cx.actor.id, cx.at);
@@ -535,7 +571,8 @@ mod tests {
     use super::*;
     use core_memory::shapes::KIND_CLAIM;
     use core_rows::memory::RecordBody;
-    use core_memory::{BeliefState, ClaimBody, EraseStatement, PresenceState, presence};
+    use core_memory::{BeliefState, ClaimBody, PresenceState, presence};
+    use core_rows::store::BlobHash;
     use core_people::PersonKind;
     use core_rows::scope::{Axis, Moment, Place};
 
@@ -706,6 +743,26 @@ mod tests {
         b.call(&DELETE, ana, world(), &key).unwrap();
     }
 
+    /// Join line B7: a person's delete of their own row takes what goes with it, and a row that goes with it
+    /// which someone else wrote refuses the whole delete: nothing of it lands.
+    #[test]
+    fn an_own_delete_that_reaches_a_row_someone_else_wrote_is_refused_whole() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let ben = b.person("ben", PersonKind::Human);
+        let entity = |origin: &[u8]| PutEntityInput { kind: KIND_NOTE, origin: origin.to_vec(), label: "plan".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
+        let claim = |subject: EntityId| StateClaimInput { kind: KIND_CLAIM, subject, predicate: Name::new("memory.trial_lives_in"), value: "porto".into(), holds: Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: Vec::new(), origin: b"a claim".to_vec() };
+        let shared: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &entity(b"shared")).unwrap());
+        let bens: RowKey = output(&b.call(&STATE_CLAIM, ben, world(), &claim(EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"shared"]))).unwrap());
+        assert_eq!(b.call(&DELETE_OWN, ana, world(), &shared).unwrap_err().word, super::super::words::NOT_OWN_ROW, "the claim about it is another person's");
+        assert!(b.view().get(&shared).is_some() && b.view().get(&bens).is_some(), "nothing of the refused delete landed");
+
+        let alone: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &entity(b"alone")).unwrap());
+        let own: RowKey = output(&b.call(&STATE_CLAIM, ana, world(), &claim(EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"alone"]))).unwrap());
+        b.call(&DELETE_OWN, ana, world(), &alone).unwrap();
+        assert!(b.view().get(&alone).is_none() && b.view().get(&own).is_none(), "her own row goes with her own claim about it");
+    }
+
     #[test]
     fn erase_gives_the_first_commit_and_the_statement() {
         let mut b = Bench::new();
@@ -714,8 +771,18 @@ mod tests {
         let mut derived = record_input("summary of secret", Source::Inferred);
         derived.written_from = vec![source.clone()];
         let derived: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &derived).unwrap());
+        // Join line B8: the statement names the large bytes the reached rows use, each once, and no other row's.
+        let (of_the_source, of_the_derived, of_another) = (BlobHash::of(b"a scan"), BlobHash::of(b"a summary's chart"), BlobHash::of(b"another row's"));
+        let other: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("unrelated", Source::Observed)).unwrap());
+        b.uses_large_bytes(&source, of_the_source);
+        b.uses_large_bytes(&derived, of_the_derived);
+        b.uses_large_bytes(&other, of_another);
         let answer = b.call(&ERASE, ana, world(), &source).unwrap();
-        let statement: EraseStatement = output(&answer);
+        let Erased { statement, mut large_bytes } = output(&answer);
+        large_bytes.sort();
+        let mut named = vec![of_the_source, of_the_derived];
+        named.sort();
+        assert_eq!(large_bytes, named, "the large bytes of the rows the erase reaches, and no other row's");
         assert_eq!(statement.asked, source);
         assert!(statement.keys().contains(&derived), "the row derived from it is in the reach");
         // Card T11: the erase is taken in its one commit; nothing is left for a second one.

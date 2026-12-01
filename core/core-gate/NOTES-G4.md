@@ -52,7 +52,7 @@ Builder: Claude Opus 5.5, Sun 29 Nov 2026, wave 3. Copy: `build/w3/g4-fold/core`
 | People | `fold_act(&mut PeoplePart, &SignedAct, &Handed { rooting, power, person_is_owner, person_is_last_owner, signer_is_machine, now })` | the person the act is about and the power the kind needs, by reading People's payloads in the Gate; Grant's `judge_with`, `is_owner`, `would_leave_no_owner`; Machine's `stood_at` |
 | Grant | `fold_act(&mut GrantPart, &SignedAct, &PeoplePart, &Value, &ParentChain, &BTreeSet<ActId>)` | People's part, the role table's value, the chain (empty, gate-g4-7), the act's ancestors |
 | Machine | `fold_act(&mut MachinePart, &SignedAct, &Handed<'_> { rooting, people, grants, ancestry, power, signer_joined })` | the parts by reference, Grant's judgement of `machine.name_agent`, this copy's `joined` |
-| Setting | `fold_act(&mut SettingPart, &SettingAct { id: Id, kind, payload }, &ActProofs { decider, power_live, doubt, kin }, &KeyTable)` | plain parts of the act; the decider and its power from People and Grant; the key table |
+| Setting | `SettingFold` (`core_setting::fold_act` is gone: the fold is a value that takes each act with what the Gate proved of it) | plain parts of the act; the decider and its power from People and Grant; the key table |
 | Secret | `fold_act(&mut SecretPart, ActParts { kind, payload, signer }, &ActFacts { signer: SignerStanding, may_hold })` | plain parts; the signer's standing; the keys of the machines that are in |
 | Replica | `copies::fold_act(&mut CopiesPart, &SignedAct, &BTreeSet<PublicKey>)` | the owner-grade keys of the Owners |
 | Pack | none: `pack.install` has no rule (Pack's notes) | counts for nothing in a rooted vault |
