@@ -534,8 +534,9 @@ struct AnswerHead {
 
 /// The body of a chunked answer (RFC 9112, 7.1), from the bytes after the answer's head. `Ok(None)`: the last
 /// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
-/// chunk's extension and every trailer are read and dropped; a line after the last chunk that is no field is
-/// no trailer, and the bytes are no chunked body. `room` is what the largest answer leaves for the
+/// chunk's extension and every trailer are read and dropped; a size line that holds anything but a size and
+/// extensions as the grammar writes them, and a line after the last chunk that is no field, make the bytes no
+/// chunked body. `room` is what the largest answer leaves for the
 /// coded body: a chunk whose size line says that it ends beyond it is refused at its size line, and the port
 /// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
 /// Nothing is copied before the body is whole.
@@ -545,13 +546,13 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
     loop {
         let Some((size_line, data_at)) = line(at) else { return Ok(None) };
         // The size is the hex digits the line starts with (RFC 9112, 7.1): nothing stands before them, and
-        // only blanks between them and the extension or the line's end.
-        let mut digits = size_line.split(|b| *b == b';').next().unwrap_or_default();
-        while let [before @ .., b' ' | b'\t'] = digits {
-            digits = before;
-        }
-        let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()));
+        // behind them only what the grammar of a chunk's extension allows.
+        let (digits, behind) = size_line.split_at(size_line.iter().position(|b| !b.is_ascii_hexdigit()).unwrap_or(size_line.len()));
+        let hex = std::str::from_utf8(digits).ok().filter(|digits| !digits.is_empty());
         let size = hex.and_then(|digits| usize::from_str_radix(digits, 16).ok()).ok_or(NO_HEX_SIZE)?;
+        if !is_chunk_extensions(behind) {
+            return Err(NO_CHUNK_EXTENSION);
+        }
         if size == 0 {
             // After the last chunk: the trailers, one line each, up to an empty line.
             let mut at = data_at;
@@ -577,6 +578,7 @@ fn unchunked(coded: &[u8], room: usize) -> Result<Option<Vec<u8>>, &'static str>
 const NO_HEX_SIZE: &str = "a chunk's size is no hex number this machine counts to";
 const CHUNK_BEYOND_THE_BOUND: &str = "a chunk's size line says that it ends beyond the largest answer";
 const CHUNK_LIES: &str = "a chunk is not as long as its size line says";
+const NO_CHUNK_EXTENSION: &str = "what stands behind a chunk's size is no chunk extension";
 const TRAILER_IS_NO_FIELD: &str = "a line after the last chunk is no field";
 
 /// The name and the value of `line` when it is one field of HTTP (RFC 9110, 5.1 and 5.5): a name that is a token,
@@ -587,6 +589,40 @@ fn field(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let (name, value) = (&line[..colon], &line[colon + 1..]);
     let is_a_field = after_token(name).is_some_and(<[u8]>::is_empty) && value.iter().all(|b| *b == b'\t' || !b.is_ascii_control());
     is_a_field.then(|| (name, unpadded(value)))
+}
+
+/// True when `behind_the_size`, what a chunk's size line holds behind its size, is what the grammar allows there
+/// (RFC 9112, 7.1.1) and nothing else: extensions, each a ";", a name that is a token and, behind a "=", a value
+/// that is a token or a quoted string, with blanks and tabs around the ";" and the "=". Blanks and tabs may end
+/// the line, as far sides pad a size with them.
+fn is_chunk_extensions(behind_the_size: &[u8]) -> bool {
+    let mut rest = unpadded(behind_the_size);
+    while let [b';', name @ ..] = rest {
+        let Some(after_name) = after_token(unpadded(name)) else { return false };
+        rest = unpadded(after_name);
+        if let [b'=', value @ ..] = rest {
+            let value = unpadded(value);
+            let Some(after_value) = after_token(value).or_else(|| after_quoted(value)) else { return false };
+            rest = unpadded(after_value);
+        }
+    }
+    rest.is_empty()
+}
+
+/// What stands in `bytes` behind the quoted string of HTTP they start with (RFC 9110, 5.6.4): between two double
+/// quotes, bytes that are no control byte but a tab, where a backslash takes the byte behind it with it. `None`:
+/// they start with no quoted string, or it does not end.
+fn after_quoted(bytes: &[u8]) -> Option<&[u8]> {
+    let mut rest = bytes.strip_prefix(b"\"")?;
+    loop {
+        rest = match rest {
+            [b'"', after @ ..] => return Some(after),
+            [b'\\', b'\t' | b' '..=b'~' | 0x80.., after @ ..] => after,
+            [b'\\', ..] => return None,
+            [b'\t' | b' '..=b'~' | 0x80.., after @ ..] => after,
+            _ => return None,
+        };
+    }
 }
 
 /// What stands in `bytes` behind the token of HTTP they start with (RFC 9110, 5.6.2). `None`: they start with
@@ -962,6 +998,22 @@ mod tests {
             assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 100 Continue\r\n{line}\r\n\r\nHTTP/1.1 200 -\r\nContent-Length: 0\r\n\r\n")), None, "{line:?} in an interim answer");
         }
         assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nX-Made-Up:\r\nContent-Length: 0\r\n\r\n"), Some((200, Vec::new())), "an empty value is a field's");
+    }
+
+    /// The door "a chunk's extension is read as the grammar writes it" (RFC 9112, 7.1.1): behind a chunk's size
+    /// stand extensions, each a ";", a name that is a token and, behind a "=", a value that is a token or a quoted
+    /// string, with blanks and tabs around the ";" and the "="; anything else on the size line makes the bytes no
+    /// chunked body. A ";" inside a quoted value ends nothing.
+    #[test]
+    fn a_chunks_extension_is_read_past_as_the_grammar_allows_and_nothing_else() {
+        for as_allowed in ["6;made-up", "6;made-up=1", "6 ;\tmade-up = one;second", "6;made-up=\"a;b \\\" c\" ; second=2 ", "6;a=\"\";b"] {
+            assert_eq!(unchunked(format!("{as_allowed}\r\nqueued\r\n0\r\n\r\n").as_bytes(), 1_000), Ok(Some(b"queued".to_vec())), "{as_allowed:?}");
+        }
+        for other in ["6;", "6;;a", "6;=1", "6;made up", "6;made-up=", "6;made-up=\"open", "6;made-up=\"a\"b", "6;made-up=\"a\\", "6 made-up", "6;made-up=\u{1}", "6;\"quoted\"", "6;made-up=\"\u{7f}\"", "6,6", "6;a\rb"] {
+            assert_eq!(unchunked(format!("{other}\r\nqueued\r\n0\r\n\r\n").as_bytes(), 1_000), Err(NO_CHUNK_EXTENSION), "{other:?}");
+            assert_eq!(read_as_the_answer_to("POST", chunked(&format!("{other}\r\nqueued\r\n0\r\n\r\n"))), None, "{other:?}");
+        }
+        assert_eq!(unchunked(b"6\r\nqueued\r\n0;made-up=\x01\r\n\r\n", 1_000), Err(NO_CHUNK_EXTENSION), "the last chunk's extension is read the same way");
     }
 
     fn chunked(coded: &str) -> String {
