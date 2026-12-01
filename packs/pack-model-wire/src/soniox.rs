@@ -13,12 +13,14 @@ pub const FINALIZE: &str = r#"{"type":"finalize"}"#;
 /// The keep-alive frame sent after the Setting `wire_speech_soniox.keep_alive_secs` of silence.
 pub const KEEP_ALIVE: &str = r#"{"type":"keepalive"}"#;
 
-/// One token heard (old `AsrToken`).
+/// One token heard (old `AsrToken`): its times and its confidence as Soniox said them, each absent when Soniox
+/// named none (an absent time is not the time 0), a fraction of a millisecond kept.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Token {
     pub text: String,
-    pub start_ms: u64,
-    pub end_ms: u64,
+    pub start_ms: Option<f64>,
+    pub end_ms: Option<f64>,
+    pub confidence: Option<f64>,
     pub is_final: bool,
 }
 
@@ -61,13 +63,14 @@ pub fn config_frame(api_model: &str, sample_rate: u32, channels: u16, language_h
     .to_string()
 }
 
-/// Old `optional_number` with the time checks of old `AsrEvent::validate`: absent is 0, else finite and not negative.
-fn time_ms(token: &Value, key: &str) -> WireResult<u64> {
+/// Old `optional_number` with the checks of old `AsrEvent::validate`: absent stays absent, else a finite number
+/// that is not negative and not above `most`.
+fn optional_number(token: &Value, key: &str, most: f64, detail: &str) -> WireResult<Option<f64>> {
     match token.get(key) {
-        None | Some(Value::Null) => Ok(0),
+        None | Some(Value::Null) => Ok(None),
         Some(value) => match value.as_f64() {
-            Some(ms) if ms.is_finite() && ms >= 0.0 => Ok(ms as u64),
-            _ => Err(invalid("soniox token time")),
+            Some(number) if number.is_finite() && (0.0..=most).contains(&number) => Ok(Some(number)),
+            _ => Err(invalid(detail)),
         },
     }
 }
@@ -131,16 +134,14 @@ impl SonioxFrames {
                     _ => {}
                 }
                 let is_final = token["is_final"].as_bool().ok_or(invalid("soniox final flag missing"))?;
-                let (start_ms, end_ms) = (time_ms(token, "start_ms")?, time_ms(token, "end_ms")?);
-                if token.get("start_ms").is_some_and(|v| !v.is_null()) && token.get("end_ms").is_some_and(|v| !v.is_null()) && end_ms < start_ms {
+                let (start_ms, end_ms) = (optional_number(token, "start_ms", f64::MAX, "soniox token time")?, optional_number(token, "end_ms", f64::MAX, "soniox token time")?);
+                if let (Some(start), Some(end)) = (start_ms, end_ms)
+                    && end < start
+                {
                     return Err(invalid("soniox token end precedes its start"));
                 }
-                if let Some(confidence) = token.get("confidence").filter(|v| !v.is_null())
-                    && !confidence.as_f64().is_some_and(|c| c.is_finite() && (0.0..=1.0).contains(&c))
-                {
-                    return Err(invalid("soniox token confidence"));
-                }
-                let normalized = Token { text: text.into(), start_ms, end_ms, is_final };
+                let confidence = optional_number(token, "confidence", 1.0, "soniox token confidence")?;
+                let normalized = Token { text: text.into(), start_ms, end_ms, confidence, is_final };
                 if is_final { self.final_tokens.push(normalized) } else { partial.push(normalized) }
             }
         }
@@ -240,7 +241,7 @@ mod tests {
 
     #[test]
     fn words_a_rolled_over_segment_made_final_lead_the_next_final_and_are_never_an_owners_final_alone() {
-        let token = |text: &str| Token { text: text.into(), start_ms: 0, end_ms: 1, is_final: true };
+        let token = |text: &str| Token { text: text.into(), start_ms: Some(0.0), end_ms: Some(1.0), confidence: None, is_final: true };
         let mut carry = SonioxCarry::new();
         // The first segment ends at its bound: its final words are carried and shown as a hypothesis, not a Final.
         let out = carry.carry(vec![SonioxUpdate::Final(vec![token("one")]), SonioxUpdate::Finished], true, false).unwrap();
@@ -320,4 +321,16 @@ mod tests {
         let config: Value = serde_json::from_str(&config_frame("stt-rt", 16_000, 1, &[])).unwrap();
         assert_eq!((config["sample_rate"].as_u64(), config["enable_endpoint_detection"].as_bool()), (Some(16_000), Some(true)));
     }
+    /// Old `AsrToken`: a token's times and confidence are optional numbers. One Soniox did not name stays absent,
+    /// apart from a zero it did name; a fraction of a millisecond is kept; the confidence is carried, not dropped.
+    #[test]
+    fn a_tokens_times_and_confidence_are_carried_as_soniox_said_them_absent_apart_from_zero() {
+        let mut frames = SonioxFrames::new();
+        let frame = json!({ "tokens": [{ "text": "a", "is_final": false }, { "text": "b", "is_final": false, "start_ms": 0, "end_ms": 12.5, "confidence": 0.75 }] });
+        let updates = frames.receive(&frame).expect("reads");
+        let [SonioxUpdate::Tokens(tokens)] = updates.as_slice() else { panic!("one hypothesis: {updates:?}") };
+        assert_eq!((tokens[0].start_ms, tokens[0].end_ms, tokens[0].confidence), (None, None, None));
+        assert_eq!((tokens[1].start_ms, tokens[1].end_ms, tokens[1].confidence), (Some(0.0), Some(12.5), Some(0.75)));
+    }
+
 }
