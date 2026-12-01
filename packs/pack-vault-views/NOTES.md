@@ -1,6 +1,6 @@
 # pack-vault-views (declared name `views`): first build
 
-- Lines of Rust, tests apart: 898 (`tools/check_budget.py`: 1,373 lines, 475 of them tests: `src/tests.rs` and
+- Lines of Rust, tests apart: 899 (`tools/check_budget.py`: 1,384 lines, 485 of them tests: `src/tests.rs` and
   `tests/vault_views/`).
 - `cargo check -p pack-vault-views` after a one-line edit: 0.38 to 0.39 s; `cargo test -p pack-vault-views`: 2.89 to
   3.30 s (16 tests); `tools/crate_seconds.sh`, three times, on the builders' machine under load (load average about 29).
