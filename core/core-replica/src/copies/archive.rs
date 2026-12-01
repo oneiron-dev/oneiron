@@ -8,7 +8,7 @@ use super::open_form::{FullAsOf,
 use super::pending::Pending;
 use super::rows::{
     ArchiveTaken, BroughtBack, CopyStateRow, RetainedRow, RetainedState, WhyRetained, archive_taken_draft, brought_back,
-    brought_back_draft, brought_back_key, copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
+    TABLE_RETAINED, brought_back_draft, brought_back_key, copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
 };
 use super::{
     ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, Missing,
@@ -221,6 +221,13 @@ struct Judged {
     large_bytes: BTreeSet<BlobHash>,
 }
 
+/// The kind and place a row is judged by: its own, or, for a row held retained (a row a bring-in
+/// held back whole, with its kind, place and bytes), those of the row it holds.
+fn judged_as(key: &RowKey, row: &Row) -> (Name, Place) {
+    let held = (key.table == TABLE_RETAINED).then(|| row.read_in_form::<RetainedRow>().ok()).flatten();
+    held.map_or_else(|| (row.kind.clone(), row.place), |h| (h.kind, h.place))
+}
+
 /// Judges every row of a kind that declares its rows personal. A row whose place names the person
 /// who takes the archive out, or no one person, is carried (W13). A row of another member is
 /// carried when its kind's Setting is on, and counted for the log and the notice; otherwise it is
@@ -242,8 +249,9 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
     let no_bytes = |_: &RowKey| Vec::new();
     let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| f.large_bytes_of);
     for (key, row) in rows {
-        let Some(setting) = personal.get(&row.kind).copied() else { continue };
-        let person = match facts.map(|f| ((f.person_of)(&row.place), f.settings_on.contains(setting))) {
+        let (kind, place) = judged_as(key, row);
+        let Some(setting) = personal.get(&kind).copied() else { continue };
+        let person = match facts.map(|f| ((f.person_of)(&place), f.settings_on.contains(setting))) {
             None => None,
             Some((None, _)) => continue,
             Some((Some(p), _)) if p == out.by => continue,
@@ -357,7 +365,7 @@ pub fn take_out_judged(
         }
         if let Some((person, setting, counted)) = judged.withheld.get(&key) {
             if *counted {
-                *left_out.entry((row.kind.clone(), *person, setting.clone())).or_default() += 1;
+                *left_out.entry((judged_as(&key, &row).0, *person, setting.clone())).or_default() += 1;
             }
             continue;
         }
@@ -367,7 +375,7 @@ pub fn take_out_judged(
         }
         // Counted here, so that a row another member's row took out with it is not said to be carried.
         if let Some((setting, person)) = judged.carried.get(&key) {
-            *carried.entry((setting.clone(), row.kind.clone(), *person)).or_default() += 1;
+            *carried.entry((setting.clone(), judged_as(&key, &row).0, *person)).or_default() += 1;
         }
         let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         let entry = by_kind.entry(row.kind.clone()).or_default();
