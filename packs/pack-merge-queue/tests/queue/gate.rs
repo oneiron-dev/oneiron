@@ -8,7 +8,7 @@ use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_merge_queue::forms::{BatchState, HoldArgs, HoldMoved, HoldRef, Moved, ProposalRef, ProposalState, Status, StatusArgs};
+use pack_merge_queue::forms::{BatchState, DriveArgs, Driven, HoldArgs, HoldMoved, HoldRef, Moved, ProposalRef, ProposalState, Status, StatusArgs, Step};
 use pack_merge_queue::{PACK, kinds, verbs};
 use proofs_host::{done, refused};
 
@@ -188,4 +188,36 @@ fn a_change_is_entered_once_withdrawn_by_its_writer_alone_and_queued_again_by_en
     assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Withdrawn, "a withdrawn change is not driven");
     let again: Moved = owner(&mut vault, verbs::ENTER, &args);
     assert_eq!((again.proposal, again.state), (first.proposal, ProposalState::Queued));
+}
+
+/// The undo the declaration names for a landing is true, and sentence 8, "data with no copy": the Owner's step
+/// with `roll_back_to_green` moves the head back to the commit green names and queues the change again; the
+/// rolled-back batch, the change and the commit are still readable, and the change can be landed again.
+#[test]
+fn a_landing_is_undone_by_a_roll_back_to_green_and_every_commit_and_change_is_still_readable() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let repository = repository(&mut vault);
+    let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 3);
+    let of_it = ProposalRef { repository, proposal: entered.proposal };
+    let _: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
+    let landed = pointer(&mut vault, repository, "head").to;
+    assert_ne!(landed, base());
+
+    let back: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: true });
+    assert_eq!(back.step, Step::RolledBack);
+    assert_eq!((pointer(&mut vault, repository, "head").to, pointer(&mut vault, repository, "green").to), (base(), base()), "the head names green's commit again");
+    run(&mut vault, 3);
+    let after = status(&mut vault, repository);
+    assert_eq!((after.head, after.green), (None, None), "the queue's own rows name no landed head");
+    assert_eq!(after.batches.iter().map(|batch| (batch.state, batch.landed)).collect::<Vec<_>>(), vec![(BatchState::RolledBack, Some(landed))], "the rolled-back batch is still readable");
+    assert_eq!(after.proposals[0].state, ProposalState::HeldForPerson, "the change is queued again and waits as before");
+    let commits = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "code.commit").count();
+    vault.reopen();
+    assert_eq!(commits, 1, "no commit was deleted");
+
+    let again: Moved = owner(&mut vault, verbs::LAND_REVIEWED, &of_it);
+    assert_eq!((again.state, pointer(&mut vault, repository, "head").to), (ProposalState::Landed, landed));
+    assert_eq!(status(&mut vault, repository).batches.len(), 2, "the second landing is a batch of its own");
 }

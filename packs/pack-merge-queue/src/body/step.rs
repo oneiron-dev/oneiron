@@ -137,12 +137,28 @@ fn one_step(act: &Act, repository: Id, roll_back: bool) -> Result<StepEnd, Refus
     did(if waits { Step::Waiting } else { Step::Idle }, None, Batch::new(), false)
 }
 
+/// The id of a batch: its repository, its base, its proposals in order and the act that formed it, so that a batch
+/// formed again after a roll-back is a row of its own and the rolled-back one stays readable.
+fn batch_id(act: &Act, repository: Id, base: Id, members: &[Id]) -> Id {
+    let mut parts: Vec<Vec<u8>> = vec![repository.to_stored().to_vec(), base.to_stored().to_vec(), act.cx.act.to_stored().to_vec()];
+    parts.extend(members.iter().map(|id| id.to_stored().to_vec()));
+    Id::of(purposes::BATCH, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
 /// The queued proposals become batches: in the order the holds give, a line longer than a mask is wide split into
 /// consecutive batches, each following the one before it. With no fast check named a change waits for a person.
 fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
     let queued: Vec<ProposalRow> = act.proposals(repository).into_iter().filter(|proposal| proposal.state == ProposalState::Queued).collect();
     if queued.is_empty() {
         return Ok(None);
+    }
+    // A moved base holds for a fresh proposal: a change reviewed on another commit than the one green names is
+    // not rebased; it waits for a person. Until green names a tree, every base is taken.
+    if let Some(green) = newest_landed(batches, &[BatchState::Green]) {
+        let stale: Vec<Id> = queued.iter().filter(|proposal| proposal.base != green).map(|proposal| proposal.proposal).collect();
+        if !stale.is_empty() {
+            return did(Step::Waiting, None, move_proposals(act, repository, &stale, held_for(HELD_BASE_MOVED))?, true).map(Some);
+        }
     }
     let ids: Vec<Id> = queued.iter().map(|proposal| proposal.proposal).collect();
     if act.texts(&keys::CHECKS_FAST).is_empty() {
@@ -156,9 +172,7 @@ fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEn
     let (mut follows, mut first_batch) = (None, None);
     for group in batch_split::split_proposals(ordered.staged, MASK_WIDTH) {
         let members: Vec<Id> = group.iter().map(|proposal| proposal.proposal).collect();
-        let mut parts: Vec<Vec<u8>> = vec![repository.to_stored().to_vec(), base.to_stored().to_vec()];
-        parts.extend(members.iter().map(|id| id.to_stored().to_vec()));
-        let batch = Id::of(purposes::BATCH, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let batch = batch_id(act, repository, base, &members);
         let row = BatchRow { batch, repository, base, proposals: members.clone(), paths: Vec::new(), state: BatchState::Queued, follows, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at };
         rows = rows.and(put_batch_as_read(act, &row)?).and(move_proposals(act, repository, &members, |row| ProposalRow { state: ProposalState::Staged, batch: Some(batch), held_for: Vec::new(), ..row })?);
         follows = Some(batch);
@@ -484,7 +498,7 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
                 Ok(tree) => tree,
                 Err(held) => return Ok(Answer::waiting_on(held)),
             };
-            let batch = Id::of(purposes::BATCH, &[&a.repository.to_stored(), &base.to_stored(), &row.proposal.to_stored()]);
+            let batch = batch_id(act, a.repository, base, &[row.proposal]);
             BatchRow { batch, repository: a.repository, base, proposals: vec![row.proposal], paths: vec![StagedPath { mask: 1, tree }], state: BatchState::Ready, follows: None, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at }
         }
         None => return Err(Refusal::new(words::NOT_READY, "the proposal's batch is not ready: its changes are entered again on the head")),
