@@ -106,7 +106,8 @@ impl CompiledBody for Filler {
             return Err(unreadable());
         }
         let table = table_requests(pack.as_str());
-        let key = RowKey::new(table.clone(), b"count".to_vec());
+        // One count row for each place the filler is asked at: an act writes at the place it was judged at.
+        let key = RowKey::new(table.clone(), postcard::to_allocvec(&cx.place).expect("plain data"));
         let before = view.get(&key);
         let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0);
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
@@ -225,9 +226,9 @@ pub fn chat() -> CallAsked {
     }
 }
 
-/// How many requests the filler `pack` was handed, read from its stored row after a close; the vault is opened again.
+/// How many requests the filler `pack` was handed at every place, read from its stored rows after a close; the vault is opened again.
 pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
-    let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().next().unwrap_or(0);
+    let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().sum();
     vault.reopen();
     count
 }
