@@ -25,6 +25,8 @@ struct OrderStateRow {
 /// What came back, file by file, before it is kept.
 struct Returned {
     files: Vec<(FilePin, Vec<u8>)>,
+    /// False when the run's data timeline breaks a rule: the result could not say which mixture trained it.
+    timeline_holds: bool,
 }
 
 impl TrainBody {
@@ -47,7 +49,7 @@ impl TrainBody {
         let Some(returned) = returned else { return Ok((Batch::new(), body.state)) };
         let model = body.base.as_ref().map(|b| b.model.clone()).unwrap_or_default();
         let pin = CheckpointPin { model, files: returned.files.iter().map(|(p, _)| p.clone()).collect() };
-        let custody = pure::checkpoint_well_formed(&pin).is_ok() && returned.files.iter().all(|(p, bytes)| pure::file_matches(p, bytes));
+        let custody = returned.timeline_holds && pure::checkpoint_well_formed(&pin).is_ok() && returned.files.iter().all(|(p, bytes)| pure::file_matches(p, bytes));
         if !custody {
             body.state = RunState::CustodyFailed { word: words::CUSTODY_FAILED };
             return Ok((self.put_run(row, run, &body), body.state));
@@ -74,12 +76,12 @@ impl TrainBody {
             }
         };
         let state: ComputeState = decode(&ask(ports::COMPUTE_POLL, postcard::to_allocvec(&ComputeKey { key, spec }).expect("encodes"))?, "the service's state")?;
-        let files = match state {
-            ComputeState::Ended { files, measures } => {
+        let (files, timeline_holds) = match state {
+            ComputeState::Ended { files, measures, timeline } => {
                 if !pure::measures_finite(&measures) {
                     return refuse(words::NOT_FINITE, "the service's measures are not finite");
                 }
-                files
+                (files, timeline.as_ref().is_none_or(|t| t.validate().is_ok()))
             }
             ComputeState::Failed { word } => return refuse(words::ORDER_REFUSED, format!("the service ended the run: {word}")),
             _ => return Ok(None),
@@ -102,7 +104,7 @@ impl TrainBody {
             }
             out.push((file, bytes));
         }
-        Ok(Some(Returned { files: out }))
+        Ok(Some(Returned { files: out, timeline_holds }))
     }
 
     /// The outputs of a done order of `gpu-jobs`, each read from its large bytes and pinned by the hash its row
@@ -125,6 +127,6 @@ impl TrainBody {
             let bytes = core.read_blob(view, &at, &output.hash, ByteRange { from: 0, len: output.bytes })?;
             files.push((FilePin { name, bytes: output.bytes, hash: output.hash }, bytes));
         }
-        Ok(Some(Returned { files }))
+        Ok(Some(Returned { files, timeline_holds: true }))
     }
 }

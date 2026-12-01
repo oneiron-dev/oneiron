@@ -10,7 +10,11 @@ use proofs_host::{Build, Vault};
 use core_pack_api::rows::store::BlobHash;
 
 fn open_with(one_wrong_hash: bool) -> Vault {
-    let (d, body) = connector(one_wrong_hash);
+    open_with_service(one_wrong_hash, false)
+}
+
+fn open_with_service(one_wrong_hash: bool, broken_timeline: bool) -> Vault {
+    let (d, body) = connector(one_wrong_hash, broken_timeline);
     let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_model_training::declaration(), pack_model_training::body()).with_pack(d.clone(), body);
     let mut vault = Vault::open(build);
     vault.install(&pack_notes::declaration());
@@ -88,4 +92,14 @@ fn a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from() {
     vault.reopen();
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
     assert_eq!(seen.row.state, RunState::Returned);
+}
+
+/// The run's data timeline is checked with the files (old `training_pack/timeline.rs`): a restart that names no reason
+/// leaves a result that cannot say which mixture trained it.
+#[test]
+fn a_returned_timeline_whose_restart_names_no_reason_ends_the_run_in_train_custody_failed() {
+    let mut vault = open_with_service(false, true);
+    let run = started(&mut vault);
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
 }

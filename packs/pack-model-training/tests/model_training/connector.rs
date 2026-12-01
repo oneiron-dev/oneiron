@@ -9,6 +9,7 @@ use core_pack_api::rows::store::{BlobHash, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_model_training::forms::{ComputeFetch, ComputeState, FilePin, Measure};
 use pack_model_training::ports;
+use pack_model_training::timeline::{DataTimeline, ExecutedPhase, MixturePin, ParentCheckpoint, PhaseOutcome, TrainingBoundary};
 
 pub const PACK: Name = Name::new("trainshop");
 const TRAIN: Name = Name::new("trainshop.train");
@@ -25,9 +26,11 @@ pub struct Connector {
     declaration: Declaration,
     /// True: the pin of `tokenizer.json` names a hash its bytes do not have.
     one_wrong_hash: bool,
+    /// True: the run's timeline restarts from an earlier checkpoint and names no reason.
+    broken_timeline: bool,
 }
 
-pub fn connector(one_wrong_hash: bool) -> (Declaration, Connector) {
+pub fn connector(one_wrong_hash: bool, broken_timeline: bool) -> (Declaration, Connector) {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: RUNS, guarded: false }];
@@ -39,7 +42,7 @@ pub fn connector(one_wrong_hash: bool) -> (Declaration, Connector) {
     d.ports_filled = vec![ports::COMPUTE];
     d.grant_asked.powers = [TRAIN, POLL, FETCH].into_iter().collect();
     d.words.error_words = vec![Name::new("trainshop.unreadable")];
-    (d.clone(), Connector { declaration: d, one_wrong_hash })
+    (d.clone(), Connector { declaration: d, one_wrong_hash, broken_timeline })
 }
 
 impl CompiledBody for Connector {
@@ -64,7 +67,14 @@ impl CompiledBody for Connector {
                     FilePin { name, bytes: bytes.len() as u64, hash }
                 })
                 .collect();
-            let state = if name == &TRAIN { ComputeState::Running } else { ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }] } };
+            let timeline = self.broken_timeline.then(|| {
+                let mixture = MixturePin { definition: [1; 32], weights: [("notes.note".to_string(), 1.0)].into() };
+                let first = ExecutedPhase { from: TrainingBoundary::START, to: TrainingBoundary { step: 10, tokens: 1_000 }, mixture: mixture.clone(), parent: None, outcome: PhaseOutcome::Failed };
+                let parent = Some(ParentCheckpoint { step: 5, hash: [2; 32], reason: String::new() });
+                let again = ExecutedPhase { from: TrainingBoundary { step: 5, tokens: 500 }, to: TrainingBoundary { step: 20, tokens: 2_000 }, mixture, parent, outcome: PhaseOutcome::Completed };
+                DataTimeline { planned: Vec::new(), executed: vec![first, again] }
+            });
+            let state = if name == &TRAIN { ComputeState::Running } else { ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline } };
             postcard::to_allocvec(&state).expect("a state encodes")
         };
         Ok(Answer { output, ..Answer::default() })

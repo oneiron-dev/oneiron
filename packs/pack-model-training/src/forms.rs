@@ -236,7 +236,8 @@ pub struct ComputeKey {
 pub enum ComputeState {
     NotKnown,
     Running,
-    Ended { files: Vec<FilePin>, measures: Vec<Measure> },
+    /// `timeline`: where the run changed its data mixture or restarted; `None` for a run with neither.
+    Ended { files: Vec<FilePin>, measures: Vec<Measure>, timeline: Option<crate::timeline::DataTimeline> },
     Failed { word: Name },
     CannotTell,
 }
