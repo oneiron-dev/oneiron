@@ -274,6 +274,8 @@ pub struct PlacedRequest {
     value: Vec<u8>,
     /// For a login that renews itself: the kept value behind the short-lived one that was placed. Empty otherwise.
     kept: Vec<u8>,
+    /// For a login with a confidential client ([`place_renewed_for_client`]): the client's secret. Empty otherwise.
+    client_secret: Vec<u8>,
 }
 
 impl PlacedRequest {
@@ -287,8 +289,8 @@ impl PlacedRequest {
     }
     /// The answer with every form of the value stripped ([`strip_value`]).
     pub fn strip_answer(&self, answer: &[u8]) -> Vec<u8> {
-        let stripped = strip_value(answer, &self.value);
-        if self.kept.is_empty() { stripped } else { strip_value(&stripped, &self.kept) }
+        // `strip_value` gives the answer back as it is for an empty value.
+        [&self.kept, &self.client_secret].into_iter().fold(strip_value(answer, &self.value), |stripped, issuers_alone| strip_value(&stripped, issuers_alone))
     }
 }
 
@@ -297,6 +299,7 @@ impl Drop for PlacedRequest {
         wipe_vec(&mut self.header_value);
         wipe_vec(&mut self.value);
         wipe_vec(&mut self.kept);
+        wipe_vec(&mut self.client_secret);
     }
 }
 
@@ -337,7 +340,7 @@ pub fn place(keystore: &Keystore, record: &CustodyRecord, admitted: AdmittedUse)
         }
     };
     let r = admitted.request;
-    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value, kept: Vec::new() })
+    Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name, header_value, value, kept: Vec::new(), client_secret: Vec::new() })
 }
 
 /// The one request by which a login that renews itself buys its short-lived value: where it goes, and its body,
@@ -473,8 +476,9 @@ fn place_bought(keystore: &Keystore, record: &CustodyRecord, mut client_secret: 
         header_value.extend_from_slice(b"Bearer ");
         header_value.extend_from_slice(short_lived);
         let r = admitted.request;
-        Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name: "authorization".to_string(), header_value, value: short_lived.to_vec(), kept })
+        Ok(PlacedRequest { host: r.host, method: r.method, path: r.path, header_name: "authorization".to_string(), header_value, value: short_lived.to_vec(), kept, client_secret: std::mem::take(&mut client_secret) })
     })();
+    // Wiped where nothing was placed; a placed request holds it for the strip and wipes it when dropped.
     wipe_vec(&mut client_secret);
     placed
 }
@@ -1180,7 +1184,7 @@ mod tests {
     #[test]
     fn a_placed_requests_answer_releases_no_base64_of_the_value_inside_a_layer_of_escapes() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new() };
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
         for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
             let encoded = base64(&value, alphabet, pad);
             let escaped: Vec<u8> = json_escaped(&encoded, true).iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
@@ -1203,7 +1207,7 @@ mod tests {
     #[test]
     fn a_placed_requests_answer_releases_no_base64_of_the_value_wrapped_inside_a_layer_of_escapes() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new() };
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
         for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
             let encoded = base64(&value, alphabet, pad);
             let core = base64(&value, alphabet, false);
@@ -1226,7 +1230,7 @@ mod tests {
     #[test]
     fn a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new() };
+        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
         let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
         let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len());
         for size in [1, 3, 7, 40, 1000] {

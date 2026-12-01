@@ -296,3 +296,16 @@ fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_
     let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
     assert!(place_renewed_for_client(&ks, &public, None, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client has no secret to hand in");
 }
+
+/// The reading of the renewal piece, MED on `broker.rs`: the answer to a placed request of a login with a
+/// confidential client is stripped of every form of the client's secret too, as of the two values of the login.
+/// The masking of known values finds the literal bytes alone; an encoded reflection goes in the strip.
+#[test]
+fn an_answer_that_reflects_the_clients_secret_in_an_encoded_form_is_stripped_of_it() {
+    let mut ks = Keystore::in_memory();
+    let client = kept_as(&mut ks, "stand-in/client+secret=0001", Placement::ClientSecret { issuer: issuer() }).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
+    let placed = place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), ACCESS.as_bytes()).unwrap();
+    let released = String::from_utf8(release(&ks, Some(&placed), br#"{"echo": "client_secret=stand-in%2Fclient%2Bsecret%3D0001", "also": "stand-in\/client+secret=0001"}"#)).unwrap();
+    assert!(!released.contains("%2Fclient") && !released.contains("client+secret"), "{released}");
+}
