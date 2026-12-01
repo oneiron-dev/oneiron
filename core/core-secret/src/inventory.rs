@@ -187,7 +187,7 @@ pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: Capsu
         recipient: to.id(),
         key_records: list.iter().map(key_record).collect::<Option<Vec<Id>>>().unwrap_or_default(),
         purpose: purpose.as_str().to_string(),
-        bound_to: Id::of(PURPOSE_CAPSULE_BOUND_TO, &[purpose.as_str().as_bytes(), binding]),
+        bound_to: bound_to(purpose, binding),
     };
     Registered { capsule, registration }
 }
@@ -231,6 +231,21 @@ pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registratio
         return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration is of other bytes or of another point than this capsule's header states; nothing was read from it"));
     }
     Ok(InInventory::Registered(registration))
+}
+
+/// The class the registration of `capsule` states, for the open that is handed it ([`crate::Keystore::open_registered_for_this_machine`]);
+/// `None` when no registration is handed. Refused with `secret.registration_of_another_capsule` when the
+/// registration is not this capsule's ([`in_inventory`]) or lives under another purpose or binding than the open names.
+pub(crate) fn registered_class(capsule: &Envelope, registration: Option<&Registration>, purpose: Purpose, binding: &[u8]) -> Result<Option<CapsuleClass>, Refusal> {
+    let InInventory::Registered(registration) = in_inventory(capsule, registration)? else { return Ok(None) };
+    if registration.purpose != purpose.as_str() || registration.bound_to != bound_to(purpose, binding) {
+        return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration lives under another purpose or binding than this open names; nothing was read from it"));
+    }
+    Ok(Some(wire_class(registration.class)))
+}
+
+fn bound_to(purpose: Purpose, binding: &[u8]) -> Id {
+    Id::of(PURPOSE_CAPSULE_BOUND_TO, &[purpose.as_str().as_bytes(), binding])
 }
 
 /// The class a declaration states, as the class whose byte a capsule's header carries. The two are ONE notion at

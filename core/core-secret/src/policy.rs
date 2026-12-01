@@ -77,6 +77,16 @@ pub fn unstamped_class(_purpose: core_base::fingerprint::Purpose) -> CapsuleClas
     CapsuleClass::BetweenYourMachines
 }
 
+/// The class an OPEN judges a capsule that carries none by: the ONE rule of it. Handed no registration, it is the
+/// purpose's fixed class ([`unstamped_class`]). Handed the class of the capsule's registration (the inventory's
+/// row, which the caller keeps with the capsule), it is that class when it is the purpose's class or the raise of
+/// it that [`class_of`] allows. `None` for any other class: no seal of this purpose writes it, so the registration
+/// is refused and nothing is opened.
+pub fn class_at_open(purpose: core_base::fingerprint::Purpose, registered: Option<CapsuleClass>) -> Option<CapsuleClass> {
+    let fixed = unstamped_class(purpose);
+    registered.map_or(Some(fixed), |class| (class_of(fixed, Some(class)) == class).then_some(class))
+}
+
 /// The exchange id the leaf writes a list as. Today's two parts are `0x0101`; every other list is the list form,
 /// whose seal the leaf does not build yet (the switch's piece 3).
 pub(crate) fn exchange_of(list: &[AlgorithmId]) -> Option<SuiteId> {

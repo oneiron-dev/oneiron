@@ -849,6 +849,36 @@ fn a_capsule_is_read_under_the_class_its_seal_wrote_it_under() {
     assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"thing", &between).unwrap(), b"plain");
 }
 
+/// The reading of the renewal piece, HIGH 1: a capsule that carries no class is judged by the class of its
+/// REGISTRATION when the open is handed it, and by its purpose's fixed class when it is handed none. A capsule
+/// registered as "kept for years" (a declared raise) makes the round trip from its stored bytes while that class
+/// reads its point, and stops opening once the point left that class, though "between your machines" still reads
+/// it. A registration of a class no seal of the purpose writes, or of another purpose, binding or capsule, is refused.
+#[test]
+fn an_unstamped_capsule_is_judged_by_the_class_its_registration_states_when_the_open_is_handed_it() {
+    use core_decls::secret::CapsuleClass as Declared;
+    let mut ks = Keystore::in_memory();
+    let to = ks.receiving_key().unwrap();
+    let shut = Chain::new().then("window", window()).then("closed", closed());
+    let (first, third) = (PolicyRead::never_changed(), policy_read(&machine(&shut.heard())));
+    let (capsule, between) = seal_for_machine(&first, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts();
+    // As stored: the capsule read back from its bytes, and its row of the inventory with the raised class.
+    let capsule = crate::Envelope::from_bytes(capsule.into_bytes()).unwrap();
+    let years = crate::Registration { class: Declared::KeptForYears, ..between.clone() };
+    let open = |policy: &PolicyRead, registration: Option<&crate::Registration>| ks.open_registered_for_this_machine(policy, registration, T, b"thing", &capsule).map_err(|refusal| refusal.word);
+    assert_eq!(open(&first, Some(&years)), Ok(b"plain".to_vec()), "the years round trip: the class reads A@1 at revision 1");
+    assert_eq!(open(&third, Some(&years)), Err(words::CAPSULE_POINT_NOT_READ), "A@1 left the class it is registered under");
+    assert_eq!(open(&third, Some(&between)), Ok(b"plain".to_vec()));
+    assert_eq!(open(&third, None), Ok(b"plain".to_vec()), "no registration handed: the purpose's fixed class");
+    assert_eq!(crate::policy::class_at_open(T, Some(CapsuleClass::ToSomeoneElse)), None);
+    let other = seal_for_machine(&first, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().1;
+    let moved = crate::Registration { purpose: P.as_str().to_string(), ..between.clone() };
+    for not_its_own in [crate::Registration { class: Declared::ToSomeoneElse, ..between.clone() }, other, moved] {
+        assert_eq!(open(&first, Some(&not_its_own)), Err(words::REGISTRATION_OF_ANOTHER_CAPSULE));
+    }
+    assert_eq!(ks.open_registered_for_this_machine(&first, Some(&between), T, b"another thing", &capsule).unwrap_err().word, words::REGISTRATION_OF_ANOTHER_CAPSULE);
+}
+
 /// "On two machines" for every order, not two: six acts (a chain of three that count and three that are refused,
 /// each for another condition) are heard in every order in which an act comes after the acts it saw. Every
 /// machine holds the same part and reads the same policy, settled.
