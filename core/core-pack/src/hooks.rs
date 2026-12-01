@@ -24,6 +24,24 @@ pub fn blocks(decl: &core_pack_api::HookDecl) -> bool {
     decl.outcomes.iter().any(|kind| matches!(kind, core_pack_api::OutcomeKind::Skip | core_pack_api::OutcomeKind::Ask))
 }
 
+/// The start of the name of every power to run before a verb ([`run_before`]): under the core's own `pack`, so no
+/// pack declares a verb, and so a power, of that name.
+const RUN_BEFORE: &str = "pack.run_before.";
+
+/// The power "run before the verb `verb`" (the packs' need of a hook pack that judges another pack's verb): a pack
+/// that declares a hook BEFORE a verb of another pack asks for it (`grant_asked.powers`), and its hook is then run
+/// for that verb's acts. It is the power of no verb: holding it does NOT let the pack call the verb, read what
+/// the verb reads, or run a hook AFTER the verb (which is handed the verb's result and needs the verb's own power).
+/// The verb may be one of a pack that is not installed: the name needs no declaration.
+pub fn run_before(verb: &Name) -> Name {
+    Name::parse(&format!("{RUN_BEFORE}{verb}")).expect("a name under a name is a name")
+}
+
+/// The verb a power to run before a verb names; `None` for every other power.
+pub fn verb_run_before(power: &Name) -> Option<Name> {
+    power.as_str().strip_prefix(RUN_BEFORE).and_then(|verb| Name::parse(verb).ok())
+}
+
 /// What a hook said beside the act. It never changes the result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {

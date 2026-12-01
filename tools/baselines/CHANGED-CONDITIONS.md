@@ -230,3 +230,13 @@ no longer carries it alone (finding H4 of the fan-out's read of the core).
 - core-gate-read `fold::tests::t2_two_owners_of_whom_neither_holds_the_root_never_leave_the_vault_without_an_owner`:
   the same key; and first, the put-out signed with the key of no owner grade counts for nothing with
   `people.not_an_owner_key`, where it counted before.
+
+## The packs' need TRAIN-N2: a heard kind of a pack that is not in the build waits for it (the fan-out, Dec 2026)
+
+A kind a pack names in `hears`, and the verb a hook names exactly, wait for a pack that is not installed, as the names
+of card T15 do: the hearing tells nothing and the hook stays idle until that pack is there.
+
+- core-pack `tests::a_reference_nobody_declares_is_refused`: a heard kind under a pack that is NOT in the build is no
+  longer refused: the build is taken. It still asserts the refusal of an effect and of a Setting key nobody declares,
+  and now of a heard kind nobody declares under a pack of the build, under the pack's own name and under a notion of
+  the core.

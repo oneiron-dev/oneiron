@@ -77,3 +77,31 @@ fn a_shelf_at_a_place_the_hearing_packs_own_grant_does_not_reach_is_not_told_to_
     let keys: Vec<Vec<u8>> = seen(&mut vault).into_iter().map(|(key, _, _)| key).collect();
     assert_eq!(keys, vec![b"first".to_vec(), b"second".to_vec()], "the shelves at the world the pack reads are told, the one elsewhere is not");
 }
+
+/// The promise "a pack hears an optional neighbour" (the packs' need TRAIN-N2): the hearing pack is installed while
+/// NO installed pack declares the kinds it hears. The install lands and the pack is told nothing. When the pack of
+/// those kinds is installed later, a shelf put from then on is told to the hearing pack, once.
+#[test]
+fn a_pack_that_hears_a_kind_of_a_pack_not_yet_installed_installs_and_is_told_once_that_pack_is_there() {
+    let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(shelf_watch::declaration(), shelf_watch::body()));
+    vault.install(&shelf_watch::declaration());
+    let idle = vault.ticks(3);
+    assert!(own_acts(&idle).is_empty() && seen(&mut vault).is_empty(), "nothing is told while no pack declares the heard kinds");
+    vault.install(&library::declaration());
+    shelf(&mut vault, b"north", "atlases", home());
+    let told = vault.ticks(3);
+    assert_eq!(own_acts(&told).len(), 1, "the hearing entry ran once for the shelf: {told:?}");
+    let kept = seen(&mut vault);
+    assert!(kept.len() == 1 && kept[0].1 == HEARD_SHELF, "and the pack kept its one row for it: {kept:?}");
+}
+
+/// The same need where the neighbour is not in the build at all: a vault whose build holds the hearing pack ALONE
+/// opens, the pack installs, and its hearing stays idle: no act of its entry, no row kept, nothing refused.
+#[test]
+fn a_pack_that_hears_a_kind_of_a_pack_that_is_not_in_the_build_installs_and_stays_idle() {
+    let mut vault = Vault::open(Build::default().with_pack(shelf_watch::declaration(), shelf_watch::body()));
+    vault.install(&shelf_watch::declaration());
+    let (idle, refused) = vault.ticks_and_refusals(3);
+    assert!(refused.is_empty(), "nothing is refused for the absent neighbour: {refused:?}");
+    assert!(own_acts(&idle).is_empty() && seen(&mut vault).is_empty(), "and nothing is told");
+}

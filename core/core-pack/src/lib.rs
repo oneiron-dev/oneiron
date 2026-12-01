@@ -47,6 +47,8 @@ mod key_join_tests;
 #[cfg(test)]
 mod sealed_format_tests;
 #[cfg(test)]
+mod hook_on_another_pack_tests;
+#[cfg(test)]
 mod tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).

@@ -82,7 +82,8 @@ fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: boo
         NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
         NameTable::Effect => effect,
         // TRIAL[pack-powers]: card T15 wants every power to be a verb's; the core's powers that no core verb declares yet (memory.derive and four more) stay powers until they get their verb.
-        NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name),
+        // A power to run before a verb is the power of no verb and needs no declaration (`hooks::run_before`).
+        NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name) || crate::hooks::verb_run_before(name).is_some(),
         NameTable::Port => port,
         NameTable::SettingKey => key,
     }
@@ -295,13 +296,18 @@ fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Resul
     let own = |verb: &Name| decl.verbs.iter().any(|v| &v.name == verb);
     for hook in decl.hooks.iter().filter(|hook| crate::hooks::blocks(hook)) {
         let (HookAt::Before(on) | HookAt::After(on)) = &hook.at else { continue };
+        // For each verb the hook binds to: the verb, and the power its acts are judged under.
         let named = on.verbs.iter().filter_map(|pattern| match pattern {
-            VerbPattern::Exact(verb) if !own(verb) => Some(tables.verbs.get(verb).map_or(verb.clone(), |entry| entry.decl.power.clone())),
+            VerbPattern::Exact(verb) if !own(verb) => Some((verb.clone(), tables.verbs.get(verb).map_or(verb.clone(), |entry| entry.decl.power.clone()))),
             _ => None,
         });
-        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| entry.what.decl.power.clone());
-        if let Some(power) = named.chain(in_force).find(|power| !decl.grant_asked.powers.contains(power)) {
-            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to a verb whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers", hook.name, decl.name)));
+        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| (entry.what.decl.name.clone(), entry.what.decl.power.clone()));
+        // A hook BEFORE the verb is run under the narrower power too (`hooks::run_before`); a hook after it is
+        // handed the verb's result and needs the verb's own power.
+        let asked = |verb: &Name, power: &Name| decl.grant_asked.powers.contains(power) || (matches!(hook.at, HookAt::Before(_)) && decl.grant_asked.powers.contains(&crate::hooks::run_before(verb)));
+        if let Some((verb, power)) = named.chain(in_force).find(|(verb, power)| !asked(verb, power)) {
+            let narrower = crate::hooks::run_before(&verb);
+            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to the verb {verb}, whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers, or, for a hook before the verb, the narrower {narrower}", hook.name, decl.name)));
         }
     }
     Ok(())
@@ -542,7 +548,7 @@ impl TablesBuilder {
             if let HookAt::Before(s) | HookAt::After(s) = &h.at {
                 for p in &s.verbs {
                     if let VerbPattern::Exact(v) = p {
-                        self.references.push((owner.clone(), "verb", v.clone()));
+                        self.references.push((owner.clone(), "hooked verb", v.clone()));
                     }
                 }
                 for key in &s.keys {
@@ -551,7 +557,7 @@ impl TablesBuilder {
             }
         }
         for k in &decl.hears {
-            self.references.push((owner.clone(), "kind", k.clone()));
+            self.references.push((owner.clone(), "heard kind", k.clone()));
         }
         if !decl.hears.is_empty() {
             self.hears.insert(owner.clone(), decl.hears.clone());
@@ -567,17 +573,26 @@ impl TablesBuilder {
         Ok(())
     }
 
-    /// Every name a declaration refers to is declared by someone in the build.
+    /// Every name a declaration refers to is declared by someone in the build. Two references WAIT for a pack that
+    /// is not here, as the names of card T15 do (`resolve_names`): the verb a hook names exactly, and a kind a pack
+    /// hears. The hook stays idle and the hearing tells nothing until a pack that declares the name is installed;
+    /// the tables are built again then, and the hook and the hearing take up by the name alone. A name under the
+    /// core's prefixes, the pack's own name or a pack of this build that nobody declares still stops the build.
     fn check_references(&self) -> Result<(), Refusal> {
         for (owner, sort, name) in &self.references {
             let found = match *sort {
                 "effect" => self.effects.contains_key(name),
-                "verb" => self.verbs.contains_key(name),
-                "kind" => self.kinds.contains_key(name),
+                "verb" | "hooked verb" => self.verbs.contains_key(name),
+                "kind" | "heard kind" => self.kinds.contains_key(name),
                 "setting key" => self.keys.contains_key(name),
                 "port" => self.ports.contains_key(name),
                 _ => false,
             };
+            let under = |p: &Name| name.is_under(p);
+            let of_a_pack_not_here = !(name == &CORE || CORE_PREFIXES.iter().any(under) || self.owners.iter().any(under));
+            if !found && matches!(*sort, "hooked verb" | "heard kind") && of_a_pack_not_here {
+                continue;
+            }
             if !found {
                 return Err(Refusal::new(
                     words::UNKNOWN_REFERENCE,
