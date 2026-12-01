@@ -4,7 +4,8 @@
 - Lines of Rust: 2,079 in the crate; 1,529 of code and 550 of tests (`src/tests.rs` 208, `tests/agent_health/` 342).
   The old code the built pieces stand for: about 3,500 lines (table below); the brief's estimate for the whole pack is
   5,500 against 11,111 old lines.
-- `cargo check -p pack-agent-health` after a one-line edit: 0.51 s; its tests: 2.95 s (`tools/crate_seconds.sh`).
+- `cargo check -p pack-agent-health` after a one-line edit: 0.29 to 0.41 s; its tests: 1.9 to 4.2 s (`tools/crate_seconds.sh`,
+  three runs on a shared machine).
 - Tests: 26 (15 pure, 11 through the base host), one test binary.
 
 ## The gate (the brief's section 6), sentence by sentence

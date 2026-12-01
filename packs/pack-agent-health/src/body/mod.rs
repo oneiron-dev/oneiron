@@ -67,7 +67,12 @@ impl HealthBody {
         let (mut out, mut batch) = (Reviewed::default(), Batch::new());
         for finding in seal::misalignments(cx, view, &args) {
             let key = card_key(&finding.card);
-            let before = view.get(&key).and_then(|row| row.read_in_form::<CardRow>().ok());
+            let standing = view.get(&key);
+            // A card outside the act's place is merged by the job at the vault, never by a call at a narrower place.
+            if standing.as_ref().is_some_and(|row| !in_reach(cx, row)) {
+                continue;
+            }
+            let before = standing.as_ref().and_then(|row| row.read_in_form::<CardRow>().ok());
             let (told, owner) = cards::route(&finding.card, None, None, owner_copy);
             let (card, how) = cards::merge(before.clone(), &finding, &told, owner, &[], cx.at);
             // Nothing new (the same evidence, numbers and those told): no write, the card stands as it was.
@@ -80,7 +85,7 @@ impl HealthBody {
                 cards::Merged::Merged => out.merged += 1,
                 cards::Merged::Reopened => out.reopened += 1,
             }
-            let place = view.get(&key).map_or(finding_place(cx, view, &finding), |row| row.place);
+            let place = standing.map_or(finding_place(cx, view, &finding), |row| row.place);
             let sources: Vec<RowKey> = card.seals.iter().map(|&s| record_key(RecordId(s))).collect();
             let draft = Draft::in_form(key, kinds::CARD, place, &card).map_err(|_| unencodable())?;
             batch = batch.and(core.memory().put_table_row(view, kind, &writer, draft, &sources)?);
