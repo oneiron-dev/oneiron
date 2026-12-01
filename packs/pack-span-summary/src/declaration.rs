@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -43,17 +43,16 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // CHOICE[SUM-3]: the pack has no job; when a summary is due is `dreamer`'s.
-    d.work = vec![WorkDecl::new(verbs::COMPOSE).may_be_taken_again(&[words::SOURCE_MOVED])];
+    // CHOICE[SUM-G1]: no work is declared: the request composes nested in its own act until a try of owed work may
+    // wait on the writer's held call (need SUM-TRY-HOLD); then `summary.compose` is declared as work here.
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // The Grant it asks for itself: the owed work's entry, and what the entry calls.
-    d.grant_asked = GrantAsked {
-        powers: [verbs::COMPOSE, calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::MODEL_GENERATE].into_iter().collect(),
-    };
+    // The Grant it asks for itself: what its body calls nested (every holder on the way of a nested call holds it).
+    d.grant_asked = GrantAsked { powers: [calls::MEMORY_READ, calls::TALK_READ_THREAD, calls::MODEL_GENERATE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("WRITER.md", WRITER_TEXT.as_bytes())];
     d
 }
@@ -79,14 +78,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // holds it; a verb that declares a money loss must quote an amount and a payer it does not have
     // (`pack.money_without_quote`), so neither the request nor the work declares one of its own.
     let request = write(verbs::REQUEST, form::REQUEST_ASKED, form::REQUESTED, Undo::ByVerb { verb: verbs::WITHDRAW });
-    // CHOICE[SUM-G1]: the composing is the work the request owes (G4 is built): its entry, called by the core alone.
-    let compose = VerbDecl {
-        callers: Callers::CoreOnly,
-        ..VerbDecl::write(verbs::COMPOSE, form::COMPOSE_TRY, form::COMPOSED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx)
-    };
     vec![
         request,
-        compose,
         // The way back of an archive is Memory's restore, a core verb an undo cannot name: said Unstated.
         write(verbs::WITHDRAW, form::SUMMARY_NAMED, form::CHANGED, Undo::Unstated),
         // A keep line is undone by setting the earlier line again.

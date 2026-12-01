@@ -43,10 +43,9 @@ pub mod kinds {
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Asks for the summary of a span: answers the standing one when nothing changed, else owes `COMPOSE`.
+    /// Asks for the summary of a span: answers the standing one when nothing changed, else composes it (nested,
+    /// CHOICE[SUM-G1]; owed work `summary.compose` once need SUM-TRY-HOLD is met).
     pub const REQUEST: Name = Name::new("summary.request");
-    /// The owed work's entry: reads the records, calls the writer, lands one batch.
-    pub const COMPOSE: Name = Name::new("summary.compose");
     /// The core's archive of the summary; the sources are untouched.
     pub const WITHDRAW: Name = Name::new("summary.withdraw");
     /// Sets the keep line the next composing reads first.

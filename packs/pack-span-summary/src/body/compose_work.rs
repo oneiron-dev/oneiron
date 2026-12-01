@@ -3,24 +3,23 @@
 //! and the Gate's) and of the landing check of `scope_summary/request.rs` (lines 532 to 583): a cover that moved
 //! between the read and the landing refuses the whole batch, and nothing lands.
 //!
-//! Two callers share [`At::composed`]: the request itself, nested (`CHOICE[SUM-G1]`: a try of owed work cannot
-//! wait on the writer's held call, need SUM-TRY-HOLD), and the entry of the owed work `summary.compose`, built
-//! for when a try may wait.
+//! `CHOICE[SUM-G1]`: [`At::composed`] runs nested in the request's own act: a try of owed work cannot wait on the
+//! writer's held call (need SUM-TRY-HOLD; the try was built and run, and the core answered `gate.work_entry_guarded`).
+//! When a try may wait, the same function is the entry of the declared work `summary.compose`.
 
 use super::records::Read;
-use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, Standing, cover_list_draft, done, to_hex, with_state};
+use super::{At, F_EDITED, F_KEEP, F_PURPOSE, F_SPAN, Standing, cover_list_draft, to_hex, with_state};
 use crate::compose::{read_reply, schema, user_text};
 use crate::declaration::{EFFORT_DEFAULT, WRITER_TEXT};
-use crate::forms::{ComposeWork, Composed, Cover, Span, State};
+use crate::forms::{Cover, Span, State};
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
-use crate::{PACK, calls, keys, kinds, words};
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
+use crate::{calls, keys, kinds};
+use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, NewRecord, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
-use core_pack_api::{Answer, HeldAct, InnerCall, NextMove, WorkTry};
+use core_pack_api::{HeldAct, InnerCall};
 use std::collections::BTreeMap;
 
 /// The purpose `model-routing` binds the writer's call to.
@@ -96,38 +95,6 @@ impl At<'_> {
         Ok(Composing::Landed(id, batch))
     }
 
-    /// The entry of the owed work `summary.compose`: one try. Built for when a try may wait on the writer's held
-    /// call (need SUM-TRY-HOLD); as the core stands, the held call ends the try (`gate.work_entry_guarded`).
-    pub(super) fn compose(&self, input: &[u8]) -> Result<Answer, Refusal> {
-        if !self.cx.is_own_act_of(&PACK) {
-            return Err(Refusal::new(words::NO_SUCH_ENTRY, "summary.compose is the pack's own work"));
-        }
-        let tried = WorkTry::read(input)?;
-        let work: ComposeWork = postcard::from_bytes(&tried.bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the work's bytes do not read"))?;
-        let Some(standing) = self.standing(EntityId(work.summary)) else {
-            return Ok(ended(work.summary, words::NO_SUCH_SUMMARY, Batch::new()));
-        };
-        // The records again, inside the lane of the requester: no record the request did not read.
-        let lane: Vec<&RowKey> = work.covers.iter().map(|c| &c.key).collect();
-        let read: Vec<Read> = match self.records(&work.span, &work.purpose) {
-            Ok(read) => read.into_iter().filter(|r| lane.contains(&&r.key)).collect(),
-            Err(refusal) => return Ok(self.failed(&work, &standing, refusal.word)),
-        };
-        if read.is_empty() {
-            return Ok(self.failed(&work, &standing, words::SPAN_UNKNOWN));
-        }
-        Ok(match self.composed(&work.span, &work.purpose, Some(&standing), &read)? {
-            Composing::Unchanged(id) => {
-                let new = self.new_entity(&work.span, &work.purpose, with_state(standing.entity.fields.clone(), &State::Unchanged), None, Source::Generated, Vec::new());
-                done(&Composed { summary: id.0, word: words::UNCHANGED }, self.memory().put_entity(self.view, self.span_kind(), &self.generated(), new)?.1)
-            }
-            Composing::Landed(id, batch) => done(&Composed { summary: id.0, word: words::LANDED }, batch),
-            Composing::Held(held) => Answer::waiting_on(held),
-            Composing::AnswerNotAtHand => Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: Vec::new() }),
-            Composing::NoWriter => self.failed(&work, &standing, words::NO_WRITER),
-        })
-    }
-
     /// The writer's call: the pack's instruction, the purpose, the keep line first, the records under labels.
     fn writer_call(&self, purpose: &str, keep: &str, texts: &[&str]) -> CallAsked {
         let effort = match self.cx.settings.get(&keys::MODEL_EFFORT) {
@@ -155,15 +122,4 @@ impl At<'_> {
     pub(super) fn generated(&self) -> WriteContext {
         WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Agent }, at: self.cx.at }
     }
-
-    /// The work ends with `word`: the summary's state says so, and no try follows.
-    fn failed(&self, work: &ComposeWork, standing: &Standing, word: Name) -> Answer {
-        let new = self.new_entity(&work.span, &work.purpose, with_state(standing.entity.fields.clone(), &State::Failed { word: word.clone() }), None, Source::Generated, Vec::new());
-        let batch = self.memory().put_entity(self.view, self.span_kind(), &self.generated(), new).map(|(_, b)| b).unwrap_or_default();
-        ended(work.summary, word, batch)
-    }
-}
-
-fn ended(summary: Id, word: Name, batch: Batch) -> Answer {
-    done(&Composed { summary, word: word.clone() }, batch).then(NextMove::GiveUp { word })
 }

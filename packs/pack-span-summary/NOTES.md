@@ -42,10 +42,11 @@ an erase reaches everything (sentence 6's test, with the body switched ON: with 
 | Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,445 |
 
 ## Choices and what is NOT done
-- `CHOICE[SUM-G1]`: the request composes nested in its own act. The work `summary.compose` is declared and its entry
-  built (`body/compose_work.rs`, `At::compose`), and a try of it calling the writer was run: the core answers
-  `gate.work_entry_guarded` (a try cannot wait on a held inner act). When need SUM-TRY-HOLD is met, the request answers
-  `.enqueuing(COMPOSE, ..)` and `Requested::Owed`, as the names say.
+- `CHOICE[SUM-G1]`: the request composes nested in its own act (`At::composed` in `body/compose_work.rs`), and may
+  answer `Answer::waiting_on` for the writer's held call. It BECOMES DECLARED WORK when a try can wait: the work
+  `summary.compose` was declared and its entry built and run in this build first, and the core answered
+  `gate.work_entry_guarded` (need SUM-TRY-HOLD); on the lead's word the declaration and the entry were taken out again
+  (nothing is declared that no code ends in). Then the request answers `.enqueuing(..)` and `Requested::Owed`.
 - The writer is called as `model.generate.unkept`: the answer of `model.generate` is kept by the Gate, and the summary's
   words stayed in a row of `gate.call` after an erase of a cover (found by the scan of sentence 6).
 - The brief's loss "money leaving" on `summary.request` and `summary.compose` is not declared: the core refuses a money

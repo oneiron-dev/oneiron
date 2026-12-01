@@ -65,7 +65,6 @@ impl CompiledBody for SummaryBody {
         let at = At { body: self, cx, view, core };
         match name.as_str() {
             n if n == verbs::REQUEST.as_str() => at.request(args(input)?),
-            n if n == verbs::COMPOSE.as_str() => at.compose(input),
             n if n == verbs::KEEP.as_str() => at.keep(args(input)?),
             n if n == verbs::EDIT.as_str() => at.edit(args(input)?),
             n if n == verbs::WITHDRAW.as_str() => at.withdraw(args(input)?),

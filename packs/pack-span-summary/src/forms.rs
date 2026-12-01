@@ -20,10 +20,6 @@ pub mod names {
     pub const KEEP_ASKED: Name = Name::new("summary.form.keep_asked");
     pub const EDIT_ASKED: Name = Name::new("summary.form.edit_asked");
     pub const CHANGED: Name = Name::new("summary.form.changed");
-    /// The entry of the owed work takes the core's frame of a try (`core_pack_api::WorkTry`), whose bytes are a
-    /// [`super::ComposeWork`].
-    pub const COMPOSE_TRY: Name = Name::new("summary.form.compose_try");
-    pub const COMPOSED: Name = Name::new("summary.form.composed");
 }
 
 /// A span, as a caller declares it. It names records by the ids their packs gave them; it carries no text.
@@ -89,7 +85,8 @@ pub struct RequestAsked {
 pub enum Requested {
     /// The span and every cover are as the standing summary read them (`summary.unchanged`).
     Unchanged { summary: Id },
-    /// The work `summary.compose` is owed, under this key.
+    /// The work `summary.compose` is owed, under this key. Not answered by this build: it composes nested
+    /// (CHOICE[SUM-G1]) until need SUM-TRY-HOLD is met.
     Owed { summary: Id, work: Id },
     /// The summary was composed and landed in the request's own act (`summary.landed`; CHOICE[SUM-G1]).
     Landed { summary: Id },
@@ -175,24 +172,6 @@ pub struct EditAsked {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
     pub summary: Id,
-}
-
-/// The bytes of one piece of the owed work `summary.compose`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComposeWork {
-    pub summary: Id,
-    pub span: Span,
-    pub purpose: String,
-    /// The covers as the requester's view gave them: the work reads no record outside this lane.
-    pub covers: Vec<Cover>,
-}
-
-/// What a try of `summary.compose` answers: ids and states, never words.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Composed {
-    pub summary: Id,
-    /// The receipt word: `summary.landed`, `summary.unchanged`, or the word the work ended in.
-    pub word: Name,
 }
 
 /// The stored form of a row of `summary.cover_list` (written by name: a field may be added later).

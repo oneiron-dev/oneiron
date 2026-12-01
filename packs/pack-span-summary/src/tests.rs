@@ -10,9 +10,10 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
     assert_eq!(d.pin(), declaration().pin());
     let names: Vec<_> = d.verbs.iter().map(|v| v.name.as_str()).collect();
-    for verb in ["summary.request", "summary.compose", "summary.withdraw", "summary.keep", "summary.edit", "summary.read", "summary.status", "summary.covers"] {
+    for verb in ["summary.request", "summary.withdraw", "summary.keep", "summary.edit", "summary.read", "summary.status", "summary.covers"] {
         assert!(names.contains(&verb), "{verb} is declared");
     }
+    assert!(d.work.is_empty() && !names.contains(&"summary.compose"), "no owed work is declared until a try may wait (CHOICE[SUM-G1])");
 }
 
 fn reply(lines: &[(&str, &[&str])]) -> String {
