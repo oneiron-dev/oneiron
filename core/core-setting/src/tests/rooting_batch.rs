@@ -2,6 +2,7 @@
 //! part 8, seam 2). With a made-up key whose check is strict about a first act: a place moves by exactly one step, from
 //! the declared default when it held no value.
 
+use super::supplied_rule::larger_is_no_wider;
 use super::*;
 use core_rows::act::{ActParts, FoldRule};
 use std::collections::BTreeMap;
@@ -9,10 +10,6 @@ use std::collections::BTreeMap;
 const REVISION: Name = Name::new("test.revision");
 const REVISION_RULE: Name = Name::new("test.revision_rule");
 const REFUSED: Name = Name::new("test.revision_refused");
-
-fn larger_is_no_wider(a: &Value, b: &Value) -> bool {
-    matches!((a.as_int(), b.as_int()), (Some(a), Some(b)) if a >= b)
-}
 
 /// The made-up check: a change moves the revision by one step, from the declared default 1 when no value stood before.
 fn one_step(before: &[Value], after: Option<&Value>, _: ChangeSigner) -> Result<(), core_base::register::Refusal> {

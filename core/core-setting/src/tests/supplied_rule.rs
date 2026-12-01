@@ -10,7 +10,7 @@ const POLICY_RULE: Name = Name::new("test.policy_rule");
 const REFUSED: Name = Name::new("test.policy_refused");
 
 /// The made-up order: the larger level is the stricter.
-fn larger_is_no_wider(a: &Value, b: &Value) -> bool {
+pub(super) fn larger_is_no_wider(a: &Value, b: &Value) -> bool {
     matches!((a.as_int(), b.as_int()), (Some(a), Some(b)) if a >= b)
 }
 

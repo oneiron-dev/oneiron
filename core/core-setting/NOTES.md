@@ -1,6 +1,6 @@
 # core-setting: notes of the builder (notion 9, Setting)
 
-Check after a warm one-line edit: 0.48 s. Tests (`cargo test -p core-setting`): 1.69 s. Lines of Rust: 5,285 (code 3,036; tests 2,249 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders built beside it; the same edit across the workspace 6.01 s.
+Check after a warm one-line edit: 0.30 s. Tests (`cargo test -p core-setting`): 1.08 s. Lines of Rust: 5,426 (code 3,058; tests 2,368 in `tests.rs`, `tests/` and the test modules of `key.rs` and `compare.rs`). From `tools/crate_seconds.sh core-setting` on the builders' host, 5 jobs, while other builders were building.
 
 ## The second core wave: the rooting's batch act is put to no supplied check (fixed form `id | kind | weight | one line`)
 
