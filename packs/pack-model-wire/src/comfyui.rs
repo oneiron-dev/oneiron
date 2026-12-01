@@ -3,8 +3,8 @@
 //! `InputField`, `ComfyWorkflow`, `set_input`, `validate_workflow`, `check_status`, and the requests and answers of
 //! `upload`, `submit`, `poll` and `fetch`. Its own HTTP client, the bearer and the vendor key, and the loop of 60
 //! reads at 1 s are not carried: each read is its own request (the Settings `wire_image_comfyui.polls_max` and
-//! `.poll_every_secs`). The signature's workflow has one prompt field and at most one reference field: the old
-//! width, height and named params fields and its list of reference slots are not carried.
+//! `.poll_every_secs`). A workflow names its prompt, width and height fields, the named params it takes and its
+//! reference slots, as the old one did; a render is checked whole against them before the first upload.
 
 use crate::wire_common::fail;
 use crate::forms::{Failure, FailureClass, ImageContent, Part, WireReply, WireRequest, WireResult};
@@ -12,6 +12,7 @@ use crate::multipart::{self, Field};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Where a value goes in the workflow's graph (old `InputField`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,8 +26,22 @@ pub struct InputField {
 pub struct ComfyWorkflow {
     pub graph: Value,
     pub prompt: InputField,
-    pub reference: Option<InputField>,
+    pub width: InputField,
+    pub height: InputField,
+    /// The named params the workflow takes, each with its field: a param it does not name is refused.
+    pub params: BTreeMap<String, InputField>,
+    /// The reference slots, in order: a render brings one reference for each, or none.
+    pub references: Vec<InputField>,
     pub output_node: String,
+}
+
+/// What one render sets in the graph (the old `ImageIntent` as this wire reads it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComfyRender {
+    pub prompt: String,
+    pub width: u32,
+    pub height: u32,
+    pub params: BTreeMap<String, Value>,
 }
 
 /// The image types ComfyUI takes and gives (old `upload` and `fetch`), with the extension of each.
@@ -49,7 +64,8 @@ fn input<'g>(graph: &'g mut Value, field: &InputField) -> Option<&'g mut Value> 
 pub fn validate_workflow(workflow: &ComfyWorkflow) -> WireResult<()> {
     let graph = &workflow.graph;
     let present = |field: &InputField| graph.get(&field.node).and_then(|node| node.get("inputs")).and_then(|inputs| inputs.get(&field.input)).is_some();
-    if !graph.is_object() || !graph.get(&workflow.output_node).is_some_and(Value::is_object) || !present(&workflow.prompt) || workflow.reference.as_ref().is_some_and(|field| !present(field)) {
+    let fields = [&workflow.prompt, &workflow.width, &workflow.height].into_iter().chain(workflow.params.values()).chain(&workflow.references);
+    if !graph.is_object() || !graph.get(&workflow.output_node).is_some_and(Value::is_object) || !fields.into_iter().all(present) {
         return Err(fail(FailureClass::InvalidRequest, "workflow"));
     }
     Ok(())
@@ -102,19 +118,47 @@ pub fn uploaded_name(body: &Value) -> WireResult<String> {
     Ok(name.to_owned())
 }
 
-/// The submit of a prompt (`/prompt`), with the client id made from the act (old `render` and `submit`): a prompt
-/// of words; a reference only where the workflow has a field for it.
-pub fn submit_request(workflow: &ComfyWorkflow, prompt: &str, reference: Option<&str>, client_id: &str) -> WireResult<WireRequest> {
+/// Old `render`'s checks, made WHOLE before the first upload or submit: a prompt of words, a width and a height,
+/// no param the workflow does not name, and one reference for each slot of the workflow (or none at all), each an
+/// image ComfyUI takes, with bytes, of at most `image_max_bytes`. `references` holds each one's type and bytes.
+pub fn check_render(workflow: &ComfyWorkflow, render: &ComfyRender, references: &[(&str, &[u8])], image_max_bytes: usize) -> WireResult<()> {
     validate_workflow(workflow)?;
-    if prompt.trim().is_empty() {
-        return Err(fail(FailureClass::InvalidRequest, "prompt"));
+    let invalid = |detail: &str| Err(fail(FailureClass::InvalidRequest, detail));
+    if render.prompt.trim().is_empty() || render.width == 0 || render.height == 0 {
+        return invalid("prompt");
+    }
+    if let Some(unknown) = render.params.keys().find(|name| !workflow.params.contains_key(*name)) {
+        return invalid(unknown);
+    }
+    if !references.is_empty() && references.len() != workflow.references.len() {
+        return invalid("reference count");
+    }
+    if references.iter().any(|(media_type, bytes)| image_extension(media_type).is_none() || bytes.is_empty()) {
+        return invalid("reference");
+    }
+    if references.iter().any(|(_, bytes)| bytes.len() > image_max_bytes) {
+        return invalid("wire_image_comfyui.image_max_bytes");
+    }
+    Ok(())
+}
+
+/// The submit of a prompt (`/prompt`), with the client id made from the act (old `render` and `submit`): the
+/// prompt, the width, the height and each named param set in its field; the uploaded name of each reference in
+/// its slot, in order (`uploaded`: none, or one for each slot).
+pub fn submit_request(workflow: &ComfyWorkflow, render: &ComfyRender, uploaded: &[&str], client_id: &str) -> WireResult<WireRequest> {
+    check_render(workflow, render, &[], usize::MAX)?;
+    if !uploaded.is_empty() && uploaded.len() != workflow.references.len() {
+        return Err(fail(FailureClass::InvalidRequest, "reference count"));
     }
     let mut graph = workflow.graph.clone();
-    set_input(&mut graph, &workflow.prompt, json!(prompt))?;
-    match (&workflow.reference, reference) {
-        (Some(field), Some(name)) => set_input(&mut graph, field, json!(name))?,
-        (None, Some(_)) => return Err(fail(FailureClass::InvalidRequest, "reference")),
-        _ => {}
+    set_input(&mut graph, &workflow.prompt, json!(render.prompt))?;
+    set_input(&mut graph, &workflow.width, json!(render.width))?;
+    set_input(&mut graph, &workflow.height, json!(render.height))?;
+    for (name, value) in &render.params {
+        set_input(&mut graph, &workflow.params[name], value.clone())?;
+    }
+    for (field, name) in workflow.references.iter().zip(uploaded) {
+        set_input(&mut graph, field, json!(name))?;
     }
     let body = json!({ "prompt": graph, "client_id": client_id });
     Ok(WireRequest { method: "POST".into(), path: "/prompt".into(), query: Vec::new(), headers: vec![("content-type".into(), "application/json".into())], body: serde_json::to_vec(&body).expect("JSON values encode") })
@@ -198,26 +242,61 @@ mod tests {
 
     fn workflow() -> ComfyWorkflow {
         ComfyWorkflow {
-            graph: json!({ "6": { "inputs": { "text": "" } }, "10": { "inputs": { "image": "" } }, "9": { "inputs": {} } }),
-            prompt: InputField { node: "6".into(), input: "text".into() },
-            reference: Some(InputField { node: "10".into(), input: "image".into() }),
+            graph: json!({ "6": { "inputs": { "text": "" } }, "5": { "inputs": { "width": 0, "height": 0 } }, "3": { "inputs": { "steps": 20 } }, "10": { "inputs": { "image": "" } }, "11": { "inputs": { "image": "" } }, "9": { "inputs": {} } }),
+            prompt: field("6", "text"),
+            width: field("5", "width"),
+            height: field("5", "height"),
+            params: BTreeMap::from([("steps".to_string(), field("3", "steps"))]),
+            references: vec![field("10", "image"), field("11", "image")],
             output_node: "9".into(),
         }
+    }
+
+    fn field(node: &str, input: &str) -> InputField {
+        InputField { node: node.into(), input: input.into() }
+    }
+
+    fn render(prompt: &str, params: &[(&str, Value)]) -> ComfyRender {
+        ComfyRender { prompt: prompt.into(), width: 768, height: 512, params: params.iter().map(|(name, value)| (name.to_string(), value.clone())).collect() }
+    }
+
+    /// Old `render` (`crates/oneiron-gen/src/comfyui.rs`): the width, the height and each named param go to their
+    /// fields and every reference to its slot, in order; a param the workflow does not name, a width of 0, and
+    /// a count of references other than the workflow's slots (or none) are refused BEFORE anything is uploaded,
+    /// as a reference of a wrong type, with no bytes or past the bound is.
+    #[test]
+    fn a_render_is_checked_whole_before_the_first_upload_and_fills_every_field_and_slot() {
+        let png: &[u8] = &[0x89, b'P', b'N', b'G'];
+        let two = [("image/png", png), ("image/jpeg", png)];
+        assert!(check_render(&workflow(), &render("a cat", &[("steps", json!(8))]), &two, 16).is_ok());
+        assert!(check_render(&workflow(), &render("a cat", &[]), &[], 16).is_ok(), "no reference at all");
+        let refused = |render: &ComfyRender, references: &[(&str, &[u8])], bound: usize| check_render(&workflow(), render, references, bound).unwrap_err().detail;
+        assert_eq!(refused(&render("a cat", &[("sampler", json!("x"))]), &two, 16), "sampler");
+        assert_eq!(refused(&ComfyRender { width: 0, ..render("a cat", &[]) }, &two, 16), "prompt");
+        assert_eq!(refused(&render("a cat", &[]), &two[..1], 16), "reference count");
+        assert_eq!(refused(&render("a cat", &[]), &[("image/png", png), ("image/gif", png)], 16), "reference");
+        assert_eq!(refused(&render("a cat", &[]), &[("image/png", png), ("image/png", &[])], 16), "reference");
+        assert_eq!(refused(&render("a cat", &[]), &two, 3), "wire_image_comfyui.image_max_bytes");
+        let built = submit_request(&workflow(), &render("a cat", &[("steps", json!(8))]), &["reference-0.png", "reference-1.jpg"], "client-0001").expect("builds");
+        let graph = serde_json::from_slice::<Value>(&built.body).expect("JSON")["prompt"].clone();
+        assert_eq!(graph["5"]["inputs"], json!({ "width": 768, "height": 512 }));
+        assert_eq!((graph["3"]["inputs"]["steps"].clone(), graph["10"]["inputs"]["image"].clone(), graph["11"]["inputs"]["image"].clone()), (json!(8), json!("reference-0.png"), json!("reference-1.jpg")));
+        assert!(submit_request(&workflow(), &render("a cat", &[]), &["reference-0.png"], "c").is_err(), "one name for two slots");
     }
 
     /// A workflow names fields its graph holds and an output node; the submit sets the prompt and the reference.
     #[test]
     fn a_workflow_is_checked_and_its_fields_are_set() {
-        let built = submit_request(&workflow(), "a cat", Some("reference-0.png"), "client-0001").expect("builds");
+        let built = submit_request(&workflow(), &render("a cat", &[]), &["reference-0.png", "reference-1.png"], "client-0001").expect("builds");
         let body: Value = serde_json::from_slice(&built.body).expect("JSON");
         assert_eq!((body["prompt"]["6"]["inputs"]["text"].clone(), body["prompt"]["10"]["inputs"]["image"].clone()), (json!("a cat"), json!("reference-0.png")));
         let mut missing = workflow();
-        missing.output_node = "11".into();
+        missing.output_node = "12".into();
         assert!(validate_workflow(&missing).is_err());
         let mut no_reference = workflow();
-        no_reference.reference = None;
-        assert!(submit_request(&no_reference, "a cat", Some("r.png"), "c").is_err());
-        assert!(submit_request(&workflow(), " ", None, "c").is_err());
+        no_reference.references = Vec::new();
+        assert!(submit_request(&no_reference, &render("a cat", &[]), &["r.png"], "c").is_err());
+        assert!(submit_request(&workflow(), &render(" ", &[]), &[], "c").is_err());
     }
 
     /// A job's state: running is none; errored is a server error; completed with no image is empty; an image
