@@ -237,8 +237,9 @@ struct SlotAct {
     signer: Option<ChangeSigner>,
     /// The latest acts of the slot among the act's ancestors that it did not name in `seen`, as the Gate proved its
     /// ancestry ([`crate::SettingHanded::ancestors`]): an act written after another cannot pretend it did not see it.
-    /// Kept where the signer is kept and read only for a key that names a supplied rule; an act that named every head
-    /// it was written after holds none, and its bytes are as they were.
+    /// Kept for a key that names a supplied rule (and for a key the folding build did not know, which may name one)
+    /// and read only for a key that names one: a key with no rule reads as if none were kept. An act that named every
+    /// head it was written after holds none, and its bytes are as they were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     also_saw: Vec<Id>,
 }
@@ -333,12 +334,13 @@ impl Slot {
         heads_of(self.acts.iter().map(|(id, a)| (*id, a.seen.as_slice())))
     }
 
-    /// The acts of the slot an act was written after: those it named, those the Gate proved, and theirs.
-    fn ancestors(&self, id: &Id) -> BTreeSet<Id> {
+    /// The acts of the slot an act was written after: those it named and theirs; with `proved`, those the Gate proved
+    /// as well (`also_saw`), which only the judgement of a key that names a supplied rule asks for.
+    fn ancestors(&self, id: &Id, proved: bool) -> BTreeSet<Id> {
         let mut out = BTreeSet::new();
         let mut todo = vec![*id];
         while let Some(next) = todo.pop() {
-            for s in self.acts.get(&next).into_iter().flat_map(|a| a.seen.iter().chain(&a.also_saw)) {
+            for s in self.acts.get(&next).into_iter().flat_map(|a| a.seen.iter().chain(a.also_saw.iter().filter(|_| proved))) {
                 if self.acts.contains_key(s) && out.insert(*s) {
                     todo.push(*s);
                 }
@@ -369,9 +371,9 @@ impl Slot {
             return BTreeSet::new();
         }
         let signed_by = |signer: ChangeSigner| self.acts.iter().filter(move |(_, a)| a.signer == Some(signer));
-        let owners: Vec<(&Id, &SlotAct, BTreeSet<Id>)> = signed_by(ChangeSigner::Owner).map(|(id, a)| (id, a, self.ancestors(id))).collect();
+        let owners: Vec<(&Id, &SlotAct, BTreeSet<Id>)> = signed_by(ChangeSigner::Owner).map(|(id, a)| (id, a, self.ancestors(id, true))).collect();
         let forks_an_owners = |id: &Id, act: &SlotAct| {
-            let after = self.ancestors(id);
+            let after = self.ancestors(id, true);
             owners.iter().any(|(owner, owners_act, owners_after)| owners_act.value != act.value && !after.contains(*owner) && !owners_after.contains(id))
         };
         signed_by(ChangeSigner::UnderGrant).filter(|(id, act)| forks_an_owners(id, act)).map(|(id, _)| *id).collect()
@@ -576,8 +578,10 @@ impl<'a> Reading<'a> {
         self.agreed(ids, depth)
     }
 
+    /// By the acts each act named alone: a read never asks what the Gate proved beside them. The slot of a key that
+    /// names a rule is read as [`Slot::counted`] leaves it, each act naming what it truly replaced.
     fn ancestors(&self, id: &Id) -> BTreeSet<Id> {
-        self.slot.ancestors(id)
+        self.slot.ancestors(id, false)
     }
 
     fn agreed(&mut self, ids: &[Id], depth: usize) -> SlotRead {
@@ -701,10 +705,11 @@ pub(crate) fn fold_act_per_key(
         };
         // The signer is kept for every signed act of a key that names a rule, of a risky key (it is the Owner's or
         // under a Grant of his; kept so that a key that gains a rule in a later build has its earlier acts checked, and
-        // two builds hold the same bytes for one act) and of a key this build does not know; and with it the latest
-        // acts of the slot the act was written after and did not name. A normal key that names no rule keeps its bytes.
+        // two builds hold the same bytes for one act) and of a key this build does not know. A normal key that names
+        // no rule keeps its bytes. The latest acts of the slot the act was written after and did not name are kept
+        // for a key that names a rule, and for a key this build does not know, which may name one.
         let checked = decl.is_none_or(|d| d.supplied_rule.is_some() || d.set_by == SetBy::Risky);
-        let also_saw = if checked { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
+        let also_saw = if decl.is_none_or(|d| d.supplied_rule.is_some()) { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
         slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);

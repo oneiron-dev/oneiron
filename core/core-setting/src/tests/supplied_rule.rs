@@ -314,6 +314,26 @@ fn the_folded_part_of_a_key_with_no_supplied_rule_keeps_its_bytes() {
     assert_eq!(policy_read(&earlier_build, &keys).0, SlotRead::Value(Value::Int(7)), "the act from before the rule is put to the check");
 }
 
+/// The door (the second reading of the mend, slot.rs:233): a key that names no rule reads on every build as it did
+/// before the ancestry was kept. Two acts in conflict, one of them written after an act it did not name: the last
+/// value both NAMED stays in force (7), whether the part keeps that ancestry (folded while the key named a rule) or
+/// not; and the fold keeps none for a key with no rule, a risky one included. With the rule, the check is handed it.
+#[test]
+fn a_key_that_names_no_rule_reads_by_the_acts_each_act_named_alone() {
+    let (with_the_rule, risky_no_rule) = (policy_table(), KeyDecl::new(POLICY, Value::Int(5), Value::Int(i64::MAX), CompareRule::NotComparable).risky());
+    let no_rule = KeyTable::build(vec![(CORE, risky_no_rule)]).unwrap();
+    let (first, nine) = (level("first", 7, &[]), level("nine", 9, &["first"]));
+    let (ten, eleven) = (level("ten", 10, &["first"]), level("eleven", 11, &["first", "nine"]));
+    let acts: [(&core_rows::act::ActParts, bool, &[&str]); 4] = [(&first, true, &[]), (&nine, true, &[]), (&ten, true, &["nine"]), (&eleven, true, &[])];
+    let keeps_ancestry = |part: &SettingPart| core_rows::form::encode(part).unwrap().windows(8).any(|w| w == b"also_saw");
+    let (kept, not_kept) = (folded_after(&with_the_rule, &acts), folded_after(&no_rule, &acts));
+    assert!(keeps_ancestry(&kept) && !keeps_ancestry(&not_kept));
+    for part in [&kept, &not_kept] {
+        assert_eq!(policy_read(part, &no_rule), (SlotRead::Value(Value::Int(7)), SlotStanding::Conflict));
+    }
+    assert_eq!(policy_read(&kept, &with_the_rule), (SlotRead::Value(Value::Int(9)), SlotStanding::Conflict), "the rule's key: both replaced the 9");
+}
+
 /// The promise (the second reading's HIGH): an act under a Grant never puts an older, looser value back in force.
 /// Written after the Owner's act and naming only an older head, it replaces what it was written after and the check
 /// refuses it as the loosening it is. Written beside the Owner's act, neither seeing the other, it never forks it: the
