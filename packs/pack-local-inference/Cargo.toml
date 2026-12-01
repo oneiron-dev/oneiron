@@ -1,0 +1,23 @@
+[package]
+name = "pack-local-inference"
+description = "Local inference: the pure rules of how a machine of the vault runs pinned model weights, ported ahead of the pack's first build."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This crate holds, for now, only the pure modules of the
+# pack (values in, values out); the declaration and the body come with the pack's first build.
+# `serde_json`: the old code read and wrote the hub's revision answer and the native EXL3 channel's frames as JSON
+# with it (same major version as the old lock file).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
