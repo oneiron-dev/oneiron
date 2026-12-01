@@ -281,11 +281,13 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
         ),
         SealKey::Passphrase { passphrase, cost } => {
             cost.check()?;
+            let mut secret = WrapSecret::default();
+            argon2id(passphrase, &cost, &salt, &mut secret)?;
             (
                 WrapType::Passphrase,
                 Kdf::Argon2idHkdfSha256 { cost, salt },
                 WrapParams::None,
-                Box::new(argon2id(passphrase, &cost, &salt)?),
+                secret,
             )
         }
         SealKey::Hybrid {
@@ -299,18 +301,14 @@ fn seal_with_aad_inner<R: TryCryptoRng + ?Sized>(
                     wrap: WrapType::HybridCapsule,
                 });
             }
-            let capsule = hybrid::encapsulate(recipient, rng)?;
+            let mut secret = WrapSecret::default();
+            let capsule = hybrid::encapsulate(recipient, rng, &mut secret)?;
             let wrap_params = WrapParams::Hybrid {
                 kem_suite,
                 x25519_ephemeral: capsule.x25519_ephemeral,
                 mlkem_ciphertext: capsule.mlkem_ciphertext,
             };
-            (
-                WrapType::HybridCapsule,
-                hkdf(salt),
-                wrap_params,
-                Box::new(capsule.secret),
-            )
+            (WrapType::HybridCapsule, hkdf(salt), wrap_params, secret)
         }
         SealKey::Parts { class, recipients } => {
             Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], params.epoch)?;
@@ -426,11 +424,9 @@ impl Envelope {
         opened
     }
 
-    fn opening_key(
-        &self,
-        key: OpenKey<'_>,
-        policy: &OpenPolicy<'_>,
-    ) -> Result<Zeroizing<[u8; 32]>> {
+    /// The payload key, in wiped heap storage: returning the holder moves a pointer,
+    /// never the key's bytes.
+    fn opening_key(&self, key: OpenKey<'_>, policy: &OpenPolicy<'_>) -> Result<WrapSecret> {
         let h = &self.header;
         policy.check_header(h)?;
 
@@ -447,7 +443,9 @@ impl Envelope {
             }
             (OpenKey::Passphrase(passphrase), Kdf::Argon2idHkdfSha256 { cost, salt }, _) => {
                 cost.check_budget(&policy.argon2_max)?;
-                Box::new(argon2id(passphrase, cost, salt)?)
+                let mut secret = WrapSecret::default();
+                argon2id(passphrase, cost, salt, &mut secret)?;
+                secret
             }
             (
                 OpenKey::Hybrid(secret_key),
@@ -457,11 +455,11 @@ impl Envelope {
                     mlkem_ciphertext,
                     ..
                 },
-            ) => Box::new(hybrid::decapsulate(
-                secret_key,
-                x25519_ephemeral,
-                mlkem_ciphertext,
-            )?),
+            ) => {
+                let mut secret = WrapSecret::default();
+                hybrid::decapsulate(secret_key, x25519_ephemeral, mlkem_ciphertext, &mut secret)?;
+                secret
+            }
             (OpenKey::Parts { class, keys }, _, WrapParams::Parts(list)) => {
                 // Read with no class: the class handed in here was never judged on
                 // the bytes, so nothing of the list reaches a key.
@@ -481,7 +479,7 @@ impl Envelope {
             }
             _ => return Err(Error::WrongKeyForWrap { wrap: h.wrap }),
         };
-        let mut key = Zeroizing::new([0u8; 32]);
+        let mut key = WrapSecret::default();
         aead_key(&secret, h.kdf.salt(), &self.header_bytes, &mut key)?;
         Ok(key)
     }
@@ -491,9 +489,11 @@ fn hkdf(salt: [u8; 32]) -> Kdf {
     Kdf::HkdfSha256 { salt }
 }
 
-/// Where a wrap secret is held until the key schedule has read it: 32 bytes on the
-/// heap, wiped there when dropped. Moving the holder moves a pointer, never the
-/// bytes; the combine of a list writes into it by reference (`parts`).
+/// Where a wrap secret is held until the key schedule has read it, and an open's
+/// payload key until the payload cipher has: 32 bytes on the heap, wiped there
+/// when dropped. Moving the holder moves a pointer, never the bytes; the pair's
+/// combine (`hybrid`), the combine of a list (`parts`), the passphrase stretch and
+/// the key schedule write into it by reference.
 type WrapSecret = Box<Zeroizing<[u8; 32]>>;
 
 fn copy(bytes: &[u8; 32]) -> WrapSecret {
@@ -502,13 +502,35 @@ fn copy(bytes: &[u8; 32]) -> WrapSecret {
     secret
 }
 
-/// Argon2id v0x13, 32-byte output. The caller has bounded `cost`. The work memory is
+/// Stack bytes wiped after the passphrase stretch. Measured by stack painting
+/// (`seal::tests`, x86_64 Linux, rustc 1.96, 2026-12-02): the stretch reached
+/// 14,376 bytes below its caller with this crate at `opt-level` 0 and about 12,000
+/// at 1 and at 3, and left a copy of its output there (the provider's last hash).
+const ARGON2ID_STACK_WIPE: usize = 32 * 1024;
+
+/// Argon2id v0x13, 32-byte output, written into `out`, the caller's wiped storage;
+/// then the stack the stretch ran on is wiped, on every path, to
+/// [`ARGON2ID_STACK_WIPE`] bytes. The caller has bounded `cost`. The work memory is
 /// allocated here, fallibly, and wiped on drop (the provider frees its own unwiped).
 pub(crate) fn argon2id(
     passphrase: &Passphrase,
     cost: &Argon2Cost,
     salt: &[u8; 32],
-) -> Result<Zeroizing<[u8; 32]>> {
+    out: &mut [u8; 32],
+) -> Result<()> {
+    let stretched = argon2id_inner(passphrase, cost, salt, out);
+    zeroize::zeroize_stack::<ARGON2ID_STACK_WIPE>();
+    stretched
+}
+
+/// Out of line, so its frames sit below [`argon2id`]'s and the wipe after it covers them.
+#[inline(never)]
+fn argon2id_inner(
+    passphrase: &Passphrase,
+    cost: &Argon2Cost,
+    salt: &[u8; 32],
+    out: &mut [u8; 32],
+) -> Result<()> {
     let params = Params::new(cost.m_kib, cost.t, u32::from(cost.p), Some(32))
         .map_err(|_| Error::Primitive("argon2id parameters"))?;
     let mut memory: Zeroizing<Vec<Block>> = Zeroizing::new(Vec::new());
@@ -516,11 +538,9 @@ pub(crate) fn argon2id(
         .try_reserve_exact(params.block_count())
         .map_err(|_| Error::OutOfMemory)?;
     memory.resize(params.block_count(), Block::default());
-    let mut out = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into_with_memory(passphrase.expose(), salt, &mut *out, memory.as_mut_slice())
-        .map_err(|_| Error::Primitive("argon2id"))?;
-    Ok(out)
+        .hash_password_into_with_memory(passphrase.expose(), salt, out, memory.as_mut_slice())
+        .map_err(|_| Error::Primitive("argon2id"))
 }
 
 /// Writes `K` into `key`, then wipes the stack the key schedule ran on: `hkdf` and

@@ -26,7 +26,8 @@ mod providers;
 
 use self::providers::StackWipe;
 pub(crate) use self::providers::{
-    ML_KEM_1024_SIZES, ROWS, X25519_SIZES, ml_kem_decapsulate, ml_kem_encapsulate, x25519_exchange,
+    ML_KEM_1024_SIZES, ML_KEM_1024_WIPE, ROWS, X25519_SIZES, ml_kem_decapsulate,
+    ml_kem_encapsulate, x25519_exchange,
 };
 
 /// The id of one algorithm. Wire form: big-endian `u16`. Any value can be constructed;

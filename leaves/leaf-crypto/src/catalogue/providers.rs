@@ -145,7 +145,7 @@ const fn wipe(release: usize, dev: usize) -> usize {
     if cfg!(debug_assertions) { dev } else { release }
 }
 const X25519_WIPE: usize = wipe(8 * 1024, 16 * 1024);
-const ML_KEM_1024_WIPE: usize = wipe(96 * 1024, 256 * 1024);
+pub(crate) const ML_KEM_1024_WIPE: usize = wipe(96 * 1024, 256 * 1024);
 const FRODO_KEM_1344_AES_WIPE: usize = wipe(16 * 1024, 32 * 1024);
 const HQC_5_WIPE: usize = wipe(384 * 1024, 640 * 1024);
 
