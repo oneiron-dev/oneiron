@@ -28,7 +28,7 @@ pub mod tables; // G2: the core's own declaration; the tables of declarations
 // The read side is the crate `core-gate-read` (judge, view, fold, folded, the table of verbs, the types, the words). Its modules
 // keep the paths they had in this crate, so `crate::judge::...` here and `core_gate::judge::...` in a host read as before the cut.
 // CHOICE[bgc-1]: paths kept by re-export, not rewritten in every file, so that the cut is the moved files and the lines it forced.
-pub use core_gate_read::{fold, folded, judge, view, words};
+pub use core_gate_read::{fold, folded, judge, memory_door, view, words};
 
 /// The types that cross the seams between the Gate's modules (`core_gate_read::types`), and what only a host and the entries
 /// share ([`crate::host`]).

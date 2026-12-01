@@ -65,6 +65,8 @@ pub(crate) struct PortFacts<'g> {
     pub on_the_way: crate::types::OnTheWay,
     /// The act's audience and what it carried from further out, as ids: an inner act it starts keeps them (`Origin::Nested::audience`).
     pub audience: Vec<core_pack_api::Audience>,
+    /// The door to Memory over the act's own view (`core_gate_read::memory_door`).
+    pub memory: crate::memory_door::ActMemory<'g>,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -289,9 +291,9 @@ pub(crate) fn port_door_again(gate: &Gate, read: &crate::types::ReadState, origi
 }
 
 impl CoreCalls for GateCalls<'_> {
-    // CHOICE[T14]: a pack's body reaches Memory's rules through the contract; the Gate hands it Memory's own door.
+    // CHOICE[T14]: a pack's body reaches Memory's rules through the contract; the Gate hands it Memory's own moves over the act's own view.
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
-        &core_memory::narrowed::NarrowedMemory
+        &self.header.memory
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
