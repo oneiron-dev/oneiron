@@ -247,3 +247,17 @@ fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
         assert!(left.is_empty(), "{} stays in {left:?}", String::from_utf8_lossy(distinctive));
     }
 }
+
+/// An input named as a commit must be a `code.commit` row the act is shown: a row of another kind is refused.
+#[test]
+fn an_input_named_as_a_commit_that_is_no_commit_row_is_refused() {
+    let mut vault = installed();
+    let a: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
+    let (result_row, _) = vault.stored_rows().into_iter().find(|(k, _)| k.table == kinds::RESULT).expect("one result row");
+    vault.reopen();
+    let mut named = step(b"int main;");
+    named.inputs.push(NamedInput { name: "tree".into(), value: InputValue::Commit(result_row) });
+    let refusal = refused(owner_answer(&mut vault, verbs::STORE, &store_args(named, OUTPUT_BYTES, "run-2", "tree-2", true), project()));
+    assert_eq!(refusal.word, words::STEP_INVALID, "{refusal:?}");
+    assert_eq!(hit(lookup(&mut vault, a.key, "tree-1")).result, a.result);
+}

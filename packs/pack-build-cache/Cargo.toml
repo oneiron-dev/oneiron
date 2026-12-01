@@ -22,4 +22,3 @@ sha2 = "=0.10.9"
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 core-gate = { workspace = true }
-core-vault = { workspace = true }

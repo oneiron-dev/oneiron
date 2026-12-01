@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 
+/// The kind of the commit that names a step's inputs: a row of the pack `code-history`.
+// NAMES[code-history]: `code.commit` (brief code-history, section 2); no names file yet.
+const KIND_COMMIT: Name = Name::new("code.commit");
+
 /// The prefix of every result row's key: the step's key as text.
 const KEY_PREFIX: &str = "reapi/";
 
@@ -164,6 +168,11 @@ impl BuildCacheBody {
         }
         let log = if args.log.is_empty() { None } else { Some((core.stage_blob(&args.log)?, args.log.len() as u64)) };
         let commits = commits_of(&args.step);
+        // An input named as a commit is a commit row the act is shown, never any row: else a result would be reused
+        // by other callers on the strength of a row that names no inputs.
+        if let Some(c) = commits.iter().find(|c| view.get(c).is_none_or(|row| row.kind != KIND_COMMIT)) {
+            return Err(Refusal::new(words::STEP_INVALID, format!("the input named as a commit is not a {KIND_COMMIT} row here: {}", c.table)));
+        }
         let id = result_id(&key, &args.run, &outputs, args.exit_code);
         let row = ResultRow { id, key, outputs, exit_code: args.exit_code, log, run: args.run, run_tree: args.run_tree, fence: args.fence, commits };
         if let Some((_, stands)) = results_seen(view, cx, &key).into_iter().find(|(_, r)| r.same_outputs(&row)) {
