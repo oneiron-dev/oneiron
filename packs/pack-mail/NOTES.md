@@ -23,7 +23,7 @@ The third run mended the lines of one more reading of the pack, by a second read
 `packs/pack-mail/`: no core file, no request (`CORE-CHANGE-REQUESTS.md` is empty). Its two heavy lines, each with a
 test that was red before the mend: a look-up of a send that finds nothing is no proof (see "The look-up of a send"),
 and the mailbox is checked at every use of the login (see "What stops a send"). Eight lighter lines are in "The copy's
-rules" and in the wire's readers; what of that reading is NOT done is listed under "Not built, and why".
+rules" and in the wire's readers (a send's answer is held to the look-up's id check: cases written first, not run red); what of that reading is NOT done is listed under "Not built, and why".
 
 ## Gate G2, sentence by sentence (`tests/mail/gate_g2.rs`, through the base host against a Gmail-shaped service on loopback)
 
@@ -102,7 +102,8 @@ rest; a change feed whose list is no list is refused and the cursor stays. A sea
 the rest and tells its caller; a person's search is refused inside a rest the service set and is NOT held by the
 copy's own spent minute or day (new mail still reads while a big mailbox copies).
 
-Added in the third run, each with a test that was red before:
+Added in the third run, each with a test. Seven were run red on the code before the mend; the cases of the one on an
+entry that does not read (the second line below) were written before its mend and not run on the old code:
 - The profile is read first at every step and every search, counted against the pace as the table's cheapest request
   (`check_mailbox`); with nothing new a firing makes two requests, the profile and the change feed.
 - A page of the change feed with one entry that does not read (a record that is no object, a change that names no
