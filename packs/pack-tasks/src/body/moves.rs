@@ -8,11 +8,11 @@
 use super::rows::{Loaded, Meta, act_row_id, ceilings, id_key, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
 use crate::facts::{Fact, Holder};
-use crate::forms::{AssignArgs, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, StreakRow, TaskRef, WaitArgs};
+use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
-use crate::{PACK, jobs, keys, kinds, purposes, words};
+use crate::{PACK, jobs, keys, kinds, purposes, revisions, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -35,12 +35,79 @@ impl Act<'_> {
     }
 
     /// Puts a task's entity through Memory's move: the id is Memory's, made from who made the task and by which act.
-    pub fn put_task(&self, line: String, meta: &Meta, sort: &[u8]) -> Result<(Id, Batch), Refusal> {
+    /// `brief`: the first revision of its brief, for a task that has one (an ask and a check-in have none).
+    pub fn put_task(&self, line: String, meta: &Meta, sort: &[u8], brief: Option<&Brief>) -> Result<(Id, Batch), Refusal> {
         let origin = Id::of(purposes::TASK, &[&self.cx.act.to_stored(), &self.me().to_stored(), sort]).to_stored().to_vec();
-        let new = NewEntity { origin, place: self.cx.place, label: line, fields: meta.fields(), level: level::PRIVATE, document: None, source: Source::UserStated, written_from: Vec::new() };
+        let meta = Meta { made_as: origin.clone(), revision: u32::from(brief.is_some()), ..meta.clone() };
+        self.write_entity(origin, self.cx.place, line, &meta, brief.map(|brief| revisions::block(1, brief)))
+    }
+
+    /// Puts a task's entity, or writes it again in place (the same `origin`); with `document` its brief's
+    /// document as it reads after this write.
+    fn write_entity(&self, origin: Vec<u8>, place: Place, line: String, meta: &Meta, document: Option<String>) -> Result<(Id, Batch), Refusal> {
+        let new = NewEntity { origin, place, label: line, fields: meta.fields(), level: level::PRIVATE, document, source: Source::UserStated, written_from: Vec::new() };
         let writer = WriteContext { writer: Writer { id: self.me(), class: WriterClass::Human }, at: self.cx.at };
         let (EntityId(id), batch) = self.core.memory().put_entity(self.view, self.body.kind(&kinds::TASK), &writer, new)?;
         Ok((id, batch))
+    }
+
+    fn fits_a_brief(&self, brief: &Brief) -> Result<(), Refusal> {
+        let lists = [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when];
+        self.fits("the brief", brief.objective.len() + brief.intent.len() + lists.iter().flat_map(|list| list.iter()).map(String::len).sum::<usize>(), ceilings::TEXT_BYTES)?;
+        self.fits("a list of the brief", lists.iter().map(|list| list.len()).max().unwrap_or(0), ceilings::LIST_ITEMS)
+    }
+
+    /// `tasks.revise`: the line, the parts of the brief and the priority, each left as it is when not named. A
+    /// changed brief is a NEW REVISION, appended to the entity's document (Memory's edit replaces the document
+    /// whole, and every edit goes with the entity's erase); the line and the priority are replaced in place. The
+    /// answer is the task and the newest revision's number, never words.
+    // CHOICE[TASK-G5]: the task's owner alone, until a power over one's own rows exists (the project's lead with
+    // him when the roster can be read: TASK-ROSTER).
+    pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        self.owner_only(&task)?;
+        if matches!(task.meta.role, Role::Ask | Role::Checkin) {
+            return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
+        }
+        let line = args.line.unwrap_or_else(|| task.line.clone());
+        self.not_blank("a task's line", &line)?;
+        self.fits("the line", line.len(), ceilings::LINE_BYTES)?;
+        let before = self.briefs(&task);
+        if before.len() != task.meta.revision as usize {
+            return Err(refuse(words::ROW_UNREADABLE, "the brief's document does not hold the revisions the task counts: it is not shown whole to this act"));
+        }
+        let held = before.last().cloned().unwrap_or_default();
+        let brief = Brief {
+            objective: args.objective.unwrap_or_else(|| held.objective.clone()),
+            intent: args.intent.unwrap_or_else(|| held.intent.clone()),
+            limits: args.limits.unwrap_or_else(|| held.limits.clone()),
+            read_first: args.read_first.unwrap_or_else(|| held.read_first.clone()),
+            done_means: args.done_means.unwrap_or_else(|| held.done_means.clone()),
+            ask_when: args.ask_when.unwrap_or_else(|| held.ask_when.clone()),
+        };
+        self.fits_a_brief(&brief)?;
+        let priority = args.priority.or(task.meta.priority);
+        let revised = brief != held || before.is_empty();
+        if !revised && line == task.line && priority == task.meta.priority {
+            return done(&Revised { task: task.id, revision: task.meta.revision }, Batch::new());
+        }
+        self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
+        let number = task.meta.revision + u32::from(revised);
+        // The document after this write: every revision before, then the new one.
+        let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
+        let meta = Meta { revision: number, priority, ..task.meta.clone() };
+        let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document)?;
+        done(&Revised { task: task.id, revision: number }, batch)
+    }
+
+    /// `tasks.brief`: one revision of a task's brief, by its number (0: the newest).
+    pub fn brief(&self, args: BriefRef) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        let briefs = self.briefs(&task);
+        let newest = briefs.len() as u32;
+        let revision = if args.revision == 0 { newest } else { args.revision };
+        let brief = (revision as usize).checked_sub(1).and_then(|at| briefs.get(at)).cloned().ok_or_else(|| refuse(words::NO_SUCH_REVISION, format!("the brief has {newest} revisions")))?;
+        done(&BriefSeen { task: task.id, revision, newest, brief, priority: task.meta.priority }, Batch::new())
     }
 
     /// Two Assigned facts that name different people: the task is closed, and the refusal names it and both.
@@ -105,9 +172,7 @@ impl Act<'_> {
         if args.due.is_some_and(|due| due <= self.cx.at) {
             return Err(refuse(words::INPUT_UNREADABLE, "a task's due time must be in the future"));
         }
-        let brief = &args.brief;
-        self.fits("the brief", brief.objective.len() + brief.intent.len() + [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when].iter().flat_map(|list| list.iter()).map(String::len).sum::<usize>(), ceilings::TEXT_BYTES)?;
-        self.fits("a list of the brief", [&brief.limits, &brief.read_first, &brief.done_means, &brief.ask_when].iter().map(|list| list.len()).max().unwrap_or(0), ceilings::LIST_ITEMS)?;
+        self.fits_a_brief(&args.brief)?;
         self.fits("what it waits on", args.waits_on.len(), ceilings::WAITS_ON)?;
         if matches!(args.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::ROLE_NOT_A_CHILD, "an ask is made by tasks.ask and a check-in by tasks.checkin"));
@@ -125,8 +190,8 @@ impl Act<'_> {
         let open_to_take = args.open_to_take.unwrap_or_else(|| self.cx.settings.get(&keys::OPEN_TO_TAKE).and_then(Value::as_bool).unwrap_or(false));
         // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
         // the project's lead) is no value a body can read, so no partner is written.
-        let meta = Meta { brief: args.brief, parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
-        let (task, mut batch) = self.put_task(args.line, &meta, b"task")?;
+        let meta = Meta { parent: args.parent, waits_on: args.waits_on, due: args.due, type_ref: args.type_ref, open_to_take, watch: args.watch, origin: args.origin, ..Meta::of_role(args.role) };
+        let (task, mut batch) = self.put_task(args.line, &meta, b"task", Some(&args.brief))?;
         batch = batch.put(self.fact(task, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(to) = args.assignee {
             // NEED[roster]: "only someone on the project's roster can be named" is not checked: the roster is no value a body can read.
@@ -346,7 +411,7 @@ impl Act<'_> {
         }
         let meta = Meta { parent: Some(habit.id), ..Meta::of_role(Role::Checkin) };
         let line = if args.note.is_empty() { habit.line.clone() } else { args.note };
-        let (checkin, mut batch) = self.put_task(line, &meta, b"checkin")?;
+        let (checkin, mut batch) = self.put_task(line, &meta, b"checkin", None)?;
         let (_, result) = self.result(checkin, self.cx.place, None, Outcome::Done, String::new(), None)?;
         // The check-in is also a fact of the HABIT, so that a habit's check-ins are read by the prefix of its own
         // key (no walk of every task of the place).

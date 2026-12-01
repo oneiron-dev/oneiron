@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
-use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape, Travel};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape, Travel};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -71,7 +71,8 @@ pub fn declaration() -> Declaration {
 /// keyed by the stored id of their task, are read by anyone the task's place admits and go with the task on a
 /// delete and an erase (`erased_with`).
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut task = KindDecl::new(kinds::TASK, TABLE_ENTITY, Shape::Entity { document: None });
+    // The brief is the entity's text document: its revisions are Memory's edits and go with the entity's erase.
+    let mut task = KindDecl::new(kinds::TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     task.indexed = Indexed { words: true, vector: false, graph: false };
     task.erased_with = vec![kinds::FACT, kinds::RESULT, kinds::REPORT, kinds::ANSWER, kinds::SETTLEMENT, kinds::STREAK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let of_a_task = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
@@ -114,6 +115,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::GET, form::TASK_REF, form::TASK_SEEN),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::TASKS_SEEN),
         VerbDecl::read(verbs::TREE, form::TREE_ARGS, form::TASKS_SEEN),
+        // A revision is set aside by the next one: the way back is the verb itself.
+        write(verbs::REVISE, form::REVISE_ARGS, form::REVISED, by(verbs::REVISE)),
+        VerbDecl::read(verbs::BRIEF, form::BRIEF_REF, form::BRIEF_SEEN),
         // A job is also a verb of its name. Each is armed for one row and settles it once; what it writes can be
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),

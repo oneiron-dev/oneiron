@@ -6,12 +6,12 @@ use crate::facts::{self, Fact, FactSeen, FoldRules, Standing};
 use crate::forms::{AnswerRow, AskSeen, AskSpec, Brief, FactRow, ReportRow, ResultRow, ResultSeen, SettlementRow, TaskSeen, WordSeen};
 use crate::state::{self, TaskState};
 use crate::tree::Role;
-use crate::{PACK, ask_rule, kinds, purposes, words};
+use crate::{PACK, ask_rule, kinds, purposes, revisions, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
-use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Draft, Row, RowKey};
 use serde::Serialize;
@@ -35,6 +35,8 @@ pub mod ceilings {
     /// The most check-ins of one habit a streak is made from; past it the answer says the streak is partial.
     pub const CHECKINS_READ: usize = 65_536;
     pub const TREE_DEPTH: u32 = 64;
+    /// The most revisions one brief holds: each is kept whole in the entity's document.
+    pub const REVISIONS: usize = 1_024;
 }
 
 /// The key of a task: its entity's.
@@ -91,7 +93,11 @@ fn id_of_hex(text: &str) -> Option<Id> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     pub role: Role,
-    pub brief: Brief,
+    /// How many revisions the brief has: its words are in the entity's document.
+    pub revision: u32,
+    pub priority: Option<u8>,
+    /// What the entity's id was made from (an id, no content): a rewrite of the entity names it again.
+    pub made_as: Vec<u8>,
     pub parent: Option<Id>,
     pub waits_on: Vec<Id>,
     pub due: Option<Moment>,
@@ -107,7 +113,7 @@ pub struct Meta {
 
 impl Meta {
     pub fn of_role(role: Role) -> Meta {
-        Meta { role, brief: Brief::default(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, open_to_take: false, watch: false, partner: None, origin: None, ask: None, context: Vec::new() }
+        Meta { role, revision: 0, priority: None, made_as: Vec::new(), parent: None, waits_on: Vec::new(), due: None, type_ref: None, open_to_take: false, watch: false, partner: None, origin: None, ask: None, context: Vec::new() }
     }
 
     /// The entity's small facts. A value that is "none" is left out.
@@ -130,23 +136,21 @@ impl Meta {
         set("origin", self.origin.map(|id| id.to_hex()));
         set("ask", self.ask.as_ref().map(|spec| hex::encode(&postcard::to_allocvec(spec).expect("an ask's form encodes: plain data"))));
         set("context", ids(&self.context));
-        set("brief.objective", Some(self.brief.objective.clone()));
-        set("brief.intent", Some(self.brief.intent.clone()));
-        for (name, list) in [("brief.limits", &self.brief.limits), ("brief.read_first", &self.brief.read_first), ("brief.done_means", &self.brief.done_means), ("brief.ask_when", &self.brief.ask_when)] {
-            set(name, Some(list.join("\n")));
-        }
+        set("revision", (self.revision > 0).then(|| self.revision.to_string()));
+        set("priority", self.priority.map(|priority| priority.to_string()));
+        set("made_as", Some(hex::encode(&self.made_as)));
         fields
     }
 
     /// Reads the small facts back; `None` when the role does not read (the row is then skipped, never an error).
     pub fn read(fields: &BTreeMap<String, String>) -> Option<Meta> {
-        let text = |name: &str| fields.get(name).cloned().unwrap_or_default();
         let id = |name: &str| fields.get(name).and_then(|text| id_of_hex(text));
         let ids = |name: &str| fields.get(name).map(|list| list.split(',').filter_map(id_of_hex).collect::<Vec<_>>()).unwrap_or_default();
-        let lines = |name: &str| fields.get(name).map(|list| list.split('\n').map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
         Some(Meta {
             role: Role::from_word(fields.get("role")?)?,
-            brief: Brief { objective: text("brief.objective"), intent: text("brief.intent"), limits: lines("brief.limits"), read_first: lines("brief.read_first"), done_means: lines("brief.done_means"), ask_when: lines("brief.ask_when") },
+            revision: fields.get("revision").and_then(|number| number.parse().ok()).unwrap_or(0),
+            priority: fields.get("priority").and_then(|priority| priority.parse().ok()),
+            made_as: fields.get("made_as").and_then(|text| hex::decode_vec(text)).unwrap_or_default(),
             parent: id("parent"),
             waits_on: ids("waits_on"),
             due: fields.get("due").and_then(|due| due.parse().ok()).map(Moment),
@@ -357,10 +361,16 @@ impl Act<'_> {
             watch: task.meta.watch,
             blocked_on: task.blocked_on(),
             fork: task.standing.fork,
-            brief: with_brief.then(|| task.meta.brief.clone()),
+            brief: with_brief.then(|| self.briefs(task).pop().unwrap_or_default()),
             result,
             ask,
         }
+    }
+
+    /// Every revision of a task's brief, the first one first, read from the entity's document through this act's
+    /// view. A document this act is not shown reads as no brief.
+    pub fn briefs(&self, task: &Loaded) -> Vec<Brief> {
+        self.core.memory().read_document(self.view, EntityId(task.id)).map(|document| revisions::read(&document)).unwrap_or_default()
     }
 
     /// The draft of a row that hangs on a task, at the task's own place. The key is read through this act's view

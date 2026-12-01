@@ -17,6 +17,7 @@ mod declaration;
 pub mod facts;
 pub mod forms;
 pub mod refusal;
+pub mod revisions;
 pub mod state;
 pub mod tree;
 
@@ -87,12 +88,17 @@ pub mod verbs {
     pub const GET: Name = Name::new("tasks.get");
     pub const LIST: Name = Name::new("tasks.list");
     pub const TREE: Name = Name::new("tasks.tree");
+    /// A change of a task's line, its brief or its priority after `tasks.create`: by the task's owner, at the
+    /// task's place. A changed brief is a new revision; the earlier ones are read by `tasks.brief`.
+    pub const REVISE: Name = Name::new("tasks.revise");
+    /// One revision of a task's brief (0: the newest), with how many there are and the task's priority.
+    pub const BRIEF: Name = Name::new("tasks.brief");
     /// The entry that fills `board.section` with the TASKS section: a read only the core calls.
     pub const BOARD_SECTION: Name = Name::new("tasks.board_section");
 
     /// The writes a member makes, the reads, and the two verbs only the pack's own jobs run.
-    pub const WRITES: &[Name] = &[CREATE, ASSIGN, REASSIGN, ACCEPT, TAKE, DECLINE, REPORT, GIVE_BACK, REFUSE, FINISH, REDO, FAIL, CANCEL, ASK, CONSULT, ASK_WITHDRAW, ANSWER, WAIT, CHECKIN];
-    pub const READS: &[Name] = &[GET, LIST, TREE];
+    pub const WRITES: &[Name] = &[CREATE, ASSIGN, REASSIGN, ACCEPT, TAKE, DECLINE, REPORT, GIVE_BACK, REFUSE, FINISH, REDO, FAIL, CANCEL, ASK, CONSULT, ASK_WITHDRAW, ANSWER, WAIT, CHECKIN, REVISE];
+    pub const READS: &[Name] = &[GET, LIST, TREE, BRIEF];
 }
 
 /// Its jobs; each is also a verb of the same name, run as the pack's own act.
@@ -220,10 +226,12 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("tasks.no_such_entry");
     /// The move is declared and not built yet in this version.
     pub const NOT_BUILT: Name = Name::new("tasks.not_built");
+    /// The task's brief has no revision of that number.
+    pub const NO_SUCH_REVISION: Name = Name::new("tasks.no_such_revision");
 
     pub const ALL: &[Name] = &[
         NOT_HOLDER, CLOSED_TRY, ASSIGNMENT_FORK, NOT_ON_ROSTER, NOT_OWNER, NOT_ASKED, NOT_ASSIGNEE, NO_SUCH_TASK, NOT_IN_THAT_STATE, ROLE_NOT_A_CHILD, ASK_MALFORMED,
-        ASK_NAMES_A_SECRET, NO_SUCH_OPTION, REFUSAL_NOT_ALLOWED, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, NOT_BUILT,
+        ASK_NAMES_A_SECRET, NO_SUCH_OPTION, REFUSAL_NOT_ALLOWED, INPUT_TOO_LARGE, INPUT_UNREADABLE, ROW_UNREADABLE, NO_SUCH_ENTRY, NOT_BUILT, NO_SUCH_REVISION,
     ];
 }
 

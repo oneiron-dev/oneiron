@@ -35,7 +35,7 @@ fn the_owners_erase_of_a_task_leaves_no_word_of_it_in_any_stored_row_with_the_pa
     tasks.moved(Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "eleven birds on the upper weir".into(), behind: None, judged: None });
     // Where the words sit before the erase: the check below can see them.
     assert_eq!(tasks.holding(b"kingfishers"), ["memory.entity (tasks.task)"]);
-    assert_eq!(tasks.holding(b"halcyon"), ["memory.entity (tasks.task)"]);
+    assert_eq!(tasks.holding(b"halcyon"), ["memory.document (memory.document_edit)"], "the brief's words sit in the entity's document and nowhere else");
     assert_eq!(tasks.holding(b"osiers"), ["tasks.report (tasks.report)"]);
     assert_eq!(tasks.holding(b"upper weir"), ["tasks.result (tasks.result)"]);
     done(tasks.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
@@ -257,4 +257,41 @@ fn a_consult_is_answered_with_evidence_or_i_cannot_tell_and_at_until_the_cutoff_
     let third = consult(&mut tasks, "which variety keeps best?");
     tasks.vault.tick_after(2 * super::harness::HOUR_MS);
     assert_eq!((tasks.get(None, third).state, tasks.get(None, third).ask.expect("the consult").settlement, tasks.settlements(third)), (TaskState::Settled, Some(Settled::NoAnswer), 1), "no answer came");
+}
+
+/// `tasks.revise`, and rule 1 of the shared page for it: after two revisions of the brief and a changed line, the
+/// earlier briefs read back by their number, a member who does not own the task revises nothing, and the Owner's
+/// erase of the task leaves no word of ANY revision, nor of either line, in any stored row.
+#[test]
+fn a_revised_brief_keeps_its_earlier_revisions_by_number_and_an_erase_of_the_task_leaves_no_word_of_any_revision() {
+    use pack_tasks::forms::{BriefRef, BriefSeen, ReviseArgs, Revised};
+    let mut tasks = Tasks::open();
+    let bea = tasks.member("Bea", Some(project()));
+    let mut create = CreateArgs::line("count the kingfishers");
+    create.brief.objective = "a tally of every halcyon on the reach".into();
+    let task = tasks.create(None, &create);
+    assert_eq!(tasks.refused(Some(&bea), verbs::REVISE, &ReviseArgs { line: Some("count nothing".into()), ..ReviseArgs::of(task) }).word, pack_tasks::words::NOT_OWNER);
+    let second: Revised = tasks.done(None, verbs::REVISE, &ReviseArgs { objective: Some("a tally of every dipper on the beck".into()), priority: Some(2), ..ReviseArgs::of(task) });
+    let third: Revised = tasks.done(None, verbs::REVISE, &ReviseArgs { line: Some("count the wagtails".into()), objective: Some("a tally of every pipit on the fell".into()), limits: Some(vec!["no boat".into()]), ..ReviseArgs::of(task) });
+    let same: Revised = tasks.done(None, verbs::REVISE, &ReviseArgs::of(task));
+    assert_eq!((second.revision, third.revision, same.revision), (2, 3, 3), "a changed brief is a new revision; a revision that changes nothing is none");
+    let seen = tasks.get(None, task);
+    assert_eq!((seen.line.as_str(), seen.brief.map(|brief| brief.objective)), ("count the wagtails", Some("a tally of every pipit on the fell".into())), "the task reads its newest line and brief");
+    for (revision, objective) in [(1, "a tally of every halcyon on the reach"), (2, "a tally of every dipper on the beck"), (0, "a tally of every pipit on the fell")] {
+        let read: BriefSeen = tasks.done(Some(&bea), verbs::BRIEF, &BriefRef { task, revision });
+        assert_eq!((read.brief.objective.as_str(), read.newest, read.priority), (objective, 3, Some(2)), "revision {revision}");
+    }
+    assert_eq!(tasks.refused(None, verbs::BRIEF, &BriefRef { task, revision: 4 }).word, pack_tasks::words::NO_SUCH_REVISION);
+    // Where the words sit before the erase: the check below can see them. An earlier brief sits in Memory's own
+    // rows of the document, an earlier line in none.
+    let words: [&[u8]; 5] = [b"halcyon", b"dipper", b"pipit", b"kingfishers", b"wagtails"];
+    let held: Vec<Vec<String>> = words.iter().map(|word| tasks.holding(word)).collect();
+    assert!(held[..3].iter().all(|tables| !tables.is_empty() && tables.iter().all(|table| table.starts_with("memory."))), "every revision's words are in Memory's rows alone: {held:?}");
+    assert!(held[3].is_empty() && !held[4].is_empty(), "the line was replaced in place: {held:?}");
+    done(tasks.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    tasks.vault.erase(&task_row(task), project());
+    for word in words {
+        let holding = tasks.holding(word);
+        assert!(holding.is_empty(), "rows that still hold a word of a revision of the erased task: {holding:?}");
+    }
 }

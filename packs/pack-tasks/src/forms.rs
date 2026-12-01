@@ -40,14 +40,18 @@ pub mod names {
     pub const JOB_DONE: Name = Name::new("tasks.form.job_done");
     pub const TRACKER_CHANGED: Name = Name::new("tasks.form.tracker_changed");
     pub const TRACKER_TOLD: Name = Name::new("tasks.form.tracker_told");
+    pub const REVISE_ARGS: Name = Name::new("tasks.form.revise_args");
+    pub const REVISED: Name = Name::new("tasks.form.revised");
+    pub const BRIEF_REF: Name = Name::new("tasks.form.brief_ref");
+    pub const BRIEF_SEEN: Name = Name::new("tasks.form.brief_seen");
 }
 
 // ---------------------------------------------------------------------------------------------
 // The brief, and a task as it is written
 // ---------------------------------------------------------------------------------------------
 
-/// The brief of a task. It is kept as the text document of the task's entity; a change of it is a new revision of
-/// that document.
+/// The brief of a task. It is kept as the text document of the task's entity and nowhere else; a change of it
+/// (`tasks.revise`) is a new revision in that document.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Brief {
     pub objective: String,
@@ -57,6 +61,53 @@ pub struct Brief {
     pub read_first: Vec<String>,
     pub done_means: Vec<String>,
     pub ask_when: Vec<String>,
+}
+
+/// `tasks.revise`: what changes of a task; `None` leaves a part as it is. Called AT THE TASK'S PLACE by the task's
+/// owner. A change of any part of the brief makes a new revision; the line and the priority are replaced in place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviseArgs {
+    pub task: Id,
+    pub line: Option<String>,
+    pub objective: Option<String>,
+    pub intent: Option<String>,
+    pub limits: Option<Vec<String>>,
+    pub read_first: Option<Vec<String>>,
+    pub done_means: Option<Vec<String>>,
+    pub ask_when: Option<Vec<String>>,
+    /// A small number a tracker gives (0: none). Kept, never read by this pack.
+    pub priority: Option<u8>,
+}
+
+impl ReviseArgs {
+    /// A revision of this task that changes nothing yet.
+    pub fn of(task: Id) -> ReviseArgs {
+        ReviseArgs { task, line: None, objective: None, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None }
+    }
+}
+
+/// What `tasks.revise` answers: the task and the number of the brief's newest revision. Never words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revised {
+    pub task: Id,
+    pub revision: u32,
+}
+
+/// The input of `tasks.brief`: the task and the revision asked (0: the newest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefRef {
+    pub task: Id,
+    pub revision: u32,
+}
+
+/// What `tasks.brief` answers: one revision of the brief, the number of the newest, and the task's priority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefSeen {
+    pub task: Id,
+    pub revision: u32,
+    pub newest: u32,
+    pub brief: Brief,
+    pub priority: Option<u8>,
 }
 
 /// `tasks.create`. The task is made at the call's place (call it at the project).

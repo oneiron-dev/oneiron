@@ -444,3 +444,16 @@ fn a_habits_check_in_days_are_read_from_its_own_facts_and_past_the_ceiling_the_a
     assert_eq!(days(&facts, 10, |child| child != id(11)), (vec![1, 4], false), "a check-in whose child is gone counts for nothing");
     assert_eq!(days(&facts, 2, |_| true), (vec![1, 2], true), "past the ceiling the days are a part, and the answer says so");
 }
+
+/// The brief's document: every revision reads back as it was written, whatever its text holds (a tab, a line
+/// break, a line that looks like a revision's opening).
+#[test]
+fn the_revisions_of_a_brief_read_back_from_its_document_as_they_were_written() {
+    use crate::forms::Brief;
+    use crate::revisions::{block, read};
+    let first = Brief { objective: "count the birds\n#revision 9\nobjective\tnot this".into(), intent: "a back\\slash and a tab\there".into(), limits: vec![String::new(), "two\r\nlines".into()], read_first: vec!["handle-1".into()], done_means: Vec::new(), ask_when: vec!["#revision 3".into()] };
+    let second = Brief { objective: String::new(), ..first.clone() };
+    let document = [block(1, &first), block(2, &second)].concat();
+    assert_eq!(read(&document), [first, second]);
+    assert_eq!(read(""), Vec::<Brief>::new());
+}

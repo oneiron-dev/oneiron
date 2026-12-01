@@ -49,7 +49,7 @@ impl Act<'_> {
         let until = spec.until;
         let line = spec.what.clone();
         let meta = Meta { parent: parent.map(|parent| parent.id), ask: Some(spec), context, ..Meta::of_role(Role::Ask) };
-        let (ask, mut batch) = self.put_task(line, &meta, b"ask")?;
+        let (ask, mut batch) = self.put_task(line, &meta, b"ask", None)?;
         batch = batch.put(self.fact(ask, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(parties) = parties {
             batch = batch.put(self.fact(ask, self.cx.place, parties)?);
