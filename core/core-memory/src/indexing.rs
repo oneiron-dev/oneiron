@@ -75,16 +75,22 @@ impl View for Without<'_> {
 /// stays (`gone`: the rows the batch takes out or empties; a delete, an erase, or either as it arrives). An edit has
 /// no entry of its own: its words are in its entity's entry (the postings, and the whole text beside the vector),
 /// so without this the words of an erased edit would be found, and kept, until the entity is written again (ME-8).
-/// The entry is made from the document as it reads without those edits, with the parts of the index it had; an
-/// entity that is itself going, or has no entry, is left alone, and so is an edit that no longer reads (a second
-/// commit of the same erase, a mark heard twice: nothing changes).
+/// The entry is made from the document as it reads without those edits, with the parts of the index it had. An
+/// entity with NO entry (it went when an edit was sealed) is owed one, so that a sealed edit that goes does not
+/// leave its entity out of the index for good. An entity that is itself going is left alone, and so is an edit
+/// that no longer reads (a second commit of the same erase, a mark heard twice: nothing changes).
 pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>, gone: &[RowKey]) {
     let gone: BTreeSet<RowKey> = gone.iter().cloned().collect();
     let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some());
     let entities: BTreeSet<RowKey> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).map(entity_key).filter(|entity| !gone.contains(entity)).collect();
     let left = Without { view, gone: &gone };
     for entity in entities {
-        let Some(indexed) = indexed_before(view, &entity) else { continue };
+        // No entry: an edit of the document was sealed, which took the entry out, or the kind indexes nothing. The
+        // kind is not at hand here, so the entry is owed, and the tick builds it as the kind declares.
+        let Some(indexed) = indexed_before(view, &entity) else {
+            ix.owe(&entity);
+            continue;
+        };
         match stored_doc(&left, &entity) {
             Some((_, doc)) => ix.index(&doc, &indexed),
             None => ix.remove(&entity),

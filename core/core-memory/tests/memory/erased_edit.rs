@@ -7,7 +7,7 @@ use core_memory::shapes::{KIND_ERASE_MARK, TABLE_DOCUMENT};
 use core_memory::*;
 use core_rows::memory::Query;
 use core_rows::scope::Moment;
-use core_rows::store::{KindDecl, Row, RowKey, Stamp, View};
+use core_rows::store::{KindDecl, Row, RowKey, Stamp, View, Want};
 
 /// A pack's kind of entity with a text document, indexed by its words and by a vector (which keeps the whole text).
 fn note_kind() -> KindDecl {
@@ -108,5 +108,31 @@ fn a_sealed_edit_takes_its_words_out_of_its_entitys_index_entry() {
         assert_eq!(presence(&v.view(), &edit), Some(PresenceState::Sealed), "the edit is sealed and stays");
         assert!(found(&v, "zebra-quartz").is_empty() && found(&v, "heron").is_empty(), "the entity is found by no word while an edit of its document is sealed");
         assert!(!index_holds(&v, b"zebra-quartz"), "no row of the index keeps a word of the sealed edit (by retention: {by_retention})");
+    }
+}
+
+/// The promise "an entity that is shown is found by the words that stand" after a seal and then an erase (the second
+/// reading of 2 Dec 2026, MED 1): the seal of an edit took the entity's entry out; when the sealed edit goes (the
+/// erase of its source reaches it, or a delete by its key), the commit owes the entity's entry and the tick builds
+/// it. Before the mend nothing was owed, and the entity was found by no word until someone wrote it again.
+#[test]
+fn an_entity_whose_sealed_edit_goes_is_owed_its_index_entry_and_is_found_again() {
+    let kinds = register(kinds().into_iter().chain([note_kind()]).collect());
+    for by_erase in [true, false] {
+        let mut v = Vault::new();
+        let source = record(&mut v, 10, "a sighting", "act-1/1");
+        let (entity, edit) = note_with_an_edit_from(&mut v, &source);
+        let redacted = redact(&v.view(), &record_kind(), &human(40), &source, "taken back".into()).expect("the source is redacted");
+        v.apply(&human(40), redacted);
+        assert!(presence(&v.view(), &edit) == Some(PresenceState::Sealed) && found(&v, "heron").is_empty(), "the edit is sealed and its entity is out of the index");
+
+        let gone = if by_erase { erase_taken_with(&v.view(), &kinds, &human(50), &source).expect("the erase").1 } else { delete_with(&v.view(), &kinds, &human(50), &edit, DeleteCause::Asked).expect("the delete").1 };
+        let owed = Want::Owe { work: index::WORK_INDEX_OWED, key: index::encode_row_key(&entity_key(entity)) };
+        assert!(gone.wants.contains(&owed), "the commit that takes the sealed edit owes its entity's entry (by an erase: {by_erase})");
+        v.apply(&human(50), gone);
+        // The tick drains the marker with the kinds in force.
+        let built = index_arrived(&v.view(), &entity_key(entity), &kinds);
+        v.apply(&human(51), built);
+        assert_the_entry_was_built_again(&v, entity);
     }
 }
