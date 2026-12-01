@@ -85,10 +85,10 @@ fn puts(batch: &Batch) -> BTreeMap<String, usize> {
     }
     out
 }
-fn word(r: Result<impl Sized, core_base::register::Refusal>) -> Name {
+pub(super) fn word(r: Result<impl Sized, core_base::register::Refusal>) -> Name {
     r.err().expect("the move is refused").word
 }
-fn everyone() -> ScopeValue {
+pub(super) fn everyone() -> ScopeValue {
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::RESTRICTED }] }
 }
 
@@ -145,7 +145,7 @@ fn a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_show
         let from = vec![shown_source.clone(), unshown.clone()];
         assert_eq!(word(put_entity_with_document(&view, &shown, &page_kind(), &human(30), page("act-3/1", None, from.clone()))), w::SOURCE_NOT_SHOWN);
         assert_eq!(word(state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(subject, from.clone(), "act-3/2"))), w::SOURCE_NOT_SHOWN, "withheld and never there are one answer");
-        assert_eq!(word(put_table_row(&view, &shown, &card_kind(), &human(30), Draft::of(RowKey::new(card_kind().table, &b"card-1"[..]), card_kind().name, whole(), &"a card".to_string()), &from)), w::SOURCE_NOT_SHOWN);
+        assert_eq!(word(put_table_row(&view, SideRows(&view), &shown, &card_kind(), &human(30), Draft::of(RowKey::new(card_kind().table, &b"card-1"[..]), card_kind().name, whole(), &"a card".to_string()), &from)), w::SOURCE_NOT_SHOWN);
     }
     assert_eq!(word(state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(hidden_entity, vec![], "act-3/3"))), w::SOURCE_NOT_SHOWN, "a subject the reader is not shown");
     assert_eq!(word(put_entity_with_document(&view, &shown, &page_kind(), &human(30), page("act-2/2", None, vec![]))), w::ROW_EXISTS, "an entity the reader is not shown is not rewritten");
@@ -170,12 +170,12 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     let draft = |text: &str| Draft::of(card.clone(), card_kind().name, whole(), &text.to_string());
 
     // What the move refuses: a row read by the readers of its sources that names none, and a table of Memory's.
-    assert_eq!(word(put_table_row(&v.view(), &all, &card_kind(), &human(20), draft("a card"), &[])), w::NO_SOURCE_NAMED);
+    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(20), draft("a card"), &[])), w::NO_SOURCE_NAMED);
     let in_memory = KindDecl::new(Name::new("test.edge"), core_memory::shapes::TABLE_EDGE, Shape::Table);
     let forged = Draft::of(RowKey::new(in_memory.table.clone(), &b"k"[..]), in_memory.name.clone(), whole(), &"x".to_string());
-    assert_eq!(word(put_table_row(&v.view(), &all, &in_memory, &human(20), forged, &[source.clone()])), w::WRONG_SHAPE, "no row of Memory's tables is written by this move");
+    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &in_memory, &human(20), forged, &[source.clone()])), w::WRONG_SHAPE, "no row of Memory's tables is written by this move");
 
-    let batch = put_table_row(&v.view(), &all, &card_kind(), &human(20), draft("a card"), &[source.clone()]).expect("the row is put");
+    let batch = put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(20), draft("a card"), &[source.clone()]).expect("the row is put");
     let put: Vec<RowKey> = batch.wants.iter().filter_map(|want| if let Want::Put(d) = want { Some(d.key.clone()) } else { None }).collect();
     assert_eq!(put, [card.clone(), lineage_key(&card)], "the row and its lineage, and nothing else");
     assert_eq!(batch.wants.len(), 2);
@@ -209,7 +209,7 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     assert!(statement.reach.iter().any(|r| r.key == card && r.why == Reach::DerivedFrom(source.clone())));
     v.apply(&human(40), taken);
     assert!(v.view().get(&card).is_none() && v.view().get(&lineage_key(&card)).is_none(), "the row and its lineage are gone");
-    assert_eq!(word(put_table_row(&v.view(), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::ROW_ERASED);
+    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::ROW_ERASED);
 }
 
 /// The door a seal could slip through: a plain row is rewritten from a view taken BEFORE its source was redacted.
@@ -221,10 +221,10 @@ fn a_rewrite_of_a_plain_row_built_before_its_seal_is_refused_and_the_seal_stands
     let all = |_: &RowKey| true;
     let card = RowKey::new(card_kind().table, &b"card-1"[..]);
     let draft = |text: &str| Draft::of(card.clone(), card_kind().name, whole(), &text.to_string());
-    let first = put_table_row(&v.view(), &all, &card_kind(), &human(20), draft("a card"), &[source.clone()]).expect("the row is put");
+    let first = put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(20), draft("a card"), &[source.clone()]).expect("the row is put");
     v.apply(&human(20), first);
 
-    let built_before = put_table_row(&v.view(), &all, &card_kind(), &human(30), draft("a card, rewritten"), &[source.clone()]).expect("a rewrite");
+    let built_before = put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(30), draft("a card, rewritten"), &[source.clone()]).expect("a rewrite");
     let redacted = redact(&v.view(), &record_kind(), &human(31), &source, "[redacted]".into()).expect("the source is redacted");
     v.apply(&human(31), redacted);
     let stamp = Stamp { who: id("alder"), when: Moment(32), basis: id("act"), machine: id("machine") };
@@ -256,9 +256,9 @@ fn through_the_door_a_body_is_handed_a_source_outside_the_readers_scope_refuses_
     v.apply(&human(11), b);
 
     let scope = ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: room, window: Window::ALWAYS, floor: level::RESTRICTED }] };
-    let memory = core_memory::narrowed::ScopedMemory::for_reader(ReaderScope::sealed(scope));
-    let door: &dyn MemoryCalls = &memory;
     let view = v.view();
+    let memory = core_memory::narrowed::ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view));
+    let door: &dyn MemoryCalls = &memory;
     assert_eq!(word(door.put_entity(&view, &page_kind(), &human(20), page_at(room, "act-3/1", vec![in_room.clone(), outside.clone()]))), w::SOURCE_NOT_SHOWN);
     assert_eq!(word(door.state_claim(&view, &claim_kind(), &human(20), NewClaim { place: room, ..claim(subject_outside, vec![], "act-3/2") })), w::SOURCE_NOT_SHOWN);
     let card = Draft::of(RowKey::new(card_kind().table, &b"card-9"[..]), card_kind().name, room, &"a card".to_string());

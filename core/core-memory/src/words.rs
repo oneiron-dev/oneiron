@@ -67,6 +67,9 @@ pub const WORK_ERASE_CARRY: Name = Name::new("memory.erase.carry");
 /// by `crate::sweep_step`; it moves no stage of the erase's mark, which travels.
 pub const WORK_ERASE_SWEEP_ARRIVED: Name = Name::new("memory.erase.sweep_arrived");
 
+/// A move that must read a plain row's mark and lineage was asked through a door the Gate handed no side rows.
+pub const SIDE_ROWS_NOT_HANDED: Name = Name::new("memory.side_rows_not_handed");
+
 /// Every word above, for the Gate's list of words a receipt can end in. The index kernels refuse
 /// nothing (a search narrows, a fill says `NoAnswer`), so these are all of the crate's.
 pub fn words() -> Vec<Name> {
@@ -94,6 +97,7 @@ pub fn words() -> Vec<Name> {
         SOURCE_NOT_SHOWN,
         NO_SOURCE_NAMED,
         MOVE_NOT_MADE,
+        SIDE_ROWS_NOT_HANDED,
     ]
 }
 

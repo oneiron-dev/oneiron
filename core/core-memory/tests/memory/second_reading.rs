@@ -2,10 +2,16 @@
 //! body's view that hides a plain row's side rows, a delete judged by its statement, a row shown to no reader,
 //! the boundary of a key's parts, and a document rewritten past an edit its reader is not shown.
 
-use super::body_moves::{Vault, human, whole};
+use super::body_moves::{Vault, card_kind, everyone, human, record, whole, word};
 use super::erased_with::{VOICEPRINT, declared, register, vault};
+use core_base::register::Name;
+use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
+use core_memory::words as w;
 use core_memory::*;
-use core_rows::store::{Batch, Draft, RowKey, View};
+use core_rows::memory::{MemoryCalls, NewRecord, Source};
+use core_rows::scope::ReaderScope;
+use core_rows::store::{Batch, Draft, Row, RowKey, View};
+use core_store::Snapshot;
 
 fn plain(key: &RowKey) -> Draft {
     Draft::of(key.clone(), key.table.clone(), whole(), &"bytes of the pack's own".to_string())
@@ -46,4 +52,76 @@ fn an_erase_after_a_delete_takes_the_declared_rows_written_under_the_deleted_row
     here.apply(&human(40), arrived.batch);
     assert!(here.view().get(&late).is_none(), "nor the erase that arrived");
     assert!(here.view().get(&r.other_voiceprint).is_some(), "another person's row stays");
+}
+
+/// A body's view as the Gate narrows it: it gives no side row (a mark, a lineage row) of a row outside Memory's tables.
+struct NoSideRowsOf<'a>(&'a Snapshot, &'a [RowKey]);
+
+impl NoSideRowsOf<'_> {
+    fn hides(&self, key: &RowKey) -> bool {
+        self.1.iter().any(|row| *key == mark_key_of(row) || *key == lineage_key(row))
+    }
+}
+impl View for NoSideRowsOf<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if self.hides(key) { None } else { self.0.get(key) }
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.scan(table, prefix).into_iter().filter(|(k, _)| !self.hides(&RowKey::new(table.clone(), k.clone()))).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.0.seq()
+    }
+}
+
+/// The door: a body's view shows no mark and no lineage row of a plain row, so a move that read them there made
+/// an erased or deleted plain row again and refused every rewrite as stale. The move reads them through the
+/// side rows the Gate hands in, and a door that was handed none refuses the move.
+#[test]
+fn a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a heron stood at the north pond", "act-1/1");
+    let all = |_: &RowKey| true;
+    let card = |name: &str| RowKey::new(card_kind().table, name.as_bytes());
+    let cards = [card("kept"), card("deleted"), card("erased")];
+    let draft = |key: &RowKey| Draft::of(key.clone(), card_kind().name, whole(), &"a card".to_string());
+    let body_puts = |v: &Vault, at: u64, key: &RowKey| {
+        let vault = v.view();
+        put_table_row(&NoSideRowsOf(&vault, &cards), SideRows(&vault), &all, &card_kind(), &human(at), draft(key), &[source.clone()])
+    };
+    for key in &cards {
+        let batch = body_puts(&v, 20, key).expect("the row is put");
+        v.apply(&human(20), batch);
+    }
+    // A rewrite of a row that named sources expects its lineage as the vault holds it: the batch applies.
+    let rewrite = body_puts(&v, 21, &cards[0]).expect("a rewrite");
+    v.apply(&human(21), rewrite);
+
+    // A deleted plain row follows the rule of Memory's records: a later write does not make it again.
+    let batch = delete(&v.view(), &human(22), &cards[1], DeleteCause::Asked).expect("the delete");
+    v.apply(&human(22), batch);
+    assert_eq!(word(body_puts(&v, 23, &cards[1])), w::ROW_DELETED);
+    let batch = delete(&v.view(), &human(22), &source, DeleteCause::Asked).expect("the delete of a record");
+    let mut records = Vault::new();
+    let again = || NewRecord { place: whole(), text: "a heron stood at the north pond".into(), fields: Default::default(), source: Source::UserStated, level: 0, written_from: vec![], origin: b"act-1/1".to_vec() };
+    assert_eq!(record(&mut records, 10, "a heron stood at the north pond", "act-1/1"), source);
+    records.apply(&human(22), batch);
+    assert_eq!(word(put_record(&records.view(), &super::body_moves::record_kind(), &human(23), again())), w::ROW_DELETED, "the rule a record follows");
+
+    // An erased plain row is never made again.
+    let (_, batch) = erase_taken(&v.view(), &human(24), &cards[2]).expect("the erase");
+    v.apply(&human(24), batch);
+    assert_eq!(word(body_puts(&v, 25, &cards[2])), w::ROW_ERASED);
+
+    // Through the doors a body is handed: one that was handed no side rows refuses the move; one that was reads them.
+    let vault = v.view();
+    let narrowed = NoSideRowsOf(&vault, &cards);
+    let reader = ReaderScope::sealed(everyone());
+    let through = |door: &dyn MemoryCalls, key: &RowKey| door.put_table_row(&narrowed, &card_kind(), &human(26), draft(key), &[source.clone()]);
+    assert_eq!(word(through(&ScopedMemory::for_reader(reader.clone()), &cards[0])), w::SIDE_ROWS_NOT_HANDED);
+    assert_eq!(word(through(&NarrowedMemory, &cards[0])), w::SIDE_ROWS_NOT_HANDED);
+    let door = ScopedMemory::for_reader_with_side_rows(reader, SideRows(&vault));
+    assert_eq!(word(through(&door, &cards[2])), w::ROW_ERASED);
+    assert_eq!(word(through(&door, &cards[1])), w::ROW_DELETED);
+    assert!(through(&door, &cards[0]).is_ok(), "a row that stands is rewritten");
 }

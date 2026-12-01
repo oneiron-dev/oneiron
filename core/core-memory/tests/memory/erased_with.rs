@@ -89,10 +89,10 @@ pub(super) fn vault() -> (Vault, Rows, BlobHash, BlobHash) {
     let sample = record_key(rid);
     let badge_kind = declared().into_iter().find(|k| k.name == BADGE).unwrap();
     let badge_by_lineage = RowKey::new(BADGE, &b"badge-of-the-sample"[..]);
-    let b = put_table_row(&v.view(), &all, &badge_kind, &cx, plain(&badge_by_lineage, BADGE), &[sample.clone()]).expect("a badge from the sample");
+    let b = put_table_row(&v.view(), SideRows(&v.view()), &all, &badge_kind, &cx, plain(&badge_by_lineage, BADGE), &[sample.clone()]).expect("a badge from the sample");
     v.apply(&cx, b);
     let card = RowKey::new(card_kind().table, &b"card-of-the-sample"[..]);
-    let b = put_table_row(&v.view(), &all, &card_kind(), &cx, plain(&card, card_kind().name), &[sample.clone()]).expect("a card from the sample");
+    let b = put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &cx, plain(&card, card_kind().name), &[sample.clone()]).expect("a card from the sample");
     v.apply(&cx, b);
     let rows = Rows { person: persons[0].clone(), other_person: persons[1].clone(), voiceprint, badge_by_prefix, voiceprint_under_the_badge, other_voiceprint, sample, badge_by_lineage, card };
     (v, rows, shared, own)

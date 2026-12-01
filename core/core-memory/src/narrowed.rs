@@ -27,6 +27,7 @@
 // TRIAL[join-T13]: the view-trusting reads below stay only until `MemoryCalls` takes the sealed scope; then `scoped` is this module and they go (with `index::search_narrowed`, `graph_walk_narrowed` and `Narrowing::View`).
 
 use crate::stored::Body;
+use crate::body_moves::SideRows;
 use crate::index::{self, Query};
 use crate::life::PresenceState;
 use crate::marks::presence;
@@ -209,15 +210,29 @@ pub fn graph_walk(view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
 /// body holds no scope at all: every read and the search go through [`scoped`] with the value
 /// sealed in here, and the two record moves are Memory's own, as in [`NarrowedMemory`].
 // CHOICE[T13]: until `ActContext` carries the sealed value (seam-1), it travels inside the `MemoryCalls` the Gate hands over; the contract's signatures stay as they are.
-pub struct ScopedMemory(ReaderScope);
+pub struct ScopedMemory<'a> {
+    reader: ReaderScope,
+    side: Option<SideRows<'a>>,
+}
 
-impl ScopedMemory {
-    pub fn for_reader(reader: ReaderScope) -> ScopedMemory {
-        ScopedMemory(reader)
+impl<'a> ScopedMemory<'a> {
+    /// A door that was handed no side rows: every read and every move of Memory's own rows, and it refuses
+    /// `put_table_row` (`memory.side_rows_not_handed`).
+    pub fn for_reader(reader: ReaderScope) -> ScopedMemory<'a> {
+        ScopedMemory { reader, side: None }
+    }
+    /// The door for a body that may put rows of its plain tables: `side` is the Gate's whole view, from which
+    /// the move reads the row's mark and lineage. It reaches nothing else through it.
+    pub fn for_reader_with_side_rows(reader: ReaderScope, side: SideRows<'a>) -> ScopedMemory<'a> {
+        ScopedMemory { reader, side: Some(side) }
     }
 }
 
-impl core_rows::memory::MemoryCalls for ScopedMemory {
+fn side_rows_not_handed() -> core_base::register::Refusal {
+    core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door was handed no side rows of Memory's, so it cannot know whether the row was erased or deleted")
+}
+
+impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewRecord) -> Result<(RecordId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::moves::put_record(view, kind, cx, new)
     }
@@ -225,25 +240,26 @@ impl core_rows::memory::MemoryCalls for ScopedMemory {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_document(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, new)
+        crate::body_moves::put_entity_with_document(view, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, new)
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_claims(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, new, claims)
+        crate::body_moves::put_entity_with_claims(view, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::state_claim_from_shown(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, new)
+        crate::body_moves::state_claim_from_shown(view, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, new)
     }
     fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
-        crate::body_moves::put_table_row(view, &|key| scoped::read_row(view, &self.0, key).is_some(), kind, cx, row, written_from)
+        let side = self.side.ok_or_else(side_rows_not_handed)?;
+        crate::body_moves::put_table_row(view, side, &|key| scoped::read_row(view, &self.reader, key).is_some(), kind, cx, row, written_from)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
-        scoped::read_row(view, &self.0, key)
+        scoped::read_row(view, &self.reader, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
-        scoped::read_rows(view, &self.0, table, filter, limit)
+        scoped::read_rows(view, &self.reader, table, filter, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
-        scoped::plain_search(view, &self.0, query)
+        scoped::plain_search(view, &self.reader, query)
     }
 }
 
@@ -269,8 +285,9 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::body_moves::state_claim_from_shown(view, &|key| read_row(view, key).is_some(), kind, cx, new)
     }
-    fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
-        crate::body_moves::put_table_row(view, &|key| read_row(view, key).is_some(), kind, cx, row, written_from)
+    /// Refused: this door trusts the body's view, which gives no side row of a plain row.
+    fn put_table_row(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: core_rows::store::Draft, _: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        Err(side_rows_not_handed())
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)
