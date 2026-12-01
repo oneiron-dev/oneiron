@@ -8,13 +8,13 @@
 use crate::behind::{move_copy, take_replacement};
 use crate::life::{BehindMove, BehindState};
 use crate::holding::Carriage;
-use crate::tests::{Copy, NOTE, TAG, Vault, mid, note_key, row_by, world};
-use crate::unit::{CarriedRow, CatalogueUnit, Unit};
-use crate::{MergeRule, words};
+use crate::tests::{Copy, NOTE, TAG, Vault, delete_mark_unit, mid, note_key, row_by, world};
+use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
+use crate::{MergeRule, TABLE_DELETE_MARK, words};
 use core_base::register::Name;
 use crate::receive::Outcome;
-use core_memory::{Lineage, Mark, SealCause, SourceMark, lineage_key, lineage_of, mark_key_of};
-use core_memory::shapes::KIND_REDACTION_MARK;
+use core_memory::{Lineage, Mark, PresenceState, SealCause, SourceMark, lineage_key, lineage_of, mark_key_of};
+use core_memory::shapes::{KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_REDACTION_MARK};
 use core_rows::memory::KIND_LINEAGE;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Row, RowKey, View};
@@ -192,6 +192,46 @@ fn a_catalogue_unit_lands_only_in_the_catalogues_table() {
         let refused = b.take(&v, mid("a"), &Unit::Catalogue(CatalogueUnit::new(key.clone(), row)));
         assert_eq!(refused.map_err(|r| r.word), Err(words::NOT_IN_THE_CATALOGUE), "a row of {} as a catalogue unit", key.table);
         assert_eq!(b.view().get(&key).is_some(), key == own, "nothing of {} landed", key.table);
+    }
+    assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceErased), "the seal held here stands");
+}
+
+/// The door of the fourth reading (HIGH): a mark names content. A peer's delete mark whose key was the KEY OF A
+/// LINEAGE took the lineage sealed here out, and its row, with no lineage, read as ground truth again; one that
+/// named a mark took the mark out, and the row it kept out could come back. No mark that arrives names a side row
+/// of Memory's (a lineage, a mark) or a row of a table only the core's own moves take out (a Grant, Replica's own
+/// delete mark): Replica's mark is refused here, Memory's mark by Memory's own move.
+#[test]
+fn a_mark_that_arrives_names_content_never_a_lineage_a_mark_or_a_row_of_the_cores_own() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
+    let own = lineage_key(&note_key("n"));
+    b.take(&v, mid("a"), &note_with(vec![(own.clone(), lineage_from("a", 2, &["s"], Some(SealCause::SourceErased)))])).expect("a row with its sealed lineage");
+    // A redaction mark of Memory's, a delete mark of Replica's and a Grant's row, each held here.
+    let redaction = mark_key_of(&note_key("s"));
+    let grant = RowKey::new(Name::new("grant.grant"), b"k".to_vec());
+    b.write(1, Batch::new().put(Draft::of(redaction.clone(), KIND_REDACTION_MARK, world("w1"), &Mark::Redacted { at: Moment(1) })).put(Draft::of(grant.clone(), Name::new("grant.grant"), world("w1"), &"mine".to_string())));
+    b.take(&v, mid("a"), &delete_mark_unit("a", 3, &note_key("gone"), world("w1"))).expect("a delete mark of a note");
+    let delete_mark = mark_key_in(TABLE_DELETE_MARK, &note_key("gone"));
+    let held: Vec<(RowKey, Row)> = [&own, &redaction, &grant, &delete_mark].into_iter().map(|k| (k.clone(), b.view().get(k).expect("held here"))).collect();
+    // Replica's delete mark, stamped far ahead, for each of them.
+    for (key, row) in &held {
+        let refused = b.take(&v, mid("a"), &delete_mark_unit("a", 9_000_000, key, world("w1")));
+        assert_eq!(b.view().get(key).as_ref(), Some(row), "Replica's delete mark took out a row of {}", key.table);
+        assert_eq!(refused.map(|t| t.0).map_err(|r| r.word), Err(words::NOT_A_MARK), "Replica's delete mark for a row of {}", key.table);
+    }
+    // Memory's delete mark and Memory's erase mark for the lineage, as a machine that is in would send them.
+    let deleted = Mark::Deleted { at: Moment(9), by_retention: false, parts: Vec::new(), kind: None };
+    let erased = Mark::Erased { at: Moment(9), case: own.clone(), stage: PresenceState::EraseBegun, detail: None, kind: None };
+    for (at, kind, mark) in [(10, KIND_DELETE_MARK, deleted), (11, KIND_ERASE_MARK, erased)] {
+        let erase = matches!(mark, Mark::Erased { .. });
+        a.write(at, Batch::new().put(Draft::of(mark_key_of(&own), kind, world("w1"), &mark)));
+        let unit = MarkUnit::new(mark_key_of(&own), a.view().get(&mark_key_of(&own)).expect("the sender holds the mark"));
+        let refused = b.take(&v, mid("a"), &if erase { Unit::EraseMark(unit) } else { Unit::DeleteMark(unit) });
+        assert_eq!(refused.map(|t| t.0).map_err(|r| r.word), Err(core_memory::words::NOT_A_MARK), "Memory's mark for a lineage (erase: {erase})");
+    }
+    for (key, row) in held {
+        assert_eq!(b.view().get(&key), Some(row), "the row of {} held here stands as it was", key.table);
     }
     assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sealed, Some(SealCause::SourceErased), "the seal held here stands");
 }

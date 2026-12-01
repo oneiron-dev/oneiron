@@ -20,7 +20,7 @@ use crate::copies::copy_state;
 use crate::copies::pending::Pending;
 use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
 use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
-use crate::merge::{AnyMark, MergeRule, Merged, merge_rows, rule_for};
+use crate::merge::{AnyMark, MergeRule, Merged, is_memory_table, merge_rows, rule_for};
 use crate::reach::{Removal, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here};
 use crate::unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit};
 use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE, WORK_INDEX_ARRIVAL, words};
@@ -32,7 +32,7 @@ use core_memory::{Body, WayIn, index, index_arrived, lineage_key, redaction_arri
 use core_rows::memory::KIND_LINEAGE;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View};
+use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View, core_only_table};
 use core_vault::log::{Appended, Arrival, TABLE_ACT, append, log_place, may_take_in, retry};
 use core_vault::{ActId, SignedAct};
 use serde::{Deserialize, Serialize};
@@ -729,6 +729,14 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
     let held_kind = view.get(&marked).map(|r| r.kind);
     if local_authority(h.kinds, &marked.table, held_kind.as_ref()) {
         return refuse(words::LOCAL_AUTHORITY, "a row of local authority is never removed by a peer");
+    }
+    // A mark names content. Replica's mark is made for no row of Memory's tables ([`crate::mark_delete`]): Memory
+    // marks its content by its own move, and a side row of Memory's (a lineage, a mark, an index entry) goes only
+    // with its row, so a peer's mark for one would take a lineage sealed here from under its row. No mark names a
+    // row of a table only the core's own moves take out. Memory's mark for a side row is refused by Memory's own
+    // move below, before anything is written.
+    if (matches!(mark, AnyMark::Replica(_)) && is_memory_table(&marked.table)) || core_only_table(&marked.table).is_some() {
+        return not_a_mark();
     }
     if h.under_hold.contains(&marked) {
         return refuse(words::PURGE_UNDER_HOLD, "the engine holds this row under a hold of its own; the purge waits until the hold ends");
