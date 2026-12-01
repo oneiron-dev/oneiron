@@ -39,7 +39,7 @@ pub mod voxcpm2;
 #[cfg(test)]
 mod tests;
 
-pub use body::{WireBody, body};
+pub use body::{WireBody, body, bounded, codecs, kinds as call_kinds};
 pub use declaration::{declaration, declarations};
 pub use requests::requests;
 
@@ -150,6 +150,11 @@ impl Wire {
     /// The effect of a request that left for the provider.
     pub fn request_effect(self) -> Name {
         self.name("provider_request")
+    }
+
+    /// The entry that fills `agentvoice.cloner.make`, `.look` or `.delete` (`last`: `clone_make`, `clone_look`, `clone_delete`).
+    pub fn clone_entry(self, last: &str) -> Name {
+        self.name(last)
     }
 
     /// True for the wire that also fills `agentvoice.cloner`.
