@@ -5,3 +5,4 @@ pub mod history;
 pub mod ingest_error;
 pub mod normalized;
 pub mod note_markdown;
+pub mod speech_steps;
