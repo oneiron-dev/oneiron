@@ -1,7 +1,15 @@
 | GR22 | `t2_a_take_back_and_a_use_of_one_moment...`, `t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orders`, `t2_a_widening_made_without_knowing_of_a_narrowing_does_not_undo_it_in_either_order`, `gr_6_...` |
 
-Check after a warm one-line edit: 0.35 s. Tests (`cargo test -p core-grant`): 1.78 s. Lines of Rust: 6,773. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the mend of card T23).
+Check after a warm one-line edit: 0.75 s. Tests (`cargo test -p core-grant`): 0.89 s. Lines of Rust: 6,888. From `tools/crate_seconds.sh core-grant`, 5 jobs, on the builders' host beside other builds, Tue 1 Dec 2026 (the second core wave, the third mend of card T23).
 
+
+## Second core wave: the third mend of card T23, after the second reading of the mend
+
+Where this section and the next differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- cw2p3-g1 | FAULT | medium | "An invitation to be an Owner asks for a key" read the keys bound as folded so far, so a removal of the give's moment changed the answer with the order of folding. `holds_a_key` asks People's `held_a_key` with the give's own history: one answer and one state in both orders, and a give that had seen the removal is refused.
+- cw2p3-g3 | FAULT | light | `fold_act` and `fold_act_handed` handed owning as true for any key that maps to a person. They fill it from the roster's record of the key (an owner key, not limited); a key with no record is not narrowed there.
+- cw2p3-g4 | CONTRACT-GAP | light | `Allowed::merged_with`: the merge of two yeses (every Grant cited once, the lowest maximum per line), on `fold::merge_min`. Offered so that a caller with two yeses does not repeat the minimum by hand.
 
 ## Second core wave: the mend of card T23 after its second reading
 

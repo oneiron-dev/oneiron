@@ -1,9 +1,18 @@
 # core-people: notes of the builder
 
-check 0.30 s | tests 1.39 s | 6,608 lines of Rust
+check 0.34 s | tests 0.83 s | 6,688 lines of Rust
 
 (`tools/crate_seconds.sh core-people`, 5 jobs, on the builders' host, Tue 1 Dec 2026: seconds of `cargo check -p core-people`
 after a warm one-line edit, seconds of `cargo test -p core-people`, lines of Rust.)
+
+## Second core wave: the third mend of card T23, after the second reading of the mend
+
+Where this section and the next differ, this one holds. Fixed form: `id | kind | weight | one line`.
+
+- cw2p3-1 | FAULT | medium | The put-out clause read card T2's relation backwards (it refused an act that had not seen the put-out). It is the card's now: a proved put-out reaches every act the PUT-OUT had not seen, of its moment or later, and an act it had seen stays the person's. The Gate hands the act's own id with the ends (`SignerSeen::put_out_by(act, ends)`); an act's id is over its body and its signature, so People cannot compute it from the body.
+- cw2p3-2 | CROSS-NOTION | medium | A put-out the account's binding itself had seen is not held against that binding (card T2: only a new give that has the end among its ancestors starts the power again). No signed act moves a person from out to in today, so only a handed end can meet this.
+- cw2p3-3 | CROSS-NOTION | medium | `PeoplePart::held_a_key(person, knows)`: whether a person held a key of their own as an act knew it, from the roster's memory (the act that bound the key, the act that ended its standing), never from the keys as folded so far. Grant's rule for a new Owner reads it. A removal the act had not seen changes nothing; card T2's stricter form (the removal reaches the act) needs the proved removals handed in.
+- cw2p3-4 | CONTRACT-GAP | light | NOT BUILT here: the Setting `people.sign_in_changes_risky_settings` is a name only (`whom::SIGN_IN_CHANGES_RISKY_SETTINGS`); this crate names no declarations crate, so its declaration (risky, off) is the Gate's tables'. `asks_more_than_a_sign_in` does not read it: its caller skips the call when the Setting is on.
 
 ## Second core wave: the mend of card T23 after its second reading
 
