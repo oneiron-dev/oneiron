@@ -60,6 +60,8 @@ bgc-g6 | ORDER | light | `tables::jobs` is now `pub use core_gate_read::jobs`: t
 
 ## Three lines of the last second readings (the mail wave, run j2-join-2, Tue 1 Dec 2026)
 
+Three numbers at this run's end (`RUNS=1 JOBS=6 tools/crate_seconds.sh core-gate`, on the builders' host): `cargo check -p core-gate` after a warm one-line edit **0.43 s** | `cargo test -p core-gate` **6.62 s** | **29,737** lines of Rust.
+
 Built: a guess at a kept value made through a nested verb stops the outer act too (`call/nested.rs`, `call_verb`): an inner act refused with `gate.request_carries_a_login` sets the outer act's stop, so every body on the way ends with the word and its receipt, whatever it does with the inner refusal. Proved through the real Gate by `call::tests_joins::a_guess_made_through_a_nested_verb_ends_the_outer_act_with_the_word_whatever_its_body_does_with_the_refusal` (it fails without the mend: the outer act ends applied with what it learned).
 
 mw-j2-1 | SILENT | medium | The `run.grant_gone` arm of the tick (`tick/due.rs`, `fire_one`) gives back a hold an earlier tick left held, and no test reaches it: it needs a due row that names its armer's Grant (`DueItem::armed_by`), and nothing reached through `open`, `call` or `tick` arms one: every arming that is not a test's names no armer (the install's first due rows, the jobs in force at open and at the tick, `arm_once`, an invitation's end, an ask's expiry). The arm is left as it is; the give-back it shares (`refuse_row`) is proved on the `grant.missing_power` arm in `tick/paid_line_of_place.rs`. When a verb arms a paid job under a person's Grant, its test is: stop after the hold, take the Grant back, tick, read the give-back.
