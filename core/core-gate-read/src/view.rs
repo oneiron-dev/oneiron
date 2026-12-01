@@ -157,9 +157,20 @@ impl MadeByMemory {
             Want::Delete(key) => Some(key.clone()),
             Want::Owe { .. } => None,
         };
-        let taken = self.moves.iter().filter(|made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)));
-        let made: Vec<(RowKey, &Want)> = taken.flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
+        let made: Vec<(RowKey, &Want)> = self.taken(batch).flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
         batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+    }
+
+    /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
+    fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)))
+    }
+
+    /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
+    /// lineage row, an index entry that names it) enters only so: a move that reads such a row and writes none
+    /// there (`accept_claim`, `withdraw_claim`) leaves no key for [`Self::touched_beside`] to guard.
+    pub fn made_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.taken(batch).any(|made| made.wants.contains(step))
     }
 
     /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,

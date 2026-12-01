@@ -87,6 +87,9 @@ pub mod verbs {
     pub const STATE_FACT_ALONE: Name = Name::new("library.fact.state_alone");
     /// The fault of a body that takes a move's whole batch and adds a step of its own at a key the move wrote.
     pub const STATE_FACT_TOUCHED: Name = Name::new("library.fact.state_touched");
+    /// The fault of a body that takes a person's accept or a withdrawal whole and adds a lineage row of its own
+    /// making at the claim's lineage key, where those moves read the lineage and write none.
+    pub const SETTLE_FACT_WITH_LINEAGE: Name = Name::new("library.fact.settle_with_lineage");
     /// A shelf put whose receipt ends in a word: the pack's declared receipt word, or (for the doors) another.
     pub const PUT_SHELF_SAYING: Name = Name::new("library.shelf.put_saying");
     /// The read of the Setting at one shelf.
@@ -170,7 +173,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT];
+    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -351,6 +354,16 @@ impl CompiledBody for LibraryBody {
             // A person accepts a proposed Claim of my kind: one call, judged over what this act is shown.
             let (topic, fact): (Id, Id) = args(input)?;
             done(&(), memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?)
+        } else if name == &verbs::SETTLE_FACT_WITH_LINEAGE {
+            // The fault of a body that takes the move's WHOLE batch and drafts, at the claim's lineage key (handed in
+            // as bytes), a lineage that names no source: the claim would then read as ground truth.
+            let (topic, fact, withdraw, lineage_key): (Id, Id, bool, Vec<u8>) = args(input)?;
+            let settled = match withdraw {
+                true => memory.withdraw_claim(view, &writer(cx), &claim_key(EntityId(topic), ClaimId(fact)))?,
+                false => memory.accept_claim(view, self.kind(&kinds::FACT), &writer(cx), EntityId(topic), ClaimId(fact))?,
+            };
+            let no_source = (Vec::<RowKey>::new(), Vec::<(RowKey, u8)>::new(), None::<u8>);
+            done(&(), settled.put(Draft::of(RowKey::new(Name::new("memory.lineage"), lineage_key), KIND_LINEAGE, cx.place, &no_source)))
         } else if name == &verbs::WITHDRAW_FACT {
             // A Claim is withdrawn by its key: it is closed and stays as history.
             let (topic, fact): (Id, Id) = args(input)?;
