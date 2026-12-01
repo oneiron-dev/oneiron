@@ -655,7 +655,7 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     };
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, keys, &jobs)?;
-    let home = gate.folded.machine.home().is_none_or(|h| h.0 == gate.machine);
+    let home = gate.folded.machine.effective_home().is_none_or(|h| h.0 == gate.machine);
     let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
     batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?);
     if batch.is_empty() {
@@ -678,7 +678,7 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
     let view = gate.store.snapshot();
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, &gate.tables.keys, &jobs)?;
-    let home = gate.folded.machine.home().is_none_or(|h| h.0 == gate.machine);
+    let home = gate.folded.machine.effective_home().is_none_or(|h| h.0 == gate.machine);
     let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
     let batch = core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?;
     if batch.is_empty() {

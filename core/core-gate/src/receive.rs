@@ -107,7 +107,7 @@ impl Gate {
             return report;
         }
         let cx = Receiving { from, call: receive_call(from, times), times };
-        let home_before = self.folded.machine.home();
+        let home_before = self.folded.machine.effective_home();
         let mut decoded = Vec::with_capacity(units.len());
         for bytes in &units {
             match core_replica::decode(bytes) {
@@ -144,7 +144,7 @@ impl Gate {
         // A pick of the home that arrived and makes this machine the home makes the jobs wanted
         // once in the vault due here (step 3, 1.12: "arm | The Gate, in the commit that makes the
         // job due"; TRIAL[gate-jb-7]).
-        let home_now = self.folded.machine.home();
+        let home_now = self.folded.machine.effective_home();
         if home_now != home_before && home_now == Some(MachineId(self.machine)) {
             match crate::open::arm_jobs_here(self, times) {
                 Ok(receipt) => report.receipts.extend(receipt),
