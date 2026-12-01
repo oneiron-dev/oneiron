@@ -36,6 +36,10 @@ fn bytes(part: &MachinePart) -> Vec<u8> {
 /// The seam's sentence (`FoldRule::fold_act`: "A refusal leaves the part as it was"): with an end
 /// taken in and another held, a removal of the home refused with `machine.last_full_copy` and a
 /// removal signed by a key that is no Owner's leave the part equal byte for byte, by both doors.
+/// What it pins: the fold works on a copy and keeps it only on `Ok`. The removal of the home here
+/// saw the end of the first machine, so it is refused by the lone guard, not as an end of the
+/// same moment; the moment's own case (a held end that loses is let go) is pinned by the tests
+/// below.
 #[test]
 fn a_refusal_leaves_the_part_as_it_was_byte_for_byte() {
     let (mut w, [home, one, two]) = three_machines();
