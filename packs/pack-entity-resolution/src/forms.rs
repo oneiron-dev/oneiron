@@ -82,6 +82,9 @@ pub enum LinkState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     pub mention: MentionAt,
+    /// The key of the tagger's observation the link was made from (its source). In a link decided for a reader and
+    /// not stored, the key by `tag`'s published rule for its plain table.
+    pub observation: RowKey,
     pub binding: Binding,
     pub rung: Rung,
     /// How sure the rung was, 0.0 to 1.0.

@@ -25,16 +25,17 @@ impl ResolveBody {
                 for turn in &turns {
                     // A turn whose observation the reader is not shown gives nothing.
                     let Some(observation) = tag_read(core, turn) else { continue };
-                    let decided = self.decide_turn(view, core, turn, &observation);
+                    let decided = self.decide_turn(view, core, cx.place, turn, &observation);
                     for (mention, decision) in mentions_of(turn, &observation).into_iter().zip(decided) {
-                        match link_of(view, &mention) {
+                        match link_of(view, &mention).filter(|(row, _)| row.place.is_inside(&cx.place)) {
                             // The stored link, as this reader may read it.
                             Some((_, link)) => links.push(Link { binding: rungs::for_reader(&link.binding, reads), ..link }),
                             // A link the reader is not shown (it names an entity he does not read): decided again
                             // over what he reads, in the same order of the rungs; nothing is written.
                             None => {
                                 let Some((binding, rung, confidence)) = decision else { continue };
-                                links.push(Link { mention, binding, rung, confidence, state: LinkState::Suggested, before: None, at: cx.at });
+                                let binding = rungs::for_reader(&binding, reads);
+                                links.push(Link { mention, observation: super::observation_key(turn), binding, rung, confidence, state: LinkState::Suggested, before: None, at: cx.at });
                             }
                         }
                     }
@@ -80,7 +81,7 @@ impl ResolveBody {
                 return Err(Refusal::new(words::NO_SUCH_ENTITY, "the chosen entity is not one the caller is shown"));
             }
             (Choice::SomeoneNew, Binding::Provisional(id)) => {
-                let (key, provisional) = provisional_rows(view, core).into_iter().find(|(_, row)| row.id == *id).ok_or_else(no_mention)?;
+                let (_, provisional) = provisional_rows(view, core, cx.place).into_iter().find(|(_, row)| row.id == *id).ok_or_else(no_mention)?;
                 let new = NewEntity {
                     origin: id.to_stored().to_vec(),
                     place: row.place,
@@ -89,7 +90,9 @@ impl ResolveBody {
                     level: 0,
                     document: None,
                     source: Source::UserStated,
-                    written_from: vec![key],
+                    // Its label is words of the turn: it goes with an erase of the turn's observation (FIX 10168: it
+                    // is born at the turn's place).
+                    written_from: vec![link.observation.clone()],
                 };
                 let (entity, put) = core.memory().put_entity(view, self.kind(&crate::kinds::SOMEONE), &writer(cx), new)?;
                 batch = batch.and(put);

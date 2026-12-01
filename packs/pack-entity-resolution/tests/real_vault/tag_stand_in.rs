@@ -9,8 +9,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers;
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, Draft, Indexed, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_pack_api::rows::memory::{EntityId, Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, Indexed, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
 use pack_entity_resolution::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput, TurnObserved};
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,10 @@ pub struct Observe {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    let observation = KindDecl::new(OBSERVATION, OBSERVATION, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine("a tagger's reading");
+    // The lead's answer of 2 Dec: the observation as a derived Record of Memory's (which a hearer is told of), naming
+    // its turn in the field `turn` (hex) and holding the published form, encoded, in the field `observation`.
+    let mut observation = KindDecl::new(OBSERVATION, TABLE_RECORD, Shape::Record).stays_on_one_machine("a tagger's reading");
+    observation.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let turn = KindDecl::new(TURN, TABLE_ENTITY, Shape::Entity { document: None });
     let mut message = KindDecl::new(MESSAGE, TABLE_ENTITY, Shape::Entity { document: Some(core_pack_api::rows::store::DocumentForm::Text) });
     message.indexed = Indexed { words: true, vector: false, graph: false };
@@ -100,10 +103,11 @@ impl CompiledBody for TagStandIn {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &READ {
             let args: ReadArgs = self.args(name, cx, input)?;
+            let kept: Vec<RecordBody> = core.memory().read_rows(view, &TABLE_RECORD, &Filter { kinds: vec![OBSERVATION], ..Filter::default() }, 0).into_iter().filter_map(|seen| seen.row.read::<RecordBody>()).collect();
             let mut turns = Vec::new();
             for turn in args.turns {
-                let key = RowKey::new(OBSERVATION, turn.key.clone());
-                if let Some(observation) = view.get(&key).and_then(|row| row.read_in_form::<Observation>().ok()) {
+                let found = kept.iter().rev().find(|body| body.fields.get("turn") == Some(&hex(&turn.key)));
+                if let Some(observation) = found.and_then(|body| unhex(body.fields.get("observation")?)).and_then(|bytes| postcard::from_bytes::<Observation>(&bytes).ok()) {
                     turns.push(TurnObserved { turn, state: Freshness::Current, observation });
                 }
             }
@@ -120,11 +124,10 @@ impl CompiledBody for TagStandIn {
             done(&id, batch)
         } else if name == &OBSERVE {
             let observe: Observe = self.args(name, cx, input)?;
-            let key = RowKey::new(OBSERVATION, observe.turn.key.clone());
-            let _over = view.get(&key);
-            let draft = Draft::in_form(key, OBSERVATION, cx.place, &observe.observation).map_err(|_| Refusal::new(UNREADABLE, "observation"))?;
-            let batch = core.memory().put_table_row(view, self.kind(&OBSERVATION), &writer(cx), draft, &[observe.turn])?;
-            done(&Id::of(core_pack_api::base::fingerprint::Purpose::new("tag.test"), &[b"observed"]), batch)
+            let fields = [("turn".to_string(), hex(&observe.turn.key)), ("observation".to_string(), hex(&postcard::to_allocvec(&observe.observation).expect("plain data")))];
+            let new = NewRecord { place: cx.place, text: "an observation".into(), fields: fields.into_iter().collect(), source: Source::Observed, level: 0, written_from: vec![observe.turn.clone()], origin: [b"tag.observation/".as_slice(), &observe.turn.key].concat() };
+            let (RecordId(id), batch) = core.memory().put_record(view, self.kind(&OBSERVATION), &writer(cx), new)?;
+            done(&id, batch)
         } else {
             Err(Refusal::new(UNREADABLE, "no such entry"))
         }
@@ -133,4 +136,13 @@ impl CompiledBody for TagStandIn {
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+    let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
+    hex.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?)).collect()
 }

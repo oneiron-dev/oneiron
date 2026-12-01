@@ -2,14 +2,14 @@
 //! reader. Ported from the linking half of `T/save.rs` (the `Coref` of each mention, the arms that take an
 //! antecedent's link, and `Linker::link` with its rungs).
 
-use super::{ResolveBody, SEARCH_CEILING, done, entity_key, link_of, observation_key, writer};
+use super::{ResolveBody, SEARCH_CEILING, done, entity_key, link_of, writer};
 use crate::forms::{Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, link_key, provisional_key};
 use crate::rungs::{self, Decided, Lookup, same_name};
 use crate::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput};
 use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Query, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Query, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
@@ -32,10 +32,11 @@ impl ResolveBody {
             }
             // The observation's row, read in this act: its place is where the links are written.
             let Some(observed) = view.get(&change.key) else { continue };
-            let turn = turn_of(&change.key);
+            let turn = turn_of(&change.key, &observed);
             let Some(observation) = tag_read(core, &turn) else { continue };
             out.observations += 1;
-            let decisions = self.decide_turn(view, core, &turn, &observation);
+            // The job acts at the vault's level: the lookups are cut to the place of the observation it read.
+            let decisions = self.decide_turn(view, core, observed.place, &turn, &observation);
             for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
                 let Some((binding, rung, confidence)) = decision else { continue };
                 let shown = link_of(view, &mention);
@@ -45,14 +46,14 @@ impl ResolveBody {
                 }
                 let (binding, minted) = match binding {
                     _ if rung == Rung::Minted => {
-                        let (id, made) = self.mint(cx, view, core, &mention, &observation, observed.place)?;
+                        let (id, made) = self.mint(cx, view, core, &mention, &change.key, &observation, observed.place)?;
                         batch = batch.and(made);
                         (Binding::Provisional(id), true)
                     }
                     binding => (binding, false),
                 };
                 out.provisional += u32::from(minted);
-                let link = Link { mention: mention.clone(), binding, rung, confidence, state: LinkState::Suggested, before: None, at: cx.at };
+                let link = Link { mention: mention.clone(), observation: change.key.clone(), binding, rung, confidence, state: LinkState::Suggested, before: None, at: cx.at };
                 if shown.as_ref().is_some_and(|(_, old)| old.binding == link.binding && old.rung == link.rung) {
                     continue;
                 }
@@ -65,7 +66,7 @@ impl ResolveBody {
 
     /// The decision for every mention of an observation, in its order. A provisional row still to be made is the
     /// rung `Minted` with no entity (`Candidates([])`), which is also what a reader is served where nothing matched.
-    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, observation: &Observation) -> Vec<Decision> {
+    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation) -> Vec<Decision> {
         let texts = message_texts(view, core, turn);
         let context: Vec<(u32, Option<Binding>)> = observation
             .context_links
@@ -73,7 +74,7 @@ impl ResolveBody {
             .map(|context| {
                 let earlier = MentionAt { turn: context.turn.clone(), message: context.message, start: context.start, end: context.end };
                 // An earlier turn's link, as this act's view gives it: none when that turn is not shown.
-                (context.mention, (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().map(|(_, link)| link.binding))
+                (context.mention, (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().filter(|(row, _)| row.place.is_inside(&place)).map(|(_, link)| link.binding))
             })
             .collect();
         // NAMES[talk]: the author of a message is not published; a speaker link names no one yet.
@@ -81,14 +82,14 @@ impl ResolveBody {
         let inherit = rungs::inherited_from(observation.mentions.iter().map(|m| m.antecedent.as_ref().map(|a| a.mention)).collect(), &context, &speakers);
         let names: Vec<Option<&str>> = observation.mentions.iter().map(|m| mention_text(&texts, m.message, m.start, m.end)).collect();
         let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
-        rungs::decide_mentions(&inherit, &names, &confidences, |name| keyed(view, core, turn, name), |name| self.decide_name(view, core, turn, name))
+        rungs::decide_mentions(&inherit, &names, &confidences, |name| keyed(view, core, turn, name), |name| self.decide_name(view, core, place, turn, name))
     }
 
     /// The rungs for one name, in the order of the setting `resolve.rungs` (the old order by default).
-    fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, name: &str) -> (Binding, Rung, f32) {
+    fn decide_name(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, name: &str) -> (Binding, Rung, f32) {
         let lookup = Lookup {
             keyed: keyed(view, core, turn, name),
-            provisional: provisional_named(view, core, name),
+            provisional: provisional_named(view, core, place, name),
             role_word: self.role_words.role_word(name).is_some(),
             // NAMES[talk]: the speaker whose role edges a role phrase reads is a message's author, not published yet.
             role_hits: Default::default(),
@@ -103,7 +104,8 @@ impl ResolveBody {
     }
 
     /// One provisional row for a mention whose key named nothing, from its observation.
-    fn mint(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mention: &MentionAt, observation: &Observation, place: Place) -> Result<(Id, Batch), Refusal> {
+    #[allow(clippy::too_many_arguments)]
+    fn mint(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mention: &MentionAt, observed: &RowKey, observation: &Observation, place: Place) -> Result<(Id, Batch), Refusal> {
         let key = provisional_key(mention);
         let id = Id::of(PROVISIONAL_ID, &[&key.key]);
         let texts = message_texts(view, core, &mention.turn);
@@ -112,18 +114,16 @@ impl ResolveBody {
         let row = Provisional { id, label, name, possessor: None, made_at: cx.at };
         let _over = view.get(&key);
         let draft = Draft::in_form(key, kinds::PROVISIONAL, place, &row).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the provisional row does not encode"))?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::PROVISIONAL), &writer(cx), draft, &[observation_key(&mention.turn)])?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::PROVISIONAL), &writer(cx), draft, &[observed.clone()])?;
         Ok((id, batch))
     }
 
-    /// A link written with its sources: the turn's observation and every entity (or provisional row) it binds that
-    /// this act is shown. A reader then reads it only when he reads them all; an erase of any of them takes it.
+    /// A link written with its sources: the turn's observation and every entity it binds that this act is shown; an
+    /// erase of any of them takes it. A provisional row is no row of Memory and is named by no lineage: it goes with
+    /// the same observation.
     pub(super) fn put_link(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, link: &Link, place: Place) -> Result<Batch, Refusal> {
-        let mut sources = vec![observation_key(&link.mention.turn)];
-        match &link.binding {
-            Binding::Provisional(id) => sources.extend(provisional_by_id(view, core, id).filter(|key| view.get(key).is_some())),
-            binding => sources.extend(rungs::entities(binding).iter().map(entity_key).filter(|key| view.get(key).is_some())),
-        }
+        let mut sources = vec![link.observation.clone()];
+        sources.extend(rungs::entities(&link.binding).iter().map(entity_key).filter(|key| view.get(key).is_some()));
         let key = link_key(&link.mention);
         let _over = view.get(&key);
         let draft = Draft::in_form(key, kinds::LINK, place, link).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the link does not encode"))?;
@@ -131,9 +131,13 @@ impl ResolveBody {
     }
 }
 
-/// The turn of an observation: NAMES[talk] a turn is an entity of Memory; the observation's key bytes are its key's.
-pub(super) fn turn_of(observation: &RowKey) -> RowKey {
-    RowKey::new(TABLE_ENTITY, observation.key.clone())
+/// The turn of a heard observation. By `tag`'s published rule its key bytes are the turn's key bytes; NAMES[tag]: an
+/// observation kept as a Record of Memory's (the lead's answer of 2 Dec; not yet published by `tag`) names its turn
+/// in its field `turn`, in hex, as talk's message does. Nothing else of the row is read: the observation is read
+/// through `tag.read`.
+pub(super) fn turn_of(observation: &RowKey, row: &core_pack_api::rows::store::Row) -> RowKey {
+    let named = row.read::<core_pack_api::rows::memory::RecordBody>().and_then(|body| body.fields.get("turn").and_then(|hex| bytes_of_hex(hex)));
+    RowKey::new(TABLE_ENTITY, named.unwrap_or_else(|| observation.key.clone()))
 }
 
 /// The mentions of an observation, as places in the turn.
@@ -157,9 +161,12 @@ pub(super) fn message_texts(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey
 }
 
 fn id_of_hex(hex: &str) -> Option<Id> {
+    Id::from_stored(&bytes_of_hex(hex)?)
+}
+
+fn bytes_of_hex(hex: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
-    let bytes: Option<Vec<u8>> = hex.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?)).collect();
-    Id::from_stored(&bytes?)
+    hex.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?)).collect()
 }
 
 /// The text of one mention: its message's text at its byte offsets, trimmed; `None` when there is none.
@@ -195,20 +202,16 @@ fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, name: &str) -> Ve
 }
 
 /// The provisional rows of this name this act is shown, found again by the same name.
-fn provisional_named(view: &dyn View, core: &dyn CoreCalls, name: &str) -> Vec<Id> {
-    provisional_rows(view, core).into_iter().filter(|(_, row)| row.possessor.is_none() && same_name(&row.name, name)).map(|(_, row)| row.id).collect()
+fn provisional_named(view: &dyn View, core: &dyn CoreCalls, place: Place, name: &str) -> Vec<Id> {
+    provisional_rows(view, core, place).into_iter().filter(|(_, row)| row.possessor.is_none() && same_name(&row.name, name)).map(|(_, row)| row.id).collect()
 }
 
-/// The key of the provisional row of an id, when this act is shown it.
-pub(super) fn provisional_by_id(view: &dyn View, core: &dyn CoreCalls, id: &Id) -> Option<RowKey> {
-    provisional_rows(view, core).into_iter().find(|(_, row)| row.id == *id).map(|(key, _)| key)
-}
-
-pub(super) fn provisional_rows(view: &dyn View, core: &dyn CoreCalls) -> Vec<(RowKey, Provisional)> {
-    let filter = Filter { kinds: vec![kinds::PROVISIONAL], ..Filter::default() };
-    core.memory()
-        .read_rows(view, &kinds::PROVISIONAL, &filter, super::ROWS_CEILING)
+/// The provisional rows inside `place` (a row of this pack's own table is cut to the act's place here).
+pub(super) fn provisional_rows(view: &dyn View, core: &dyn CoreCalls, place: Place) -> Vec<(RowKey, Provisional)> {
+    let _ = core;
+    view.scan_range(&kinds::PROVISIONAL, &[], None, super::ROWS_CEILING)
         .into_iter()
-        .filter_map(|seen| seen.row.read_in_form::<Provisional>().ok().map(|row| (seen.key, row)))
+        .filter(|(_, row)| row.kind == kinds::PROVISIONAL && row.place.is_inside(&place))
+        .filter_map(|(key, row)| row.read_in_form::<Provisional>().ok().map(|form| (RowKey::new(kinds::PROVISIONAL, key), form)))
         .collect()
 }

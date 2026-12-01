@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
-use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -49,12 +49,14 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_kinds() -> Vec<KindDecl> {
-    // A link is ids and offsets. It names its observation and the entities it binds as sources, so it is read only by
-    // whoever reads them all, and an erase of any of them takes it.
-    let link = KindDecl::new(kinds::LINK, kinds::LINK, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(STAYS);
+    // A link is ids and offsets. It names its observation and the entities it binds as sources, so an erase of any of
+    // them takes it. NO reader rule: a plain row under a rule is not given to the pack's own act (need ENTRES-N1), and
+    // the entry that hears must see the links and provisional rows it wrote. So the table is given to this pack's
+    // body alone, and every verb cuts to the call's place and serves an entity only to a reader who reads it.
+    let link = KindDecl::new(kinds::LINK, kinds::LINK, Shape::Table).stays_on_one_machine(STAYS);
     // A provisional row holds the mention's words: it names its observation as its source, so the erase of the turn
-    // (which takes the observation) takes it.
-    let provisional = KindDecl::new(kinds::PROVISIONAL, kinds::PROVISIONAL, Shape::Table).read_by(ReaderRule::ReadersOfSources).stays_on_one_machine(STAYS);
+    // (which takes the observation) takes it. No verb gives its words.
+    let provisional = KindDecl::new(kinds::PROVISIONAL, kinds::PROVISIONAL, Shape::Table).stays_on_one_machine(STAYS);
     // The entity a "someone new" answer puts: its label is indexed by words, so the key finds it after.
     let mut someone = KindDecl::new(kinds::SOMEONE, TABLE_ENTITY, Shape::Entity { document: None });
     someone.indexed = Indexed { words: true, vector: false, graph: false };

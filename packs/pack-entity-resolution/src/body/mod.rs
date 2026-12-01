@@ -9,7 +9,7 @@ use crate::forms::{Link, MentionAt, link_key};
 use crate::rungs::RoleWords;
 use crate::{PACK, kinds, verbs as v, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, Filter, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
@@ -93,7 +93,7 @@ pub(crate) fn entity_key(entity: &EntityId) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, entity.0)
 }
 
-/// The key of the turn's observation: table `tag.observation`, the turn's key bytes.
+/// The key of the turn's observation by `tag`'s published rule for its plain table: the turn's key bytes.
 fn observation_key(turn: &RowKey) -> RowKey {
     RowKey::new(crate::TABLE_OBSERVATION, turn.key.clone())
 }
@@ -105,12 +105,12 @@ fn link_of(view: &dyn View, mention: &MentionAt) -> Option<(Row, Link)> {
     (link.mention == *mention).then_some((row, link))
 }
 
-/// Every link this act's view gives inside its place, in key order, cut at the ceiling.
-fn links_inside(view: &dyn View, core: &dyn CoreCalls, cx: &ActContext) -> Vec<(RowKey, Row, Link)> {
-    let filter = Filter { kinds: vec![kinds::LINK], inside: Some(cx.place), ..Filter::default() };
-    core.memory()
-        .read_rows(view, &kinds::LINK, &filter, ROWS_CEILING)
+/// Every link this act's view gives inside its place, in key order, cut at the ceiling (a row of this pack's own
+/// table is cut to the act's place here).
+fn links_inside(view: &dyn View, _core: &dyn CoreCalls, cx: &ActContext) -> Vec<(RowKey, Row, Link)> {
+    view.scan_range(&kinds::LINK, &[], None, ROWS_CEILING)
         .into_iter()
-        .filter_map(|seen| seen.row.read_in_form::<Link>().ok().map(|link| (seen.key, seen.row, link)))
+        .filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| row.read_in_form::<Link>().ok().map(|link| (RowKey::new(kinds::LINK, key), row, link)))
         .collect()
 }

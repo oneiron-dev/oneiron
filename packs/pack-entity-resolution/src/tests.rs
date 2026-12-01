@@ -20,7 +20,7 @@ fn mention() -> MentionAt {
 }
 
 fn link(binding: Binding, rung: Rung, state: LinkState) -> Link {
-    Link { mention: mention(), binding, rung, confidence: 0.5, state, before: None, at: Moment(1) }
+    Link { mention: mention(), observation: RowKey::new(crate::TABLE_OBSERVATION, mention().turn.key), binding, rung, confidence: 0.5, state, before: None, at: Moment(1) }
 }
 
 fn role_words() -> RoleWords {
