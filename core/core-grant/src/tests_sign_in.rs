@@ -76,7 +76,13 @@ fn t23_two_machines_fold_a_sign_in_act_and_a_take_back_of_one_moment_to_one_stat
     // Bob, signed in, gives `invite` to Carol while Alice, not knowing, takes Bob's Grant back.
     // Which act's id sorts first is varied by acts placed before them, until both are met.
     let (mut give_sorts_first, mut take_sorts_first) = (false, false);
-    for before in 0..8u8 {
+    // The keys are drawn at random, so the test runs until both orders were met; the bound is one
+    // that chance does not reach (one order 4,096 times in a row).
+    for round in 0..4096u32 {
+        if give_sorts_first && take_sorts_first {
+            break;
+        }
+        let before = round % 8;
         let mut v = log();
         let (bob, carol) = (v.holder("bob"), v.holder("carol"));
         let mut at = v.root;

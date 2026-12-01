@@ -29,7 +29,13 @@ fn t2_a_give_of_the_moment_of_a_take_back_stands_on_the_same_parent_in_both_orde
     // knowing, gives `invite` to Carol. Which of the two is taken back, and how their ids sort, is
     // varied by acts placed before them, so both arrangements are met.
     let (mut met_reached, mut met_survivor) = (false, false);
-    for before in 0..6u8 {
+    // The keys are drawn at random, so the test runs until both arrangements were met; the bound is
+    // one that chance does not reach (one arrangement 4,096 times in a row).
+    for round in 0..4096u32 {
+        if met_reached && met_survivor {
+            break;
+        }
+        let before = round % 6;
         for taken in [0usize, 1] {
             let mut v = Log::new(&["alice", "bob", "carol"]);
             let (bob, carol) = (v.holder("bob"), v.holder("carol"));
