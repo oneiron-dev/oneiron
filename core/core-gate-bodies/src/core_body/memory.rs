@@ -318,6 +318,16 @@ fn origin_or_act(origin: Vec<u8>, cx: &ActContext) -> Vec<u8> {
     if origin.is_empty() { cx.act.to_stored().to_vec() } else { origin }
 }
 
+/// Refuses a delete or an erase ASKED for a row of a core notion other than Memory (a Grant, a Setting, a person's
+/// key, a row of the catalogue): its table sits under one of the notions' names (`core_pack::CORE_PREFIXES`), which
+/// no pack may take. Each notion takes its own rows out by its own verbs and its own judgement; Memory's move would
+/// take one by its key alone, since the register in force holds every notion's kinds. Answered before the view is
+/// read, with the word of a row that is not there. A row of Memory's and a row of a pack's table pass on to Memory.
+fn not_another_notions(key: &RowKey) -> Result<(), Refusal> {
+    let another_notions = !key.table.is_under(&core_rows::memory::MEMORY) && core_pack::CORE_PREFIXES.iter().any(|notion| key.table.is_under(notion));
+    if another_notions { Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row")) } else { Ok(()) }
+}
+
 /// A row that is there, inside the act's place.
 fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Refusal> {
     let row = view.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
@@ -501,6 +511,7 @@ fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: N
 
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
+    not_another_notions(&key)?;
     row_inside(view, cx, &key)?;
     delete_row(cx, view, facts, key, powers::DELETE)
 }
@@ -509,6 +520,7 @@ fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
 // TRIAL[verbs-a-10]: a `VerbDecl` names one power, so "delete" and "delete one's own" are two verbs; whether a row is one's own is read from the stamp by the body.
 fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_own_decl(), cx, input)?;
+    not_another_notions(&key)?;
     let row = row_inside(view, cx, &key)?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
@@ -523,6 +535,7 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 /// every roster that names them (SC5).
 fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
+    not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
     let found = view.get(&key);
     if let Some(row) = &found {
