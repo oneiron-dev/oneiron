@@ -10,6 +10,7 @@ pub mod deposit_moves;
 pub mod deposit_terms;
 pub mod emergency_proposals;
 pub mod event_type;
+pub mod hangout_proposal;
 pub mod refusal;
 pub mod reminder_plan;
 pub mod solver;
