@@ -1,6 +1,7 @@
 //! Tool connectors. The pure parts, ported ahead of the declaration and the body (see `PORTED.md`).
 
 pub mod bounds;
+pub mod declaration_drift;
 pub mod http_call;
 pub mod http_operation;
 pub mod merged_schema;
