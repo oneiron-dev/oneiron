@@ -1,7 +1,7 @@
 # pack-grant-slate: notes of the first build
 
 ## The three numbers
-- Lines of Rust, tests apart: 1,469 (1,334 not blank; tests 479; the crate 1,948; `tools/check_budget.py`: ok). The old code it
+- Lines of Rust, tests apart: 1,478 (1,343 not blank; tests 479; the crate 1,957; `tools/check_budget.py`: ok). The old code it
   stands for: 5,889 lines (14 files of the old `crates/oneiron/src/connector_key/`), of which 679 are dropped.
 - `cargo check -p pack-grant-slate` after a one-line edit: 0.70 s (median of 3 on the builders' machine, shared, load near 39); the workspace check after the edit 0.62 s.
 - `cargo test -p pack-grant-slate`: 22 tests (13 pure, 9 through the base host), 3.75 s (`crate_seconds.sh`, measured at 21 tests); `tools/test_change.py`:
@@ -37,7 +37,7 @@ set-up's `answer_the_one_open_ask`) so that the body runs and refuses `slate.own
 | the grammar of a charter, its two hashes | PORT | `charter.rs` (540) | `src/charter.rs` (162) |
 | the delta after a drift | PORT | `slate_revision.rs` (480), `lifecycle/staged_slate.rs` (373), the widening rules of `slate.rs` | `src/delta.rs` (132) |
 | refusals become a proposal to widen | PORT | `slate_scope_signal.rs` (449) | NOT STARTED (G15: the Gate's receipts are not readable by a body) |
-| the declaration and the slate | REWRITE | `slate.rs` (1376), `codec/charter.rs` (138), `setting_keys.rs` (82) | `src/lib.rs`, `src/forms.rs`, `src/declaration.rs`, `src/body/mod.rs` (968) |
+| the declaration and the slate | REWRITE | `slate.rs` (1376), `codec/charter.rs` (138), `setting_keys.rs` (82) | `src/lib.rs`, `src/forms.rs`, `src/declaration.rs`, `src/body/mod.rs` (977) |
 | the one yes | REWRITE | `lifecycle/tool_grant.rs` (797), `tool_grant/doors.rs` (95), `lifecycle/charter_ops.rs` (211) | the slate's own state and a charter's stamp in `accept` (G6 for the rest) |
 | a holder's narrowing, the settings read at a call | DROP | `slate_holder.rs` (392), `slate_setting.rs` (164) | none: a narrowing is the core's |
 | a standing answer of its own for "stop asking" | DROP | `tool_remember.rs` (123) | none: a mode row (G172); proposed only with `slate.offer_never_ask` on |
