@@ -168,6 +168,13 @@ pub struct CatalogueRow {
     /// as the row is, also after that hash left it, so such a Grant never counts for another hash ([`grant_counts`]).
     #[serde(default)]
     pub came_with: BTreeMap<Id, ContentHash>,
+    /// The hashes that have been in force on this row, each once, the one that came into force last at the end: the
+    /// declarations the pack's rows were written under, recorded by every write of the row ([`was_in_force`]). A
+    /// candidate that never came into force is never in it. Written always, as `gives` is (the row is read by position).
+    ///
+    /// [`was_in_force`]: CatalogueRow::was_in_force
+    #[serde(default)]
+    pub in_force: Vec<ContentHash>,
 }
 
 impl CatalogueRow {
@@ -184,6 +191,14 @@ impl CatalogueRow {
                 PinsMeet::Apart { in_force } => in_force,
             },
         }
+    }
+    /// The hashes that were in force on this row, the last first ([`CatalogueRow::in_force`]); while the row is active
+    /// or switched off, the pin in force leads. A pin that never came into force is never among them (PK-1).
+    pub fn was_in_force(&self) -> Vec<ContentHash> {
+        let now = self.pin_in_force().filter(|_| matches!(self.state, S::Active | S::Off)).map(|p| p.hash);
+        let mut was: Vec<ContentHash> = now.into_iter().collect();
+        was.extend(self.in_force.iter().rev().filter(|h| Some(**h) != now));
+        was
     }
     /// The declaration of a pin this row holds.
     pub fn declaration(&self, hash: &ContentHash) -> Result<Declaration, Refusal> {
@@ -435,14 +450,14 @@ pub fn row_key(pack: &Name) -> RowKey {
 }
 
 /// A catalogue row from its stored body. The body is still positional (`Row::read`), and a row written before the
-/// carried gives ends two fields early: two zero bytes after the bytes are the two empty maps (`gives`, `came_with`)
-/// for such a row, and are past the end of a row that wrote them.
+/// carried gives ends three fields early, one written before `in_force` one field early: three zero bytes after the
+/// bytes are the empty `gives`, `came_with` and `in_force` for such a row, and are past the end of a row that wrote them.
 // TRIAL[seam-T16]: these zero bytes go, and the two maps are skipped when empty, when the catalogue row is written in the named form (`Draft::in_form`), where a defaulted field needs no help.
-/// Every byte is read: a row of before consumes the two zero bytes, a row that wrote them leaves exactly those two, and
+/// Every byte is read: a row of before consumes the zero bytes it lacks, a row that wrote all leaves exactly the three, and
 /// anything else (a partial tail, bytes appended) is unreadable.
 pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
-    match postcard::take_from_bytes::<CatalogueRow>(&[body, &[0, 0]].concat()) {
-        Ok((row, rest)) if rest.is_empty() || rest == [0, 0] => Some(row),
+    match postcard::take_from_bytes::<CatalogueRow>(&[body, &[0, 0, 0]].concat()) {
+        Ok((row, rest)) if rest.is_empty() || rest == [0, 0] || rest == [0, 0, 0] => Some(row),
         _ => None,
     }
 }
@@ -478,8 +493,14 @@ pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRo
 }
 
 /// The batch that writes `row`, expecting the row exactly as it was read, and, when what is in
-/// force changes, the marker that has the Gate build the table of verbs again.
-pub(crate) fn write(found: Option<&Row>, row: &CatalogueRow, place: Place, rebuild: bool) -> Batch {
+/// force changes, the marker that has the Gate build the table of verbs again. An active row's pin in force is recorded
+/// on it as the last in force first: the one place a pin comes into force is a write of its row.
+pub(crate) fn write(found: Option<&Row>, row: &mut CatalogueRow, place: Place, rebuild: bool) -> Batch {
+    if let Some(pin) = row.pin_in_force().filter(|_| row.state == S::Active) {
+        row.in_force.retain(|h| *h != pin.hash);
+        row.in_force.push(pin.hash);
+    }
+    let row = &*row;
     let key = row_key(row.name());
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
@@ -496,7 +517,7 @@ fn owing_test_run(batch: Batch, decl: &Declaration) -> Batch {
 
 fn new_row(decl: &Declaration, choice: PinChoice, mut held: BTreeMap<ContentHash, Vec<u8>>, state: PackState) -> CatalogueRow {
     held.insert(choice.pin.hash, decl.encode());
-    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None, gives: BTreeMap::new(), came_with: BTreeMap::new() }
+    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None, gives: BTreeMap::new(), came_with: BTreeMap::new(), in_force: Vec::new() }
 }
 
 /// `batch`, with the catalogue row it writes for `pack` changed by `change`. A batch that writes no such row is as it was.
@@ -571,8 +592,8 @@ pub fn first_commit(core: &Declaration, place: Place) -> Result<Batch, Refusal> 
     }
     validate(core)?;
     let to = PACK_LIFE.go(S::Absent, M::Install, S::Active)?;
-    let row = new_row(core, PinChoice::first(core.pin()), BTreeMap::new(), to);
-    Ok(write(None, &row, place, true))
+    let mut row = new_row(core, PinChoice::first(core.pin()), BTreeMap::new(), to);
+    Ok(write(None, &mut row, place, true))
 }
 
 /// Install (step 3, 1.16, the first row). Installing asks nothing (PK-3): the Gate judges only
@@ -588,8 +609,8 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
     match read_row(view, &decl.name)? {
         None => {
             let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
-            let row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
-            let batch = owing_test_run(write(None, &row, place, true), decl);
+            let mut row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
+            let batch = owing_test_run(write(None, &mut row, place, true), decl);
             Ok((row, batch))
         }
         Some((_, row)) if row.choice.pin == decl.pin() && row.state != S::Removed => Ok((row, Batch::new())),
@@ -598,8 +619,8 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
             let passed = old.verdict.filter(|v| v.passed && v.hash == decl.content_hash());
             let to = PACK_LIFE.go(S::Removed, M::Install, if passed.is_some() { S::Active } else { to })?;
             let mut row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
-            (row.verdict, row.came_with) = (passed, old.came_with.clone());
-            let written = write(Some(&found), &row, place, true);
+            (row.verdict, row.came_with, row.in_force) = (passed, old.came_with.clone(), old.in_force.clone());
+            let written = write(Some(&found), &mut row, place, true);
             let batch = if passed.is_some() { written } else { owing_test_run(written, decl) };
             Ok((row, batch))
         }
@@ -622,7 +643,7 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
             }
             PACK_LIFE.go(S::Active, M::UpgradeTested, S::Active)?;
             up.verdict = Some(verdict);
-            Ok(write(Some(&found), &row, place, false))
+            Ok(write(Some(&found), &mut row, place, false))
         }
         (state, _) => {
             if state == S::Candidate && verdict.hash != row.choice.pin.hash {
@@ -635,7 +656,7 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
                 // A refused candidate keeps nothing: the give its install carried goes with the refusal.
                 row.gives.clear();
             }
-            Ok(write(Some(&found), &row, place, verdict.passed))
+            Ok(write(Some(&found), &mut row, place, verdict.passed))
         }
     }
 }
@@ -644,7 +665,7 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
 pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     row.state = PACK_LIFE.go(row.state, M::LiftHold, S::Active)?;
-    Ok(write(Some(&found), &row, place, true))
+    Ok(write(Some(&found), &mut row, place, true))
 }
 
 /// Replace a candidate, refused or not, by another hash: a new candidate whose verdict starts
@@ -674,8 +695,8 @@ fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&Catalo
         held.remove(&old.choice.pin.hash);
     }
     let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, held, S::Candidate);
-    row.came_with = old.came_with.clone();
-    let batch = owing_test_run(write(Some(&found), &row, place, false), decl);
+    (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
+    let batch = owing_test_run(write(Some(&found), &mut row, place, false), decl);
     Ok((row, batch))
 }
 
@@ -711,7 +732,7 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
     }
     row.held.insert(new.content_hash(), new.encode());
     row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
-    Ok((wider, owing_test_run(write(Some(&found), &row, place, false), new)))
+    Ok((wider, owing_test_run(write(Some(&found), &mut row, place, false), new)))
 }
 
 /// The pin moves to the upgrade candidate: only when its test passed (if it carries code) and,
@@ -735,7 +756,7 @@ pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Pl
     row.choice = row.choice.then(up.pin.clone());
     row.verdict = up.verdict;
     row.upgrade = None;
-    Ok(write(Some(&found), &row, place, true))
+    Ok(write(Some(&found), &mut row, place, true))
 }
 
 /// The candidate beside the pin is dropped; the pin stays. Liveness is read in `view`.
@@ -756,7 +777,7 @@ fn drop_upgrade_judged(view: &dyn View, pack: &Name, live: impl FnOnce(&Catalogu
     let live = live(&row)?;
     row.upgrade = None;
     release_upgrade_bytes(&mut row, &up, &live);
-    Ok(write(Some(&found), &row, place, false))
+    Ok(write(Some(&found), &mut row, place, false))
 }
 
 /// Switch off: its verbs are gone and its jobs stop; its rows stay (DESIGN.md 4.3 item 17). The
@@ -766,13 +787,13 @@ fn drop_upgrade_judged(view: &dyn View, pack: &Name, live: impl FnOnce(&Catalogu
 pub fn switch_off(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     row.state = PACK_LIFE.go(row.state, M::SwitchOff, S::Off)?;
-    Ok(write(Some(&found), &row, place, true))
+    Ok(write(Some(&found), &mut row, place, true))
 }
 
 pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     row.state = PACK_LIFE.go(row.state, M::SwitchOn, S::Active)?;
-    Ok(write(Some(&found), &row, place, true))
+    Ok(write(Some(&found), &mut row, place, true))
 }
 
 // CHOICE[C61]: a pack's declaration is enough to keep, sync, export and erase its rows, and stays until those rows are gone.
@@ -827,20 +848,18 @@ pub fn live_held_for(view: &dyn View, pack: &Name) -> Result<BTreeSet<ContentHas
     }
 }
 
-/// The kinds a pack's rows are read by, one declaration per kind name, taken by rule and never by hash order: the pin
-/// in force first, then the other pins the row chose (its own pin, then those it saw, the higher version first; then the
-/// pin apart, the same way), then the other live hashes (an upgrade never in force, a candidate replaced) in hash order.
-/// `live` is the facts of [`live_held`] or [`live_held_for`]; the pin in force counts whether live or not, the rest only
-/// when live. The Gate's table of a removed pack carries these, so that a pending upgrade that declares a kind otherwise
-/// is never what the Store reads the pack's rows by (PK-1).
+/// The kinds a pack's rows are read by, one declaration per kind name: each kind by the declaration its rows were
+/// written under, the last pin in force that declares it ([`CatalogueRow::was_in_force`], the last first). The last in
+/// force counts whether live or not, an older one only while `live` has it (the facts of [`live_held`] or
+/// [`live_held_for`]). A declaration that never came into force (a candidate, removed or replaced; an upgrade never
+/// accepted) is never what reads another declaration's rows, whatever its hash and whatever it declares (PK-1). The
+/// Gate's table of a removed pack carries these.
 pub fn kept_kinds(row: &CatalogueRow, live: &BTreeSet<ContentHash>) -> Result<Vec<KindDecl>, Refusal> {
-    let chosen = |c: &PinChoice| std::iter::once(c.pin.hash).chain(c.saw.iter().rev().map(|p| p.hash)).collect::<Vec<_>>();
-    let mut order: Vec<ContentHash> = row.pin_in_force().map(|p| p.hash).into_iter().collect();
-    order.extend(chosen(&row.choice).into_iter().filter(|h| live.contains(h)));
-    order.extend(row.apart.iter().flat_map(chosen).filter(|h| live.contains(h)));
-    order.extend(live.iter().copied());
-    let (mut seen, mut kinds) = (BTreeSet::new(), Vec::<KindDecl>::new());
-    for hash in order.into_iter().filter(|h| seen.insert(*h)) {
+    let mut kinds = Vec::<KindDecl>::new();
+    for (at, hash) in row.was_in_force().into_iter().enumerate() {
+        if at > 0 && !live.contains(&hash) {
+            continue;
+        }
         for kind in row.declaration(&hash)?.kinds {
             if !kinds.iter().any(|k| k.name == kind.name) {
                 kinds.push(kind);

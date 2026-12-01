@@ -51,7 +51,7 @@ pub fn removal(found: &Row, mut row: CatalogueRow, live: &BTreeSet<ContentHash>,
             if let Some(up) = row.upgrade.take() {
                 release_upgrade_bytes(&mut row, &up, live);
             }
-            write(Some(found), &row, place, true)
+            write(Some(found), &mut row, place, true)
         }
     };
     Ok(Removal { batch, halted: halted.into_iter().collect() })

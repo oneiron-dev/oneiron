@@ -597,6 +597,7 @@ fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
         upgrade: None,
         gives: Default::default(),
         came_with: Default::default(),
+        in_force: Default::default(),
     };
     assert_eq!(row.pin_in_force(), Some(v(1)));
     assert_eq!(here(&row, &[BodyHere { name: n("mail"), version: m2.version, hash: m2.content_hash() }]), Here::PassedOn);
