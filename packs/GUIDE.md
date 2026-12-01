@@ -3,7 +3,8 @@
 You build ONE pack of the engine: one crate under `packs/`. This page is for a builder who has never seen this tree.
 It was written after the core and one pack (mail) were built, from what building them taught. Read it whole, then your
 pack's brief, then the two living examples: `packs/pack-notes/` (small) and `packs/pack-mail/` (a pack with a wire, a
-job, a send and its outcome). Where this page and the code differ, the code wins, and that is one line for your lead.
+job, a send and its outcome), then `proofs/proofs-host/tests/example_packs/` (a port between packs, a heard change).
+Where this page and the code differ, the code wins, and that is one line for your lead.
 
 ## 1. What a pack may touch, and what it may not
 
@@ -11,8 +12,8 @@ job, a send and its outcome). Where this page and the code differ, the code wins
   one file outside it that changes is `Cargo.lock`, which cargo writes. That is not a broken rule.
 - Your crate names ONE crate of the core as a normal dependency: `core-pack-api` (with `serde` and `postcard` from the
   workspace). It gives you the contract and, named again, the values it is made of (`core_pack_api::base`, `rows`,
-  `decls`). Dev-dependencies may name what your tests open: `host-node`, `proofs-outside-service`, `proofs-harness`,
-  core crates, `tempfile`, `proptest`.
+  `decls`). Dev-dependencies may name what your tests open: `proofs-host` (part 6), the core crates whose forms your
+  tests name, `proptest`, and a pack whose port you fill or whose kind you hear.
 - NOT YOURS, ever: `core/`, `hosts/`, `proofs/`, `tools/`, the root manifest, another pack. You do not copy a type of
   the core into your crate, name a second crate of the core to reach a type, or keep a table of your own in place of
   Memory's rows.
@@ -53,11 +54,15 @@ ROWS (`d.kinds`, `KindDecl::new(name, table, Shape)`):
 - CONTENT goes into a Record of Memory's (`Shape::Record` in Memory's own table, `indexed`, erased with its lineage
   and archive mark). You write it with Memory's move (`core.memory().put_record(...)`), which brings the index rows.
   It is found by the core's search and reached by an erase with your body switched off.
+- From the next landing: writing an Entity with a document and a Claim with sources.
 - IDS, STATES AND MOMENTS go into rows of a table of your own (`Shape::Table`, a table named under your pack).
-- As built, no erase reaches a row of a pack's own table, and `erased_with` on a table kind is read by nothing. So put
-  no word of content, no address and no name into a table row. Then "an erase leaves no content" holds with no code of
-  yours. A row you keep on purpose after an erase (mail keeps the fence that stops an erased message from landing
-  again) holds no content, and your notes say that it stays and why.
+- As built, and until the next landing, no erase reaches a row of a pack's own table, and `erased_with` on a table
+  kind is read by nothing. So put no word of content, no address and no name into a table row. Then "an erase leaves
+  no content" holds with no code of yours. A row you keep on purpose after an erase (mail keeps the fence that stops
+  an erased message from landing again) holds no content, and your notes say that it stays and why. Ruled: an erase
+  leaves no content anywhere and no row and no mark of the pack's; the core's own rows about acts keep the row's id.
+- A kind whose rows belong to the person their place names (a mailbox) says `.personal_rows_exported_under(setting)`,
+  naming a risky key of yours, off by default: only while it is on does the Owner's export carry a member's rows.
 - A row of your own table is written in the stored form by name (`Draft::in_form`, read with `read_in_form`) when
   you may ever add a field to it: a row written positionally (`Draft::of`) cannot take a field with a default later.
 - A record's origin is a fingerprint (`Id::of(PURPOSE, &[...])` of who named the thing and by what), never the
@@ -65,11 +70,13 @@ ROWS (`d.kinds`, `KindDecl::new(name, table, Shape)`):
 - A row of your own table that a verb reads by an id: cut to the call's place yourself
   (`row.place.is_inside(&cx.place)`) and answer a row out of reach with the same word and the same text as a row that
   is not there. The view narrows Memory's rows, not your tables.
+- From the next landing: your pack's sealed formats, each with its capsule class (`SealedFormatDecl`, `CapsuleClass`).
 
-VERBS (`d.verbs`): `VerbDecl::read(name, input, output)` or `VerbDecl::write(name, input, output, class, undo, &effects)`.
+VERBS (`d.verbs`): `VerbDecl::read(name, input, output)`, `VerbDecl::write(name, input, output, class, undo, &effects)`.
 - The class is a constant of the contract (`core_pack_api::decls::checkin::classes`): `REVERSIBLE_WORK` for work that
-  can be taken back, `OUTBOUND_SEND` for a send. Say the class that is TRUE. A send asks every time unless a row of the
-  Owner's says otherwise (by the shipped table an Owner's own send goes with no ask; a member's asks).
+  can be taken back, `OUTBOUND_SEND` for a send, `STANDING_GRANT_WORK` for an entry only the core calls (the entry
+  that hears, an `on_outcome` entry). Say the class that is TRUE. A send asks every time unless a row of the Owner's
+  says otherwise (by the shipped table an Owner's own send goes with no ask; a member's asks).
 - The undo is true too: `Undo::ByVerb` names a verb that really undoes this one; a send is `OneWay`; where you can
   name none, `Unstated`. `OneWay` and `Unstated` hold on silence. Never name a verb as an undo to make a test pass.
 - A write's answer is KEPT by the Gate for a repeat of the call, bytes and all, and an erase does not reach it. A
@@ -89,6 +96,8 @@ SETTINGS (`d.keys`, `KeyDecl::new(name, default, strictest, rule)`):
   sits at that person (`.at(&[PlaceKind::Vault, PlaceKind::Person])`) and is NORMAL.
 - Offer a key only at a place where your code reads it. A job reads the values of its ONE act, so a key the job reads
   sits at the vault alone; a value kept at a person's place that the job never applies is a promise you do not keep.
+- One value per row of a kind of your own, and per person there: `.at(&[PlaceKind::Vault, PlaceKind::Row,
+  PlaceKind::PersonAtRow]).rows_of(&[KIND])`. DECLARE it today; a body reads and writes it from the next landing.
 - Do not write a "never". A check that refuses names the key that would let the act through. Add no ask, cap, wait or
   expiry your brief does not name. A vendor's limit is a default with its reason in one line, never a refusal of ours.
 
@@ -101,15 +110,29 @@ The job's verb can also be called BY HAND: by a person, by a machine, by another
 holder is then your body's actor). It is your own job only when `cx.actor` IS your pack's own holder: not "no person",
 not "some pack" (`packs/pack-mail/src/body/fetch.rs`, `own_act`, shows how the holder is made). Every other call is
 cut to the call's place, and a row the caller is not shown is not "gone".
+- From the next landing: "this act is my own job's" as one function of the contract (until then the text above holds).
+- From the next landing: arming a declared job for one subject and time.
+- From the next landing: work of a pack's own with its try.
+- A HEARD CHANGE (`labels.rs`): list the kinds in `d.hears` (your own, another pack's, the core's) and declare ONE
+  job, `JobDecl::hearing(name).under_power(power)` (a power of `d.grant_asked`), and the verb of that name as a write
+  of class `STANDING_GRANT_WORK`, `Undo::OneWay`, `callers: Callers::CoreOnly`. It runs on the home machine, at the
+  vault's level, under your pack's own Grant, and is never held: it reaches no guarded effect (part 4: the entry).
+- It is told only what changes after its install; from the next landing: `JobDecl::hearing(name).from_the_start()`.
 
-PORTS AND REQUESTS (a pack with a wire):
+PORTS AND REQUESTS (a pack with a wire, or a port between packs):
 - `d.ports_offered`: one port with its operations, each with its reach:
   `PortOperation::new(name, Reach::ReadOutside | Reach::EffectOutside, request_form, answer_form)`; `look_up: true` on
   an effect whose far side can be asked what became of it. A verb lists the operations it may call
   (`.calling(port, operation)`); an operation it did not declare stops the act.
 - `d.requests`: one row per request your wire shapes (`RequestShape { host, method, path, class }`), each unambiguous.
   A request through a read operation leaves only when a row sorts it as a READ.
-- The base host fills every declared port that leaves the vault. You name the far side by host in the request.
+- The base host fills every declared port that leaves the vault. You name the far side by host in the request, and
+  no TLS anywhere: the host's row for that destination says how the request leaves.
+- A PORT BETWEEN PACKS (`platforms.rs`) has operations of reach `Reach::Inside`. ONE pack fills an operation for one
+  call, and the caller names it: the offering pack keeps the filler's name in a row or a Setting of its own (no call
+  of every filler, no default in the core). THE FILLER (`platform_filler.rs`) declares ONE verb per operation it
+  fills, a read or a write with `.filling(port, operation)`, the port in `d.ports_filled` and the entries' names in
+  `d.grant_asked.powers`; it needs no role preset. An entry for an operation that leaves the vault is refused.
 
 ## 4. The body
 
@@ -119,10 +142,11 @@ come as values in `cx.settings`. Reads go through the `view` and through `core.m
 and never widen. A second verb, of the core's or another pack's: `core.call_verb(...)` gives done, refused or HELD; a
 held inner act is no refusal (answer `Answer::waiting_on(id)` if you cannot finish without it; if your own rows are
 right without it, write them, label the state honestly, and go on: the Gate resumes the held act after the answer).
+`InnerCall::DoneNotAtHand` (your act ran again; the inner act was applied before) is done once and no empty answer.
 
-A request that leaves the vault:
+A request that leaves the vault, a call between packs, a heard change:
 - Build a `RequestFrame { host, method, path, query, headers, body, login, look_up }` and call
-  `core.call_port(&PortCall { port, operation }, &frame.encode(), envelope)`. Three answers: `Answered(bytes)` for a
+  `core.call_port(&PortCall::new(port, operation), &frame.encode(), envelope)`. Three answers: `Answered(bytes)` for a
   read (sent inside your act; the bytes are a `FarAnswer { status, body }` whatever the status: read a 401, a 404 and
   a 429 yourself and end in your own word); `Journalled(key)` for an effect (nothing has left; it leaves after your
   act's commit); `Refused`.
@@ -147,6 +171,17 @@ A request that leaves the vault:
   The Gate SENDS AGAIN on "not there": answer it only where the provider documents that answer as proof. A search
   that finds nothing proves nothing; mail answers "taken" or "cannot tell" and never "not there".
 - Large bytes are not in a body's hands yet: an attachment is a description, read from the service on open.
+- From the next landing: large bytes in a body's hands (`stage_blob`, `read_blob`).
+- A CALL OF A FILLER: `core.call_port(&PortCall::new(port, operation).filled_by(pack), &request, None)`. Four answers:
+  `Answered(bytes)`, the entry's output; `Held(held)`: answer `Answer::waiting_on(held)`; `DoneNotAtHand`; `Refused`
+  (`gate.not_a_filler`; `pack.route_halted`: not installed, or off). `.answered()` gives the bytes or a refusal.
+- A FILLER'S ENTRY is handed the caller's request as the `args` of its frame, at the caller's place, with its own
+  Settings and view: no row or Setting of the caller's pack, and not which pack called. Every holder on the way stays
+  and narrows its view and its onward calls. A READ entry keeps no answer and may run twice.
+- THE ENTRY THAT HEARS reads `HeardChanges::read(input)?`: one stretch in commit order (64 changes, or the job's
+  `.in_stretches_of(n)`), for each row its `key`, `kind` and `how` (`HeardHow::Written`, `Changed`, `Archived`,
+  `Erased`), never the row: read it with `view.get(&change.key)`. ANSWERING ACKNOWLEDGES: the cursor moves in the
+  commit of your batch, so a stretch is done once; a refusal moves nothing and the stretch is told again.
 
 ## 5. When the core lacks something
 
@@ -167,14 +202,18 @@ never an edit of yours, never a way round inside the pack, never a weakened sent
 - The loop: `cargo check -p pack-<name>` (mail: 0.26 s after a one-line edit) and `cargo test -p pack-<name>` (mail:
   5.5 s for 125 tests). Build the tests under `tests/` as ONE binary (one `tests/<name>/main.rs` that names the other
   files as modules): each test file of its own is one more link, and every change of the core reaches your tests.
+- Before a hand-in: `python3 -I tools/test_change.py pack-<name>`. A change of the core runs the core's tests and two
+  canary packs (`canary_packs` in the root manifest); every pack's tests run after the merge and never block it.
 - Three kinds. (a) Pure parts and the declaration, in `src/tests.rs`, with `proptest` for ported rules: every numbered
-  fix comment of an old file is a case a property can produce. (b) The pack in a real vault through the Gate
-  (`tests/real_vault.rs`): a rooted vault in a temporary folder, `open`, `call`, `tick` only, every row written through
-  a verb. (c) A pack with a wire: through the base host against a service on loopback (`proofs-outside-service`), one
-  test per sentence of your gate, NAMED as the sentence, and one test of the whole path in one vault.
-- Nothing by hand: install with `pack.install`, tick once, and the pack is in force with its own Grant. No test gives
-  the pack a Grant or lifts a hold. A person gets a role from the Owner with the core's own verb; your preset gives
-  the role your verbs. An Owner's erase is held for the Owner's own confirm: call it, answer the one ask, tick.
+  fix comment of an old file is a case a property can produce. (b) The pack in a real, rooted vault through the Gate:
+  `open`, `call`, `tick` only, every row written through a verb. (c) A pack with a wire: against a service on
+  loopback, one test per sentence of your gate, NAMED as the sentence, and one test of the whole path in one vault.
+- THE SET-UP of (b) and (c) is ONE crate, `proofs-host`; its `NOTES.md` lists every helper, and you write none again:
+  `let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));` `vault.install(&declaration());`
+  `let out: Out = vault.owner(VERB, &args, place);`. A member, by your role preset: `let_in`, then `call_as`. A second
+  machine: `pair_a_second_machine`, `exchange_with`. The stand-in: `Service::start(routes)` and `Build::reaching`;
+  over TLS `Service::start_over_tls` and `Build::reaching_over_tls`. The Owner's erase with his own confirm: `erase`.
+- Nothing by hand: no test gives the pack a Grant or lifts a hold; `install` is the core's own verb and one tick.
 - The four every pack owes: installed and used with no step by hand; close, reopen and tick with the same result
   once; a second reader who must not see does not see (try him in the same place without the power, and in another
   place with it); an erase reaches everything, with your body switched off.
@@ -214,29 +253,34 @@ carried; its invariant is a test of yours). The new tree never names the old one
 4. CAN BE ITERATED OVER: no figure needs a special build. Name the places where a counter would hang; build none.
 5. FAST AND EFFICIENT comes after. You add no code for it.
 
-## 9. Ten mistakes the mail builders made or nearly made
+## 9. The mistakes the first builders made or nearly made (1 to 10 mail's; 11 to 15 a port and a heard change)
 
-1. A stand-in shaped to fit. The look-up route answered as no provider does, the gate passed, and no request was
-   filed "because no sentence is blocked". The lead counted it; the core changed. See part 5.
+1. A stand-in shaped to fit: the gate passed, and no request was filed "because no sentence is blocked". See part 5.
 2. A test that passed for the wrong reason, twice: plain words searched for in a request that carried them encoded;
    a member "refused" for a key he could never have changed. Assert first that the thing you look for is there.
-3. A door of the pack's own left open, twice. A row of its own table read by its id with no cut to the call's place:
-   a member of another place could have drafted from an account out of his reach. And "this is my own job" read as
-   "the actor is no person", then as "the actor is a pack": a machine, or another pack, that held the job's power
-   would have run as the job over every place. Compare the whole holder.
+3. A door of the pack's own left open, twice: a row of its own table read by its id with no cut to the call's place;
+   and "this is my own job" read as "the actor is no person", then as "the actor is a pack". Compare the whole holder.
 4. Writes that answered with content. The Gate keeps a write's answer; an erase left the words in that row.
 5. Content in a row of the pack's own table, counting on the erase. Nothing reaches it. Content lives in the record.
+   A row about a heard row is keyed by that row's key, holds no word of it, and is deleted on `Erased` and `Archived`.
 6. A parser written by hand where the old code used a library, and a port that dropped the old file's rules.
-7. A declaration that was not true: two verbs named as each other's undo that undo nothing; an entry only the core
-   calls declared as reversible work; words, a kind and a mode declared before any code used them.
-8. "Sent" written without proof, and "not there" answered without proof: the outcome entry settled a send from an
-   answer with no provider id in it; a look-up that found nothing was read as "it never arrived", and the Gate would
-   have sent the mail a second time.
+7. A declaration that was not true: two verbs named as each other's undo (or one as its own) that undo nothing; an
+   entry only the core calls declared as reversible work; words, a kind and a mode declared before any code used
+   them; a refusal with a word the pack did not declare. Nothing checks it but you.
+8. "Sent" written without proof, and "not there" answered without proof: a send settled from an answer with no
+   provider id in it; a look-up that found nothing read as "it never arrived": the Gate would have sent the mail twice.
 9. Trust kept across a change: a reconnect with another login went on from the old cursor; an approval did not name
    the account or the parent it was given for. What was approved, and what was checked, is bound to what it was.
-10. Not looking at the lead's answers for fourteen minutes (ten commits in a form the lead had just changed, and an
-    early hand-in the answer forbade); numbers written from memory where the old code had them; one measurement on a
-    loaded machine taken for the figure.
+10. Not looking at the lead's answers for fourteen minutes (ten commits in a form the lead had just changed); numbers
+    written from memory where the old code had them; one measurement on a loaded machine taken for the figure.
+11. Narrowing every power of a pack that hears: its job fires at the vault. Narrow `memory.read`, not the job's power.
+12. Counting your entry's runs by the verb's name: one run leaves three receipts; count the pack's (`HolderKind::Pack`).
+13. Leaning, from the entry that hears, on a filler that can be held (a send): the entry is refused and the Owner is
+    asked at EVERY stretch. One refusal stops the whole stretch: refuse only when nothing of it may be acknowledged.
+14. Reading "bound to the first filler" as one call per act (the n-th call is bound: same calls, same order, when the
+    act runs again), and declaring a filler's entry that counts, sends or reserves as a read: it is a write.
+15. Spelling another pack's port, kind and forms from memory: your crate cannot name its crate. Copy them from its
+    `NOTES.md` and compare one request and one answer, byte for byte, in a test with that pack as a dev-dependency.
 
 ## 10. Your hand-in
 
