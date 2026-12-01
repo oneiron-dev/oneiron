@@ -141,7 +141,12 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // TRIAL[gate-j3-2]: step 2's rooting does not name the first machine's own Grant; built as a default line of the first Grants (a give signed by our host's key is refused by Grant in start B, `grant.signer_unknown`); the build table's digest covers the build's lines only.
     let mut lines = default_grants();
     let build_table = default_grants_digest(&lines);
-    let hold = core_machine::pairing::pairing_give(machine, core_grant::Reach::Vault, None);
+    let mut hold = core_machine::pairing::pairing_give(machine, core_grant::Reach::Vault, None);
+    // Card T23: on our host the machine at the vault's root signs people in, from the rooting on. On a
+    // vault rooted by the Owner's key no machine holds that power: nothing changes on a person's own machines.
+    if root == Root::OurHost {
+        hold.powers.insert(core_decls::grant::powers::SIGN_PEOPLE_IN);
+    }
     lines.push(DefaultLine { holder: hold.holder, role: None, powers: hold.powers, reach: hold.reach });
     let grants = grant_payload(&FirstGrants { first_person: first, defaults: lines, build_table });
 

@@ -961,6 +961,12 @@ fn give(
         }
     };
 
+    // Card T23: the power to sign people in is given as an Owner's owning act, so no machine's word
+    // (its own, for an actor it names) gives it to a machine.
+    if p.powers.contains(&powers::SIGN_PEOPLE_IN) {
+        owning(d)?;
+    }
+
     let mut parent = None;
     let mut giver_maxima = BTreeMap::new();
     if p.role.is_some() {

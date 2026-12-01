@@ -786,7 +786,7 @@ fn signer_known(f: &Folded, key: &PublicKey) -> bool {
 /// every notion's rule. Card T2: our host's word for owning does not reach an act that the first
 /// owner key's own binding, held here proved, had not seen.
 fn signer_proves(f: &Folded, act: &SignedAct) -> Option<core_people::SignerProves> {
-    let seen = core_people::SignerSeen::of(&f.people, act, &f.values.ancestry);
+    let seen = core_people::SignerSeen::of(&f.people, act, &f.values.ancestry).signing_people_in(signs_people_in(f, act), &f.values.ends.people);
     let proves = core_people::whom_signer_proves(&f.people, &f.rooting(), &seen)?;
     let id = act.id();
     let host_word_ended = proves.by == core_people::ProvedBy::FirstOwnerSignIn && f.values.ends.of_host_word().any(|end| f.values.ancestry.reaches(&end, &id));
@@ -798,22 +798,28 @@ fn signer_person(f: &Folded, act: &SignedAct) -> Option<PersonId> {
     signer_proves(f, act).map(|p| p.person)
 }
 
-/// People's answer in the form Grant's fold takes it.
-// TRIAL[join-people-proof]: Grant keeps a value of its own for People's answer until it reads `core_people::SignerProves`; the Gate maps one to the other here and nowhere else.
+/// People's answer in the form Grant's fold takes it, with why an act is nobody's in Grant's words:
+/// our host's key once the vault holds an owner key; any other key.
 fn signer_proves_for_grant(f: &Folded, act: &SignedAct) -> core_grant::fold::SignerProves {
-    use core_grant::fold::{ProvedBy, SignerProves};
-    match signer_proves(f, act) {
-        Some(p) => {
-            let by = if p.by == core_people::ProvedBy::FirstOwnerSignIn { ProvedBy::MachineWord } else { ProvedBy::OwnKey };
-            SignerProves::Person { actor: p.person, by, owner_grade: p.owner_grade() }
+    core_grant::fold::SignerProves::of(signer_proves(f, act), || {
+        if host_word_ended(f, act) {
+            Refusal::new(core_grant::words::OWNER_KEY_REQUIRED, "the vault holds an owner key: our host's word no longer counts for owning")
+        } else {
+            Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")
         }
-        // Why nobody, in Grant's words: our host's key once the vault holds an owner key; any other key.
-        None if host_word_ended(f, act) => SignerProves::Nobody(Refusal::new(
-            core_grant::words::OWNER_KEY_REQUIRED,
-            "the vault holds an owner key: our host's word no longer counts for owning",
-        )),
-        None => SignerProves::Nobody(Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault")),
-    }
+    })
+}
+
+/// Card T23: the machine whose key signed, when the act names an actor and Grant says that machine
+/// held the power to sign people in as the act knew the Grants. `None` for every other signer.
+fn signs_people_in(f: &Folded, act: &SignedAct) -> Option<Id> {
+    act.body.actor?;
+    let m = signer_machine(f, act)?;
+    let at = act_at(f, act.id(), act);
+    let (holder, power) = (Holder::machine(m.0), core_decls::grant::powers::SIGN_PEOPLE_IN);
+    core_grant::judge_act(&holder, &power, &Reach::Vault, &f.grant, f.role_table(), &f.people, &ParentChain::default(), act.body.at, &at)
+        .is_yes()
+        .then_some(m.0)
 }
 
 /// The machine the signing key is, when that machine stood for the act.
@@ -933,7 +939,7 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         // d. GR-5: the last Owner is never put out; Grant answers, People's rule refuses on it.
         h.person_is_last_owner =
             *k == KIND_PERSON_PUT_OUT && about.is_some_and(|p| core_grant::would_leave_no_owner(p, &s.grant, &s.people));
-        let power = if *k == KIND_PERSON_ADMITTED || *k == KIND_KEY_ENROLLED || *k == KIND_INVITEE_ACCEPTED {
+        let power = if [KIND_PERSON_ADMITTED, KIND_KEY_ENROLLED, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT].contains(k) {
             Some(core_decls::grant::powers::INVITE)
         } else if *k == KIND_PERSON_PUT_OUT || *k == KIND_KEY_REMOVED {
             Some(core_decls::grant::powers::REMOVE)
@@ -952,6 +958,7 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         h.signer_is_machine = machine.is_some();
         h.signer_machine = machine.map(|m| m.0);
         h.root_machine = root_machine_at(s, act).map(|m| m.0);
+        h.signs_people_in = signs_people_in(s, act);
         h.recovery_wait = recovery_wait_at(s, cx, act);
         h
     };
