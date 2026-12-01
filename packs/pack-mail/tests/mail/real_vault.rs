@@ -1,13 +1,12 @@
 //! The mail pack in a real vault through the Gate: what every pack owes that gate G2's sentences do not already
-//! say (`tests/gate_g2.rs` holds the install with no step by hand, the reopen, the second reader and the erase).
+//! say (`tests/mail/gate_g2.rs` holds the install with no step by hand, the reopen, the second reader and the erase).
 //! Here: with the pack's body switched off, the core alone still finds a message and erases it with every row
 //! that depends on it; and the copy's own rules through a second and a third firing of the fetch job.
 
-mod harness;
 
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_secret::broker::Placement;
-use harness::*;
+use crate::harness::*;
 
 const HERONS: &str = "From: Bob <bob@example.org>\nTo: ann@example.com\nSubject: Heron count at the lake\nMessage-ID: <m1@example.org>\nDate: Tue, 01 Dec 2026 10:00:00 +0000\n\nWe counted fourteen herons at the north shore this morning.\n";
 const INVOICE: &str = "From: carol@example.org\nTo: ann@example.com\nSubject: Invoice for the boat repair\nMessage-ID: <m2@example.org>\nDate: Tue, 01 Dec 2026 11:00:00 +0000\n\nThe keel repair comes to 300. Pay by Friday.\n";

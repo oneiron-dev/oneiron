@@ -5,7 +5,6 @@
 //! refusals read. Every test goes through the real Gate against the Gmail-shaped service on this machine's loopback,
 //! or reads the wire's pure readers.
 
-mod harness;
 
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
 use core_pack_api::FarAnswer;
@@ -13,7 +12,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_secret::broker::{Binding, Destination, Placement};
-use harness::*;
+use crate::harness::*;
 use pack_mail::forms::{ConnectArgs, CopyState, CursorRow, FetchOutput, MessageStateRow, SearchArgs};
 use pack_mail::wire::gmail;
 use pack_mail::{JOB_FETCH, SERVICE_GMAIL, account_id, keys, kinds, verbs, words};
@@ -303,7 +302,7 @@ fn a_change_feed_whose_list_is_no_list_is_refused_and_the_cursor_stays() {
     assert_eq!(gmail::read_history(&answered(200, no_list.clone())).expect_err("a refusal").word, words::ANSWER_UNREADABLE);
     let mut vault = copied(&[("m1", "INBOX", HERONS)]);
     let mut routes = vec![Route::new("GET", "/gmail/v1/users/me/history", move |_| Answer::new(200, no_list.to_string()))];
-    routes.extend(harness::routes(&vault.far));
+    routes.extend(crate::harness::routes(&vault.far));
     vault.service = Service::start(routes);
     vault.reopen();
     vault.fetch();

@@ -3,13 +3,12 @@
 //! one vault in order. Every act goes through `Host::open`, `call` and `tick`: no Grant is given by hand and no
 //! hold is lifted by hand.
 
-mod harness;
 
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_secret::KeyHandle;
 use core_secret::broker::{Destination, Placement};
-use harness::*;
+use crate::harness::*;
 use pack_mail::forms::{AccountSeen, DraftView, OutgoingState};
 use pack_mail::{JOB_FETCH, verbs};
 
@@ -135,7 +134,7 @@ fn a_changed_envelope_is_not_sent_under_the_earlier_approval() {
     // The send names the version of the outgoing row that was approved, and the pack refuses any other. (A change
     // AFTER the approval, when the send is journalled and has not left, is the erase of the draft's record: the
     // Gate's fence on the bound record, `an_erase_of_a_drafts_record_stops_a_send_that_has_not_left_and_drops_what_was_kept`
-    // in `tests/real_vault.rs`.)
+    // in `tests/mail/real_vault.rs`.)
     for to in ["bob@example.org", "mallory@example.net"] {
         let word = pack_mail::words::DRAFT_CHANGED;
         let (mut vault, mia, draft) = with_a_draft();

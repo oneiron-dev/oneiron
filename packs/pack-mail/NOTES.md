@@ -17,7 +17,7 @@ route of the controlled service again. Part way through the second run the files
 `src/body/import.rs` and `src/wire/gmail.rs` went to another builder (the reading's lines on the copy): the look-up is
 built without a change of the wire, and what is still owed there is named where it matters below.
 
-## Gate G2, sentence by sentence (`tests/gate_g2.rs`, through the base host against a Gmail-shaped service on loopback)
+## Gate G2, sentence by sentence (`tests/mail/gate_g2.rs`, through the base host against a Gmail-shaped service on loopback)
 
 | sentence | state | test |
 |---|---|---|
@@ -35,19 +35,19 @@ built without a change of the wire, and what is still owed there is named where 
 | its check after a one-line edit is near 0.25 seconds | passed (second run: 0.25 and 0.26 s; 0.39 s once with the host at load 40) | the first number above |
 | IMAP and SMTP | NOT PASSED | not carried: the seams have no account-bound session; `mail.account.connect` refuses another service with `mail.wire_not_carried` (`imap_and_smtp_are_not_carried_and_an_account_of_another_service_is_refused`) |
 
-Run again in the second run, after the core's two changes were merged: 12 of 12 tests of `tests/gate_g2.rs` pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
+Run again in the second run, after the core's two changes were merged: 12 of 12 tests of `tests/mail/gate_g2.rs` pass, and three of them prove more than before ("still one send" counts the send before the close too; the second reader is also tried from one facet of the mailbox's own world and, with no role, in the mailbox's own place; the issuer's route takes a refresh grant alone).
 
 What the tests do by hand, and what they do not: nothing gives the pack a Grant and nothing lifts a hold (`pack.install`,
 one tick). The Owner keeps the login with `secret.put`, lets a second person in and gives her the ROLE of a member with
 the core's own verb (`grant.give` with the role and no power by name), and confirms with `checkin.open_asks` and
 `checkin.answer`. What a member may do with mail is what mail's preset for the role lists; a person with no role is
-refused (`a_person_with_no_role_is_refused_and_a_member_holds_what_mails_preset_gives` in `tests/real_vault.rs`).
+refused (`a_person_with_no_role_is_refused_and_a_member_holds_what_mails_preset_gives` in `tests/mail/real_vault.rs`).
 
 Five things a reader of the table should know:
 - "drafts, confirms": by Check-in's shipped table an Owner's own send goes with no ask, and a member's always asks. So the
   one who drafts and asks for the send in these tests is a member of the mailbox's place, and the Owner confirms.
 - The look-up of a send whose outcome is unknown is declared (`mail.service.send`, `look_up`) and carried by the send's
-  own request; no sentence of the gate needs it, and `tests/real_vault.rs` proves it (two tests, below).
+  own request; no sentence of the gate needs it, and `tests/mail/real_vault.rs` proves it (two tests, below).
 - "a changed envelope is not sent under the earlier approval": a new revision put while the send is held is refused by
   the pack's own check of the approved version of the outgoing row (`mail.draft_changed`); the Gate's fence guards the
   record that holds the words (a change after the approval: the erase of the record while the send is journalled).
@@ -57,7 +57,7 @@ Five things a reader of the table should know:
 - "an erase leaves no message content": proved by a scan of every stored row for the message's words, the draft's
   words, the recipient's address and the bytes the send carried, after first asserting where those bytes sat.
 
-What else is proved through the Gate (`tests/real_vault.rs`, 29 tests): the core alone finds and erases a message with
+What else is proved through the Gate (`tests/mail/real_vault.rs`, 29 tests): the core alone finds and erases a message with
 the pack switched off; a replay and a stale anchor; an interrupted step; the pace of a copy; a copy the service deleted,
 kept and labelled, or forgotten; the estimate of a copy's time; a refused step shown on its account; the import of an
 archive with an escaped From line, resumed; a message of an archive past the size bound, counted and not landed; a reply
@@ -124,7 +124,7 @@ A pack that leans on mail names these and nothing else of it.
   `mail.service.list`, `mail.service.get`, `mail.service.history` (reads outside) and `mail.service.send` (an effect
   outside that declares a look-up). Its request and answer are the contract's `RequestFrame` and `FarAnswer`.
 
-## The controlled service: every route, the old file its shapes were read from, and where it differs from the provider (`tests/harness/mod.rs`)
+## The controlled service: every route, the old file its shapes were read from, and where it differs from the provider (`tests/mail/harness.rs`)
 
 Each route was gone through again in the second run. "Old file" is where the request the pack makes and the fields it
 reads of the answer were read from; the last column names every way the route answers that Gmail does not.
@@ -245,7 +245,7 @@ mb-14 | CONTRACT-GAP | light | A pack cannot ask for an earlier firing of its jo
 mb-16 | CROSS-NOTION | medium | The Gate keeps a write verb's answer with its bytes (`gate.call`), and the erase of a record does not reach a kept answer that quotes it (measured with the search across every mailbox before it was declared "answer not kept"). Built: no write of mail answers with words.
 mb-18 | SILENT | light | The fetch job, the search of the service and a send check that the login opens the mailbox the account names: the job and the search at their first step, a send by one read of the profile when no step has checked the account yet. The old send also proved the From address as a send-as alias of the mailbox; that is not carried.
 mb-17 | SILENT | light | A held act keeps its input until it is decided (measured: while a member's send waits for the Owner, the Gate's row of the held act holds the frame's recipients; after the confirm no row does).
-mb-15 | SILENT | light | The two test binaries (`tests/gate_g2.rs`, `tests/real_vault.rs`, named by the brief) each link the Gate and the base host: one binary would take about a second off the 6 s of the tests after an edit.
+mb-15 | SILENT | light | The two test binaries (`tests/mail/gate_g2.rs`, `tests/mail/real_vault.rs`, named by the brief) each link the Gate and the base host: one binary would take about a second off the 6 s of the tests after an edit.
 
 ## Where a meter would hang (not built)
 

@@ -1,6 +1,6 @@
 //! The pack's own tests, run alone: the declaration, the table of request classes against the requests the wire
 //! shapes, the keys with their marks, and the reading of the mail service's answers. The pack in a real vault is
-//! `tests/gate_g2.rs` and `tests/real_vault.rs`.
+//! `tests/mail/gate_g2.rs` and `tests/mail/real_vault.rs`.
 
 use crate::declaration::defaults;
 use crate::wire::gmail;
