@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::goal_vector::InconclusiveGiveUp;
 
-/// Re-measure passes after which an inconclusive primary axis closes its proposal.
+/// Re-measure passes after which an inconclusive primary axis closes its proposal: today's default of the brief's
+/// Setting `experiment.stall.ask_after`.
 pub const INCONCLUSIVE_GIVE_UP_PASSES: u32 = 5;
-/// Passes over which a width that does not shrink closes it early.
+/// Passes over which a width that does not shrink closes it early: today's default of `experiment.stall.rounds`.
 pub const INCONCLUSIVE_STALL_PASSES: u32 = 2;
 /// The cost axis the scorer reports in minutes on every case.
 pub const HUMAN_MINUTES_AXIS: &str = "human_minutes";
@@ -56,10 +57,12 @@ pub fn next_stall_streak(
 pub fn inconclusive_give_up(
     prior_inconclusive_passes: u32,
     stall_streak: u32,
+    give_up_passes: u32,
+    stall_passes: u32,
 ) -> Option<InconclusiveGiveUp> {
-    if prior_inconclusive_passes.saturating_add(1) >= INCONCLUSIVE_GIVE_UP_PASSES {
+    if prior_inconclusive_passes.saturating_add(1) >= give_up_passes {
         Some(InconclusiveGiveUp::Exhausted)
-    } else if stall_streak.saturating_add(1) >= INCONCLUSIVE_STALL_PASSES {
+    } else if stall_streak.saturating_add(1) >= stall_passes {
         Some(InconclusiveGiveUp::Stalled)
     } else {
         None
@@ -87,19 +90,22 @@ mod tests {
     #[test]
     fn the_fifth_pass_exhausts_and_a_width_that_does_not_shrink_stalls() {
         assert_eq!(
-            inconclusive_give_up(4, 0),
+            inconclusive_give_up(4, 0, INCONCLUSIVE_GIVE_UP_PASSES, INCONCLUSIVE_STALL_PASSES),
             Some(InconclusiveGiveUp::Exhausted)
         );
         assert_eq!(
-            inconclusive_give_up(4, 1),
+            inconclusive_give_up(4, 1, INCONCLUSIVE_GIVE_UP_PASSES, INCONCLUSIVE_STALL_PASSES),
             Some(InconclusiveGiveUp::Exhausted),
             "the pass limit wins"
         );
         assert_eq!(
-            inconclusive_give_up(1, 1),
+            inconclusive_give_up(1, 1, INCONCLUSIVE_GIVE_UP_PASSES, INCONCLUSIVE_STALL_PASSES),
             Some(InconclusiveGiveUp::Stalled)
         );
-        assert_eq!(inconclusive_give_up(1, 0), None);
+        assert_eq!(
+            inconclusive_give_up(1, 0, INCONCLUSIVE_GIVE_UP_PASSES, INCONCLUSIVE_STALL_PASSES),
+            None
+        );
     }
 
     #[test]

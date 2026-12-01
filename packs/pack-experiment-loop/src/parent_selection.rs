@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 /// The estimator's version; a benchmark names the version it measured, so a changed estimator must win again.
 pub const ESTIMATOR_VERSION: &str = "beta-eig/2";
-/// A benchmark with fewer cases is recorded but never admits its estimator.
+/// A benchmark with fewer cases is recorded but never admits its estimator: today's default of the brief's Setting
+/// `experiment.select.min_benchmark_cases`.
 pub const MIN_SELECTION_BENCHMARK_CASES: u64 = 30;
 /// The root's prior when no ladder rung is pinned: uniform.
 const UNINFORMED_PRIOR: (f64, f64) = (1.0, 1.0);
@@ -100,8 +101,8 @@ pub fn validate_ladder(ladder: &[PriorSeed]) -> Result<(), SelectionRefusal> {
 }
 
 /// A held-out benchmark win: enough cases, and the estimator strictly beats the parent formula.
-pub fn benchmark_won(cases: u64, formula_score: f64, estimator_score: f64) -> bool {
-    cases >= MIN_SELECTION_BENCHMARK_CASES && estimator_score > formula_score
+pub fn benchmark_won(cases: u64, min_cases: u64, formula_score: f64, estimator_score: f64) -> bool {
+    cases >= min_cases && estimator_score > formula_score
 }
 
 /// `attempt` and every ancestor, each once; refused past [`LINEAGE_MAX`].
@@ -581,9 +582,9 @@ mod tests {
         assert!(information_gain(10.0, 10.0) > information_gain(100.0, 100.0));
         assert!(information_gain(1.0, 1.0) >= 0.0);
         assert!(
-            benchmark_won(30, 0.5, 0.51)
-                && !benchmark_won(29, 0.5, 0.9)
-                && !benchmark_won(30, 0.5, 0.5)
+            benchmark_won(30, MIN_SELECTION_BENCHMARK_CASES, 0.5, 0.51)
+                && !benchmark_won(29, MIN_SELECTION_BENCHMARK_CASES, 0.5, 0.9)
+                && !benchmark_won(30, MIN_SELECTION_BENCHMARK_CASES, 0.5, 0.5)
         );
     }
 

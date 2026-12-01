@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 pub const WILSON_Z: f64 = 1.645;
 /// Cases each source family needs before its divergence is known.
 pub const MIN_CASES_PER_FAMILY: u32 = 8;
-/// Two scores this close agree.
+/// Two scores this close agree: today's default of the brief's Setting `experiment.judge_swap.score_agreement`.
 pub const SCORE_AGREEMENT: f64 = 0.1;
 /// Kept judgments one pass reads, newest first.
 pub const KEPT_CASES: usize = 256;
@@ -105,10 +105,10 @@ pub fn takeover_verdict(
     }
 }
 
-/// The same answer, or two scores within [`SCORE_AGREEMENT`]. Two retest answers that do not agree are a flip.
-pub fn answers_agree(first: &JudgeAnswer, second: &JudgeAnswer) -> bool {
+/// The same answer, or two scores within `agreement` ([`SCORE_AGREEMENT`] by default). Two retest answers that do not agree are a flip.
+pub fn answers_agree(first: &JudgeAnswer, second: &JudgeAnswer, agreement: f64) -> bool {
     match (first, second) {
-        (JudgeAnswer::Score(a), JudgeAnswer::Score(b)) => (a - b).abs() <= SCORE_AGREEMENT,
+        (JudgeAnswer::Score(a), JudgeAnswer::Score(b)) => (a - b).abs() <= agreement,
         _ => first == second,
     }
 }
@@ -124,7 +124,11 @@ pub fn share_as_answer(like: &JudgeAnswer, rate: f64) -> JudgeAnswer {
 
 /// The judge whose answer `reference` bears out: the strictly nearer score when every answer is a score, else the
 /// only answer that agrees with it. `None` for a tie.
-pub fn sides_with(answers: &[JudgeShadowAnswer], reference: &JudgeAnswer) -> Option<String> {
+pub fn sides_with(
+    answers: &[JudgeShadowAnswer],
+    reference: &JudgeAnswer,
+    agreement: f64,
+) -> Option<String> {
     if let JudgeAnswer::Score(truth) = reference {
         let mut near: Vec<(f64, &JudgeShadowAnswer)> = answers
             .iter()
@@ -144,7 +148,7 @@ pub fn sides_with(answers: &[JudgeShadowAnswer], reference: &JudgeAnswer) -> Opt
     }
     let mut agreeing = answers
         .iter()
-        .filter(|answer| answers_agree(&answer.answer, reference));
+        .filter(|answer| answers_agree(&answer.answer, reference, agreement));
     match (agreeing.next(), agreeing.next()) {
         (Some(only), None) => Some(only.judge.clone()),
         _ => None,
@@ -156,11 +160,12 @@ pub fn sides_with(answers: &[JudgeShadowAnswer], reference: &JudgeAnswer) -> Opt
 pub fn tie_breaker_sides_with(
     answers: &[JudgeShadowAnswer],
     third: &JudgeShadowAnswer,
+    agreement: f64,
 ) -> Option<String> {
     if answers.iter().any(|answer| answer.judge == third.judge) {
         return None;
     }
-    sides_with(answers, &third.answer)
+    sides_with(answers, &third.answer, agreement)
 }
 
 /// What settled a disagreement.
@@ -293,10 +298,13 @@ mod tests {
             },
         ];
         assert_eq!(
-            sides_with(&answers, &JudgeAnswer::Score(0.7)),
+            sides_with(&answers, &JudgeAnswer::Score(0.7), SCORE_AGREEMENT),
             Some("new@2".into())
         );
-        assert_eq!(sides_with(&answers, &JudgeAnswer::Score(0.5)), None);
+        assert_eq!(
+            sides_with(&answers, &JudgeAnswer::Score(0.5), SCORE_AGREEMENT),
+            None
+        );
         let yes_no = [
             JudgeShadowAnswer {
                 judge: "old@1".into(),
@@ -308,7 +316,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            sides_with(&yes_no, &JudgeAnswer::YesNo(false)),
+            sides_with(&yes_no, &JudgeAnswer::YesNo(false), SCORE_AGREEMENT),
             Some("new@2".into())
         );
         let third = JudgeShadowAnswer {
@@ -316,13 +324,14 @@ mod tests {
             answer: JudgeAnswer::YesNo(true),
         };
         assert_eq!(
-            tie_breaker_sides_with(&yes_no, &third),
+            tie_breaker_sides_with(&yes_no, &third, SCORE_AGREEMENT),
             None,
             "the old judge never settles"
         );
         assert!(answers_agree(
             &JudgeAnswer::Score(0.5),
-            &JudgeAnswer::Score(0.6)
+            &JudgeAnswer::Score(0.6),
+            SCORE_AGREEMENT
         ));
         assert_eq!(
             share_as_answer(&JudgeAnswer::YesNo(false), 0.5),
