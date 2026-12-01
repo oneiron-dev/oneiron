@@ -24,7 +24,11 @@ use crate::suite::SuiteId;
 mod known_answers;
 mod providers;
 
-pub(crate) use self::providers::{ML_KEM_1024_SIZES, ROWS, X25519_SIZES};
+pub(crate) use self::providers::{
+    ML_KEM_1024_SIZES, ROWS, X25519_SIZES, ml_kem_decapsulate, ml_kem_encapsulate,
+    x25519_exchange,
+};
+use self::providers::StackWipe;
 
 /// The id of one algorithm. Wire form: big-endian `u16`. Any value can be constructed;
 /// only the ids of [`catalogue`] select code. Ids are never reused, and they share
@@ -167,6 +171,7 @@ pub trait PartProvider: Sync {
 pub struct Algorithm<'a> {
     pub facts: AlgorithmFacts,
     provider: &'a dyn PartProvider,
+    wipe: StackWipe,
 }
 
 /// The parts a capsule of exchange `0x0101` is read as, in the order its bytes carry
@@ -262,6 +267,12 @@ impl AlgorithmFacts {
     pub const fn group(&self) -> Group {
         self.family.group()
     }
+
+    /// Refuses an encapsulation length that is not the row's, before anything is
+    /// read or allocated for it. The one place this length is checked.
+    pub fn check_encapsulation(&self, len: usize) -> Result<()> {
+        exact("part encapsulation", len, self.sizes.encapsulation)
+    }
 }
 
 impl<'a> Algorithm<'a> {
@@ -269,12 +280,18 @@ impl<'a> Algorithm<'a> {
     /// a value its maker hands to a function that takes parts; no read of the
     /// catalogue finds it.
     pub const fn new(facts: AlgorithmFacts, provider: &'a dyn PartProvider) -> Self {
-        Self { facts, provider }
+        Self {
+            facts,
+            provider,
+            wipe: StackWipe::NONE,
+        }
     }
 
     /// Makes a recipient's key pair for this part.
     pub fn generate_key(&self, draw: &mut Draw<'_>) -> Result<PartKeyPair> {
-        let keys = self.provider.generate_key(draw)?;
+        let keys = self.provider.generate_key(draw);
+        (self.wipe.run)();
+        let keys = keys?;
         made(keys.public_key.len(), self.facts.sizes.public_key)?;
         made(keys.secret_key.expose().len(), self.facts.sizes.secret_key)?;
         Ok(keys)
@@ -285,7 +302,9 @@ impl<'a> Algorithm<'a> {
     pub fn encapsulate(&self, public_key: &[u8], draw: &mut Draw<'_>) -> Result<PartEncapsulation> {
         let sizes = self.facts.sizes;
         exact("part public key", public_key.len(), sizes.public_key)?;
-        let sealed = self.provider.encapsulate(public_key, draw)?;
+        let sealed = self.provider.encapsulate(public_key, draw);
+        (self.wipe.run)();
+        let sealed = sealed?;
         made(sealed.encapsulation.len(), sizes.encapsulation)?;
         made(sealed.shared_secret.expose().len(), sizes.shared_secret)?;
         Ok(sealed)
@@ -296,16 +315,12 @@ impl<'a> Algorithm<'a> {
     pub fn decapsulate(&self, secret_key: &[u8], encapsulation: &[u8]) -> Result<PartSecret> {
         let sizes = self.facts.sizes;
         exact("part secret key", secret_key.len(), sizes.secret_key)?;
-        self.check_encapsulation(encapsulation.len())?;
-        let shared_secret = self.provider.decapsulate(secret_key, encapsulation)?;
+        self.facts.check_encapsulation(encapsulation.len())?;
+        let shared_secret = self.provider.decapsulate(secret_key, encapsulation);
+        (self.wipe.run)();
+        let shared_secret = shared_secret?;
         made(shared_secret.expose().len(), sizes.shared_secret)?;
         Ok(shared_secret)
-    }
-
-    /// Refuses an encapsulation length that is not the row's, before anything is
-    /// allocated for it.
-    pub fn check_encapsulation(&self, len: usize) -> Result<()> {
-        exact("part encapsulation", len, self.facts.sizes.encapsulation)
     }
 
     /// Runs the provider against its known answers, after the sizes its own code

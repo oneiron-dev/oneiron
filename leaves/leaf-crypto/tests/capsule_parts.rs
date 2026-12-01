@@ -493,7 +493,7 @@ fn one_byte_over_or_under_each_size_is_refused_before_the_provider_runs() {
                     .err(),
                 refusal
             );
-            assert_eq!(door.check_encapsulation(len).err(), refusal);
+            assert_eq!(door.facts.check_encapsulation(len).err(), refusal);
         }
         assert_eq!(counting.0.load(Ordering::SeqCst), 0, "{}", part.facts.name);
         // The exact sizes do reach the provider.
@@ -1022,7 +1022,7 @@ fn a_capsule_of_0x0101_reads_as_its_two_parts() {
     );
     for (id, encapsulation) in read {
         assert_eq!(
-            algorithm(id)
+            facts_of(id)
                 .expect("row")
                 .check_encapsulation(encapsulation.len()),
             Ok(())

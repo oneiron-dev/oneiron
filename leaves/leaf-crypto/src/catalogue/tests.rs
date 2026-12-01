@@ -5,8 +5,7 @@
 //! wipe ran as deep as the constant, and no secret is left below the frames that hold
 //! the step's result.
 
-use super::providers::BARE;
-use super::{Algorithm, PartProvider, catalogue, draw_from};
+use super::catalogue;
 use crate::error::Result;
 use crate::stack_probe::{self, Below};
 
@@ -43,44 +42,58 @@ fn check(name: &str, step: &str, wipe: usize, bare: &Below, wiped: &Below, secre
     }
 }
 
+/// The key and the encapsulation the measured steps work on come from the same
+/// fixed draw, so every run measures the same bytes.
 #[test]
 fn every_step_of_every_provider_stays_within_its_wipe() {
     let mut seen_bare = false;
-    for (row, (bare, wipe)) in catalogue().iter().zip(BARE) {
-        let name = row.facts.name;
+    for row in catalogue() {
+        let (name, wipe, bare) = (row.facts.name, row.wipe.bytes, row.provider);
+        assert!(wipe > 0, "{name}: a row has a stack wipe");
         let span = wipe + 64 * 1024;
-        let unwiped = Algorithm::new(row.facts, bare);
-        let mut rng = getrandom::SysRng;
-        let keys = row.generate_key(&mut draw_from(&mut rng)).expect("key");
+        let keys = row.generate_key(&mut pattern).expect("key");
         let sealed = row
             .encapsulate(&keys.public_key, &mut pattern)
             .expect("encapsulate");
-        let run = |part: &Algorithm<'_>, step: &dyn Fn(&dyn PartProvider)| {
-            stack_probe::run(span, &mut || step(part.provider))
+        // Each step twice: the provider alone, then through the row, which wipes.
+        let run = |step: &dyn Fn(bool)| {
+            (
+                stack_probe::run(span, &mut || step(false)),
+                stack_probe::run(span, &mut || step(true)),
+            )
         };
 
-        let generate = |p: &dyn PartProvider| drop(p.generate_key(&mut pattern).expect("key"));
         let seed = drawn(32);
-        let (b, w) = (run(&unwiped, &generate), run(row, &generate));
+        let (b, w) = run(&|wiped| {
+            drop(if wiped {
+                row.generate_key(&mut pattern).expect("key")
+            } else {
+                bare.generate_key(&mut pattern).expect("key")
+            });
+        });
         check(name, "generate_key", wipe, &b, &w, &[&seed]);
         seen_bare |= b.depth_of(&seed).is_some();
 
-        let encapsulate = |p: &dyn PartProvider| {
-            drop(p.encapsulate(&keys.public_key, &mut pattern).expect("seal"))
-        };
         let secret = sealed.shared_secret.expose();
-        let (b, w) = (run(&unwiped, &encapsulate), run(row, &encapsulate));
+        let (b, w) = run(&|wiped| {
+            drop(if wiped {
+                row.encapsulate(&keys.public_key, &mut pattern).expect("seal")
+            } else {
+                bare.encapsulate(&keys.public_key, &mut pattern).expect("seal")
+            });
+        });
         check(name, "encapsulate", wipe, &b, &w, &[&seed, secret]);
         seen_bare |= b.depth_of(secret).is_some();
 
-        let decapsulate = |p: &dyn PartProvider| {
-            drop(
-                p.decapsulate(keys.secret_key.expose(), &sealed.encapsulation)
-                    .expect("open"),
-            );
-        };
         let private = &keys.secret_key.expose()[..32];
-        let (b, w) = (run(&unwiped, &decapsulate), run(row, &decapsulate));
+        let (b, w) = run(&|wiped| {
+            let (key, encapsulation) = (keys.secret_key.expose(), &sealed.encapsulation[..]);
+            drop(if wiped {
+                row.decapsulate(key, encapsulation).expect("open")
+            } else {
+                bare.decapsulate(key, encapsulation).expect("open")
+            });
+        });
         check(name, "decapsulate", wipe, &b, &w, &[private, secret]);
         seen_bare |= b.depth_of(secret).is_some() || b.depth_of(private).is_some();
     }

@@ -15,7 +15,7 @@ pub use self::seal::{
 use crate::catalogue::{Algorithm, AlgorithmId, KEM_X25519_MLKEM1024_V1_PARTS};
 use crate::codec::{Reader, check_len, put_lp8};
 use crate::error::{Error, Result};
-use crate::keys::{Argon2Cost, MLKEM1024_CIPHERTEXT_LEN};
+use crate::keys::{Argon2Cost, MLKEM1024_CIPHERTEXT_LEN, X25519_ENCAPSULATION_LEN};
 use crate::suite::{Suite, SuiteId, SuiteKind};
 use crate::{MAX_ID_LEN, MAX_PLAINTEXT_LEN, TAG_LEN};
 
@@ -285,7 +285,7 @@ pub enum WrapParams {
     /// The capsule: KEM suite, X25519 ephemeral public key, ML-KEM-1024 ciphertext.
     Hybrid {
         kem_suite: SuiteId,
-        x25519_ephemeral: [u8; 32],
+        x25519_ephemeral: [u8; X25519_ENCAPSULATION_LEN],
         mlkem_ciphertext: Box<[u8; MLKEM1024_CIPHERTEXT_LEN]>,
     },
     /// The capsule in the list form, under the exchange id [`CapsuleList::EXCHANGE`].
@@ -548,7 +548,8 @@ impl Header {
                 if kem_suite == CapsuleList::EXCHANGE {
                     WrapParams::Parts(CapsuleList::decode(r, extra)?)
                 } else {
-                    let x25519_ephemeral = r.array::<32>("x25519 ephemeral")?;
+                    let x25519_ephemeral =
+                        r.array::<X25519_ENCAPSULATION_LEN>("x25519 ephemeral")?;
                     let mut mlkem_ciphertext = Box::new([0u8; MLKEM1024_CIPHERTEXT_LEN]);
                     mlkem_ciphertext
                         .copy_from_slice(r.take(MLKEM1024_CIPHERTEXT_LEN, "mlkem ciphertext")?);
