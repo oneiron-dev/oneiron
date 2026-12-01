@@ -152,7 +152,7 @@ pub fn resolve_deposit(keystore: &Keystore, pending: PendingHandle) -> Result<Re
     let (secret, sealed) = keystore
         .deposit_of(&pending.0)
         .ok_or_else(|| Refusal::new(words::NO_DEPOSIT, "no pending deposit of this handle is kept on this machine"))?;
-    let sealed = Envelope::from_bytes(sealed.to_vec()).ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the deposit's sealed bytes do not read"))?;
+    let sealed = Envelope::from_borrowed(sealed).ok_or_else(|| Refusal::new(words::CANNOT_OPEN, "the deposit's sealed bytes do not read"))?;
     Ok(ResolvedDeposit { handle: pending, secret, sealed })
 }
 

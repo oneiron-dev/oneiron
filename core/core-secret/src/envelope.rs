@@ -58,7 +58,7 @@ pub struct Envelope {
     bytes: Vec<u8>,
 }
 
-crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, |b: &[u8]| Envelope::from_bytes(b.to_vec()));
+crate::codec::one_binary!(Envelope, "a sealed envelope", Envelope::as_bytes, Envelope::from_borrowed);
 
 impl Envelope {
     /// Reads an envelope from stored bytes. `None` when the bytes are of an unknown format, do not
@@ -67,6 +67,11 @@ impl Envelope {
     /// it too), and a keystore opens only an `Envelope`: so what is refused here reaches no key.
     pub fn from_bytes(bytes: Vec<u8>) -> Option<Envelope> {
         whole_parts(&bytes).map(|_| Envelope { bytes })
+    }
+    /// [`Envelope::from_bytes`] for bytes the caller only borrows (a stored form, a row's field): they are judged
+    /// where they lie, and copied once, only after the reader took them. What is refused is never copied.
+    pub fn from_borrowed(bytes: &[u8]) -> Option<Envelope> {
+        whole_parts(bytes).map(|_| Envelope { bytes: bytes.to_vec() })
     }
     pub fn format(&self) -> u8 {
         self.bytes.first().copied().unwrap_or(0)
@@ -545,6 +550,10 @@ mod tests {
             let bytes = framed(parts);
             let by_the_leaf = !parts.is_empty() && parts.iter().all(|part| leaf_crypto::Envelope::parse(part).is_ok());
             assert_eq!((whole_parts(&bytes), Envelope::from_bytes(bytes.clone()).is_some()), (by_the_leaf.then_some(parts.len()), by_the_leaf), "{} parts", parts.len());
+            // The reader of borrowed bytes gives the same verdict and the same envelope, and so does a stored form.
+            assert_eq!(Envelope::from_borrowed(&bytes), Envelope::from_bytes(bytes.clone()));
+            let stored = postcard::to_allocvec(&bytes).unwrap();
+            assert_eq!(postcard::from_bytes::<Envelope>(&stored).ok(), Envelope::from_bytes(bytes.clone()));
         }
         // A frame whose length runs past the bytes, and an empty frame, end the walk as one refusal.
         let mut cut_frame = framed(&whole);
