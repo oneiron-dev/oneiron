@@ -1,0 +1,105 @@
+//! The sentences of the gate (brief clipboard, section 6) that the core as it stands can carry.
+
+use core_gate::CallAnswer;
+use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
+use core_setting::SettingPlace;
+use pack_clipboard::forms::{CaptureArgs, Captured, Cleaned, ClipSeen, ListArgs, RemoveArgs, Removed};
+use pack_clipboard::{body, declaration, keys, verbs};
+use proofs_host::{Build, Vault, decode, refused};
+
+const TEST: Purpose = Purpose::new("pack_clipboard.tests");
+
+fn home() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"a person's clipboard"]))
+}
+
+fn installed() -> Vault {
+    installed_with_report().0
+}
+
+fn installed_with_report() -> (Vault, core_gate::tick::TickReport) {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    let report = vault.install(&declaration());
+    (vault, report)
+}
+
+/// The tables holding `value` after a close; the vault is open again after it.
+fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
+    let tables = vault.tables_holding(value);
+    vault.reopen();
+    tables
+}
+
+fn capture(vault: &mut Vault, text: &str, copied_at_ms: u64, marks: &[&str]) -> CallAnswer {
+    let args = CaptureArgs { text: text.to_owned(), copied_at_ms, marks: marks.iter().map(|m| (*m).to_owned()).collect() };
+    vault.owner_answer(verbs::CAPTURE, &args, home())
+}
+
+fn list(vault: &mut Vault) -> Vec<ClipSeen> {
+    vault.owner(verbs::LIST, &ListArgs { before: None, limit: 100 }, home())
+}
+
+fn texts(clips: &[ClipSeen]) -> Vec<&str> {
+    clips.iter().map(|c| c.text.as_str()).collect()
+}
+
+fn three_captured() -> Vault {
+    three_captured_with_report().0
+}
+
+fn three_captured_with_report() -> (Vault, core_gate::tick::TickReport) {
+    let (mut vault, report) = installed_with_report();
+    // The copying machine's clock runs backwards here: the list's order must not follow it.
+    for (text, at) in [("first heron copy", 3_000), ("second heron copy", 2_000), ("third heron copy", 1_000)] {
+        assert!(matches!(capture(&mut vault, text, at, &[]), CallAnswer::Done { .. }), "{text} is captured");
+    }
+    (vault, report)
+}
+
+/// Sentence 3.
+#[test]
+fn after_a_close_a_reopen_and_a_tick_the_three_clips_are_there_and_the_clean_up_ran_once_and_removed_nothing() {
+    let (mut vault, installed) = three_captured_with_report();
+    vault.close();
+    vault.reopen();
+    let receipts = vault.ticks(2);
+    let cleanups = installed.receipts.iter().chain(&receipts).filter(|r| r.verb == verbs::CLEANUP).count();
+    assert_eq!(cleanups, 1, "the clean-up ran once, at the first tick after the install: {receipts:?}");
+    let clips = list(&mut vault);
+    assert_eq!(texts(&clips), ["third heron copy", "second heron copy", "first heron copy"], "newest first by the core's order");
+    assert_eq!(clips.iter().map(|c| c.copied_at_ms).collect::<Vec<_>>(), [1_000, 2_000, 3_000], "the copying machine's time is shown as it said");
+}
+
+/// Sentence 7.
+#[test]
+fn clipboard_remove_of_a_span_of_time_removes_those_clips_and_their_entries_in_the_words_index() {
+    let mut vault = three_captured();
+    assert!(!holding(&mut vault, b"second heron").is_empty(), "the words sit in the store before the remove");
+    let removed: Removed = vault.owner(verbs::REMOVE, &RemoveArgs::Span { from_ms: 1_500, before_ms: 3_000 }, home());
+    assert_eq!(removed.removed.len(), 1);
+    assert_eq!(texts(&list(&mut vault)), ["third heron copy", "first heron copy"]);
+    let held = holding(&mut vault, b"second heron");
+    assert!(held.is_empty(), "tables that still hold the removed clip's words: {held:?}");
+    let held = holding(&mut vault, b"second");
+    assert!(held.is_empty(), "tables that still hold its index word: {held:?}");
+}
+
+/// Sentence 8.
+#[test]
+fn a_capture_with_a_private_mark_writes_no_clip_and_a_member_who_is_not_the_owner_cannot_empty_clipboard_private_marks() {
+    let mut vault = installed();
+    let answer = capture(&mut vault, "hunter-two-password", 1_000, &["org.nspasteboard.ConcealedType"]);
+    assert_eq!(refused(answer).word, pack_clipboard::words::PRIVATE_COPY);
+    assert!(holding(&mut vault, b"hunter-two-password").is_empty(), "no row holds the private copy");
+    assert!(list(&mut vault).is_empty());
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let empty = SlotValue { key: keys::PRIVATE_MARKS, place: SettingPlace::Vault, value: Value::List(Vec::new()) };
+    let answer = vault.call_as(&mia, setting_verbs::SET, &empty, home());
+    assert!(!matches!(answer, CallAnswer::Done { .. }), "a member does not empty the risky key: {answer:?}");
+    let answer = capture(&mut vault, "hunter-three-password", 1_000, &["com.agilebits.onepassword"]);
+    assert_eq!(refused(answer).word, pack_clipboard::words::PRIVATE_COPY, "the marks still hold");
+    let _ = (decode::<Cleaned>, std::marker::PhantomData::<Captured>);
+}
