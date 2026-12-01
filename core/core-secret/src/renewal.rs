@@ -154,41 +154,223 @@ impl fmt::Debug for Bought {
     }
 }
 
-/// The value of the member `name` in the JSON object `body`, and whether it is a string: a string with no escape
-/// in it, closed by its quote and not empty, or a run of digits. `None` otherwise. Only a name that a colon
-/// follows counts, so a string that merely says the name is passed over.
-fn json_member<'a>(body: &'a [u8], name: &str) -> Option<(bool, &'a [u8])> {
-    let quoted = format!("\"{name}\"");
-    let mut from = 0;
-    while let Some(found) = body[from..].windows(quoted.len()).position(|w| w == quoted.as_bytes()) {
-        from += found + quoted.len();
-        let Some(rest) = body[from..].trim_ascii_start().strip_prefix(b":") else { continue };
-        let rest = rest.trim_ascii_start();
-        let (is_text, value, end) = match rest.strip_prefix(b"\"") {
-            Some(text) => (true, text, text.iter().position(|b| *b == b'"')?),
-            None => (false, rest, rest.iter().position(|b| !b.is_ascii_digit()).unwrap_or(rest.len())),
-        };
-        return (end > 0 && !value[..end].contains(&b'\\')).then_some((is_text, &value[..end]));
+/// A reader over the bytes of one JSON text (RFC 8259). It checks what it passes over and copies nothing: a
+/// string is given as its raw bytes between the quotes, and [`unescaped`] makes the one copy of a value read.
+struct Json<'a>(&'a [u8]);
+
+/// How deep an answer's values may nest; a deeper one is no answer.
+const JSON_DEPTH: u8 = 16;
+
+impl<'a> Json<'a> {
+    fn blank(&mut self) {
+        while let [b' ' | b'\t' | b'\n' | b'\r', rest @ ..] = self.0 {
+            self.0 = rest;
+        }
     }
-    None
+
+    fn eat(&mut self, byte: u8) -> Option<()> {
+        self.0 = self.0.strip_prefix(&[byte])?;
+        Some(())
+    }
+
+    /// A string: its raw bytes, every escape in them one that JSON allows, no control byte, whole UTF-8.
+    fn string(&mut self) -> Option<&'a [u8]> {
+        self.eat(b'"')?;
+        let from = self.0;
+        loop {
+            let escaped = match *self.0.first()? {
+                b'"' => break,
+                b'\\' => match *self.0.get(1)? {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => 2,
+                    b'u' if self.0.get(2..6)?.iter().all(u8::is_ascii_hexdigit) => 6,
+                    _ => return None,
+                },
+                0..=0x1f => return None,
+                _ => 1,
+            };
+            self.0 = &self.0[escaped..];
+        }
+        let raw = &from[..from.len() - self.0.len()];
+        self.eat(b'"')?;
+        std::str::from_utf8(raw).is_ok().then_some(raw)
+    }
+
+    /// A number, `true`, `false` or `null`: its bytes.
+    fn plain(&mut self) -> Option<&'a [u8]> {
+        let len = self.0.iter().position(|byte| !matches!(byte, b'0'..=b'9' | b'a'..=b'z' | b'-' | b'+' | b'.' | b'E')).unwrap_or(self.0.len());
+        let (run, rest) = self.0.split_at(len);
+        self.0 = rest;
+        // A number: `-`? then `0` or digits with no leading zero, then `.digits`?, then an exponent?.
+        let digits = |text: &mut &[u8]| {
+            let count = text.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            *text = &text[count..];
+            count
+        };
+        let mut number = run.strip_prefix(b"-").unwrap_or(run);
+        let whole = number;
+        let mut is_number = digits(&mut number) > 0 && (whole[0] != b'0' || whole.len() - number.len() == 1);
+        if let Some(fraction) = number.strip_prefix(b".") {
+            number = fraction;
+            is_number &= digits(&mut number) > 0;
+        }
+        if let [b'e' | b'E', exponent @ ..] = number {
+            number = exponent.strip_prefix(b"+").or(exponent.strip_prefix(b"-")).unwrap_or(exponent);
+            is_number &= digits(&mut number) > 0;
+        }
+        ((is_number && number.is_empty()) || matches!(run, b"true" | b"false" | b"null")).then_some(run)
+    }
+
+    /// Passes over one value of any kind, checked to its end.
+    fn skip(&mut self, depth: u8) -> Option<()> {
+        match *self.0.first()? {
+            b'"' => self.string().map(|_| ()),
+            b'{' => self.members(depth + 1, &mut |json, _| json.skip(depth + 1)),
+            b'[' => {
+                self.eat(b'[')?;
+                self.blank();
+                if self.eat(b']').is_some() {
+                    return Some(());
+                }
+                loop {
+                    self.blank();
+                    self.skip(depth + 1)?;
+                    self.blank();
+                    if self.eat(b',').is_none() {
+                        return self.eat(b']');
+                    }
+                }
+            }
+            _ => self.plain().map(|_| ()),
+        }
+    }
+
+    /// One object: `member` is handed the raw name of each member and reads its value.
+    fn members(&mut self, depth: u8, member: &mut dyn FnMut(&mut Json<'a>, &'a [u8]) -> Option<()>) -> Option<()> {
+        if depth > JSON_DEPTH {
+            return None;
+        }
+        self.eat(b'{')?;
+        self.blank();
+        if self.eat(b'}').is_some() {
+            return Some(());
+        }
+        loop {
+            self.blank();
+            let name = self.string()?;
+            self.blank();
+            self.eat(b':')?;
+            self.blank();
+            member(self, name)?;
+            self.blank();
+            if self.eat(b',').is_none() {
+                return self.eat(b'}');
+            }
+        }
+    }
 }
 
-/// [`json_member`], when the member is a string.
-fn json_text<'a>(body: &'a [u8], name: &str) -> Option<&'a [u8]> {
-    json_member(body, name).filter(|(is_text, _)| *is_text).map(|(_, text)| text)
+/// The bytes that the raw form of a JSON string stands for, in storage sized once (what an escape stands for is
+/// never longer than the escape); the caller wipes it. `None`, with the storage wiped, where a `\u` escape is
+/// half of a pair.
+fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
+    fn unit(rest: &mut &[u8]) -> Option<u32> {
+        let (hex, tail) = rest.split_first_chunk::<4>()?;
+        *rest = tail;
+        u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    }
+    fn into(mut rest: &[u8], out: &mut Vec<u8>) -> Option<()> {
+        while let Some((&byte, tail)) = rest.split_first() {
+            rest = tail;
+            if byte != b'\\' {
+                out.push(byte);
+                continue;
+            }
+            let (&escape, tail) = rest.split_first()?;
+            rest = tail;
+            let stands_for = match escape {
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => {
+                    let first = unit(&mut rest)?;
+                    let code = if (0xD800..0xDC00).contains(&first) {
+                        rest = rest.strip_prefix(b"\\u")?;
+                        let second = unit(&mut rest).filter(|second| (0xDC00..0xE000).contains(second))?;
+                        0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                    } else {
+                        first
+                    };
+                    char::from_u32(code)?
+                }
+                plain => char::from(plain),
+            };
+            let mut utf8 = [0u8; 4];
+            out.extend_from_slice(stands_for.encode_utf8(&mut utf8).as_bytes());
+            crate::envelope::wipe(&mut utf8);
+        }
+        Some(())
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    if into(raw, &mut out).is_none() {
+        wipe_vec(&mut out);
+        return None;
+    }
+    Some(out)
+}
+
+/// The four members a renewal's answer is read for, in this order.
+const ANSWER_MEMBERS: [&[u8]; 4] = [b"access_token", b"refresh_token", b"expires_in", b"error"];
+
+/// The members of [`ANSWER_MEMBERS`] at the TOP LEVEL of `body`, each as whether it is a string and its raw bytes
+/// (a value that is an object or a list: no string, no bytes). `None` unless `body` is one complete JSON object
+/// and nothing else, with none of the four named twice; a name is compared as what its escapes stand for.
+fn answer_members(body: &[u8]) -> Option<[Option<(bool, &[u8])>; 4]> {
+    let mut found = [None; 4];
+    let mut json = Json(body);
+    json.blank();
+    json.members(0, &mut |json, raw_name| {
+        let name = unescaped(raw_name)?;
+        let Some(at) = ANSWER_MEMBERS.iter().position(|member| *member == &name[..]) else { return json.skip(0) };
+        let value = match json.0.first()? {
+            b'"' => (true, json.string()?),
+            b'{' | b'[' => (false, json.skip(0).map(|()| &b""[..])?),
+            _ => (false, json.plain()?),
+        };
+        found[at].replace(value).is_none().then_some(())
+    })?;
+    json.blank();
+    json.0.is_empty().then_some(found)
 }
 
 /// Reads an issuer's answer to a renewal (RFC 6749, 5.1 and 5.2): status 200 with `access_token`, and with it
-/// `expires_in` and a new `refresh_token` when the issuer names them; or a refusal by its `error`. The caller
-/// wipes `body`; nothing of it is kept but inside the [`Bought`] this gives.
+/// `expires_in` and a new `refresh_token` when the issuer names them; or a refusal by its `error`. The answer is
+/// ONE complete JSON object and these are members of its top level: a member of a nested value says nothing. A
+/// value is what its escapes stand for, held in storage that is wiped. An answer that does not read whole, that
+/// names one of these members twice, or whose `access_token` or `refresh_token` is not a string that holds a
+/// value is [`RenewalAnswer::NoAnswer`]: custody does not change on it. The caller wipes `body`; nothing of it
+/// is kept but inside the [`Bought`] this gives.
 pub fn read_renewal_answer(status: u16, body: &[u8]) -> RenewalAnswer {
+    let Some([access, refresh, expires_in, error]) = answer_members(body) else { return RenewalAnswer::NoAnswer };
+    // A credential: a string that holds a value. `Err`: the member is there and is none.
+    let credential = |member: Option<(bool, &[u8])>| match member {
+        None => Ok(None),
+        Some((true, raw)) if !raw.is_empty() => unescaped(raw).map(Some).ok_or(()),
+        Some(_) => Err(()),
+    };
     if status == 200 {
-        let Some(short_lived) = json_text(body, "access_token") else { return RenewalAnswer::NoAnswer };
-        let lives_seconds = json_member(body, "expires_in").and_then(|(_, n)| std::str::from_utf8(n).ok()?.parse().ok());
-        let replaced = json_text(body, "refresh_token").map(|value| SecretValue::new(value.to_vec()));
-        return RenewalAnswer::Bought(Bought { short_lived: short_lived.to_vec(), lives_seconds, replaced });
+        let lives_seconds = expires_in.and_then(|(_, seconds)| std::str::from_utf8(seconds).ok()?.parse().ok());
+        return match (credential(access), credential(refresh)) {
+            (Ok(Some(short_lived)), Ok(replaced)) => RenewalAnswer::Bought(Bought { short_lived, lives_seconds, replaced: replaced.map(SecretValue::new) }),
+            // One of the two is no credential: the other, where it was read, is wiped and nothing is bought.
+            (access, refresh) => {
+                [access, refresh].into_iter().flatten().flatten().for_each(|mut read| wipe_vec(&mut read));
+                RenewalAnswer::NoAnswer
+            }
+        };
     }
-    match (status, json_text(body, "error")) {
+    match (status, error.filter(|(is_text, _)| *is_text).map(|(_, raw)| raw)) {
         (400 | 401, Some(b"invalid_grant")) => RenewalAnswer::LoginEnded,
         (400 | 401, Some(b"invalid_client" | b"unauthorized_client")) => RenewalAnswer::ClientRefused,
         _ => RenewalAnswer::NoAnswer,
@@ -252,4 +434,58 @@ pub fn end_login(record: &CustodyRecord) -> Result<(CustodyRecord, CustodyReceip
     let mut next = record.clone();
     next.versions.iter_mut().for_each(|v| v.sealed = None);
     Ok((next, CustodyReceipt::LoginEnded { secret: record.id, version: record.version() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACCESS: &str = "stand-in-access-0001";
+
+    fn bought(body: &str) -> Option<Bought> {
+        match read_renewal_answer(200, body.as_bytes()) {
+            RenewalAnswer::Bought(bought) => Some(bought),
+            _ => None,
+        }
+    }
+
+    /// The reading of the renewal piece, MED on this file: the issuer's answer is ONE complete JSON object, and
+    /// its verdict and its values are members of its TOP level. A member of a nested object says nothing; an
+    /// answer that is cut short, that has bytes after its object, or that names a credential twice or as no
+    /// string buys nothing and ends nothing, so custody does not change on it.
+    #[test]
+    fn an_issuers_answer_is_read_as_one_complete_object_from_its_top_level_alone() {
+        assert!(matches!(read_renewal_answer(400, br#"{"error": "invalid_grant"}"#), RenewalAnswer::LoginEnded));
+        assert!(matches!(read_renewal_answer(400, br#"{"detail": {"error": "invalid_grant"}}"#), RenewalAnswer::NoAnswer), "a nested member is no verdict");
+        assert!(matches!(read_renewal_answer(400, br#"{"error": "invalid_grant", "error": "invalid_client"}"#), RenewalAnswer::NoAnswer), "two verdicts are none");
+        assert!(bought(&format!(r#"{{"access_token": "{ACCESS}", "expires_in": 3600}}"#)).is_some());
+        let not_an_answer = [
+            format!(r#"{{"access_token": "{ACCESS}", "expires_in": 36"#),
+            format!(r#"{{"access_token": "{ACCESS}"}} and more"#),
+            format!(r#"{{"data": {{"access_token": "{ACCESS}"}}}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "access_token": "stand-in-access-0002"}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "refresh_token": "stand-in-refresh-0002", "refresh_token": "stand-in-refresh-0003"}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "refresh_token": 7}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "refresh_token": ""}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "access_token": "stand-in-access-0002"}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "scope": [1, 2,]}}"#),
+            format!(r#"{{"access_token": "{ACCESS}", "note": "a bad \x escape"}}"#),
+            format!(r#"[{{"access_token": "{ACCESS}"}}]"#),
+            r#"{"access_token": ""}"#.to_string(),
+        ];
+        for body in &not_an_answer {
+            assert!(bought(body).is_none(), "{body}");
+        }
+    }
+
+    /// The same reading: a value written with the escapes JSON allows is the value they stand for. A replaced
+    /// kept value that an issuer writes with an escaped solidus is kept as it is, not silently lost.
+    #[test]
+    fn a_value_written_with_legal_escapes_is_read_as_the_value_it_stands_for() {
+        let answer = bought(r#"{"scope": {"nested": ["access_token", {"a": null}], "n": -1.5e3}, "access_token": "stand-in\/access-0001", "expires_in": "3600", "refresh_token": "stand-in\/refresh+😀\"0002"}"#).expect("a whole answer");
+        assert_eq!(answer.short_lived(), b"stand-in/access-0001");
+        assert_eq!(answer.lives_seconds, Some(3600));
+        assert_eq!(answer.replaced.as_ref().map(|value| value.bytes()), Some("stand-in/refresh+\u{1f600}\"0002".as_bytes()));
+        assert!(bought(r#"{"access_token": "stand-in-access-\ud83d0001"}"#).is_none(), "half of a pair stands for no value");
+    }
 }
