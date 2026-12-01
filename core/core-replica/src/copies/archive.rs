@@ -179,14 +179,15 @@ pub struct TakeOut<'a> {
 pub struct PersonalRows<'a> {
     /// The person a place names, or none for a place that is no one person's (its rows are carried).
     pub person_of: &'a dyn Fn(&Place) -> Option<Id>,
-    /// The Setting keys whose value in force says an Owner's export carries members' rows.
+    /// The Setting keys whose value in force says an Owner's export carries members' rows. The
+    /// Gate hands none for an exporter who is not an Owner: this part does not know who is one.
     pub settings_on: &'a BTreeSet<Name>,
     /// The staged large bytes a row uses (the Store's `blobs_of_row`).
     pub large_bytes_of: &'a dyn Fn(&RowKey) -> Vec<BlobHash>,
 }
 
 /// Rows of one member that an export carried only because the Setting their kind names is on: a
-/// count, never content.
+/// count, no content.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MembersRowsCarried {
     pub setting: Name,
@@ -214,7 +215,8 @@ struct Judged {
     /// Each row left out: the member and the Setting of the personal row it goes with, and whether
     /// it is counted (a side row of Memory's is not).
     withheld: BTreeMap<RowKey, (Option<Id>, Name, bool)>,
-    carried: BTreeMap<(Name, Name, Id), u64>,
+    /// Each row of another member that its kind's Setting carries: the Setting and the member.
+    carried: BTreeMap<RowKey, (Name, Id)>,
     /// The large bytes the rows left out use.
     large_bytes: BTreeSet<BlobHash>,
 }
@@ -228,8 +230,8 @@ struct Judged {
 /// every row of a personal kind is left out.
 fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_>, facts: Option<&PersonalRows<'_>>) -> Judged {
     let mut j = Judged::default();
-    let setting_of = |kind: &Name| out.kinds.iter().find(|k| k.name == *kind).and_then(|k| k.personal_export_setting.clone());
-    if !out.kinds.iter().any(|k| k.personal_export_setting.is_some()) {
+    let personal: BTreeMap<&Name, &Name> = out.kinds.iter().filter_map(|k| Some((&k.name, k.personal_export_setting.as_ref()?))).collect();
+    if personal.is_empty() {
         return j;
     }
     let mut register = core_base::register::RegisterBuilder::new("kind");
@@ -240,20 +242,21 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
     let no_bytes = |_: &RowKey| Vec::new();
     let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| f.large_bytes_of);
     for (key, row) in rows {
-        let Some(setting) = setting_of(&row.kind) else { continue };
-        let person = match facts.map(|f| ((f.person_of)(&row.place), f.settings_on.contains(&setting))) {
+        let Some(setting) = personal.get(&row.kind).copied() else { continue };
+        let person = match facts.map(|f| ((f.person_of)(&row.place), f.settings_on.contains(setting))) {
             None => None,
             Some((None, _)) => continue,
             Some((Some(p), _)) if p == out.by => continue,
             Some((Some(p), true)) => {
-                *j.carried.entry((setting, row.kind.clone(), p)).or_default() += 1;
+                j.carried.insert(key.clone(), (setting.clone(), p));
                 continue;
             }
             Some((Some(p), false)) => Some(p),
         };
         let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::lineage::DERIVED_ON_ERASE);
-        j.large_bytes.extend(with.large_bytes);
-        for k in with.statement.keys() {
+        j.large_bytes.extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
+        // The row itself is left out whatever the statement holds: a row an erase already reached is not in it.
+        for k in with.statement.keys().into_iter().chain([key.clone()]) {
             for (side, counted) in [(core_memory::lineage_key(&k), false), (core_memory::archive_key_of(&k), false), (k, true)] {
                 let at = j.withheld.entry(side).or_insert_with(|| (person, setting.clone(), counted));
                 at.2 |= counted;
@@ -294,7 +297,7 @@ fn act_line(act: &SignedAct) -> ActLine {
 /// person's Grant at the Gate (DESIGN.md part 5, "Not limits").
 ///
 /// Gives the files and the batch of Replica's record that an archive was taken.
-// TRIAL[cw2-x1-export]: the Gate's callers still call this, which hands no fact of whose a place is, so every row of a kind that declares its rows personal is left out and named in the manifest (the exporter's own too) until they move to [`take_out_judged`].
+// TRIAL[cw2-x1-export-1]: the Gate's callers still call this, which hands no fact of whose a place is, so every row of a kind that declares its rows personal is left out and named in the manifest (the exporter's own too) until they move to [`take_out_judged`].
 pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, signer: &KeyHandle) -> Result<(VaultArchive, Batch), Refusal> {
     take_out_judged(view, out, None, keystore, signer).map(|t| (t.archive, t.record))
 }
@@ -347,6 +350,7 @@ pub fn take_out_judged(
     let every_row = view.every_row();
     let judged = judge_personal(view, &every_row, out, facts);
     let mut left_out: BTreeMap<(Name, Option<Id>, Name), u64> = BTreeMap::new();
+    let mut carried: BTreeMap<(Name, Name, Id), u64> = BTreeMap::new();
     for (key, row) in every_row {
         if key.table == TABLE_ACT {
             continue;
@@ -360,6 +364,10 @@ pub fn take_out_judged(
         // An index entry of a row left out holds its words: it is left out with it.
         if !judged.withheld.is_empty() && core_memory::index::entry_of(&key, &row).is_some_and(|e| judged.withheld.contains_key(&e.row)) {
             continue;
+        }
+        // Counted here, so that a row another member's row took out with it is not said to be carried.
+        if let Some((setting, person)) = judged.carried.get(&key) {
+            *carried.entry((setting.clone(), row.kind.clone(), *person)).or_default() += 1;
         }
         let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         let entry = by_kind.entry(row.kind.clone()).or_default();
@@ -398,8 +406,8 @@ pub fn take_out_judged(
     for s in out.secrets_not_opened {
         missing.push(Missing::SecretNotOpened { secret: id_hex(s) });
     }
-    for ((kind, person, setting), rows) in left_out {
-        missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows, setting });
+    for ((kind, person, setting), count) in left_out {
+        missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows: count, setting });
     }
     let mut attached = Vec::new();
     for a in out.attached.iter().filter(|a| !judged.large_bytes.contains(&a.hash)) {
@@ -458,7 +466,7 @@ pub fn take_out_judged(
     let draft = archive_taken_draft(&record);
     let record = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
     let carried_by_setting: Vec<MembersRowsCarried> =
-        judged.carried.into_iter().map(|((setting, kind, person), rows)| MembersRowsCarried { setting, kind, person, rows }).collect();
+        carried.into_iter().map(|((setting, kind, person), rows)| MembersRowsCarried { setting, kind, person, rows }).collect();
     let members_to_tell: BTreeSet<Id> = carried_by_setting.iter().map(|c| c.person).collect();
     Ok(TakenOut { archive: VaultArchive { files }, record, carried_by_setting, members_to_tell: members_to_tell.into_iter().collect() })
 }

@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::copies::archive::FILE_MANIFEST;
-use crate::copies::open_form::Manifest;
+use crate::copies::open_form::{Manifest, hex};
+use core_memory::index::{IndexDoc, TABLE_ROW, entries_for};
+use core_rows::store::{BlobHash, Indexed};
 
 const MAILBOX: Name = Name::new("test.mailbox");
 const MESSAGE: Name = Name::new("test.mailbox_message");
@@ -28,19 +30,30 @@ fn kinds_with_mailboxes() -> Vec<KindDecl> {
 fn source_with_mailboxes() -> Source {
     let mut s = source();
     for (person, at) in [("owner", world_of("owner")), ("member", world_of("member")), ("shared", place())] {
-        let key = id(&format!("mailbox of {person}")).to_stored().to_vec();
-        put(&mut s.wh, Draft::of(RowKey::new(MAILBOX, key.clone()), MAILBOX, at, &format!("{person}@example.test")));
+        let key = mailbox_key(person);
+        put(&mut s.wh, Draft::of(key.clone(), MAILBOX, at, &format!("{person}@example.test")));
         if person == "member" {
-            put(&mut s.wh, Draft::of(RowKey::new(MESSAGE, [key.as_slice(), b"/1"].concat()), MESSAGE, at, &"a member's letter".to_string()));
+            put(&mut s.wh, Draft::of(RowKey::new(MESSAGE, [key.key.as_slice(), b"/1"].concat()), MESSAGE, at, &"a member's letter".to_string()));
         }
     }
     s
 }
+fn mailbox_key(person: &str) -> RowKey {
+    RowKey::new(MAILBOX, id(&format!("mailbox of {person}")).to_stored().to_vec())
+}
 fn take_judged(s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool) -> TakenOut {
-    let out = TakeOut { kinds, open_forms: &NoteForm, secrets: &[], secrets_not_opened: &[], attached: &[], fullness: Fullness::ProvedFull, at: Moment(5), by: id("owner") };
+    take_with_files(s, kinds, on, facts, &[], &|_| Vec::new())
+}
+fn take_with_files(s: &Source, kinds: &[KindDecl], on: &[Name], facts: bool, attached: &[Attached], large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>) -> TakenOut {
+    let out = TakeOut { kinds, open_forms: &NoteForm, secrets: &[], secrets_not_opened: &[], attached, fullness: Fullness::ProvedFull, at: Moment(5), by: id("owner") };
     let settings_on: BTreeSet<Name> = on.iter().cloned().collect();
-    let personal = PersonalRows { person_of: &person_of, settings_on: &settings_on, large_bytes_of: &|_| Vec::new() };
+    let personal = PersonalRows { person_of: &person_of, settings_on: &settings_on, large_bytes_of };
     take_out_judged(&s.store.snapshot(), &out, facts.then_some(&personal), &s.ks, &s.owner).expect("the owner's export is never held back")
+}
+/// True when a file of the archive holds these bytes of a row (a row's bytes are written in hex).
+fn holds(archive: &VaultArchive, text: &str) -> bool {
+    let stored = hex(&postcard::to_allocvec(text).expect("a text encodes"));
+    archive.files().values().any(|f| String::from_utf8_lossy(f).contains(&stored))
 }
 fn rows_of(archive: &VaultArchive, kind: &str) -> usize {
     archive.files().get(&format!("kinds/{kind}.jsonl")).map_or(0, |f| f.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count())
@@ -66,8 +79,8 @@ fn a_members_personal_rows_stay_out_of_the_owners_export_by_default_and_the_mani
     assert!(verify_archive(&taken.archive).is_ok(), "an archive that left rows out still verifies");
     assert_eq!(rows_of(&taken.archive, "test.mailbox"), 2, "the Owner's own mailbox and the shared one are carried");
     assert_eq!(rows_of(&taken.archive, "test.mailbox_message"), 0, "what is erased with the member's mailbox stays out with it");
-    let all: Vec<u8> = taken.archive.files().values().flatten().copied().collect();
-    assert!(!String::from_utf8_lossy(&all).contains("member@example.test"), "no content of what was left out is in any file");
+    assert!(holds(&taken.archive, "owner@example.test") && holds(&taken.archive, "shared@example.test"), "the exporter's own data is never held back");
+    assert!(!holds(&taken.archive, "member@example.test") && !holds(&taken.archive, "a member's letter"), "no content of what was left out is in any file");
     assert_eq!(withheld(&taken.archive), vec![line(MAILBOX, Some("member")), line(MESSAGE, Some("member"))], "a count per kind and person, with the Setting");
     assert!(taken.carried_by_setting.is_empty() && taken.members_to_tell.is_empty());
 
@@ -83,6 +96,7 @@ fn the_setting_on_carries_a_members_rows_and_answers_them_for_the_log_and_the_no
     let taken = take_judged(&s, &kinds, &[SETTING], true);
     assert!(verify_archive(&taken.archive).is_ok());
     assert_eq!((rows_of(&taken.archive, "test.mailbox"), rows_of(&taken.archive, "test.mailbox_message")), (3, 1));
+    assert!(holds(&taken.archive, "member@example.test") && holds(&taken.archive, "a member's letter"));
     assert!(withheld(&taken.archive).is_empty());
     // The Owner's own mailbox and the shared one are in neither list: only the member's, which the Setting carried.
     assert_eq!(taken.carried_by_setting, vec![MembersRowsCarried { setting: SETTING, kind: MAILBOX, person: id("member"), rows: 1 }]);
@@ -118,4 +132,37 @@ fn an_export_handed_no_fact_of_whose_a_place_is_leaves_every_personal_row_out_an
     let named = withheld(&taken.archive);
     assert_eq!(named, vec![Missing::PersonalRowsWithheld { kind: MAILBOX, person: None, rows: 3, setting: SETTING }, line(MESSAGE, None)]);
     assert_eq!(rows_of(&taken.archive, "test.note"), 2, "the rows of a kind that says nothing go out");
+}
+
+#[test]
+fn the_index_entries_and_the_large_bytes_of_a_members_row_left_out_stay_out_with_it() {
+    let (mut s, kinds) = (source_with_mailboxes(), kinds_with_mailboxes());
+    // The member's mailbox is indexed by its words, as Memory indexes a row; it uses one file alone and shares one with the Owner's.
+    let mut doc = IndexDoc::new(mailbox_key("member"), world_of("member"), Moment(1), 0);
+    doc.text = Some("words of a member".into());
+    let entries = entries_for(&s.store.snapshot(), &doc, &Indexed { words: true, vector: false, graph: false });
+    apply(&mut s.wh, entries);
+    let (alone, shared) = (b"a file of the member's".to_vec(), b"a file both use".to_vec());
+    let attached = attached_files(&[(BlobHash::of(&alone), alone.clone()), (BlobHash::of(&shared), shared.clone())].into_iter().collect());
+    let uses = |key: &RowKey| match key {
+        k if *k == mailbox_key("member") => vec![BlobHash::of(&alone), BlobHash::of(&shared)],
+        k if *k == mailbox_key("owner") => vec![BlobHash::of(&shared)],
+        _ => Vec::new(),
+    };
+    let index_rows = |a: &VaultArchive| rows_of(a, TABLE_ROW.as_str());
+    let file_of = |a: &VaultArchive, bytes: &[u8]| a.files().contains_key(&format!("files/{}", BlobHash::of(bytes).to_hex()));
+
+    let carried = take_with_files(&s, &kinds, &[SETTING], true, &attached, &uses).archive;
+    assert_eq!(index_rows(&carried), 1, "with the Setting on the row goes out with its index entries");
+    assert!(rows_of(&carried, "memory.index.words.posting") > 0);
+    assert!(file_of(&carried, &alone) && file_of(&carried, &shared));
+
+    let left_out = take_with_files(&s, &kinds, &[], true, &attached, &uses).archive;
+    assert!(verify_archive(&left_out).is_ok());
+    assert_eq!(index_rows(&left_out), 0, "no index entry of a row left out goes out");
+    assert_eq!(rows_of(&left_out, "memory.index.words.posting"), 0);
+    assert!(!file_of(&left_out, &alone), "a file only the member's row uses stays out");
+    assert!(file_of(&left_out, &shared), "a file the Owner's own row also uses is carried");
+    let manifest: Manifest = serde_json::from_slice(&left_out.files()[FILE_MANIFEST]).expect("the manifest reads");
+    assert!(!manifest.missing.iter().any(|m| matches!(m, Missing::AttachedFileNotHere { .. })), "a file left out is not called missing on this machine");
 }

@@ -107,7 +107,7 @@ pub enum Missing {
     /// The copy the archive was taken from was not proved full.
     NotProvedFull { why: String },
     /// Rows left out because they are personal to a member other than the person who took the
-    /// archive out (`KindDecl::personal_export_setting`): a count per kind and person, never
+    /// archive out (`KindDecl::personal_export_setting`): a count per kind and person, no
     /// content. `person` is that member's id, hex, or none when the export was handed no fact of
     /// whose a place is. `setting` is the key whose value in force would have carried them.
     PersonalRowsWithheld { kind: Name, person: Option<String>, rows: u64, setting: Name },
