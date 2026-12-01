@@ -1,0 +1,119 @@
+//! How a change enters and leaves, the holds on symbols, and the read of a repository's queue.
+
+use super::rows::{hold_key, proposal_key};
+use super::{Act, done, read, step};
+use crate::forms::{BatchState, EnterArgs, HoldArgs, HoldMoved, HoldRef, HoldRow, Moved, ProposalRef, ProposalRow, ProposalState, Status, StatusArgs};
+use crate::{kinds, purposes, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, Expected};
+
+/// The most files and the most symbols one change or one hold names. Ceilings that keep the process alive, no policy.
+pub const NAMED_IDS_CEILING: usize = 4096;
+
+fn within_ceiling(ids: &[Id], what: &str) -> Result<(), Refusal> {
+    if ids.len() > NAMED_IDS_CEILING {
+        return Err(Refusal::new(words::INPUT_UNREADABLE, format!("{} {what}; one call names at most {NAMED_IDS_CEILING}", ids.len())));
+    }
+    Ok(())
+}
+
+fn sorted(mut ids: Vec<Id>) -> Vec<Id> {
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// `queue.enter`: entered once. The same change answers its proposal as it stands; a change a batch ever listed is
+/// not queued again; a withdrawn change that no batch listed is queued again. Nothing is approved, staged or
+/// landed here.
+pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: EnterArgs = read(args, "the change that enters")?;
+    within_ceiling(&a.files, "files")?;
+    within_ceiling(&a.symbols, "symbols")?;
+    let proposal = Id::of(purposes::PROPOSAL, &[&a.repository.to_stored(), &a.change.to_stored()]);
+    let key = proposal_key(a.repository, proposal);
+    let stands = act.row::<ProposalRow>(&key);
+    let row = match stands {
+        Some(row) if row.state == ProposalState::Withdrawn && row.batch.is_none() => ProposalRow { state: ProposalState::Queued, entered_at: act.cx.at, ..row },
+        Some(row) => return Ok(done(&Moved { proposal, state: row.state }, Batch::new())),
+        None => ProposalRow {
+            proposal,
+            repository: a.repository,
+            change: a.change,
+            base: a.base,
+            files: sorted(a.files),
+            symbols: sorted(a.symbols),
+            made_by_try: a.made_by_try,
+            entered_by: act.cx.actor.id,
+            entered_at: act.cx.at,
+            state: ProposalState::Queued,
+            batch: None,
+            returned_with: None,
+            held_for: Vec::new(),
+        },
+    };
+    let expected = act.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+    let batch = act.put_proposal(&row)?.expect(key, expected);
+    Ok(step::owing_a_step(act, a.repository, done(&Moved { proposal, state: row.state }, batch)))
+}
+
+/// `queue.withdraw`: by its writer, before it is staged or landed.
+pub fn withdraw(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: ProposalRef = read(args, "the proposal")?;
+    let key = proposal_key(a.repository, a.proposal);
+    let row: ProposalRow = act.row(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no such proposal here"))?;
+    if row.entered_by != act.cx.actor.id {
+        return Err(Refusal::new(words::NOT_READY, "a proposal is withdrawn by the one who entered it"));
+    }
+    if row.state == ProposalState::Withdrawn {
+        return Ok(done(&Moved { proposal: row.proposal, state: row.state }, Batch::new()));
+    }
+    if !matches!(row.state, ProposalState::Queued | ProposalState::HeldForPerson | ProposalState::Returned) {
+        return Err(Refusal::new(words::NOT_READY, "the proposal is staged or landed: it is withdrawn before a batch lists it, or after it was returned"));
+    }
+    let row = ProposalRow { state: ProposalState::Withdrawn, held_for: Vec::new(), ..row };
+    let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
+    Ok(done(&Moved { proposal: row.proposal, state: row.state }, act.put_proposal(&row)?.expect(key, expected)))
+}
+
+/// `queue.hold.declare`: one hold for each try and repository; declared again it replaces the symbols and keeps
+/// the moment it was first declared at. It orders later proposals and refuses nobody.
+pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: HoldArgs = read(args, "the hold")?;
+    within_ceiling(&a.symbols, "symbols")?;
+    let key = hold_key(a.repository, a.held_by_try);
+    let declared_at = act.row::<HoldRow>(&key).map_or(act.cx.at, |row| row.declared_at);
+    let row = HoldRow { repository: a.repository, held_by_try: a.held_by_try, symbols: sorted(a.symbols), declared_at };
+    let batch = act.put(kinds::HOLD, a.repository, key, &row)?;
+    Ok(done(&HoldMoved { symbols: row.symbols.len() as u32 }, batch))
+}
+
+/// `queue.hold.release`: the hold is gone, and the order of the queued proposals is worked out again.
+pub fn hold_release(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: HoldRef = read(args, "the hold")?;
+    let key = hold_key(a.repository, a.held_by_try);
+    if act.row::<HoldRow>(&key).is_none() {
+        return Err(Refusal::new(words::NO_SUCH_ROW, "no such hold here"));
+    }
+    Ok(step::owing_a_step(act, a.repository, done(&HoldMoved { symbols: 0 }, Batch::new().delete(key))))
+}
+
+/// `queue.status`: the rows of the repository the caller's view gives. A reader who may not read the repository
+/// is given no row: nothing, and two pointers that name nothing.
+pub fn status(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: StatusArgs = read(args, "the repository")?;
+    let batches = act.batches(a.repository);
+    let newest = |states: &[BatchState]| batches.iter().filter(|batch| states.contains(&batch.state)).max_by_key(|batch| (batch.formed_at, batch.batch)).and_then(|batch| batch.landed);
+    let (head, green) = (newest(&[BatchState::Landed, BatchState::Green]), newest(&[BatchState::Green]));
+    let status = Status {
+        head,
+        green,
+        proposals: act.proposals(a.repository),
+        verdicts: act.verdicts(a.repository),
+        holds: act.holds(a.repository),
+        batches,
+    };
+    Ok(done(&status, Batch::new()))
+}

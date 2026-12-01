@@ -1,0 +1,504 @@
+//! One step of one repository: form a batch, stage it, ask for a check, land, find the bad change, queue the
+//! survivors again, advance green, roll back. The step runs no command, writes no pointer row and approves
+//! nothing: a pointer moves by `code.pointer.advance`, which expects the old value, and a check is answered by the
+//! filler the repository's Setting names.
+
+use super::leaned::{self, Called, CommitRecordArgs, CommitRecorded, POINTER_GREEN, POINTER_HEAD, PointerAdvanceArgs, PointerAdvanced};
+use super::rows::{batch_key, proposal_key};
+use super::verdicts::{LOG_BYTES_CEILING, inputs_of, put_with_log, verdict_id};
+use super::{Act, done, encode, order, read};
+use crate::batch_split::{self, FollowedBase, FollowedBatch};
+use crate::checks::{self, BoundVerdict, OwedCheck, PathsAgree};
+use crate::declaration::{CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
+use crate::diagnosis::{self, Diagnosis, PathVerdict};
+use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
+use crate::staging::{self, MASK_WIDTH};
+use crate::survivors::{self, QuarantinedSource, SurvivorCaller, SurvivorFormation, SurvivorLink, SurvivorRefusal};
+use crate::{WORK_STEP, check_inputs, keys, leaned as names, port, purposes, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::{Batch, Expected};
+use core_pack_api::{Answer, HeldAct, NextMove, PortAnswer, PortCall, WorkTry};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Why a proposal waits for a person: the tokens of `ProposalRow::held_for`.
+pub const HELD_NO_CHECK: &str = "no_check";
+pub const HELD_REVIEW: &str = "review_held";
+pub const HELD_BASE_MOVED: &str = "base_moved";
+pub const HELD_FOLLOWED_BATCH_ENDED: &str = "followed_batch_ended";
+pub const HELD_NEEDS_NEW_BASE: &str = "needs_new_base";
+/// The ceilings of a filler's answer: how many reasons a person is shown, and the bytes of each.
+pub const PERSON_SEES_CEILING: usize = 64;
+
+/// The bytes of one piece of the pack's own work: the repository it drives.
+#[derive(Serialize, Deserialize)]
+struct StepWork {
+    repository: Id,
+}
+
+/// How one step ended.
+enum StepEnd {
+    /// What it did, the rows it changes, and whether another step is owed without anybody's act.
+    Did(Driven, Batch, bool),
+    /// A nested act waits for a person.
+    WaitsOn(HeldAct),
+}
+
+fn did(step: Step, batch: Option<Id>, rows: Batch, more: bool) -> Result<StepEnd, Refusal> {
+    Ok(StepEnd::Did(Driven { step, batch }, rows, more))
+}
+
+/// The answer of a write after which a step of the repository is owed: one piece of work for each such act.
+pub fn owing_a_step(act: &Act, repository: Id, answer: Answer) -> Answer {
+    answer.enqueuing(WORK_STEP, &act.cx.act.to_stored(), encode(&StepWork { repository }))
+}
+
+/// The entry of the pack's own work: one step, and the next try while a step is owed.
+pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
+    let handed = WorkTry::read(input)?;
+    let work: StepWork = read(&handed.bytes, "the bytes of the queue's work")?;
+    match one_step(act, work.repository, false)? {
+        StepEnd::Did(driven, rows, more) => {
+            let answer = done(&driven, rows);
+            let after_ms = act.int(&keys::DRIVE_EVERY, DRIVE_EVERY_MS).max(1) as u64;
+            Ok(if more { answer.then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }) } else { answer })
+        }
+        // A try cannot wait on a held act: the step waits, and the act that decides it owes the next step.
+        StepEnd::WaitsOn(_) => Ok(done(&Driven { step: Step::Waiting, batch: None }, Batch::new())),
+    }
+}
+
+/// `queue.drive`: one step by hand.
+pub fn drive(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: DriveArgs = read(args, "the repository to drive")?;
+    match one_step(act, a.repository, a.roll_back_to_green)? {
+        StepEnd::Did(driven, rows, more) => Ok(if more { owing_a_step(act, a.repository, done(&driven, rows)) } else { done(&driven, rows) }),
+        StepEnd::WaitsOn(held) => Ok(Answer::waiting_on(held)),
+    }
+}
+
+fn width(act: &Act) -> usize {
+    act.int(&keys::SPECULATION_WIDTH, SPECULATION_WIDTH).clamp(1, MASK_WIDTH as i64) as usize
+}
+
+fn oldest<'a>(batches: &'a [BatchRow], states: &[BatchState]) -> Option<&'a BatchRow> {
+    batches.iter().filter(|batch| states.contains(&batch.state)).min_by_key(|batch| (batch.formed_at, batch.batch))
+}
+
+fn newest_landed(batches: &[BatchRow], states: &[BatchState]) -> Option<Id> {
+    batches.iter().filter(|batch| states.contains(&batch.state)).max_by_key(|batch| (batch.formed_at, batch.batch)).and_then(|batch| batch.landed)
+}
+
+/// The batch that puts a batch's row and expects it as this act read it.
+fn put_batch_as_read(act: &Act, row: &BatchRow) -> Result<Batch, Refusal> {
+    let key = batch_key(row.repository, row.batch);
+    let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
+    Ok(act.put_batch(row)?.expect(key, expected))
+}
+
+/// The batch that moves the proposals `ids` to `state`.
+fn move_proposals(act: &Act, repository: Id, ids: &[Id], change: impl Fn(ProposalRow) -> ProposalRow) -> Result<Batch, Refusal> {
+    let mut rows = Batch::new();
+    for id in ids {
+        let key = proposal_key(repository, *id);
+        let Some(row) = act.row::<ProposalRow>(&key) else { continue };
+        let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
+        rows = rows.and(act.put_proposal(&change(row))?.expect(key, expected));
+    }
+    Ok(rows)
+}
+
+fn held_for(reason: &str) -> impl Fn(ProposalRow) -> ProposalRow + '_ {
+    move |row| ProposalRow { state: ProposalState::HeldForPerson, held_for: vec![reason.to_owned()], ..row }
+}
+
+fn in_state(state: ProposalState) -> impl Fn(ProposalRow) -> ProposalRow {
+    move |row| ProposalRow { state, held_for: Vec::new(), ..row }
+}
+
+fn one_step(act: &Act, repository: Id, roll_back: bool) -> Result<StepEnd, Refusal> {
+    let batches = act.batches(repository);
+    if roll_back {
+        return roll_back_to_green(act, &batches);
+    }
+    let mut waits = false;
+    // The order of a step: green follows the oldest landed batch; then the oldest staged batch is checked and
+    // landed; then a quarantined batch's survivors; then a queued batch is staged; then a batch is formed.
+    let attempts: [fn(&Act, Id, &[BatchRow]) -> Result<Option<StepEnd>, Refusal>; 5] = [green_follows, check_or_land, queue_survivors, stage, form];
+    for attempt in attempts {
+        match attempt(act, repository, &batches)? {
+            // A part that waits and changes no row lets the next part of the step run.
+            Some(StepEnd::Did(driven, rows, _)) if driven.step == Step::Waiting && rows == Batch::new() => waits = true,
+            Some(end) => return Ok(end),
+            None => {}
+        }
+    }
+    did(if waits { Step::Waiting } else { Step::Idle }, None, Batch::new(), false)
+}
+
+/// The queued proposals become batches: in the order the holds give, a line longer than a mask is wide split into
+/// consecutive batches, each following the one before it. With no fast check named a change waits for a person.
+fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
+    let queued: Vec<ProposalRow> = act.proposals(repository).into_iter().filter(|proposal| proposal.state == ProposalState::Queued).collect();
+    if queued.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<Id> = queued.iter().map(|proposal| proposal.proposal).collect();
+    if act.texts(&keys::CHECKS_FAST).is_empty() {
+        // CHOICE[MQ-5]: with no check named a change waits and a holder of `code.head.advance` may land it.
+        return did(Step::Waiting, None, move_proposals(act, repository, &ids, held_for(HELD_NO_CHECK))?, false).map(Some);
+    }
+    let ordered = order::order(queued, &act.holds(repository));
+    let Some(first) = ordered.staged.first() else { return did(Step::Waiting, None, Batch::new(), false).map(Some) };
+    let base = newest_landed(batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(first.base);
+    let mut rows = Batch::new();
+    let (mut follows, mut first_batch) = (None, None);
+    for group in batch_split::split_proposals(ordered.staged, MASK_WIDTH) {
+        let members: Vec<Id> = group.iter().map(|proposal| proposal.proposal).collect();
+        let mut parts: Vec<Vec<u8>> = vec![repository.to_stored().to_vec(), base.to_stored().to_vec()];
+        parts.extend(members.iter().map(|id| id.to_stored().to_vec()));
+        let batch = Id::of(purposes::BATCH, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let row = BatchRow { batch, repository, base, proposals: members.clone(), paths: Vec::new(), state: BatchState::Queued, follows, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at };
+        rows = rows.and(put_batch_as_read(act, &row)?).and(move_proposals(act, repository, &members, |row| ProposalRow { state: ProposalState::Staged, batch: Some(batch), held_for: Vec::new(), ..row })?);
+        follows = Some(batch);
+        first_batch = first_batch.or(Some(batch));
+    }
+    did(Step::Staged, first_batch, rows, true).map(Some)
+}
+
+/// A queued batch is staged on the head its predecessor reached: one commit for each path, by `code.commit.record`.
+fn stage(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
+    let Some(batch) = oldest(batches, &[BatchState::Queued]) else { return Ok(None) };
+    let followed: BTreeMap<Id, FollowedBatch> = batches.iter().map(|other| (other.batch, FollowedBatch { state: other.state, follows: other.follows, landed: other.landed, survivors: other.survivors.map(SurvivorLink::Batch), needs_new_base: false })).collect();
+    let base = match batch_split::followed_base(batch.follows, &followed, MASK_WIDTH).map_err(|_| Refusal::new(words::NOT_READY, "the links between the batches of one request do not end"))? {
+        FollowedBase::First => batch.base,
+        FollowedBase::Landed(head) => head,
+        FollowedBase::Waiting => return did(Step::Waiting, Some(batch.batch), Batch::new(), false).map(Some),
+        FollowedBase::Ended => {
+            // No automatic rebase: the batch never stages, and its changes wait for a person.
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, held_for(HELD_FOLLOWED_BATCH_ENDED))?);
+            return did(Step::Waiting, Some(batch.batch), rows, true).map(Some);
+        }
+    };
+    let changes: Vec<Id> = batch.proposals.iter().filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).map(|proposal| proposal.change).collect();
+    let mut paths = Vec::new();
+    for mask in staging::speculative_masks(batch.proposals.len(), width(act)) {
+        let of_mask: Vec<Id> = changes.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0).map(|(_, change)| *change).collect();
+        match commit(act, repository, base, of_mask)? {
+            Ok(tree) => paths.push(StagedPath { mask, tree }),
+            Err(held) => return Ok(Some(StepEnd::WaitsOn(held))),
+        }
+    }
+    let row = BatchRow { base, paths, state: BatchState::Staged, ..batch.clone() };
+    did(Step::Staged, Some(batch.batch), put_batch_as_read(act, &row)?, true).map(Some)
+}
+
+/// A commit of `changes` on `parent`, recorded by `code-history`. Called again in an act that ran before, the
+/// nested act is done once and its answer is not at hand: the step is refused and its next try reads the row.
+fn commit(act: &Act, repository: Id, parent: Id, changes: Vec<Id>) -> Result<Result<Id, HeldAct>, Refusal> {
+    match leaned::call::<_, CommitRecorded>(act.cx, act.core, &names::CODE_COMMIT_RECORD, &CommitRecordArgs { repository, parent, changes, evidence: Vec::new() })? {
+        Called::Done(recorded) => Ok(Ok(recorded.commit)),
+        Called::Held(held) => Ok(Err(held)),
+        Called::DoneBefore => Err(Refusal::new(words::NOT_READY, "the commit was recorded before and its answer is not at hand")),
+    }
+}
+
+/// The checks one phase owes on the paths of a batch, each with the digest of its exact inputs.
+fn owed_checks(act: &Act, batch: &BatchRow, paths: &[StagedPath], phase: CheckPhase, green: Option<Id>) -> Vec<OwedCheck> {
+    let items = if phase == CheckPhase::Fast { act.texts(&keys::CHECKS_FAST) } else { act.texts(&keys::CHECKS_SLOW) };
+    let unfenced = Fence { name: String::new(), proved: false };
+    paths
+        .iter()
+        .flat_map(|path| items.iter().map(move |item| (path, item)))
+        .map(|(path, item)| OwedCheck { mask: path.mask, tree: path.tree, item: item.clone(), phase, inputs: check_inputs::digest(&inputs_of(act, batch.repository, path.tree, batch.base, green, item, phase, &unfenced, &[], [0; 32], false)) })
+        .collect()
+}
+
+/// The queue's own verdicts of a repository, as the agreement of paths reads them.
+// CHOICE[MQ-11]: a check a run recorded in its own work area (`queue.check.record`) is evidence for a reuse by
+// another run and not for a landing: only the queue's own run counts.
+fn own_verdicts(act: &Act, repository: Id) -> Vec<VerdictRow> {
+    act.verdicts(repository).into_iter().filter(|row| row.ran_by_try.is_none()).collect()
+}
+
+fn bound(rows: &[VerdictRow]) -> Vec<BoundVerdict> {
+    rows.iter().map(|row| BoundVerdict { verdict: row.verdict, tree: row.tree, item: row.item.clone(), phase: row.phase, inputs: row.inputs, outcome: row.outcome, stands: row.stands }).collect()
+}
+
+/// Asks for the first `queue.checks_at_once` of the missing checks and keeps each answer as a verdict.
+fn ask(act: &Act, batch: &BatchRow, missing: &[OwedCheck], green: Option<Id>) -> Result<StepEnd, Refusal> {
+    let at_once = act.int(&keys::CHECKS_AT_ONCE, CHECKS_AT_ONCE).max(1) as usize;
+    let mut rows = Batch::new();
+    for owed in missing.iter().take(at_once) {
+        match check(act, batch, owed, green)? {
+            Ok((row, log)) => rows = rows.and(put_with_log(act, &row, &log)?),
+            Err(held) => return Ok(StepEnd::WaitsOn(held)),
+        }
+    }
+    did(Step::Checked, Some(batch.batch), rows, true)
+}
+
+/// One check of one tree, answered by the filler its item names. Whatever is not a bound answer is "could not
+/// run": never a pass, never a failure.
+fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Result<Result<(VerdictRow, Vec<u8>), HeldAct>, Refusal> {
+    let (filler, check) = owed.item.split_once(':').unwrap_or((&owed.item, ""));
+    let could_not_run = CheckAnswer { tree: owed.tree, inputs: owed.inputs, outcome: CheckOutcome::CouldNotRun, machine: None, fence: Fence { name: String::new(), proved: false }, log: Vec::new(), outputs: Vec::new(), person_sees: Vec::new(), accepts: 0, votes: 0 };
+    let review = act.text(&keys::REVIEW) == Some(REVIEW_REVIEW);
+    let answer = match (filler, Name::parse(filler)) {
+        // NAMES[code-history]: the contract check reads the tree's files through `code.read`; until that pack is
+        // built it could not run. NAMES[sandbox-runner]: a repository's own command runs behind that pack's fence.
+        (port::OWN_CONTRACT | port::OWN_COMMAND, _) | (_, Err(_)) => could_not_run,
+        (_, Ok(pack)) => {
+            let request = CheckRequest {
+                repository: batch.repository,
+                tree: owed.tree,
+                base: batch.base,
+                green,
+                inputs: owed.inputs,
+                phase: owed.phase,
+                check: check.to_owned(),
+                fast: act.texts(&keys::CHECKS_FAST),
+                slow: act.texts(&keys::CHECKS_SLOW),
+                network: Name::parse(act.text(&keys::CHECK_NETWORK).unwrap_or(crate::declaration::NETWORK_NONE)).unwrap_or(Name::new(crate::declaration::NETWORK_NONE)),
+                critics: if review { act.int(&keys::REVIEW_CRITICS, crate::declaration::REVIEW_CRITICS).max(0) as u32 } else { 0 },
+                votes: act.int(&keys::REVIEW_VOTES, REVIEW_VOTES).max(0) as u32,
+            };
+            match act.core.call_port(&PortCall::new(port::CHECK, port::RUN).filled_by(pack), &encode(&request), None) {
+                PortAnswer::Answered(bytes) => match read::<CheckAnswer>(&bytes, "the filler's answer") {
+                    // A verdict is bound to its tree and inputs, and its reasons to their ceilings.
+                    Ok(answer) if answer.tree == owed.tree && answer.inputs == owed.inputs && answer.person_sees.len() <= PERSON_SEES_CEILING && answer.person_sees.iter().all(|reason| reason.len() <= PERSON_SEES_CEILING) => answer,
+                    _ => could_not_run,
+                },
+                PortAnswer::Held(held) => return Ok(Err(held)),
+                // The filler's act was applied before and its answer is not at hand: the check gave no verdict.
+                PortAnswer::DoneNotAtHand(_) => CheckAnswer { outcome: CheckOutcome::NoVerdict, ..could_not_run },
+                _ => could_not_run,
+            }
+        }
+    };
+    let mut log = answer.log;
+    if log.len() > LOG_BYTES_CEILING {
+        log.drain(..log.len() - LOG_BYTES_CEILING);
+    }
+    let row = VerdictRow {
+        verdict: verdict_id(batch.repository, owed.tree, &owed.item, owed.phase, owed.inputs, None),
+        repository: batch.repository,
+        tree: owed.tree,
+        item: owed.item.clone(),
+        phase: owed.phase,
+        inputs: owed.inputs,
+        outcome: answer.outcome,
+        machine: answer.machine,
+        fence: answer.fence,
+        ran_by_try: None,
+        reused_from: None,
+        reused_from_try: None,
+        environment_names: Vec::new(),
+        environment_digest: [0; 32],
+        reads_world: false,
+        person_sees: answer.person_sees,
+        accepts: answer.accepts,
+        votes: answer.votes,
+        log_bytes: log.len() as u64,
+        stands: true,
+        at: act.cx.at,
+    };
+    Ok(Ok((row, log)))
+}
+
+/// A staged batch: its fast checks are asked for; when every path passed it lands or waits for a person; when a
+/// path failed the bad change is found and goes back to its writer.
+fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
+    let Some(batch) = oldest(batches, &[BatchState::Staged]) else { return Ok(None) };
+    let green = newest_landed(batches, &[BatchState::Green]);
+    let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
+    let owed = owed_checks(act, batch, &batch.paths, CheckPhase::Fast, green);
+    let verdicts = own_verdicts(act, repository);
+    let end = match checks::all_paths_pass(batch.proposals.len(), width(act), &staged, &owed, &bound(&verdicts)) {
+        PathsAgree::Waiting { missing } if missing.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
+        PathsAgree::Waiting { missing } => ask(act, batch, &missing, green)?,
+        // Could not run, or no verdict: nothing lands, and nothing is a failure. A recheck owes the next step.
+        PathsAgree::NotJudged { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
+        PathsAgree::AllPass => {
+            let mut reasons: Vec<String> = verdicts.iter().filter(|row| row.stands && owed.iter().any(|check| check.tree == row.tree && check.item == row.item && check.inputs == row.inputs)).flat_map(|row| row.person_sees.clone()).collect();
+            // A value of `queue.review` that does not read is `held`.
+            if !matches!(act.text(&keys::REVIEW), Some(REVIEW_LAND_ON_GREEN | REVIEW_REVIEW)) {
+                reasons.push(HELD_REVIEW.to_owned());
+            }
+            reasons.sort();
+            reasons.dedup();
+            if reasons.is_empty() {
+                land(act, batch)?
+            } else {
+                let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ready, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, |row| ProposalRow { state: ProposalState::HeldForPerson, held_for: reasons.clone(), ..row })?);
+                did(Step::Waiting, Some(batch.batch), rows, false)?
+            }
+        }
+        PathsAgree::Red { .. } => find_the_bad_change(act, batch, &owed, &verdicts)?,
+    };
+    Ok(Some(end))
+}
+
+/// Only a batch whose every path passed comes here. The head moves from the batch's base to its full path, by
+/// `code.pointer.advance`, which expects the base: a head that moved lands nothing.
+fn land(act: &Act, batch: &BatchRow) -> Result<StepEnd, Refusal> {
+    let full = batch.paths.iter().max_by_key(|path| path.mask).ok_or_else(|| Refusal::new(words::NOT_READY, "the batch has no staged path"))?;
+    let args = PointerAdvanceArgs { repository: batch.repository, pointer: POINTER_HEAD.to_owned(), expected: Some(batch.base), to: full.tree };
+    match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args) {
+        Ok(Called::Held(held)) => Ok(StepEnd::WaitsOn(held)),
+        // Done now, or done before by this same act (a stop between the advance and this commit): landed once.
+        Ok(Called::Done(_) | Called::DoneBefore) => {
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Landed, landed: Some(full.tree), ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, |row| ProposalRow { state: ProposalState::Landed, batch: Some(batch.batch), held_for: Vec::new(), ..row })?);
+            did(Step::Landed, Some(batch.batch), rows, true)
+        }
+        // A moved base holds for a fresh proposal: nothing is rebased and nothing lands.
+        Err(refusal) if refusal.word.as_str() == "code.pointer_moved" => {
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, held_for(HELD_BASE_MOVED))?);
+            did(Step::Waiting, Some(batch.batch), rows, true)
+        }
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// A red batch: the halving over the verdicts at hand, every decision kept in order and saved with the quarantine
+/// in one commit. The bad change goes back to its writer with its failing verdict.
+fn find_the_bad_change(act: &Act, batch: &BatchRow, owed: &[OwedCheck], verdicts: &[VerdictRow]) -> Result<StepEnd, Refusal> {
+    let bound = bound(verdicts);
+    let judged = batch.paths.iter().filter_map(|path| {
+        let of_path: Vec<&BoundVerdict> = owed.iter().filter(|check| check.mask == path.mask).filter_map(|check| checks::verdict_for(check, &bound)).collect();
+        let red = of_path.iter().find(|verdict| verdict.outcome != CheckOutcome::Pass);
+        red.or(of_path.first()).map(|verdict| (path.mask, PathVerdict { verdict: verdict.verdict, red: red.is_some() }))
+    });
+    match diagnosis::diagnose_red(batch.proposals.len(), width(act), &batch.paths.iter().map(|path| path.mask).collect::<Vec<_>>(), &judged.collect::<BTreeMap<u64, PathVerdict>>()) {
+        Diagnosis::Found { members, failing_mask, verdict, decisions } => {
+            let returned: Vec<Id> = members.iter().filter_map(|index| batch.proposals.get(*index).copied()).collect();
+            let tree_of = |mask: u64| batch.paths.iter().find(|path| path.mask == mask).map(|path| path.tree);
+            let decisions = decisions.iter().filter_map(|made| tree_of(made.checked_mask).map(|tree| Decision { parent_mask: made.parent_mask, checked_mask: made.checked_mask, tree, verdict: made.verdict })).collect();
+            let row = BatchRow { state: BatchState::Quarantined, decisions, quarantine: Some(Quarantine { proposals: returned.clone(), failing_mask, verdict }), ..batch.clone() };
+            let rows = put_batch_as_read(act, &row)?.and(move_proposals(act, batch.repository, &returned, |row| ProposalRow { state: ProposalState::Returned, returned_with: Some(verdict), held_for: Vec::new(), ..row })?);
+            did(Step::Diagnosed, Some(batch.batch), rows, true)
+        }
+        Diagnosis::PathNotStaged { mask } => Err(Refusal::new(words::NOT_READY, format!("the path {mask} of the batch is not staged"))),
+        Diagnosis::Needs { .. } | Diagnosis::NoRedPath { .. } => did(Step::Waiting, Some(batch.batch), Batch::new(), false),
+    }
+}
+
+/// The survivors of a quarantined batch are decided once and queued again as a batch of their own.
+fn queue_survivors(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
+    let Some(batch) = batches.iter().filter(|batch| batch.state == BatchState::Quarantined && batch.survivors.is_none()).min_by_key(|batch| (batch.formed_at, batch.batch)) else { return Ok(None) };
+    let quarantined = batch.quarantine.as_ref().map(|quarantine| quarantine.proposals.clone()).unwrap_or_default();
+    let source = QuarantinedSource { state: batch.state, base: batch.base, proposals: batch.proposals.clone(), quarantined, disposition: None, effect_in_flight: false };
+    let head = newest_landed(batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(batch.base);
+    let green = newest_landed(batches, &[BatchState::Green]).unwrap_or(batch.base);
+    let survivors_batch = Id::of(purposes::BATCH, &[&repository.to_stored(), b"survivors", &batch.batch.to_stored()]);
+    let end = match survivors::form_survivors(&source, SurvivorCaller::Step, head, green, survivors_batch) {
+        SurvivorFormation::Decided { link: SurvivorLink::Batch(id), survivors, .. } => {
+            let formed = BatchRow { batch: id, repository, base: batch.base, proposals: survivors.clone(), paths: Vec::new(), state: BatchState::Queued, follows: None, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at };
+            let rows = put_batch_as_read(act, &BatchRow { survivors: Some(id), ..batch.clone() })?.and(put_batch_as_read(act, &formed)?).and(move_proposals(act, repository, &survivors, |row| ProposalRow { batch: Some(id), ..row })?);
+            did(Step::Requeued, Some(id), rows, true)?
+        }
+        // Every member was quarantined: the batch ended without landing.
+        SurvivorFormation::Decided { link: SurvivorLink::Empty, .. } => did(Step::Requeued, Some(batch.batch), put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?, true)?,
+        // The head or green moved past the base: nothing rebases, the survivors wait for a person.
+        SurvivorFormation::Refused(SurvivorRefusal::NeedsNewBase) => {
+            let waiting: Vec<Id> = batch.proposals.iter().filter(|id| !source.quarantined.contains(id)).copied().collect();
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ended, ..batch.clone() })?.and(move_proposals(act, repository, &waiting, held_for(HELD_NEEDS_NEW_BASE))?);
+            did(Step::Waiting, Some(batch.batch), rows, true)?
+        }
+        SurvivorFormation::Refused(_) => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
+    };
+    Ok(Some(end))
+}
+
+/// Green follows the OLDEST landed batch: in the order of commits, with no gap. With slow checks named, green
+/// names only a tree whose every slow check passed; a missing verdict holds green and is not a red verdict; a
+/// failed one moves the head back to the batch's base and returns its changes.
+fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEnd>, Refusal> {
+    let Some(batch) = oldest(batches, &[BatchState::Landed]) else { return Ok(None) };
+    let Some(landed) = batch.landed else { return Err(Refusal::new(words::NOT_READY, "a landed batch names no head")) };
+    let green = newest_landed(batches, &[BatchState::Green]);
+    let owed = owed_checks(act, batch, &[StagedPath { mask: u64::MAX, tree: landed }], CheckPhase::Slow, green);
+    let verdicts = own_verdicts(act, repository);
+    let bound = bound(&verdicts);
+    let judged: Vec<Option<&BoundVerdict>> = owed.iter().map(|check| checks::verdict_for(check, &bound)).collect();
+    if let Some(failed) = judged.iter().flatten().find(|verdict| verdict.outcome == CheckOutcome::Fail) {
+        let failed = failed.verdict;
+        return move_head_back(act, batch, landed, |row| ProposalRow { state: ProposalState::Returned, returned_with: Some(failed), held_for: Vec::new(), ..row }).map(Some);
+    }
+    let missing: Vec<OwedCheck> = owed.iter().zip(&judged).filter(|(_, verdict)| verdict.is_none()).map(|(check, _)| check.clone()).collect();
+    if !missing.is_empty() {
+        return ask(act, batch, &missing, green).map(Some);
+    }
+    if judged.iter().flatten().any(|verdict| verdict.outcome != CheckOutcome::Pass) {
+        return did(Step::Waiting, Some(batch.batch), Batch::new(), false).map(Some);
+    }
+    let args = PointerAdvanceArgs { repository, pointer: POINTER_GREEN.to_owned(), expected: Some(green.unwrap_or(batch.base)), to: landed };
+    match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args)? {
+        Called::Held(held) => Ok(Some(StepEnd::WaitsOn(held))),
+        Called::Done(_) | Called::DoneBefore => {
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Green, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, in_state(ProposalState::Green))?);
+            did(Step::Green, Some(batch.batch), rows, true).map(Some)
+        }
+    }
+}
+
+/// The head moves back from a landed batch's commit to the batch's base. No commit is deleted.
+// CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue under its own Grant, with no ask of its own.
+fn move_head_back(act: &Act, batch: &BatchRow, landed: Id, change: impl Fn(ProposalRow) -> ProposalRow) -> Result<StepEnd, Refusal> {
+    let args = PointerAdvanceArgs { repository: batch.repository, pointer: POINTER_HEAD.to_owned(), expected: Some(landed), to: batch.base };
+    match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args)? {
+        Called::Held(held) => Ok(StepEnd::WaitsOn(held)),
+        Called::Done(_) | Called::DoneBefore => {
+            let rows = put_batch_as_read(act, &BatchRow { state: BatchState::RolledBack, ..batch.clone() })?.and(move_proposals(act, batch.repository, &batch.proposals, change)?);
+            did(Step::RolledBack, Some(batch.batch), rows, true)
+        }
+    }
+}
+
+/// `queue.drive` with `roll_back_to_green`: the NEWEST landed batch that green does not carry is rolled back and
+/// its changes are queued again.
+fn roll_back_to_green(act: &Act, batches: &[BatchRow]) -> Result<StepEnd, Refusal> {
+    let Some(batch) = batches.iter().filter(|batch| batch.state == BatchState::Landed).max_by_key(|batch| (batch.formed_at, batch.batch)) else { return did(Step::Idle, None, Batch::new(), false) };
+    let landed = batch.landed.ok_or_else(|| Refusal::new(words::NOT_READY, "a landed batch names no head"))?;
+    move_head_back(act, batch, landed, in_state(ProposalState::Queued))
+}
+
+/// `queue.land_reviewed`: a person lands a change that waits for a person. It reads the verdicts: a failed one on
+/// the change's tree answers `queue.red`, whoever asks. The head moves by the nested `code.pointer.advance`, which
+/// the Gate judges under the caller's Grant too.
+pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: ProposalRef = read(args, "the proposal")?;
+    let row: ProposalRow = act.row(&proposal_key(a.repository, a.proposal)).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no such proposal here"))?;
+    if row.state != ProposalState::HeldForPerson {
+        return Err(Refusal::new(words::NOT_READY, "the proposal does not wait for a person"));
+    }
+    let batches = act.batches(a.repository);
+    let ready = row.batch.and_then(|id| batches.iter().find(|batch| batch.batch == id && batch.state == BatchState::Ready)).cloned();
+    let batch = match ready {
+        Some(batch) => batch,
+        // No check is named and no batch lists it: one batch of this change alone, staged on the head.
+        None if row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
+            let base = newest_landed(&batches, &[BatchState::Landed, BatchState::Green]).unwrap_or(row.base);
+            let tree = match commit(act, a.repository, base, vec![row.change])? {
+                Ok(tree) => tree,
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            };
+            let batch = Id::of(purposes::BATCH, &[&a.repository.to_stored(), &base.to_stored(), &row.proposal.to_stored()]);
+            BatchRow { batch, repository: a.repository, base, proposals: vec![row.proposal], paths: vec![StagedPath { mask: 1, tree }], state: BatchState::Ready, follows: None, landed: None, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at }
+        }
+        None => return Err(Refusal::new(words::NOT_READY, "the proposal's batch is not ready: its changes are entered again on the head")),
+    };
+    // A person's yes does not turn a failed check into a pass.
+    let trees: Vec<Id> = batch.paths.iter().map(|path| path.tree).collect();
+    if act.verdicts(a.repository).iter().any(|verdict| verdict.stands && verdict.outcome == CheckOutcome::Fail && trees.contains(&verdict.tree)) {
+        return Err(Refusal::new(words::RED, "a check of this change's tree failed: nobody's yes lands it"));
+    }
+    match land(act, &batch)? {
+        StepEnd::WaitsOn(held) => Ok(Answer::waiting_on(held)),
+        StepEnd::Did(driven, rows, _) => {
+            let state = if driven.step == Step::Landed { ProposalState::Landed } else { ProposalState::HeldForPerson };
+            Ok(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows)))
+        }
+    }
+}
