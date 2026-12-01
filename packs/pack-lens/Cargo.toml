@@ -1,0 +1,35 @@
+[package]
+name = "pack-lens"
+description = "Views described as data: a tree of atoms from a closed set, the reads it names, the references that tie an atom to a row."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The wire is JSON, as the old lens wire was: trees, renders, segments and `$state` patches are read and written with it
+# (`raw_value`: the version of a frame is read before its typed decode).
+serde_json = { workspace = true, features = ["raw_value"] }
+# The old wire checked a host's own component catalogue with this library (draft 2020-12), at this version, with no
+# default feature: it resolves no reference over a network or from a file.
+jsonschema = { version = "=0.33.0", default-features = false }
+
+# The pack's tests: the declaration and the pure parts (`src/tests.rs`), and the pack in a real vault through the base
+# host (`tests/`). Only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-memory = { workspace = true }
+core-pack = { workspace = true }
+core-people = { workspace = true }
+core-setting = { workspace = true }
+core-store = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

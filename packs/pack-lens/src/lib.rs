@@ -1,0 +1,131 @@
+//! The **lens** pack: what a view is, as data. A view is a tree of atoms from a closed set, the read verbs it names
+//! with their arguments, and the references that tie an atom to a row. Every row a view shows comes from a read verb
+//! called as the viewer, so a view shows a person what that person may read, and a host draws it with its own
+//! components.
+//!
+//! A host adds the pack with [`declaration`] and [`body`]. Every name the pack declares is a constant of this file.
+//! - [`wire`]: the closed atom kit and the generated-ui protocol (JSON), as other packs compile their lens files
+//!   against it; pure, values in and values out.
+//! - [`forms`]: the input and output forms of the verbs and of the port `lens.live` (postcard).
+
+mod body;
+mod declaration;
+mod error;
+pub mod forms;
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::LensBody;
+pub use declaration::{VERSION, declaration};
+pub use error::{Error, Result};
+
+use core_pack_api::base::fingerprint::Purpose;
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("lens");
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// One frozen version of a lens: an entity of Memory's with a document of the form `Tree` (a [`crate::forms::LensFile`]).
+    pub const LENS: Name = Name::new("lens.lens");
+    /// One state of one card sent into a conversation; each change is a new row of the card.
+    pub const CARD: Name = Name::new("lens.card");
+    /// The table of the card rows.
+    pub const TABLE_CARD: Name = Name::new("lens.card");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const RENDER: Name = Name::new("lens.render");
+    pub const ACTION_RESOLVE: Name = Name::new("lens.action.resolve");
+    pub const REF_MAKE: Name = Name::new("lens.ref.make");
+    pub const REF_RESOLVE: Name = Name::new("lens.ref.resolve");
+    pub const CHECK: Name = Name::new("lens.check");
+    pub const LIST: Name = Name::new("lens.list");
+    pub const EXPORT: Name = Name::new("lens.export");
+    pub const PROPOSE: Name = Name::new("lens.propose");
+    pub const WITHDRAW: Name = Name::new("lens.withdraw");
+    pub const CARD_EMIT: Name = Name::new("lens.card.emit");
+    pub const CARD_PATCH: Name = Name::new("lens.card.patch");
+    pub const CARD_RESPOND: Name = Name::new("lens.card.respond");
+    pub const CARD_ARCHIVE: Name = Name::new("lens.card.archive");
+    pub const CARD_READ: Name = Name::new("lens.card.read");
+}
+
+/// The port another pack fills: which version of a slot is live.
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const LIVE: Name = Name::new("lens.live");
+    /// The one operation: request [`crate::forms::LiveRequest`], answer [`crate::forms::LiveAnswer`]. Inside the vault.
+    pub const LIVE_VERSION: Name = Name::new("lens.live.version");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// RISKY. On: a tree with a leaf that holds an address, a script or a network call is refused.
+    pub const REFUSE_ADDRESSES_IN_LEAVES: Name = Name::new("lens.refuse_addresses_in_leaves");
+    pub const TEXT_MAX: Name = Name::new("lens.text_max");
+    pub const TOKEN_MAX: Name = Name::new("lens.token_max");
+    pub const PROP_EXPRESSION_DEPTH: Name = Name::new("lens.prop_expression_depth");
+    pub const LIST_PAGE_MAX: Name = Name::new("lens.list.page_max");
+    pub const REF_LINKS_PAGE_MAX: Name = Name::new("lens.ref.links_page_max");
+    pub const REF_LINK_TEXT_MAX: Name = Name::new("lens.ref.link_text_max");
+    pub const REF_SNIPPET_CHARS: Name = Name::new("lens.ref.snippet_chars");
+    pub const DEFAULT_DOSSIER_LINES: Name = Name::new("lens.default.dossier_lines");
+    pub const DEFAULT_DOSSIER_LINE_BYTES: Name = Name::new("lens.default.dossier_line_bytes");
+    pub const DEFAULT_EXCERPT_BYTES: Name = Name::new("lens.default.excerpt_bytes");
+    pub const DEFAULT_READ_STEP: Name = Name::new("lens.default.read_step");
+    /// The pack that fills `lens.live` for this vault, by its name as text; empty: no filler, the shipped file is drawn.
+    pub const LIVE_FILLER: Name = Name::new("lens.live.filler");
+}
+
+/// The one effect its writes reach: rows of lenses and cards change. Unguarded.
+pub const EFFECT_ROWS: Name = Name::new("lens.rows");
+
+/// The purpose of a reference's pin (the fingerprint of what a reference was made from).
+pub const PURPOSE_REF: Purpose = Purpose::new("lens.ref");
+/// The purpose of a lens's fingerprint: equal for two trees that read the same rows for the same viewer.
+pub const PURPOSE_FINGERPRINT: Purpose = Purpose::new("lens.fingerprint");
+
+/// The words a refusal of this pack can end in, and the words of its receipts.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// The tree names an atom that is not of the closed set.
+    pub const UNKNOWN_ATOM: Name = Name::new("lens.unknown_atom");
+    /// What the reference was made from has changed since.
+    pub const STALE_REF: Name = Name::new("lens.stale_ref");
+    /// The row is not there for this reader: missing and unreadable answer the same.
+    pub const NOT_VISIBLE: Name = Name::new("lens.not_visible");
+    /// A tree, a render, a patch or a frame that breaks a rule of the wire (the detail says which).
+    pub const TREE_REFUSED: Name = Name::new("lens.tree_refused");
+    /// A leaf holds an address, a script or a network call, and `lens.refuse_addresses_in_leaves` is on.
+    pub const ADDRESS_IN_LEAF: Name = Name::new("lens.address_in_leaf");
+    /// A text, a token or an expression is over a bound; the detail names the Setting.
+    pub const OVER_BOUND: Name = Name::new("lens.over_bound");
+    /// The input's arguments do not decode as the verb's input form.
+    pub const INPUT_UNREADABLE: Name = Name::new("lens.input_unreadable");
+    /// No such version, slot, card or action at the call's place.
+    pub const NO_SUCH: Name = Name::new("lens.no_such");
+    /// The body was called with a name that is not one of its verbs.
+    pub const NO_SUCH_ENTRY: Name = Name::new("lens.no_such_entry");
+    /// A part of the pack that is not built yet.
+    pub const NOT_BUILT: Name = Name::new("lens.not_built");
+
+    pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, NOT_BUILT];
+
+    pub const PROPOSED: Name = Name::new("lens.proposed");
+    pub const WITHDRAWN: Name = Name::new("lens.withdrawn");
+    pub const LOWERED: Name = Name::new("lens.lowered");
+    pub const RECEIPTS: &[Name] = &[PROPOSED, WITHDRAWN, LOWERED];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> LensBody {
+    LensBody::new()
+}
