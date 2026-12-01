@@ -72,11 +72,13 @@ VIEWS-N1. A delete of an item alone leaves the marks on it (ids only): VIEWS-N3.
   test calls it through a stand-in of the board's call (`tests/vault_views/board_caller.rs`), built from the board's
   published names. The board's names give the section key `vault-views`; the pack the caller names is `views` (the
   declared name): a line for the lead.
+- The events of an agent's identity in `views.agent_inbox`: `channels.read` gives threads, and its names say the
+  events of a thread are added when they are built; nothing to call yet.
 - The `who` filter of the board's section shows no row for `Class` and `Group`: an item keeps no class of its producer.
 
 ## The names other packs lean on
 `views.activity.add` (write, reversible work, acts at the call's place; call it at the place of the row the item is
-about): `ActivityAddArgs { about: RowKey, what: Name, event: Id, line: String, concerns: Vec<Id> }` ->
+about; `about` must be a row of Memory's that the caller's act is shown, VIEWS-N3): `ActivityAddArgs { about: RowKey, what: Name, event: Id, line: String, concerns: Vec<Id> }` ->
 `ActivityAdded { item: RowKey, written: bool }`. Kinds: `views.activity_item` (reader rule ReadersOfSources),
 `views.mark` (plain). Port filled: `board.section` / `board.section.fill`, entry `views.board_section`, section key
 `vault-views`. The rest of the forms: `src/forms.rs`.
