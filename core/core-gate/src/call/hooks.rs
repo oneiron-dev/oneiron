@@ -9,8 +9,10 @@
 //! - a hook is run only for an act its pack's own Grant reaches ([`reaches`]): a verb its own pack declared, or
 //!   an act whose power, at the level it was judged at, the pack's own Grant gives. For any other act its body is
 //!   not called, so it is handed neither the input nor the result;
-//! - only a hook that DECLARES an outcome that stops (`Skip` or `Ask`: a blocking hook) stops an act, by that
-//!   outcome or by failing. A hook before the verb that declares neither fails open: a note, and the act goes on;
+//! - only a hook that DECLARES an outcome that stops (`Skip` or `Ask`: a blocking hook, `core_pack::hooks::blocks`,
+//!   the one rule Pack's point also takes a failure by) stops an act, by that outcome or by failing. A hook before
+//!   the verb that declares neither fails open: a note, and the act goes on;
+//! - a rewrite is judged again as the caller's act, and it must still be an act the rewriter's own Grant reaches;
 //! - no hook runs before the core's verbs under `pack` and `grant` ([`never_stopped`]): nothing a pack declares
 //!   stands between the Owner and the removal of a pack, its switch, or a Grant taken back.
 //!
@@ -29,6 +31,7 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use crate::Gate;
 use core_pack_api::{ActorClass, CompiledBody, HookDecl, HookOutcome, HookPoint, Phase};
 use core_pack::HookEntry;
+use core_pack::hooks::blocks;
 use core_people::PersonKind;
 use core_base::register::{Name, Refusal};
 use core_scope::ScopeValue;
@@ -67,11 +70,6 @@ fn not_reached(hook: &HookEntry) -> HookNote {
 /// and take one back. A hook that could stop or rewrite them could keep its own pack in force against the Owner.
 fn never_stopped(judged: &Judged) -> bool {
     judged.owner == core_pack::CORE && [Name::new("pack"), Name::new("grant")].iter().any(|notion| judged.verb.name.is_under(notion))
-}
-
-/// A blocking hook: it declares an outcome that stops the act. Only such a hook stops an act by failing.
-fn blocks(decl: &HookDecl) -> bool {
-    decl.outcomes.iter().any(|kind| matches!(kind, core_pack_api::OutcomeKind::Skip | core_pack_api::OutcomeKind::Ask))
 }
 
 /// The body of the hook's pack, when it is here and is the pin in force (PK-4). A hook whose body
@@ -135,6 +133,11 @@ pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut
                 HookOutcome::Rewrite(input) => {
                     f.input = input;
                     *judged = judge_flight(gate, read, f, true)?;
+                    // The act as rewritten is judged again, and so is the rewriter's reach: a verb that reads its
+                    // place from its input lands, rewritten, at a place the hook's pack may hold no Grant at.
+                    if !reaches(read, judged, &hook.owner) {
+                        return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input into an act its pack's own Grant does not reach", hook.decl.name)));
+                    }
                 }
                 HookOutcome::Skip { reason } => return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason)),
                 HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
@@ -204,7 +207,8 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
 /// A call a hook after the verb enqueued (`HookOutcome::Enqueue { verb, input }`; needs G177 and BUDGET-N2), as
 /// one piece of work of the hook's OWN pack: `verb` is a kind of work that pack declared (`WorkDecl`), whose
 /// entry is the verb of that name, and `input` is the work's bytes. It is made in the commit of the act the hook
-/// ran after, so the act and the work land together or not at all; the core then runs the entry ONCE, as the
+/// ran after: the work never lands without the act (the act may land without the work, with a note, when the
+/// enqueue is not taken: `work::batch_of_hooks`); the core then runs the entry ONCE, as the
 /// pack's own act at the place of that act, under the pack's own Grant, held by Check-in as its class says.
 /// It can NOT: name a verb that is not a kind of work of the hook's own pack; be enqueued after a read or before
 /// a verb; hand the entry anything but the bytes the hook gave (`WorkTry::bytes`); refuse the act it ran after
