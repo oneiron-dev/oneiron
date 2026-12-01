@@ -138,3 +138,34 @@ fn an_entity_whose_sealed_edit_goes_is_owed_its_index_entry_and_is_found_again()
         assert_the_entry_was_built_again(&v, entity);
     }
 }
+
+/// The same promise where TWO edits are sealed: while one sealed edit stays, the entity stays out of the index as
+/// that seal left it, and no row of the index holds a word of it; the entry is owed when the last sealed edit goes.
+#[test]
+fn an_entity_is_owed_its_index_entry_only_when_no_sealed_edit_of_its_document_stays() {
+    let kinds = register(kinds().into_iter().chain([note_kind()]).collect());
+    let mut v = Vault::new();
+    let (first, second) = (record(&mut v, 10, "a sighting", "act-1/1"), record(&mut v, 11, "a second sighting", "act-1/2"));
+    let (entity, first_edit) = note_with_an_edit_from(&mut v, &first);
+    let change = DocumentChange { offset: 29, remove: 0, insert: " opal-finch".into(), source: Source::UserStated, written_from: vec![second.clone()] };
+    let edited = edit_document(&v.view(), &note_kind(), &human(31), entity, change).expect("the second edit");
+    v.apply(&human(31), edited);
+    for (at, source) in [(40, &first), (41, &second)] {
+        let redacted = redact(&v.view(), &record_kind(), &human(at), source, "taken back".into()).expect("the source is redacted");
+        v.apply(&human(at), redacted);
+    }
+    let owed = Want::Owe { work: index::WORK_INDEX_OWED, key: index::encode_row_key(&entity_key(entity)) };
+
+    let (_, one_gone) = delete_with(&v.view(), &kinds, &human(50), &first_edit, DeleteCause::Asked).expect("the first sealed edit is deleted");
+    assert!(!one_gone.wants.contains(&owed), "nothing is owed while the other sealed edit stays");
+    v.apply(&human(50), one_gone);
+    assert!(found(&v, "heron").is_empty() && !index_holds(&v, b"opal-finch"), "the entity stays out, and the index holds no word of the edit that is still sealed");
+
+    let (_, both_gone) = erase_taken_with(&v.view(), &kinds, &human(60), &second).expect("the erase of the second source reaches the second edit");
+    assert!(both_gone.wants.contains(&owed), "the commit that takes the last sealed edit owes the entry");
+    v.apply(&human(60), both_gone);
+    let built = index_arrived(&v.view(), &entity_key(entity), &kinds);
+    v.apply(&human(61), built);
+    assert_eq!(found(&v, "heron"), [entity_key(entity)], "the entity is found again by the words that stand");
+    assert!(!index_holds(&v, b"opal-finch") && !index_holds(&v, b"zebra-quartz"), "and by no word of an edit that went");
+}

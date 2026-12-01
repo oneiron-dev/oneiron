@@ -76,19 +76,24 @@ impl View for Without<'_> {
 /// no entry of its own: its words are in its entity's entry (the postings, and the whole text beside the vector),
 /// so without this the words of an erased edit would be found, and kept, until the entity is written again (ME-8).
 /// The entry is made from the document as it reads without those edits, with the parts of the index it had. An
-/// entity with NO entry (it went when an edit was sealed) is owed one, so that a sealed edit that goes does not
-/// leave its entity out of the index for good. An entity that is itself going is left alone, and so is an edit
-/// that no longer reads (a second commit of the same erase, a mark heard twice: nothing changes).
+/// entity with NO entry (it went when an edit was sealed) is owed one once no edit that stays is sealed, so that
+/// a sealed edit that goes does not leave its entity out of the index for good. An entity that is itself going is
+/// left alone, and so is an edit that no longer reads (a second commit of the same erase, a mark heard twice:
+/// nothing changes).
 pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>, gone: &[RowKey]) {
     let gone: BTreeSet<RowKey> = gone.iter().cloned().collect();
     let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some());
-    let entities: BTreeSet<RowKey> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).map(entity_key).filter(|entity| !gone.contains(entity)).collect();
+    let entities: BTreeSet<EntityId> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
     let left = Without { view, gone: &gone };
-    for entity in entities {
+    for id in entities {
+        let entity = entity_key(id);
         // No entry: an edit of the document was sealed, which took the entry out, or the kind indexes nothing. The
-        // kind is not at hand here, so the entry is owed, and the tick builds it as the kind declares.
+        // kind is not at hand here, so the entry is owed, and the tick builds it as the kind declares. While
+        // another edit that stays is sealed, the entity stays out as that seal left it: nothing is owed.
         let Some(indexed) = indexed_before(view, &entity) else {
-            ix.owe(&entity);
+            if !document_edits(&left, id).iter().any(|(edit, _, _)| lineage_carried(view, edit).sealed.is_some()) {
+                ix.owe(&entity);
+            }
             continue;
         };
         match stored_doc(&left, &entity) {
