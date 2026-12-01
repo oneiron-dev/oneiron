@@ -76,12 +76,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let name = write(verbs::NAME, form::NAME_ARGS, form::RELATION_ANSWER, Undo::ByVerb { verb: verbs::END });
     let accept = write(verbs::ACCEPT, form::ACCEPT_ARGS, form::RELATION_ANSWER, Undo::ByVerb { verb: verbs::END });
     let end = write(verbs::END, form::RELATION_REF, form::RELATION_ANSWER, Undo::ByVerb { verb: verbs::NAME });
-    // The text is handed to the policy and kept nowhere, and the answer holds no word of it.
-    let propose = VerbDecl { losses: vec![Loss::MoneyLeaving], ..write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::Unstated) };
+    // The text is handed to the policy and kept nowhere, and the answer holds no word of it. Money leaves only where
+    // the policy calls a model: that hold is `egress.judge`'s, on its own quote and line, not this verb's.
+    let propose = write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::Unstated);
     // The send of one notice: the pack's own act at the notice's place, shown to the relation's contact. A send asks
     // every time unless a row of the Owner's says otherwise; "just tell" is the person's Grant (need G146).
     let notify = VerbDecl {
-        losses: vec![Loss::SecretLeaving, Loss::MoneyLeaving],
+        // A channel that charges takes its hold at `channels.send` on the payer's line (sentence 8), not here.
+        losses: vec![Loss::SecretLeaving],
         shows_to: ShownTo::Input { people: false, contacts: true },
         ..core_only(verbs::NOTIFY, form::NOTHING, form::NOTICE_ANSWER, OUTBOUND_SEND, Undo::OneWay)
     };

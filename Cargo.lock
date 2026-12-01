@@ -2323,7 +2323,9 @@ dependencies = [
 name = "pack-trusted-contact"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
+ "core-store",
  "postcard",
  "proofs-host",
  "proptest",
