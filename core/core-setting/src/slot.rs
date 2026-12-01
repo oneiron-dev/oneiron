@@ -196,6 +196,13 @@ pub enum CountsFor {
     Proposal,
 }
 
+impl CountsFor {
+    /// The lower of two counts: the one that gives less of the act's own value (`Proposal` the least).
+    fn lower(self, other: CountsFor) -> CountsFor {
+        if other as u8 > self as u8 { other } else { self }
+    }
+}
+
 /// The table of ARCH-0086 1.6, "What the act then counts for", for one row of an act.
 pub fn counts_for(proofs: &ActProofs, slot: &SlotRef) -> CountsFor {
     let Some(decider) = &proofs.decider else {
@@ -733,17 +740,15 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
             continue;
         }
         found = true;
-        // A write at a row was counted by the fold with the row the Gate proved (`SettingHanded::rows`); the proofs of
-        // a recount say nothing of a row, so it keeps what the fold counted it for.
-        if slot_id.place.row().is_some() {
-            continue;
-        }
         let decl = keys.get(&slot_id.key);
         let rule = keys.supplied(&slot_id.key);
         let before = decl.map(|d| slot.standing(d, rule, &slot_id.place));
         let counts = counts_for(proofs, &SlotRef::Value { key: slot_id.key.clone(), place: slot_id.place });
         if let Some(held) = slot.acts.get_mut(act) {
-            held.counts = counts;
+            // A write at a row was counted by the fold with the row the Gate proved (`SettingHanded::rows`); the proofs
+            // of a recount say nothing of a row, so they never raise its count and always lower it: a proposal stays
+            // one, and a proof that ended ends what the write counted for.
+            held.counts = if slot_id.place.row().is_some() { held.counts.lower(counts) } else { counts };
         }
         if let (Some(decl), Some(from)) = (decl, before) {
             let counted = slot.counted(decl, rule);

@@ -268,3 +268,27 @@ fn a_place_at_a_row_reads_back_from_a_rows_key_a_signed_write_and_the_folded_par
     let older = value_row_key(&CAP, &SettingPlace::Person(id("agent")));
     assert_eq!(older.key[CAP.as_str().len() + 1], 2, "a person's row keeps its tag");
 }
+
+/// The door (the second reading of the mend, slot.rs:732): a recount lowers what a write at a row counts for and never
+/// raises it. The fold counted it with the row the Gate proved; a recount's proofs prove no row.
+#[test]
+fn a_recount_lowers_a_write_at_a_row_when_its_proof_ends_and_never_raises_it() {
+    let keys = row_keys();
+    let row = row_place_id(&ACCOUNT, &key_of(&ACCOUNT, "a"));
+    let slot = SlotId { key: ROW_CAP, place: SettingPlace::Row(row) };
+    let (proofs, none_before, proved) = (owner_proofs(), BTreeSet::new(), BTreeMap::from([(row, ACCOUNT)]));
+    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &proved };
+    let mut part = SettingPart::new();
+    for (name, value) in [("five", 5), ("three", 3)] {
+        let write = act(name, vec![SlotWrite::set(ROW_CAP, slot.place, &Value::Int(value), vec![])]);
+        SettingFold.fold_act(&mut part, &parts(name, write.kind, write.payload), &owner).unwrap();
+    }
+    let read = |part: &SettingPart| part.read(&slot, &keys, &SlotRead::NoRow).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(3)), SlotStanding::Settled));
+    // The power of the act that wrote 3 ends: it counts for nothing, and the 5 written beside it stands.
+    recount(&mut part, &id("three"), &ActProofs { power_live: false, ..owner_proofs() }, &keys).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(5)), SlotStanding::Pending));
+    // Proofs that are live again prove no row: they do not bring it back.
+    recount(&mut part, &id("three"), &proofs, &keys).unwrap();
+    assert_eq!(read(&part), (SlotRead::Value(Value::Int(5)), SlotStanding::Pending));
+}
