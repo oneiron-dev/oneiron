@@ -177,6 +177,15 @@ pub enum Error {
     /// A primitive refused its input after the bounds checks (should not happen).
     #[error("primitive refused its input: {0}")]
     Primitive(&'static str),
+    /// The algorithm id is not in the catalogue.
+    #[error("unknown algorithm id {0:#06x}")]
+    UnknownAlgorithm(u16),
+    /// The algorithm is a row of the catalogue whose code this build does not carry.
+    #[error("algorithm {0} is listed, not carried by this build")]
+    AlgorithmNotCarried(&'static str),
+    /// The class byte of a capsule in the list form is not registered.
+    #[error("unknown capsule class {0}")]
+    UnknownClass(u8),
     /// A sealed artifact's clear part is not the format, at the named part.
     #[error("backup artifact is malformed at its {0}")]
     BackupMalformed(&'static str),
