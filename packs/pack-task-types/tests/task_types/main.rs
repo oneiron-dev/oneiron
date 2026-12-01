@@ -26,9 +26,8 @@ pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
 }
 
-/// A narrower place of that world, where a project's fork lives. `proofs-host` has no helper that starts a project
-/// (its birth is a revision signed with a device key of the Owner's; `proofs-gate` has one), so a facet of the world
-/// stands for the project: the pack's code reads any place inside the vault's the same way.
+/// A narrower place of that world: a facet. It is NOT a project: `proofs-host` has no helper that starts one (its
+/// birth is a revision signed with a device key of the Owner's), so no test here counts for "a project's fork".
 pub fn project(name: &str) -> Place {
     Place { facet: Axis::One(Id::of(TEST, &[name.as_bytes()])), ..home() }
 }

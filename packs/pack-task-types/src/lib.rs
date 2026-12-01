@@ -4,9 +4,8 @@
 //!
 //! - [`tree`]: the tree's vocabulary and its upkeep rules (a split, a merge, a fork, a promotion), values in and
 //!   values out. Old `task_type/mod.rs`, `split.rs`, `promote.rs`.
-//! - [`placement`]: the placement as a typed question with the tree's live types as its options, the rule rung's
-//!   keyword reading, and the law that places from an answer ("missing is invalid, and unsure uses the root").
-//!   Old `task_type/placement.rs`.
+//! - [`placement`]: the options a placement chooses from (the tree's live types) and the rule rung's keyword
+//!   reading, under the law "missing is invalid, and unsure uses the root". Old `task_type/placement.rs`.
 //! - [`body`]: the verbs over Memory's rows; [`declaration`]: the data the core carries the pack by.
 
 mod body;
@@ -29,7 +28,7 @@ pub const PACK: Name = Name::new("tasktype");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One version of the tree (the vault's, or one project's fork): an entity of Memory's.
+    /// One version of the tree (the vault's, or one project's fork): a row of the pack's own table, written once.
     pub const TREE: Name = Name::new("tasktype.tree");
     /// This task or this spawn is of this type in this version of the tree, by a judgment or by a person's pin. A
     /// row of the pack's own table that names the placed row as its source: read by the readers of that row, and
@@ -49,7 +48,8 @@ pub mod verbs {
     pub const PATH: Name = Name::new("tasktype.path");
 }
 
-/// Its Setting keys: the four numbers the old code held as constants, each with today's value.
+/// Its Setting keys: three of the four numbers the old code held as constants, each with today's value. The fourth
+/// (old `HINT_PROBABILITY`, the rule rung's chance for a kind hint alone) is declared when a judgment reads it (G9).
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// Runs each winner needs before a disagreement can split a type (old `SPLIT_MIN_RUNS_PER_WINNER`, 3).
@@ -58,23 +58,20 @@ pub mod keys {
     pub const PROMOTE_MIN_HELD_OUT_RUNS: Name = Name::new("tasktype.promote.min_held_out_runs");
     /// Below this many receipts a leaf borrows its parent's numbers (old `THIN_LEAF_MIN_RECEIPTS`, 8).
     pub const THIN_LEAF_MIN_RECEIPTS: Name = Name::new("tasktype.thin_leaf.min_receipts");
-    /// The rule rung's chance for a kind hint with no keyword evidence, in thousandths (old `HINT_PROBABILITY`, 0.5).
-    pub const HINT_PROBABILITY_PERMILLE: Name = Name::new("tasktype.place.hint_probability_permille");
 }
 
 /// The one effect its writes reach: the pack's rows change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("tasktype.rows");
 
-/// The typed question that places a task: its name, under the pack's own (the names of `typed-judgments`:
-/// `<pack>.question.<what>`), and its version.
-pub const QUESTION_PLACE: Name = Name::new("tasktype.question.place");
-pub const QUESTION_PLACE_VERSION: u32 = 1;
-
 /// The words of its receipts and its refusals.
 pub mod words {
     use core_pack_api::base::register::Name;
-    // The brief's receipt words (`placed`, `pinned`, `reshaped`, `forked`) are not declared: the contract gives a
-    // body no way to put a word on its receipt (`Answer` has no such field), and a word no code ends in is untrue.
+    /// The words a done act's receipt ends in: a placement made, a pin set, a new version of a tree, a fork made.
+    pub const PLACED: Name = Name::new("tasktype.placed");
+    pub const PINNED: Name = Name::new("tasktype.pinned");
+    pub const RESHAPED: Name = Name::new("tasktype.reshaped");
+    pub const FORKED: Name = Name::new("tasktype.forked");
+    pub const RECEIPTS: &[Name] = &[PLACED, PINNED, RESHAPED, FORKED];
 
     /// A type that is not a live type of the tree in force (or of the version asked).
     pub const UNKNOWN_TYPE: Name = Name::new("tasktype.unknown_type");
@@ -103,4 +100,13 @@ pub mod words {
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> TaskTypesBody {
     TaskTypesBody::new()
+}
+
+/// The start of a text, at most `at_most` bytes, cut on a character's edge.
+pub(crate) fn cut(text: &str, at_most: usize) -> &str {
+    let mut end = text.len().min(at_most);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }

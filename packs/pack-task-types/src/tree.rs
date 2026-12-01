@@ -3,10 +3,11 @@
 //! when siblings agree, never by topic."
 //!
 //! What moved out: the counts (receipts, decision wins, held-out runs) are not kept in the tree. They are
-//! attribution's rows; a proposal hands them in as [`Evidence`] and these rules judge them
+//! attribution's rows; a proposal names them, the body counts the rows it is given, and these rules judge the counts
 //! (`// CHOICE[split-evidence]`). A threshold is a Setting's value, handed in.
 
-use crate::forms::{AuthoredType, Axis, Evidence, Node, Promotion, Scope, Seed, Tree, TypeRef};
+use crate::forms::{AuthoredType, Axis, Node, Promotion, Scope, Seed, Tree, TypeRef};
+use core_pack_api::base::register::Name;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -94,16 +95,16 @@ fn node(id: &str, parent: Option<&str>, name: &str, seed: Option<Seed>) -> Node 
     Node { node: id.to_owned(), parent: parent.map(str::to_owned), name: name.to_owned(), seed, split_axis: None, split_winner: None, merged_into: None }
 }
 
-/// The runs each winner won, by node and axis, summed from the evidence handed in.
+/// The runs each winner won, by node and axis, summed from the counted evidence (node, axis, winner, runs).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wins(BTreeMap<(String, Axis), BTreeMap<String, u64>>);
 
 impl Wins {
-    pub fn of(evidence: &[Evidence]) -> Wins {
+    pub fn of<'a>(counted: impl IntoIterator<Item = (&'a str, Axis, &'a str, u64)>) -> Wins {
         let mut wins = Wins::default();
-        for e in evidence {
-            let runs = wins.0.entry((e.node.clone(), e.axis)).or_default().entry(e.winner.clone()).or_default();
-            *runs = runs.saturating_add(e.runs);
+        for (node, axis, winner, runs) in counted {
+            let sum = wins.0.entry((node.to_owned(), axis)).or_default().entry(winner.to_owned()).or_default();
+            *sum = sum.saturating_add(runs);
         }
         wins
     }
@@ -200,27 +201,25 @@ impl Tree {
         let mut rooted: BTreeSet<&str> = BTreeSet::from([ROOT]);
         let mut live_end: BTreeSet<&str> = BTreeSet::new();
         for n in &self.nodes {
-            let (mut path, mut at) = (Vec::new(), n.node.as_str());
+            let (mut walked, mut at) = (BTreeSet::new(), n.node.as_str());
             while !rooted.contains(at) {
-                if path.contains(&at) {
+                if !walked.insert(at) {
                     return Err("a type's parent chain comes back on itself");
                 }
-                path.push(at);
                 at = self.node(at).and_then(|x| x.parent.as_deref()).ok_or("every type's parent chain ends at the root")?;
             }
-            rooted.extend(path);
-            let (mut path, mut at) = (Vec::new(), n.node.as_str());
+            rooted.append(&mut walked);
+            let mut at = n.node.as_str();
             while !live_end.contains(at) {
-                if path.contains(&at) {
+                if !walked.insert(at) {
                     return Err("a type's merge chain comes back on itself");
                 }
-                path.push(at);
                 match self.node(at).ok_or("a type merges into a stored type")?.merged_into.as_deref() {
                     Some(into) => at = into,
                     None => break,
                 }
             }
-            live_end.extend(path);
+            live_end.append(&mut walked);
         }
         Ok(())
     }
@@ -261,9 +260,10 @@ impl Tree {
     /// A type's path to the root: the type first, the root last. A chain that loops or leaves the tree ends there.
     pub fn path(&self, id: &str) -> Vec<&Node> {
         let mut path = Vec::new();
+        let mut walked = BTreeSet::new();
         let mut at = self.node(id);
         while let Some(n) = at {
-            if path.len() > self.nodes.len() || path.iter().any(|p: &&Node| p.node == n.node) {
+            if !walked.insert(n.node.as_str()) {
                 break;
             }
             path.push(n);
@@ -315,7 +315,8 @@ impl Tree {
         Ok(created.iter().map(|c| self.type_ref(c)).collect())
     }
 
-    /// True when two live siblings read the same on every decision: wherever both have a clear winner, it is one.
+    /// True when two live siblings read the same on every decision: wherever both have a clear winner, it is one,
+    /// and on at least one decision both have one (no evidence is no agreement).
     pub fn siblings_agree(&self, a: &str, b: &str, wins: &Wins, min_runs: u64) -> bool {
         let (Some(na), Some(nb)) = (self.node(a), self.node(b)) else {
             return false;
@@ -323,10 +324,8 @@ impl Tree {
         if na.merged_into.is_some() || nb.merged_into.is_some() || na.parent.is_none() || na.parent != nb.parent {
             return false;
         }
-        Axis::ALL.iter().all(|axis| match (wins.clear_winner(a, *axis, min_runs), wins.clear_winner(b, *axis, min_runs)) {
-            (Some(left), Some(right)) => left == right,
-            _ => true,
-        })
+        let both = |axis: &Axis| wins.clear_winner(a, *axis, min_runs).zip(wins.clear_winner(b, *axis, min_runs));
+        Axis::ALL.iter().filter_map(both).all(|(left, right)| left == right) && Axis::ALL.iter().any(|axis| both(axis).is_some())
     }
 
     /// Merges two agreeing siblings into their parent: both stay as tombstones (`merged_into`) so old placements
@@ -355,8 +354,8 @@ impl Tree {
         if nodes.len() > MAX_NODES {
             return Err(refused("a tree holds at most tree::MAX_NODES types"));
         }
-        if nodes.iter().any(|n| n.node.is_empty() || n.node.len() > MAX_NAME_BYTES || n.name.len() > MAX_NAME_BYTES) {
-            return Err(refused("a type's id is not empty, and an id and a name have at most tree::MAX_NAME_BYTES bytes"));
+        if nodes.iter().any(|n| Name::parse(&n.node).is_err() || n.name.len() > MAX_NAME_BYTES) {
+            return Err(refused("a type's id is spelled as a name (segments of a-z, 0-9, '_', '-' joined by '.'), and its name has at most tree::MAX_NAME_BYTES bytes"));
         }
         if nodes.iter().any(|n| n.parent.is_none() && n.node != ROOT) {
             return Err(refused("only the root has no parent"));

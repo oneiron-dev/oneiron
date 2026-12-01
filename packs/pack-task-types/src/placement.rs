@@ -3,25 +3,20 @@
 //! alone where no model is in hand. Whatever answers, the law is one: unsure uses the root, and a stamp is always
 //! made ("missing is invalid, never untyped").
 //!
-//! What moved out: the ladder, the dial and the bands are the core's `checkin.decide` and `typed-judgments`'; the
-//! question carries no content (the core's `TypedQuestion`), so the old cut of the label and spec into a model's
-//! state is not carried here.
+//! What moved out: the ladder, the dial and the bands are the core's `checkin.decide` and `typed-judgments`'. Until
+//! that call reaches a pack (need G9) this module holds the rule rung alone: the typed question, the law on its
+//! answer and the hint's chance are not built (NOTES.md says what a next run adds).
 
 use crate::forms::{PlacedBy, Seed, Tree, TypeRef};
+use crate::cut;
 use crate::tree::ROOT;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::rows::store::RowKey;
+use std::collections::BTreeSet;
 
 /// The most options one typed choice offers: `typed-judgments`' own bound (`judge.options.max`, 64), not a key of
 /// this pack. The options past it are read as their nearest offered ancestor.
 pub const MAX_OPTIONS: usize = 64;
 /// The longest node id offered as an option (old: 256 bytes).
 pub const MAX_OPTION_BYTES: usize = 256;
-/// The prefix of a type's label in the typed question.
-pub const LABEL_PREFIX: &str = "tasktype.type.";
-/// The fingerprint's purpose of what a placement's question is about: the placed row and the tree's version.
-pub const ABOUT_PURPOSE: Purpose = Purpose::new("tasktype.question_about");
 /// A ceiling of the code: the most bytes of the label and the spec read for keywords (each). Longer text is read up
 /// to it; the words past it are not looked at.
 pub const MAX_TEXT_BYTES: usize = 65_536;
@@ -51,22 +46,14 @@ impl Request<'_> {
     fn haystack(&self) -> String {
         let mut text = String::new();
         if let Some(label) = self.label {
-            text.push_str(cut(label));
+            text.push_str(cut(label, MAX_TEXT_BYTES));
             text.push(' ');
         }
         if let Some(spec) = self.spec_text {
-            text.push_str(cut(spec));
+            text.push_str(cut(spec, MAX_TEXT_BYTES));
         }
         text.to_ascii_lowercase()
     }
-}
-
-fn cut(text: &str) -> &str {
-    let mut end = text.len().min(MAX_TEXT_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 /// What the rule rung read: an offered type, and whether keyword evidence (not only a kind hint) put it there.
@@ -79,10 +66,11 @@ pub struct RuleRead {
 /// The question's options: the live types, the root first and each type after its parent, at most [`MAX_OPTIONS`].
 pub fn options(tree: &Tree) -> Vec<String> {
     let mut options = vec![ROOT.to_owned()];
+    let mut offered = BTreeSet::from([ROOT.to_owned()]);
     let mut next = 0;
     while next < options.len() && options.len() < MAX_OPTIONS {
         let children: Vec<String> =
-            tree.children(&options[next]).into_iter().map(|c| c.node.clone()).filter(|id| id.len() <= MAX_OPTION_BYTES && !options.contains(id)).collect();
+            tree.children(&options[next]).into_iter().map(|c| c.node.clone()).filter(|id| id.len() <= MAX_OPTION_BYTES && offered.insert(id.clone())).collect();
         for child in children {
             if options.len() == MAX_OPTIONS {
                 break;
@@ -98,15 +86,14 @@ pub fn options(tree: &Tree) -> Vec<String> {
 /// set as its nearest offered ancestor; the root when nothing on the chain is offered.
 pub fn offered(tree: &Tree, node: &str, options: &[String]) -> String {
     let mut at = tree.resolve(node).map(|n| n.node.as_str());
-    let mut seen = Vec::new();
+    let mut walked = BTreeSet::new();
     while let Some(id) = at {
         if options.iter().any(|o| o == id) {
             return id.to_owned();
         }
-        if seen.contains(&id) || seen.len() > tree.nodes.len() {
+        if !walked.insert(id) {
             break;
         }
-        seen.push(id);
         at = tree.node(id).and_then(|n| n.parent.as_deref());
     }
     ROOT.to_owned()
@@ -163,60 +150,11 @@ fn descend(tree: &Tree, seed: &str, haystack: &str) -> String {
     current
 }
 
-/// The rule rung's answer as a chance in thousandths: keyword evidence is sure (1000); a kind hint alone is a weak
-/// prior (`tasktype.place.hint_probability_permille`, inside the unsure band by default).
-pub fn rule_chance_permille(read: &RuleRead, hint_permille: u16) -> u16 {
-    if read.evidence { 1000 } else { hint_permille.min(1000) }
-}
-
 /// The law on the rule rung read alone (no model in hand): keyword evidence places its type; a hint alone or no
 /// reading is unsure, and unsure is the root.
 pub fn place_by_rule(tree: &Tree, read: Option<&RuleRead>) -> (TypeRef, PlacedBy) {
     match read {
         Some(read) if read.evidence => (tree.type_ref(&read.node), PlacedBy::Rule),
         _ => (tree.root_ref(), PlacedBy::Unsure),
-    }
-}
-
-/// The law on the typed judgment's answer, handed in: a label that names a live, offered type places it; an
-/// abstention (`None`: the judgment was unsure), a label that is not an option or a type no longer live is the root.
-pub fn place_from_answer(tree: &Tree, options: &[String], answer: Option<&Name>) -> (TypeRef, PlacedBy) {
-    let chosen = answer.and_then(node_of_label).filter(|node| options.iter().any(|o| o == node) && tree.node(node).is_some_and(|n| n.merged_into.is_none()));
-    match chosen {
-        Some(node) => (tree.type_ref(node), PlacedBy::Judgment),
-        None => (tree.root_ref(), PlacedBy::Unsure),
-    }
-}
-
-/// A type's label in the typed question: `tasktype.type.<node>`.
-pub fn label_of(node: &str) -> Option<Name> {
-    Name::parse(&format!("{LABEL_PREFIX}{node}")).ok()
-}
-
-/// The node a label names; `None` for a label that is not a type's.
-pub fn node_of_label(label: &Name) -> Option<&str> {
-    label.as_str().strip_prefix(LABEL_PREFIX).filter(|node| !node.is_empty())
-}
-
-/// The typed question that places a row, in the form `typed-judgments` asks of a caller (the core's
-/// `TypedQuestion { asks, about, context, labels }`): it carries no content.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Question {
-    pub asks: Name,
-    pub version: u32,
-    pub about: Id,
-    pub context: Vec<Name>,
-    pub labels: Vec<Name>,
-}
-
-/// The question for one placed row against one version of the tree: its labels are the options, in their order.
-pub fn question(tree: &Tree, placed: &RowKey, options: &[String]) -> Question {
-    let about = Id::of(ABOUT_PURPOSE, &[placed.table.as_str().as_bytes(), &placed.key, &tree.version.to_be_bytes()]);
-    Question {
-        asks: crate::QUESTION_PLACE,
-        version: crate::QUESTION_PLACE_VERSION,
-        about,
-        context: Vec::new(),
-        labels: options.iter().filter_map(|o| label_of(o)).collect(),
     }
 }

@@ -143,8 +143,8 @@ pub struct Placed {
     pub by: PlacedBy,
 }
 
-/// What `tasktype.of` and `tasktype.unpin` answer: the placement in force (the newest pin, else the newest
-/// judgment); `None` when the row has none, or the caller is not shown it.
+/// What `tasktype.of` and `tasktype.unpin` answer: the placement in force (the newest pin no unpin lifted, else
+/// the judgment of the tree the place belongs to); `None` when the row has none, or the caller is not shown it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeOf {
     pub placed: Option<Placed>,
@@ -154,16 +154,17 @@ pub struct TypeOf {
 // A new version of the tree
 // ---------------------------------------------------------------------------------------------
 
-/// The evidence a proposal rests on: `runs` runs under `node` were won by `winner` on `axis`, counted from the rows
-/// `rests_on` (attribution's rows). The counts are the caller's; the rows say where they came from.
-// CHOICE[split-evidence]: the numbers are `outcome-attribution`'s rows; the input carries the counts with the
-// references they rest on, and the rules below judge the counts.
+/// The evidence a proposal rests on: the runs under `node` that `winner` won on `axis`, one row of `rests_on` for
+/// each run (attribution's rows). The form carries no count: the verb counts the rows its act's view gives at the
+/// call's place, each once in a proposal, and a reference it is not given refuses the proposal.
+// CHOICE[split-evidence]: the numbers are `outcome-attribution`'s rows; the input names the rows and the verb counts
+// them. What a row says (which winner it is a run of) is still the caller's word until that pack publishes a read
+// verb for its rows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub node: String,
     pub axis: Axis,
     pub winner: String,
-    pub runs: u64,
     pub rests_on: Vec<RowKey>,
 }
 
@@ -177,9 +178,10 @@ pub enum Change {
     /// Fork the vault's tree for the project the call is made at.
     Fork { seeded_at_birth: bool },
     /// Offer a leaf of the fork in force at `fork` (a place inside the call's) to the tree the call is made at (the
-    /// vault's): it takes the upstream name when its held-out wins outnumber its losses over enough runs. The fork
-    /// is read through the caller's view; the vault's new version is written at the vault's place.
-    Promote { fork: Place, node: String, held_out_runs: u64, held_out_wins: u64, rests_on: Vec<RowKey> },
+    /// vault's): it takes the upstream name when the held-out runs it won (`won`, one row each) outnumber those it
+    /// lost (`lost`) over enough runs. The fork and the rows are read through the caller's view, inside the call's
+    /// place; the vault's new version is written at the vault's place.
+    Promote { fork: Place, node: String, won: Vec<RowKey>, lost: Vec<RowKey> },
     /// Propose the shape of an earlier version again, as a new version (the undo of a proposal).
     Restore { version: u64 },
     /// A person's authored tree (old Owner's door `pin_tree_as`), as the next version of the tree in force: its
@@ -257,12 +259,13 @@ pub struct PathSeen {
 // The stored forms (by name)
 // ---------------------------------------------------------------------------------------------
 
-/// A row of `tasktype.placement`. Key: the placed row's table, a zero byte, its key bytes, then `/pin` or
-/// `/judged/` and the tree's version (8 bytes, big-endian) and `v` (vault) or `p` (a project's fork).
+/// A row of `tasktype.placement`, written once. Key: the placed row's table, a zero byte, its key bytes, then
+/// `/judged/`, the tree's version (8 bytes, big-endian), `v` (vault) or `p` (a project's fork) and the act's id; or
+/// `/pin/` and the act's id; or, for the row that lifts a pin, `/unpin/` and the id of the act that pinned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacementRow {
     pub placed: RowKey,
-    /// `None` on a pin row: unpinned.
+    /// `None` on the row that lifts a pin.
     pub type_ref: Option<TypeRef>,
     pub forked: bool,
     pub by: PlacedBy,

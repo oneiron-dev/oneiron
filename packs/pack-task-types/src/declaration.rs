@@ -11,12 +11,10 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PlaceFrom, Role
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Today's values of the four numbers the old code held as constants (`oneiron-records/src/task_type/mod.rs`,
-/// `task_type/placement.rs`).
+/// Today's values of the numbers the old code held as constants (`oneiron-records/src/task_type/mod.rs`).
 pub const SPLIT_MIN_RUNS_PER_WINNER: i64 = 3;
 pub const PROMOTE_MIN_HELD_OUT_RUNS: i64 = 8;
 pub const THIN_LEAF_MIN_RECEIPTS: i64 = 8;
-pub const HINT_PROBABILITY_PERMILLE: i64 = 500;
 
 /// The text for models: what the pack is for and how a task is placed.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -30,9 +28,9 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        // The fingerprints it makes: a type's id, a split child's node id, what a placement's question is about.
-        purposes: vec![Name::new("tasktype.type"), Name::new("tasktype.split_child"), Name::new("tasktype.question_about")],
-        receipt_words: Vec::new(),
+        // The fingerprints it makes: a type's id, a split child's node id.
+        purposes: vec![Name::new("tasktype.type"), Name::new("tasktype.split_child")],
+        receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
@@ -43,36 +41,38 @@ pub fn declaration() -> Declaration {
 
 fn declared_kinds() -> Vec<KindDecl> {
     // CHOICE[tree-rows]: the tree is a row of a table of the pack's own, one row per version of a tree (the vault's,
-    // or a project's fork at the project's place); versions stand beside each other. The seed (version 1) is data in
+    // or a project's fork at the project's place), written once; versions stand beside each other. The seed (version 1) is data in
     // the crate until the core reads a pack's file by its kind (G14). It holds no person's words: types, the
     // decision axes and the winners' names. A body cannot read an entity's document back, so the brief's entity
     // with a document of the form `Tree` is a request (CORE-CHANGE-REQUESTS.md, TT-1).
     let tree = KindDecl::new(kinds::TREE, kinds::TREE, Shape::Table);
     // A placement names the placed row as its source: it is read by whoever may read that row and its place, and
-    // goes with that row on an erase.
+    // goes with that row on an erase. Each is written once: a judgment, a pin and the lifting of a pin are rows of
+    // their own that the read orders (NOTES.md says why the shape is a table and not Memory's record).
     let placement = KindDecl::new(kinds::PLACEMENT, kinds::PLACEMENT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![tree, placement]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
-    let write = |name: Name, input: Name, output: Name, undo: Name| {
-        VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: undo }, &fx)
-    };
+    let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
     let at_input = |mut verb: VerbDecl| {
         // The placed row's place: the caller names it in the frame, and the Gate judges the act there.
         verb.place = PlaceFrom::Input;
         verb
     };
     vec![
-        // Placing again is the undo of a placement: the newer judgment is the one in force.
-        at_input(write(verbs::PLACE, form::PLACE_ARGS, form::PLACED, verbs::PLACE)),
-        at_input(write(verbs::PIN, form::PIN_ARGS, form::PLACED, verbs::UNPIN)),
-        at_input(write(verbs::UNPIN, form::PLACED_REF, form::TYPE_OF, verbs::PIN)),
-        // Its undo proposes the version before again (`Change::Restore`).
+        // No verb takes a judgment back (placing again adds a judgment; it does not bring back what stood before).
+        at_input(write(verbs::PLACE, form::PLACE_ARGS, form::PLACED, Undo::Unstated)),
+        // An unpin lifts the newest pin: what stood before that pin is read again.
+        at_input(write(verbs::PIN, form::PIN_ARGS, form::PLACED, Undo::ByVerb { verb: verbs::UNPIN })),
+        // A pin of the same type brings back the type the unpin took away.
+        at_input(write(verbs::UNPIN, form::PLACED_REF, form::TYPE_OF, Undo::ByVerb { verb: verbs::PIN })),
+        // A new version is undone by proposing the version before again (`Change::Restore`), but no proposal brings a
+        // forked place back to the vault's tree: the verb names no undo.
         // CHOICE[upkeep]: the rules and the thresholds of a change are here, behind this verb; WHEN the tree is reshaped
         // is the Coach's recipe on its own wake (old `coach_host/type_tree_upkeep.rs`, dropped), which calls it.
-        write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, verbs::PROPOSE),
+        write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::Unstated),
         at_input(VerbDecl::read(verbs::OF, form::PLACED_REF, form::TYPE_OF)),
         VerbDecl::read(verbs::TREE_READ, form::TREE_ARGS, form::TREE_SEEN),
         VerbDecl::read(verbs::PATH, form::PATH_ARGS, form::PATH_SEEN),
@@ -87,7 +87,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PROMOTE_MIN_HELD_OUT_RUNS, PROMOTE_MIN_HELD_OUT_RUNS, CompareRule::LargerIsStricter),
         // A number handed to readers; it refuses nothing.
         int(keys::THIN_LEAF_MIN_RECEIPTS, THIN_LEAF_MIN_RECEIPTS, CompareRule::NotComparable),
-        int(keys::HINT_PROBABILITY_PERMILLE, HINT_PROBABILITY_PERMILLE, CompareRule::NotComparable),
     ]
 }
 
