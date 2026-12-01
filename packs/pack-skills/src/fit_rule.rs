@@ -1,10 +1,12 @@
 // PORTED FROM crates/oneiron/src/skill_hub/import_receipt/rule_fit.rs @ fc850abbb26
-// PORTED FROM crates/oneiron/src/skill_hub/import_receipt.rs @ fc850abbb26 (lines 34-35, 58-158, 573-583)
+// PORTED FROM crates/oneiron/src/skill_hub/import_receipt.rs @ fc850abbb26 (lines 34-35, 58-158)
 //! The fit step over taken bytes (FIX 9752, "everything installs; permissions ask"). A scan rule hit does not fit;
 //! code, or a permission the caller does not hold, asks with an analysis naming it; a code-free package that
 //! requests nothing new is ready. No model is consulted: the same package, scan and caller give the same answer.
 //! What the sender says of its bytes is no input here, so it decides nothing. The analysis is bounded by
 //! `skills.fit.analysis_bytes`, and whatever does not fit is counted, never dropped silently.
+
+use crate::needs::{CapabilitySurface, permission_labels};
 
 /// Today's number of `skills.fit.analysis_bytes`: the bytes of the analysis kept with a fit's decision.
 pub const FIT_ANALYSIS_BYTES_DEFAULT: usize = 512;
@@ -66,15 +68,6 @@ pub struct StaticScan {
     pub governance: ScanGovernance,
 }
 
-/// What a package says it needs, read from its own files.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CapabilitySurface {
-    pub bins: Vec<String>,
-    pub env: Vec<String>,
-    pub mcp: Vec<String>,
-    pub allowed_tools: Vec<String>,
-}
-
 /// One fit's input: the package's file paths and needs, its scan, what the caller already holds (the spine's
 /// answer; holding grants nothing), the advisory ids found for its dependencies and the Settings that bear on it.
 pub struct FitInput<'a> {
@@ -110,14 +103,6 @@ pub fn fit_package(input: &FitInput<'_>) -> FitDecision {
     };
     let (outcome, analysis) = with_advisories(outcome, analysis, input.advisory_ids, input.advisory_ask, bound);
     FitDecision { outcome, analysis: cut_at_char(&analysis, bound).to_owned() }
-}
-
-/// Every need a package names as a permission label: `bin:`, `env:`, `mcp:` and `tool:`, in that order.
-pub fn permission_labels(surface: &CapabilitySurface) -> Vec<String> {
-    [("bin", &surface.bins), ("env", &surface.env), ("mcp", &surface.mcp), ("tool", &surface.allowed_tools)]
-        .into_iter()
-        .flat_map(|(kind, values)| values.iter().map(move |value| format!("{kind}:{value}")))
-        .collect()
 }
 
 /// A rule hit is the scan's own finding: a malicious verdict, a high or critical risk, or a prohibited governance.

@@ -3,3 +3,4 @@
 pub mod answer_check;
 pub mod callable;
 pub mod fit_rule;
+pub mod needs;
