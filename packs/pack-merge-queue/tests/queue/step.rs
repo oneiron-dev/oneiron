@@ -299,3 +299,29 @@ fn a_check_that_gives_no_verdict_lands_nothing_returns_nothing_and_is_asked_agai
     assert_eq!((after.verdicts[0].outcome, after.proposals[0].state), (CheckOutcome::Pass, ProposalState::Green));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
 }
+
+/// Sentence 5, its first half, on the queue's side: the vault is closed while a check is still undecided at its
+/// filler. After a reopen and ticks the verdict is still "no verdict", the head has not moved, and the queue's own
+/// work goes on asking; when the filler decides, the batch lands once.
+#[test]
+fn closed_while_a_check_is_undecided_after_a_reopen_the_verdict_is_unknown_the_head_has_not_moved_and_the_batch_lands_once() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, true));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 5);
+    let asked_before = runs(&mut vault)[0];
+    vault.reopen();
+    run(&mut vault, 3);
+    let reopened = status(&mut vault, repository);
+    assert_eq!((reopened.verdicts[0].outcome, reopened.batches[0].state), (CheckOutcome::NoVerdict, BatchState::Staged), "the verdict is unknown");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "the head has not moved");
+    assert!(runs(&mut vault)[0] > asked_before, "the check is taken again after the reopen, with no step by hand");
+
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, false));
+    run(&mut vault, 6);
+    vault.reopen();
+    run(&mut vault, 3);
+    assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 }, "landed once");
+}
