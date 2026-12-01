@@ -11,7 +11,10 @@ What it does
   (b) HARD  `impl ... CommitProof for` appears only in the Store's crate (tests anywhere are listed
             as info);
   (c) HARD  no crate of Cargo.lock is a network client, an async runtime or a payment client (the
-            deny list below); no core or pack code uses `std::net`; only Store and Secret touch the
+            deny list below), but for a network client in the host alone: one that only members
+            under hosts/ and proofs/ (the test equipment that stands in for a far side) reach by a
+            normal or build dependency, and that no other member names in its manifest (info
+            line); no core or pack code uses `std::net`; only Store and Secret touch the
             disk (`std::fs`, `File::`, `OpenOptions`, ... in code, or a disk crate as a normal
             dependency);
   (d) soft  `unsafe` only inside an item under `#[allow(unsafe_code)]` with a reason (a comment on
@@ -71,7 +74,7 @@ HARD_RULES = frozenset("abcef")
 RULE_TITLES = {
     "a": "the Store's write handle and openers only in the Gate's commit door",
     "b": "impl CommitProof only in the Store",
-    "c": "no network, async runtime or payment crate; disk only in Store and Secret",
+    "c": "no network crate but in the host, no async runtime or payment crate; disk only in Store and Secret",
     "d": "unsafe only under #[allow(unsafe_code)] with a reason",
     "e": "no todo!(), unimplemented!(), dbg!(",
     "f": "the banned word",
@@ -100,6 +103,10 @@ DENIED_CRATES: dict[str, list[str]] = {
         "google-cloud-*", "azure_*",
     ],
 }
+
+# (c) The folders whose members may reach a network client by a normal or build dependency: the host, which is
+# the one place a request leaves through, and the test equipment that answers it on this machine's loopback.
+NETWORK_ALLOWED_AREAS = ("hosts", "proofs")
 
 # (c) Crates that reach the disk when they are a normal dependency of a core or pack crate.
 DISK_CRATES = [
@@ -250,6 +257,14 @@ class Linter:
                 if not fnmatch_any(name, patterns):
                     continue
                 path = self.path_to(name, member_names, edges)
+                if kind == "network client":
+                    reaching, beyond = self.network_reach(name, edges)
+                    if reaching and not beyond:
+                        self.add("c", "info", None, 0, f"{kind} in the host alone: {name} {', '.join(sorted(versions[name]))}",
+                                 file="Cargo.lock", crate=reaching[0], text="reached by " + ", ".join(reaching))
+                        continue
+                    if beyond:
+                        path = beyond
                 via = " -> ".join(path) if path else "no workspace member reaches it"
                 self.add("c", "HARD", None, 0, f"{kind} in the crate graph: {name} {', '.join(sorted(versions[name]))}",
                          file="Cargo.lock", crate=path[0] if path else "", text=via)
@@ -274,6 +289,23 @@ class Linter:
         for crate, count in sorted(self.disk_lines.items()):
             self.add("c", "info", None, 0, f"touches the disk in {count} line(s) of shipped code",
                      file="-", crate=crate)
+
+    def network_reach(self, target: str, edges: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+        """(the members that reach `target` by normal and build dependencies; the path of the first member
+        outside hosts/ and proofs/ that does so, or that names `target` in its manifest in any kind).
+        A member's dev-dependencies are not followed: a pack's tests may stand on the host."""
+        shipped = {m.name: [d.package for d in m.dependencies if d.kind in ("normal", "build")] for m in self.ws.members}
+        graph = {**edges, **shipped}
+        reaching, beyond = [], []
+        for member in self.ws.members:
+            path = self.path_to(target, [member.name], graph)
+            if path:
+                reaching.append(member.name)
+            elif any(d.package == target for d in member.dependencies):
+                path = [member.name, target]
+            if path and not beyond and self.ws.relative(member.manifest).split("/", 1)[0] not in NETWORK_ALLOWED_AREAS:
+                beyond = path
+        return reaching, beyond
 
     @staticmethod
     def path_to(target: str, starts: list[str], edges: dict[str, list[str]]) -> list[str]:

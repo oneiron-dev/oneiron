@@ -9,7 +9,7 @@ crates by hand: the members come from the manifests or from `cargo metadata`.
 | Command | What it holds |
 |---|---|
 | `python3 -I tools/check_order.py [--verbose]` | Which crate may name which. Every member says its own `layer` and `row` in `[package.metadata.order]`; a crate names only lower rows; values stand on values; a pack names `core-pack-api` alone and reaches no crate that holds rules (Cargo's resolved graph). |
-| `python3 -I tools/lint_boundaries.py` | The three rules of the architecture and the builders' rules, by a scan: the Store's write handle only at the Gate's commit door, no network or async crate, disk only in Store and Secret, no clock or random number below the host, nothing below the Gate starts a thread. |
+| `python3 -I tools/lint_boundaries.py` | The three rules of the architecture and the builders' rules, by a scan: the Store's write handle only at the Gate's commit door, no async crate and no network crate but in the host (`hosts/`, and the stand-in far side under `proofs/`), disk only in Store and Secret, no clock or random number below the host, nothing below the Gate starts a thread. |
 | `python3 -I tools/check_budget.py` | Every crate under 40,000 lines of Rust and its own check under 10 seconds (seconds from the last `crate_seconds.sh` run). A crate over either is cut before more code enters. |
 | `python3 -I tools/check_test_names.py <log of cargo test --workspace --no-fail-fast>` | Every test of the trial core (`tools/baselines/trial-tests.tsv`: 1,027 passing, 10 ignored since card T23; 1,026 and 11 at the end of the core wave) is still there by name, in the same state, with the same ignore reason. |
 
