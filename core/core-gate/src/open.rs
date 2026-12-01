@@ -411,6 +411,14 @@ pub(crate) fn copy_state_here(view: &dyn View) -> core_rows::replica::CopyState 
     }
 }
 
+/// The row of this machine's signing key written (card T26), expecting the row as `view` holds it: wherever the
+/// key is made, at the first commit or at a rooting whose keystore does not hold the key the row names.
+pub(crate) fn machine_key_batch(view: &dyn View, key: &core_secret::PublicKey) -> Batch {
+    let row = machine_key_row();
+    let is = view.get(&row).map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    Batch::new().expect(row.clone(), is).put(Draft::of(row, crate::kinds::KIND_LOCAL, vault_place(), key))
+}
+
 /// The local row written, expecting the row as `view` holds it.
 pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
     let key = local_key();

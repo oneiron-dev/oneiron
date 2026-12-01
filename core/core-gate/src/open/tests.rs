@@ -978,3 +978,77 @@ fn t26_the_rooting_names_the_machine_by_the_signing_key_made_before_the_first_co
     assert_eq!(gate.machine, core_machine::MachineId::of_key(&made).0, "the rooting made no second key for this machine");
     assert_eq!(gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|r| r.key), Some(made));
 }
+
+/// Card T26: where the rooting makes this machine's signing key itself (the store names none, or names one the
+/// keystore here does not hold), it writes the key's row in its own commit. Opened again, the row names the key
+/// of this machine's profile and the keystore holds it.
+#[test]
+fn t26_a_rooting_that_makes_the_machines_key_writes_its_row_and_a_reopen_reads_it() {
+    for names_a_key_not_held in [false, true] {
+        let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
+        let folder = dir.path().join("vault");
+        let machine = {
+            let ks = Keystore::open(keys.path()).expect("the keystore opens");
+            let mut gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
+            let view = gate.store.snapshot();
+            let row = super::machine_key_row();
+            let held = view.get(&row).expect("the first commit's row");
+            let lost = if names_a_key_not_held {
+                let mut other = Keystore::in_memory();
+                let key = other.generate();
+                super::machine_key_batch(&view, &other.public(&key).expect("its public half"))
+            } else {
+                Batch::new().expect(row.clone(), Expected::Version(held.version())).delete(row)
+            };
+            commit_rows(&mut gate, b"the machine's key is lost", lost, at(1_100));
+            gate.root(Start::OwnersKey, at(1_200)).expect("the vault is rooted");
+            gate.machine
+        };
+        let ks = Keystore::open(keys.path()).expect("the keystore opens again");
+        let again = opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet)));
+        let key = super::read_machine_key(&again.store.snapshot()).expect("the rooting wrote the row of the key it made");
+        assert_eq!(MachineId::of_key(&key).0, machine, "the row names the key of the machine's profile (a key not held before: {names_a_key_not_held})");
+        assert_eq!(again.machine, machine);
+        assert!(again.keystore.holds(&KeyHandle(key.id())), "and the keystore holds it");
+        assert_eq!(again.folded.machine.record(&MachineId(machine)).map(|r| r.key), Some(key));
+    }
+}
+
+/// A vault in a folder whose Setting `key` was set to false at the vault, closed and opened again.
+fn opened_again_with_the_setting_off(key: &Name) -> (Gate, [tempfile::TempDir; 2]) {
+    let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
+    let folder = dir.path().join("vault");
+    {
+        let ks = Keystore::open(keys.path()).expect("the keystore opens");
+        let mut gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
+        assert!(gate.writer.handle.relaxed().is_none(), "every constraint is in force by default");
+        let off = core_setting::set(&gate.store.snapshot(), &gate.tables.keys, key, core_setting::SettingPlace::Vault, core_decls::setting::Value::Bool(false)).expect("a set");
+        commit_rows(&mut gate, b"a constraint of the store off", off, at(1_100));
+    }
+    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
+    (opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet))), [dir, keys])
+}
+
+/// The Store's Settings at `open`: the risky Setting that refuses a stale change, set off and the vault opened
+/// again, is handed to the Store by the open itself. The Store answers as set: it names the one constraint as
+/// relaxed, and a change whose expectation does not hold lands.
+#[test]
+fn a_store_opened_again_with_refuse_a_stale_change_off_takes_a_change_whose_expectation_does_not_hold() {
+    let key = core_store::KEY_REFUSE_A_STALE_CHANGE;
+    let (mut again, _folders) = opened_again_with_the_setting_off(&key);
+    assert_eq!(again.writer.handle.relaxed().keys(), vec![key], "handed at open, before any commit of this open");
+    let local = read_local(&again.store.snapshot()).expect("the local row");
+    let stale = Batch::new().expect(local_key(), Expected::Absent).put(Draft::of(local_key(), crate::kinds::KIND_LOCAL, vault_place(), &local));
+    commit_rows(&mut again, b"an expectation that does not hold", stale, at(1_300));
+}
+
+/// The Store's Settings at `open`: the risky Setting that refuses a marker's token used twice, set off and the
+/// vault opened again, is handed to the Store by the open itself, and the Store names that one constraint relaxed.
+#[test]
+fn a_store_opened_again_with_refuse_a_token_used_twice_off_holds_that_constraint_relaxed() {
+    let key = core_store::KEY_REFUSE_A_TOKEN_USED_TWICE;
+    let (again, _folders) = opened_again_with_the_setting_off(&key);
+    let relaxed = again.writer.handle.relaxed();
+    assert_eq!(relaxed.keys(), vec![key], "handed at open, before any commit of this open");
+    assert!(relaxed.token_used_twice && !relaxed.stale_change && !relaxed.second_reader);
+}
