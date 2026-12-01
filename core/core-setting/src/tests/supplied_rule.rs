@@ -274,19 +274,29 @@ fn a_key_ordered_and_never_merged_may_hold_its_absent_value_at_the_strictest_end
     assert!(table(wider_strictest).unwrap_err().to_string().contains("wider than its default"));
 }
 
-/// The door: no stored byte of a key that names no rule changes. The folded part of such keys does not name the
-/// signer; a part that holds a checked key's act reads back as written.
+/// The door: no stored byte of a normal key that names no rule changes: the folded part of such a key does not name
+/// the signer. The signer is kept for every signed act of a risky key, with a rule or without (the second reading,
+/// slot.rs:649), so a key that gains a rule in a later build has its earlier acts checked; such a part reads back.
 #[test]
 fn the_folded_part_of_a_key_with_no_supplied_rule_keeps_its_bytes() {
     use core_rows::form::{decode, encode};
     let keys = policy_table();
+    let names_the_signer = |part: &SettingPart| encode(part).unwrap().windows(6).any(|w| w == b"signer");
     let write = act("a cap", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
     let plain = folded(&keys, &[(&parts("a cap", write.kind, write.payload), true)]);
-    assert!(!encode(&plain).unwrap().windows(6).any(|w| w == b"signer"), "an unchecked key's act does not name its signer");
+    assert!(!names_the_signer(&plain), "a normal key's act with no rule does not name its signer");
     let checked = folded(&keys, &[(&level("first", 7, &[]), true)]);
-    let bytes = encode(&checked).unwrap();
-    assert!(bytes.windows(6).any(|w| w == b"signer"));
-    assert_eq!(decode::<SettingPart>(&bytes).unwrap(), checked);
+    assert!(names_the_signer(&checked));
+    assert_eq!(decode::<SettingPart>(&encode(&checked).unwrap()).unwrap(), checked);
+    // A risky key that names no rule: the same act folded by this build and by one in which the key names a rule
+    // holds the same bytes, and the later build's check finds who signed.
+    let risky_no_rule = KeyDecl::new(POLICY, Value::Int(5), Value::Int(i64::MAX), CompareRule::LargerIsStricter).risky();
+    let before_the_rule = KeyTable::build(vec![(CORE, risky_no_rule)]).unwrap();
+    let (first, loosens) = (level("first", 7, &[]), level("loosens", 3, &["first"]));
+    let earlier_build = folded(&before_the_rule, &[(&first, true), (&loosens, false)]);
+    assert!(names_the_signer(&earlier_build));
+    assert_eq!(earlier_build, folded(&keys, &[(&first, true), (&loosens, false)]));
+    assert_eq!(policy_read(&earlier_build, &keys).0, SlotRead::Value(Value::Int(7)), "the act from before the rule is put to the check");
 }
 
 /// The promise (the second reading's HIGH): an act under a Grant never puts an older, looser value back in force.

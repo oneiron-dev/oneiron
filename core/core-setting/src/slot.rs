@@ -11,7 +11,7 @@
 
 use crate::change::{Actor, Kin, RowRelation, SlotRef, relation};
 use crate::compare::{meet_many, value_fits};
-use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule, Sync};
+use core_decls::setting::{ChangeSigner, KeyDecl, SetBy, SuppliedRule, Sync};
 use crate::key::KeyTable;
 use crate::row::{
     DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, expect_as_seen, read_default, slot_of_row_key,
@@ -223,9 +223,9 @@ struct SlotAct {
     value: ActValue,
     counts: CountsFor,
     /// Who signed the act, kept for the check its key's owning notion supplies (`SuppliedRule::check`): held for a key
-    /// that names a supplied rule and for a key the folding build did not know. `None`: the write is not put to the
-    /// check (a key with no supplied rule; a row of a vault with no root, checked when it was written). Left out of
-    /// the bytes when none, so the part of a vault whose keys name no rule keeps its bytes.
+    /// that names a supplied rule, for a key declared risky and for a key the folding build did not know. `None`: the
+    /// write is not put to the check (a normal key with no supplied rule; a row of a vault with no root, checked when
+    /// it was written). Left out of the bytes when none, so the acts of a normal key that names no rule keep theirs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signer: Option<ChangeSigner>,
     /// The latest acts of the slot among the act's ancestors that it did not name in `seen`, as the Gate proved its
@@ -695,9 +695,11 @@ pub(crate) fn fold_act_per_key(
             Written::Set(bytes) => ActValue::Bytes(bytes),
             Written::Clear => ActValue::Clear,
         };
-        // The signer is kept only where a check can ask for it, so a key that names no rule keeps its bytes; and with
-        // it the latest acts of the slot the act was written after and did not name.
-        let checked = decl.is_none_or(|d| d.supplied_rule.is_some());
+        // The signer is kept for every signed act of a key that names a rule, of a risky key (it is the Owner's or
+        // under a Grant of his; kept so that a key that gains a rule in a later build has its earlier acts checked, and
+        // two builds hold the same bytes for one act) and of a key this build does not know; and with it the latest
+        // acts of the slot the act was written after and did not name. A normal key that names no rule keeps its bytes.
+        let checked = decl.is_none_or(|d| d.supplied_rule.is_some() || d.set_by == SetBy::Risky);
         let also_saw = if checked { slot.latest_among(ancestors).into_iter().filter(|a| !w.seen.contains(a)).collect() } else { Vec::new() };
         slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
