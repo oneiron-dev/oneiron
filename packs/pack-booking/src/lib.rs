@@ -12,6 +12,7 @@ pub mod emergency_proposals;
 pub mod event_type;
 pub mod hangout_proposal;
 pub mod hold_expiry;
+pub mod personal_link;
 pub mod refusal;
 pub mod reminder_plan;
 pub mod solver;
