@@ -124,6 +124,9 @@ NOT carried, each with its reason:
   is this pack's assumption from talk's brief, kept in ONE file, `src/talk.rs`: a turn is an entity of the kind
   `talk.turn` with the fields `follows`, `side`, `messages`; a message is an entity of the kind `talk.message`
   whose document is its text, with the field `turn`. When talk publishes its names, that file and the stand-in follow.
+  A BUILD THAT HOLDS THIS PACK MUST HOLD A PACK THAT DECLARES THE KINDS `talk.turn` AND `talk.message`: the core
+  refuses to open a build whose pack hears a kind nobody declares (`pack.unknown_reference`). The two names are
+  constants of `src/lib.rs` (`theirs::TURN`, `theirs::MESSAGE`).
 - `model`: answers `model.tag` and `model.offers` in the forms the pack `model` published (`CallAsked`,
   `CallAnswered`, `OffersAsked`, `OffersShown`), declared as that pack declares them (a write of reversible work that
   is one way; a read), and refuses with its words `model.no_offer` and `model.unpaid`. The JSON of the tag slot's
