@@ -3,7 +3,7 @@
 //! the path between them.
 
 use crate::{Machine, Vault};
-use core_gate::core_body::part_b::machine::{REDEEM, SHOW_LINK, ShowLinkArgs};
+use core_gate::core_body::part_b::machine::{REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs};
 use core_gate::types::CallAnswer;
 use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
@@ -43,23 +43,35 @@ impl Vault {
 
     /// Each of the two machines sends the other what its Gate says it may and takes in what arrived, until a
     /// round takes nothing in. Nothing either sends may be refused, but a copy of a row that crosses its own
-    /// delete on the way: the machine that deleted the row refuses that late copy (`memory.row_deleted`), and the
-    /// row stays out on both.
-    // TRIAL[cw2-g8-host-asks]: the base host's `receive` has no way to ask the sending machine for large bytes, so on a second machine paired here a row that uses large bytes waits (`ReceiveReport::waiting`) and is not there; it arrives with its bytes once the host carries the ask (`Gate::receive_asking`, `Gate::piece_for`).
+    /// delete or erase on the way: the machine that deleted or erased the row refuses that late copy
+    /// (`memory.row_deleted`, `memory.row_erased`), and the row stays out on both.
+    /// Each machine answers the other's asks for the large bytes of the rows it sends (`Host::receive_asking`,
+    /// `Host::piece_for`), so a row that uses large bytes arrives with them.
     pub fn exchange_with(&mut self, other: &mut Vault) {
         let (here, there) = (MachineId(self.host().gate().machine()), MachineId(other.host().gate().machine()));
         for round in 0.. {
             self.host().send_to(there).expect("the path in memory carries it");
             other.host().send_to(here).expect("the path in memory carries it");
-            let received: Vec<_> = other.host().receive().into_iter().chain(self.host().receive()).collect();
-            let late_copy = Name::new("memory.row_deleted");
-            let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).filter(|refusal| refusal.word != late_copy).collect();
+            let (first, second) = (self.host(), other.host());
+            let mut received = second.receive_asking(&mut |_, ask| first.piece_for(there, ask));
+            received.extend(first.receive_asking(&mut |_, ask| second.piece_for(here, ask)));
+            let late_copy = [Name::new("memory.row_deleted"), Name::new("memory.row_erased")];
+            let refused: Vec<_> = received.iter().flat_map(|(_, report)| &report.refused).filter(|refusal| !late_copy.contains(&refusal.word)).collect();
             assert!(refused.is_empty(), "nothing either machine sends is refused: {refused:?}");
             if received.iter().all(|(_, report)| report.taken == 0) {
                 return;
             }
             assert!(round < 16, "the copies come to rest");
         }
+    }
+
+    /// The Owner, on this machine, lets the second machine hold a full copy of the vault (its residence level), and
+    /// the two exchange: rows of content then reach it, each with the large bytes it uses.
+    pub fn give_a_full_copy(&mut self, second: &mut Vault) {
+        let machine = MachineId(second.host().gate().machine());
+        let level = ResidenceArgs { machine, level: core_machine::ResidenceLevel::FullCopy };
+        crate::done(self.owner_answer(SET_RESIDENCE, &level, core_vault::log::log_place()), &SET_RESIDENCE);
+        self.exchange_with(second);
     }
 
     /// This machine as the holder of a Grant.
