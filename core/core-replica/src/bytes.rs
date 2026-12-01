@@ -73,18 +73,19 @@ pub struct Piece {
     pub bytes: Vec<u8>,
 }
 
-/// The version of the encoding of an ask and of a piece. A new form is added beside the old one, never in its place.
-pub const PIECE_FORMAT_VERSION: u8 = 1;
+/// The version of the encoding of an ask and of a piece: the stored form's own (`core_rows::form`, one
+/// version byte and the one strict reader). A new form is added beside the old one, never in its place.
+pub const PIECE_FORMAT_VERSION: u8 = core_rows::form::FORM_V1;
 
 fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
-    [vec![PIECE_FORMAT_VERSION], postcard::to_allocvec(value).expect("an ask and a piece encode")].concat()
+    core_rows::form::encode(value).expect("an ask and a piece encode")
 }
 
-fn decoded<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> Result<T, Refusal> {
-    match bytes.split_first() {
-        Some((&PIECE_FORMAT_VERSION, rest)) => postcard::from_bytes(rest).map_err(|_| Refusal::new(words::UNIT_UNREADABLE, "the bytes of an ask or of a piece do not decode")),
-        _ => Err(Refusal::new(words::UNIT_FORMAT, "an ask or a piece of a format this build does not read")),
-    }
+fn decoded<T: Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    core_rows::form::decode(bytes).map_err(|e| match e {
+        core_rows::form::FormError::OtherVersion(_) => Refusal::new(words::UNIT_FORMAT, "an ask or a piece of a format this build does not read"),
+        _ => Refusal::new(words::UNIT_UNREADABLE, "the bytes of an ask or of a piece do not decode"),
+    })
 }
 
 /// An ask as it travels to the sender: the format version, then the ask.
