@@ -147,3 +147,54 @@ fn a_key_of_an_owner_is_removed_by_another_person_only_with_an_owner_key() {
     v.fold(&oh, removal, &h).unwrap();
     assert_eq!(v.part.person_of_key(&ek), None);
 }
+
+/// The audit's H4 with the second reading's first line: a key keeps its owner grade when Grant
+/// takes its person's role as Owner back. A FORMER Owner made an Admin holds the power to remove
+/// and an old key of owner grade; Grant's answer "the signer is no Owner at the act's parents" is
+/// handed in, and neither owning act on an Owner counts: not the put-out, not the removal of a key
+/// of theirs, not by the former Owner's kit. The same key still removes a member, and an Owner who
+/// is one still does both.
+#[test]
+fn a_former_owner_puts_no_owner_out_and_removes_no_key_of_an_owner_with_the_old_owner_key() {
+    let (mut v, oh, rh, (bob, bh), (dana, _)) = two_owners_and_a_member();
+    let bk = v.w.ks.public(&bh).unwrap();
+    assert!(v.part.key_record(&bk).unwrap().owner_grade, "bob's key was bound as an Owner's and keeps its grade");
+    // Grant's answers once bob's role as Owner is taken back and he is an Admin: he holds the power
+    // to remove, the first person is an Owner, bob is none.
+    let former = Handed { signer_is_owner: Some(false), ..removing_an_owner(&v) };
+    let ok = v.w.ks.public(&oh).unwrap();
+    let before = v.part.clone();
+    assert_eq!(word(v.fold(&bh, remove(v.first), &former)), words::NOT_AN_OWNER_KEY);
+    assert_eq!(word(v.fold(&bh, remove_key(&before, v.first, ok).unwrap(), &former)), words::NOT_AN_OWNER_KEY);
+    assert!(v.part == before, "a refused owning act leaves the part as it was");
+    // The first Owner, were THEY the former Owner: their kit signs as an owner key and counts no more.
+    let by_kit = v.w.sign_kit_on(&rh, remove(bob), vec![], 0);
+    assert_eq!(word(fold_act(&mut v.part.clone(), &by_kit, &former)), words::NOT_AN_OWNER_KEY);
+    // The rule does not reach a member: the former Owner's key removes one, as an Admin's does.
+    fold_act(&mut v.part.clone(), &v.w.sign(&bh, remove(dana), 5), &Handed { signer_is_owner: Some(false), ..v.with_power() }).unwrap();
+    // An Owner who is one puts the first Owner out, and removes a key of theirs, with the same key.
+    let owner = Handed { signer_is_owner: Some(true), ..removing_an_owner(&v) };
+    fold_act(&mut v.part.clone(), &v.w.sign(&bh, remove_key(&before, v.first, ok).unwrap(), 5), &owner).unwrap();
+    v.fold(&bh, remove(v.first), &owner).unwrap();
+    assert!(!v.part.is_in(&v.first));
+}
+
+/// Both arrival orders at People's edge: the former Owner's put-out P of an Owner, and of the same
+/// moment the Owner's put-out Q of the former Owner. P counts for nothing with the rule's own word
+/// whichever the fold meets first, and both orders give one part with the Owner in.
+#[test]
+fn a_former_owners_put_out_of_an_owner_counts_for_nothing_in_both_arrival_orders() {
+    let (mut v, oh, _, (bob, bh), _) = two_owners_and_a_member();
+    let former = Handed { signer_is_owner: Some(false), ..removing_an_owner(&v) };
+    let p = (v.w.sign(&bh, remove(v.first), 5), former);
+    let q = (v.w.sign(&oh, remove(bob), 5), v.with_power());
+    let folded = [[&p, &q], [&q, &p]].map(|order| {
+        let mut part = v.part.clone();
+        let words: Vec<_> = order.iter().map(|(act, h)| fold_act(&mut part, act, h).err().map(|r| r.word)).collect();
+        (part, words)
+    });
+    assert_eq!(folded[0].1, [Some(words::NOT_AN_OWNER_KEY), None], "P first: refused by the rule; then Q counts");
+    assert_eq!(folded[1].1, [None, Some(words::NOT_AN_OWNER_KEY)], "Q first: P is still refused with the rule's own word");
+    assert_eq!(folded[0].0, folded[1].0);
+    assert!(folded[0].0.is_in(&v.first) && !folded[0].0.is_in(&bob));
+}

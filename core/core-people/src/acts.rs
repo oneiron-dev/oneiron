@@ -212,6 +212,13 @@ pub struct Handed {
     pub power: Power,
     /// Grant's: is the person the act is about an Owner, at the act's parents.
     pub person_is_owner: bool,
+    /// Grant's: was the person whose power is judged ([`power_judged_for`]; else the person the signer
+    /// proves) an Owner as the act knew the Grants, at its own parents. Read only by the two owning
+    /// acts on an Owner: a put-out of an Owner, and another person's removal of a key of an Owner.
+    /// `Some(false)`: such an act counts for nothing, also from a key of owner grade: a key keeps
+    /// its grade when its person's role as Owner is taken back.
+    // TRIAL[fo-c-people-2]: `None` is "the Gate's fold does not say yet": the rule then asks the grade of the proof alone. When `fold_people` fills it, this is a `bool` and the strictest value is `false`.
+    pub signer_is_owner: Option<bool>,
     /// Grant's: is the person the act puts out the vault's last Owner (GR-5).
     pub person_is_last_owner: bool,
     /// Machine's: is the signer a machine of this vault.
@@ -251,6 +258,7 @@ impl Handed {
             rooting,
             power: Power::Lacks,
             person_is_owner: false,
+            signer_is_owner: None,
             person_is_last_owner: false,
             signer_is_machine: false,
             signer_machine: None,
@@ -677,14 +685,21 @@ fn host_vouches(p: &PeoplePart, h: &Handed, act: &SignedAct, person: &PersonId) 
     h.rooting.is_host(&act.body.signer) && act.body.actor.is_none_or(|actor| actor == person.0) && (!h.person_is_owner || !p.owner_key_required())
 }
 
-/// True when the signer proves a person at owner grade in the part as it stands, by People's one
-/// answer ([`crate::whom::whom_signer_proves`]): a bound owner key that is not limited, the kit, or
-/// on our host the first Owner's own sign-in while the vault holds no owner key (PE-7). Never the
-/// word of a machine for a signed-in member. Whether that person is an Owner is Grant's
-/// ([`Handed::power`]).
-fn proves_at_owner_grade(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
-    crate::whom::whom_signer_proves(p, &h.rooting, &crate::whom::SignerSeen::as_folded(p, act)).is_some_and(|w| w.owner_grade())
+/// True when the signer acts AS AN OWNER for one of the two owning acts on an Owner (a put-out of
+/// an Owner; another person's removal of a key of an Owner). Two answers, and both are asked:
+/// - Grant's, handed in: the signer's person IS an Owner at the act's own parents
+///   ([`Handed::signer_is_owner`]). A key keeps its owner grade when its person's role as Owner is
+///   taken back, so the grade alone would let a former Owner reach an Owner with the old key.
+/// - People's one answer ([`crate::whom::whom_signer_proves`]) of the part as it stands: the proof
+///   is of owner grade: a bound owner key that is not limited, the kit, or on our host the first
+///   Owner's own sign-in while the vault holds no owner key (PE-7). Never the word of a machine for
+///   a signed-in member.
+fn signs_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    h.signer_is_owner != Some(false)
+        && crate::whom::whom_signer_proves(p, &h.rooting, &crate::whom::SignerSeen::as_folded(p, act)).is_some_and(|w| w.owner_grade())
 }
+
+const NO_OWNERS_OWNER_KEY: &str = "an Owner is put out only by an Owner, with an owner key: no former Owner's key, no passkey, no other key, no sign-in once the vault has held an owner key";
 
 fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
     match p.standing(person) {
@@ -785,8 +800,8 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
         PutOutHow::Remove => {
             // Putting an Owner out is an owning act, as removing an Owner's key is (PE-11): the power
             // to remove, which the default roles give an Admin and a Deputy, does not carry it alone.
-            if h.person_is_owner && !proves_at_owner_grade(p, h, act) {
-                return refuse(words::NOT_AN_OWNER_KEY, "an Owner is put out only with an owner key: no passkey, no other key, no sign-in once the vault has held an owner key");
+            if h.person_is_owner && !signs_as_an_owner(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, NO_OWNERS_OWNER_KEY);
             }
             h.power == Power::Holds
         }
@@ -951,8 +966,8 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
         } else {
             // PE-11, and its reach to every key of an Owner: one who came in as a member holds keys
             // of no owner grade, and the power to remove alone must not leave them keyless.
-            if (held_owner_key || h.person_is_owner) && !s.owner_grade {
-                return refuse(words::NOT_AN_OWNER_KEY, "another person removes an owner key, or any key of an Owner, only with an owner key");
+            if (held_owner_key || h.person_is_owner) && !signs_as_an_owner(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, "another person removes an owner key, or any key of an Owner, only as an Owner, with an owner key");
             }
             h.power == Power::Holds
         }
