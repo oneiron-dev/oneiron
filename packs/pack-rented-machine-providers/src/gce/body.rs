@@ -137,6 +137,9 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
         if row.account != ask.account {
             return Err(Refusal::new(words::NO_SUCH_ACCOUNT, "the key's box was asked for under another account"));
         }
+        if let BoxStand::CreateRefused { word } = &row.stand {
+            return answer(&RentState::Refused { word: word.clone() }, Batch::new());
+        }
         let seen = seen_at_gce(core, ask.account, &gce, &name, Some(&row.zone))?;
         return answer(&state_of(&seen, Some(&row.stand), &name, row.rate), Batch::new());
     }
@@ -278,7 +281,8 @@ impl CompiledBody for GceBody {
             n if n == &verbs::LOOK_UP => look_up(cx, view, core, read(&args, "the look-up's ask")?),
             n if n == &verbs::BOX_OUTCOME => outcome(view, read(&args, "the outcome told")?),
             n if n == &verbs::ACCOUNT_CONNECT => connect(cx, view, read(&args, "the connect's ask")?),
-            _ => list(cx, view),
+            n if n == &verbs::ACCOUNT_LIST => list(cx, view),
+            _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no entry {name}"))),
         }
     }
 
