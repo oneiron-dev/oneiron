@@ -338,3 +338,58 @@ fn item_2_the_owner_is_brought_back_in_after_a_lost_device() {
     let w: WhoIsIn = done_as(call_from_device(&mut gate, &device, "who, from the new device", "people.read", &(), vault_place(), at(due.0 + 10)));
     assert_eq!(w.people, vec![(first, PersonKind::Human)]);
 }
+
+/// 2.9 as the trial walked it: the Owner has ONE device, the one whose key roots the vault, and it
+/// is lost. The hold opens and its landing is one commit of three acts; the third, the removal of
+/// the lost key, is refused by Vault (`vault.root_stays`: the holder of the root always stays), so
+/// the landing counts for nothing as a whole and the lost device's key goes on speaking for the
+/// Owner. What this Owner needs is a hand-over of the root to the new device by the kit (VA-6),
+/// and no door of the core gives one yet.
+#[test]
+#[ignore = "DESIGN card T24 with VA-6: the Owner's only key is the vault's root key, and Vault refuses its removal with `vault.root_stays` (the holder of the root always stays); a lost root device needs a hand-over of the root by the kit, which card T24 does not speak of and no door gives"]
+fn item_2_the_owner_whose_only_device_holds_the_root_is_brought_back_in_after_losing_it() {
+    let f = Folders::new();
+    let mut gate = start_a(&f);
+    let first = first_person(&gate);
+    let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
+    let lost = gate.keystore.public(&gate.signing_key.expect("the owner's device key")).expect("held");
+    let (device, way) = way_back_to_a_new_device(&gate, vec![lost]);
+    let started: WayBackStarted = done_as(call(&mut gate, Caller::Key(KeyHandle(root.id())), "way back", "people.start_way_back", &way, vault_place(), at(2_000)));
+    let report = gate.tick(at(started.due.0 + 1), crate::tick::TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(gate.folded.people.person_of_key(&way.new_key), Some(first), "the new device's key speaks for the Owner");
+    assert_eq!(gate.folded.people.person_of_key(&lost), None, "the lost device's key no longer does");
+    let w: WhoIsIn = done_as(call_from_device(&mut gate, &device, "who, from the new device", "people.read", &(), vault_place(), at(started.due.0 + 10)));
+    assert_eq!(w.people, vec![(first, PersonKind::Human)]);
+}
+
+/// Card T24, the door of the start on a machine that is not at the vault's root: the hold names the
+/// machine at the root as its settler, not the machine the call is made on, so People's fold
+/// counts it (a hold that names any other machine counts for nothing, `people.hold_names_no_settler`).
+#[test]
+fn t24_a_way_back_started_on_another_machine_names_the_machine_at_the_vaults_root() {
+    let f = Folders::new();
+    let mut gate = start_a(&f);
+    let first = first_person(&gate);
+    let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
+    let at_the_root = gate.machine;
+    let (_, way) = way_back_to_a_new_device(&gate, Vec::new());
+    gate.machine = id("a machine that is not at the root");
+    let started: WayBackStarted = done_as(call(&mut gate, Caller::Key(KeyHandle(root.id())), "way back", "people.start_way_back", &way, vault_place(), at(2_000)));
+    let armed = core_schedule::due(&gate.store.snapshot(), started.due, &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
+        .into_iter()
+        .find(|d| d.key.job == crate::tables::jobs::WAY_BACK_LANDING)
+        .expect("the landing is armed in the start's commit");
+    let hold = gate.folded.people.hold(&core_vault::ActId(armed.key.subject.expect("the landing names its hold"))).expect("the hold counts");
+    assert_eq!(hold.settles, at_the_root);
+}
+
+/// A new device with its key, and the arguments of a way back in that brings that key in.
+fn way_back_to_a_new_device(gate: &Gate, remove: Vec<core_secret::PublicKey>) -> (Device, WayBackArgs) {
+    let first = first_person(gate);
+    let device = Device::new();
+    let new_key = device.keys.public(&device.key).expect("the new key");
+    let statement = possession_message(gate.folded.vault.vault(), first, new_key, KeyClass::Device);
+    let possession = device.keys.sign(&device.key, PURPOSE_KEY_POSSESSION, &statement).expect("the new key signs its possession");
+    (device, WayBackArgs { person: first, new_key, class: KeyClass::Device, possession, remove })
+}
