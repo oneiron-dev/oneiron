@@ -78,6 +78,11 @@ impl EmbedShape {
             return Err(fail(FailureClass::InvalidRequest, "embed parts"));
         }
         let texts = only_text(request);
+        // The provider's own endpoint takes `input` only. The chat-form body of a media part (`messages`) is the
+        // dialect of the model servers that speak this path: it is not sent to the provider's own host.
+        if self == Self::OpenAi && !texts && request.route.host.as_deref() == Some(crate::requests::hosts::OPENAI) {
+            return Err(fail(FailureClass::Unsupported, "embed media"));
+        }
         // Old `check`: a param that names a fixed field, or audio to Cohere, is refused before anything is built.
         let fixed: &[&str] = match (self, texts) {
             (Self::Cohere, _) => &["texts", "images", "input_type", "embedding_types"],
@@ -164,7 +169,8 @@ impl EmbedShape {
         }
     }
     /// Old `take_usage` and `tokens`: OpenAI's `usage` (`prompt_tokens`, else `total_tokens`), or Cohere's
-    /// `meta.billed_units.input_tokens`; none when the answer reports no usage (the old code counted it as 0).
+    /// `meta.billed_units.input_tokens`; none when the answer reports no usage or a usage that counts no tokens
+    /// (the old code counted both as 0; the port reports no usage the provider did not).
     pub fn tokens(self, reply: &Value) -> Option<u64> {
         let counted = match self {
             Self::Cohere => reply.get("meta")?.get("billed_units")?.get("input_tokens"),
@@ -173,7 +179,7 @@ impl EmbedShape {
                 usage.get("prompt_tokens").or_else(|| usage.get("total_tokens"))
             }
         };
-        Some(counted.and_then(Value::as_u64).unwrap_or(0))
+        counted.and_then(Value::as_u64)
     }
 }
 
@@ -246,5 +252,30 @@ mod tests {
         assert_eq!(EmbedShape::OpenAi.vectors(&json!({ "data": [{ "index": 0, "embedding": [1.0] }, { "index": 0, "embedding": [2.0] }] }), 2), None);
         assert_eq!(EmbedShape::Cohere.vectors(&json!({ "embeddings": { "float": [[]] } }), 1), None);
         assert_eq!(EmbedShape::Cohere.tokens(&json!({})), None);
+    }
+
+    /// The port reports no usage the provider did not: a usage object that counts no tokens is unknown, not zero;
+    /// a zero the provider wrote is zero.
+    #[test]
+    fn a_usage_that_counts_no_tokens_is_unknown_and_a_zero_the_provider_wrote_is_zero() {
+        assert_eq!(EmbedShape::OpenAi.tokens(&json!({ "usage": {} })), None);
+        assert_eq!(EmbedShape::OpenAi.tokens(&json!({ "usage": { "prompt_tokens": 0 } })), Some(0));
+        assert_eq!(EmbedShape::OpenAi.tokens(&json!({ "usage": { "total_tokens": 7 } })), Some(7));
+        assert_eq!(EmbedShape::Cohere.tokens(&json!({ "meta": { "billed_units": { "images": 1 } } })), None);
+        assert_eq!(EmbedShape::Cohere.tokens(&json!({ "meta": { "billed_units": { "input_tokens": 0 } } })), Some(0));
+    }
+
+    /// The provider's own embeddings endpoint takes `input` only: the chat-form body of a media part (`messages`,
+    /// the dialect of the model servers that speak this path) is refused for it before anything is sent.
+    #[test]
+    fn a_media_part_is_refused_for_the_providers_own_embeddings_endpoint_and_built_for_a_model_server() {
+        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AAAA".into() } };
+        let mut media = request(vec![image]);
+        assert!(bodies(EmbedShape::OpenAi, &media)[0].1.get("messages").is_some(), "a model server's dialect");
+        media.route.host = Some(crate::requests::hosts::OPENAI.into());
+        assert_eq!(EmbedShape::OpenAi.documents(&media, "w").unwrap_err().class, FailureClass::Unsupported);
+        let mut words = request(vec![text("one")]);
+        words.route.host = Some(crate::requests::hosts::OPENAI.into());
+        assert_eq!(bodies(EmbedShape::OpenAi, &words)[0].1["input"], json!(["one"]));
     }
 }
