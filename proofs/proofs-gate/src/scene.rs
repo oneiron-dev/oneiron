@@ -117,6 +117,12 @@ pub fn read_powers() -> BTreeSet<Name> {
     read_verbs().into_iter().map(|(_, decl)| decl.power).collect()
 }
 
+/// The input of `setting.set_at_row` for the plots pack's key at one plot.
+fn water_days_at(plot: &str, days: i64) -> setting_verbs::RowSlotValue {
+    let at = setting_verbs::RowSlot { key: crate::plots::KEY_WATER_DAYS, kind: crate::plots::KIND_PLOT, row: crate::plots::plot_key(plot), person: None };
+    setting_verbs::RowSlotValue { at, value: core_pack_api::decls::setting::Value::Int(days) }
+}
+
 fn key_of(answer: CallAnswer) -> Result<RowKey, String> {
     match answer {
         CallAnswer::Done { output, .. } => Ok(decode(&output)),
@@ -144,6 +150,9 @@ impl Scene {
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
         crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
+        // A plot in the garden with a value of the plots pack's key set at it: what `setting.read_at_row` answers about.
+        crate::done(base.act(&devices, Who::Owner, &crate::plots::PUT, encode(&"garden bed".to_string()), garden));
+        crate::done(base.act(&devices, Who::Owner, &setting_verbs::SET_AT_ROW, encode(&water_days_at("garden bed", 5)), garden));
         // The notes pack's job fired at the first tick after the install and found no note; its next firing, a day
         // later, counts the notes of each day and place.
         base.tick_the_next_day();
@@ -193,6 +202,10 @@ impl Scene {
             if held {
                 woven("a row in another reader's own thread, written by the Owner", put(Who::Owner, "seeds another person saved", "thread, by the Owner", level::PRIVATE, thread));
             }
+            // A plot at a place the reader's Grant does not reach, with a value set at it.
+            let plot = landed(twins.hidden(Who::Owner, &crate::plots::PUT, encode(&"cellar bed".to_string()), cellar));
+            let set = plot.and_then(|()| landed(twins.hidden(Who::Owner, &setting_verbs::SET_AT_ROW, encode(&water_days_at("cellar bed", 9)), cellar)));
+            woven("a plot at a place the reader's Grant does not reach, with a Setting's value at it", set.map(|()| crate::plots::plot_key("cellar bed")));
             // A line is no row of Memory: `line.read` is asked about its id.
             match twins.hidden(Who::Owner, &line_verbs::OPEN, encode(&line_spec(owner, cellar)), vault_place()) {
                 CallAnswer::Done { output, .. } => hidden_line = Some(decode(&output)),

@@ -12,7 +12,7 @@
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SearchQuery, TableSelection, TimeSelection};
 use core_gate::core_body::part_a::project as project_verbs;
-use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey};
+use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowSlot};
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
 use core_pack_api::VerbDecl;
 use core_pack_api::base::register::Name;
@@ -51,6 +51,14 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == setting_verbs::READ_ITEM {
         // The cap of the garden's line, the cap of the cellar's line that only the woven vault holds, and no item's.
         items(scene).into_iter().map(|item| encode(&ItemKey { key: core_line::KEY_CAP, item })).chain([encode(&ItemKey { key: pack_notes::keys::DEFAULT_COUNT, item: id("no item of the bench") })]).collect()
+    } else if *name == setting_verbs::READ_AT_ROW {
+        // The plots pack's key at the garden's plot, at the cellar's plot that only the woven vault holds, and at
+        // no plot; then a key at each row of the bench, the hidden ones too, under each kind. A row the reader is
+        // not shown answers as no row does.
+        use proofs_gate::plots::{KEY_WATER_DAYS, KIND_PLOT, plot_key};
+        let plots = ["garden bed", "cellar bed", "no plot of the bench"].map(|plot| encode(&RowSlot { key: KEY_WATER_DAYS, kind: KIND_PLOT, row: plot_key(plot), person: None }));
+        let at = |kind: &Name| keys.iter().map(|row| encode(&RowSlot { key: pack_notes::keys::DEFAULT_COUNT, kind: kind.clone(), row: row.clone(), person: None })).collect::<Vec<_>>();
+        plots.into_iter().chain([core_memory_kind(), pack_notes::kinds::NOTE].iter().flat_map(at)).collect()
     } else if *name == setting_verbs::LIST_ITEM {
         items(scene).iter().map(encode).collect()
     } else if *name == line_verbs::READ {
@@ -141,7 +149,7 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
     assert_eq!(scene.not_woven.len(), 2, "hidden acts that did not land: {:?}", scene.not_woven);
     let hidden = (scene.hidden.len(), scene.hidden_notes.len(), scene.hidden_line.is_some(), scene.hidden_project.is_some(), scene.hidden_cap, scene.hidden_document.is_some());
     let one_place = reader_of == ReaderOf::OnePlace;
-    assert_eq!(hidden, if one_place { (3, 2, true, true, true, true) } else { (1, 0, false, false, false, false) }, "the hidden rows, notes, line, project, cap and document of {reader_of:?}");
+    assert_eq!(hidden, if one_place { (4, 2, true, true, true, true) } else { (1, 0, false, false, false, false) }, "the hidden rows, notes, line, project, cap and document of {reader_of:?}");
     assert!(scene.document.is_ok(), "the entity of the garden: {:?}", scene.document);
     let mut lines = BTreeMap::new();
     for (owner, decl) in read_verbs() {

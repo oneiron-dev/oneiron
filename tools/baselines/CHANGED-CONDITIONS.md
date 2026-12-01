@@ -116,3 +116,7 @@ Each test below proves the same promise at the door that hands to a port, with a
 - core-gate `tick::tests::the_steps_run_in_the_designs_order`: the tick has one more step, `pack_work`, after `due`
   and before `waits`: the queued work of packs' own declared kinds is claimed, run and ended there (need G4). The
   other steps keep their order.
+- core-gate-bodies `core_body::part_a::memory::tests::erase_gives_the_first_commit_and_the_statement`: the output of
+  `memory.erase` is the statement AND the large bytes the reached rows use (`Erased { statement, large_bytes }`, join
+  line B8); the test reads the statement from that form and also holds that the bytes named are those of the rows
+  the erase reaches and no other row's. What it held of the statement, the marks and the report stands.
