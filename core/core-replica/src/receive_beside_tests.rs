@@ -262,6 +262,34 @@ fn a_lineage_beside_its_row_never_unseals_the_one_sealed_here() {
     assert_eq!(lineage_of(&b.view(), &note_key("n")).unwrap().sources.len(), 3, "a lineage sealed here only grows, whatever the stamps say");
 }
 
+/// The door of the fourth reading (MED 1): the join under a lineage sealed here is Memory's rule for two writes of
+/// one row. A source both read stands at the HIGHER of the two levels where both saw it at one place, and is
+/// unknown where they saw it at two: the held reading alone admitted, once the Owner opened the seal, a reader the
+/// arriving reading refused.
+#[test]
+fn a_join_under_a_seal_held_here_never_lowers_a_sources_level() {
+    let v = Vault::of(&["a", "b"]);
+    let mut b = Copy::new("b", true, false);
+    let own = lineage_key(&note_key("n"));
+    let seen = |place: Place, level: u8| SourceMark::Seen { place, written: Moment(1), level };
+    let reading = |at: u64, sources: &[(&str, SourceMark)], sealed: Option<SealCause>| {
+        let mut row = lineage_row("a", at, world("w1"));
+        let sources = sources.iter().map(|(s, m)| (note_key(s), *m)).collect();
+        row.body = postcard::to_allocvec(&Lineage { sources, sealed, ..Lineage::default() }).expect("a lineage encodes");
+        note_with(vec![(own.clone(), row)])
+    };
+    let held = [("s", seen(world("w1"), 1)), ("t", seen(world("w1"), 1)), ("u", seen(world("w1"), 2))];
+    b.take(&v, mid("a"), &reading(2, &held, Some(SealCause::SourceErased))).expect("a row with its sealed lineage");
+    let later = [("s", seen(world("w1"), 2)), ("t", seen(world("w2"), 1)), ("u", seen(world("w1"), 1))];
+    assert_eq!(b.take(&v, mid("a"), &reading(9, &later, None)).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Applied));
+    let here = lineage_of(&b.view(), &note_key("n")).unwrap();
+    assert_eq!(here.sealed, Some(SealCause::SourceErased), "the seal held here stands");
+    assert_eq!(here.sources[&note_key("s")], seen(world("w1"), 2), "the higher level of the two readings");
+    assert_eq!(here.sources[&note_key("t")], SourceMark::Unknown, "two places: no one place stands for both");
+    assert_eq!(here.sources[&note_key("u")], seen(world("w1"), 2), "a lower arriving level lowers nothing");
+    assert_eq!(b.take(&v, mid("a"), &reading(9, &later, None)).map(|t| t.0).map_err(|r| r.word), Ok(Outcome::Unchanged), "the join is written once");
+}
+
 /// The door of the third reading (MED 2): a lineage that is NOT believed (a removed machine wrote
 /// it after its cut) sealed a row whose own believed lineage is held here, and the seal, this
 /// machine's own write, then spread to every peer. The lineage held here stays as it is.

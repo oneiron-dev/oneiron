@@ -27,7 +27,7 @@ use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_S
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
-use core_memory::{Lineage, Mark, MarkLanding, SealCause};
+use core_memory::{Lineage, Mark, MarkLanding, SealCause, SourceMark};
 use core_memory::{Body, WayIn, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
 use core_rows::memory::KIND_LINEAGE;
 use core_base::register::{Name, Refusal, Register};
@@ -558,14 +558,20 @@ fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed
     keeps_out(view, key)
 }
 
-/// The lineage held sealed here, grown by one that arrived beside its row (a lineage only grows):
-/// the sources and the seal held here stay as they are read here; the sources the arriving one adds
-/// and a stronger seal are joined in. Nothing held is dropped or unsealed by it.
-// TRIAL[fo-c-replica-2]: the growing is Memory's `Lineage::join`, which is not public.
+/// The lineage held sealed here, joined with one that arrived beside its row and is believed: two writes of one
+/// row, by Memory's rule for them (`Lineage::join` there). Every source and direct source of either stays; a
+/// source both read stands at the HIGHER of the two levels where both saw it at one place, and is unknown where
+/// they did not or where either reading is unknown; the stronger seal stands. Nothing held is dropped, lowered or
+/// unsealed by it, so once the Owner opens the seal no reader is admitted whom either reading refused.
+// TRIAL[fo-c-replica-2]: Memory's `Lineage::join` (with `SourceMark::after`) is not public; this is its rule by hand, with the held reading's moment kept.
 fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
     held.written_from.extend(arriving.written_from);
-    for (key, mark) in arriving.sources {
-        held.sources.entry(key).or_insert(mark);
+    for (key, read) in arriving.sources {
+        let now = held.sources.entry(key).or_insert(read);
+        *now = match (*now, read) {
+            (SourceMark::Seen { place, written, level }, SourceMark::Seen { place: there, level: other, .. }) if place == there => SourceMark::Seen { place, written, level: level.max(other) },
+            _ => SourceMark::Unknown,
+        };
     }
     held.sealed = held.sealed.max(arriving.sealed);
     held
