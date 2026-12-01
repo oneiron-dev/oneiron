@@ -78,6 +78,8 @@ mod receive_refusal_tests;
 #[cfg(test)]
 mod receive_door_tests;
 #[cfg(test)]
+mod receive_beside_tests;
+#[cfg(test)]
 mod receive_vector_tests;
 #[cfg(test)]
 mod delete_marks_tests;
@@ -290,6 +292,8 @@ pub mod words {
     /// A batch puts another content over a record that stands, by a plain put or by a delete and a
     /// put: a record's content does not change (a new record, or a plain row for content that changes).
     pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
+    /// A row that rides beside a unit's own row is not that row's lineage: nothing else lands beside a row.
+    pub const NOT_ITS_LINEAGE: Name = Name::new("replica.not_its_lineage");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -322,6 +326,7 @@ pub fn words() -> Vec<Name> {
         PIECE_REFUSED,
         LARGE_BYTES_OVER_THE_BOUND,
         RECORD_CONTENT_CHANGED,
+        NOT_ITS_LINEAGE,
     ]
 }
 

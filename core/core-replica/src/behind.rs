@@ -9,7 +9,7 @@ use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{MarkChain, Removal, is_mark_table, kept_out_here};
-use crate::receive::{Outcome, Taken, index_marker, owes_index};
+use crate::receive::{Outcome, Taken, index_marker, is_lineage_of, owes_index};
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
 use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TABLE_DELETE_MARK, TABLE_PEER, words};
@@ -391,7 +391,8 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
         match u {
             Unit::Row(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
-                for (k, r) in &c.with {
+                // Beside a row only its own lineage lands, as in `receive`.
+                for (k, r) in c.with.iter().filter(|(k, r)| is_lineage_of(&c.key, k, r)) {
                     rows.insert(k.clone(), r.clone());
                 }
             }
