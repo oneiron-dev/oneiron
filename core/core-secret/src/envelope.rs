@@ -173,7 +173,7 @@ fn whole_parts(sealed: &[u8]) -> Option<usize> {
 /// bytes read so far, of which the first `judged` were judged before (whole frames, or nothing), it judges the
 /// next frame once that is whole. Gives the bytes now judged and the length the read may go on to before it asks
 /// again (the end of the next frame's length, then of its header, then of the frame); `None` when the format byte or a whole frame
-/// is refused, so nothing after a bad frame is read. Each frame is judged once, as [`whole_parts`] judges it.
+/// is refused, so nothing after a bad frame is read. A frame's header is judged when its bytes are read and again with the whole frame, as [`whole_parts`] judges it.
 fn judged_so_far(sealed: &[u8], judged: usize) -> Option<(usize, usize)> {
     let at = judged.max(1 + SEAL_ID_LEN);
     if sealed.first().is_some_and(|format| *format != ENVELOPE_FORMAT) {

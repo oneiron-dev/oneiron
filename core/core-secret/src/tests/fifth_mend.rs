@@ -86,6 +86,7 @@ fn the_refusal_of_a_value_that_holds_a_mark_never_writes_the_value() {
 
 /// MED (`keystore.rs:609`, `broker.rs:937`): the mask's output is sized before its first byte is copied, and the
 /// stream's held bytes grow into a new buffer after which the old one is wiped: no growth frees an unmasked copy.
+/// Only the helper (`reserve_wiping`) is proved for the stream: the call of it in `StreamStrip::feed` is not.
 #[test]
 fn the_buffers_of_the_mask_and_of_the_stream_never_grow_over_an_unmasked_copy() {
     let mut ks = Keystore::in_memory();
