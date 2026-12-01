@@ -6,7 +6,9 @@ use super::library::{self, PageArgs};
 use super::platform_filler::{Encodes, filler, table_encoded};
 use super::platforms::{self, Choice, verbs};
 use super::{home, rows_in_form};
+use core_gate::core_body::part_a::memory::{REDACT, Redaction};
 use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{RecordId, record_key};
@@ -67,3 +69,26 @@ fn the_words_of_an_erased_page_leave_the_held_fill_of_its_send_and_the_owners_ye
     assert_eq!(ends_of(&verbs::SEND_PAGE, &receipts).iter().filter(|(end, _)| *end == ReceiptEnd::Applied).count(), 1, "the member's send of the erased page was not applied: {:?}", ends_of(&verbs::SEND_PAGE, &receipts));
     assert!(erased.iter().chain(&after_the_yes).all(|receipt| receipt.verb != entry || receipt.end != ReceiptEnd::Applied), "no tick after the erase applied the platform's entry");
 }
+
+/// The other half, "a change of the row ends the held fill": no erase and so no sweep. The Owner redacts the page
+/// while the fill of its send is held, then says yes to the ask: the held fill is not resumed, it ends dropped
+/// with the word of a changed envelope, the platform is not reached, and `gate.held` keeps the words no longer.
+#[test]
+fn a_held_fill_whose_page_was_redacted_ends_at_the_owners_yes_and_reaches_no_platform() {
+    let mut vault = vault();
+    let bea = vault.let_in("Bea", Some(home()));
+    let _: Choice = vault.done_by(Some(bea.key), verbs::CHOOSE, &Choice { platform: Name::new("platform-a") }, home());
+    let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
+    let held = vault.call_as(&bea.key, verbs::SEND_PAGE, &page, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the member's act is held with its filler: {held:?}");
+    let redaction = Redaction { key: record_key(RecordId(page)), text: "taken back".into() };
+    let redacted = vault.owner_frame(REDACT, ActInput { place: Some(home()), args: postcard::to_allocvec(&redaction).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(redacted, &REDACT);
+    let (after_the_yes, _) = vault.confirm_every_open_ask();
+    let entry = Name::new("platform-a.encode");
+    let ended: Vec<_> = after_the_yes.iter().filter(|receipt| receipt.verb == entry).map(|receipt| (receipt.end, receipt.word.as_ref().map(|word| word.as_str().to_string()))).collect();
+    assert_eq!(ended, vec![(ReceiptEnd::Dropped, Some("gate.envelope_changed".to_string()))], "the held fill ends once, dropped, and is not applied");
+    assert!(vault.rows_of::<u64>(&table_encoded("platform-a")).is_empty(), "the platform was not reached");
+    assert!(!vault.tables_holding(b"zebra-quartz").iter().any(|table| table.starts_with("gate.held")), "and the held act's kept request is gone");
+}
+
