@@ -518,7 +518,7 @@ fn the_first_act_is_judged_against_revision_1_and_a_later_grammar_stops_the_seal
     assert_eq!(check(&[], Some(&default.to_value()), ChangeSigner::UnderGrant).map_err(|refusal| refusal.word), Ok(()), "revision 1 stated again changes nothing");
     let stood_later = policy(5, class(three(), F, &[(F, 2, 5)], &[]), class(two(), A, &[(A, 1, 5)], &[]));
     start.refuses(&stood_later, false, words::POLICY_NOT_NEXT);
-    start.counts(&stood_later, true);
+    start.refuses(&stood_later, true, words::POLICY_NOT_NEXT);
     assert_eq!(start.word(&Policy { counted_as_nothing: vec![ML_KEM], ..stood_later }.to_value(), true), Some(words::POLICY_LIST_FAILS), "it still stands by itself");
 
     let later = act("later grammar", &of_a_later_grammar(2), &[], true);
@@ -701,6 +701,27 @@ fn a_value_counts_unread_only_in_a_higher_grammar_at_the_next_revision_with_its_
             let heard = machine(&[&act("malformed", value, &[], by_owner)]);
             assert_eq!(read(&heard), read(&machine(&[])), "{what}: the policy in force is as it was");
         }
+    }
+}
+
+/// The door of the first act and of the act after a head this build cannot read (the second reading of piece 5):
+/// the first act on a vault's policy states revision 2, the Owner's too; after a later build's head only the
+/// Owner's act counts, and only at the revision after that head's.
+#[test]
+fn the_first_act_states_revision_2_and_after_an_unread_head_only_the_owners_next_revision_counts() {
+    let start = Chain::new();
+    let at = |revision: u64| policy(revision, class(two(), A, &[(A, 1, revision)], &[]), class(two(), A, &[(A, 1, revision)], &[]));
+    for by_owner in [true, false] {
+        start.refuses(&at(5), by_owner, words::POLICY_NOT_NEXT);
+        start.refuses(&at(3), by_owner, words::POLICY_NOT_NEXT);
+    }
+    start.counts(&at(2), true);
+    let part = machine(&[&act("a later build's", &of_a_later_grammar(2), &[], true)]);
+    let word = |revision: u64, signer: ChangeSigner| part.check_next(&slot(), &keys(), Some(&at(revision).to_value()), signer).err().map(|refusal| refusal.word);
+    assert_eq!(word(3, ChangeSigner::Owner), None, "the Owner states the whole policy at the next revision");
+    assert_eq!(word(3, ChangeSigner::UnderGrant), Some(words::POLICY_NOT_NEXT));
+    for revision in [2, 4, 7] {
+        assert_eq!(word(revision, ChangeSigner::Owner), Some(words::POLICY_NOT_NEXT), "revision {revision} after an unread head at revision 2");
     }
 }
 

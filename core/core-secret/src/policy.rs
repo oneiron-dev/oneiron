@@ -478,13 +478,10 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         Ok(heads) if !heads.is_empty() => heads,
         // The place held no value of its own: revision 1 stood there, and stating it again changes nothing.
         Ok(_) if new == default => return Ok(()),
-        // The Owner's first signed act on a row that already stood at a later revision (the rooting of a vault that
-        // changed its policy before it had a root) is handed no value before either: it is taken as it stands alone.
-        Ok(_) if by_owner && new.revision > REVISION_1 + 1 => return Ok(()),
+        // The first act on the place follows revision 1, the declared default, the Owner's as every other.
         Ok(_) => vec![default],
-        // A policy before that this build cannot read: only the Owner's act follows it, taken as it stands alone.
-        Err(_) if by_owner => return Ok(()),
-        Err(_) => return Err(refused(words::POLICY_NOT_NEXT, "this build cannot read the policy before; only an act of the Owner's follows it")),
+        // A head this build cannot read: only the Owner's act follows it, stating the whole policy at the next revision.
+        Err(_) => return across_grammars(before, after, by_owner, catalogue),
     };
     // 1. One revision higher than the act in force; a fork is ended only by the Owner, one higher than the higher.
     let highest = heads.iter().map(|head| head.revision).max().unwrap_or(REVISION_1);
