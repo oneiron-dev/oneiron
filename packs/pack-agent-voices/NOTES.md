@@ -20,13 +20,15 @@
 | 6 | a member who may not read the clip's person gets neither the clip nor its row | PASSED | `gate::s6_a_member_who_may_not_read_the_person_a_clip_was_captured_from_gets_neither_the_clip_nor_its_row` |
 | 7 | erase the person: the captured clips and the targets made from them are gone | PASSED (in the vault, with the body switched off; scan of every stored row) | `gate::s7_erase_the_person_the_captured_clips_and_the_targets_made_from_them_are_gone_with_the_body_switched_off`; the provider's copy is not asked to go: AV-2 |
 | 8 | money: a make whose hold is refused sends nothing and writes no target | PASSED | `gate::s8_money_leaving_a_make_whose_hold_is_refused_sends_nothing_and_writes_no_target` |
-| 8 | data with no copy: `ref.remove` of a captured clip asks as the mode says | declared (class `delete_items`, `OneWay`, loss DataWithNoCopy); no test | — |
+| 8 | data with no copy: `ref.remove` of a captured clip asks as the mode says | PASSED (class `delete_items`, `OneWay`, loss DataWithNoCopy; the Owner's removal goes through as the shipped mode says, scan before and after) | `owed::s8_data_with_no_copy_ref_remove_of_a_captured_clip_goes_through_as_the_mode_in_force_says` |
 | 8 | the subject's own removal goes through | NOT PASSED | AV-1 |
 | 8 | a secret leaving: the pack names no outside request | holds by the declaration (`d.requests` empty; every port operation `Reach::Inside`) | — |
 
 The four every pack owes: installed and used with no step by hand (every test: `install` and calls); close, reopen and tick
 (`owed::close_reopen_and_tick_give_the_same_voice_and_one_make_at_the_provider`); a reader who must not see
 (`owed::a_reader_without_the_power_here_or_with_it_elsewhere_gets_no_voice`, and s6); an erase with the body switched off (s7).
+Further doors: `owed::a_lowered_intake_row_reports_a_new_pack_and_leaves_a_stored_pack_whole` (FIX 10177 and 10220 through the
+Setting) and `owed::a_pointer_still_making_is_looked_up_by_its_act_before_the_drop_and_the_providers_copy_goes`.
 
 ## The stand-in filler
 `tests/agent_voices/stand_in_cloner.rs` fills `agentvoice.cloner` inside the vault, as `model-wire` will (its make and delete
@@ -64,6 +66,9 @@ the brief's key); the incarnation fence (the pointer's row key and its expected 
   A look that answers "not there" refuses `agentvoice.make_failed` and leaves the row; G7's outcome entry removes it.
 - CHOICE[AVOICE-rights]: the key `agentvoice.rights_confirmed` is declared (Bool, false, FalseIsStricter, RISKY, vault,
   Sync::Vault, Restore::Live); no verb reads it. The record of which confirmation stood when a voice first left needs AV-3.
+- A pointer keeps the persons whose captured clips were sent in its make and names their rows as its sources: it stays
+  with them whatever becomes of the packs later. A drop of a pointer still making first asks the provider by the make's
+  act id, so a copy made there is deleted too.
 - Keys are fingerprints of the place and the voice's label, then `/` and the register or provider: two places never share a
   row. A pointer's put expects the row as read, so two makes of one pointer cannot both commit.
 - Ceilings in code no Setting lifts: 128 clips, 64 MiB of audio, 64 KiB of words, 512 bytes of a label (four times the old
@@ -79,8 +84,8 @@ belongs to no person and is removed by `agentvoice.ref.remove`. The provider's c
   receipt word `agentvoice.made` of the brief is not declared either: no code gives a receipt word.
 - The outcome of the filler's send (G7): the row settles at a second call, not at the outcome.
 - The subject's own removal (AV-1); the provider's copy after an erase (AV-2); the record of the confirmation (AV-3).
-- A door for FIX 10220 with a lowered intake row (the rule holds by construction: no read path reads the rows).
-- `ref.remove` asking as the mode says is declared, not tested.
+- A look that answers "not there" refuses and leaves the pointer making; `agentvoice.target.drop` then removes it (it asks
+  the provider first and finds nothing to delete). G7's outcome entry would remove it at the outcome.
 
 ## Names others lean on
 The port `agentvoice.cloner` (operations `make`, `look`, `delete`) and the verb `agentvoice.voice_for`, with their forms
