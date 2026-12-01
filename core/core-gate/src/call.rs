@@ -52,6 +52,8 @@ pub(crate) mod bytes_tests;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
+mod logged_read_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_joins;
@@ -1238,6 +1240,17 @@ fn served_to_the_try(gate: &Gate, read: &ReadState, f: &Flight, served: &[crate:
     core_run::record_served(view, &here, tr.reference(), &rows)
 }
 
+/// The one row a read that is recorded leaves (`VerbDecl::logged_in`): made here from the proved act and the
+/// caller's own arguments, never from anything the body answered, so it cannot hold the answer. Keyed by the act's
+/// id, in the kind its pack declared, at the act's place. Empty for every other verb.
+fn logged_read(read: &ReadState, f: &Flight, judged: &Judged, times: Times) -> Result<Batch, Refusal> {
+    let Some(kind) = judged.verb.logged_in.as_ref().filter(|_| !judged.verb.is_write()) else { return Ok(Batch::new()) };
+    let table = read.tables.kinds.get(kind).map(|k| k.table.clone()).ok_or_else(|| Refusal::new(commit::words::KIND_NOT_DECLARED, format!("no declaration in force declares the kind {kind}")))?;
+    let row = core_pack_api::ReadLogged { verb: judged.verb.name.clone(), actor: judged.actor.holder(), for_whom: judged.for_whom, at: times.recording, asked: judged.input.args.clone() };
+    let draft = core_rows::store::Draft::in_form(RowKey::by_id(table, f.call.0), kind.clone(), judged.input.place, &row);
+    draft.map(|draft| Batch::new().put(draft)).map_err(|_| Refusal::new(commit::words::KIND_NOT_DECLARED, format!("a row of the kind {kind} has no stored form")))
+}
+
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
 fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: Vec<HookNote>, times: Times) -> CallAnswer {
     let place = judged.input.place;
@@ -1298,6 +1311,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, out: BodyOut, mut notes: 
     };
     // A read applies nothing and keeps no answer; an archive or an image is not kept (C74).
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
+    // A read that is recorded: the Gate's own row of who read and what was asked, in the pack's kind, in this commit.
+    let armed = match logged_read(&read, f, judged, times) {
+        Ok(row) => armed.and(row),
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+    };
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
     let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_));

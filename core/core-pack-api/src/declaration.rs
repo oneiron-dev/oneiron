@@ -212,6 +212,13 @@ pub struct VerbDecl {
     /// Who may call it (card T15). Left out of the bytes when it is the plain way: holders of its power.
     #[serde(default, skip_serializing_if = "Callers::is_holders_of_power")]
     pub callers: Callers,
+    /// A READ that is recorded: the kind of row, a plain table of this same pack, in which the Gate leaves ONE row
+    /// for each call of this verb that is answered ([`crate::ReadLogged`]: who read, for whom, when, and what was
+    /// asked). The body does nothing for it and cannot write the row: the Gate makes it from the proved act, in the
+    /// act's commit, so the row never holds the answer. The read stays a read for every other rule: it never waits,
+    /// keeps no answer and has no undo. A read that is refused leaves no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logged_in: Option<Name>,
 }
 
 /// Who may call a verb (card T15: "A verb says who may call it in one of three ways"), and the entry only the core
@@ -289,7 +296,13 @@ impl VerbDecl {
             on_outcome: None,
             fills: None,
             callers: Callers::HoldersOfPower,
+            logged_in: None,
         }
+    }
+    /// The same read, recorded: each answered call leaves one row of `kind`, a plain table of this pack
+    /// ([`VerbDecl::logged_in`]).
+    pub fn logged_in(self, kind: Name) -> VerbDecl {
+        VerbDecl { logged_in: Some(kind), ..self }
     }
     /// The same verb, whose body may also call this operation of this port.
     pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {

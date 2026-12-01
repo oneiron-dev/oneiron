@@ -41,3 +41,24 @@ fn g4_a_kind_of_work_has_one_entry_only_the_core_calls() {
     let plain = Declaration::new(n("mill"), Version::new(1, 0, 0)).encode();
     assert!(!plain.windows(4).any(|w| w == b"work"), "a declaration with no kind of work does not name the field");
 }
+
+/// A read that is recorded names a plain table of its own pack; a write is not recorded this way.
+#[test]
+fn a_read_that_is_recorded_names_a_plain_table_of_its_own_pack() {
+    use core_rows::store::{KindDecl, Shape};
+    let with = |verb: VerbDecl, kind: Option<KindDecl>| {
+        let mut d = Declaration::new(n("ledger"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: n("ledger.keep"), guarded: false }];
+        d.kinds = kind.into_iter().collect();
+        d.verbs = vec![verb];
+        validate(&d).map_err(|refusal| refusal.word)
+    };
+    let search = || VerbDecl::read(n("ledger.search"), n("ledger.form"), n("ledger.form")).logged_in(n("ledger.read_log"));
+    let table = || KindDecl::new(n("ledger.read_log"), n("ledger.read_log"), Shape::Table);
+    assert_eq!(with(search(), Some(table())), Ok(()));
+    assert_eq!(with(search(), None), Err(words::LOGGED_READ), "no kind of that name");
+    assert_eq!(with(search(), Some(KindDecl::new(n("ledger.read_log"), core_rows::memory::TABLE_RECORD, Shape::Record))), Err(words::LOGGED_READ), "a record Memory keeps is no plain table");
+    let write = VerbDecl::write(n("ledger.search"), n("ledger.form"), n("ledger.form"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("ledger.keep")]).logged_in(n("ledger.read_log"));
+    assert_eq!(with(write, Some(table())), Err(words::LOGGED_READ), "a write");
+}

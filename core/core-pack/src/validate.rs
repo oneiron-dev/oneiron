@@ -106,6 +106,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             _ => {}
         }
         check_outside(decl, verb)?;
+        check_logged(decl, verb)?;
         // DESIGN.md 4.4 and A34: a pack declares itself out of no guarded act. A write that names
         // no effect would meet no guarded row bound to an effect (DESIGN.md 3.7).
         if let Access::Write { .. } = &verb.access {
@@ -253,6 +254,21 @@ fn check_hearing(decl: &Declaration) -> Result<(), Refusal> {
         Some(v) if v.callers == Callers::CoreOnly && v.fills.is_none() && !decl.verbs.iter().any(|o| o.on_outcome.as_ref() == Some(&v.name)) => Ok(()),
         Some(v) => bad(format!("the verb {} is the entry that hears: it is an entry only the core calls, fills no port and hears no outcome", v.name)),
         None => bad(format!("the job {} hears and no verb of that name is its entry", job.name)),
+    }
+}
+
+/// A read that is recorded names a kind of this same pack that is a plain table, and only a read is recorded this
+/// way (a write leaves its own rows).
+fn check_logged(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Result<(), Refusal> {
+    let Some(kind) = &verb.logged_in else { return Ok(()) };
+    let bad = |why: String| Err(Refusal::new(words::LOGGED_READ, format!("the verb {}: {why}", verb.name)));
+    if verb.is_write() {
+        return bad("it is recorded as a read and is a write".into());
+    }
+    match decl.kinds.iter().find(|k| &k.name == kind) {
+        Some(k) if k.shape == core_rows::store::Shape::Table && k.table.is_under(&decl.name) => Ok(()),
+        Some(_) => bad(format!("the kind {kind} its calls are recorded in is not a plain table of the pack {}", decl.name)),
+        None => bad(format!("the kind {kind} its calls are recorded in is not a kind of the pack {}", decl.name)),
     }
 }
 

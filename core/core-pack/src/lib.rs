@@ -153,6 +153,8 @@ pub mod words {
     /// A verb that fills a port operation is not an entry only the core calls, fills a port its pack does not list,
     /// also hears an outcome, or a line of the declaration names a filler (need G1).
     pub const FILLER_ENTRY: Name = Name::new("pack.filler_entry");
+    /// A read that is recorded names no plain table of its own pack, or the verb is a write.
+    pub const LOGGED_READ: Name = Name::new("pack.logged_read");
     /// A declared kind of work has no entry, or its entry is not an entry only the core calls of the class of such
     /// an entry, or is also a job, a filler or the entry that hears an outcome (need G4).
     pub const WORK_ENTRY: Name = Name::new("pack.work_entry");
@@ -183,7 +185,7 @@ pub mod words {
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
-        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, READER_RULE_UNFIT,
+        REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT,
     ];
 }
 

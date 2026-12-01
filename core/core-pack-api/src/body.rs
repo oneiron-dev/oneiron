@@ -145,6 +145,26 @@ impl WorkTry {
     }
 }
 
+/// The row the Gate leaves for one answered call of a read that is recorded ([`crate::VerbDecl::logged_in`]), in the
+/// pack's own kind, keyed by the act's id: who read, for whom, when, and what was asked (the arguments of the
+/// call, as the caller sent them). It holds nothing of the answer and nothing the body made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadLogged {
+    pub verb: Name,
+    pub actor: Holder,
+    pub for_whom: Holder,
+    pub at: Moment,
+    #[serde(with = "form::bytes")]
+    pub asked: Vec<u8>,
+}
+
+impl ReadLogged {
+    /// Reads the row of a logged read, as a body of the pack lists its log.
+    pub fn read(row: &core_rows::store::Row) -> Option<ReadLogged> {
+        row.read_in_form().ok()
+    }
+}
+
 /// One move a body asks of the Schedule with its answer (need G81): "arm this declared job of mine for this row,
 /// due at", and "disarm". The Gate alone writes the due row, in the same commit as the act's batch; Schedule keeps
 /// the row and its back-off. A job is armed for ONE ROW of the pack's own (an account, an event, a checkout):
