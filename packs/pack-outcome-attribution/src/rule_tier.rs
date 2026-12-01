@@ -1,4 +1,5 @@
 // PORTED FROM crates/oneiron/src/skill_attribution/judge.rs @ fc850abbb26
+// positive_finding: PORTED FROM crates/oneiron/src/skill_attribution/positive.rs @ fc850abbb26
 //! The deterministic tier of the judge, asked before the model tier (design: "a rule tier first, then the model
 //! tier through the one typed path"). It routes BLAME only: a try that succeeded attributes nothing here; crediting a
 //! win is the reliability estimate's work.
@@ -59,6 +60,31 @@ pub fn rule_answers(facts: &RoutingFacts, regions: usize) -> Option<Vec<HunkAnsw
     rule_label(facts).map(|label| vec![HunkAnswer::certain(label); regions.max(1)])
 }
 
+/// What a SUCCEEDED try that rode a skill teaches that skill, if anything: a departure with a stated reason that
+/// worked, or a step the skill did not cover that worked. A success alone, a load, or a skill ignored teaches
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PositiveFinding {
+    DeviationWorked { reason: String },
+    UncoveredStepWorked,
+}
+
+/// The finding of a try, by the rule above.
+#[must_use]
+pub fn positive_finding(facts: &RoutingFacts) -> Option<PositiveFinding> {
+    if facts.ended != Some(TryEnded::Succeeded) || !facts.has_skill {
+        return None;
+    }
+    match &facts.followed_state {
+        Some(FollowedState::DeviatedWithReason { reason, .. }) if !reason.trim().is_empty() => {
+            return Some(PositiveFinding::DeviationWorked { reason: reason.clone() });
+        }
+        Some(FollowedState::Ignored) => return None,
+        _ => {}
+    }
+    (facts.skill_covered_step == Some(false)).then_some(PositiveFinding::UncoveredStepWorked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +129,22 @@ mod tests {
         assert_eq!(rule_label(&departed(Some(DeviationCause::MissingInstruction), false)), None);
         assert_eq!(rule_label(&departed(None, true)), None);
         assert_eq!(rule_answers(&departed(Some(DeviationCause::ExecutorError), true), 0).map(|a| a.len()), Some(1));
+    }
+
+    #[test]
+    fn a_success_teaches_only_a_departure_that_worked_or_an_uncovered_step() {
+        let won = RoutingFacts { ended: Some(TryEnded::Succeeded), has_skill: true, ..RoutingFacts::default() };
+        assert_eq!(positive_finding(&won), None, "a success alone teaches nothing");
+        let uncovered = RoutingFacts { skill_covered_step: Some(false), ..won.clone() };
+        assert_eq!(positive_finding(&uncovered), Some(PositiveFinding::UncoveredStepWorked));
+        let ignored = RoutingFacts { followed_state: Some(FollowedState::Ignored), ..uncovered.clone() };
+        assert_eq!(positive_finding(&ignored), None);
+        let departed = |reason: &str| RoutingFacts {
+            followed_state: Some(FollowedState::DeviatedWithReason { reason: reason.into(), cause: None }),
+            ..won.clone()
+        };
+        assert_eq!(positive_finding(&departed("x")), Some(PositiveFinding::DeviationWorked { reason: "x".into() }));
+        assert_eq!(positive_finding(&departed("  ")), None);
+        assert_eq!(positive_finding(&RoutingFacts { has_skill: false, ..uncovered }), None);
     }
 }

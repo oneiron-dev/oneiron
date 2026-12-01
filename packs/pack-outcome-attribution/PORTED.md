@@ -31,12 +31,14 @@ One line each: the old file and its lines; the module; its public functions; the
   regions; the twice-named check of `validate_share_vector` is a set, not a scan of the vector per entry.
 - `rule_tier` (src/rule_tier.rs) | crates/oneiron/src/skill_attribution/judge.rs 312-495 (the routing facts and
   `rule_verdict`, `AttributionRules::answer`) | `RULE_TIER_PIN`, `rule_label(&RoutingFacts) -> Option<OutcomeLabel>`,
-  `rule_answers(&RoutingFacts, usize) -> Option<Vec<HunkAnswer>>` | not kept: the tier as a rung of the decision
+  `rule_answers(&RoutingFacts, usize) -> Option<Vec<HunkAnswer>>`, `positive_finding(&RoutingFacts) ->
+  Option<PositiveFinding>` (skill_attribution/positive.rs 24-41) | not kept: the tier as a rung of the decision
   ladder (`DecisionProvider::decide` over the call's state) and the model tier, judge.rs 1-311: both go through
   `checkin.decide` (G9); the facts are typed values here, not strings read back from the call's state.
 - `amendment` (src/amendment.rs) | crates/oneiron/src/edit_distance/attribution/taxonomy.rs 1-499 (the cause, the
   routing of `classify_amendment_traced`, the judgment's executor key and judge-model check; origin.rs 21 for the
-  unknown executor) | `AmendmentCause::{word, from_word}`, `route_amendment(Option<AmendmentCause>) ->
+  unknown executor; origin.rs 23-24 and 143-152 for the stamp's shape) | `usable_executor(&str) -> Option<&str>`,
+  `AmendmentCause::{word, from_word}`, `route_amendment(Option<AmendmentCause>) ->
   AmendmentRoute`, `unjudged_split(AmendmentRoute, &[f64], f32) -> Result<Option<LabelSplit>, SplitRefusal>`,
   `executor_key(Option<&str>) -> &str`, `drafted_on_judge_model(Option<&str>, Option<&str>) -> bool`,
   `preference_share(&LabelSplit) -> Option<f32>` | not kept: `AmendmentEvidence`, `AmendmentJudgment`,
@@ -49,7 +51,8 @@ One line each: the old file and its lines; the module; its public functions; the
   `scan_cleared_the_bytes(Option<&str>, Option<&str>) -> bool`, `ReliabilityEstimate::{from_prior(SkillOrigin,
   Option<[i64; 2]>), checked(f32, f32) -> Result<Self, EstimateRefusal>, apply(bool),
   apply_attributed(AttributedOutcome), observations, mean, lower_bound, pick_score(u32, i64) -> f32}`,
-  `OutcomeTally::estimate(ReliabilityEstimate)`, `tally_outcomes(tries, BTreeMap<String, f32>, &BTreeSet<String>)
+  `charging_share(f32) -> bool`, `latest_amended_verdicts(&[AmendedVerdict<S>]) -> Vec<&AmendedVerdict<S>>`
+  (skill_reliability/amended.rs 118-121 and 332-345), `OutcomeTally::estimate(ReliabilityEstimate)`, `tally_outcomes(tries, BTreeMap<String, f32>, &BTreeSet<String>)
   -> OutcomeTally`, `floor_decision(&ReliabilityEstimate, f64, i64, i64) -> FloorDecision`,
   `pick_head(&[(Id, f64)]) -> Option<Id>`, `beta_mean(f64, f64) -> f64`, `beta_std_dev(f64, f64) -> f64` | not kept:
   the codec of the stored body (REWRITE row); the read of the scan verdicts and hub alias (`hubs.signals`, the
@@ -83,7 +86,8 @@ One line each: the old file and its lines; the module; its public functions; the
   climbing signal (rows). The run length is `attribution.triage.rejections_in_a_row` (was a constant, 3).
 - `floor_fit` (src/floor_fit.rs) | crates/oneiron/src/skill_attribution/calibration.rs 25-211;
   crates/oneiron-records/src/skill_attribution/calibration.rs 1-60 | `fit_unclear_floor(JudgedLane, &[AuditCase],
-  f32) -> Result<FloorFit, FitRefusal>`, `per_mille_at_or_above(f32) -> i64` | not kept: the write of the fit as a
+  f32) -> Result<FloorFit, FitRefusal>`, `per_mille_at_or_above(f32) -> i64`, `held_out_cases() -> [(RoutingFacts, Option<OutcomeLabel>); 5]`
+  (skill_attribution/audit.rs 175-214, the five cases as constants) | not kept: the write of the fit as a
   Setting check (Setting's verb, the spine's job) and the decision receipts on a case (FIX 11515: the spine keeps
   them beside the batch); `AuditCase` holds `pinned: bool` where the old held the pin and the model. Changed: the
   old fit replayed every case under every candidate floor (quadratic in the batch); each case is now reduced to the
@@ -111,10 +115,10 @@ Every PORT row of the brief's section 3 (no COPY row exists), and what of it thi
   pair), contribution_admission.rs (367, not read: admission reads rows), queue_revision.rs (75, a queue: declared
   work). FIX 3241, FIX 10108 and FIX 3610 are about sealed and stored credit: the spine's.
 - Projection, the sweep, a replaced judge: projector.rs, sweep.rs, judge_supersession.rs, decision_receipts.rs,
-  pack_learning.rs, positive.rs, health_review.rs: they read and write rows in order; the receipt pump is the feed's.
-- The unclear ledger: unclear.rs (490, the ledger's rows and its ask, `tasks.ask`), audit.rs (215, runs the held-out
-  audit through the judge).
-- Reliability: projector.rs (983), read.rs (416), amended.rs (410), anchored_amendment.rs (326), rule_outcome.rs
+  pack_learning.rs, positive.rs (except the finding), health_review.rs: they read and write rows in order; the receipt pump is the feed's.
+- The unclear ledger: unclear.rs (490, the ledger's rows and its ask, `tasks.ask`), audit.rs except its cases (runs
+  the held-out audit through the judge and keeps its reports).
+- Reliability: projector.rs (983), read.rs (416), amended.rs (410, except the share rule and the later verdict), anchored_amendment.rs (326), rule_outcome.rs
   (169), priors.rs (84), resident.rs, archive.rs, equivalent.rs, mod.rs, and the rest of floor.rs and ledger.rs: all
   read or write cells, claims or side tables.
 - The split of an amended piece of work: rejection.rs (332, the judgment of a rejection, FIX 7823, writes rows),

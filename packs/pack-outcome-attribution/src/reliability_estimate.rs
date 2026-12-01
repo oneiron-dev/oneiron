@@ -1,6 +1,7 @@
 // PORTED FROM crates/oneiron/src/skill_reliability/posterior.rs @ fc850abbb26
 // floor_decision, pick_head: PORTED FROM crates/oneiron/src/skill_reliability/floor.rs @ fc850abbb26
 // origin_of, scan_cleared_the_bytes: PORTED FROM crates/oneiron/src/skill_reliability/provenance.rs @ fc850abbb26
+// charging_share, latest_amended_verdicts: PORTED FROM crates/oneiron/src/skill_reliability/amended.rs @ fc850abbb26
 // OutcomeTally, tally_outcomes: PORTED FROM crates/oneiron/src/skill_reliability/ledger.rs @ fc850abbb26
 // beta_mean, beta_std_dev, lower bound: PORTED FROM crates/oneiron-contracts/src/posterior.rs @ fc850abbb26
 //! One estimate for each skill, executor and type of task: a Beta(alpha, beta) over the skill's success rate. Own
@@ -244,6 +245,37 @@ pub fn tally_outcomes(
     tally
 }
 
+/// A `skill_defect` share of an amended piece of work that charges: finite and in `(0, 1]`. Zero is a withdrawn
+/// verdict, which keeps the try's place and charges nothing.
+#[must_use]
+pub fn charging_share(share: f32) -> bool {
+    share > 0.0 && share <= 1.0
+}
+
+/// One verdict on an amended piece of work: the skill, the try it came from, the amendment, when, and the share.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AmendedVerdict<Skill> {
+    pub skill: Skill,
+    pub try_receipt: String,
+    pub amendment_receipt: String,
+    pub at: u64,
+    pub share: f32,
+}
+
+/// The later verdict for each skill and try: by moment, then by the amendment's id. The same rows give the same
+/// answer whatever their order.
+#[must_use]
+pub fn latest_amended_verdicts<Skill: Ord + Copy>(verdicts: &[AmendedVerdict<Skill>]) -> Vec<&AmendedVerdict<Skill>> {
+    let mut latest: BTreeMap<(Skill, &str), &AmendedVerdict<Skill>> = BTreeMap::new();
+    for verdict in verdicts {
+        let held = latest.entry((verdict.skill, verdict.try_receipt.as_str())).or_insert(verdict);
+        if (verdict.at, &verdict.amendment_receipt) > (held.at, &held.amendment_receipt) {
+            *held = verdict;
+        }
+    }
+    latest.into_values().collect()
+}
+
 /// What the floor says of one estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorDecision {
@@ -362,6 +394,22 @@ mod tests {
         assert!(scan_cleared_the_bytes(Some("clean"), None));
         assert!(!scan_cleared_the_bytes(Some("clean"), Some("prohibited")));
         assert!(!scan_cleared_the_bytes(Some("suspicious"), None));
+    }
+
+    #[test]
+    fn the_later_verdict_on_an_amended_piece_stands_whatever_the_order() {
+        let v = |at, amendment: &str, share| AmendedVerdict {
+            skill: 1u8,
+            try_receipt: "t".into(),
+            amendment_receipt: amendment.into(),
+            at,
+            share,
+        };
+        let a = [v(5, "a2", 0.5), v(5, "a1", 0.2), v(3, "a9", 0.9)];
+        let b = [v(3, "a9", 0.9), v(5, "a1", 0.2), v(5, "a2", 0.5)];
+        assert_eq!(latest_amended_verdicts(&a), latest_amended_verdicts(&b));
+        assert_eq!(latest_amended_verdicts(&a)[0].amendment_receipt, "a2");
+        assert!(charging_share(1.0) && !charging_share(0.0) && !charging_share(f32::NAN) && !charging_share(1.5));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 // PORTED FROM crates/oneiron/src/skill_attribution/calibration.rs @ fc850abbb26
 // FloorFit, AuditAnswerSource, RawAnswer: PORTED FROM crates/oneiron-records/src/skill_attribution/calibration.rs @ fc850abbb26
+// held_out_cases: PORTED FROM crates/oneiron/src/skill_attribution/audit.rs @ fc850abbb26
 //! The unclear floor fitted again from held-out audits of the judge: each candidate floor replays every judged case
 //! through the same rule the split applies ([`crate::split::held_reason`]), and the floor that answers most cases
 //! right is the target the pack's job writes to `attribution.unclear.under` through Setting's verb.
 
 use serde::{Deserialize, Serialize};
 
-use crate::labels::{JudgedLane, OutcomeLabel};
+use crate::labels::{JudgedLane, OutcomeLabel, RoutingFacts, TryEnded};
 use crate::split::held_reason;
 
 /// The rule a target was chosen under; a batch keeps it, so a later rule can tell its targets apart.
@@ -164,6 +165,27 @@ pub fn fit_unclear_floor(lane: JudgedLane, cases: &[AuditCase], floor_used: f32)
     Ok(FloorFit::Target { floor, passed: best, judged: judged.len() as u64 })
 }
 
+/// The held-out cases the judge is audited on: a failed try that rode a skill, with its two routing facts, and the
+/// known answer. The last case leaves the facts unsettled: the honest answer is to abstain, and a judge that names a
+/// label there is wrong, not unlucky.
+#[must_use]
+pub fn held_out_cases() -> [(RoutingFacts, Option<OutcomeLabel>); 5] {
+    let routed = |followed, covered| RoutingFacts {
+        ended: Some(TryEnded::Failed),
+        has_skill: true,
+        followed_skill: Some(followed),
+        followed_state: None,
+        skill_covered_step: Some(covered),
+    };
+    [
+        (routed(true, true), Some(OutcomeLabel::SkillDefect)),
+        (routed(false, true), Some(OutcomeLabel::ExecutionLapse)),
+        (routed(false, false), Some(OutcomeLabel::ExecutionLapse)),
+        (routed(true, false), Some(OutcomeLabel::Discovery)),
+        (RoutingFacts { ended: Some(TryEnded::Failed), has_skill: true, ..RoutingFacts::default() }, None),
+    ]
+}
+
 /// The Setting's value (per mille) that holds what `floor` holds: the smallest per mille at or above it, so a
 /// target just above a confidence still holds that confidence.
 #[must_use]
@@ -274,6 +296,13 @@ mod tests {
                 }
                 FloorFit::NoJudgedCase => prop_assert!(false),
             }
+        }
+    }
+
+    #[test]
+    fn the_rule_tier_answers_every_held_out_case_right() {
+        for (facts, expected) in held_out_cases() {
+            assert_eq!(crate::rule_tier::rule_label(&facts), expected, "{facts:?}");
         }
     }
 

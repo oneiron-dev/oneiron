@@ -1,4 +1,5 @@
 // PORTED FROM crates/oneiron/src/edit_distance/attribution/taxonomy.rs @ fc850abbb26
+// usable_executor: PORTED FROM crates/oneiron/src/edit_distance/attribution/origin.rs @ fc850abbb26
 //! An amended piece of work, routed: why the person amended settles the label of every region, or sends the work to
 //! the judge, or holds it as unclear. A failed try is wrong by construction; an amendment rode an approval, so
 //! wrongness is a question.
@@ -10,6 +11,20 @@ use crate::split::{SplitRefusal, settled_split, split_from_answers};
 
 /// The executor key of a judgment whose drafting executor is not known. Never the model serving now (FIX 9812).
 pub const UNKNOWN_EXECUTOR: &str = "unknown";
+
+/// The longest executor stamp read: the old attempt queue's own bound.
+pub const MAX_EXECUTOR_BYTES: usize = 256;
+
+/// `stamp` as an executor identity at revision (`id@revision`, both parts present, no control character, at most
+/// [`MAX_EXECUTOR_BYTES`]), or `None` when it does not read as one: the judgment then folds under
+/// [`UNKNOWN_EXECUTOR`], never under the model serving now (FIX 9812).
+#[must_use]
+pub fn usable_executor(stamp: &str) -> Option<&str> {
+    let usable = stamp.len() <= MAX_EXECUTOR_BYTES
+        && !stamp.chars().any(char::is_control)
+        && stamp.rsplit_once('@').is_some_and(|(id, revision)| !id.is_empty() && !revision.is_empty());
+    usable.then_some(stamp)
+}
 
 /// Why the person amended: the one fact the attempt lane never asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -153,5 +168,10 @@ mod tests {
         assert!(drafted_on_judge_model(Some("p/m@1"), Some("p/m@1")));
         assert!(!drafted_on_judge_model(None, None));
         assert!(!drafted_on_judge_model(Some("p/m@1"), Some("p/m@2")));
+        assert_eq!(usable_executor("agent-7@3"), Some("agent-7@3"));
+        assert_eq!(usable_executor("agent-7@"), None);
+        assert_eq!(usable_executor("@3"), None);
+        assert_eq!(usable_executor("agent\n7@3"), None);
+        assert_eq!(usable_executor(&format!("{}@1", "a".repeat(MAX_EXECUTOR_BYTES))), None);
     }
 }
