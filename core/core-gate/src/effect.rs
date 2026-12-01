@@ -118,6 +118,11 @@ pub enum LookUp {
 /// `Failed` when the request surely did not leave; `Unknown` when it left and no answer came.
 /// What a status means is read here, not by the port: for an effect outside by `step.rs`
 /// (`far_sides_word`), and for a read outside by the body that asked.
+///
+/// The port's duty for the destination: it sends to the host the wire request names (`WireRequest::destination`)
+/// and nowhere else. A request that was not in the pack contract's form travels with an EMPTY destination and its
+/// raw bytes as the payload, and was held to no declared request of its pack: a port reads no destination out of
+/// that payload, and answers `Failed` for it.
 pub trait OutsidePort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
     /// What became of the request sent under `act`. A port keeps nothing in memory between a send and its look-up,

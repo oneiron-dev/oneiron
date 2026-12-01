@@ -244,7 +244,7 @@ impl IntentRow {
 pub fn outcome_without_content(outcome: IntentOutcome) -> IntentOutcome {
     match outcome {
         IntentOutcome::Sent { answer } => {
-            let status = core_pack_api::FarAnswer::read(&answer).map(|far| core_pack_api::FarAnswer { status: far.status, body: Vec::new() }.encode());
+            let status = core_pack_api::FarAnswer::read(&answer).map(|far| core_pack_api::FarAnswer { status: far.status, body: Vec::new(), ..Default::default() }.encode());
             IntentOutcome::Sent { answer: status.unwrap_or_default() }
         }
         other => other,

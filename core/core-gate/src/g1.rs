@@ -506,7 +506,9 @@ fn policy_row(gate: &mut Gate, person: core_people::PersonId, class: Name, mode:
 fn fire(gate: &mut Gate, name: &str, job: &Name, t: Times) -> CallAnswer {
     let call = CallId::of(&[name.as_bytes()]);
     let input = ActInput { args: postcard::to_allocvec(&()).expect("a test value encodes"), ..ActInput::default() }.encode();
-    let req = CallReq { call, verb: job.clone(), input, presented: core_people::Presented::OneMachine, for_whom: None, place: home() };
+    // The sweep is a job about nothing: fired where the tick fires it, at the vault's own place, where its row stands.
+    let place = if job == &SWEEP { crate::open::vault_place() } else { home() };
+    let req = CallReq { call, verb: job.clone(), input, presented: core_people::Presented::OneMachine, for_whom: None, place };
     let origin = crate::types::Origin::Job { pack: PACK, job: job.clone(), work: Id::of(Purpose::new("test.gate.g1"), &[name.as_bytes()]) };
     crate::call::run(gate, req, origin, t)
 }
@@ -755,9 +757,9 @@ impl crate::effect::OutsidePort for Wire {
             let wire = crate::effect::WireRequest::read(request).expect("the port is handed a wire request");
             let placed = wire.header.map(|(_, value)| value).unwrap_or_default();
             let body = [&b"you sent "[..], &placed, b" to ", wire.path.as_bytes()].concat();
-            return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body }.encode() };
+            return crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body, ..Default::default() }.encode() };
         }
-        crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec() }.encode() }
+        crate::effect::SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: b"taken".to_vec(), ..Default::default() }.encode() }
     }
     fn look_up(&self, _act: Id, _request: &[u8]) -> crate::effect::LookUp {
         crate::effect::LookUp::CannotTell

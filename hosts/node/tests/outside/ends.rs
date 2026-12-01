@@ -49,7 +49,7 @@ fn an_answer_too_large_in_a_transfer_coding_or_cut_short_is_unknown_and_one_with
     ends_unknown("a body cut short", answer("Content-Length: 10\r\n", b"queued"));
     let (receipts, kept) = ends_as(answer("", b"queued"));
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
-    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })]);
 }
 
 /// The promise "a coded answer is not read": an answer whose head names a content coding is "outcome unknown", as
@@ -61,7 +61,7 @@ fn an_answer_in_a_content_coding_is_unknown_and_identity_is_kept_whole() {
     ends_unknown("two codings, in other letters", answer("content-encoding: identity, br\r\nContent-Length: 6\r\n", b"queued"));
     let (receipts, kept) = ends_as(answer("Content-Encoding: identity\r\nContent-Length: 6\r\n", b"queued"));
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
-    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })]);
 }
 
 /// The door of HTTP's answers with no body, through the host: an answer 204 whose head names a length is whole at
@@ -71,8 +71,8 @@ fn an_answer_in_a_content_coding_is_unknown_and_identity_is_kept_whole() {
 fn an_answer_with_no_body_by_the_rules_of_http_is_kept_whole_and_an_interim_answer_is_passed_over() {
     let (receipts, kept) = ends_as(b"HTTP/1.1 204 -\r\nContent-Length: 10\r\n\r\n".to_vec());
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
-    assert_eq!(kept, [Some(FarAnswer { status: 204, body: Vec::new() })]);
+    assert_eq!(kept, [Some(FarAnswer { status: 204, body: Vec::new(), ..Default::default() })]);
     let (receipts, kept) = ends_as([b"HTTP/1.1 100 Continue\r\n\r\n".as_slice(), &answer("Content-Length: 6\r\n", b"queued")].concat());
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
-    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })]);
 }
