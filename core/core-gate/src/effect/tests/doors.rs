@@ -94,3 +94,27 @@ fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_jour
     assert_eq!(script.sends(), 0, "it is not sent");
     assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { ref word, before_send: true, .. }) if *word == words::REQUEST_CARRIES_LOGIN), "{:?}", intent(&g, key("act", 0)).outcome);
 }
+
+/// Card T12: an operation declares whether the far side can be asked what became of a request, and the intent
+/// freezes that word. An unknown send through an operation that declares no look-up is not looked up, whatever the
+/// port could say: the Owner is asked. Through one that declares it, the port is asked once and its answer recorded.
+#[test]
+fn t12_a_port_is_asked_what_became_of_a_send_only_when_its_operation_declares_a_look_up() {
+    let found = || LookUp::Sent { answer: b"found 42".to_vec() };
+    let through = |look_up: bool| OutsideRequest { look_up: Some(look_up), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
+
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![found()]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[through(false)], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 0), "no look-up is declared: the port is not asked");
+    let waits = intent(&g, key("act", 0));
+    assert!(waits.look_up == Some(false) && waits.outcome.is_none() && waits.ask.is_some(), "nobody can tell: the Owner is asked ({:?}, {:?})", waits.state, waits.outcome);
+
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![found()]);
+    let mut g = gate(&script);
+    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[through(true)], None, &JournalFacts::default(), 100);
+    tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1), "a declared look-up is made once");
+    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { .. })), "and what it found is the outcome");
+}

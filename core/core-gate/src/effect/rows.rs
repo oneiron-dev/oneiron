@@ -202,6 +202,10 @@ pub struct IntentRow {
     pub operation: Option<Name>,
     /// What a send to people was admitted with: compared again before the request leaves.
     pub bound: Option<Bound>,
+    /// Whether the operation declares a look-up (card T12), frozen at the bind: a port is asked what became of an
+    /// unknown send only when it does. `None`: a request of the Gate's own, looked up as before. Last and always
+    /// written, as the two fields above (TRIAL[gate-T12-intent-form]).
+    pub look_up: Option<bool>,
 }
 
 impl IntentRow {

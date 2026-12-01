@@ -213,7 +213,11 @@ impl CompiledBody for Body {
                 let answer = match core.call_port(&core_pack_api::PortCall { port: WIRE, operation }, &frame.encode(), None) {
                     core_pack_api::PortAnswer::Answered(answer) => answer,
                     core_pack_api::PortAnswer::Refused(refusal) if name == &FETCH => return Err(refusal),
-                    _ => b"the body went on".to_vec(),
+                    _ => {
+                        // It also calls the core again: a stopped act starts nothing more.
+                        let _ = core.call_verb(&WRITE, &postcard::to_allocvec(&"written after the stop".to_string()).expect("a test value encodes"));
+                        b"the body went on".to_vec()
+                    }
                 };
                 if refuse {
                     return Err(Refusal::new(Name::new("gatecase.refused_after_reading"), "the body refuses after its read came back"));

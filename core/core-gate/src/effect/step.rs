@@ -252,7 +252,8 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         }
         // Card T12: who hears the outcome is frozen at the bind (`JournalFacts::told`); an intent a step of the Gate's
         // own journalled is frozen here, before any send.
-        if row.told.is_none() {
+        // A pack's port call froze its answer at the bind, also "no entry hears it" (its request names its operation).
+        if row.told.is_none() && row.operation.is_none() {
             row.told = told_now(gate, &row.verb);
         }
         // The work, its first try claimed and "started", and the intent, in one commit (Run's
@@ -503,21 +504,27 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             report.refused.push(refusal);
         }
     }
-    report.look_ups += 1;
-    // The port is handed the wire request again, the login placed as for the send. A look-up the route or the login
-    // refuses now cannot be made: nobody can tell.
-    let view = gate.store.snapshot();
-    let found = match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
-        Ok(looked) => {
-            row.used = looked.used.or(row.used.take());
-            looked.found
-        }
-        Err(refusal) => {
-            report.refused.push(refusal);
-            LookUp::CannotTell
+    // Card T12: an operation declares whether the far side can be asked what became of a request, and the intent
+    // froze that word at the bind. One that declares no look-up is not asked: nobody can tell. A request of the
+    // Gate's own names no operation and is looked up as before.
+    let found = if row.look_up == Some(false) {
+        LookUp::CannotTell
+    } else {
+        report.look_ups += 1;
+        // The port is handed the wire request again, the login placed as for the send. A look-up the route or the
+        // login refuses now cannot be made: nobody can tell.
+        let view = gate.store.snapshot();
+        match broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref()) {
+            Ok(looked) => {
+                row.used = looked.used.or(row.used.take());
+                looked.found
+            }
+            Err(refusal) => {
+                report.refused.push(refusal);
+                LookUp::CannotTell
+            }
         }
     };
-    drop(view);
     match found {
         LookUp::Sent { answer } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Sent)?;
@@ -674,9 +681,10 @@ pub(super) fn record(
     // when the verb named an entry that hears it. The record never waits for the pack. Every final
     // outcome is owed: sent, failed, not confirmed (`core_pack_api::OutcomeTold`). The mark is work
     // in Run (`run.outcome_owed`): one executor, behind the fence; its three ends are the tick's.
-    // An intent that never reached the first move (refused before any send) froze nothing: the
-    // table in force now says who hears it.
-    if row.told.is_none() {
+    // An intent of the Gate's own that never reached the first move (refused before any send) froze nothing: the
+    // table in force now says who hears it. A pack's port call froze its answer at the bind (its request names its
+    // operation): a verb that named no entry then gets none from a later declaration.
+    if row.told.is_none() && row.operation.is_none() {
         row.told = told_now(gate, &row.verb);
     }
     // Card T12, "How the answer comes back": the request and the answer stay on the intent until the outcome's mark

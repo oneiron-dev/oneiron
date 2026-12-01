@@ -127,6 +127,9 @@ fn t12_an_operation_the_verb_did_not_declare_is_stopped_with_a_word_that_names_t
     assert_eq!(wire.sends(), 0, "nothing left");
     let view = gate.store.snapshot();
     assert!(reads_left_of(&view, &call_id("peek")).is_empty() && view.get(&mark_key("fetched")).is_none(), "and nothing of the act is applied, though its body went on");
+    // The body called the core again after the refusal (a verb of its own): that call answered the stored refusal
+    // and started no act.
+    assert!(!receipts(&gate).iter().any(|r| r.outer == Some(call_id("peek"))), "after the stop no call of the core by that body starts anything");
 }
 
 /// The bound envelope (`core_pack_api::BoundEnvelope`): a send to people is admitted with the outgoing row at one

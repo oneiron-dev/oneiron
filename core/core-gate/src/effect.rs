@@ -75,12 +75,14 @@ pub struct OutsideRequest {
     pub safe_to_repeat: Option<bool>,
     /// The envelope a send to people was admitted with.
     pub bound: Option<core_pack_api::BoundEnvelope>,
+    /// The operation declares a look-up (`PortOperation::look_up`); `None`: a request a step of the Gate's own made.
+    pub look_up: Option<bool>,
 }
 
 impl OutsideRequest {
     /// A request of no declared operation, bound to no envelope.
     pub fn new(port: Name, request: Vec<u8>) -> OutsideRequest {
-        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None }
+        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None }
     }
 }
 
@@ -306,6 +308,7 @@ pub(crate) fn journal_with(
             told: facts.told.clone(),
             operation: request.operation.clone(),
             bound: request.bound.as_ref().map(Bound::of),
+            look_up: request.look_up,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
