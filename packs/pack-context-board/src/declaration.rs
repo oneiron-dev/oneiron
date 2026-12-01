@@ -1,0 +1,71 @@
+//! The declaration of the context board: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{PACK, effects, keys, kinds, port, verbs, words};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
+use std::collections::BTreeMap;
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's total cap of a frame, in tokens.
+pub const BUDGET_TOTAL_TOKENS: i64 = 1200;
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(kinds::FRAME, kinds::FRAME, Shape::Table), KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table), KindDecl::new(kinds::PIN, kinds::PIN, Shape::Table)];
+    d.effects = [effects::FRAME_ROWS, effects::LAYOUT_ROWS, effects::PIN_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.ports_offered = vec![PortDecl::new(port::SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).with(PortOperation::new(port::FILL, Reach::Inside, form::SECTION_REQUEST, form::SECTION_ANSWER))];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.words.receipt_words = vec![words::NONE];
+    d.words.error_words = words::ERRORS.to_vec();
+    // A member holds every verb but the fold, which only the pack that folds the log calls under its own Grant.
+    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: d.verbs.iter().map(|verb| verb.name.clone()).filter(|name| name != &verbs::FRAME_FOLD).collect() }];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let frame_rows = [effects::FRAME_ROWS];
+    let pin_rows = [effects::PIN_ROWS];
+    // A build answers the frame's text: content, so its answer is not kept; a repeat reads the kept frame row.
+    let mut build = VerbDecl::write(verbs::FRAME_BUILD, form::BUILD_ARGS, form::FRAME, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FRAME_DROP }, &frame_rows).calling(port::SECTION, port::FILL);
+    build.answer_not_kept = true;
+    vec![
+        build,
+        VerbDecl::read(verbs::FRAME_PEEK, form::BUILD_ARGS, form::FRAME).calling(port::SECTION, port::FILL),
+        VerbDecl::read(verbs::FRAME_READ, form::FRAME_REF, form::FRAME),
+        VerbDecl::write(verbs::FRAME_FOLD, form::FOLD_ARGS, form::FOLDED, classes::REVERSIBLE_WORK, Undo::OneWay, &frame_rows),
+        VerbDecl::write(verbs::FRAME_DROP, form::FRAME_REF, form::DROPPED, classes::REVERSIBLE_WORK, Undo::OneWay, &frame_rows),
+        VerbDecl::read(verbs::EXPAND, form::EXPAND_ARGS, form::EXPANDED),
+        VerbDecl::write(verbs::LAYOUT_SET, form::LAYOUT_EDITS, form::LAYOUT_STAGED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::LAYOUT_SET }, &[effects::LAYOUT_ROWS]),
+        VerbDecl::write(verbs::PIN_PUT, form::PIN_ARGS, form::PINNED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::PIN_DROP }, &pin_rows),
+        VerbDecl::write(verbs::PIN_DROP, form::PIN_REF, form::PINNED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::PIN_PUT }, &pin_rows),
+    ]
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    let people_places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
+    let map = |pairs: &[(&str, i64)]| Value::Map(pairs.iter().map(|(key, value)| ((*key).to_owned(), Value::Int(*value))).collect::<BTreeMap<_, _>>());
+    let none = || Value::Map(BTreeMap::new());
+    let order = Value::List(crate::frame::COLLAPSE_ORDER.iter().map(|rank| Value::Text(rank.as_str().to_owned())).collect());
+    vec![
+        KeyDecl::new(keys::BUDGET_TOTAL, Value::Int(BUDGET_TOTAL_TOKENS), Value::Int(BUDGET_TOTAL_TOKENS), CompareRule::SmallerIsStricter).at(&people_places),
+        KeyDecl::new(keys::BUDGET_SECTION, none(), none(), CompareRule::NotComparable).at(&people_places),
+        KeyDecl::new(keys::ROWS_SECTION, map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), CompareRule::NotComparable).at(&people_places),
+        KeyDecl::new(keys::COLLAPSE_ORDER, order.clone(), order, CompareRule::NotComparable),
+        KeyDecl::new(keys::LAYOUT_DEFAULT, none(), none(), CompareRule::NotComparable),
+        KeyDecl::new(keys::LAYOUT_OVERRIDE, none(), none(), CompareRule::NotComparable),
+        KeyDecl::new(keys::RECALL_PUSH_FLOOR, none(), none(), CompareRule::NotComparable),
+        // RISKY: outside text steering an agent. True is the stricter value.
+        KeyDecl::new(keys::OUTSIDE_TEXT_FENCED_AS_DATA, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+    ]
+}

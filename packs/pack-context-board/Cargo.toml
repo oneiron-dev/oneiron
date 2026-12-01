@@ -1,0 +1,19 @@
+[package]
+name = "pack-context-board"
+description = "The context board: what an agent sees of the vault's present state before a model call, and the kept frame."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
