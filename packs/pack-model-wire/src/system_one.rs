@@ -114,18 +114,102 @@ pub fn read_request(tag_request: &str) -> WireResult<PackRequest> {
     Ok(PackRequest { questions, state: value.get("state").cloned().unwrap_or(Value::Null), images })
 }
 
-/// Old `build_question`: the wire's kind and criteria of one question. NOT kept: the criteria triple of a yes/no
-/// question and the rubric after a non-yes/no question's instructions (FIX 2181), read from the state by the old
-/// `QuestionCriteria` (a line for the lead).
-fn build_question(text: &str, contract: &Contract, score_levels: &[String]) -> Value {
+/// Old `MAX_CRITERION_BYTES` of `oneiron-verb-wire/src/llm/decision/questions/criteria.rs`.
+const CRITERION_MAX_BYTES: usize = 512;
+
+/// The criteria triple a call's state carries as `criteria` (old `QuestionCriteria` of
+/// `oneiron/src/llm/decision/questions/criteria.rs`): every line a yes needs, any line that makes a no, and the lines
+/// that are never a reason to say no. Their count is no refusal (FIX 9915).
+struct Criteria {
+    yes_if_all: Vec<String>,
+    no_if_any: Vec<String>,
+    not_a_reason_to_say_no: Vec<String>,
+}
+
+impl Criteria {
+    /// Old `from_state`: a `criteria` that is not a valid nonempty triple (unknown keys, a blank line, a line past
+    /// [`CRITERION_MAX_BYTES`], a NUL) is the caller's own state, no rubric.
+    fn from_state(state: &Value) -> Option<Criteria> {
+        let criteria = state.get("criteria")?.as_object()?;
+        if criteria.keys().any(|key| !["yes_if_all", "no_if_any", "not_a_reason_to_say_no"].contains(&key.as_str())) {
+            return None;
+        }
+        let list = |key: &str| -> Option<Vec<String>> {
+            match criteria.get(key) {
+                None => Some(Vec::new()),
+                Some(lines) => lines.as_array()?.iter().map(|line| line.as_str().map(str::to_owned)).collect(),
+            }
+        };
+        let criteria = Criteria { yes_if_all: list("yes_if_all")?, no_if_any: list("no_if_any")?, not_a_reason_to_say_no: list("not_a_reason_to_say_no")? };
+        let mut lines = criteria.yes_if_all.iter().chain(&criteria.no_if_any).chain(&criteria.not_a_reason_to_say_no).peekable();
+        lines.peek()?;
+        let valid = lines.all(|line| !line.trim().is_empty() && line.len() <= CRITERION_MAX_BYTES && !line.contains('\0'));
+        valid.then_some(criteria)
+    }
+
+    /// Old `describe`, under `yes_means` and `no_means`.
+    fn describe(&self, needs: &str, vetoes: &str) -> String {
+        let mut parts = Vec::with_capacity(3);
+        if !self.yes_if_all.is_empty() {
+            parts.push(format!("{needs}{}.", self.yes_if_all.join("; ")));
+        }
+        if !self.no_if_any.is_empty() {
+            parts.push(format!("{vetoes}{}.", self.no_if_any.join("; ")));
+        }
+        if !self.not_a_reason_to_say_no.is_empty() {
+            parts.push(format!("Never a no on its own: {}.", self.not_a_reason_to_say_no.join("; ")));
+        }
+        parts.join(" ")
+    }
+
+    /// Old `rubric_for`: the triple worded for a contract's own form (FIX 2181).
+    fn rubric_for(&self, contract: &Contract) -> String {
+        let [needs, vetoes, never] = match contract {
+            Contract::Noul => ["Yes only if all of these hold:", "No if any of these holds:", "Not a reason to say no:"],
+            Contract::Choice(_) => [
+                "Choose an option only if all of these hold for it:",
+                "Never choose an option for which any of these holds:",
+                "Not a reason to pass over an option:",
+            ],
+            Contract::Score { .. } => ["Score high only if all of these hold:", "Score low if any of these holds:", "Not a reason to score lower:"],
+            Contract::Box | Contract::Point => [
+                "The target is only where all of these hold:",
+                "It is not the target where any of these holds:",
+                "Not a reason to call the target absent:",
+            ],
+        };
+        let mut rubric = String::from("Criteria:");
+        for (head, lines) in [(needs, &self.yes_if_all), (vetoes, &self.no_if_any), (never, &self.not_a_reason_to_say_no)] {
+            if lines.is_empty() {
+                continue;
+            }
+            rubric.push('\n');
+            rubric.push_str(head);
+            for line in lines {
+                rubric.push_str("\n- ");
+                rubric.push_str(line);
+            }
+        }
+        rubric
+    }
+}
+
+/// Old `build_question`: the wire's kind and criteria of one question. A yes/no question's criteria say what a yes
+/// and a no mean; any other reads them as the rubric of its own form after its instructions (FIX 2181).
+fn build_question(text: &str, contract: &Contract, score_levels: &[String], state: &Value) -> Value {
+    let triple = Criteria::from_state(state);
     let (kind, criteria) = match contract {
-        Contract::Noul => ("noul", None),
+        Contract::Noul => ("noul", triple.as_ref().map(|c| json!({ "true": c.describe("Every one of these holds: ", "None of these holds: "), "false": c.describe("One of these fails: ", "One of these holds: ") }))),
         Contract::Choice(options) => ("choice", Some(Value::Object(options.iter().map(|o| (o.clone(), Value::Null)).collect()))),
         Contract::Score { .. } => ("score", Some(json!(score_levels))),
         // The wire has no point: a Point asks for a box, read as its centre.
         Contract::Box | Contract::Point => ("box", None),
     };
-    let mut question = json!({ "type": kind, "instructions": text });
+    let instructions = match triple.filter(|_| *contract != Contract::Noul) {
+        Some(criteria) => format!("{text}\n\n{}", criteria.rubric_for(contract)),
+        None => text.to_owned(),
+    };
+    let mut question = json!({ "type": kind, "instructions": instructions });
     if let Some(criteria) = criteria {
         question["criteria"] = criteria;
     }
@@ -134,8 +218,8 @@ fn build_question(text: &str, contract: &Contract, score_levels: &[String]) -> V
 
 /// Old `pack.rs` sealing and `build_question`: one native request. `image_edge_max` is the Setting
 /// `wire_system_one.image_edge_max` (old `MAX_IMAGE_EDGE`). NOT kept: the fitting of each image to it (the old
-/// downscale needs an image codec this crate does not name), the model pin `<model>-<version>` and the native
-/// budget (no input in the signature).
+/// downscale needs an image codec this crate does not name), the model pin `<model>-<version>` and its check on the
+/// reply, the native budget, and an image's name in the state (no input in the signature).
 pub fn build_request(request: &PackRequest, image_edge_max: u32) -> WireResult<WireRequest> {
     let _ = image_edge_max;
     // Old `validate_pack_context`: the shared state is one object.
@@ -145,7 +229,7 @@ pub fn build_request(request: &PackRequest, image_edge_max: u32) -> WireResult<W
     let mut questions = Map::new();
     for (index, row) in request.questions.iter().enumerate() {
         if let Some((text, contract)) = contract_of(row) {
-            questions.insert(format!("q{index}"), build_question(text, &contract, &row.score_levels));
+            questions.insert(format!("q{index}"), build_question(text, &contract, &row.score_levels, &request.state));
         }
     }
     if questions.is_empty() {
@@ -363,6 +447,22 @@ mod tests {
         let inverted = json!({ "type": "box", "box": { "top": 0.5, "bottom": 0.4, "left": 0.1, "right": 0.3 }, "confidence": 0.6 });
         assert!(parse_prediction(&inverted, &Contract::Box, &[]).is_none());
         assert_eq!(parse_prediction(&json!({ "type": "box", "box": null, "confidence": 0.2 }), &Contract::Box, &[]).unwrap().0["box"], Value::Null);
+    }
+
+    #[test]
+    fn criteria_say_what_a_yes_means_and_are_the_rubric_of_any_other_form_fix_2181() {
+        let state = json!({ "criteria": { "yes_if_all": ["it is red"], "no_if_any": ["it is broken"] } });
+        let noul = build_question("Is it?", &Contract::Noul, &[], &state);
+        assert_eq!(noul["criteria"]["true"], "Every one of these holds: it is red. None of these holds: it is broken.");
+        assert_eq!(noul["instructions"], "Is it?");
+        let score = build_question("How red?", &Contract::Score { min: 0.0, max: 1.0 }, &["low".into(), "high".into()], &state);
+        assert_eq!(score["instructions"], "How red?\n\nCriteria:\nScore high only if all of these hold:\n- it is red\nScore low if any of these holds:\n- it is broken");
+        // Not a valid triple: the caller's own state, no rubric.
+        for bad in [json!({ "criteria": { "yes_if_all": [" "] } }), json!({ "criteria": { "other": ["x"] } }), json!({ "criteria": {} })] {
+            assert_eq!(build_question("Q", &Contract::Box, &[], &bad)["instructions"], "Q");
+        }
+        let many = json!({ "criteria": { "yes_if_all": vec!["x"; 500] } });
+        assert!(build_question("Q", &Contract::Noul, &[], &many)["criteria"]["true"].is_string());
     }
 
     #[test]
