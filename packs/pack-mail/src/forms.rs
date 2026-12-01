@@ -370,6 +370,8 @@ pub struct ImportOutput {
     pub already_here: u32,
     /// The messages larger than the Setting `mail.import.bounds` lets in (its entry `message`): not landed.
     pub too_large: u32,
+    /// The messages of the stretch that do not read as mail: not landed.
+    pub unreadable: u32,
     /// Where the next stretch starts.
     pub next: u64,
 }
