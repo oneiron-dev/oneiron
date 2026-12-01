@@ -38,7 +38,7 @@ an erase reaches everything with the body switched off
 | Piece | Old lines | New lines |
 | --- | --- | --- |
 | PORT resolving a span and binding its covers (`request.rs`, `request/`, `word_sources.rs`, `derivation.rs`, `purpose.rs`) | 2,404 | `body/records.rs` 154, `body/request.rs` 69 |
-| PORT an arc (`arc*.rs`) | 923 | inside `body/records.rs` (session_summaries, 25) |
+| PORT an arc (`arc*.rs`) | 923 | inside `body/records.rs` (session_summaries 25, a period's arcs 18) |
 | PORT a session, notes, a self-model | 469 | inside `body/records.rs` (turns, notes); the self-model NOT DONE |
 | PORT the status (`status.rs`, `status/arc_status.rs`) | 216 | `body/reads.rs` 65 (with read and covers) |
 | PORT the composing (`scope_summary_attempt.rs` and its 22 files) | 5,837 | `compose.rs` 127, `body/compose_work.rs` 127, `model_forms.rs` 181 |
@@ -56,7 +56,9 @@ an erase reaches everything with the body switched off
   words stayed in a row of `gate.call` after an erase of a cover (found by the scan of sentence 6).
 - The brief's loss "money leaving" on `summary.request` and `summary.compose` is not declared: the core refuses a money
   loss with no quote and no payer at the install (`pack.money_without_quote`). Money leaves only in model-routing's verb.
-- NOT DONE: spans of a branch and of a period (refused `summary.span_unknown`, "this build reads no branch yet"); the
+- A period reads the standing arcs of its purpose last written in it (`a_period_reads_the_standing_arcs_written_in_it_and_nothing_else`).
+- NOT DONE: the span of a branch (refused `summary.span_unknown`, "this build reads no branch yet": `talk`'s read of a
+  branch has no form yet); the
   self-model summary; a span larger than one call read in pages and merged with no model (`summary.page_share` is
   declared and not read: the writer's window is model-routing's row and no verb of it gives it); the per-line
   citations are checked and not stored; the writer's own keep line is read and not stored; the vector index.

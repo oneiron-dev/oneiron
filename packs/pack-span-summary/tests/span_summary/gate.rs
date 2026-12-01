@@ -341,3 +341,36 @@ fn a_member_with_the_power_in_another_place_is_not_given_a_summary_of_this_place
     let refusal = refused(vault.call_as(&carol.key, verbs::READ, &SummaryNamed { summary }, home()));
     assert_ne!(refusal.word, pack_span_summary::words::NO_SUCH_SUMMARY, "at this place Carol holds no power: refused before the body runs ({})", refusal.word);
 }
+
+/// A period is read from the standing arcs written in it, and from nothing else (the level below, `summary.level`).
+#[test]
+fn a_period_reads_the_standing_arcs_written_in_it_and_nothing_else() {
+    use core_pack_api::rows::scope::Moment;
+    let (mut vault, _) = vault(true);
+    let (a, b) = (session("period a"), session("period b"));
+    post(&mut vault, a, "Wednesday: the ferry ran late.");
+    post(&mut vault, b, "Thursday: the ferry ran early.");
+    let empty = request(Span::Period { from: Moment(0), until: Moment(u64::MAX) });
+    assert_eq!(refused(vault.owner_answer(verbs::REQUEST, &empty, home())).word, pack_span_summary::words::SPAN_UNKNOWN, "no arc stands: nothing to read");
+    for s in [a, b] {
+        let answer = vault.owner_answer(verbs::REQUEST, &request(Span::Session { session: s }), home());
+        vault.done_or_confirmed(answer, &verbs::REQUEST);
+    }
+    let answer = vault.owner_answer(verbs::REQUEST, &request(Span::Arc { sessions: vec![a, b] }), home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let before_any = request(Span::Period { from: Moment(0), until: Moment(1) });
+    assert_eq!(refused(vault.owner_answer(verbs::REQUEST, &before_any, home())).word, pack_span_summary::words::SPAN_UNKNOWN, "no arc was written in that period");
+    let answer = vault.owner_answer(verbs::REQUEST, &empty, home());
+    vault.done_or_confirmed(answer, &verbs::REQUEST);
+    let found = summaries(&mut vault);
+    assert_eq!(found.len(), 4, "two session summaries, the arc and the period");
+    let period = found.iter().copied().find(|id| {
+        let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary: *id }, home());
+        covers.covers.len() == 1 && covers.covers[0].key.table == TABLE_ENTITY
+    });
+    let period = period.expect("the period covers one summary: the arc");
+    let covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary: period }, home());
+    let arc = Id::from_stored(&covers.covers[0].key.key).expect("an entity's key");
+    let arc_covers: CoversShown = vault.owner(verbs::COVERS, &SummaryNamed { summary: arc }, home());
+    assert_eq!(arc_covers.covers.len(), 2, "the period's one cover is the arc of the two sessions");
+}

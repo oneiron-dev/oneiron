@@ -2,17 +2,18 @@
 //! `scope_summary/request.rs` (the covers bound by code, lines 141 to 159 and 405 to 439), `word_sources.rs`,
 //! `session.rs`, `arc_sources.rs` and `doors/note_versions.rs`: the covers are exactly the records whose words were
 //! read; a record with no text, or an earlier summary's reply, is neither read nor covered; an arc reads the
-//! summaries of its sessions and never its own earlier text, and does not land in part.
+//! summaries of its sessions and never its own earlier text, and does not land in part; a period reads arcs.
 
-use super::{At, Standing};
+use super::{At, F_PURPOSE, Standing};
 use crate::calls;
 use crate::declaration::level_default;
-use crate::forms::{Span, SpanKind};
-use crate::{keys, words};
+use crate::forms::{Span, SpanKind, State};
+use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, RecordBody, TABLE_ENTITY};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::InnerCall;
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,8 @@ impl At<'_> {
             Span::Session { session } => self.turns(*session)?,
             Span::Arc { sessions } => self.session_summaries(sessions, purpose)?,
             Span::Notes { notes } => self.notes(notes)?,
-            Span::Branch { .. } | Span::Period { .. } => return Err(span_unknown(format!("this build reads no {} yet", span.kind().word()))),
+            Span::Period { from, until } => self.arcs_between(*from, *until, purpose)?,
+            Span::Branch { .. } => return Err(span_unknown(format!("this build reads no {} yet", span.kind().word()))),
         };
         if read.is_empty() {
             return Err(span_unknown("the span names no record with text that this reader may read"));
@@ -130,6 +132,25 @@ impl At<'_> {
                 continue;
             }
             read.push(Read { key, version: row.version(), text });
+        }
+        Ok(read)
+    }
+
+    /// A period: the standing arcs of this purpose at the call's place whose summary was last written at or after
+    /// `from` and before `until`, in the order of their keys; never a period's own text.
+    fn arcs_between(&self, from: Moment, until: Moment, purpose: &str) -> Result<Vec<Read>, Refusal> {
+        let filter = Filter { kinds: vec![kinds::SPAN], inside: Some(self.cx.place), ..Filter::default() };
+        let mut read = Vec::new();
+        for seen in self.memory().read_rows(self.view, &TABLE_ENTITY, &filter, RECORDS_CEILING) {
+            let Some(id) = Id::from_stored(&seen.key.key).map(EntityId) else { continue };
+            let Some(standing) = self.standing(id) else { continue };
+            let landed = matches!(standing.state(), Some(State::Landed | State::Unchanged));
+            let when = seen.row.stamp.when;
+            if !landed || !matches!(standing.span(), Some(Span::Arc { .. })) || standing.field(F_PURPOSE) != purpose || when < from || when >= until {
+                continue;
+            }
+            let Some(text) = self.document(id).filter(|t| !t.trim().is_empty()) else { continue };
+            read.push(Read { key: seen.key, version: seen.row.version(), text });
         }
         Ok(read)
     }
