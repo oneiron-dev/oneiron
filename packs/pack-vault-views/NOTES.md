@@ -103,8 +103,11 @@ content: VIEWS-N1, what is left of it). A delete of an item alone leaves the mar
   the core's Run, and the Gate's view gives a pack's act only rows of Memory, of its own tables, and of ANOTHER
   PACK's plain table read by anyone in the place; a row the pack's own act may not read is not told. A hearer of the
   core's kind of a try would never be told, and could read neither the try's end nor its place (VIEWS-N4). No pack
-  of this build declares a kind for a run's end. So no hearing is declared (no code would end in it). Not tried:
-  what the install answers to a declaration that lists that kind.
+  of this build declares a kind for a run's end. So no hearing is declared (no code would end in it). Tried once, in
+  a probe that is not kept: the install ACCEPTS a declaration that lists the core's kind of a try in `hears` with the
+  job and the entry that hear (its tick runs the pack's test and the first hearing, and refuses nothing); with one
+  try stored, the entry was called 0 times and told 0 changes over six more ticks. The probe made no try AFTER the
+  install, so "never told" rests on the two rules of the core named above, not on the probe.
 - The key `views.section.reader_rows`: out of the declaration; it belongs to "who read a sealed row" (VIEWS-N2). A
   key no code reads is a promise not kept. (`views.scan_window` and `views.section.reason_bytes` are declared and
   read now.)
