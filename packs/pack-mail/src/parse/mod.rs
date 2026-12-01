@@ -137,13 +137,14 @@ pub fn reply_recipients(message: &ParsedMessage, own: &[String], to_all: bool) -
 
 /// The RFC 5322 bytes of one draft revision. Refused with the reason when a header would carry a line break, a
 /// subject or body is too long, an address is not one bare address or is named twice, or no To is named.
-pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, &'static str> {
+pub fn draft_bytes(draft: &DraftToRender<'_>) -> Result<Vec<u8>, String> {
     draft_bytes_within(draft, &SendBounds::DEFAULT)
 }
 
 /// The RFC 5322 bytes of one draft revision, its subject, body and references no larger than `bounds`.
-pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, &'static str> {
-    send::render(draft, bounds)
+/// The three entries that render a draft refuse with one type: the reason as text.
+pub fn draft_bytes_within(draft: &DraftToRender<'_>, bounds: &SendBounds) -> Result<Vec<u8>, String> {
+    send::render(draft, bounds).map_err(str::to_owned)
 }
 
 /// The RFC 5322 bytes of one draft revision with an HTML alternative beside its text (`multipart/alternative`, the
