@@ -139,21 +139,18 @@ fn role_presets() -> Vec<RolePreset> {
     vec![RolePreset { role: MEMBER, powers: vec![verbs::FETCH, verbs::SEARCH, verbs::KEEP, verbs::CRAWL, verbs::SOURCE_DESCRIBE] }]
 }
 
-/// The table of outside requests (D10): each provider's request, of the class pay with the provider's key. The
-/// plain read of a page goes to any host and has no row: the core has no row "any host, read" yet (need G26).
+/// The table of outside requests (D10): each provider's search, of the class pay with the provider's key. The
+/// providers' page calls (Tavily `/extract`, Exa `/contents`, context.dev `/v1/web/scrape`, Tinyfish's fetch, Octen
+/// `/extract`) are not declared: no code of this build sends them (a page is read by the ladder). The plain read of
+/// a page goes to any host and has no row: the core has no row "any host, read" yet (need G26).
 pub fn requests() -> Vec<RequestShape> {
     let pay = |host: &str, method: &str, path: &str| RequestShape { host: host.into(), method: method.into(), path: path.into(), class: RequestClass::Pay };
     vec![
         pay("api.tavily.com", "POST", "/search"),
-        pay("api.tavily.com", "POST", "/extract"),
         pay("api.exa.ai", "POST", "/search"),
-        pay("api.exa.ai", "POST", "/contents"),
         pay("api.search.brave.com", "GET", "/res/v1/web/search"),
         pay("api.context.dev", "POST", "/v1/web/search"),
-        pay("api.context.dev", "POST", "/v1/web/scrape"),
         pay("api.search.tinyfish.ai", "GET", "/"),
-        pay("api.fetch.tinyfish.ai", "POST", "/"),
         pay("api.octen.ai", "POST", "/search"),
-        pay("api.octen.ai", "POST", "/extract"),
     ]
 }
