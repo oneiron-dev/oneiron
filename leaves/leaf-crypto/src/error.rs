@@ -180,6 +180,10 @@ pub enum Error {
     /// The algorithm id is not in the catalogue.
     #[error("unknown algorithm id {0:#06x}")]
     UnknownAlgorithm(u16),
+    /// A part was handed in under the id of a row of the catalogue and is not that
+    /// row: a known id always runs the catalogue's own code.
+    #[error("the part handed in under algorithm id {0:#06x} is not the catalogue's row")]
+    PartNotTheRow(u16),
     /// A capsule's list has no part or more parts than a list may have.
     #[error("a capsule's list has {count} parts, allowed 1..={max}")]
     PartCount { count: usize, max: usize },
@@ -199,6 +203,10 @@ pub enum Error {
         expected: CapsuleClass,
         found: CapsuleClass,
     },
+    /// A capsule in the list form was read with no class, to be looked at: it opens
+    /// nothing. To open it, read the bytes with `Envelope::parse_as_class`.
+    #[error("a capsule's list read with no class is for inspection alone and opens nothing")]
+    ReadForInspection,
     /// The class byte of a capsule in the list form is not registered.
     #[error("unknown capsule class {0}")]
     UnknownClass(u8),

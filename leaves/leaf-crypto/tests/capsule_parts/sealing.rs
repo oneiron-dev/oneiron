@@ -2,11 +2,11 @@
 //! 4): one loop over the list and one combine. The combine's own inputs are proven
 //! beside it (`src/envelope/parts/tests.rs`); here the two doors run whole.
 
-use std::time::Instant;
-
 use leaf_crypto::{PartKey, PartRecipient};
 
 use super::*;
+
+mod doors;
 
 const PAYLOAD: &[u8] = b"a 256-bit data key would go here";
 
@@ -446,41 +446,6 @@ fn a_list_is_refused_before_any_step_runs() {
     assert_eq!(ran(), 0, "no step ran for a refused seal");
 }
 
-/// A shared-secret part whose secret the test chooses: both ends hold the 32 bytes.
-/// A fixture for the pairing secret, which is not built.
-struct Paired([u8; 32]);
-
-impl PartProvider for Paired {
-    fn sizes(&self) -> PartSizes {
-        SHARED_SECRET_SIZES
-    }
-    fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
-        Ok(PartKeyPair {
-            public_key: Vec::new(),
-            secret_key: PartSecret::from_slice(&self.0),
-        })
-    }
-    fn encapsulate(&self, _: &[u8], draw: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
-        let mut encapsulation = vec![0u8; 32];
-        draw(&mut encapsulation)?;
-        let shared_secret = MegabytePart::secret(&self.0, &encapsulation);
-        Ok(PartEncapsulation {
-            encapsulation,
-            shared_secret,
-        })
-    }
-    fn decapsulate(
-        &self,
-        secret_key: &[u8],
-        encapsulation: &[u8],
-    ) -> leaf_crypto::Result<PartSecret> {
-        Ok(MegabytePart::secret(secret_key, encapsulation))
-    }
-    fn self_test(&self) -> leaf_crypto::Result<()> {
-        Ok(())
-    }
-}
-
 /// The promise: a shared-secret part, handed in by the test as a value, changes the
 /// capsule's key when its secret changes and nothing else does. Two capsules sealed
 /// from the same draws to the same public keys, whose shared secrets differ in one
@@ -491,7 +456,7 @@ fn a_shared_secret_part_changes_the_capsules_key_when_its_secret_changes() {
     let class = CapsuleClass::BetweenYourMachines;
     let mut other_secret = [0x33u8; 32];
     other_secret[31] ^= 0x01;
-    let (one, other) = (Paired([0x33; 32]), Paired(other_secret));
+    let (one, other) = (SharedSecretPart([0x33; 32]), SharedSecretPart(other_secret));
     let (one, other) = (
         Algorithm::new(SharedSecretPart::FACTS, &one),
         Algorithm::new(SharedSecretPart::FACTS, &other),
@@ -581,70 +546,6 @@ fn the_pairs_key_and_a_lists_keys_do_not_stand_in_for_each_other() {
     );
 }
 
-/// The cost of one seal and one open under each list of the drill, for the report: a
-/// plain loop, printed. Not a test of anything.
-#[test]
-#[ignore = "a measurement, run by hand: cargo test -p leaf-crypto --release --test capsule_parts -- --ignored --nocapture the_cost"]
-fn the_cost_of_one_seal_and_one_open_per_list() {
-    const RUNS: u32 = 50;
-    let class = CapsuleClass::KeptForYears;
-    let pair_key = hybrid();
-    let mut policy = list_policy();
-    let both = [SuiteId::KEM_X25519_MLKEM1024_V1, SuiteId::KEM_PART_LIST_V1];
-    policy.kem_suites = &both;
-    let pair = || SealKey::Hybrid {
-        recipient: pair_key.public_key(),
-        kem_suite: SuiteId::KEM_X25519_MLKEM1024_V1,
-    };
-    let mut rng = fixed(b"cost");
-    let timed =
-        |name: &str, seal_one: &mut dyn FnMut() -> Envelope, open_one: &dyn Fn(&Envelope)| {
-            let envelope = seal_one();
-            let start = Instant::now();
-            for _ in 0..RUNS {
-                std::hint::black_box(seal_one());
-            }
-            let sealing = start.elapsed() / RUNS;
-            let start = Instant::now();
-            for _ in 0..RUNS {
-                open_one(&envelope);
-            }
-            let opening = start.elapsed() / RUNS;
-            println!(
-                "{name:>22}: seal {:.6} s, open {:.6} s, envelope {} bytes",
-                sealing.as_secs_f64(),
-                opening.as_secs_f64(),
-                envelope.len()
-            );
-        };
-    timed(
-        "A (0x0101)",
-        &mut || seal(&seal_params(), pair(), PAYLOAD, &mut rng).expect("seal"),
-        &|envelope| {
-            drop(
-                envelope
-                    .open(OpenKey::Hybrid(&pair_key), &policy)
-                    .expect("open"),
-            )
-        },
-    );
-    let mut rng = fixed(b"cost of lists");
-    for (name, ids) in [
-        ("A as a list", vec![X, M]),
-        ("F", vec![X, M, F]),
-        ("H", vec![X, M, H]),
-        ("FH", vec![X, M, F, H]),
-    ] {
-        let keys = keys_of(&parts(&ids), name.as_bytes());
-        let (to, with) = (keys.sealing(), keys.opening());
-        timed(
-            name,
-            &mut || seal_list(&to, class, &mut rng).expect("seal"),
-            &|envelope| drop(open_list(envelope, &with, class).expect("open")),
-        );
-    }
-}
-
 // ---- the fixed-randomness vectors ----
 //
 // One vector per list the drill uses: A written as `0x0101`, F (A with FrodoKEM-1344),
@@ -674,7 +575,10 @@ fn encapsulation_draw(part: &Algorithm<'_>) -> Vec<u8> {
 fn vector_keys() -> Keys<'static> {
     let pair = |part: &'static Algorithm<'static>| {
         let draw = vector_draw(&format!("vector key {}", part.facts.name), 112);
-        (part, part.generate_key(&mut replay(draw)).expect("key"))
+        (
+            part,
+            part.generate_key(&mut replay(&draw[..])).expect("key"),
+        )
     };
     Keys(catalogue().iter().map(pair).collect())
 }
@@ -717,7 +621,7 @@ fn print_the_inputs_of_the_part_list_vectors() {
     let mut inputs = serde_json::Map::new();
     for (part, pair) in [&keys.0[1], &keys.0[3]] {
         let sealed = part
-            .encapsulate(&pair.public_key, &mut replay(encapsulation_draw(part)))
+            .encapsulate(&pair.public_key, &mut replay(&encapsulation_draw(part)[..]))
             .expect("encapsulate");
         let mut row = serde_json::Map::new();
         row.insert(

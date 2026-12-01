@@ -40,11 +40,13 @@ impl AlgorithmId {
     pub const X25519: AlgorithmId = AlgorithmId(0x0301);
     /// ML-KEM-1024 (FIPS 203).
     pub const ML_KEM_1024: AlgorithmId = AlgorithmId(0x0302);
-    /// FrodoKEM-1344 with AES, the standard and not the ephemeral kind. No list
-    /// names it by default. A limit of its provider crate (`frodo-kem` 0.1.0): one
-    /// 32-byte buffer of a decapsulation is freed without a wipe inside that crate,
-    /// so a secret of one decapsulation may stay in freed memory of the process; it
-    /// is not to be offered as a default before the crate wipes that buffer.
+    /// FrodoKEM-1344 with AES, the standard and not the ephemeral kind. A limit of
+    /// its provider crate (`frodo-kem` 0.1.0): one 32-byte buffer of a decapsulation
+    /// (`fin_k`) is freed without a wipe inside that crate, so a secret of one
+    /// decapsulation may stay in freed memory of the process. Nothing fills this
+    /// row in by default, and no list uses it before the outside review of the
+    /// combine and a policy act of the Owner's own; it is not offered as a default
+    /// before its crate wipes this buffer, or the engine carries a patch that does.
     pub const FRODO_KEM_1344_AES: AlgorithmId = AlgorithmId(0x0303);
     /// HQC-5.
     pub const HQC_5: AlgorithmId = AlgorithmId(0x0304);
@@ -162,7 +164,8 @@ pub trait PartProvider: Sync {
 
 /// One part as a value: the facts of a row and its provider. The rows of
 /// [`catalogue`] are the engine's; any other value is its maker's own
-/// ([`Algorithm::new`]) and is never found by an id. The provider is private: its
+/// ([`Algorithm::new`]), is never found by an id, and neither seals nor opens under
+/// the id of a row ([`Algorithm::require_the_row`]). The provider is private: its
 /// code is reached only through the methods here, and every length that goes in and
 /// every length that comes out is the row's, or the call is refused. A row is
 /// neither `Clone` nor `Copy`, and the catalogue hands it out by shared reference,
@@ -283,6 +286,19 @@ impl<'a> Algorithm<'a> {
             facts,
             provider,
             wipe: StackWipe::NONE,
+        }
+    }
+
+    /// Refuses a part that stands under the id of a row of the catalogue and is not
+    /// that row itself: a known id always runs the catalogue's own code, and a part
+    /// its maker built ([`Self::new`]) is taken only under an id no row has. A row
+    /// is neither `Clone` nor `Copy`, so the catalogue's row is the one value at the
+    /// row's address.
+    pub fn require_the_row(&self) -> Result<()> {
+        let at = |part: &Algorithm<'_>| std::ptr::from_ref(part).cast::<()>();
+        match algorithm(self.facts.id) {
+            Ok(row) if at(row) != at(self) => Err(Error::PartNotTheRow(self.facts.id.0)),
+            _ => Ok(()),
         }
     }
 

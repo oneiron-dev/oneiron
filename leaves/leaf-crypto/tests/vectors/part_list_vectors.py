@@ -177,8 +177,6 @@ def vector(name, suite, parts):
     return {
         "suite": suite,
         "parts": [NAMES[p] for p in (parts or [X25519, ML_KEM_1024])],
-        "wrap_secret": wrap_secret.hex(),
-        "payload_key": key.hex(),
         "header_sha3_256": sha3(header).hex(),
         "ciphertext": ciphertext.hex(),
         "envelope_len": len(header) + len(ciphertext),
@@ -187,7 +185,7 @@ def vector(name, suite, parts):
 
 
 print(json.dumps({
-    "made_by": "part_list_vectors.py in this folder; the secrets here are test data",
+    "made_by": "part_list_vectors.py in this folder; no wrap secret and no payload key is kept here",
     "recipient": {
         "x25519_public_key": PUBLIC[X25519].hex(),
         "ml_kem_1024_public_key_sha3_256": sha3(PUBLIC[ML_KEM_1024]).hex(),

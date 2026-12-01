@@ -343,9 +343,10 @@ impl rand_core::TryCryptoRng for DrawRng<'_, '_> {}
 /// encapsulation, which is the capsule's seed `k'` or, for a refused encapsulation,
 /// the private key's rejection value `s`) is freed without a wipe. A secret of one
 /// decapsulation may therefore stay in freed memory of the process. 0.1.0 is the
-/// newest release (the crates.io index, 2026-12-01). No list names this row by
-/// default, and it is not to be offered as a default before its crate wipes that
-/// buffer.
+/// newest release (the crates.io index, 2026-12-01). Nothing fills this row in by
+/// default, and no list uses it before the outside review of the combine and a
+/// policy act of the Owner's own; it is not offered as a default before its crate
+/// wipes this buffer, or the engine carries a patch that does.
 struct FrodoKem1344Aes;
 
 impl PartProvider for FrodoKem1344Aes {

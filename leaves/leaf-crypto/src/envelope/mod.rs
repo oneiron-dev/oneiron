@@ -41,7 +41,7 @@ pub const ONEV_HEADER_PREFIX_MIN: usize = 74;
 /// every row of the catalogue once, a 24-byte nonce. Worked out from the format and
 /// the catalogue, never a bound on what an envelope may carry: the ciphertext after
 /// the header is not counted. A header with a part that is no row of the catalogue
-/// ([`Envelope::parse_with_parts`]) is not bounded by it.
+/// ([`Envelope::parse_for_inspection`]) is not bounded by it.
 pub const ONEV_HEADER_PREFIX_MAX: usize =
     4 + 2 + 2 + 1 + 2 + 8 + 3 * (1 + MAX_ID_LEN) + 1 + KDF_SALT_LEN + list::LIST_FIELD_MAX + 24 + 4;
 
@@ -327,7 +327,10 @@ impl WrapParams {
         }
     }
 
-    fn check(&self, wrap: WrapType, epoch: u64, extra: Extra<'_>) -> Result<()> {
+    /// The checks of the wrap's own fields. The law of a capsule's list is not
+    /// here: [`Header::validate`] asks it of a list a caller built, and a list read
+    /// from bytes was judged by [`CapsuleList::accept`] before it was copied.
+    fn check(&self, wrap: WrapType, epoch: u64) -> Result<()> {
         match (wrap, self) {
             (
                 WrapType::ShamirRecovery,
@@ -352,9 +355,8 @@ impl WrapParams {
             (WrapType::HybridCapsule, Self::Hybrid { kem_suite, .. }) => {
                 Suite::require(*kem_suite, &[SuiteKind::Kem], epoch).map(|_| ())
             }
-            (WrapType::HybridCapsule, Self::Parts(list)) => {
-                Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], epoch)?;
-                list.check_by(extra)
+            (WrapType::HybridCapsule, Self::Parts(_)) => {
+                Suite::require(CapsuleList::EXCHANGE, &[SuiteKind::Kem], epoch).map(|_| ())
             }
             (WrapType::ShamirRecovery | WrapType::HybridCapsule, _)
             | (_, Self::Shamir { .. } | Self::Hybrid { .. } | Self::Parts(_)) => {
@@ -390,16 +392,24 @@ pub struct Header {
 }
 
 impl Header {
-    /// Every check that does not need a key: suite table, epoch, lengths, matrices,
-    /// the law of a capsule's list. `extra` are the parts a caller holds beside the
-    /// engine's catalogue.
+    /// Every check that does not need a key, for a header a caller built: the
+    /// fields ([`Self::check_fields`]), then the law of a capsule's list. `extra`
+    /// are the parts a caller holds beside the engine's catalogue.
     fn validate(&self, extra: Extra<'_>) -> Result<()> {
+        self.check_fields()?;
+        match &self.wrap_params {
+            WrapParams::Parts(list) => list.check_by(extra),
+            _ => Ok(()),
+        }
+    }
+
+    /// Suite table, epoch, lengths, matrices: every key-free check but the law of a
+    /// capsule's list, which is judged once, where the list comes from.
+    fn check_fields(&self) -> Result<()> {
         let suite = Suite::require(self.suite, &[SuiteKind::Aead], self.epoch)?;
-        check_len("key_id", self.key_id.len(), 1, MAX_ID_LEN)?;
-        check_len("recipient", self.recipient.len(), 1, MAX_ID_LEN)?;
-        check_len("vault_id", self.vault_id.len(), 1, MAX_ID_LEN)?;
+        check_ids(&self.key_id, &self.recipient, &self.vault_id)?;
         self.kdf.check_wrap(self.wrap)?;
-        self.wrap_params.check(self.wrap, self.epoch, extra)?;
+        self.wrap_params.check(self.wrap, self.epoch)?;
         check_len(
             "nonce",
             self.nonce.len(),
@@ -477,7 +487,7 @@ impl Header {
     /// an open proves it.
     pub fn parse_prefix(prefix: &[u8]) -> Result<(Header, usize)> {
         let mut r = Reader::new(prefix);
-        let (header, _) = Self::decode_canonical(&mut r, prefix, &|_| None, None)?;
+        let (header, _) = Self::decode_canonical(&mut r, prefix, &|_| None, None, false)?;
         Ok((header, r.position()))
     }
 
@@ -488,8 +498,9 @@ impl Header {
         bytes: &[u8],
         extra: Extra<'_>,
         class: Option<CapsuleClass>,
+        whole: bool,
     ) -> Result<(Self, Vec<u8>)> {
-        let header = Self::decode(r, extra, class)?;
+        let header = Self::decode(r, extra, class, whole)?;
         let header_bytes = header.encode();
         if header_bytes[..] != bytes[..r.position()] {
             return Err(Error::NonCanonical);
@@ -502,8 +513,15 @@ impl Header {
     /// the class a reader worked out for a capsule in the list form. A header with
     /// such a capsule is judged to its last field on the borrowed bytes: nothing of
     /// it is allocated or copied before the list, the nonce and the ciphertext
-    /// length are accepted.
-    fn decode(r: &mut Reader<'_>, extra: Extra<'_>, class: Option<CapsuleClass>) -> Result<Self> {
+    /// length are accepted. `whole` says the bytes are a whole envelope: then what
+    /// is left after the header must be the ciphertext exactly, one byte short or
+    /// long is refused, and that too before a header is made.
+    fn decode(
+        r: &mut Reader<'_>,
+        extra: Extra<'_>,
+        class: Option<CapsuleClass>,
+        whole: bool,
+    ) -> Result<Self> {
         if r.take(MAGIC.len(), "magic")? != MAGIC {
             return Err(Error::BadMagic {
                 expected: "envelope",
@@ -570,6 +588,9 @@ impl Header {
         let nonce = r.take(suite.nonce_len(), "nonce")?;
         let ciphertext_len = r.u32("ciphertext_len")?;
         check_ciphertext_len(ciphertext_len)?;
+        if whole {
+            r.require_rest(ciphertext_len as usize, "ciphertext")?;
+        }
         let header = Self {
             suite: suite_id,
             wrap,
@@ -583,9 +604,18 @@ impl Header {
             nonce: nonce.to_vec(),
             ciphertext_len,
         };
-        header.validate(extra)?;
+        // The list was judged on the borrowed bytes above, once.
+        header.check_fields()?;
         Ok(header)
     }
+}
+
+/// The three ids of a header are each 1 to [`MAX_ID_LEN`] bytes. A seal asks this
+/// of its caller's slices before it draws anything and before any part's step.
+fn check_ids(key_id: &[u8], recipient: &[u8], vault_id: &[u8]) -> Result<()> {
+    check_len("key_id", key_id.len(), 1, MAX_ID_LEN)?;
+    check_len("recipient", recipient.len(), 1, MAX_ID_LEN)?;
+    check_len("vault_id", vault_id.len(), 1, MAX_ID_LEN)
 }
 
 /// The ciphertext is the plaintext and its tag, within the format's bound.
@@ -605,13 +635,20 @@ pub struct Envelope {
     header: Header,
     header_bytes: Vec<u8>,
     ciphertext: Vec<u8>,
+    /// A capsule in the list form that was read with no class: it shows its header
+    /// and opens nothing ([`Error::ReadForInspection`]).
+    for_inspection: bool,
 }
 
 impl Envelope {
     /// Strict parse: magic, version, suite table, epoch floor, every length bound,
     /// the KDF/wrap matrix, exact consumption. Runs no KDF and no cipher.
+    ///
+    /// A capsule in the list form is read here as by [`Self::parse_for_inspection`]:
+    /// it shows its header and opens nothing. The way from bytes to an open of a
+    /// list is [`Self::parse_as_class`].
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        Self::parse_with_parts(bytes, &[])
+        Self::parse_for_inspection(bytes, &[])
     }
 
     /// [`Self::parse`] for a reader that holds parts which are no rows of the
@@ -619,16 +656,20 @@ impl Envelope {
     /// capsule's list is looked up in the catalogue first and then in `extra`, so a
     /// row is never replaced. `extra` reaches nothing but the lengths this one call
     /// checks; [`Self::parse`] and [`Header::parse_prefix`] know the catalogue alone.
-    pub fn parse_with_parts(bytes: &[u8], extra: &[Algorithm<'_>]) -> Result<Self> {
+    ///
+    /// No class is asked for, so a capsule in the list form that is read here is
+    /// for inspection alone: its header can be looked at, and every open of it is
+    /// refused ([`Error::ReadForInspection`]) before a key is used.
+    pub fn parse_for_inspection(bytes: &[u8], extra: &[Algorithm<'_>]) -> Result<Self> {
         Self::parse_inner(bytes, extra, None)
     }
 
-    /// [`Self::parse_with_parts`] for a reader that has worked out the capsule's
-    /// class from the purpose and the recipient's role: a capsule in the list form
-    /// that is stamped with another class is refused ([`Error::ClassMismatch`]) on
-    /// the borrowed bytes, before a part, the header or the ciphertext is copied. A
-    /// capsule of `0x0101` and every other wrap carry no class and parse as in
-    /// [`Self::parse`].
+    /// The one way from bytes to an open of a capsule in the list form, for a reader
+    /// that has worked out the capsule's class from the purpose and the recipient's
+    /// role: a list that is stamped with another class is refused
+    /// ([`Error::ClassMismatch`]) on the borrowed bytes, before a part, the header
+    /// or the ciphertext is copied. A capsule of `0x0101` and every other wrap carry
+    /// no class and parse as in [`Self::parse`].
     pub fn parse_as_class(
         bytes: &[u8],
         class: CapsuleClass,
@@ -644,12 +685,13 @@ impl Envelope {
     ) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let extra = |id| list::handed_in(extra, id);
-        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes, &extra, class)?;
+        let (header, header_bytes) = Header::decode_canonical(&mut r, bytes, &extra, class, true)?;
         let ciphertext = r
             .take(header.ciphertext_len as usize, "ciphertext")?
             .to_vec();
         r.finish()?;
         Ok(Self {
+            for_inspection: class.is_none() && matches!(header.wrap_params, WrapParams::Parts(_)),
             header,
             header_bytes,
             ciphertext,

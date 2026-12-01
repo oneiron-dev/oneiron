@@ -118,15 +118,36 @@ impl Transcript {
     }
 }
 
+/// Stack bytes wiped after the loop and the combine, on every path. Measured by
+/// stack painting (`parts::tests`, x86_64 Linux, rustc 1.96, 2026-12-01): the loop
+/// and the combine reached 1,320 bytes below their caller in a release build and
+/// 3,408 in a dev build, so about 12x and 4x that.
+const COMBINE_STACK_WIPE: usize = 16 * 1024;
+
 /// The one loop and the one combine, for the seal and for the open: `step` runs
 /// part `i` and writes it into the transcript. Every step runs even when one
 /// fails; there is no early exit. A failure is one word at the end, `refusal`
 /// (or [`Error::Rng`] when a draw failed, which no part caused). On every path
-/// the transcript, with every secret in it, is dropped and wiped. No secret is
-/// copied to the stack here: a part's secret stays in its guarded heap storage, a
-/// row's step wipes the stack it ran on, and the key schedule that takes the wrap
-/// secret next wipes the stack this loop ran on (`parts::tests` measures it).
+/// the transcript, with every secret in it, is dropped and wiped, and then the
+/// stack the loop, the combine and the steps ran on is wiped here, to
+/// [`COMBINE_STACK_WIPE`] bytes: a refusal returns before the key schedule and
+/// its wipe, so the combine does not lean on it. A row's step wipes its own,
+/// deeper reach itself. Best effort, as every stack wipe: register copies and
+/// spills in this frame are not reached.
 fn run(
+    count: usize,
+    bound: &Bound<'_>,
+    refusal: Error,
+    step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
+) -> Result<Zeroizing<[u8; 32]>> {
+    let combined = run_inner(count, bound, refusal, step);
+    zeroize::zeroize_stack::<COMBINE_STACK_WIPE>();
+    combined
+}
+
+/// Out of line, so its frames sit below [`run`]'s and the wipe after it covers them.
+#[inline(never)]
+fn run_inner(
     count: usize,
     bound: &Bound<'_>,
     refusal: Error,
@@ -149,7 +170,8 @@ fn run(
 
 /// Seals to every part of `recipients`, in the order given: the capsule's list and
 /// the wrap secret. The list's law is checked before any step runs: 1 to 8 parts,
-/// in rising order of algorithm id, none twice. Parts given out of order are
+/// in rising order of algorithm id, none twice, and under the id of a row of the
+/// catalogue the row itself ([`Error::PartNotTheRow`]). Parts given out of order are
 /// refused, never sorted. A part's step that fails (a public key its algorithm
 /// refuses, or one of another length) is [`Error::KemKeyRejected`] at the end.
 pub(super) fn seal(
@@ -161,6 +183,7 @@ pub(super) fn seal(
     let mut before = None;
     for to in recipients {
         check_order(before.replace(to.part.facts.id), to.part.facts.id)?;
+        to.part.require_the_row()?;
     }
     let mut parts = Vec::with_capacity(recipients.len());
     let secret = run(
@@ -188,7 +211,9 @@ pub(super) fn seal(
 /// is used, the capsule's stamped class must be the reader's (`bound.class`,
 /// [`Error::ClassMismatch`]) and `keys` must be the list's parts, each once and in
 /// the list's order ([`Error::WrongKeyForWrap`]): both are judged on what the header
-/// says in the clear. Then every part's step runs; a step that fails is
+/// says in the clear. A key's part under the id of a row of the catalogue must be
+/// the row itself ([`Error::PartNotTheRow`]): the code a wire id names is never
+/// replaced by a caller's. Then every part's step runs; a step that fails is
 /// [`Error::OpenFailed`] at the end, the same word a wrong key gives at the payload
 /// cipher.
 pub(super) fn open(
@@ -205,6 +230,9 @@ pub(super) fn open(
         return Err(Error::WrongKeyForWrap {
             wrap: WrapType::HybridCapsule,
         });
+    }
+    for key in keys {
+        key.part.require_the_row()?;
     }
     run(
         keys.len(),

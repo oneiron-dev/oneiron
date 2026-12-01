@@ -58,6 +58,17 @@ impl<'a> Reader<'a> {
         self.take(len, field)
     }
 
+    /// Refuses unless exactly `len` bytes are left, reading none of them: fewer is
+    /// [`Error::Truncated`] and more is [`Error::TrailingBytes`], the words that
+    /// [`Self::take`] and then [`Self::finish`] give.
+    pub(crate) fn require_rest(&self, len: usize, field: &'static str) -> Result<()> {
+        match (self.bytes.len() - self.pos).checked_sub(len) {
+            None => Err(Error::Truncated { field }),
+            Some(0) => Ok(()),
+            Some(extra) => Err(Error::TrailingBytes { extra }),
+        }
+    }
+
     /// Refuses any bytes after the last field.
     pub(crate) fn finish(&self) -> Result<()> {
         match self.bytes.len() - self.pos {

@@ -4,6 +4,10 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "shared/replay.rs"]
+mod shared;
+use shared::replay;
+
 use leaf_crypto::{
     Algorithm, AlgorithmFacts, AlgorithmId, Argon2Cost, CapsuleClass, CapsuleList, CapsulePart,
     CombinerKey, Draw, Envelope, Error, Family, Group, Header, HybridSecretKey,
@@ -62,17 +66,6 @@ fn kat(name: &str, field: &str) -> Vec<u8> {
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("vectors/kat.json")).expect("kat.json");
     hex::decode(vectors[name][field].as_str().expect("field")).expect("hex")
-}
-
-/// A draw that hands out `bytes` in order.
-fn replay(bytes: Vec<u8>) -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
-    let mut at = 0;
-    move |buf| {
-        let end = at + buf.len();
-        buf.copy_from_slice(bytes.get(at..end).ok_or(Error::Rng)?);
-        at = end;
-        Ok(())
-    }
 }
 
 fn field_length(field: &'static str, len: usize, exact: usize) -> Error {
@@ -166,9 +159,10 @@ impl PartProvider for MegabytePart {
     }
 }
 
-/// A part of the kind shared-secret with a fixed secret: both ends hold the 32 bytes,
-/// there is no public key. A fixture for the pairing secret, which is not built.
-struct SharedSecretPart;
+/// A part of the kind shared-secret with the secret its maker chooses: both ends hold
+/// the 32 bytes, there is no public key. A fixture for the pairing secret, which is
+/// not built.
+struct SharedSecretPart([u8; 32]);
 
 const SHARED_SECRET_SIZES: PartSizes = PartSizes {
     public_key: 0,
@@ -196,13 +190,13 @@ impl PartProvider for SharedSecretPart {
     fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
         Ok(PartKeyPair {
             public_key: Vec::new(),
-            secret_key: PartSecret::from_slice(&Self::FIXED),
+            secret_key: PartSecret::from_slice(&self.0),
         })
     }
     fn encapsulate(&self, _: &[u8], draw: &mut Draw<'_>) -> leaf_crypto::Result<PartEncapsulation> {
         let mut encapsulation = vec![0u8; 32];
         draw(&mut encapsulation)?;
-        let shared_secret = MegabytePart::secret(&Self::FIXED, &encapsulation);
+        let shared_secret = MegabytePart::secret(&self.0, &encapsulation);
         Ok(PartEncapsulation {
             encapsulation,
             shared_secret,
@@ -224,7 +218,10 @@ impl PartProvider for SharedSecretPart {
 /// parts.
 static TEST_PARTS: [Algorithm<'static>; 2] = [
     Algorithm::new(MegabytePart::FACTS, &MegabytePart),
-    Algorithm::new(SharedSecretPart::FACTS, &SharedSecretPart),
+    Algorithm::new(
+        SharedSecretPart::FACTS,
+        &SharedSecretPart(SharedSecretPart::FIXED),
+    ),
 ];
 
 /// Every row of the catalogue, then the two test-only parts.
@@ -311,13 +308,13 @@ fn ml_kem_1024_meets_the_acvp_vectors_through_the_interface() {
     let part = algorithm(AlgorithmId::ML_KEM_1024).expect("row");
     let mut seed = kat("mlkem1024_keygen", "d");
     seed.extend(kat("mlkem1024_keygen", "z"));
-    let keys = part.generate_key(&mut replay(seed)).expect("key");
+    let keys = part.generate_key(&mut replay(&seed[..])).expect("key");
     assert_eq!(keys.public_key, kat("mlkem1024_keygen", "ek"));
 
     let sealed = part
         .encapsulate(
             &kat("mlkem1024_encap", "ek"),
-            &mut replay(kat("mlkem1024_encap", "m")),
+            &mut replay(&kat("mlkem1024_encap", "m")),
         )
         .expect("encapsulate");
     assert_eq!(sealed.encapsulation, kat("mlkem1024_encap", "c"));
@@ -396,7 +393,7 @@ fn the_frodokem_row_is_the_standard_kind_and_carries_its_salt() {
         .map(|i| i.wrapping_mul(5).wrapping_add(1))
         .collect();
     let sealed = part
-        .encapsulate(&keys.public_key, &mut replay(drawn.clone()))
+        .encapsulate(&keys.public_key, &mut replay(&drawn[..]))
         .expect("encapsulate");
     assert_eq!(sealed.encapsulation.len(), 21_632 + 64);
     assert_eq!(sealed.encapsulation[21_632..], drawn[32..]);
@@ -404,7 +401,7 @@ fn the_frodokem_row_is_the_standard_kind_and_carries_its_salt() {
     let mut other = drawn.clone();
     other[95] ^= 1;
     let resealed = part
-        .encapsulate(&keys.public_key, &mut replay(other))
+        .encapsulate(&keys.public_key, &mut replay(&other[..]))
         .expect("encapsulate");
     assert!(resealed.shared_secret.expose() != sealed.shared_secret.expose());
 }
@@ -811,7 +808,7 @@ fn list_bytes(class: CapsuleClass, parts: &[RawPart]) -> Vec<u8> {
 }
 
 fn parse(bytes: &[u8]) -> leaf_crypto::Result<Envelope> {
-    Envelope::parse_with_parts(bytes, &TEST_PARTS)
+    Envelope::parse_for_inspection(bytes, &TEST_PARTS)
 }
 
 fn expected_list(class: CapsuleClass, parts: &[RawPart]) -> WrapParams {
@@ -898,7 +895,7 @@ fn a_test_part_parses_only_when_it_is_handed_in() {
         &MegabytePart,
     );
     let bytes = list_bytes(CapsuleClass::KeptForYears, &real_parts(&[X]));
-    assert!(Envelope::parse_with_parts(&bytes, &[claimed]).is_ok());
+    assert!(Envelope::parse_for_inspection(&bytes, &[claimed]).is_ok());
 }
 
 fn refusal(class: u8, count: u8, parts: &[RawPart]) -> Option<Error> {
@@ -1053,7 +1050,10 @@ fn a_class_that_is_unknown_or_not_the_callers_is_refused() {
             let parsed = Envelope::parse_as_class(&bytes, expected, &TEST_PARTS);
             if expected == stamped {
                 assert_eq!(verdict, Ok(()));
-                assert_eq!(parsed.as_ref(), Ok(&envelope));
+                // The same bytes and header; only the one read with its class opens.
+                let parsed = parsed.expect("parse");
+                assert_eq!(parsed.header(), envelope.header());
+                assert_eq!(parsed.to_bytes(), envelope.to_bytes());
                 continue;
             }
             // For example a capsule to an escrow stamped "between your machines".
@@ -1163,9 +1163,7 @@ fn todays_recipient_key_splits_into_the_keys_of_its_two_parts() {
     let mut rest = &bundle[..];
     for (id, private) in halves {
         let part = algorithm(id).expect("row");
-        let keys = part
-            .generate_key(&mut replay(private.to_vec()))
-            .expect("key");
+        let keys = part.generate_key(&mut replay(&private[..])).expect("key");
         let (public, tail) = rest.split_at(part.facts.sizes.public_key);
         rest = tail;
         assert_eq!(keys.public_key, public, "{}", part.facts.name);
@@ -1233,6 +1231,31 @@ fn list_corpus() -> &'static [Vec<u8>] {
             seed(&[X, SharedSecretPart::FACTS.id], 24 * 1024),
         ]
     })
+}
+
+/// Where the length field of each part stands in a seed, with the length its row
+/// states: the row is looked up by this test (the catalogue, then the test's own
+/// parts), so the pair is independent of what the parser accepts.
+fn length_fields(seed: &[u8]) -> Vec<(usize, usize)> {
+    // The fixed fields, the three ids behind their length bytes, the KDF byte and
+    // its salt; then the exchange id, the class, the count and the extent.
+    let mut at = 19;
+    for _ in 0..3 {
+        at += 1 + usize::from(seed[at]);
+    }
+    at += 1 + 32;
+    assert_eq!(seed[at..at + 2], [0x01, 0x10]);
+    let count = usize::from(seed[at + 3]);
+    at += 8;
+    let mut fields = Vec::new();
+    for _ in 0..count {
+        let id = AlgorithmId(u16::from_be_bytes([seed[at], seed[at + 1]]));
+        let own = || TEST_PARTS.iter().find(|part| part.facts.id == id);
+        let facts = facts_of(id).map_or_else(|_| own().expect("a part").facts, |facts| *facts);
+        fields.push((at + 18, facts.sizes.encapsulation));
+        at += 22 + facts.sizes.encapsulation;
+    }
+    fields
 }
 
 /// The promise the seeds keep: the property tests below run over inputs of 24 KB and
@@ -1316,7 +1339,8 @@ proptest! {
     }
 
     /// The promise: random bytes after the start of a real list, 24 KB and more of
-    /// them, never make the parser panic or read past a part's row.
+    /// them, never make the parser panic, and what it accepts re-encodes to its
+    /// input. The bound of a part's row has its own property, below.
     #[test]
     fn random_bytes_after_a_lists_start_never_panic(
         which in 0usize..6,
@@ -1329,5 +1353,26 @@ proptest! {
         if let Ok(envelope) = parse(&bytes) {
             prop_assert_eq!(envelope.to_bytes(), bytes);
         }
+    }
+
+    /// The promise: a part's length that is not its row's is refused by name,
+    /// wherever the part stands in its list and whatever bytes follow it. The row's
+    /// length is read from the catalogue by this test, not taken from the parser.
+    #[test]
+    fn a_parts_length_that_is_not_its_rows_is_refused_whatever_follows(
+        which in 0usize..6,
+        part in any::<proptest::sample::Index>(),
+        len in prop_oneof![any::<u32>(), 0u32..40_000],
+        tail in proptest::collection::vec(any::<u8>(), 0..4096),
+    ) {
+        let seed = &list_corpus()[which];
+        let fields = length_fields(seed);
+        let (at, row) = fields[part.index(fields.len())];
+        prop_assume!(len as usize != row);
+        let mut bytes = seed[..at].to_vec();
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.extend_from_slice(&tail);
+        let refusal = field_length("part encapsulation", len as usize, row);
+        prop_assert_eq!(parse(&bytes).err(), Some(refusal));
     }
 }
