@@ -202,17 +202,16 @@ fn checked_ids(stored: &[Value], most: usize, what: &str, each: &dyn Fn(u16) -> 
     Ok(())
 }
 
-/// Ids as stored, collected once after [`checked_ids`] passed them.
-fn ids(stored: &[Value], most: usize, what: &str) -> Result<Vec<u16>, Unreadable> {
-    checked_ids(stored, most, what, &|_| Ok(()))?;
-    Ok(stored.iter().filter_map(id_of).collect())
+/// The check of [`algorithms`] alone, on the borrowed values: nothing is collected.
+fn checked_algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<(), Unreadable> {
+    let a_row = |id: u16| if catalogue.iter().any(|facts| facts.id.0 == id) { Ok(()) } else { Err(Unreadable::UnknownAlgorithm(AlgorithmId(id))) };
+    checked_ids(stored, most, what, &a_row)
 }
 
 /// Algorithms as stored: no more than `most` (for a list of parts, what one capsule carries, the same in every
 /// build), in rising order, none twice, every one a row of the catalogue; collected once after the walk passed.
 fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
-    let a_row = |id: u16| if catalogue.iter().any(|facts| facts.id.0 == id) { Ok(()) } else { Err(Unreadable::UnknownAlgorithm(AlgorithmId(id))) };
-    checked_ids(stored, most, what, &a_row)?;
+    checked_algorithms(stored, most, what, catalogue)?;
     Ok(stored.iter().filter_map(id_of).map(AlgorithmId).collect())
 }
 
@@ -233,10 +232,18 @@ impl Span {
         map_of([(LIST, algorithms_value(&self.list)), (FROM, Value::Int(self.from as i64)), (TO, Value::Int(self.to as i64))])
     }
 
-    fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Span, Unreadable> {
+    /// What [`Span::read`] reads, judged on the borrowed value: its stored list, its two epochs. Nothing is collected.
+    fn check<'v>(value: &'v Value, catalogue: &[AlgorithmFacts]) -> Result<(&'v [Value], u64, u64), Unreadable> {
         let map = entries(value, &[LIST, FROM, TO], "a span")?;
-        let span = Span { list: algorithms(list(map, LIST)?, leaf_crypto::MAX_PARTS, "a span's list", catalogue)?, from: whole(map, FROM, 1)?, to: whole(map, TO, 1)? };
-        if span.from > span.to { Err(shape("a span's epochs rise")) } else { Ok(span) }
+        let stored = list(map, LIST)?;
+        checked_algorithms(stored, leaf_crypto::MAX_PARTS, "a span's list", catalogue)?;
+        let (from, to) = (whole(map, FROM, 1)?, whole(map, TO, 1)?);
+        if from > to { Err(shape("a span's epochs rise")) } else { Ok((stored, from, to)) }
+    }
+
+    fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Span, Unreadable> {
+        let (stored, from, to) = Span::check(value, catalogue)?;
+        Ok(Span { list: stored.iter().filter_map(id_of).map(AlgorithmId).collect(), from, to })
     }
 }
 
@@ -252,6 +259,8 @@ fn spans(stored: &[Value], catalogue: &[AlgorithmFacts]) -> Result<Vec<Span>, Un
     if !stored.windows(2).all(|pair| pair[0] < pair[1]) {
         return Err(shape("spans stand in the order of their stored values, none twice"));
     }
+    // Every span is judged on the borrowed values before the first is collected: a bad last span leaves nothing made.
+    stored.iter().try_for_each(|span| Span::check(span, catalogue).map(|_| ()))?;
     stored.iter().map(|span| Span::read(span, catalogue)).collect()
 }
 
@@ -369,12 +378,12 @@ impl Policy {
         let classes = entries(map.get(CLASSES).ok_or_else(|| shape("a policy states its three classes"))?, &names, "the classes")?;
         let class = |name: &str| ClassPolicy::read(classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")))?, catalogue);
         let cipher = entries(map.get(PAYLOAD_CIPHER).ok_or_else(|| shape("a policy states its payload cipher"))?, &[WRITTEN, READ], "the payload cipher")?;
-        let ciphers = ids(list(cipher, READ)?, leaf_crypto::suite_table().len(), "the payload ciphers read")?;
-        let known = |id: &u16| leaf_crypto::suite_table().iter().any(|suite| suite.id.0 == *id && suite.kind == SuiteKind::Aead);
+        // One walk over the borrowed ids asks each cipher as it comes; they are collected after the walk passed.
+        let known = |id: u16| if leaf_crypto::suite_table().iter().any(|suite| suite.id.0 == id && suite.kind == SuiteKind::Aead) { Ok(()) } else { Err(Unreadable::UnknownCipher(id)) };
+        let ciphers = list(cipher, READ)?;
+        checked_ids(ciphers, leaf_crypto::suite_table().len(), "the payload ciphers read", &known)?;
         let written = u16::try_from(whole(cipher, WRITTEN, 1)?).map_err(|_| shape("a payload cipher is an id of two bytes"))?;
-        if let Some(unknown) = ciphers.iter().chain([&written]).find(|id| !known(id)) {
-            return Err(Unreadable::UnknownCipher(*unknown));
-        }
+        known(written)?;
         let closes = match map.get(CLOSES).map(|close| close.as_name().map(Name::as_str)) {
             None => None,
             Some(Some(name)) => Some([Close::Acknowledged, Close::Anyway].into_iter().find(|close| close.name() == name).ok_or_else(|| shape("a close is acknowledged or anyway"))?),
@@ -386,7 +395,7 @@ impl Policy {
             counted_as_nothing: algorithms(list(map, COUNTED_AS_NOTHING)?, catalogue.len(), "counted as nothing", catalogue)?,
             withdrawn: algorithms(list(map, WITHDRAWN)?, catalogue.len(), "withdrawn", catalogue)?,
             classes: [class(names[0])?, class(names[1])?, class(names[2])?],
-            payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.into_iter().map(SuiteId).collect() },
+            payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.iter().filter_map(id_of).map(SuiteId).collect() },
             signed_as: u8::try_from(whole(map, SIGNED_AS, 1)?).map_err(|_| shape("a signature format is one byte"))?,
             closes,
         };

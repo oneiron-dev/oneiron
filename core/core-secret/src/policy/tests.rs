@@ -785,6 +785,26 @@ fn a_policy_whose_list_is_longer_than_it_can_be_or_names_no_row_of_the_catalogue
     }
 }
 
+/// The reading of the renewal piece, MED on `policy.rs`: the payload ciphers read and a class's spans are judged
+/// on the borrowed values all the way through, and only then collected. The walk over the ciphers is ONE pass that
+/// asks each id as it comes, so it ends at an unknown cipher before a later fault of shape; a bad later span
+/// refuses the policy whatever stood before it.
+#[test]
+fn the_ciphers_and_the_spans_of_a_policy_are_judged_through_before_anything_is_collected() {
+    let catalogue = rule::catalogue_facts();
+    let ciphers = |ids: &[i64]| edited("payload_cipher", Some("read"), Some(Value::List(ids.iter().map(|id| Value::Int(*id)).collect())));
+    assert_eq!(Policy::read(&ciphers(&[0x7777, -1]), &catalogue).unwrap_err(), Unreadable::UnknownCipher(0x7777), "the first fault ends the walk");
+    assert!(matches!(Policy::read(&ciphers(&[-1, 0x7777]), &catalogue), Err(Unreadable::Shape(_))));
+    assert!(Policy::read(&ciphers(&[0x0001]), &catalogue).is_ok());
+    // A class's spans: many good ones and a last one that names no row of the catalogue.
+    let mut policy = Policy::default_of_the_build();
+    policy.revision = 4000;
+    policy.classes[KEPT].read = (1..=3000).map(|epoch| Span { list: A.to_vec(), from: epoch, to: epoch }).collect();
+    assert!(Policy::read(&policy.to_value(), &catalogue).is_ok());
+    policy.classes[KEPT].read.push(Span { list: vec![X25519, AlgorithmId(0x03fe)], from: 3500, to: 3500 });
+    assert_eq!(Policy::read(&policy.to_value(), &catalogue).unwrap_err(), Unreadable::UnknownAlgorithm(AlgorithmId(0x03fe)));
+}
+
 /// The door of the payload cipher (the second reading of piece 5): a capsule opens only when the policy in force
 /// still reads the cipher its payload is sealed with, asked before any key, as its list and its epoch are.
 #[test]
