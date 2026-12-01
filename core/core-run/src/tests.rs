@@ -806,6 +806,7 @@ fn a_job_wanted_once_in_the_vault_is_claimed_only_on_the_home_machine() {
 mod armed_again_under_a_marker;
 mod fourth_run;
 mod old_fixes;
+mod outcome_and_a_later_try;
 mod owed_home;
 mod owed_property;
 mod paid_job;
