@@ -3,12 +3,17 @@
 //! for each look-up. No HTTP crate, no TLS, no async runtime. Every read is bounded by the two values of
 //! [`Network`] the opener hands in: a deadline for the whole request and a largest answer.
 //!
+//! With no TLS, what this port sends leaves in the clear, a placed login and the value an issuer is handed with it:
+//! a request leaves for this machine's loopback only, unless the destination's row of the opener's table says
+//! [`Reached::leaves_in_the_clear_beyond_this_machine`].
+//!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
-//! status; `Failed` when no byte left (no address for the name, a request that is not one request, a refused
-//! connection); `Unknown` when bytes left and no whole answer came back (a deadline that ran out after the
-//! dispatch is unknown, never failed; so is an answer above the largest answer, one whose head names a length this
-//! host cannot hold, one in a transfer coding, and a body cut short). An answer that names no length ends where
-//! the far side closes.
+//! status; `Failed` when no byte left (no address for the name, a destination beyond this machine whose row does
+//! not let a request leave in the clear, a request whose own headers name one this host or the broker writes, a
+//! request that is not one request, a refused connection); `Unknown` when bytes left and no whole answer came back
+//! (a deadline that ran out after the dispatch is unknown, never failed; so is an answer above the largest answer,
+//! one whose head names a length this host cannot hold, one in a transfer coding or in a content coding, and a
+//! body cut short). An answer that names no length ends where the far side closes.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -32,6 +37,9 @@ pub struct Reached {
     /// The look-up tells no status of the first answer: an answer found by a look-up is kept with the status 200.
     /// `None`: the service offers no look-up.
     pub look_up: Option<String>,
+    /// True: a request for this destination leaves in the clear for an address that is not this machine's
+    /// loopback, with the login placed in it. False, the default of every row: such a request does not leave.
+    pub leaves_in_the_clear_beyond_this_machine: bool,
 }
 
 /// What a host is handed at open about the network: where each destination's name leads, and the two bounds of
@@ -64,16 +72,38 @@ enum Lost {
     AfterBytesLeft,
 }
 
+/// The headers this port writes itself. A request's own headers name none of them, in any letter case, nor the
+/// header its login is placed in: two values under one name would leave the far side to choose which one holds.
+const WRITTEN_BY_THE_HOST: [&str; 5] = ["host", "content-length", "connection", "transfer-encoding", ACT_HEADER];
+
+/// The first of the request's own headers that names a header this host or the broker writes.
+fn a_header_written_for_it(wire: &WireRequest) -> Option<&str> {
+    let placed = wire.header.as_ref().map(|(name, _)| name.as_str());
+    let own = wire.headers.iter().map(|(name, _)| name.as_str());
+    own.into_iter().find(|name| WRITTEN_BY_THE_HOST.into_iter().chain(placed).any(|written| written.eq_ignore_ascii_case(name)))
+}
+
 impl HttpPort {
     pub fn new(network: Network) -> HttpPort {
         HttpPort { network }
     }
 
+    /// Where `destination` leads, when a request may leave for it: this machine's loopback, or an address beyond
+    /// it whose row says that a request leaves in the clear. The refusal names that field.
+    fn reached(&self, destination: &str) -> Result<&Reached, String> {
+        let reached = self.network.leads_to.get(destination).ok_or_else(|| format!("this host is handed no address for the destination {destination:?}"))?;
+        if reached.address.ip().is_loopback() || reached.leaves_in_the_clear_beyond_this_machine {
+            return Ok(reached);
+        }
+        Err(format!("the destination {destination:?} leads beyond this machine and this host's port has no TLS: a request, and a login placed in it, leaves in the clear only when the destination's row of the network table says `leaves_in_the_clear_beyond_this_machine`"))
+    }
+
     /// The send of `wire`: its own headers after the act's id, the header the login was placed in last.
     fn send_wire(&self, act: Id, wire: &WireRequest) -> Result<FarAnswer, Lost> {
-        let reached = self.network.leads_to.get(&wire.destination).ok_or_else(|| {
-            Lost::BeforeAnyByte(format!("this host is handed no address for the destination {:?}", wire.destination))
-        })?;
+        let reached = self.reached(&wire.destination).map_err(Lost::BeforeAnyByte)?;
+        if let Some(name) = a_header_written_for_it(wire) {
+            return Err(Lost::BeforeAnyByte(format!("the request's own headers name {name:?}, a header this host or the broker writes")));
+        }
         let act_id = act.to_hex();
         let own = wire.headers.iter().map(|(name, value)| (name.as_str(), value.as_bytes()));
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
@@ -85,7 +115,7 @@ impl HttpPort {
     /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
     /// placed as for the send, so that the far side knows who asks.
     fn look_up_wire(&self, act: Id, wire: &WireRequest) -> LookUp {
-        let asked = self.network.leads_to.get(&wire.destination).and_then(|reached| Some((reached.address, reached.look_up.as_ref()?)));
+        let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached.address, reached.look_up.as_ref()?)));
         let Some((address, path)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
         match self.perform(address, &head, &[]) {
@@ -217,16 +247,17 @@ struct AnswerHead {
 }
 
 impl AnswerHead {
-    /// `None`: not the head of an HTTP answer, a body in a transfer coding this port does not read, or a length
-    /// that is no number this machine counts to. The length is the far side's number: no sum is made of it
-    /// unchecked.
+    /// `None`: not the head of an HTTP answer, a body in a transfer coding or in a content coding (this port
+    /// decodes none, and the broker strips a login from the bytes as they are), or a length that is no number
+    /// this machine counts to. The length is the far side's number: no sum is made of it unchecked.
     fn read(head: &[u8], body_at: usize) -> Option<AnswerHead> {
         let head = std::str::from_utf8(head).ok()?;
         let mut lines = head.split("\r\n");
         let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
         let mut ends_at = None;
         for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-            if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+            let coded = name.trim().eq_ignore_ascii_case("content-encoding") && !value.trim().eq_ignore_ascii_case("identity");
+            if coded || name.trim().eq_ignore_ascii_case("transfer-encoding") {
                 return None;
             }
             if name.trim().eq_ignore_ascii_case("content-length") {
@@ -240,6 +271,69 @@ impl AnswerHead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_base::fingerprint::Purpose;
+    use std::net::TcpListener;
+
+    const MAIL: &str = "mail.example";
+
+    fn act() -> Id {
+        Id::of(Purpose::new("test.host.act"), &[b"one act".as_slice()])
+    }
+
+    /// A port whose one destination leads to `address`.
+    fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
+        let reached = Reached { address, look_up: Some("/sent/".to_string()), leaves_in_the_clear_beyond_this_machine: in_the_clear };
+        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024 })
+    }
+
+    /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.
+    fn wire(own: &[(&str, &str)], placed: Option<&str>, payload: &[u8]) -> Vec<u8> {
+        let headers = own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        let header = placed.map(|name| (name.to_string(), b"Bearer stand-in-access-0001".to_vec()));
+        let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: payload.to_vec() };
+        postcard::to_allocvec(&wire).expect("a wire request encodes: plain data")
+    }
+
+    fn failed(outcome: SendOutcome) -> String {
+        match outcome {
+            SendOutcome::Failed { why } => why,
+            _ => panic!("the send ends as failed, before any byte"),
+        }
+    }
+
+    /// The door "a login never leaves in the clear by default": a request with a placed login, and one that
+    /// carries a kept value to an issuer in its body, for a destination led beyond this machine end as failed and
+    /// the why names the field that would let them leave; no look-up is made either. The address is one of the
+    /// documentation range and the verdict falls before any connect, so no byte leaves this machine. The other
+    /// way, the verdict alone: the row that says so, and this machine's loopback with no word, are reached.
+    #[test]
+    fn a_request_leaves_in_the_clear_for_this_machine_only_unless_the_destinations_row_says_otherwise() {
+        let beyond: SocketAddr = "192.0.2.1:80".parse().expect("an address");
+        let closed = port(beyond, false);
+        for request in [wire(&[], Some("authorization"), b""), wire(&[], None, b"grant_type=refresh_token&refresh_token=stand-in-refresh-0001")] {
+            let why = failed(closed.send(act(), &request));
+            assert!(why.contains("leaves_in_the_clear_beyond_this_machine"), "{why}");
+            assert!(matches!(closed.look_up(act(), &request), LookUp::CannotTell), "no look-up leaves either");
+        }
+        assert_eq!(port(beyond, true).reached(MAIL).map(|reached| reached.address), Ok(beyond), "the row says so");
+        let here: SocketAddr = "127.0.0.1:9".parse().expect("an address");
+        assert_eq!(port(here, false).reached(MAIL).map(|reached| reached.address), Ok(here), "this machine, with no word");
+    }
+
+    /// The door "the host's own headers are the host's": a request whose own headers name, in any letter case, a
+    /// header this port writes or the header its login is placed in ends as failed, the why names the header, and
+    /// nobody connects to the service.
+    #[test]
+    fn a_request_whose_own_headers_name_a_header_the_host_or_the_broker_writes_is_not_sent() {
+        let service = TcpListener::bind("127.0.0.1:0").expect("a socket on this machine's loopback");
+        service.set_nonblocking(true).expect("a listener that does not wait");
+        let port = port(service.local_addr().expect("its address"), false);
+        for name in ["HOST", "Content-length", "connection", "Transfer-Encoding", "idempotency-KEY", "Authorization"] {
+            let why = failed(port.send(act(), &wire(&[("x-made-up", "one"), (name, "two")], Some("authorization"), b"")));
+            assert!(why.contains(&format!("{name:?}")), "{name}: {why}");
+        }
+        assert!(service.accept().is_err(), "nobody connected");
+    }
 
     /// The door of the one place a request is written: the query is percent-encoded after the path, the headers
     /// follow in the order handed in, and a part that would break its line (a line end in a header's value or in

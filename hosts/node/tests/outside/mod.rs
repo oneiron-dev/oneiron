@@ -48,7 +48,7 @@ const LARGEST_ANSWER: usize = 65_536;
 
 /// An opening whose network leads the one name to the service, with this deadline for each request.
 fn reaching(m: &Machine, service: &Service, look_up: Option<&str>, deadline: Duration) -> Opening {
-    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string) };
+    let reached = Reached { address: service.address(), look_up: look_up.map(str::to_string), leaves_in_the_clear_beyond_this_machine: false };
     let network = Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER };
     Opening { network, ..m.opening() }
 }
@@ -230,7 +230,7 @@ fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte
 /// An opening whose network leads one other name to the service, and the mail service's name nowhere.
 fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
     let mut opening = reaching(m, service, None, ANSWERED);
-    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None })].into();
+    opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address(), look_up: None, leaves_in_the_clear_beyond_this_machine: false })].into();
     opening
 }
 

@@ -51,3 +51,15 @@ fn an_answer_too_large_in_a_transfer_coding_or_cut_short_is_unknown_and_one_with
     assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
     assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
 }
+
+/// The promise "a coded answer is not read": an answer whose head names a content coding is "outcome unknown", as
+/// one in a transfer coding is (a login said back inside a coding would pass the broker's strip unseen); the
+/// coding "identity" is no coding, and its answer is kept whole.
+#[test]
+fn an_answer_in_a_content_coding_is_unknown_and_identity_is_kept_whole() {
+    ends_unknown("a content coding", answer("Content-Encoding: gzip\r\nContent-Length: 6\r\n", b"queued"));
+    ends_unknown("two codings, in other letters", answer("content-encoding: identity, br\r\nContent-Length: 6\r\n", b"queued"));
+    let (receipts, kept) = ends_as(answer("Content-Encoding: identity\r\nContent-Length: 6\r\n", b"queued"));
+    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
+    assert_eq!(kept, [Some(FarAnswer { status: 200, body: b"queued".to_vec() })]);
+}
