@@ -92,3 +92,33 @@ fn a_held_fill_whose_page_was_redacted_ends_at_the_owners_yes_and_reaches_no_pla
     assert!(!vault.tables_holding(b"zebra-quartz").iter().any(|table| table.starts_with("gate.held")), "and the held act's kept request is gone");
 }
 
+/// The twin in what the Gate keeps of an act that WAITS. The member's platform is a relay: its entry, the fill
+/// bound to the page, hands the text on to a second platform, whose entry is a send and is held; the relay waits
+/// on it. Both rows hold the page's words: the relay's in `gate.waiting`, the held fill's in `gate.held`. After the
+/// Owner's erase and the ticks no table holds them, no ask is open and no platform was reached.
+#[test]
+fn the_words_of_an_erased_page_leave_a_fill_that_waits_and_the_held_fill_it_waits_on() {
+    let (relay, relay_body) = filler("platform-a", Encodes::RelayingTo("platform-b"));
+    let (last, last_body) = filler("platform-b", Encodes::Sending);
+    let build = Build::default().with_pack(platforms::declaration(), platforms::body()).with_pack(relay.clone(), relay_body).with_pack(last.clone(), last_body).with_pack(library::declaration(), library::body());
+    let mut vault = Vault::open(build);
+    for declaration in [platforms::declaration(), relay, last, library::declaration()] {
+        vault.install(&declaration);
+    }
+    let bea = vault.let_in("Bea", Some(home()));
+    let _: Choice = vault.done_by(Some(bea.key), verbs::CHOOSE, &Choice { platform: Name::new("platform-a") }, home());
+    let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
+    let answer = vault.call_as(&bea.key, verbs::SEND_PAGE, &page, home());
+    let kept = vault.tables_holding(b"zebra-quartz");
+    vault.reopen();
+    assert!(kept.iter().any(|table| table.starts_with("gate.waiting")) && kept.iter().any(|table| table.starts_with("gate.held")), "the relay waits and the fill it waits on is held, each with the words: {kept:?}; the member was answered {answer:?}");
+    vault.erase_confirmed(&record_key(RecordId(page)), home());
+    vault.ticks_and_refusals(8);
+    let kept = vault.tables_holding(b"zebra-quartz");
+    vault.reopen();
+    assert_eq!(kept, Vec::<String>::new(), "no table keeps the erased page's words");
+    assert!(vault.open_asks().is_empty(), "and no ask is left open for a send of them");
+    vault.confirm_every_open_ask();
+    assert!(vault.rows_of::<u64>(&table_encoded("platform-b")).is_empty(), "no platform was reached");
+}
+
