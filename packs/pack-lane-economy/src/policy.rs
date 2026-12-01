@@ -496,9 +496,11 @@ pub(crate) mod tests {
         assert_eq!(short.check(Moment(0), SeatCounts::default()), Err(PolicyRefused::Unfunded(Side::Pinned)));
     }
 
+    type Breaks = fn(&mut LanePolicy);
+
     #[test]
     fn every_bound_refuses_by_its_key() {
-        let cases: [(fn(&mut LanePolicy), &str); 11] = [
+        let cases: [(Breaks, &str); 11] = [
             (|p| p.period_secs = 3_599, "lane.period"),
             (|p| p.allowance_secs = (1 << 40) + 1, "lane.allowance"),
             (|p| p.pinned_per_mille = 1_000, "lane.pinned"),

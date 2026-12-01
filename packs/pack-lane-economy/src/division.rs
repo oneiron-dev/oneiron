@@ -467,7 +467,7 @@ pub fn posterior_sampling(
         .collect();
     ordered.sort_by_key(|(family, _, _)| *family);
     let first = policy.first_rung_secs();
-    let slots = if first == 0 { 0 } else { (pool / first).min(u64::from(policy.posterior_slots)) };
+    let slots = pool.checked_div(first).map_or(0, |slots| slots.min(u64::from(policy.posterior_slots)));
     if slots == 0 {
         return (ordered.iter().map(|(family, _, _)| (*family, 0)).collect(), pool);
     }
