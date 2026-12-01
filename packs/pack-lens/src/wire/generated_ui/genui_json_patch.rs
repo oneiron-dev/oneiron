@@ -31,6 +31,12 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::InvalidConfig(format!("generated-ui card_state_patch: {}", message.into()))
 }
 
+/// The most JSON values the `copy` operations of one patch may write, all
+/// copies counted together. A copy may take a value that holds earlier copies,
+/// so without it a patch of a few dozen operations doubles the document each
+/// time. A ceiling that keeps the process alive, set far above any card.
+const COPIED_VALUES_CEILING: usize = 1 << 20;
+
 /// Applies every operation to `document`, or none: a failing operation
 /// leaves `document` as it was.
 pub(super) fn apply_json_patch(
@@ -38,6 +44,7 @@ pub(super) fn apply_json_patch(
     operations: &[GeneratedUiJsonPatchOperation],
 ) -> Result<()> {
     let mut patched = document.clone();
+    let mut copy_budget = COPIED_VALUES_CEILING;
     for operation in operations {
         match operation {
             GeneratedUiJsonPatchOperation::Add { path, value } => {
@@ -57,7 +64,9 @@ pub(super) fn apply_json_patch(
                 add(&mut patched, path, value)?;
             }
             GeneratedUiJsonPatchOperation::Copy { from, path } => {
-                let value = target(&patched, from)?.clone();
+                let source = target(&patched, from)?;
+                copy_budget = spend_copy_budget(source, copy_budget)?;
+                let value = source.clone();
                 add(&mut patched, path, value)?;
             }
             GeneratedUiJsonPatchOperation::Test { path, value } => {
@@ -69,6 +78,25 @@ pub(super) fn apply_json_patch(
     }
     *document = patched;
     Ok(())
+}
+
+/// What is left of `budget` after copying `value`, one per JSON value it holds;
+/// the walk stops at the ceiling, so it costs no more than the copy would.
+fn spend_copy_budget(value: &Value, mut budget: usize) -> Result<usize> {
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        budget = budget.checked_sub(1).ok_or_else(|| {
+            invalid(format!(
+                "copy operations may write at most {COPIED_VALUES_CEILING} JSON values in one patch"
+            ))
+        })?;
+        match value {
+            Value::Array(items) => stack.extend(items),
+            Value::Object(map) => stack.extend(map.values()),
+            _ => {}
+        }
+    }
+    Ok(budget)
 }
 
 /// RFC-6902 §4.6 equality: numbers are equal when their values are, an
@@ -338,6 +366,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("move may not put a value inside itself"));
+    }
+
+    #[test]
+    fn copies_that_double_the_document_stop_at_the_ceiling() {
+        let mut document = json!({"a": [1, 2, 3, 4]});
+        let doubling = (0..40)
+            .map(|step| Op::Copy { from: String::new(), path: format!("/copy{step}") })
+            .collect::<Vec<_>>();
+        let error = apply_json_patch(&mut document, &doubling).unwrap_err();
+        assert!(error.to_string().contains("copy operations may write at most 1048576 JSON values"));
+        assert_eq!(document, json!({"a": [1, 2, 3, 4]}));
+        apply_json_patch(&mut document, &[Op::Copy { from: "/a".into(), path: "/b".into() }]).unwrap();
+        assert_eq!(document["b"], json!([1, 2, 3, 4]));
     }
 
     #[test]
