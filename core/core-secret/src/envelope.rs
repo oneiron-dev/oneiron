@@ -313,6 +313,19 @@ pub fn seal_for_machine(policy: &PolicyRead, to: &ReceivingKey, purpose: Purpose
 /// capsule WITH its registration ([`Registered`]), which says what `context.protects` states and
 /// what the seal itself knows. The caller stores both in one commit.
 pub fn seal_for(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
+    // A capsule registered as a wrap of a key holds that key: the commitment handed in is the one of the bytes
+    // sealed. So no other plain is registered as a way to a key, and no key under another key's commitment.
+    if let Protects::Key(key) | Protects::KeyInContainer(key) = context.protects {
+        if <&[u8; 32]>::try_from(plain).ok().map(inventory::KeyCommitment::of) != Some(key) {
+            return Err(Refusal::new(words::WRAP_NOT_OF_ITS_KEY, "the seal was told that it wraps a key, and the bytes it was handed are not that key of 32 bytes; nothing was sealed. A payload is sealed as a payload"));
+        }
+    }
+    seal_registered(policy, context, to, purpose, binding, plain)
+}
+
+/// [`seal_for`] for a typed entry of this crate that made the commitment itself from the key it wraps, where the
+/// bytes sealed are a form of that key and not the key (a world key split by its pad). No caller outside reaches it.
+pub(crate) fn seal_registered(policy: &PolicyRead, context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8]) -> Result<Sealing, Refusal> {
     let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
     let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
     let class = policy::class_of(context.by_role, context.declared);

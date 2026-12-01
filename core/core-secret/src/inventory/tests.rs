@@ -27,7 +27,9 @@ fn made(sealing: Result<Sealing, Refusal>) -> (Envelope, Registration) {
 
 /// A wrap of `key` under the purpose `ELSEWHERE`: the same key in another wrapping.
 fn alias(policy: &PolicyRead, key: KeyCommitment, kind: fn(KeyCommitment) -> Protects, to: &ReceivingKey) -> (Envelope, Registration) {
-    made(seal_for(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose"))
+    // Through the crate's inner door, as a world key's own wrap goes: what is sealed is a form of the key, and
+    // the commitment is the typed key's own.
+    made(crate::envelope::seal_registered(policy, &CapsuleContext::between_machines(kind(key)), to, ELSEWHERE, b"a bundle", b"the key, wrapped for another purpose"))
 }
 
 /// The door: every entry of Secret that seals to a public key answers the capsule WITH its registration, and the
@@ -180,6 +182,25 @@ fn a_registration_carries_the_signed_key_records_handed_in_and_never_a_keystore_
     for short in [&[][..], &handed[..1], &[of_another_key, handed[1]], &[of_another_algorithm, handed[1]]] {
         assert!(registered(short).key_records.is_empty(), "{short:?}");
     }
+}
+
+/// The reading of the inventory's hand-in, MED: the door that seals for any caller takes no label for a key
+/// beside other bytes. A seal that says it wraps a key is made only where the bytes sealed ARE that key, so the
+/// one read groups keys and not labels: unrelated plain is not registered as a way to a key, and a key is not
+/// registered under another key's commitment. A payload is any plain.
+#[test]
+fn a_seal_that_says_it_wraps_a_key_is_refused_unless_the_bytes_sealed_are_that_key() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let policy = PolicyRead::never_changed();
+    let (key, other): ([u8; 32], [u8; 32]) = (Keystore::random(32).try_into().unwrap(), Keystore::random(32).try_into().unwrap());
+    for kind in [Protects::Key, Protects::KeyInContainer] {
+        let wraps = |commitment: KeyCommitment, plain: &[u8]| seal_for(&policy, &CapsuleContext::between_machines(kind(commitment)), &to, ELSEWHERE, b"thing", plain);
+        assert_eq!(made(wraps(KeyCommitment::of(&key), &key)).1.key, KeyCommitment::of(&key));
+        for (what, plain) in [("unrelated plain", &b"the key, they say"[..]), ("another key", &other), ("the key with a byte more", &[&key[..], &[0]].concat())] {
+            assert_eq!(wraps(KeyCommitment::of(&key), plain).unwrap_err().word, words::WRAP_NOT_OF_ITS_KEY, "{what}");
+        }
+    }
+    assert!(matches!(seal_for_machine(&policy, &to, HAND_OVER, b"thing", &key).unwrap(), Sealing::Sealed(_)), "a payload is any plain");
 }
 
 /// Seam 3 (`pack-capsule-class`): the class a pack's declaration states for a sealed format reaches the seal, the

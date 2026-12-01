@@ -420,6 +420,8 @@ pub mod words {
     pub const LOGIN_ENDED: Name = Name::new("secret.login_ended");
     /// The keystore file opens, and the part keys at its end are not as this build writes them.
     pub const KEYSTORE_PART_KEYS_NOT_READ: Name = Name::new("secret.keystore_part_keys_not_read");
+    /// A seal was told that it wraps a key, and the bytes it was handed are not that key.
+    pub const WRAP_NOT_OF_ITS_KEY: Name = Name::new("secret.wrap_not_of_its_key");
 }
 
 /// Every word of [`words`].
@@ -490,6 +492,7 @@ pub fn words() -> Vec<Name> {
         CLIENT_NOT_CONNECTED,
         LOGIN_ENDED,
         KEYSTORE_PART_KEYS_NOT_READ,
+        WRAP_NOT_OF_ITS_KEY,
     ]
 }
 

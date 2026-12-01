@@ -13,7 +13,7 @@
 // crates/oneiron-records/src/world_keys/state.rs (35 lines: views of a world's recovery, no key material);
 // "base reality has no world key" (no world of NEW is keyless by kind; the caller decides which worlds are private).
 
-use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32, seal_for};
+use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32, seal_registered};
 use crate::inventory::{CapsuleContext, KeyCommitment, Protects};
 use crate::policy::PolicyRead;
 use crate::{Keystore, words};
@@ -110,7 +110,7 @@ pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKey
     }
     let half = pad.apply(&key.0.0);
     let wraps = CapsuleContext::between_machines(Protects::Key(key.key_commitment()));
-    seal_for(policy, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0)
+    seal_registered(policy, &wraps, to, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), &half.0)
 }
 
 impl Keystore {
