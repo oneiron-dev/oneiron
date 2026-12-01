@@ -126,7 +126,7 @@ pub struct Counts {
 pub struct Measured {
     pub lane: Lane,
     pub counts: Counts,
-    /// The size of the change per mille: `(added + removed + 2 · moved_weight · moved) / (len_before + len_after)`.
+    /// The size of the change per mille: `(added + removed + moved_weight · moved) / (len_before + len_after)`.
     pub size_per_mille: u32,
     /// The version of the measure's code.
     pub measure_version: u32,

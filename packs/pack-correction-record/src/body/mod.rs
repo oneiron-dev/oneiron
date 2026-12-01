@@ -10,6 +10,8 @@ mod read;
 mod write;
 
 pub(crate) use write::DOCUMENTS_READ;
+#[cfg(test)]
+pub(crate) use write::check_capture;
 
 use crate::declaration::declaration;
 use crate::forms::RecordRow;

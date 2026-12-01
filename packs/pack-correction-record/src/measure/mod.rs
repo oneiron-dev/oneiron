@@ -42,15 +42,16 @@ impl OpsSummary {
     }
 }
 
-/// The size of a change per mille at a moved weight per mille, in whole numbers:
-/// `clamp((ins + del) · 1000 + 2 · weight · moved) / (len_before + len_after), 0, 1000)`. A zero window is 0.
+/// The size of a change per mille at a moved weight per mille (what one moved unit costs against one added or
+/// removed unit; today 200, the old `2 · MOVE_DISCOUNT`), in whole numbers:
+/// `clamp(((ins + del) · 1000 + weight · moved) / (len_before + len_after), 0, 1000)`. A zero window is 0.
 #[must_use]
 pub fn size_per_mille(ops: OpsSummary, len_before: u32, len_after: u32, moved_per_mille: u32) -> u32 {
     let window = u64::from(len_before) + u64::from(len_after);
     if window == 0 {
         return 0;
     }
-    let mass = (u64::from(ops.ins) + u64::from(ops.del)) * 1000 + 2 * u64::from(moved_per_mille) * u64::from(ops.moved);
+    let mass = (u64::from(ops.ins) + u64::from(ops.del)) * 1000 + u64::from(moved_per_mille) * u64::from(ops.moved);
     u32::try_from((mass / window).min(1000)).unwrap_or(1000)
 }
 
