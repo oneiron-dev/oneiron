@@ -1,10 +1,18 @@
 # pack-saved-query: notes (the first build, and the mend run after the second reading)
 
 Three numbers (on the builders' machine, shared, three runs of `tools/crate_seconds.sh pack-saved-query`):
-- lines of Rust: 1,568 of code, 759 of tests (2,327 in the crate), for the brief's 6,116 old lines (of which 596
+- lines of Rust: 1,604 of code, 850 of tests (2,454 in the crate), for the brief's 6,116 old lines (of which 596
   are dropped);
 - `cargo check -p pack-saved-query` after a one-line edit: 1.11 s, 0.43 s, 0.38 s (at a load of about 41); its tests: 3.23 s, 3.04 s, 3.18 s;
 - outside crate: `serde_json` (the workspace's version; the old filter reader used it to read the filter's JSON).
+
+RED ON THE CORE AS LAST MERGED (need SQ-N7 in `CORE-CHANGE-REQUESTS.md`): the Gate refuses a pack's body that writes
+its own Entity again through Memory's `put_entity` (`gate.not_your_table`: Memory's own expectation on the entity's
+lineage row is not let through). Every change of a query after its first put is such a write: a new version, a pause,
+a resume, an archive. Five doors are red for this one reason and are left as the sentences are written:
+`s4_...`, `s8_an_archive_takes_the_querys_verdicts_changes_and_sweep`, `a_pause_stops_evaluation_...`,
+`a_pause_and_a_new_version_sent_from_a_wider_place_...`, `a_pause_a_resume_and_an_archive_that_saw_another_version_...`.
+All five passed on the core as merged before (the commit "write the notes of the mend run": 32 of 32 tests).
 
 ## The kind others hear: `savedquery.change` (crm hears it; CHOICE[SQ-1])
 
@@ -48,19 +56,19 @@ that worked it out; the change travels.
 
 | # | sentence | result | test |
 |---|---|---|---|
-| 1 | hard filter over ten people; a second evaluate writes and judges nothing | PASSED for evidence that is an entity's own field; NOT PASSED for a claim or an edge (SQ-N1, SQ-N2) | `s1_a_hard_filter_over_ten_people_...`; `a_claim_term_fails_closed_until_sq_n1`, `an_edge_exists_term_...`, `a_task_owner_term_...` |
+| 1 | hard filter over ten people; a second evaluate writes and judges nothing | PASSED for evidence that is an entity's own field and for a claim. An edge: the term reads the edges the view gives, proved only for "no edge" (nothing puts an edge through the Gate: SQ-N2) | `s1_a_hard_filter_over_ten_people_...`; `s1_s3_and_s8_for_a_claim_...`; `an_edge_term_and_a_task_owner_term_are_decided_from_the_edges_the_view_gives` |
 | 2 | `top_k` refused with `savedquery.ranked_operator`, no query written | PASSED | `s2_a_filter_with_top_k_is_refused_...`; property `a_ranked_operator_is_refused_by_name_at_any_depth` |
-| 3 | one person's evidence changes: one new verdict, one "entered" with a new epoch; twice to a hearer is one row | PASSED for field evidence, by the sweep the owner calls (the evidence changes twice: left, then entered at epoch 3; a repeated sweep writes nothing; the change's id is asserted); NOT PASSED for a claim or an edge (SQ-N1, SQ-N2); the firing: G12 | `s3_one_persons_evidence_changes_and_the_next_sweep_writes_one_new_verdict_...` |
-| 4 | a new version works every verdict out again with the cause "definition"; a stale sweep is refused | PASSED by the sweep the owner calls, also with an evaluate between the put and the sweep; the firing: G12 | `s4_a_new_version_works_every_verdict_out_again_...` |
+| 3 | one person's evidence changes: one new verdict, one "entered" with a new epoch; twice to a hearer is one row | PASSED for field evidence, by the sweep the owner calls (the evidence changes twice: left, then entered at epoch 3; a repeated sweep writes nothing; the change's id is asserted), and for a claim (the claim is replaced with the core's verb: one new verdict, one "entered", once); the firing: G12 | `s3_one_persons_evidence_changes_and_the_next_sweep_writes_one_new_verdict_...`; `s1_s3_and_s8_for_a_claim_...` |
+| 4 | a new version works every verdict out again with the cause "definition"; a stale sweep is refused | NOT PASSED on the core as last merged (SQ-N7: the put of version 2 is refused by the Gate). PASSED on the core as merged before, by the sweep the owner calls, also with an evaluate between the put and the sweep; the firing: G12 | `s4_a_new_version_works_every_verdict_out_again_...` (red: SQ-N7) |
 | 5 | after a close, a reopen and a tick the sweep goes on from its cursor, no epoch twice | NOT PASSED (G12: the firing evaluates nothing). "No epoch a second time" holds for the owner's sweep | `close_reopen_and_tick_give_the_same_result_once` |
 | 6 | narrow the owner's reach between two firings: "left" with the cause "scope" | NOT PASSED (G12, SQ-N5). The part that needs neither is PASSED: a person who entered, is moved out of the query's place and is still shown is reported "left" with the cause "scope" by the sweep the owner calls, and the kept verdict goes | `s6_part_a_person_who_entered_and_is_moved_out_of_the_querys_place_leaves_with_the_cause_scope` |
 | 7 | a second reader who may not see a person's evidence sees no verdict for that person; the owner sees his own | PASSED for field evidence (the person sealed) | `s7_a_second_reader_who_may_not_see_...` |
-| 8 | erase one evidence row: its verdict goes; archive the query: verdicts, changes and sweep go | PASSED for field evidence, AT THE TICK THAT LANDS THE ERASE: the door confirms the erase, ticks one at a time, and at the first tick after which the person's own row is gone no stored row of the pack names the person. (One tick is not shown to be one commit: the door reads stored rows between ticks.) The archive: stored rows counted, no sweep receipt at a later tick | `s8_an_erase_of_one_evidence_row_...` |
+| 8 | erase one evidence row: its verdict goes; archive the query: verdicts, changes and sweep go | The erase: PASSED for field evidence and for a claim, AT THE TICK THAT LANDS THE ERASE: the door confirms the erase, ticks one at a time, and at the first tick after which the erased row is gone no stored verdict (for a person: no stored row of the pack) names it. (One tick is not shown to be one commit: the door reads stored rows between ticks.) The archive: NOT PASSED on the core as last merged (SQ-N7: the archive is refused); PASSED on the core as merged before (stored rows counted, no sweep receipt at a later tick) | `s8_an_erase_of_one_evidence_row_takes_its_verdict_at_the_tick_that_lands_the_erase`; `s1_s3_and_s8_for_a_claim_...`; `s8_an_archive_takes_the_querys_verdicts_changes_and_sweep` (red: SQ-N7) |
 | 9 | money: one evaluation holds one judge call on the owner's line; the rest not reached | the money half NOT PASSED (G9); the other half PASSED ON THE DECLARATION ONLY (a unit test on the declaration's data: no risky key, no guarded effect, one one-way verb; nothing goes through the host) | `s9_a_secret_leaving_data_with_no_copy_...` |
 
 The four every pack owes: `installed_and_used_with_no_step_by_hand_and_the_armed_sweep_fires_as_the_packs_own_act`,
 `close_reopen_and_tick_give_the_same_result_once`, `a_second_reader_without_the_power_or_in_another_place_does_not_see_the_query`,
-`an_erase_reaches_everything_with_the_body_switched_off`. The watch: `a_watch_on_one_row_says_it_changed_...`. Pause, resume (each the other's undo), read and health:
+`an_erase_reaches_everything_with_the_body_switched_off`. The watch (its list cut to the call's place): `a_watch_on_one_row_says_it_changed_...`. Pause, resume (each the other's undo), read and health:
 `a_pause_stops_evaluation_and_a_resume_undoes_it_...`.
 
 Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_the_stored_querys_place_as_it_was`;
@@ -87,6 +95,12 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
   nothing, carries the older verdict's on). One case is still told as "definition" where "data" is the truth: an
   evaluate writes the verdicts of a new version, a sweep finds no turn for a person and keeps the verdict (a kept
   verdict is not written again), and the person's evidence moves afterwards.
+- EVIDENCE THAT IS A CLAIM OR AN EDGE. The claims about the entity that are believed and hold at the act's moment,
+  and the edges from it, are read as the act's view gives them, inside the query's place, sorted, and only those
+  the definition reads. Every claim and edge row that entered the evidence is a SOURCE of the verdict beside the
+  query and the entity: a reader who is not shown one sees no verdict, and an erase of one takes the verdict. A row
+  that is withheld looks absent to a body (SQ-N5): a negation over it would pass. A row that is shown and does not
+  read counts as hidden, and the term fails closed. `task_owner` is an edge whose relation is `task_owner`.
 - A COMPARISON WITH NO VALUE is refused (`savedquery.input_unreadable`); only `exists` goes without one. The old
   reader kept the absent operand as JSON null, which matched no text; read as the empty text it admitted everyone.
 - BOUNDS. The old text bound of 512 bytes is the Setting `savedquery.filter.text_max_bytes` (NORMAL, default 512),
@@ -110,13 +124,13 @@ Doors of the mend run: `a_pause_and_a_new_version_sent_from_a_wider_place_leave_
 
 | piece | mark | old lines | new file, lines |
 |---|---|---|---|
-| the staged evaluation: `S/evaluator.rs`, `S/evidence.rs`, `S/definition.rs` | PORT | 1,260 | `evidence.rs` 111, the stages in `body/evaluate.rs` (about 75) |
+| the staged evaluation: `S/evaluator.rs`, `S/evidence.rs`, `S/definition.rs` | PORT | 1,260 | `evidence.rs` 111, the stages and the evidence read in `body/evaluate.rs` (about 110) |
 | the filter's grammar: `S/filter.rs`, bounds of `oneiron-store/src/query_memo_codec.rs` | PORT | 368 | `filter.rs` 328 |
 | the evidence hash: `S/value_fingerprint.rs` | PORT | 114 | `evidence.rs::fingerprint` (the core's fingerprint over the postcard of sorted pairs) |
 | the life of a query: `S/lifecycle.rs` | PORT | 269 | `body/query.rs` 149 |
 | the epoch rule: `S/membership.rs` | PORT | 475 | `body/evaluate.rs::report` (about 30); the campaign half is `crm`'s |
 | the typed decision: `S/decisions.rs` | PORT | 264 | not built (G9): one place marked `NAMES[typed-judgments]` |
-| the watch: `S/memory_watch.rs` | PORT | 342 | `body/watch.rs` 54 |
+| the watch: `S/memory_watch.rs` | PORT | 342 | `body/watch.rs` 55 |
 | the declaration and the rows (`S/mod.rs`, `storage.rs`, `tables.rs`, `receipts.rs`, `setting_keys.rs`, `health.rs`, `support.rs`, the campaign surface, the wire and record forms) | REWRITE | 1,168 | `lib.rs` 117, `declaration.rs` 108, `forms.rs` 271, `body/mod.rs` 202 |
 | the sweep: `S/sweep.rs`, `oneiron-server/src/saved_query_sweep.rs` | REWRITE | 746 | one armed job and `sweep` in `body/evaluate.rs` (about 30) |
 | the repair after a pack moved: `S/pack_drift.rs` | DROP (CHOICE[SQ-3]) | 525 | none |
@@ -141,7 +155,9 @@ NOTES ph-15). A write's kept answer holds ids, counts, versions, states and mome
 - The judge (a rubric): G9; `typed-judgments` has published no names. The entity stays undecided. No judge effect is
   declared until its verb can be called.
 - Likeness to an example: SQ-N3 (no vector read for a pack). Undecided.
-- Claims and edges as evidence: SQ-N1, SQ-N2. The "field" term (CHOICE[SQ-5]) reads the entity's own facts.
+- A door with an edge: nothing puts an edge through the Gate (SQ-N2, the part still open). The "field" term
+  (CHOICE[SQ-5]) reads the entity's own facts beside claims and edges.
+- Every change of a query after its first put, on the core as last merged: SQ-N7 (above).
 - The firing as the owner: G12. A firing is the pack's own act; it evaluates nothing and, since the act may not read
   the query row, it cannot arm its next firing: the sweep fires once after a put or a resume. "Disabled" (a query the
   sweep cannot read as its owner) is never set until G12.
