@@ -5,7 +5,7 @@
 //! Three small packs. `board` offers the port `board.platform` and calls it; `alpha` and `beta` fill it, each with
 //! one entry per operation. The filler of a call is named in the caller's input, which stands for a row of its own.
 
-use crate::g1::{call, call_framed, done};
+use crate::g1::{at, call, call_framed, done, refused};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
 use crate::tick::TickBudget;
 use crate::types::{CallAnswer, CallId, Ports, Receipt, ReceiptEnd, Times};
@@ -13,7 +13,7 @@ use crate::{Gate, judge};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::Keystore;
 use std::sync::Arc;
@@ -50,10 +50,6 @@ const SWEEP_POST: Name = Name::new("board.sweep_post");
 const DESCRIBE_OWN: Name = Name::new("board.describe_own");
 /// A verb that shows its answer to the people its input's frame lists, and asks a filler's read entry.
 const SHOW: Name = Name::new("board.show");
-
-fn at(ms: u64) -> Times {
-    Times { recording: Moment(ms), authority: Moment(ms) }
-}
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"home world"]))
@@ -253,7 +249,7 @@ fn open(dir: &tempfile::TempDir, t: Times) -> Gate {
         bodies: vec![Arc::new(BoardBody), Arc::new(FillerBody("alpha")), Arc::new(FillerBody("beta"))],
         ports: Ports::default(),
         start: Start::OwnersKey,
-        first_person: "Ann".to_string(),
+        first_person: "Owner".to_string(),
         times: t,
     };
     let gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
@@ -287,13 +283,6 @@ fn said(answer: CallAnswer) -> String {
     String::from_utf8(done(answer).0).expect("the filler's answer is text")
 }
 
-fn refused(answer: CallAnswer) -> Refusal {
-    match answer {
-        CallAnswer::Refused { refusal, .. } => refusal,
-        other => panic!("the act was not refused: {other:?}"),
-    }
-}
-
 /// The marks a filler left: one for each act of its that was applied.
 fn marks(gate: &Gate, pack: &str) -> usize {
     gate.store.snapshot().scan(&of(pack, "mark"), b"").len()
@@ -305,9 +294,9 @@ fn receipts_of(gate: &Gate, verb: &Name) -> Vec<Receipt> {
 
 /// A second person, who holds no role: his reversible work goes by the Owner's row, his send asks.
 fn second_person_whose_send_asks(gate: &mut Gate) -> (core_people::PersonId, Keystore, core_secret::KeyHandle) {
-    let (bob, device, key) = crate::g1::second_person(gate);
-    crate::g1::never_asks(gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_450));
-    (bob, device, key)
+    let (second, device, key) = crate::g1::second_person(gate);
+    crate::g1::never_asks(gate, second, core_checkin::classes::REVERSIBLE_WORK, at(1_450));
+    (second, device, key)
 }
 
 /// The Owner gives the person these powers at the content's place.
@@ -418,10 +407,10 @@ fn g1_a_held_filler_holds_the_outer_act_which_resumes_as_the_same_act_with_the_s
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
     let entry = of("alpha", "post");
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
     // The filler holds one mark already, so that its entry is served a row of its own when it runs.
     done(ask(&mut gate, "a mark first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may post", &[&SEND_POST], 1_500);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
     let post = |gate: &mut Gate, name: &str, ms: u64| {
         let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, name, &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -505,10 +494,10 @@ fn g1_after_close_and_reopen_a_repeated_call_of_the_same_act_does_the_fillers_wo
 fn g1_after_a_hold_and_a_go_a_nested_verb_call_hands_the_outer_body_the_inner_acts_own_output() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
     // The caller's pack holds one note already, so that the inner verb is served a row of its own.
     done(ask(&mut gate, "a note first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS, &core_decls::grant::powers::READ], 1_500);
+    give(&mut gate, second, "the second person may relay", &[&RELAY, &PRESS, &core_decls::grant::powers::READ], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "the bell".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -577,11 +566,11 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
     assert_eq!(marks(&gate, "alpha"), 1, "nothing is written while it waits");
 
     // The same entry reached by a person who is asked about reversible work is still held: the rule is the job's.
-    let (bob, device, key) = crate::g1::second_person(&mut gate);
-    give(&mut gate, bob, "bob may send", &[&SEND, &of("alpha", "encode")], 2_300);
-    let args = postcard::to_allocvec(&("alpha".to_string(), "by bob".to_string())).expect("a test value encodes");
-    let by_bob = crate::g1::call_signed_at(&mut gate, &device, &key, "bob sends", &SEND, ActInput { args, ..ActInput::default() }, home(), at(2_400));
-    assert!(matches!(by_bob, CallAnswer::Held { .. }), "a person with no role is asked, outside a pack's own job: {by_bob:?}");
+    let (second, device, key) = crate::g1::second_person(&mut gate);
+    give(&mut gate, second, "the second person may send", &[&SEND, &of("alpha", "encode")], 2_300);
+    let args = postcard::to_allocvec(&("alpha".to_string(), "by the second person".to_string())).expect("a test value encodes");
+    let by_the_second = crate::g1::call_signed_at(&mut gate, &device, &key, "the second person sends", &SEND, ActInput { args, ..ActInput::default() }, home(), at(2_400));
+    assert!(matches!(by_the_second, CallAnswer::Held { .. }), "a person with no role is asked, outside a pack's own job: {by_the_second:?}");
 }
 
 /// The lead's mend of need G1: an outer body that runs again after its inner act was held and decided is told
@@ -591,8 +580,8 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
 fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS_QUIET], 1_500);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may relay", &[&RELAY, &PRESS_QUIET], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "quietly, the bell".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a quiet relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -610,9 +599,9 @@ fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() 
 fn g1_a_kept_inner_answer_the_views_rule_withholds_is_told_as_done_and_not_at_hand() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
     done(ask(&mut gate, "a note first", &SEND, "alpha", "earlier", 1_460));
-    give(&mut gate, bob, "bob may relay", &[&RELAY, &PRESS], 1_500);
+    give(&mut gate, second, "the second person may relay", &[&RELAY, &PRESS], 1_500);
     let relay = |gate: &mut Gate, ms: u64| {
         let args = postcard::to_allocvec(&(String::new(), "use up the note".to_string())).expect("a test value encodes");
         crate::g1::call_signed_at(gate, &device, &key, "a relay", &RELAY, ActInput { args, ..ActInput::default() }, home(), at(ms))
@@ -652,8 +641,8 @@ fn g1_a_held_fill_does_not_resume_after_the_pack_that_offers_its_port_is_switche
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha"]);
     let entry = of("alpha", "post");
-    let (bob, device, key) = second_person_whose_send_asks(&mut gate);
-    give(&mut gate, bob, "bob may post", &[&SEND_POST], 1_500);
+    let (second, device, key) = second_person_whose_send_asks(&mut gate);
+    give(&mut gate, second, "the second person may post", &[&SEND_POST], 1_500);
     let args = postcard::to_allocvec(&("alpha".to_string(), "to the square".to_string())).expect("a test value encodes");
     let CallAnswer::Held { receipt: outer, .. } = crate::g1::call_signed_at(&mut gate, &device, &key, "a post", &SEND_POST, ActInput { args, ..ActInput::default() }, home(), at(2_000)) else { panic!("the outer act is kept waiting") };
     let held: Vec<Receipt> = receipts_of(&gate, &entry).into_iter().filter(|r| r.outer == Some(outer.call)).collect();

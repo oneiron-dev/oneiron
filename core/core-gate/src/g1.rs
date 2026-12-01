@@ -328,7 +328,7 @@ fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
     postcard::from_bytes(&done(answer).0).unwrap_or_else(|e| panic!("the output decodes: {e}"))
 }
 
-fn refused(answer: CallAnswer) -> Refusal {
+pub(crate) fn refused(answer: CallAnswer) -> Refusal {
     match answer {
         CallAnswer::Refused { refusal, .. } => refusal,
         other => panic!("the act was not refused: {other:?}"),
