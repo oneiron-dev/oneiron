@@ -911,10 +911,12 @@ fn strip_forms_before(answer: &[u8], forms: &[Vec<u8>], limit: usize, may_cut: &
 
 /// A reply that arrives in parts (a stream, a media body), stripped as its parts pass: every plain
 /// form and offset core of the placed value is replaced, also one that an edge between two parts
-/// cuts, since fewer bytes than the longest form are held back. The forms wrapped over lines and
-/// under nested escapes are not read here: they need the whole run, which [`strip_value`] reads. A
-/// stream is never cut for holding the value (SC5): the value becomes its mark and the stream goes on. Only where
-/// a mark would complete a value in what leaves is the rest withheld ([`StreamStrip::withheld`]).
+/// cuts, since as many bytes as the longest form are held back, and no character of a stream that is valid text
+/// is cut. No mark is written here for a form wrapped over lines or under nested escapes: the final check reads
+/// those in each part with the last bytes that left, and withholds the rest where one stands there; one that is
+/// longer than those bytes and leaves in smaller parts is found only by the whole answer's release
+/// ([`release_all`]). A stream is never cut for holding the value in a plain form (SC5): the value becomes its
+/// mark and the stream goes on. Where what would leave still holds a value, the rest is withheld ([`StreamStrip::withheld`]).
 // PORTED FROM crates/oneiron-broker/src/send/reply_forms.rs (FIX 6103: streamed and binary replies redact each form at its bytes as chunks pass).
 pub struct StreamStrip {
     forms: Vec<Vec<u8>>,
