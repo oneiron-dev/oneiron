@@ -115,6 +115,8 @@ impl CompiledBody for TimerBody {
             (_, "their loot") => Answer::default().arming(RING, RowKey::new(LOOT, b"gold".to_vec()), Moment(due_at)),
             (_, "a job of the core") => answer(put(&what)).arming(Name::new("checkin.rung"), item(&what), Moment(due_at)),
             (_, "a job at the vault's level") => answer(put(&what)).arming(SWEEP, item(&what), Moment(due_at)),
+            // Armed for a row of the pack's own that stands at another place than the act's: the act only reads it.
+            (_, "tea elsewhere") => Answer::default().arming(RING, item("tea"), Moment(due_at)),
             // The item is kept and the job armed for it, in one answer.
             _ => answer(put(&what)).arming(RING, item(&what), Moment(due_at)),
         })
@@ -291,6 +293,10 @@ fn g81_a_job_of_another_pack_and_a_row_the_act_may_not_write_to_are_refused() {
     assert_eq!(word(set(&mut gate, "a row that does not stand", &SET, "a ghost", 5_000, 2_300)), crate::call::words::ARM_REFUSED);
     done(set(&mut gate, "set tea", &SET, "tea", 50_000, 2_400));
     assert_eq!(word(set(&mut gate, "from a read", &LOOK, "tea", 5_000, 2_500)), crate::call::words::ARM_REFUSED);
+    // The Owner reads every world: at another place the view gives the item, and the act may not write to its place.
+    let elsewhere = Place::whole_world(Id::of(Purpose::new("test.gate.armed"), &[b"another world"]));
+    let outside = refused(call(&mut gate, "a row at another place", SET.as_str(), &("tea elsewhere".to_string(), 5_000u64), elsewhere, at(2_600)));
+    assert!(outside.word == crate::call::words::ARM_REFUSED && outside.why.contains("outside the place of the act"), "a row the act reads at a place it is not made at: {outside}");
     assert_eq!(armed(&gate), [50_000], "only the arming the pack may make stands, with its own due time");
 }
 

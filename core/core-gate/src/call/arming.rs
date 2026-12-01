@@ -5,7 +5,7 @@ use super::words;
 use crate::Gate;
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ArmMove, VerbDecl};
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, RowKey, View, Want};
 use std::collections::BTreeMap;
 
@@ -14,11 +14,11 @@ use std::collections::BTreeMap;
 ///
 /// A body arms only a job its OWN pack declared at its subject, about a row of a kind its own pack declared (a row its acts may
 /// write: in a table of its own, or a record Memory keeps for it) that its batch puts or its view gives, from a
-/// write. The due row names no armer: the firing is
+/// write, and for a row the batch does not put only inside the place the act was judged at. The due row names no armer: the firing is
 /// the pack's own act, judged under the power the job declares from the pack's own Grant, at the row's place.
 /// Of two moves for one job and row in one answer the last holds. A disarm of what is not armed writes nothing; a
 /// disarm of a row whose run is in flight leaves the row to its run's end and forgets an arming made again meanwhile.
-pub(super) fn batch_of(gate: &Gate, view: &dyn View, owner: &Name, verb: &VerbDecl, batch: &Batch, arms: &[ArmMove], now: Moment) -> Result<Batch, Refusal> {
+pub(super) fn batch_of(gate: &Gate, view: &dyn View, judged_at: &Place, owner: &Name, verb: &VerbDecl, batch: &Batch, arms: &[ArmMove], now: Moment) -> Result<Batch, Refusal> {
     let refuse = |why: String| Err(Refusal::new(words::ARM_REFUSED, why));
     if arms.is_empty() {
         return Ok(Batch::new());
@@ -49,8 +49,11 @@ pub(super) fn batch_of(gate: &Gate, view: &dyn View, owner: &Name, verb: &VerbDe
                     Want::Delete(key) if key == about => Some(None),
                     _ => None,
                 });
-                let Some((kind, place)) = in_batch.unwrap_or_else(|| view.get(about).map(|row| (row.kind.clone(), row.place))) else {
-                    return refuse(format!("the job {job} is armed for a row of {} that this act neither puts nor may read", about.table));
+                // A row the batch does not put is judged as a put of it would be: its place is inside the place the
+                // act was judged at for its write. That the view gives it is a read, and a read arms nothing.
+                let held = || view.get(about).filter(|row| row.place.is_inside(judged_at)).map(|row| (row.kind.clone(), row.place));
+                let Some((kind, place)) = in_batch.unwrap_or_else(held) else {
+                    return refuse(format!("the job {job} is armed for a row of {} that this act neither puts nor may write to: it does not stand, the act may not read it, or its place is outside the place of the act", about.table));
                 };
                 if gate.tables.kinds.owner_of(&kind) != Some(owner) {
                     return refuse(format!("the job {job} is armed for a row of the kind {kind}, which the pack {owner} did not declare"));
