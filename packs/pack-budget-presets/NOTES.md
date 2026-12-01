@@ -1,8 +1,8 @@
 # pack-budget-presets: notes and hand-in (first build)
 
 Three numbers, on the builders' machine (`tools/crate_seconds.sh pack-budget-presets`, one run of three checks, machine
-shared with other builders): `cargo check -p pack-budget-presets` after a one-line edit 0.36 s; `cargo test -p
-pack-budget-presets` 2.20 s; 931 lines of Rust (367 of them tests).
+shared with other builders, three runs): `cargo check -p pack-budget-presets` after a one-line edit 0.36 s, 0.75 s,
+0.49 s; `cargo test -p pack-budget-presets` 2.20 s, 3.43 s, 2.72 s; 946 lines of Rust (395 of them tests).
 
 ## The gate (pack brief, section 6)
 
@@ -36,7 +36,7 @@ Owner): `installed_and_used_with_no_step_by_hand` (marks written, a repeat write
 | The words of the levels | COPY | `crates/oneiron-model/src/llm/budget/templates.rs` (54) | four files under `texts/`, word for word, and `lib.rs::texts` 12 |
 | The declaration, the mark and the hook | REWRITE | none (the trial's `billing/src/ladder.rs` for `share_permille`, `rung_of`, `climb`) | `declaration.rs` 69, `body.rs` 139, the rest of `forms.rs`, `lib.rs` |
 
-Lines of Rust added, tests apart: 567 (204 old lines; the REWRITE has no old file). Over the old count: the
+Lines of Rust added, tests apart: 555 (204 old lines; the REWRITE has no old file). Over the old count: the
 declaration, the keyed mark and the hook are new by design.
 
 Rules of `ladders.rs` kept, each a property: the share is used plus reserved (spent plus held), saturating, over the
