@@ -9,8 +9,9 @@ Usage (on the measuring machine, inside nothing else's build):
 The change sets are `tools/timing/changes_core_sets.tsv`: the 118 real changes of the fortnight 14 to 28 Nov 2026
 that touched the core, each placed on the crates of this cut (a set is a list of crates without the `core-` prefix).
 A timing edit goes to the root file of each crate of the set (`<crate folder>/src/lib.rs`): one private const with a
-new name. Nothing else names the crates: the members and their graph are read from `cargo metadata`, the pack is the
-first member whose manifest says `layer = "pack"`. CARGO_BUILD_JOBS is removed from the environment (cargo uses
+new name. Nothing else names the crates: the members and their graph are read from `cargo metadata`, a pack is a
+member whose manifest says `layer = "pack"`, and "the pack" of pack_check and pack_test_own is the first canary pack by
+name (the first pack by name when no canary is named), so that the figure stays one pack's as packs are added. CARGO_BUILD_JOBS is removed from the environment (cargo uses
 every thread); every cargo command runs with --offline unless --online is given. Wall seconds, time.monotonic().
 
 Measures, in this order:
@@ -269,7 +270,7 @@ def main(argv):
     packs = [n for n in names if ((pkgs[n].get("metadata") or {}).get("order") or {}).get("layer") == "pack"]
     if not packs:
         raise SystemExit("no member says layer = \"pack\" in [package.metadata.order]")
-    pack_pkg = packs[0]
+    pack_pkg = min(canaries, default=packs[0])
     pack_file = crate_of(pack_pkg)["edit_file"]
     res["pack"] = pack_pkg
 
