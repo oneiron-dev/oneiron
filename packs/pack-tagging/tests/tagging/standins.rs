@@ -143,7 +143,10 @@ pub mod model {
             let able: Vec<OfferAble> = (!serves.is_empty()).then(|| OfferAble { offer: "stand-in-offer".into(), model: serves, provider: "stand-in".into(), locality: Locality::OnDevice, paid: PaidBy::Free }).into_iter().collect();
             return done(&("extraction".to_string(), able, Vec::<()>::new()), Batch::new());
         }
-        let _asked: CallAsked = postcard::from_bytes(&frame.args).map_err(|_| unreadable("model"))?;
+        let asked: CallAsked = postcard::from_bytes(&frame.args).map_err(|_| unreadable("model"))?;
+        // The fingerprint of the request it was sent, as the tag pack makes it: kept in the row of the call.
+        let Some(Part::Text { text: request, .. }) = asked.messages.first().and_then(|message| message.parts.first()) else { return Err(unreadable("model")) };
+        let served = Id::of(pack_tagging::input::INPUT, &[request.as_bytes()]);
         if serves.is_empty() {
             return Err(Refusal::new(NO_OFFER, "the role is bound to no offer"));
         }
@@ -154,7 +157,7 @@ pub mod model {
         let parts = vec![Part::Text { text: answer, signature: None }];
         // `CallAnswered`: parts, finish, usage, then `ServedBy` (offer, model, locality, passed over, cost, attempt).
         let answered = (parts, Finish::Stop, None::<pack_tagging::slot::Usage>, "stand-in-offer".to_string(), serves, Locality::OnDevice, Vec::<()>::new(), None::<u64>, cx.act);
-        done(&answered, Batch::new().put(Draft::of(RowKey::new(CALLS, cx.act.to_stored().to_vec()), CALLS, cx.place, &())))
+        done(&answered, Batch::new().put(Draft::of(RowKey::new(CALLS, cx.act.to_stored().to_vec()), CALLS, cx.place, &served)))
     }
 }
 

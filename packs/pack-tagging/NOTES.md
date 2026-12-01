@@ -27,7 +27,8 @@ close, reopen and tick (test 3); a second reader, in the same place without the 
 (test 5); an erase with the body switched off, proved by a scan of every stored row (test 6).
 
 Also proved: a reading under the default asking policy
-(`with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_then_saved_once`); an archived turn
+(`with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_then_saved_once`); a turn edited while
+its reading waits (`a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent`); an archived turn
 (`a_turn_the_owner_archived_owes_nothing_...`); the old readable rule
 (`an_observation_is_not_answered_once_a_message_it_was_read_from_is_deleted`); a pack that hears `tag.observation` is told of it and reads it through `tag.read` with the heard key
 (`another_pack_that_hears_tag_observation_is_told_of_it_...`, with the stand-in pack `listener`); held tags of an
@@ -104,6 +105,18 @@ NOT carried, each with its reason:
   again by the next run of `tag.remark`, not at once (the pack is not told of the erase of its own row).
 - On a vault with two machines the entry that hears runs on the home machine only; another machine with a tagger
   arms its turns at its own run of `tag.remark` (the guide's mistake 17; need G13).
+
+## Two things the tests found about a firing that runs again
+
+- A try that is taken again after a refusal is the same act: its nested call of `model.tag` is handed the answer
+  kept from the first try (request TAG-N2). So a tagger answer the check refused would repeat for good; `tag.remark`
+  arms a waiting turn afresh, which is a new act that asks the tagger again.
+- An act that waited for a person and runs again with ANOTHER request (the turn was edited meanwhile) is refused at
+  `model.tag` by the Gate (`gate.call_id_reused`), so the tags of the earlier text are never saved under the
+  fingerprint of the new text: the old rule "an answer settles against the text it tagged" holds, by the Gate. The
+  turn stays armed and is read at the next run of `tag.remark`. The entry that hears does NOT arm a turn again while
+  it waits (it writes its row only): arming a row again while its firing is held left the job unable to fire for
+  that row at all (request TAG-N7).
 
 ## Stand-ins of the tests, and what they answer as
 

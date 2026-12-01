@@ -532,3 +532,33 @@ fn with_no_row_of_the_owners_a_reading_waits_for_his_yes_at_model_tag_and_is_the
     assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "the tagger was asked once");
     assert!(vault.open_asks().is_empty() && armed(&mut vault).armed.is_empty());
 }
+
+/// The old rule of the settle: an answer settles against the text it tagged. A turn edited while its reading
+/// waits for the Owner's yes never gets the tags of its earlier text under the fingerprint of its new text: the
+/// act that runs again is refused at `model.tag` (its request changed), the turn stays armed, and the next run of
+/// `tag.remark` arms it afresh for a reading of the text as it is.
+#[test]
+fn a_turn_edited_while_its_reading_waits_is_observed_only_from_text_the_tagger_was_sent() {
+    let mut vault = vault_as_installed();
+    let first = turn(&mut vault, "t1", None, WORDS);
+    vault.ticks_and_refusals(4);
+    assert_eq!(vault.open_asks().len(), 1, "the reading waits for the Owner");
+    write_message(&mut vault, "t1", &first, "Marguerite saw Jonas in Lisbon", home());
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::TAGGER_REFUSED], "the act that runs again asks with another request and is refused: {refusals:?}");
+    assert!(read(&mut vault, &first).turns.is_empty(), "nothing is saved of the answer made for the earlier text");
+    assert_eq!(armed(&mut vault).armed.len(), 1, "the turn stays armed");
+    // The next run of tag.remark arms it afresh; under this policy that reading waits for the Owner once more.
+    vault.machine.later(86_400_000);
+    vault.ticks_and_refusals(8);
+    assert_eq!(vault.open_asks().len(), 1);
+    vault.answer_the_one_open_ask();
+    vault.ticks_and_refusals(8);
+    let served: Vec<Id> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == model::CALLS).map(|(_, row)| row.read::<Id>().expect("the fingerprint of the request served")).collect();
+    vault.reopen();
+    let observed = read(&mut vault, &first).turns.remove(0);
+    assert_eq!(observed.state, Freshness::Current, "observed from the text as it reads now");
+    assert!(served.contains(&observed.observation.envelope.input_hash), "the envelope names an input the tagger was really sent");
+    assert!(armed(&mut vault).armed.is_empty() && vault.open_asks().is_empty());
+}

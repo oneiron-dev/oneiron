@@ -342,12 +342,18 @@ impl Act<'_> {
         Ok(output(&ForgetOutput { turn: args.turn, dropped: !batch.is_empty() }, batch))
     }
 
-    /// Puts the row an arming is about and arms `tag.pay` for it, due at once.
-    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, reading: Reading, later: Vec<RowKey>) -> Result<Answer, Refusal> {
+    /// Puts the row an arming is about and arms `tag.pay` for it, due at once. With `afresh` false a turn that
+    /// already waits keeps its arming and only its row is written again: the firing that is on its way reads the
+    /// row and the turn as they are when it runs. (Arming a row again while a firing for it waits for a person
+    /// leaves the job unable to fire for that row; `tag.remark` alone arms a waiting turn afresh.)
+    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, reading: Reading, later: Vec<RowKey>, afresh: bool) -> Result<Answer, Refusal> {
         let key = own_key(kinds::ARMED, turn);
-        let draft = Draft::in_form(key.clone(), kinds::ARMED, place, &Armed { reading, armed_at: self.cx.at, later }).expect("plain data");
+        let waits = self.armed(turn);
+        let armed_at = waits.as_ref().map_or(self.cx.at, |waits| waits.armed_at);
+        let draft = Draft::in_form(key.clone(), kinds::ARMED, place, &Armed { reading, armed_at, later }).expect("plain data");
         let put = self.core.memory().put_table_row(self.view, self.kind(&kinds::ARMED), &self.writer(), draft, std::slice::from_ref(turn))?;
-        Ok(Answer { batch: answer.batch.and(put), ..answer }.arming(verbs::PAY, key, self.cx.at))
+        let answer = Answer { batch: answer.batch.and(put), ..answer };
+        Ok(if waits.is_some() && !afresh { answer } else { answer.arming(verbs::PAY, key, self.cx.at) })
     }
 
     /// `tag.mark`: the entry that hears turns and messages. A new or changed turn of a vault that is on is armed
@@ -401,7 +407,7 @@ impl Act<'_> {
         }
         marked.armed = arm.len() as u32;
         for (turn, place, reading, later) in arm {
-            answer = self.arm(answer, &turn, place, reading, later)?;
+            answer = self.arm(answer, &turn, place, reading, later, false)?;
         }
         Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
     }
@@ -438,7 +444,7 @@ impl Act<'_> {
                 });
             if !current {
                 let (reading, later) = waiting.unwrap_or((Reading::First, Vec::new()));
-                answer = self.arm(answer, &seen.key, seen.row.place, reading, later)?;
+                answer = self.arm(answer, &seen.key, seen.row.place, reading, later, true)?;
                 marked.armed += 1;
             }
         }
