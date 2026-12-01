@@ -21,6 +21,17 @@ use serde::{Deserialize, Serialize};
 /// The purpose of a slot's id: the pack and the view it names.
 const SLOT_PURPOSE: Purpose = Purpose::new("lensadopt.slot");
 
+/// The most bytes of a slot's view token this body takes in (a ceiling that keeps the process alive, not a
+/// policy: lens' own `lens.token_max` is 128).
+const VIEW_TOKEN_CEILING: usize = 4_096;
+
+fn bounded(slot: &Slot) -> Result<(), Refusal> {
+    if slot.view.len() > VIEW_TOKEN_CEILING {
+        return Err(refused(words::INPUT_UNREADABLE, format!("a view token of {} bytes is over this pack's ceiling of {VIEW_TOKEN_CEILING}", slot.view.len())));
+    }
+    Ok(())
+}
+
 /// One row of a slot. It is never changed: the slot's state is the set of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SlotRow {
@@ -157,6 +168,7 @@ impl LensAdoptionBody {
     }
 
     fn slot_row(&self, cx: &ActContext, slot: &Slot, tag: &str, entry: SlotEntry) -> Result<Draft, Refusal> {
+        bounded(slot)?;
         let row = SlotRow { slot: slot.clone(), entry };
         Draft::in_form(row_key(slot, cx.act, tag), kinds::SLOT, cx.place, &row).map_err(|_| refused(words::INPUT_UNREADABLE, "the slot row"))
     }
@@ -188,6 +200,10 @@ impl LensAdoptionBody {
 
     fn clear(&self, cx: &ActContext, view: &dyn View, a: ClearArgs) -> Result<Answer, Refusal> {
         let live = fold(&rows_of(view, &cx.place, &a.slot)).live.map(|(version, ..)| version);
+        // The old `deactivate`: "that slot has no active lens" is refused, and so is another one than expected.
+        if live.is_none() {
+            return Err(refused(words::NOT_EXPECTED, "the slot has no live version to clear"));
+        }
         if live != a.replaces {
             return Err(refused(words::NOT_EXPECTED, "the slot's live version is not the one this clear takes away"));
         }
@@ -198,6 +214,7 @@ impl LensAdoptionBody {
     /// `lensadopt.intent.save`: one intent for each slot; its text is bounded and is the document of an entity, so an
     /// erase reaches it. The slot row names the entity by its id alone.
     fn intent_save(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: IntentArgs) -> Result<Answer, Refusal> {
+        bounded(&a.slot)?;
         let max = match self.setting(cx, &keys::INTENT_TEXT_MAX) {
             Value::Int(max) => max,
             _ => crate::declaration::INTENT_TEXT_MAX,
@@ -218,6 +235,7 @@ impl LensAdoptionBody {
     /// tree from the slot's intent; `lens.check` checks it; it is compared with the live version; `lens.propose` keeps
     /// it; and it is offered. A tree that does not check, or two versions that cannot be compared, keep nothing.
     fn regen(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a: RegenArgs) -> Result<Answer, Refusal> {
+        bounded(&a.slot)?;
         let filler = match self.setting(cx, &keys::GENERATOR_FILLER) {
             Value::Text(text) if !text.is_empty() => Name::parse(&text).map_err(|_| refused(words::NO_GENERATOR, format!("{} does not name a pack", keys::GENERATOR_FILLER)))?,
             _ => return Err(refused(words::NO_GENERATOR, format!("no pack fills the generator: set {}", keys::GENERATOR_FILLER))),

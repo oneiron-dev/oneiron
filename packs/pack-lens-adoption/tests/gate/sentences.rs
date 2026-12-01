@@ -41,6 +41,8 @@ fn after_select_render_draws_the_selected_version_after_clear_the_shipped_file_a
     assert_eq!(render(&mut vault), Drawn::Live(first.version), "the member's refused select changed nothing");
     let _: SlotWritten = owner_at(&mut vault, verbs::CLEAR, &ClearArgs { slot: slot(), replaces: Some(first.version) });
     assert_eq!(render(&mut vault), Drawn::Shipped, "after a clear lens draws the shipped file");
+    let again = refused(vault.owner_frame(verbs::CLEAR, at(&ClearArgs { slot: slot(), replaces: None }), home()));
+    assert_eq!(again.word, words::NOT_EXPECTED, "a slot with no live version is not cleared: {again}");
     assert_eq!(versions_in_lens(&mut vault), 2, "clearing leaves the versions in lens");
 }
 
@@ -119,8 +121,10 @@ fn with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version
     let refusal = refused(vault.owner_frame(verbs::SELECT, at(&args), home()));
     assert_eq!(refusal.word, words::OWN_PROPOSAL, "{refusal}");
     assert!(refusal.why.contains(keys::SELECT_OWN_PROPOSAL.as_str()), "the refusal names the key that lets it through: {refusal}");
-    // Switched on: the next layout-only version goes live in the act that made it.
-    set(&mut vault, keys::ADOPT_LAYOUT_ONLY, Value::Bool(true));
+    // Switched on (a row in the list of changes: the Setting act's receipt changed a row of Setting's): the next
+    // layout-only version goes live in the act that made it.
+    let (_, receipt) = done(vault.set(None, keys::ADOPT_LAYOUT_ONLY, Value::Bool(true)), &Name::new("setting.set"));
+    assert!(receipt.changed.iter().any(|key| key.table.as_str().starts_with("setting.")), "the switch left a row of Setting's: {:?}", receipt.changed);
     let _: pack_lens_adoption::forms::IntentSaved = owner_at(&mut vault, verbs::INTENT_SAVE, &IntentArgs { slot: slot(), text: "the base view".into() });
     let next: Regenerated = decode(&done(vault.owner_frame(verbs::REGEN, paid(Some(line), Some(100)), home()), &verbs::REGEN).0);
     let Regenerated::Adopted { version: adopted } = next else { panic!("the next layout-only version goes live: {next:?}") };

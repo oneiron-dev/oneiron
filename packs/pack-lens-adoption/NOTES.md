@@ -27,7 +27,7 @@ from and which version (the rest of lens' `Rendered` is lens' own).
 | 4. no payer's line refused; a cap under the quote refused and the generator not called; a replay pays once | PASSED | `a_regeneration_that_names_no_payers_line_is_refused`, `on_a_line_whose_cap_is_under_the_quoted_maximum_a_regeneration_is_refused_and_the_generator_is_not_called`, `a_replay_of_a_regeneration_pays_once` |
 | 5. a reader with no Grant at the slot's place gets no selection and no offer | PASSED | `a_reader_with_no_grant_at_the_slots_place_gets_no_selection_and_no_offer` |
 | 6. removing the pack's install removes its slot rows and its intents | NOT PASSED, LADOPT-N2 | none: written and run; the rows stay after `pack.remove` |
-| 7. the proposer refused by default; layout only not live until another selects; adopt key on, the next goes live | PART: the refusal, the offer and the adoption PASSED; "switching the key leaves a row in the list of changes" is the core's `setting.set` and is not asserted here | `with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version_is_not_live_until_switching_adopt_layout_only_on` |
+| 7. the proposer refused by default; layout only not live until another selects; adopt key on (a row of Setting's on the switch's receipt), the next goes live | PASSED | `with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version_is_not_live_until_switching_adopt_layout_only_on` |
 | 8. two selections written apart both stay, the newest by the core's stamp is live | NOT PASSED (finding for the lead: the first machine's plain-table row does not reach the second at the exchange); the half on the first machine is proved | `two_selections_written_apart_on_two_machines_both_stand_on_the_first_and_the_newest_by_the_cores_stamp_is_live_there` |
 
 The four every pack owes: installed and used with no step by hand (every gate test); close, reopen and tick with the
@@ -51,7 +51,10 @@ the outcome names the version it was decided against (FIX 9897: an offer row kee
 version it `replaces`, refused `lensadopt.not_expected` when the live one is another). New rule: one fingerprint over two
 other sets of reads is no comparison (`BehaviorDiff`). Rules of `activation.rs` kept: a selection names the exact
 version by its id and fingerprint and the version it expects to replace; clearing leaves the version in `lens`; the last
-selected version is drawn until another is selected.
+selected version is drawn until another is selected; a clear of a slot with no live version is refused (the old
+`deactivate`'s "that slot has no active lens"). DROPPED, with the need: the old `activate` refused a lens whose pack is
+no longer installed Active at the content hash it was proposed against; a pack cannot read the catalogue (LADOPT-N1, and
+G14 for the lens files of installed packs). A caller-chosen view token is held under a ceiling in code (4,096 bytes).
 
 ## Choices
 - CHOICE[slot-rows]: the slot is rows of `lensadopt.slot` that are not changed (selected, cleared, offered, intent);
@@ -74,8 +77,9 @@ word of a lens or an intent. An offer row keeps counts, not the reads; the compa
 A write answers ids, counts and states.
 
 ## NOT done
-- Sentence 3 (LADOPT-N1), sentence 6 (LADOPT-N2), sentence 8 on the second machine (lead finding), sentence 7's row
-  in the list of changes, the erase with the body switched off, `PACK.md`.
+- Sentence 3 (LADOPT-N1), sentence 6 (LADOPT-N2), sentence 8 on the second machine (lead finding), the old rule
+  "the pack is still installed at the content proposed against" (LADOPT-N1), the erase with the body switched off,
+  `PACK.md`.
 - The second NEW need of the brief (a filler that is a service on this machine) waits, as the brief says.
 
 ## Names others lean on
