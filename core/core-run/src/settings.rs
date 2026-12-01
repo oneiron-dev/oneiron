@@ -65,6 +65,7 @@ pub fn take_over_wait_ms_of(value: &Value) -> Result<u64, Refusal> {
 /// `crates/oneiron/src/agent_dispatch/run_handover.rs:13-15`: "at expiry when it is the vault's
 /// elected home node, else a grace later"). `home` is the Gate's one answer (card T13), the value
 /// a claim of a due item takes: with no home in force every machine waits.
+// TRIAL[join-run-take-over-wait]: not joined. No step of the Gate's tick takes a lapsed try over: its step "lapsed" closes this machine's own tries (`lease_over`) and nothing calls `take_over` or `take_over_as` or reads `run.take_over_wait_ms`, so "the home goes first" is held by Run's own tests alone. The step that takes work over on a machine named for it hands this function the tick's answer to "is this the home" and the key's value in force.
 pub fn take_over_wait(home: crate::Home, others_wait_ms: u64) -> u64 {
     if home == crate::Home::ThisMachine { 0 } else { others_wait_ms }
 }
