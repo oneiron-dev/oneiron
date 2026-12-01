@@ -306,7 +306,7 @@ impl Keystore {
         Ok(ReceivingKey::of(&self.receiving_secret().expect("the seed was made just above")))
     }
 
-    fn receiving_secret(&self) -> Option<leaf_crypto::HybridSecretKey> {
+    pub(crate) fn receiving_secret(&self) -> Option<leaf_crypto::HybridSecretKey> {
         let seed = self.receiving.as_ref()?;
         leaf_crypto::HybridSecretKey::from_seed(&seed.0, RECEIVING_KEY_LABEL).ok()
     }
@@ -331,11 +331,10 @@ impl Keystore {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
-        // Still before the key: what the leaf's open holds each header to (the cipher this build opens among them).
-        if !sealed.opens_as_a_capsule() {
-            return Err(not_for_this_machine());
-        }
-        self.receiving_secret().and_then(|key| open_for_machine(&key, purpose, binding, sealed.as_bytes())).ok_or_else(not_for_this_machine)
+        // The receiving key is derived only when the open asks for it, which is after every header passed what the
+        // leaf's open holds it to (the cipher this build opens among them): a capsule refused there derives none.
+        let derived = std::cell::OnceCell::new();
+        open_for_machine(&|| derived.get_or_init(|| self.receiving_secret()).as_ref(), purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
     }
 
     pub fn holds(&self, handle: &KeyHandle) -> bool {
