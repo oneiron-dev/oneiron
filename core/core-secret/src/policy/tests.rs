@@ -612,3 +612,45 @@ fn a_capsule_opens_only_at_a_point_the_policy_in_force_reads() {
     assert_eq!(crate::custody::deposit_travelled(&mut ks, &third, &travelling, b"request", None).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
     assert!(crate::custody::deposit_travelled(&mut ks, &first, &travelling, b"request", None).is_ok());
 }
+
+/// "On two machines" for every order, not two: six acts (a chain of three that count and three that are refused,
+/// each for another condition) are heard in every order in which an act comes after the acts it saw. Every
+/// machine holds the same part and reads the same policy, settled.
+#[test]
+fn every_order_of_hearing_the_same_acts_gives_one_part_and_one_policy() {
+    let default = Policy::default_of_the_build();
+    let last = Policy { marks_seen: 3, ..next(&closed()) };
+    let looser = policy(4, class(two(), A, &[(F, 2, 3), (A, 1, 1), (A, 4, 4)], &[]), next(&closed()).classes[1].clone());
+    let acts = [
+        (act("window", &window().to_value(), &[], true), vec![]),
+        (act("under a grant, looser", &Policy { signed_as: 2, ..next(&default) }.to_value(), &[], false), vec![]),
+        (act("closed", &closed().to_value(), &["window"], true), vec![0]),
+        (act("no close", &Policy { closes: None, ..closed() }.to_value(), &["window"], true), vec![0]),
+        (act("last", &last.to_value(), &["closed"], true), vec![2]),
+        (act("a point returns", &looser.to_value(), &["closed"], true), vec![2]),
+    ];
+    // Every order of the six in which each act stands after the acts it saw.
+    fn orders(placed: &mut Vec<usize>, saw: &[Vec<usize>], all: &mut Vec<Vec<usize>>) {
+        if placed.len() == saw.len() {
+            return all.push(placed.clone());
+        }
+        for at in 0..saw.len() {
+            if !placed.contains(&at) && saw[at].iter().all(|seen| placed.contains(seen)) {
+                placed.push(at);
+                orders(placed, saw, all);
+                placed.pop();
+            }
+        }
+    }
+    let saw: Vec<Vec<usize>> = acts.iter().map(|(_, saw)| saw.clone()).collect();
+    let mut all = Vec::new();
+    orders(&mut Vec::new(), &saw, &mut all);
+    // 6 acts in a forest: the act "window" stands above 4 others and "closed" above 2, so 6! / (5 * 3) orders.
+    assert_eq!(all.len(), 48, "every order that keeps an act after what it saw");
+    let part_of = |order: &[usize]| machine(&order.iter().map(|at| &acts[*at].0).collect::<Vec<&Act>>());
+    let first = part_of(&all[0]);
+    assert_eq!(read(&first), settled(&last));
+    for order in &all[1..] {
+        assert!(part_of(order) == first, "the order {order:?} gives another part");
+    }
+}

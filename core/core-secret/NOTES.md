@@ -721,8 +721,9 @@ first; no entry the grammar does not have is taken; no epoch lies past the recor
 - cw2-c5-12 | SILENT | light | the check runs at every read of the slot (Setting's choice) and reads both values from their stored form each time: for a policy of s spans about s squared comparisons. Spans of one list may overlap or touch; the record does not force one writing of a coverage.
 - cw2-c5-13 | CONTRACT-GAP | light | the order of two policies is the rule's comparison class by class with the two id lists as supersets; it is safe and not complete, so the taint line holds a policy whose rule cannot be compared with the default.
 
-Tests: `src/policy/tests.rs`, 15 (0.1 s). The check is proved in Setting's own fold (`core-setting` is named for tests
+Tests: `src/policy/tests.rs`, 16 (0.6 s). The check is proved in Setting's own fold (`core-setting` is named for tests
 only), with Secret's rule handed in beside the key, on two machines that hear the same acts in two orders: one test per
-condition, each with refused acts of its own and the same act counting where the Owner may do it. Eighteen changes of the
-check were tried by hand and each failed a test.
+condition, each with refused acts of its own and the same act counting where the Owner may do it; and one sweep that
+hears six acts in each of the 48 orders that keep an act after what it saw. Eighteen changes of the check were tried by
+hand and each failed a test.
 
