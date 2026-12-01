@@ -1,8 +1,8 @@
 # pack-model-wire: notes after the run that made the pack whole
 
 The three numbers, on the builders' machine, three times each while other builds ran (load 20 to 41): `cargo check`
-after a one-line edit 0.51 to 0.59 s; `cargo test` 2.5 to 4.2 s (88 tests: 81 in the crate, 7 through the base host);
-7,639 lines of Rust, of which 5,889 code and 1,750 tests (`tools/check_budget.py`).
+after a one-line edit 0.51 to 0.67 s; `cargo test` 2.5 to 4.2 s (88 tests: 81 in the crate, 7 through the base host);
+7,650 lines of Rust, of which 5,900 code and 1,750 tests (`tools/check_budget.py`).
 
 ## What this build is
 
@@ -29,7 +29,8 @@ codec modules of two other builders were three branches; this run merged them an
 - ONE multipart writer, `src/multipart.rs` (marked with need MW-10: a writer in the contract): the voice clone, the
   transcription, the image edit and the ComfyUI upload are written by it. Its boundary is the fingerprint of what the
   form holds; a name that would break a header line, and a value in which the boundary stands, are refused.
-- ONE stream assembly (`chat::Assembly`): the chat, Messages, Gemini and Responses stream readers stand on it. No
+- ONE stream assembly (`wire_common::Assembly`): the chat, Messages, Gemini and Responses stream readers stand on it.
+  `src/wire_common.rs` also holds the limit reading and the parameters every wire shares. No
   reader is called from `serve` (the core carries no streamed answer: need G42).
 - `describe` answers no model: a remote wire names none of its own.
 - The cloner's entries: `clone_look` answers `CannotTell`; `clone_make` and `clone_delete` refuse
@@ -44,7 +45,7 @@ codec modules of two other builders were three branches; this run merged them an
 | 2b | a request the wire builds for a host other than the binding's destination is not sent | PASSED (by the wire's own table) | `a_request_the_wire_builds_for_a_host_other_than_the_bindings_destination_is_not_sent`; beside it, by the Gate's own refusal `gate.request_not_declared`: `a_request_built_for_a_path_no_row_of_the_wire_covers_is_refused_as_not_declared_and_not_sent` |
 | 3a | the kept secret marked paid, no hold: the use is refused | NOT PASSED | G103, MW-1 |
 | 3b | the owner's own server with no paid mark passes on `model.attempt.free` | NOT PASSED | G19 (no row can name his host), G17 |
-| 4 | 429 with reset to `rate_limited` with that reset; refused body to `invalid_request`; drop after send to `cut_after_send`; one request seen | NOT PASSED | MW-1. MW-2 is built: `settle` hands the far answer's headers to the classing. The classing itself is proved as values in each codec's tests (the limit reading of `chat.rs`, `rerank::tests::a_batch_answer_scores_each_index_once_and_a_status_is_one_failure_class`, a Responses stream cut as `cut_after_send`) |
+| 4 | 429 with reset to `rate_limited` with that reset; refused body to `invalid_request`; drop after send to `cut_after_send`; one request seen | NOT PASSED | MW-1. MW-2 is built: `settle` hands the far answer's headers to the classing. The classing itself is proved as values in each codec's tests (the limit reading of `wire_common.rs`, `rerank::tests::a_batch_answer_scores_each_index_once_and_a_status_is_one_failure_class`, a Responses stream cut as `cut_after_send`) |
 | 5 | a provider row with a host of the owner's own is served with no declaration changed | NOT PASSED | G17, G19 |
 | 6 | the chain row survives a close and reopen; a forgotten id costs one full input; the row goes with the run | NOT PASSED | no run id in the port's request (the offering pack waits for the core's G83), G25, MW-1 |
 | 7 | a second run does not read the chain row of the first | NOT PASSED | the same: no run id |
@@ -77,7 +78,8 @@ The stand-in service answers a chat completion in the shape of the old
 | `capabilities.rs` | `openai_compat/backend.rs` lines 161 to 270 (110) | 48 |
 | `forms.rs` | part of `oneiron-model/src/llm/{protocol 558, error 479}.rs` | 442 |
 | `messages.rs` (COPY) | `anthropic/{wire 497, wire/cache 170, stream 275, options 149, tests 203}.rs` = 1,294 | 640 / 151 |
-| `chat.rs` (COPY) | `openai_compat/{wire 583, stream 263, options 84}.rs` = 930; `oneiron-model/src/llm/{limit 316, assembly 366}.rs` | 576 / 256 |
+| `chat.rs` (COPY) | `openai_compat/{wire 583, stream 263, options 84}.rs` = 930 | 387 / 71 |
+| `wire_common.rs` (PORT) | `oneiron-model/src/llm/{limit 316, assembly 366}.rs` | 357 / 26 |
 | `gemini.rs` (COPY) | `gemini/{wire 241, stream 282, tests 218}.rs` = 741 | 284 / 60 |
 | `embed.rs` (COPY) | `openai_compat/media/{embed_shape 246, prepare 151}.rs`, `indexed_vectors` 21 = 418 | 201 / 49 |
 | `responses.rs` (COPY) | `openai_compat/responses.rs` 349 (about 230), `responses/{chain 85, output 136, turn 201, stream 282}.rs`; of the stream, the accumulator (about 170; its poll loop is the broker's) | 545 / 129 |
@@ -133,8 +135,6 @@ earlier answer and its time, no content; it stays on one machine and goes when t
   old downscale needs an image codec this crate does not name). ComfyUI: the workflow's width, height and named
   fields, its list of reference slots and the check that every param has a field. Embeddings: the two further shapes
   of the old `embed_shape.rs`. Irodori: the queue of pending answers (the walk tries again; the pack holds no queue).
-- The pieces every wire shares (`fail`, `wire_params`, `response_format`, the limit reading, `Assembly`) still sit
-  at the foot of `chat.rs`; a module of their own is a plain move for a next run.
 - Keys read by no code yet: `wire_chat.refusal_message_max_bytes` (a failure's detail holds the provider's code,
   never its words, so nothing is cut to it), `wire_responses.socket` (G25), `wire_system_one.*`,
   `wire_image_comfyui.*`, `wire_speech_irodori.*` (their codecs take them as parameters; no `serve` row, G19),
