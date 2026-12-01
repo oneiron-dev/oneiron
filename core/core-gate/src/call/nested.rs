@@ -202,7 +202,7 @@ impl GateCalls<'_> {
         // The verb lists the port operations its body may call; a call beyond the list is stopped with a word that
         // names the missing line, and the act ends with it whatever the body does with the refusal.
         // TRIAL[gate-T12-undeclared-ask]: the builders' paragraph also opens one ask for the missing line; no ask is opened here.
-        if !self.header.declared.contains(call) {
+        if !self.header.declared.contains(&call.line()) {
             let refusal = Refusal::new(crate::effect::words::OPERATION_NOT_DECLARED, format!("the verb {} called the operation {} of the port {}, and its declaration lists no such port operation: the missing line is `ports: {} {}`", self.header.act.verb, call.operation, call.port, call.port, call.operation));
             self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
             return Err(refusal);

@@ -10,7 +10,7 @@ fn frame_of(method: &str, path: &str, headers: Vec<(String, String)>, body: &[u8
 }
 
 fn read(g: &mut Gate, call: &str, request: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let operation = PortCall { port: SMTP, operation: Name::new("mail.smtp.status") };
+    let operation = PortCall::new(SMTP, Name::new("mail.smtp.status"));
     read_outside(g, &header(call, MAIL_SEND, Origin::Host), None, &operation, 0, request, times(100))
 }
 

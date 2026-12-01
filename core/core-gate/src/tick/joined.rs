@@ -146,7 +146,7 @@ impl CompiledBody for TrialBody {
     }
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if *name == TRIAL_SEND {
-            let _ = _core.call_port(&core_pack_api::PortCall { port: TRIAL_OUT, operation: TRIAL_OUT_SEND }, b"hello", None).journalled()?;
+            let _ = _core.call_port(&core_pack_api::PortCall::new(TRIAL_OUT, TRIAL_OUT_SEND), b"hello", None).journalled()?;
             return Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None, ..Answer::default() });
         }
         if *name != TRIAL_SWEEP {

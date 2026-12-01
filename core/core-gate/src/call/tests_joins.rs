@@ -150,7 +150,7 @@ impl CompiledBody for MailBody {
         // call answered, and tells its caller what it learned.
         let guesses = text.starts_with("guess ");
         let request = RequestFrame { host: "smtp.example".into(), method: "POST".into(), path: "/send".into(), body: text.into_bytes(), ..RequestFrame::default() };
-        let answered = core.call_port(&core_pack_api::PortCall { port: SMTP, operation: SMTP_SEND }, &request.encode(), None);
+        let answered = core.call_port(&core_pack_api::PortCall::new(SMTP, SMTP_SEND), &request.encode(), None);
         if guesses {
             let learned: &[u8] = if matches!(answered, core_pack_api::PortAnswer::Refused(_)) { b"the guess is a kept value" } else { b"the guess is no kept value" };
             return Ok(Answer { output: learned.to_vec(), ..Answer::default() });

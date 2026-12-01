@@ -191,7 +191,7 @@ fn with_login(mut request: RequestFrame, account: Id, row: &AccountRow) -> Reque
 
 /// One read outside through the pack's port: the far side's answer, whatever its status.
 fn read_outside(core: &dyn CoreCalls, operation: Name, request: RequestFrame, account: Id, row: &AccountRow) -> Result<FarAnswer, Refusal> {
-    let answer = core.call_port(&PortCall { port: ports::SERVICE, operation }, &with_login(request, account, row).encode(), None).answered()?;
+    let answer = core.call_port(&PortCall::new(ports::SERVICE, operation), &with_login(request, account, row).encode(), None).answered()?;
     FarAnswer::read(&answer).ok_or_else(|| Refusal::new(words::ANSWER_UNREADABLE, "the port's answer is not the contract's form of a far side's answer"))
 }
 

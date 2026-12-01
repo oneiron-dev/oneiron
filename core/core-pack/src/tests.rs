@@ -660,7 +660,7 @@ impl CompiledBody for MailBody {
             return Err(Refusal::new(n("mail.bounced"), "no such verb in this body"));
         }
         let seen = view.scan(&n("mail.message"), b"").len() as u8;
-        let note = core.call_port(&core_pack_api::PortCall { port: n("notes.render"), operation: n("notes.render") }, input, None).answered()?;
+        let note = core.call_port(&core_pack_api::PortCall::new(n("notes.render"), n("notes.render")), input, None).answered()?;
         let key = core_rows::store::RowKey::by_id(n("mail.message"), cx.act);
         let batch = Batch::new().expect(key.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(key, n("mail.message"), cx.place, &note));
         Ok(Answer { output: vec![seen], batch, waits_on: None, ..Answer::default() })
@@ -776,7 +776,7 @@ fn mail_with_port(safe_to_repeat: bool) -> Declaration {
     d.ports_offered = vec![wire_send(safe_to_repeat)];
     let heard = VerbDecl::write(n("mail.message.outcome"), n("mail.outcome"), n("mail.receipt"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("mail.send")]);
     d.verbs.push(VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..heard });
-    d.verbs[0].ports = vec![core_pack_api::PortCall { port: n("mail.wire"), operation: n("mail.wire.send") }];
+    d.verbs[0].ports = vec![core_pack_api::PortCall::new(n("mail.wire"), n("mail.wire.send"))];
     d.verbs[0].on_outcome = Some(n("mail.message.outcome"));
     d
 }
@@ -802,7 +802,7 @@ fn t12_the_outcome_entry_is_a_verb_only_the_core_calls_and_a_port_call_names_a_d
     let mut caller = notes();
     caller.body = BodyForm::Compiled;
     let mut ask = VerbDecl::read(n("notes.mail_out"), n("notes.note"), n("notes.note"));
-    ask.ports = vec![core_pack_api::PortCall { port: n("mail.wire"), operation: n("mail.wire.fetch") }];
+    ask.ports = vec![core_pack_api::PortCall::new(n("mail.wire"), n("mail.wire.fetch"))];
     caller.verbs = vec![ask];
     refused_with(put_together(&core(), &[mail_with_port(false), caller]), words::NO_SUCH_OPERATION);
 }

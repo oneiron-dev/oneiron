@@ -136,7 +136,7 @@ fn tables() -> Tables {
         VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack_api::Undo::OneWay, &[effect.clone()])
     };
     let mut idempotent = verb(MAIL_SEND_IDEMPOTENT);
-    idempotent.ports = vec![core_pack_api::PortCall { port: SMTP, operation: Name::new("mail.smtp.send_once") }];
+    idempotent.ports = vec![core_pack_api::PortCall::new(SMTP, Name::new("mail.smtp.send_once"))];
     mail.verbs = vec![verb(MAIL_SEND), idempotent];
     let mut smtp = PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent"));
     smtp.operations = vec![core_pack_api::PortOperation {

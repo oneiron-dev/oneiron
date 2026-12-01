@@ -88,21 +88,21 @@ impl CompiledBody for Body {
     fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<BodyAnswer, Refusal> {
         let mark = |what: &str, value: &Vec<u8>| Batch::new().put(Draft::of(mark_key(what), MARK, cx.place, value));
         match name.as_str() {
-            "hostcase.fetch" => match core.call_port(&PortCall { port: WIRE, operation: WIRE_FETCH }, &Self::frame(input, "GET", "/messages", b"")?.encode(), None) {
+            "hostcase.fetch" => match core.call_port(&PortCall::new(WIRE, WIRE_FETCH), &Self::frame(input, "GET", "/messages", b"")?.encode(), None) {
                 PortAnswer::Answered(answer) => Ok(BodyAnswer { batch: mark("fetched", &answer), output: answer, ..BodyAnswer::default() }),
                 PortAnswer::Refused(refusal) => Err(refusal),
-                PortAnswer::Journalled(_) => Err(Refusal::new(Name::new("hostcase.read_was_journalled"), "a read outside answers inside the act")),
+                PortAnswer::Journalled(_) | PortAnswer::Held(_) => Err(Refusal::new(Name::new("hostcase.read_was_journalled"), "a read outside answers inside the act")),
             },
             "hostcase.post" | "hostcase.post_again" | "hostcase.post_looked_up" => {
                 let operation = if name == &POST { WIRE_SEND } else if name == &POST_AGAIN { WIRE_SEND_AGAIN } else { WIRE_SEND_LOOKED_UP };
-                let key = core.call_port(&PortCall { port: WIRE, operation }, &Self::frame(input, "POST", "/messages/send", b"hello bob")?.encode(), None).journalled()?;
+                let key = core.call_port(&PortCall::new(WIRE, operation), &Self::frame(input, "POST", "/messages/send", b"hello bob")?.encode(), None).journalled()?;
                 Ok(BodyAnswer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..BodyAnswer::default() })
             }
             "hostcase.post_with_look_up" => {
                 // The look-up is the search of a mail service for the message's own id, which the pack made.
                 let asked = LookUpFrame { method: "GET".into(), path: "/messages".into(), query: vec![("q".to_string(), "rfc822msgid:made-up-0001@mail.example".to_string())], headers: Vec::new() };
                 let request = RequestFrame { look_up: Some(asked), ..Self::frame(input, "POST", "/messages/send", b"hello bob")? };
-                let key = core.call_port(&PortCall { port: WIRE, operation: WIRE_SEND_WITH_LOOK_UP }, &request.encode(), None).journalled()?;
+                let key = core.call_port(&PortCall::new(WIRE, WIRE_SEND_WITH_LOOK_UP), &request.encode(), None).journalled()?;
                 Ok(BodyAnswer { output: postcard::to_allocvec(&key.number).expect("a number encodes"), ..BodyAnswer::default() })
             }
             "hostcase.outcome" => {
