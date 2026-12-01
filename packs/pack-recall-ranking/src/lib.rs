@@ -14,3 +14,4 @@ pub mod match_rank;
 pub mod turn_fold;
 pub mod empty_reply;
 pub mod scope_filters;
+pub mod capability_budget;

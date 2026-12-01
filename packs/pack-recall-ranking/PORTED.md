@@ -122,6 +122,14 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
   - Left for the spine: the refusal of an active facet or relationship that is not a row of that kind (it reads
     the row), and the reads of facet edges, relationship sets and worlds.
 
+- **`capability_budget`** stands for `pipeline/capabilities.rs` lines 1 to 20, 78 to 243 and 265 to 314 (about 220 old
+  lines; 60 new).
+  `take_capabilities(eligible: &[(I, CapabilityLane)]) -> Vec<I>`; `is_semantic_read(part) -> bool`;
+  `skill_semantic_relevance(skills, parts) -> Option<HashMap<I, f32>>`; `PER_KIND_CAPABILITY_LIMIT`, `SKILL_RANK_CANDIDATE_LIMIT`.
+  - Left for the spine: which rows are skills or agents and whether they are active and approved (row reads), and
+    a skill's reliability score (the posterior of the pack that keeps skills), with the order inside the reranked
+    block.
+
 ## Left for the spine
 
 These PORT rows, or the parts of them not taken above, are left for the spine. Each reads or writes a row, calls
@@ -145,7 +153,7 @@ the core or a model, waits, or holds a handle.
 - Status and facet filters: the rest of `pipeline/filters.rs`. The status gate of a claim, the note gate, the
   made-by test, stale federated worlds and the codebase and world sets all read a claim body or the store. Lines
   743 to 951 are the DROP row (who may read).
-- Floors and budgets: `pipeline/capabilities.rs` (314: reads skill and agent rows) and the store-reading wrappers of
+- Floors and budgets: the row reads of `pipeline/capabilities.rs` (see `capability_budget`) and the store-reading wrappers of
   `budget.rs` (`apply_context_pack_retrieval_budget`, `truncate_under_world_share`, `withhold_undisclosed`). Their
   rules are in `budget_cut`.
 - The rerank in two passes: `memory/recall/paid.rs` and `paid/lineage.rs`. They call `model.rerank` and check row

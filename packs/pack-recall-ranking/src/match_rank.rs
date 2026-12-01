@@ -6,7 +6,7 @@
 //! budget's room for matched rows (see `budget_cut`) reads this one test.
 
 /// Which read gave a row a part of its score.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScorePart {
     Words,
     Vector,
