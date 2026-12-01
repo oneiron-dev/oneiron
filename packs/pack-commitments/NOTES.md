@@ -2,8 +2,9 @@
 
 - Lines of Rust: 1,645 of code (tests apart) and 1,132 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped).
-- `cargo check -p pack-commitments` after a one-line edit: 0.42 s; `cargo test -p pack-commitments`: 3.77 s, build
-  and run (`tools/crate_seconds.sh`, 4 jobs, the median of 3, on the builders' machine at a load of 17 to 25).
+- `cargo check -p pack-commitments` after a one-line edit: 0.42 s and 0.57 s; `cargo test -p pack-commitments`, build
+  and run: 3.77 s and 4.60 s (`tools/crate_seconds.sh`, 4 jobs, the median of 3, twice, on the builders' machine at a
+  load of 17 to 32).
 - One outside crate beyond the workspace's own: `serde_json` (already in the workspace, at its lock's version): the
   promise's form is JSON text in its record, read with a closed schema. No door reads JSON: a verb's input is postcard.
 
