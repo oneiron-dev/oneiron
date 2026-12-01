@@ -86,8 +86,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
             .calling(ports::RENDER, ports::RENDER_RENDER)
     };
     // What the shipped providers are, by name: a read inside, no request.
-    let describe = VerbDecl::read(verbs::SOURCE_DESCRIBE, form::SEARCH_ARGS, form::SOURCE_DESCRIBED);
-    vec![fetch, search, land(verbs::KEEP, form::KEEP_ARGS, form::KEPT), land(verbs::CRAWL, form::CRAWL_ARGS, form::WALKED), describe]
+    let describe = VerbDecl::read(verbs::SOURCE_DESCRIBE, form::NOTHING, form::SOURCE_DESCRIBED);
+    // A walk answers the addresses it could not read: content, so its answer is not kept for a repeat.
+    let crawl = VerbDecl { answer_not_kept: true, ..land(verbs::CRAWL, form::CRAWL_ARGS, form::WALKED) };
+    vec![fetch, search, land(verbs::KEEP, form::KEEP_ARGS, form::KEPT), crawl, describe]
 }
 
 /// Today's values of the numbers the old code held as constants (old `crates/oneiron-web-fetch/src/web_fetch.rs`,
