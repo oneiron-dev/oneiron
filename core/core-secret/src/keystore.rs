@@ -672,9 +672,15 @@ fn make_machine_key(folder: &Path) -> Result<Secret32, Refusal> {
 /// Writes the sealed file beside the old one, then renames it over: the file is old or new, whole.
 fn write_replace(folder: &Path, sealed: &[u8]) -> Result<(), Refusal> {
     let next = folder.join(SEALED_NEXT_FILE);
-    let mut f = private_file(&next, false).map_err(|e| io_refusal("write its file", e))?;
-    f.write_all(sealed).and_then(|_| f.sync_all()).map_err(|e| io_refusal("write its file", e))?;
-    fs::rename(&next, folder.join(SEALED_FILE)).map_err(|e| io_refusal("replace its file", e))?;
+    let written = private_file(&next, false)
+        .and_then(|mut f| f.write_all(sealed).and_then(|_| f.sync_all()))
+        .map_err(|e| io_refusal("write its file", e))
+        .and_then(|()| fs::rename(&next, folder.join(SEALED_FILE)).map_err(|e| io_refusal("replace its file", e)));
+    if written.is_err() {
+        // What could not take the file's place is not left beside it.
+        let _ = fs::remove_file(&next);
+    }
+    written?;
     if let Ok(dir) = File::open(folder) {
         let _ = dir.sync_all();
     }

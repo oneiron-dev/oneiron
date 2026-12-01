@@ -240,6 +240,50 @@ fn a_part_key_that_could_not_be_saved_is_not_kept() {
     assert_eq!(keystore_file_contents(folder.path()), contents_before, "the next save writes no part key");
 }
 
+/// The door of a save that fails after the next file is written (the second reading of the key handles): the file
+/// that could not take the keystore file's place is removed, the key is dropped, and the keystore is as saved as
+/// it was, which the Gate's pairing asks before it commits.
+#[test]
+fn a_save_of_a_part_key_that_cannot_replace_the_file_leaves_no_next_file_and_the_saved_state_as_it_was() {
+    let folder = old_keystore_folder();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    let (sealed, next) = (folder.path().join(SEALED_FILE), folder.path().join(crate::keystore::SEALED_NEXT_FILE));
+    let kept = std::fs::read(&sealed).unwrap();
+    // A folder stands where the keystore file stood: the next file is written and cannot take its place.
+    std::fs::remove_file(&sealed).unwrap();
+    std::fs::create_dir(&sealed).unwrap();
+    assert_eq!(ks.make_part_key_of(&test_part(&CARRIED, 32), &mut system_draw()).unwrap_err().word, words::KEYSTORE_IO);
+    assert!(!next.exists(), "the file that could not take its place is removed");
+    assert!(ks.is_saved(), "the key is dropped and nothing of this keystore is unsaved, as before");
+    std::fs::remove_dir(&sealed).unwrap();
+    std::fs::write(&sealed, &kept).unwrap();
+    ks.save().unwrap();
+    assert!(std::fs::read(&sealed).unwrap().len() == kept.len(), "a later save writes no part key");
+}
+
+/// The door of a provider that gives a key the keystore already holds: it is refused before anything is put in
+/// its place, so the held key stays, also when the save that would have followed could not have been written.
+#[test]
+fn a_part_key_the_keystore_already_holds_is_not_made_again_and_the_held_one_stays() {
+    let folder = old_keystore_folder();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    let part = test_part(&CARRIED, 32);
+    let (held, public) = ks.make_part_key_of(&part, &mut repeatable_draw(1)).unwrap();
+    let sealed_before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
+    // The place of the next file is taken by a folder: a save would fail for every user.
+    let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
+    std::fs::create_dir(&in_the_way).unwrap();
+    let again = ks.make_part_key_of(&part, &mut repeatable_draw(1)).unwrap_err();
+    assert_eq!(again.word, words::PART_KEY_NOT_MADE);
+    assert!(again.why.contains("already holds"), "{}", again.why);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(ks.part_key(TEST_PART, &public), Some(held), "the held key is still held");
+    assert!(ks.is_saved() && std::fs::read(folder.path().join(SEALED_FILE)).unwrap() == sealed_before, "and its file is as it was");
+    ks.save().unwrap();
+    drop(ks);
+    assert_eq!(Keystore::open(folder.path()).unwrap().part_key(TEST_PART, &public), Some(held), "after a later save and a new open");
+}
+
 /// The promise of a later generation: a key of its own, saved before its handle is given, found
 /// again by its public half after the keystore is opened again, with the old contents untouched.
 #[test]

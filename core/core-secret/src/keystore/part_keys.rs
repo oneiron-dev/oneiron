@@ -88,12 +88,19 @@ impl Keystore {
     pub(crate) fn make_part_key_of(&mut self, part: &leaf_crypto::Algorithm<'_>, draw: &mut Draw<'_>) -> Result<(KeyHandle, Vec<u8>), Refusal> {
         // The leaf refuses a pair that is not of the row's sizes, so a key kept here is of them.
         let pair = part.generate_key(draw).map_err(refused)?;
+        // A key this keystore already holds is not made again: its entry and its file stay as they are.
+        if self.part_key(part.facts.id, &pair.public_key).is_some() {
+            return Err(Refusal::new(words::PART_KEY_NOT_MADE, "the provider gave a key this keystore already holds; no key was made and nothing was changed"));
+        }
         let handle = handle_of(part.facts.id, &pair.public_key);
         let public = pair.public_key.clone();
+        let unsaved_before = self.unsaved;
         self.part_keys.insert(handle, PartKey { algorithm: part.facts.id, public: pair.public_key, private: pair.secret_key });
-        // A key that could not be saved is not kept: nobody was given its public half.
+        // A key that could not be saved is not kept: nobody was given its public half, and the
+        // keystore is as saved as it was before.
         if let Err(refusal) = self.changed() {
             self.part_keys.remove(&handle);
+            self.unsaved = unsaved_before;
             return Err(refusal);
         }
         Ok((handle, public))
