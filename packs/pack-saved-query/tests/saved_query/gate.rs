@@ -107,6 +107,42 @@ fn s6_part_a_person_who_entered_and_is_moved_out_of_the_querys_place_leaves_with
     assert_eq!((third.left, third.entered, third.written), (0, 0, 0), "{third:?}");
 }
 
+/// The outside-scope check follows the sweep's cursor: with a page of two rows of the entity table, the pages
+/// together report the one person who was moved out, once, and no one else.
+#[test]
+fn s6_part_the_outside_scope_check_follows_the_sweeps_cursor_over_pages_and_reports_one_left_once() {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = opened();
+    proofs_host::done(vault.set(None, pack_saved_query::keys::SWEEP_PAGE_ROWS, Value::Int(2)), &core_gate::core_body::part_a::setting::SET);
+    let people: Vec<Id> = (0..5).map(|n| person_at(&mut vault, &format!("p{n}"), "Berlin", nook())).collect();
+    let put: PutAnswer = owner_at(&mut vault, verbs::PUT, &put_args(None, 0, IN_BERLIN), nook());
+    let query = put.query;
+    // Every page of one sweep, from cursor to cursor: (entered, left, evaluated, pages).
+    let all_pages = |vault: &mut proofs_host::Vault| -> (u32, u32, u32, u32) {
+        let (mut sums, mut after, mut pages) = ((0, 0, 0), None, 0);
+        loop {
+            let page: pack_saved_query::forms::EvaluateAnswer = owner(vault, verbs::SWEEP, &SweepArgs { query, version: 0, after });
+            sums = (sums.0 + page.entered, sums.1 + page.left, sums.2 + page.evaluated);
+            pages += 1;
+            after = page.next;
+            if after.is_none() {
+                return (sums.0, sums.1, sums.2, pages);
+            }
+            assert!(pages < 16, "the cursor moves on");
+        }
+    };
+    let first = all_pages(&mut vault);
+    assert_eq!((first.0, first.1, first.2), (5, 0, 5), "every person entered once over the pages: {first:?}");
+    assert!(first.3 >= 3, "the sweep went over several pages: {first:?}");
+    person_at(&mut vault, "p3", "Berlin", home());
+    let second = all_pages(&mut vault);
+    assert_eq!((second.0, second.1, second.2), (0, 1, 4), "one left, over all pages: {second:?}");
+    let left: Vec<_> = changes(&mut vault, query).into_iter().filter(|c| c.transition == Transition::Left).map(|c| (c.entity, c.cause)).collect();
+    assert_eq!(left, vec![(people[3], Cause::Scope)]);
+    let third = all_pages(&mut vault);
+    assert_eq!((third.0, third.1), (0, 0), "once: {third:?}");
+}
+
 /// A rewrite of a query keeps the row's own place: only the first put takes the call's place.
 #[test]
 fn a_pause_and_a_new_version_sent_from_a_wider_place_leave_the_stored_querys_place_as_it_was() {

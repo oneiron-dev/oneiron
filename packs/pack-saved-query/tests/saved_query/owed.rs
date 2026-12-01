@@ -72,8 +72,8 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
     assert!(words_left.is_empty(), "no word of the query is left: {words_left:?}");
     vault.reopen();
     for id in [query, p0] {
-        let pack_rows: Vec<_> = vault.tables_holding(&id.to_stored()).into_iter().filter(|t| t.starts_with("savedquery.")).collect();
-        assert!(pack_rows.is_empty(), "no row of the pack names an erased id: {pack_rows:?}");
+        let pack_rows: Vec<_> = vault.tables_holding(&id.to_stored()).into_iter().filter(|t| t.starts_with("savedquery.") || t.starts_with("memory.lineage")).collect();
+        assert!(pack_rows.is_empty(), "no row of the pack and no lineage row names an erased id: {pack_rows:?}");
         vault.reopen();
     }
 }
