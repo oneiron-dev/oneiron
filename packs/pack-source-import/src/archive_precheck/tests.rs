@@ -73,3 +73,31 @@ fn the_declared_count_is_the_end_record_s() {
     assert_eq!(declared_zip_entries(&mut Cursor::new(bytes.as_slice())), Some(3));
     assert_eq!(declared_zip_entries(&mut Cursor::new(&b"PK\x03\x04"[..])), None);
 }
+
+/// The place of each central directory entry in `bytes`.
+fn central_entries(bytes: &[u8]) -> Vec<usize> {
+    bytes.windows(4).enumerate().filter(|(_, window)| *window == b"PK\x01\x02").map(|(at, _)| at).collect()
+}
+
+/// The "better zip bomb" shape Info-ZIP fixed for CVE-2019-13232: two entries whose bytes overlap, and an entry
+/// whose bytes run into the central directory, are refused before anything is inflated.
+#[test]
+fn overlapping_entries_and_an_entry_into_the_directory_are_refused() {
+    let honest = zip_of(&[("a.json", b"{\"a\": 1}"), ("b.json", b"{\"b\": 2}")], &[]);
+    let mut overlapping = honest.clone();
+    let second = central_entries(&overlapping)[1];
+    // The second entry's local header is the first one's.
+    overlapping[second + 42..second + 46].copy_from_slice(&0_u32.to_le_bytes());
+    assert_eq!(
+        check_archive(Cursor::new(overlapping), WIDE).err(),
+        Some(ArchiveRefusal::OverlappingEntries { first: "a.json".into(), second: "b.json".into() })
+    );
+    let mut into_directory = honest;
+    let last = central_entries(&into_directory)[1];
+    // The last entry declares more compressed bytes than lie before the directory.
+    into_directory[last + 20..last + 24].copy_from_slice(&4096_u32.to_le_bytes());
+    assert_eq!(
+        check_archive(Cursor::new(into_directory), WIDE).err(),
+        Some(ArchiveRefusal::EntryRunsIntoDirectory { name: "b.json".into() })
+    );
+}

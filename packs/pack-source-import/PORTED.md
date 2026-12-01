@@ -101,7 +101,7 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   AudioResult<()>`, `apply_cleanup(&mut [TranscriptTurn], Vec<String>, &[TranscriptWord], &HashMap<String,
   AcousticCandidate>, Option<&str>, Option<&CleanupPolicy>) -> AudioResult<Vec<AcceptedCorrection>>` | all kept.
 
-## The cases (unit tests, 36)
+## The cases (unit tests, 37)
 - `history::tests`: a ChatGPT regeneration with no time does not take the first answer's place (Astra 1310 #4,
   Greptile 1310); an export with no conversations is refused; a Codex item without an event keeps its own words; a
   session log's unreadable line is counted, not fatal; a hook transcript of neither reader is refused with its count;
@@ -112,9 +112,9 @@ Outside crates (each one the old code read with, at the version in the lock): `s
   a note, or refused; a document's segments have stable ids; a documents export with a page twice is refused.
 - `note_markdown::tests`: the old module's own tests, with the one-pass case on the returned count.
 - `archive_precheck::tests`: a link and an escaping path skipped and listed; the entry cap before the read; not a zip;
-  a read under its bound and its reader's first bytes; the declared count of the end record. NOT covered by a case
-  yet: overlapping entries and an entry that runs into the central directory (CVE-2019-13232's shape) need a crafted
-  archive; the old cases ran through the import doors.
+  a read under its bound and its reader's first bytes; the declared count of the end record; overlapping entries and
+  an entry that runs into the central directory (CVE-2019-13232's shape), each made by changing one field of an
+  honest archive.
 - `speech_steps::tests`: the old `I/meeting_audio/tests/algorithms.rs` (2), and the packs cut by the setting's numbers.
 
 ## Left for the spine (PORT or COPY rows of the brief's section 3 not taken, with the reason)
