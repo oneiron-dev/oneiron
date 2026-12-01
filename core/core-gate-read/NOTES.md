@@ -1,5 +1,9 @@
 # core-gate-read: notes of the cut (builder bgc-gate-cut, wave 0, Tue 1 Dec 2026)
 
+The joins of Memory and of a Setting at a row (the second core wave, Wed 2 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-gate-read`, on the builders' host, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.35 s** | `cargo test -p core-gate-read` **1.48 s** | **6,586** lines of Rust. Built here: `memory_door::ActMemory`, the door to Memory a pack's body is handed, every move over the view the Gate made for the act; a plain row of a kind that declares its readers is given only where every reader of the act may read it (`TRIAL[gate-g3-26]` is gone); `judge::setting_at_row`, the contract's read of a value at a row.
+- cw2-g5r-1 | TYPE-GAP | medium | The door is the Gate's own and not Memory's `ScopedMemory`: an act is narrowed for several readers and an Owner's value is made per row, so no one sealed scope says what the act is shown.
+- cw2-g5r-2 | TYPE-GAP | medium | `SubjectAndOwner` is given to nobody and refused at install: a kind does not declare where its rows are placed, and Memory reads the subject from the row's key.
+
 Three numbers now (the Gate's seventh round, the fold is a function of the log; `RUNS=1 JOBS=4 tools/crate_seconds.sh`, other builders on the machine): `cargo check -p core-gate-read` after a warm one-line edit **0.33 s** (the workspace's 1.57 s) | `cargo test -p core-gate-read` **1.46 s** (52 tests pass, 2 ignored; their run time alone 0.35 s since the outside crates are optimized in test builds) | **6,291** lines of Rust (6,255 before this run).
 
 ## The Gate's seventh round, the fold is a function of the log (Tue 1 Dec 2026)
