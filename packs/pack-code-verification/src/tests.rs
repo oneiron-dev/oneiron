@@ -393,3 +393,46 @@ fn a_statement_whose_text_changes_gets_another_digest() {
     assert_ne!(a.entries[0].statement.text_digest, b.entries[0].statement.text_digest);
     assert_eq!(held(&a, &b), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]);
 }
+
+// ---- the adapters' readers of a run's output (recorded shapes of each tool's own lines) ----
+
+const LIBTEST_RUN: &str = "running 3 tests\ntest tests::decodes_one_frame ... ok\ntest parse_never_panics ... FAILED\ntest slow_one ... ignored, takes minutes\n\nfailures:\n\n---- parse_never_panics stdout ----\nthread 'parse_never_panics' panicked at tests/parser_props.rs:9:5:\nTest failed: index out of bounds; minimal failing input: bytes = [255, 0]\n\tsuccesses: 41\n\nfailures:\n    parse_never_panics\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n";
+
+const LIBFUZZER_CRASH: &str = "INFO: Seed: 3141592\nINFO: Loaded 1 modules\n#2\tINITED cov: 12 ft: 12 corp: 1/1b\n==7== ERROR: libFuzzer: deadly signal\nartifact_prefix='artifacts/decode/'; Test unit written to artifacts/decode/crash-5f3c\n";
+
+const LIBFUZZER_DONE: &str = "INFO: Seed: 27\n#1000\tDONE   cov: 80 ft: 120 corp: 9/88b\nDone 1000 runs in 2 second(s)\n";
+
+const KANI_RUN: &str = "Checking harness proofs::decode_matches_the_wire_policy_up_to_26_bytes...\nSUMMARY:\n ** 0 of 12 failed\nVERIFICATION:- SUCCESSFUL\nChecking harness proofs::encode_then_decode_keeps_the_fields...\nCheck 3: encode.unwind.0\n\t - Status: FAILURE\n\t - Description: \"unwinding assertion loop 0\"\nunwinding assertion loop 0: FAILURE\nVERIFICATION:- FAILED\nChecking harness proofs::tombstone_outlives_its_row...\nVERIFICATION:- FAILED\n";
+
+#[test]
+fn the_runners_output_gives_each_test_its_verdict_and_proptests_minimal_input() {
+    let runs = adapters::libtest::read(LIBTEST_RUN);
+    let got: Vec<_> = runs.iter().map(|r| (r.name.as_str(), r.verdict, r.failing_input.as_deref())).collect();
+    assert_eq!(
+        got,
+        vec![("decodes_one_frame", Verdict::Holds, None), ("parse_never_panics", Verdict::Violated, Some("bytes = [255, 0]")), ("slow_one", Verdict::NoVerdict, None)]
+    );
+}
+
+#[test]
+fn libfuzzers_output_gives_a_crash_as_violated_and_a_finished_run_as_its_sample() {
+    let crash = adapters::cargo_fuzz::read(LIBFUZZER_CRASH);
+    assert_eq!((crash.verdict, crash.seed, crash.artifact.as_deref()), (Verdict::Violated, Some(3_141_592), Some("artifacts/decode/crash-5f3c")));
+    let done = adapters::cargo_fuzz::read(LIBFUZZER_DONE);
+    assert_eq!((done.verdict, done.runs, done.seed), (Verdict::Holds, Some(1000), Some(27)));
+    assert_eq!(adapters::cargo_fuzz::read("INFO: Seed: 1\n").verdict, Verdict::NoVerdict, "a cut run decides nothing");
+}
+
+#[test]
+fn kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample() {
+    let runs = adapters::kani::read(KANI_RUN);
+    let got: Vec<_> = runs.iter().map(|r| (r.name.as_str(), r.verdict)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("decode_matches_the_wire_policy_up_to_26_bytes", Verdict::Holds),
+            ("encode_then_decode_keeps_the_fields", Verdict::NoVerdict),
+            ("tombstone_outlives_its_row", Verdict::Violated),
+        ]
+    );
+}

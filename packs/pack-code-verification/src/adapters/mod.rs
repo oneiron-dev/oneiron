@@ -9,6 +9,7 @@
 
 pub mod cargo_fuzz;
 pub mod kani;
+pub mod libtest;
 pub mod proptest;
 mod rust_items;
 

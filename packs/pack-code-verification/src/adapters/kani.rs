@@ -21,3 +21,35 @@ pub fn assumptions(line: &str) -> Vec<String> {
     let cond = |after: &str| after.split_once(");").map_or(after, |(c, _)| c).trim().to_owned();
     line.split("kani::assume(").skip(1).map(|after| format!("kani::assume({})", cond(after))).collect()
 }
+
+/// One harness as Kani's run printed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessRun {
+    pub name: String,
+    pub verdict: crate::forms::Verdict,
+    /// An unwinding assertion failed: the bound was too small to decide; it is no verdict, never a counterexample.
+    pub bound_too_small: bool,
+}
+
+/// Every harness of a run: `Checking harness <path>::<name>...` opens one; its `VERIFICATION:- SUCCESSFUL` or
+/// `VERIFICATION:- FAILED` line ends it; an `unwinding assertion` check that failed makes a failure no verdict.
+pub fn read(output: &str) -> Vec<HarnessRun> {
+    use crate::forms::Verdict;
+    let mut runs: Vec<HarnessRun> = Vec::new();
+    for line in output.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("Checking harness ") {
+            let path = rest.trim_end_matches("...");
+            let name = path.rsplit("::").next().unwrap_or(path).to_owned();
+            runs.push(HarnessRun { name, verdict: Verdict::NoVerdict, bound_too_small: false });
+        } else if let Some(run) = runs.last_mut() {
+            if line.contains("unwinding assertion") && line.contains("FAILURE") {
+                run.bound_too_small = true;
+            } else if line == "VERIFICATION:- SUCCESSFUL" {
+                run.verdict = Verdict::Holds;
+            } else if line == "VERIFICATION:- FAILED" {
+                run.verdict = if run.bound_too_small { Verdict::NoVerdict } else { Verdict::Violated };
+            }
+        }
+    }
+    runs
+}
