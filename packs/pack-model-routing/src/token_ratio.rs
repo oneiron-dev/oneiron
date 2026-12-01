@@ -49,7 +49,9 @@ pub fn input_tokens_at_most(messages: &[Message], tools: &[ToolSpec], ratio: &To
     for tool in tools {
         bytes += (tool.name.len() + tool.description.len() + tool.input_schema.len()) as u128;
     }
-    let tokens = (bytes * u128::from(ratio.prompt_milli.max(1))).div_ceil(1000);
+    // A ratio of zero is no measurement: the cautious default.
+    let milli = if ratio.prompt_milli == 0 { TokenRatio::CAUTIOUS.prompt_milli } else { ratio.prompt_milli };
+    let tokens = (bytes * u128::from(milli)).div_ceil(1000);
     u64::try_from(tokens).unwrap_or(u64::MAX)
 }
 
@@ -105,5 +107,7 @@ mod tests {
         assert_eq!(input_tokens_at_most(&messages, &tools, &TokenRatio::CAUTIOUS), bytes);
         let measured = TokenRatio { prompt_milli: 250, answer_milli: 300 };
         assert_eq!(input_tokens_at_most(&messages, &tools, &measured), bytes.div_ceil(4));
+        let unmeasured = TokenRatio { prompt_milli: 0, answer_milli: 0 };
+        assert_eq!(input_tokens_at_most(&messages, &tools, &unmeasured), bytes, "a ratio of zero is no measurement");
     }
 }

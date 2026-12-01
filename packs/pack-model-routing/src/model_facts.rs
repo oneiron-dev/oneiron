@@ -54,8 +54,8 @@ pub fn check_model(model: &Model) -> Result<(), FactFault> {
         return Err(invalid("id: family/name or family/name@revision"));
     }
     kinds("kinds", &model.kinds)?;
-    if model.context_tokens == 0 || model.max_output_tokens > model.context_tokens {
-        return Err(invalid("max_output_tokens: more than context_tokens, or no context"));
+    if model.context_tokens != 0 && model.max_output_tokens > model.context_tokens {
+        return Err(invalid("max_output_tokens: more than context_tokens"));
     }
     // Old seed rows needed a description: the shortest rank is set, an empty rank has none longer after it, and
     // each rank is no shorter than the one before.
@@ -183,7 +183,7 @@ pub fn read_choice(reply: &str, models: &[ModelDescribed]) -> Option<Chosen> {
     let value: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
     let model = value.get("model")?.as_str()?;
     // Only a model put to the choice binds: a reply never names its own (old `RoutedSeat::bind`).
-    let model = models.iter().find(|described| described.model == model)?.model.clone();
+    let model = models.iter().take(bounds::LIST_ENTRIES).find(|described| described.model == model)?.model.clone();
     let effort = value.get("effort").and_then(serde_json::Value::as_str).filter(|effort| !effort.is_empty() && effort.len() <= bounds::NAME_BYTES).map(str::to_string);
     Some(Chosen { model, effort })
 }
