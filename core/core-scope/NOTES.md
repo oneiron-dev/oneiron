@@ -1,6 +1,6 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.45 s | `cargo test -p core-scope`: 1.83 s | lines of Rust: 4,925
+`cargo check -p core-scope` after a warm one-line edit: 0.23 s | `cargo test -p core-scope`: 1.45 s | lines of Rust: 4,925
 
 (`tools/crate_seconds.sh core-scope` at the end of the second core wave's run on a plain table's reader rule, on the builders' host at 5 jobs, beside other builders. Before it: 0.23 s, 1.18 s, 4,830 lines.)
 
