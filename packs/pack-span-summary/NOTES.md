@@ -2,8 +2,8 @@
 
 The three numbers (on the builders' machine, by hand while other builds ran, load about 17 to 26 on 30 threads):
 `cargo check -p pack-span-summary` after a one-line edit 0.48, 0.34 and 0.37 s; its tests (build and run) 2.94 s
-(29 tests: 9 of the pure parts and the declaration, 20 doors through the base host, one binary); 2,316 lines of Rust
-by the budget tool's count: 1,435 of code and 881 of tests (the first build: 1,403 and 680).
+(29 tests: 9 of the pure parts and the declaration, 20 doors through the base host, one binary); 2,323 lines of Rust
+by the budget tool's count: 1,437 of code and 886 of tests (the first build: 1,403 and 680).
 
 ## The gate (brief, section 6), sentence by sentence
 
@@ -38,14 +38,14 @@ an erase reaches everything with the body switched off
 
 | Piece | Old lines | New lines |
 | --- | --- | --- |
-| PORT resolving a span and binding its covers (`request.rs`, `request/`, `word_sources.rs`, `derivation.rs`, `purpose.rs`) | 2,404 | `body/records.rs` 207, `body/request.rs` 73 |
+| PORT resolving a span and binding its covers (`request.rs`, `request/`, `word_sources.rs`, `derivation.rs`, `purpose.rs`) | 2,404 | `body/records.rs` 207, `body/request.rs` 74 |
 | PORT an arc (`arc*.rs`) | 923 | inside `body/records.rs` (the session summaries and their check, a period's arcs) |
 | PORT a session, notes, a self-model | 469 | inside `body/records.rs` (turns, notes); the self-model NOT DONE |
 | PORT the status (`status.rs`, `status/arc_status.rs`) | 216 | `body/reads.rs` 52 (with read and covers); only "landed" is kept, see NOT DONE |
-| PORT the composing (`scope_summary_attempt.rs` and its 22 files, `durable_labels.rs` 110 among them) | 5,837 | `compose.rs` 137, `body/compose_work.rs` 120, `model_forms.rs` 181 |
+| PORT the composing (`scope_summary_attempt.rs` and its 22 files, `durable_labels.rs` 110 among them) | 5,837 | `compose.rs` 139, `body/compose_work.rs` 120, `model_forms.rs` 181 |
 | REWRITE the declaration and verbs (`doors.rs`, `public.rs`, `public_types.rs`, `mod.rs`) | 1,856 | `lib.rs` 124, `declaration.rs` 108, `forms.rs` 171, `body/mod.rs` 280 |
 | DROP the signed writer, when an arc is due | 1,182 | 0 |
-| Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,435 |
+| Total | 12,887 (the row's 7,657 less its tests file of 607, and the composing's 5,837) | 1,437 |
 
 ## Choices and what is NOT done
 - `CHOICE[SUM-G1]`: the request composes nested in its own act (`At::composed` in `body/compose_work.rs`), and may
