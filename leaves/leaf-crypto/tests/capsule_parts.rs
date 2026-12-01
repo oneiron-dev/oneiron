@@ -338,6 +338,30 @@ fn a_provider_refuses_the_inputs_its_algorithm_refuses() {
     assert_eq!(sealed.err(), Some(Error::KemKeyRejected));
 }
 
+/// The promise: the FrodoKEM row is the standard kind and not the ephemeral one: its
+/// encapsulation ends with the 64-byte salt the provider drew after the message, which
+/// the ephemeral kind does not carry (its capsule is 21,632 bytes, not 21,696).
+#[test]
+fn the_frodokem_row_is_the_standard_kind_and_carries_its_salt() {
+    let part = algorithm(F).expect("row");
+    let keys = part.generate_key(&mut draw_from(&mut rng())).expect("key");
+    let drawn: Vec<u8> = (0..96u8)
+        .map(|i| i.wrapping_mul(5).wrapping_add(1))
+        .collect();
+    let sealed = part
+        .encapsulate(&keys.public_key, &mut replay(drawn.clone()))
+        .expect("encapsulate");
+    assert_eq!(sealed.encapsulation.len(), 21_632 + 64);
+    assert_eq!(sealed.encapsulation[21_632..], drawn[32..]);
+    // Another salt for the same message gives another secret: the salt is bound.
+    let mut other = drawn.clone();
+    other[95] ^= 1;
+    let resealed = part
+        .encapsulate(&keys.public_key, &mut replay(other))
+        .expect("encapsulate");
+    assert!(resealed.shared_secret.expose() != sealed.shared_secret.expose());
+}
+
 /// The promise: the `Debug` text of every secret a provider gives holds none of its
 /// bytes: the private key, the secret of an encapsulation, the secret of a
 /// decapsulation, for every row and for a part that was handed in.
@@ -554,6 +578,22 @@ fn the_catalogue_is_closed_and_a_test_part_is_never_a_row() {
         &MegabytePart,
     );
     assert_eq!(facts_of(claimed.facts.id).expect("row").name, "x25519");
+
+    // The sizes are the design's table (part 7), in bytes: the recipient's key, what
+    // goes into each capsule, the secret. They never change for an id.
+    let sizes = catalogue().iter().map(|row| {
+        let sizes = row.facts.sizes;
+        (sizes.public_key, sizes.encapsulation, sizes.shared_secret)
+    });
+    assert_eq!(
+        sizes.collect::<Vec<_>>(),
+        [
+            (32, 32, 32),
+            (1_568, 1_568, 32),
+            (21_520, 21_696, 32),
+            (7_237, 14_421, 32)
+        ]
+    );
 
     // The stored names never move.
     let kinds = [
