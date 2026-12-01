@@ -1,6 +1,6 @@
 //! A test platform: a pack that fills `channels.platform` and writes to rows of its own. Its table of sends is the
-//! far side: one row for each send the service took, keyed by the send's key, holding the service's id of the
-//! message. It keeps no word of a message.
+//! far side: ONE ROW FOR EACH REQUEST the service took, keyed by the act of the entry that made it, so that a
+//! second request under the same send's key is a second row and a count sees it. It keeps no word of a message.
 //!
 //! The words it carries and their facts are those of the old Telegram manifest (old
 //! `crates/oneiron/src/outbound/manifests/channels.rs`, `telegram_manifest`); the service's id of a message is a
@@ -8,6 +8,7 @@
 //! names (old `crates/oneiron/src/outbound/send_lookup.rs`): a service that keeps an id of the sender's own
 //! finds the message by the send's key or proves it holds none; one that keeps none cannot tell.
 
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
@@ -33,6 +34,8 @@ pub enum Service {
 /// One send the service took: the far side's own row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Taken {
+    /// The send's key the request came under.
+    pub key: Id,
     pub word: String,
     pub conversation: String,
     pub from: String,
@@ -108,7 +111,7 @@ impl CompiledBody for Platform {
         if name == &name_under(&pack, "lookup") {
             let LookupRequest { key, .. } = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             // The service documents that a message it holds is found by the key it was sent under.
-            let taken = view.get(&RowKey::by_id(table_taken(&pack), key)).and_then(|row| row.read::<Taken>());
+            let taken = view.scan(&table_taken(&pack), &[]).into_iter().filter_map(|(_, row)| row.read::<Taken>()).find(|taken| taken.key == key);
             let looked_up = match taken {
                 _ if self.service == Service::TakesAndCannotTell => LookedUp::CannotTell,
                 Some(taken) => LookedUp::Taken { service_id: taken.service_id },
@@ -122,8 +125,8 @@ impl CompiledBody for Platform {
         }
         // The service's id of the message: a number, made from the send's key so that the same rows give the same id.
         let service_id = u32::from_be_bytes(send.key.as_bytes()[..4].try_into().expect("four bytes")).to_string();
-        let taken = Taken { word: send.word, conversation: send.thread, from: send.from, text_bytes: send.text.len() as u64, about: send.about, service_id: service_id.clone() };
-        let batch = Batch::new().put(Draft::of(RowKey::by_id(table_taken(&pack), send.key), table_taken(&pack), cx.place, &taken));
+        let taken = Taken { key: send.key, word: send.word, conversation: send.thread, from: send.from, text_bytes: send.text.len() as u64, about: send.about, service_id: service_id.clone() };
+        let batch = Batch::new().put(Draft::of(RowKey::by_id(table_taken(&pack), cx.act), table_taken(&pack), cx.place, &taken));
         let encoded = if self.service == Service::Answers { Encoded::Delivered { service_id } } else { Encoded::Unknown };
         answer(postcard::to_allocvec(&encoded).expect("plain data"), batch)
     }

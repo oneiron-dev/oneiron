@@ -115,6 +115,17 @@ impl CompiledBody for WirePlatform {
         }
         // The send at the platform: one request of the declared shape, journalled; it leaves after the commit.
         let send: EncodeRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+        // One send under one key: a second call under a key this pack already holds journals nothing and answers
+        // from what it kept.
+        if let Some(kept) = view.get(&RowKey::by_id(SENT, send.key)).and_then(|row| row.read::<Kept>()) {
+            let known = match kept {
+                Kept::Taken { service_id } => Encoded::Delivered { service_id },
+                Kept::Refused { reason } => Encoded::Failed { reason },
+                Kept::Leaving => Encoded::Leaving,
+                Kept::CannotTell => Encoded::Unknown,
+            };
+            return answer(encoded(&known), Batch::new());
+        }
         let body = format!("{{\"chat_id\":\"{}\",\"text\":\"{}\"}}", send.thread, send.text).into_bytes();
         let frame = RequestFrame { host: HOST.into(), method: "POST".into(), path: PATH.into(), query: Vec::new(), headers: vec![("content-type".to_string(), "application/json".to_string())], body, login: None, look_up: None };
         core.call_port(&PortCall::new(WIRE, WIRE_SEND), &frame.encode(), None).journalled()?;

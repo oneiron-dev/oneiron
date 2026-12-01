@@ -74,7 +74,10 @@ fn platform_port() -> PortDecl {
 fn declared_verbs() -> Vec<VerbDecl> {
     let work = |name: Name, input: Name, output: Name, undo: Undo, fx: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, fx);
     // CHOICE[chan-one-send]: one send verb for every identity. CHOICE[chan-4]: its undo is the cancel while the
-    // delivery waits inside the undo window; with the window at 0 the word leaves in the act and is one-way.
+    // delivery waits inside the undo window; with the window at 0 the word leaves in the act and is one-way, and
+    // the Gate judges it so (it reads the value of the window the verb names). The window is the pack's own key
+    // because a body is handed only the keys its own pack declared: the core's one undo-send window cannot be
+    // read here, and naming a window the body cannot apply would be an untrue undo (request CHAN-R2).
     let mut send = VerbDecl::write(verbs::SEND, form::SEND_ARGS, form::SENT, OUTBOUND_SEND, Undo::ByVerbWithin { verb: verbs::CANCEL, window: keys::UNDO_WINDOW }, &[effects::SEND, effects::DELIVERY_ROWS])
         .calling(port::PLATFORM, port::DESCRIBE)
         .calling(port::PLATFORM, port::ENCODE);

@@ -91,11 +91,12 @@ fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Thread, R
     read::thread_of(&row.read::<RecordBody>().ok_or_else(not_bound)?.fields).ok_or_else(not_bound)
 }
 
-/// The delivery at `key`, cut to the call's place: a row out of reach answers as one that is not there.
-fn delivery_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<Delivery, Refusal> {
+/// The delivery at `key` with the version it was read at, cut to the call's place: a row out of reach answers as
+/// one that is not there.
+fn delivery_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Delivery, Id), Refusal> {
     let none = || Refusal::new(words::NO_SUCH_DELIVERY, "no delivery stands here under that key");
     let row = view.get(key).filter(|row| key.table == kinds::TABLE_DELIVERY && row.kind == kinds::DELIVERY && row.place.is_inside(&cx.place)).ok_or_else(none)?;
-    row.read_in_form::<Delivery>().map_err(|_| unreadable("the delivery row"))
+    Ok((row.read_in_form::<Delivery>().map_err(|_| unreadable("the delivery row"))?, row.version()))
 }
 
 /// The send's key of a delivery: the id its row is keyed by.
