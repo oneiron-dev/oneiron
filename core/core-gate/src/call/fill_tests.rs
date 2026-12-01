@@ -50,6 +50,9 @@ const SWEEP_POST: Name = Name::new("board.sweep_post");
 const DESCRIBE_OWN: Name = Name::new("board.describe_own");
 /// A verb that shows its answer to the people its input's frame lists, and asks a filler's read entry.
 const SHOW: Name = Name::new("board.show");
+/// The same audience with a filler's write entry, and with its send, which asks.
+const SHOW_ENCODE: Name = Name::new("board.show_encode");
+const SHOW_POST: Name = Name::new("board.show_post");
 
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.fill"), &[b"home world"]))
@@ -80,7 +83,8 @@ fn board() -> Declaration {
     d.verbs.push(VerbDecl::read(DESCRIBE_OWN, FORM, FORM).filling(PLATFORM, DESCRIBE));
     d.ports_filled = vec![PLATFORM];
     d.grant_asked.powers.insert(DESCRIBE_OWN);
-    d.verbs.push(VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts: false }, ..work(SHOW).calling(PLATFORM, DESCRIBE) });
+    let shown = |contacts: bool, verb: VerbDecl| VerbDecl { shows_to: core_pack_api::ShownTo::Input { people: true, contacts }, ..verb };
+    d.verbs.extend([shown(false, work(SHOW).calling(PLATFORM, DESCRIBE)), shown(true, work(SHOW_ENCODE).calling(PLATFORM, ENCODE)), shown(true, work(SHOW_POST).calling(PLATFORM, POST))]);
     // Memory's read, so that a record Memory keeps is in the sights of every pack on the way.
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     // The calling pack holds the power of ONE verb its fillers call onward (`beta.stamp`), and not of the other.
@@ -102,7 +106,7 @@ fn filler(pack: &'static str) -> Declaration {
     d.effects = vec![EffectDecl { name: of(pack, "keep"), guarded: false }];
     let entry = |item: &str, class: Name, undo: Undo, operation: Name| VerbDecl::write(of(pack, item), FORM, FORM, class, undo, &[of(pack, "keep")]).filling(PLATFORM, operation);
     d.verbs = vec![
-        entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE),
+        entry("encode", core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(pack, "encode") }, ENCODE).calling(PLATFORM, ENCODE).calling(PLATFORM, POST),
         entry("post", core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, POST).calling(PLATFORM, POST),
         VerbDecl::read(of(pack, "describe"), FORM, FORM).filling(PLATFORM, DESCRIBE),
     ];
@@ -164,7 +168,7 @@ impl CompiledBody for BoardBody {
                 _ => Ok(Answer { output: b"the entry was reached by its name".to_vec(), ..Answer::default() }),
             };
         }
-        let operation = if name == &SEND || name == &SWEEP_WRITE { ENCODE } else if name == &SEND_POST || name == &SWEEP_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
+        let operation = if name == &SEND || name == &SWEEP_WRITE || name == &SHOW_ENCODE { ENCODE } else if name == &SEND_POST || name == &SWEEP_POST || name == &SHOW_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
         let describes = operation == DESCRIBE;
         let to = PortCall::new(PLATFORM, operation);
         // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own.
@@ -227,7 +231,14 @@ impl CompiledBody for FillerBody {
             let batch = view.scan(&of(self.0, "mark"), b"").into_iter().fold(Batch::new(), |batch, (key, _)| batch.delete(RowKey::new(of(self.0, "mark"), key)));
             return Ok(Answer { output: b"forgotten".to_vec(), batch, ..Answer::default() });
         }
-        if text == "count the records" {
+        if text == "count after a held post" {
+            // A middle fill: it waits on a send of its own through the port, and counts the records when that is done.
+            match core.call_port(&PortCall::new(PLATFORM, POST).filled_by(Name::new(self.0)), b"the inner post", None) {
+                PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+                other => other.answered()?,
+            };
+        }
+        if text.ends_with("count the records") || text == "count after a held post" {
             // What the entry's view shows of the records Memory keeps.
             return Ok(Answer { output: format!("{} records", view.scan(&core_rows::memory::TABLE_RECORD, b"").len()).into_bytes(), ..Answer::default() });
         }
@@ -680,6 +691,67 @@ fn g1_the_outer_acts_audience_narrows_the_fillers_view() {
     let args = postcard::to_allocvec(&("alpha".to_string(), "count the records".to_string())).expect("a test value encodes");
     let frame = ActInput { audience: vec![core_pack_api::Audience::Person(second.0)], args, ..ActInput::default() };
     assert_eq!(said(call_framed(&mut gate, "shown to the second person", &SHOW, frame, home(), at(2_100))), "0 records", "the outer audience narrows the filler's view");
+}
+
+/// A second person who may read the record the Owner wrote and whose send asks, his device and key, and a contact
+/// who was given no scope: an answer shown to that contact is made from no record.
+fn a_reader_whose_send_asks_and_a_contact(gate: &mut Gate) -> (Keystore, core_secret::KeyHandle, core_pack_api::Audience) {
+    let (second, device, key) = second_person_whose_send_asks(gate);
+    give(gate, second, "the second person may show and read", &[&SHOW_ENCODE, &SHOW_POST, &core_decls::grant::powers::READ], 1_500);
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "for the two of us".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    done(call(gate, "a record", "memory.put_record", &record, home(), at(1_550)));
+    (device, key, core_pack_api::Audience::Contact(Id::of(Purpose::new("test.gate.fill"), &[b"a contact with no scope"])))
+}
+
+/// One call by the second person of a verb of `board` that shows its answer to `audience`, with `alpha` as filler.
+fn show(gate: &mut Gate, by: &(Keystore, core_secret::KeyHandle, core_pack_api::Audience), verb: &Name, audience: Vec<core_pack_api::Audience>, text: &str, ms: u64) -> CallAnswer {
+    let args = postcard::to_allocvec(&("alpha".to_string(), text.to_string())).expect("a test value encodes");
+    crate::g1::call_signed_at(gate, &by.0, &by.1, &format!("{verb} {text} at {ms}"), verb, ActInput { audience, args, ..ActInput::default() }, home(), at(ms))
+}
+
+/// The kept answer of the applied act `call`, as text.
+fn kept_answer(gate: &Gate, call: &CallId) -> String {
+    let kept = crate::commit::find_call(&gate.store.snapshot(), call).and_then(|kept| kept.answer).expect("the act was applied and keeps its answer");
+    String::from_utf8(kept).expect("the filler's answer is text")
+}
+
+/// The outer audience travels with a fill across a hold (the open line `cw2-g1p2-L1` of the mend of need G1, its
+/// first case): a held fill that NO act waits on. A person's act is shown to a contact; its filler's send is held
+/// and the calling body does not wait. After the Owner's go the fill runs alone, and its view is still narrowed by
+/// the contact: the people and contacts of the outer audience are kept in the fill's origin.
+#[test]
+fn g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_it_resumes() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let by = a_reader_whose_send_asks_and_a_contact(&mut gate);
+    assert_eq!(said(show(&mut gate, &by, &SHOW_ENCODE, Vec::new(), "count the records", 2_000)), "1 records", "shown to its caller alone, the filler's answer is made from the record");
+    assert_eq!(said(show(&mut gate, &by, &SHOW_ENCODE, vec![by.2], "count the records", 2_050)), "0 records", "shown to the contact, it is made from none");
+
+    let not_waiting = refused(show(&mut gate, &by, &SHOW_POST, vec![by.2], "do not wait, count the records", 2_100));
+    assert_eq!(not_waiting.word, Name::new("board.would_not_wait"));
+    let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the filler's send is held").call;
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_none(), "no act waits on the held fill");
+
+    go_and_tick(&mut gate, inner, 2_200);
+    assert_eq!(kept_answer(&gate, &inner), "0 records", "the fill that resumed alone was narrowed by the outer audience");
+}
+
+/// The second case of `cw2-g1p2-L1`: a middle fill that waited on an inner act of its own and is run again. A
+/// person's act is shown to a contact; its filler's entry asks a send of its own through the port, which is held,
+/// and waits on it. After the go the middle fill's body runs again, and its view is narrowed as at its first run.
+#[test]
+fn g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let by = a_reader_whose_send_asks_and_a_contact(&mut gate);
+    refused(show(&mut gate, &by, &SHOW_ENCODE, vec![by.2], "count after a held post", 2_100));
+    let middle = receipts_of(&gate, &of("alpha", "encode")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the middle fill waits on its inner act").call;
+    let inner = receipts_of(&gate, &of("alpha", "post")).into_iter().find(|r| r.end == ReceiptEnd::Held).expect("the inner send is held").call;
+    assert!(crate::call::read_waiting(&gate.store.snapshot(), &judge::held_of(inner)).is_some_and(|(row, _)| row.call == middle), "the middle fill waits on the inner send");
+
+    go_and_tick(&mut gate, inner, 2_200);
+    quiet_tick(&mut gate, 2_400);
+    assert_eq!(kept_answer(&gate, &middle), "0 records", "the middle fill that ran again was narrowed by the outer audience");
 }
 
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held

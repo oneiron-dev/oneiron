@@ -65,6 +65,11 @@ pub struct Fill {
     pub depth: u8,
     /// Who was asked, and for what, when the port was first called on this way.
     pub on_the_way: OnTheWay,
+    /// The people and contacts of the audience of the act whose body called the port, with those that act carried
+    /// from further out, as ids. Their readers are made again at EVERY judgement of the fill
+    /// (`judge::readers_of`) and narrow its view as they narrowed the caller's: at the call, when a held fill
+    /// resumes with no act waiting on it, and when a fill that waited is run again.
+    pub audience: Vec<core_pack_api::Audience>,
 }
 
 /// The holders the act that called a port was judged under, with the power and the level it was judged at (for a

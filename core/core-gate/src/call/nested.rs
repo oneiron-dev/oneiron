@@ -56,8 +56,8 @@ pub(crate) struct PortFacts<'g> {
     pub own_work: bool,
     /// Who a fill started by this body asks again, and for what (`types::OnTheWay`).
     pub on_the_way: crate::types::OnTheWay,
-    /// The readers of the act's audience and those it carried from further out: a fill's view is narrowed by them.
-    pub readers: Vec<crate::view::Reader>,
+    /// The act's audience and what it carried from further out, as ids: a fill it starts keeps them (`types::Fill::audience`).
+    pub audience: Vec<core_pack_api::Audience>,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -170,7 +170,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), readers: fills.as_ref().map(|_| self.header.readers.clone()).unwrap_or_default() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         let depth = match &self.header.act.origin {
@@ -180,7 +180,7 @@ impl<'g> GateCalls<'g> {
         if fills.is_some() && depth > MAX_NESTED {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, format!("a fill by {verb} would be more than {MAX_NESTED} fills inside fills")));
         }
-        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone() });
+        let fills = fills.map(|line| crate::types::Fill { line, by_pack: self.pack.clone(), by_verb: self.header.act.verb.clone(), depth, on_the_way: self.header.on_the_way.clone(), audience: self.header.audience.clone() });
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, fills }, self.owner_grade, from_outer, self.times) {
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
