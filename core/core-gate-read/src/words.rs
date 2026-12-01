@@ -34,9 +34,16 @@ pub const ROUTE_REFUSED: Name = Name::new("gate.route_refused");
 /// The store on disk is not a vault this build can open.
 pub const CANNOT_OPEN: Name = Name::new("gate.cannot_open");
 
+/// A pack's body drafted a row of Memory's claim or edge table by hand: such a row enters only as a move of
+/// Memory's made it in this act (`state_claim`, `put_entity_with_claims`).
+pub const NOT_MEMORYS_MOVE: Name = Name::new("gate.not_memorys_move");
+/// A body's answer names a word for its done act's receipt that its pack did not declare in `words.receipt_words`.
+pub const RECEIPT_WORD_NOT_DECLARED: Name = Name::new("gate.receipt_word_not_declared");
+
 pub fn words() -> Vec<Name> {
     vec![
         NOT_BUILT, NO_SUCH_VERB, NOT_AVAILABLE_HERE, CALL_ID_REUSED, STALE, POWER_ENDED, COPY_NOT_JOINED,
         NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, SIGN_THIS_FIRST, ROUTE_REFUSED, CANNOT_OPEN,
+        NOT_MEMORYS_MOVE, RECEIPT_WORD_NOT_DECLARED,
     ]
 }

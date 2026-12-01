@@ -37,7 +37,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::scope::level;
 use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Row, RowKey, View};
+use core_rows::store::{Batch, Draft, Expectation, Row, RowKey, View, Want};
 use core_store::Snapshot;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +119,26 @@ pub struct NarrowedView {
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    made: RefCell<MadeByMemory>,
+}
+
+/// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
+/// (`memory_door::ActMemory`): every expectation of the batches the moves answered with, and every row they drafted
+/// into Memory's claim and edge tables. The commit check holds a pack's batch to it: an expectation the body wrote
+/// by hand asks only about the pack's own rows, and a claim or an edge enters only as a move of Memory's made it.
+/// A body can NOT add to it: only the door writes it, with what Memory itself answered.
+#[derive(Clone, Debug, Default)]
+pub struct MadeByMemory {
+    pub expects: Vec<Expectation>,
+    pub drafts: Vec<Draft>,
+}
+
+impl MadeByMemory {
+    /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
+    /// their belief and their writer's class, which the move sets and a draft by hand would choose.
+    pub fn only_by_a_move(table: &Name) -> bool {
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE].contains(table)
+    }
 }
 
 impl NarrowedView {
@@ -133,7 +153,23 @@ impl NarrowedView {
             body,
             readers,
             served: RefCell::new(BTreeMap::new()),
+            made: RefCell::default(),
         }
+    }
+
+    /// What Memory's moves made for this act so far ([`MadeByMemory`]).
+    pub fn made_by_memory(&self) -> MadeByMemory {
+        self.made.borrow().clone()
+    }
+
+    /// Keeps what one move of Memory's answered with. Only the act's door to Memory calls it.
+    pub(crate) fn keep_made(&self, batch: &Batch) {
+        let mut made = self.made.borrow_mut();
+        made.expects.extend(batch.expects.iter().cloned());
+        made.drafts.extend(batch.wants.iter().filter_map(|want| match want {
+            Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table) => Some(draft.clone()),
+            _ => None,
+        }));
     }
 
     /// The act's whole shown view, before any narrowing: for the Gate's own judgement (Memory's side rows of a

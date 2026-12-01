@@ -18,6 +18,7 @@ use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT,
 use core_rows::memory::TABLE_ENTITY;
 use core_pack_api::VerbDecl;
 use core_pack::{CORE, CORE_PREFIXES, Tables};
+use crate::view::MadeByMemory;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, Shape, View, Want, key_in_parts};
@@ -296,11 +297,28 @@ impl Within<'_> {
 /// A refusal over a row that stands outside tells the caller that a row stands at that key (the same call at a
 /// free key lands): its existence, nothing of its content.
 ///
+/// And what only a move of Memory's makes (`made`, kept by the act's own view as its door to Memory answered):
+/// an expectation is a question about a row, and the commit's answer tells whether the row stands, so a pack's
+/// batch expects only at a key it writes, at a row the act's view gave, at a key of the pack's own tables, or as a
+/// move of Memory's expected in this act (the move read that row itself; the body was handed the expectation and
+/// learns nothing more from the commit). A row of Memory's claim or edge table is taken only as a move drafted it in
+/// this act, byte for byte: a draft by hand would choose its own approval, belief and writer's class.
+///
 /// A verb that writes at a place its caller names declares `PlaceFrom::Input`: the act is then judged there.
-pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool) -> Result<(), Refusal> {
+pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name, verb: &VerbDecl, batch: &Batch, tables: &Tables, given: &dyn Fn(&RowKey) -> bool, made: &MadeByMemory) -> Result<(), Refusal> {
     check_batch(owner, verb, batch, tables)?;
     if owner == &CORE || !verb.is_write() {
         return Ok(());
+    }
+    let written = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
+    if let Some(asked) = batch.expects.iter().find(|e| !(e.key.table.is_under(owner) || written(&e.key) || given(&e.key) || made.expects.contains(e))) {
+        return refuse(NOT_YOUR_TABLE, format!("{} expects a row of {} that its batch does not write, its act's view did not give and no move of Memory's expected: a body asks the commit only about its own rows", verb.name, asked.key.table));
+    }
+    if let Some(drafted) = batch.wants.iter().find_map(|want| match want {
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) && !made.drafts.contains(d) => Some(d),
+        _ => None,
+    }) {
+        return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a row of {} that no move of Memory's made in this act: a claim and an edge enter through Memory's moves (`state_claim`, `put_entity_with_claims`), which set their approval, belief and writer", verb.name, drafted.key.table));
     }
     for want in &batch.wants {
         let (key, new) = match want {
@@ -555,7 +573,7 @@ mod tests {
         let batch = core_memory::archive(&store.snapshot(), &cx(), &note).expect("Memory's archive");
         assert!(batch.wants.iter().any(|w| matches!(w, Want::Delete(k) if k.table == ix::TABLE_POSTING)), "its index entries go");
         check_batch(&NOTES, &write_verb(), &batch, &t).expect("the archive mark and the index upkeep of its own note");
-        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true).expect("and its kind, read from the store");
+        check_side_rows_over(&store.snapshot(), Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &batch, &t, &|_| true, &Default::default()).expect("and its kind, read from the store");
         apply(&mut w, batch).expect("the archive lands");
         assert!(core_memory::is_archived(&store.snapshot(), &note));
     }
@@ -569,7 +587,7 @@ mod tests {
 
         // Archiving another pack's row: its kind is read from the store.
         let theirs = core_memory::archive(&snap, &cx(), &letter).expect("Memory's archive");
-        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true));
+        refused(check_side_rows_over(&snap, Within::Judged(&Place::whole_world(id("home"))), &NOTES, &write_verb(), &theirs, &t, &|_| true, &Default::default()));
         // A pack with no kind in Memory's record table cannot archive there at all, view or not.
         refused(check_batch(&Name::new("plain"), &write_verb(), &theirs, &t));
 
