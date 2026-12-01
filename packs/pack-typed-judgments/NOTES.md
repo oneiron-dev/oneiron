@@ -4,8 +4,8 @@
   stands for (5,288 of the map's rows that are carried, 1,974 of the rung bodies the design names, 546 of the fit's
   arithmetic). 3,854 old lines are dropped. The mend run added 83 lines of code and 343 of tests.
 - Seconds on the builders' machine (`tools/crate_seconds.sh`, median of 3, a shared machine at a load of about 50 to
-  80, two measurements): check after a one-line edit 0.46 to 0.57 s, workspace check 0.66 to 0.70 s, tests 1.96 to
-  2.66 s (build and run); `test_change.py`:
+  80, three measurements): check after a one-line edit 0.46 to 0.57 s, workspace check 0.66 to 0.75 s, tests 1.96 to
+  3.42 s (build and run); `test_change.py`:
   41 tests, 0 failed, 0 ignored.
 - Gate's second half: 0 of 9 sentences passed; every one waits on a need the brief lists (G1, G9, G176, G15) or on
   the read verb `standing-questions` will publish for its labels. The pure rules behind each are proved as values.
@@ -150,8 +150,6 @@ The fit and its place:
   fit. So real rows landing in another form than `forms::LabelledAnswer` cost no fit and are said in the answer.
 - `judge.fit.run` stays `Undo::Unstated` against the brief's line (OneWay): it is the true word. No verb undoes it and
   the next run makes the fit again from its rows; one-way would ask a person at every firing. The lead ruled it.
-- The Grant asked keeps the core's read power beside `judge.fit.run`: the job reads the label table. Narrow it to that
-  table when the core can name one table in a Grant.
 - The Grant's read power: the lead ruled it stays beside `judge.fit.run`. With no read of another pack's table left
   in the body, the job no longer leans on it; the power of the read verb of `standing-questions` is asked in its
   place when that verb is published (a line for the lead).
