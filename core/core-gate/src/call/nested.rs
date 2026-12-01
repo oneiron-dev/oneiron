@@ -205,6 +205,9 @@ impl<'g> GateCalls<'g> {
             }
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
             (CallAnswer::Held { held, .. }, ..) => InnerCall::Held(HeldAct(held.0)),
+            // The door of a fill's own slot turned the call (it left no receipt): the slot is bound to another
+            // filler or request. The same word that comes up from the entry's own body is handed on as it is.
+            (CallAnswer::Refused { refusal, receipt: None }, ..) if slot.is_some() && refusal.word == crate::words::CALL_ID_REUSED => InnerCall::Refused(Refusal::new(super::words::FILL_CHANGED, refusal.why)),
             (CallAnswer::Refused { refusal, .. }, ..) => self.inner_refused(refusal),
         }
     }
@@ -237,7 +240,7 @@ impl<'g> GateCalls<'g> {
             InnerCall::Done(output) => PortAnswer::Answered(output),
             InnerCall::Held(held) => PortAnswer::Held(held),
             InnerCall::DoneNotAtHand(why) => PortAnswer::DoneNotAtHand(why),
-            InnerCall::Refused(refusal) if refusal.word == crate::words::CALL_ID_REUSED => {
+            InnerCall::Refused(refusal) if refusal.word == super::words::FILL_CHANGED => {
                 let why = format!("this call of the operation {} of the port {} was filled before, in this same act, by another pack or with another request; the fill is bound to the first and is not done again under another", call.operation, call.port);
                 PortAnswer::Refused(Refusal::new(super::words::FILL_CHANGED, why))
             }

@@ -241,6 +241,10 @@ impl CompiledBody for FillerBody {
                 other => other.answered().map(|output| Answer { output, ..Answer::default() }),
             };
         }
+        if text == "a reused id further in" {
+            // What an onward call of the filler's own body would hand up: the word of a call id used twice.
+            return Err(Refusal::new(crate::words::CALL_ID_REUSED, "an onward call of the filler's own was refused"));
+        }
         if text == "loop held by a verb" {
             // A fill, then a verb of the filler's own, then a fill again: the send asks a verb of its pack, and that
             // verb calls the port its pack fills and names its pack; each such fill is held for its own ask.
@@ -858,6 +862,17 @@ fn g1_the_outer_acts_audience_narrows_the_view_of_a_verb_its_body_calls() {
     };
     assert_eq!(shown(&mut gate, "to its caller alone", Vec::new(), 2_000), "1 records");
     assert_eq!(shown(&mut gate, "to a contact", vec![contact], 2_100), "0 records", "the inner verb's view was not narrowed by the outer audience");
+}
+
+/// The second reading of the mend of need G1, a LOW line: the caller is told that its filler changed only when
+/// the fill's own slot was bound to another filler or request. A refusal of that word that comes up from the
+/// filler's own body (an onward call of its own) is handed on as it is.
+#[test]
+fn g1_a_refusal_from_the_fillers_own_body_is_not_told_as_a_changed_fill() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    let from_the_body = refused(ask(&mut gate, "further in", &SEND, "alpha", "a reused id further in", 2_000));
+    assert_eq!(from_the_body.word, crate::words::CALL_ID_REUSED, "{from_the_body}");
 }
 
 /// The limits of the first caller travel with a fill across a hold. A second person's send through the port is held
