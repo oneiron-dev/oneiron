@@ -2636,6 +2636,7 @@ dependencies = [
  "core-checkin",
  "core-gate",
  "core-grant",
+ "core-line",
  "core-machine",
  "core-pack",
  "core-pack-api",
