@@ -27,6 +27,7 @@ pub mod chat;
 pub mod embed;
 pub mod gemini;
 pub mod messages;
+pub mod rerank;
 pub mod responses;
 pub mod system_one;
 // Media:

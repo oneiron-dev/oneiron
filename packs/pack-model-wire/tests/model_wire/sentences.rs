@@ -120,7 +120,10 @@ fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meet
         (Wire::ImageGemini, request_for(CallKind::Image, "gemini.image", GEMINI, "/v1beta", vec![words()])),
         (Wire::ImageOpenrouter, request_for(CallKind::Image, "openrouter.image", OPENROUTER, "/api/v1", vec![words()])),
     ];
-    for (wire, request) in cases {
+    // A rerank call: the query, then one message for each document; its first batch reaches the send.
+    let mut rerank = request_for(CallKind::Rerank, "cohere.rerank", COHERE, "/v1", vec![words()]);
+    rerank.messages.push(Message { role: Role::User, parts: vec![Part::Text { text: "a document".to_string(), signature: None }] });
+    for (wire, request) in cases.into_iter().chain([(Wire::Rerank, rerank)]) {
         let attempt = Attempt { filler: wire.pack(), request: postcard::to_allocvec(&request).expect("plain data") };
         let refusal = refused(vault.owner_answer(ATTEMPT, &attempt, home()));
         assert_eq!(refusal.word, wire.name("answer_not_at_hand"), "{wire:?} through {}: {}", request.route.codec, refusal.why);

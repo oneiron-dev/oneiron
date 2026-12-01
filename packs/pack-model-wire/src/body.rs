@@ -13,7 +13,7 @@ use crate::forms::{
     CallKind, CloneLook, CloneSeen, DETAIL_MAX_BYTES, Failure, FailureClass, ModelLimits, RESETS_MAX, Served, SlotAnswer, SlotDescribed, SlotRequest, Terminal, WireReply, WireRequest,
     WireResult,
 };
-use crate::{chat, embed, gemini, image_request, keys, media, messages, ports, requests, responses, words};
+use crate::{chat, embed, gemini, image_request, keys, media, messages, ports, requests, rerank, responses, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
@@ -145,8 +145,8 @@ impl WireBody {
                 let store = self.switch(cx, &keys::RESPONSES_STORE_AT_PROVIDER);
                 responses::build_turn(request, &limits, &responses::ResponsesChain::default(), store, false).map(|turn| turn.request)
             }
-            // An embedding call is several requests: `serve_embed`.
-            Wire::Embed => Err(Failure { detail: "embed".into(), ..Failure::of(FailureClass::Unsupported) }),
+            // An embedding call and a rerank call are several requests: `serve_embed`, `serve_rerank`.
+            Wire::Embed | Wire::Rerank => Err(Failure { detail: "several requests".into(), ..Failure::of(FailureClass::Unsupported) }),
             Wire::ImageOpenrouter => image_request::openrouter_build_image_request(request),
             Wire::ImageOpenai if request.route.codec == "openai.image" => media::openai_image_request(request),
             // A video is a job read until it is done: several requests, not built yet.
@@ -155,8 +155,8 @@ impl WireBody {
             // NAMES[model-routing]: a Speak call names no voice in the port's request (MW-9): the hosted speech
             // codecs (`speech_hosted::build_speech`) wait for the form.
             Wire::SpeechHosted => Err(Failure { detail: "speak: no voice in the request".into(), ..Failure::of(FailureClass::Unsupported) }),
-            // A rerank is several requests (batches), a video a job read until done: not built yet.
-            Wire::Rerank | Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
+            // A video is a job read until it is done: several requests, not built yet.
+            Wire::ImageOpenai | Wire::ImageGemini => Err(Failure { detail: "not wired".into(), ..Failure::of(FailureClass::Unsupported) }),
             // Need G19 (a host of the owner's own) and G25 (a session held by the broker): no row, no request.
             Wire::SystemOne | Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori | Wire::ImageComfyui => Err(Failure { detail: "no row".into(), ..Failure::of(FailureClass::Unsupported) }),
         }?;
@@ -225,6 +225,9 @@ impl WireBody {
         if self.wire == Wire::Embed {
             return self.serve_embed(&request, &host, core);
         }
+        if self.wire == Wire::Rerank {
+            return self.serve_rerank(cx, &request, &host, core);
+        }
         let built = match self.build(cx, &request) {
             Ok(built) => built,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
@@ -267,10 +270,53 @@ impl WireBody {
         if let Err(failure) = media::one_width(&vectors, request.params.get("dimensions").map(String::as_str)) {
             return Ok(answered(&SlotAnswer::Failed(failure)));
         }
-        let usage = tokens.map(|total| crate::forms::Usage { input: crate::forms::InputUsage { total, ..Default::default() }, ..Default::default() });
         let parts = vectors.into_iter().map(|values| crate::forms::Part::Vector { values }).collect();
-        Ok(answered(&SlotAnswer::Served { parts, terminal: Terminal { finish: crate::forms::Finish::Stop, usage, model_answered: None } }))
+        Ok(answered(&SlotAnswer::Served { parts, terminal: counted(tokens) }))
     }
+
+    /// A rerank call (PORT of `generate` of the old `crates/oneiron-server/src/models/rerank.rs`): the whole call is
+    /// checked before its first batch is sent; the documents go in batches of the Setting
+    /// `wire_rerank.batch_documents`, in order, each one request; every document is scored once, at its own place;
+    /// the tokens summed, none when no answer counted any.
+    fn serve_rerank(&self, cx: &ActContext, request: &SlotRequest, host: &str, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let (query, documents) = match rerank::query_and_documents(request) {
+            Ok(read) => read,
+            Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
+        };
+        let size = usize::try_from(self.number(cx, &keys::RERANK_BATCH_DOCUMENTS)).unwrap_or(usize::MAX);
+        let base = request.route.base_path.trim_end_matches('/');
+        let (mut scores, mut tokens) = (vec![None; documents.len()], None::<u64>);
+        for batch in rerank::batches(&documents, size) {
+            let built = rerank::batch_request(&request.model, query, &batch);
+            let far = match self.send(request, host, WireRequest { path: format!("{base}{}", built.path), ..built }, core) {
+                Ok(far) => far,
+                Err(answer) => return answer,
+            };
+            // NAMES[model-routing]: the port's answer has no partial (MW-11): a batch that fails fails the call, and
+            // the scores of the batches before it are never shown as a full list (old FIX 11228 answered a partial).
+            let (answered_scores, more) = match rerank::batch_answer(WireReply { status: far.status, headers: &far.headers, body: &far.body }, batch.documents.len()) {
+                Ok(read) => read,
+                Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
+            };
+            if rerank::merge(&mut scores, &batch, answered_scores).is_none() {
+                return Ok(answered(&failed(FailureClass::Empty, "scores")));
+            }
+            if let Some(more) = more {
+                tokens = Some(tokens.unwrap_or(0).saturating_add(more));
+            }
+        }
+        let Some(scores) = scores.into_iter().collect::<Option<Vec<f32>>>() else {
+            return Ok(answered(&failed(FailureClass::Empty, "scores")));
+        };
+        let parts = scores.into_iter().enumerate().map(|(index, score)| crate::forms::Part::Score { index: u32::try_from(index).unwrap_or(u32::MAX), score }).collect();
+        Ok(answered(&SlotAnswer::Served { parts, terminal: counted(tokens) }))
+    }
+}
+
+/// The terminal of a call of several requests: the input tokens its answers counted, none when none counted any.
+fn counted(tokens: Option<u64>) -> Terminal {
+    let usage = tokens.map(|total| crate::forms::Usage { input: crate::forms::InputUsage { total, ..Default::default() }, ..Default::default() });
+    Terminal { finish: crate::forms::Finish::Stop, usage, model_answered: None }
 }
 
 /// An entry's answer: the form's bytes.
