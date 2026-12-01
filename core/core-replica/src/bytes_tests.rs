@@ -210,6 +210,10 @@ fn a_wrong_piece_is_refused_and_nothing_of_it_is_kept() {
     assert_eq!(take(&v, &a, &mut b, &Unit::Row(forged), bound(RECEIVERS), &none), Ok(Outcome::SetAside));
     assert!(b.view().get(&key).is_none() && b.store.blobs_in_use().is_empty());
 
+    // A unit that names one use twice is not read: no bytes are gathered twice for one row.
+    let twice = Unit::Row(crate::unit::CarriedRow { uses: vec![c.uses[0], c.uses[0]], ..c.clone() });
+    assert_eq!(decode(&encode(&twice)).map_err(|r| r.word), Err(words::UNIT_FORMAT));
+
     // After every refusal the true pieces still land the row with its bytes.
     assert_eq!(take(&v, &a, &mut b, unit, bound(RECEIVERS), &honest), Ok(Outcome::Applied));
     assert_eq!(b.store.blobs_of_row(&key), vec![hash]);

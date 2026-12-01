@@ -220,7 +220,8 @@ pub fn decode(bytes: &[u8]) -> Result<Unit, Refusal> {
         },
         Some((&UNIT_FORMAT_USES_BYTES, rest)) => match postcard::take_from_bytes::<Unit>(rest) {
             Ok((Unit::Row(c), uses)) => match postcard::from_bytes::<Vec<CarriedUse>>(uses) {
-                Ok(uses) if !uses.is_empty() => Ok(Unit::Row(CarriedRow { uses, ..c })),
+                // Each hash once, in order, as `CarriedRow::using` writes them: no use is gathered twice.
+                Ok(uses) if !uses.is_empty() && uses.windows(2).all(|w| w[0].hash < w[1].hash) => Ok(Unit::Row(CarriedRow { uses, ..c })),
                 _ => Err(not_read(UNIT_FORMAT_USES_BYTES)),
             },
             _ => Err(not_read(UNIT_FORMAT_USES_BYTES)),
