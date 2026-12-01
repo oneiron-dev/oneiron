@@ -355,7 +355,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             // An export without secrets names every value it leaves behind.
             let left: Vec<core_base::fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| secret::custody_record_of(&r)).map(|r| r.id.0).collect();
             // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home in force by the one rule (`open::arms_as_home`: the pick, else the machine that made the vault while it is in), else "not proved".
-            let full = crate::open::arms_as_home(gate);
+            let full = read.folded.machine.effective_home() == Some(core_machine::MachineId(read.machine)); // the act's own values, the same rule as `open::arms_as_home`
             let fullness = if full {
                 core_replica::copies::Fullness::ProvedFull
             } else {
