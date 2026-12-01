@@ -72,6 +72,8 @@ pub(crate) struct GateCalls<'g> {
     times: Times,
     /// The number of the next verb called from this body.
     next: Cell<u32>,
+    /// The number of the next fill of each port operation called from this body ([`GateCalls::fill_slot`]).
+    fill_slots: RefCell<std::collections::BTreeMap<PortCall, u32>>,
     outside: RefCell<Vec<OutsideRequest>>,
     /// The held inner act this outer act waited on, when it was dropped: the same call is refused with its word.
     dropped: Option<(HeldId, Refusal)>,
@@ -92,7 +94,7 @@ pub(crate) struct GateCalls<'g> {
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, owner_grade: bool, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()) }
+        GateCalls { gate: RefCell::new(gate), outer, chain, owner_grade, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -135,11 +137,23 @@ impl<'g> GateCalls<'g> {
         CallId::of(&[&self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()])
     }
 
+    /// The stable slot of a fill: the outer act, the port operation, and the number of this body's call of that
+    /// operation. Neither the filler named nor an earlier call of a verb moves it, so when the outer act runs again
+    /// the same fill finds its first act; the slot is bound to that act's filler and request by the digest of its
+    /// call (GA-3), and another binding is refused ([`super::words::FILL_CHANGED`]).
+    fn fill_slot(&self, line: &PortCall) -> CallId {
+        let mut slots = self.fill_slots.borrow_mut();
+        let n = slots.entry(line.clone()).or_insert(0);
+        let call = CallId::of(&[&self.outer.0.to_stored()[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]]);
+        *n = n.saturating_add(1);
+        call
+    }
+
     /// One inner act of this body: a verb it called (`fills` is `None`), or the entry of the filler of a port
     /// operation it called. `chain`: the holders the inner act is judged under.
     fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<PortCall>) -> InnerCall {
         let req = CallReq {
-            call: self.inner_call(verb),
+            call: fills.as_ref().map_or_else(|| self.inner_call(verb), |line| self.fill_slot(line)),
             verb: verb.clone(),
             input,
             // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
@@ -199,6 +213,10 @@ impl<'g> GateCalls<'g> {
             InnerCall::Done(output) => PortAnswer::Answered(output),
             InnerCall::Held(held) => PortAnswer::Held(held),
             InnerCall::DoneNotAtHand(why) => PortAnswer::DoneNotAtHand(why),
+            InnerCall::Refused(refusal) if refusal.word == crate::words::CALL_ID_REUSED => {
+                let why = format!("this call of the operation {} of the port {} was filled before, in this same act, by another pack or with another request; the fill is bound to the first and is not done again under another", call.operation, call.port);
+                PortAnswer::Refused(Refusal::new(super::words::FILL_CHANGED, why))
+            }
             InnerCall::Refused(refusal) => PortAnswer::Refused(refusal),
         }
     }

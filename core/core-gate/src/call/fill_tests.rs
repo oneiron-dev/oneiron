@@ -738,3 +738,23 @@ fn g1_a_repeat_after_a_row_the_inner_act_read_is_gone_does_not_give_the_old_answ
     done(ask(&mut gate, "a note goes", &FORGET, "", "earlier", 3_200));
     assert_eq!(said(ask(&mut gate, "a relay", &RELAY, "", "the bell", 3_300)), "", "a note the inner verb read is gone: the kept answer is withheld");
 }
+
+/// The second reading of need G1, a medium finding: a fill has a stable slot, bound to the first filler and request
+/// that landed in it. An outer act whose body refuses AFTER its filler answered is called again, and this time
+/// its body names the other filler (in a pack: a row or a Setting of its own changed between the two tries). The
+/// same logical fill is not done a second time by another pack: the changed binding is refused with a word, and
+/// the first filler, named again, is found done.
+#[test]
+fn g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha", "beta"]);
+    let first = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_000));
+    assert_eq!((first.word.clone(), marks(&gate, "alpha"), marks(&gate, "beta")), (Name::new("board.refused_after_the_answer"), 1, 0), "the fill landed and the outer act ended refused");
+
+    let changed = refused(ask(&mut gate, "a retried act", &SEND, "beta", "then refuse", 2_100));
+    assert_eq!(changed.word, super::words::FILL_CHANGED, "{changed}");
+    assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 0), "the other filler did not do the same fill a second time");
+
+    let again = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_200));
+    assert_eq!((again.word, again.why, marks(&gate, "alpha")), (first.word, first.why, 1), "the first filler, named again, is found done with its first answer");
+}

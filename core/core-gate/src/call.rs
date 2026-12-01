@@ -118,6 +118,9 @@ pub mod words {
     pub const PORT_NAMES_NO_FILLER: Name = Name::new("gate.port_names_no_filler");
     /// The pack a port call names as its filler has no entry that fills that operation of that port.
     pub const NOT_A_FILLER: Name = Name::new("gate.not_a_filler");
+    /// A fill that landed (or is held) is asked again by the same outer act with another filler or another request:
+    /// the slot is bound to the first, and the same fill is not done a second time under another binding.
+    pub const FILL_CHANGED: Name = Name::new("gate.fill_changed");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -134,6 +137,7 @@ pub mod words {
             PAID_FIRING_WOULD_WAIT,
             PORT_NAMES_NO_FILLER,
             NOT_A_FILLER,
+            FILL_CHANGED,
         ]
     }
 }
