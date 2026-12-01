@@ -73,11 +73,11 @@ impl Id {
     }
 
     /// [`Id::of`] for parts that hold a secret (a key, a kept value): the same framing and the same digest
-    /// bytes, and the hasher's block buffer, which held the last bytes of the parts, is overwritten before
-    /// the hasher is dropped. The id is no secret. Of an input longer than one chunk of the hash (1024
-    /// bytes) the hasher's stack of chunk digests is emptied and not overwritten: those are digests, no
-    /// byte of the input. A best effort past the hasher's own buffer: the hash's `finalize` holds the
-    /// last block once more on the stack, and the overwrite is kept by a hint to the compiler.
+    /// bytes. The id is no secret. Every place of the hash that held bytes of the parts is overwritten before
+    /// it is dropped, by writes the compiler may not remove (the hash crate's `zeroize` feature): the hasher,
+    /// with its block buffer and its stack of chunk digests, and the output reader, which holds the last block
+    /// once more. The digest is read through that reader: its first 32 bytes are the bytes `finalize` gives.
+    /// What stays a best effort is what no crate reaches: a copy the compiler or the processor made on the way.
     pub fn of_secret(purpose: Purpose, parts: &[&[u8]]) -> Id {
         Id::framed(purpose, parts, true)
     }
@@ -92,12 +92,15 @@ impl Id {
             h.update(&(p.len() as u64).to_le_bytes());
             h.update(p);
         }
-        let id = Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() };
-        if wipe {
-            // `reset` writes a new chunk state over the buffer; the hasher is then looked at, so the write stays.
-            std::hint::black_box(h.reset());
+        if !wipe {
+            return Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() };
         }
-        id
+        let mut reader = h.finalize_xof();
+        let mut bytes = [0u8; 32];
+        reader.fill(&mut bytes);
+        zeroize::Zeroize::zeroize(&mut reader);
+        zeroize::Zeroize::zeroize(&mut h);
+        Id { rule: RULE_VERSION, bytes }
     }
 
     /// An id read back from stored bytes (33 bytes: the rule version, then the hash).
