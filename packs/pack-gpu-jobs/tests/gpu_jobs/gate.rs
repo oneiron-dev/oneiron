@@ -380,3 +380,17 @@ fn an_order_that_comes_after_another_waits_until_that_one_is_done() {
     assert_eq!(seen(&mut vault, first).state.state, OrderState::Done);
     assert_eq!(seen(&mut vault, second.order).state.state, OrderState::Placed { n: 1 }, "the first is done: the second is placed");
 }
+
+#[test]
+fn a_running_attempt_with_a_cutoff_is_signalled_at_50_80_and_95_percent_warned_and_stopped_at_its_maximum() {
+    let mut vault = vault();
+    serving(&mut vault);
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    let outcome: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &PlaceArgs { cutoff_ms: Some(300_000), ..order_of(workload) }, home());
+    passes(&mut vault, 14);
+    use pack_gpu_jobs::forms::Signal::{Checkpoint, Warning};
+    let [run] = runs(&mut vault).try_into().expect("one workload was launched");
+    assert_eq!(run.signals, vec![Checkpoint(50), Checkpoint(80), Checkpoint(95), Warning], "each signal once, in order");
+    let read = seen(&mut vault, outcome.order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| end.cause.clone())).collect::<Vec<_>>(), vec![Some(words::TIME_LIMIT)], "and the attempt ended at its maximum");
+}

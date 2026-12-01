@@ -1,7 +1,7 @@
 # pack-gpu-jobs: notes of the first build (the fan-out, Wed 2 Dec 2026)
 
 Three numbers: `cargo check -p pack-gpu-jobs` after a warm one-line edit **0.74 s** | `cargo test -p pack-gpu-jobs`
-**5.1 s** (4 tests of the declaration and ONE binary of 18 doors through the base host) | **3,546** lines of
+**5.1 s** (4 tests of the declaration and ONE binary of 21 doors through the base host) | **3,546** lines of
 Rust: 2,747 of the pack's own, 799 of its tests. Measured three times with
 `JOBS=4 RUNS=3 tools/crate_seconds.sh pack-gpu-jobs` on the builders' machine while other builds ran (load 20 to 35):
 the check 0.76, 0.74 and 0.70 s (`cargo check --workspace` after the same edit 0.91, 1.00 and 0.79 s), the tests
@@ -13,8 +13,8 @@ where, what follows an end, the decider, the pinned workload, the quote, the ste
 this branch as SIGNATURES ONLY: their bodies are filled by other builders on branches of their own, by the lead's
 split of the work. The body of the pack calls them as they stand. Until those branches are merged, every door of
 `tests/gpu_jobs/` ends at an unwritten body, and `tools/test_change.py pack-gpu-jobs` fails. To find the faults of
-the pack's own body before the merge, the 18 doors were run in this build against throwaway bodies of those modules
-(a few lines each, kept outside the tree and never committed): all 18 passed. That run proves the body, the
+the pack's own body before the merge, the 21 doors were run in this build against throwaway bodies of those modules
+(a few lines each, kept outside the tree and never committed): all 21 passed. That run proves the body, the
 declaration, the forms and the two filler packs of the tests; it proves nothing of the ported rules, which bring
 their own properties.
 
@@ -52,7 +52,7 @@ this pack names that pack: `gpu.scope` by the Setting `gpu.scope.filled_by` (a m
 (`<provider pack>/<account id in hex>` to the lines that may pay under it). The two `filled_by` keys are not in the
 brief's list of Settings; both are NORMAL.
 
-- `gpu.scope`: describe, launch, stop, look_up, output, forget. A launch's ask has no field for a secret. One key
+- `gpu.scope`: describe, launch, stop, look_up, output, signal, forget. A launch's ask has no field for a secret. One key
   starts at most once. The machine's id is what the filler answers to `describe`: the core hands a pack no machine
   id (the context names none), so it is data of the filler and not proof by the Gate.
 - `gpu.rent`: quote, up, down, look_up. The quote carries the order's typed request; with no class or region named
@@ -78,9 +78,12 @@ On this branch no door passes until the pure modules are merged (above). "Door" 
 | 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` (with bodies: both passed): "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down |
 | 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_has_no_field_for_a_secret` (passes on this branch); `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused` (with bodies: passed): the reason names the Setting |
 
-Three more doors, of rules the brief keeps: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
+Six more doors, of rules the brief and the old tests keep: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
 `gate::the_owner_writes_off_an_unconfirmed_attempt_only_after_the_wait_and_its_order_then_starts_nothing_more`,
-`gate::an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_refused_and_holds_no_bytes`
+`gate::an_output_whose_bytes_do_not_match_what_the_machine_stated_is_recorded_as_refused_and_holds_no_bytes`,
+`gate::a_withdrawn_workload_takes_no_new_order_until_it_is_pinned_again_and_an_order_names_a_wait_after_now`,
+`gate::an_order_that_comes_after_another_waits_until_that_one_is_done`,
+`gate::a_running_attempt_with_a_cutoff_is_signalled_at_50_80_and_95_percent_warned_and_stopped_at_its_maximum`
 (with bodies: all passed).
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same
@@ -123,7 +126,8 @@ only before its first attempt; a placement, an attempt, an order and a cancel ar
 read; a cancel of an order whose attempt is open is recorded and waits for that attempt's end, and the order then
 closes as cancelled and is never placed again. The rules of the write-off door (`J/write_off.rs`): only an unconfirmed attempt; a scope that can still tell
 refuses it; one write ends the attempt and closes the order (cancelled when a cancel was asked); the key never
-starts again. The rules of the returns (`X/issuer/returns.rs`): length and hash are checked before a row is
+starts again. The pin is checked again before a machine takes it (it is still the pin its digest names, and its
+shape holds), and an order that waits until a moment names one after now. The rules of the returns (`X/issuer/returns.rs`): length and hash are checked before a row is
 written; an output that does not match or is not served is recorded as refused and never asked for again; the
 machine is told it may clean once nothing is owed.
 
@@ -145,8 +149,10 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   verbs a person (or a pack) calls; the keys `gpu.rent.overflow_after_ms` and `gpu.session.renew_lead_ms` are
   declared and read by no code yet. The renewal of a long session (the old pull request 10521) is not built.
 - A box's bill is not settled here (G21): `billing::billed_ms` is called by no code yet.
-- The step of a rented attempt (`step::due`: the checkpoint signals, the warning, the stop) is called by no code
-  yet: the port `gpu.scope` has no operation for a signal. One line for the lead.
+- The signals of a running attempt (`step::due`) are sent by the serving loop for every attempt with a cutoff,
+  rented or not, through the operation `gpu.scope.signal`. "Since the last pass" is read from the moment of the
+  machine's last offer, so a pass whose write is refused sends its signals again: a signal is safe to repeat.
+  `step::overrun_ms` and `step::renew_due` are called by no code yet.
 - The decider is asked for the place slot only, and its asks are not counted against `gpu.decide.asks_per_hour`:
   the count needs a row of its own, and the brief's ten kinds hold none. The rank and the after slot take the
   default rule.

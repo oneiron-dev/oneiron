@@ -87,6 +87,7 @@ fn scope_port() -> PortDecl {
         .with(op(ports::SCOPE_STOP, form::SCOPE_KEY, form::SCOPE_STATE))
         .with(op(ports::SCOPE_LOOK_UP, form::SCOPE_KEY, form::SCOPE_STATE))
         .with(op(ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES))
+        .with(op(ports::SCOPE_SIGNAL, form::SCOPE_SIGNAL, form::SCOPE_STATE))
         .with(op(ports::SCOPE_FORGET, form::SCOPE_KEY, form::SCOPE_STATE))
 }
 
@@ -124,7 +125,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let place_loop = write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &rows).calling(ports::DECIDE, ports::DECIDE_CHOOSE);
     // The serving loop launches, watches, stops and collects in its own act: it is judged for the whole vault, so it
     // writes each attempt's row where its order lies.
-    let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP, ports::SCOPE_FORGET]);
+    let serve_loop = scope(write(jobs::LOOP_SERVE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::LAUNCH, effects::STOP]), &[ports::SCOPE_DESCRIBE, ports::SCOPE_LAUNCH, ports::SCOPE_LOOK_UP, ports::SCOPE_OUTPUT, ports::SCOPE_STOP, ports::SCOPE_SIGNAL, ports::SCOPE_FORGET]);
     vec![
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
         VerbDecl::read(verbs::ORDER_READ, form::ORDER_REF, form::ORDER_SEEN),

@@ -38,6 +38,7 @@ pub mod names {
     pub const SCOPE_LAUNCH: Name = Name::new("gpu.form.scope_launch");
     pub const SCOPE_KEY: Name = Name::new("gpu.form.scope_key");
     pub const SCOPE_STATE: Name = Name::new("gpu.form.scope_state");
+    pub const SCOPE_SIGNAL: Name = Name::new("gpu.form.scope_signal");
     pub const SCOPE_OUTPUT_ASK: Name = Name::new("gpu.form.scope_output_ask");
     pub const SCOPE_OUTPUT_BYTES: Name = Name::new("gpu.form.scope_output_bytes");
     pub const RENT_QUOTE_ASK: Name = Name::new("gpu.form.rent_quote_ask");
@@ -592,6 +593,22 @@ pub struct ScopeLaunch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeKey {
     pub key: Id,
+}
+
+/// What the serving machine tells a running workload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    /// Write a checkpoint now: this percent of the attempt's maximum has passed.
+    Checkpoint(u8),
+    /// The attempt is close to its maximum and is stopped there.
+    Warning,
+}
+
+/// The request of `gpu.scope.signal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeSignal {
+    pub key: Id,
+    pub signal: Signal,
 }
 
 /// One output a scope holds for a key.

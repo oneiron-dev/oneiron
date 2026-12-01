@@ -6,8 +6,8 @@
 use super::orders::{output_key, workload_id_at};
 use crate::pin::{PinBounds, check_pin_shape};
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
-use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, WorkloadRow};
-use crate::{blocker, fit, keys, kinds, ports, scope_bounds, words, write_off};
+use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, WorkloadRow};
+use crate::{blocker, fit, keys, kinds, ports, scope_bounds, step, words, write_off};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -204,6 +204,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     let machine = facts.machine;
+    // The moment of this machine's pass before this one: what became due since is signalled now.
+    let last_pass = call.offers().into_iter().find(|(offered, _)| *offered == machine).map(|(_, offer)| offer.seen_at);
     let offer = offer_now(call, facts);
     let mut report = PassReport::default();
     let mut batch = Batch::new().put(call.draft(RowKey::by_id(kinds::OFFER, machine), &offer)?);
@@ -239,7 +241,23 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             Err(_) => ScopeState::CannotTell,
         };
         let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
-        if cancelled && matches!(state, ScopeState::Running { .. }) && attempt.phase != AttemptPhase::Stopping {
+        // A running attempt with a cutoff: the checkpoint signals and the warning that became due since the last
+        // pass, each once in order; at its maximum it is stopped. A signal is safe to repeat.
+        let mut at_its_maximum = false;
+        if let (ScopeState::Running { .. }, Some(cutoff)) = (&state, attempt.cutoff_at) {
+            for due in step::due(attempt.started_at, cutoff.0.saturating_sub(attempt.started_at.0), last_pass.unwrap_or(attempt.started_at), call.cx.at) {
+                let signal = match due {
+                    step::Due::Checkpoint(percent) => Signal::Checkpoint(percent),
+                    step::Due::Warning => Signal::Warning,
+                    step::Due::Stop => {
+                        at_its_maximum = true;
+                        continue;
+                    }
+                };
+                let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_SIGNAL).filled_by(filler.clone()), &encode(&ScopeSignal { key: attempt.key, signal }), None);
+            }
+        }
+        if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) && attempt.phase != AttemptPhase::Stopping {
             match stopped(call, &attempt, &filler)? {
                 Ok(after) => {
                     batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);

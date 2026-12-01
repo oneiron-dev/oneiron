@@ -7,7 +7,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_gpu_jobs::forms::{DeviceFacts, End, REQUIRE_DEFAULT, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeState, names as form};
+use pack_gpu_jobs::forms::{DeviceFacts, End, REQUIRE_DEFAULT, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, names as form};
 use pack_gpu_jobs::{ports, scope_bounds, words};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,10 @@ pub struct Run {
     pub outputs: Vec<(String, Vec<u8>)>,
     /// The scope was told it may clean the payload, and did.
     pub forgotten: bool,
+    /// The signals the workload was sent, in order.
+    pub signals: Vec<Signal>,
+    /// The cutoff the launch named: the scope ends the workload there by itself.
+    pub cutoff_at: Option<u64>,
 }
 
 /// The input of `finish`.
@@ -66,13 +70,14 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         write(entry("launch"), form::SCOPE_LAUNCH).filling(ports::SCOPE, ports::SCOPE_LAUNCH),
         write(entry("stop"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_STOP),
         write(entry("forget"), form::SCOPE_KEY).filling(ports::SCOPE, ports::SCOPE_FORGET),
+        write(entry("signal"), form::SCOPE_SIGNAL).filling(ports::SCOPE, ports::SCOPE_SIGNAL),
         read("look_up", ports::SCOPE_LOOK_UP, form::SCOPE_KEY, form::SCOPE_STATE),
         read("output", ports::SCOPE_OUTPUT, form::SCOPE_OUTPUT_ASK, form::SCOPE_OUTPUT_BYTES),
         write(FINISH, form::SCOPE_KEY),
         write(LOSE, form::SCOPE_KEY),
     ];
     d.ports_filled = vec![ports::SCOPE];
-    d.grant_asked.powers = ["describe", "launch", "stop", "forget", "look_up", "output"].into_iter().map(entry).collect();
+    d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).collect();
     d.words.error_words = vec![UNREADABLE];
     (d.clone(), ScopeFiller(d))
 }
@@ -125,7 +130,7 @@ impl CompiledBody for ScopeFiller {
             // One key starts at most once: a repeat is counted and answers the state.
             let run = match run(view, ask.key) {
                 Some(before) => Run { asked: before.asked + 1, ..before },
-                None => Run { state: ScopeState::Running { cutoff_at: ask.cutoff_at }, asked: 1, outputs: Vec::new(), forgotten: false },
+                None => Run { state: ScopeState::Running { cutoff_at: ask.cutoff_at }, asked: 1, outputs: Vec::new(), forgotten: false, signals: Vec::new(), cutoff_at: ask.cutoff_at.map(|at| at.0) },
             };
             return Ok(put(cx, view, ask.key, &run));
         }
@@ -135,6 +140,12 @@ impl CompiledBody for ScopeFiller {
             let served = if bytes == SERVED_OTHERWISE { &bytes[1..] } else { &bytes[..] };
             let stretch = served.get(ask.from as usize..(ask.from + ask.len) as usize).unwrap_or_default().to_vec();
             return Ok(Answer { output: stretch, ..Answer::default() });
+        }
+        if name == &entry("signal") {
+            let ScopeSignal { key, signal } = read(input)?;
+            let Some(before) = run(view, key) else { return Ok(Answer { output: encode(&ScopeState::NotKnown), ..Answer::default() }) };
+            let signals = before.signals.iter().copied().chain([signal]).collect();
+            return Ok(put(cx, view, key, &Run { signals, ..before }));
         }
         if name == &FINISH {
             let done: Finish = read(input)?;
@@ -152,7 +163,9 @@ impl CompiledBody for ScopeFiller {
         if name == &entry("forget") {
             return Ok(put(cx, view, key, &Run { outputs: Vec::new(), forgotten: true, ..before }));
         }
-        let after = if name == &LOSE { ScopeState::CannotTell } else { ScopeState::Ended { end: End { cause: words::STOPPED, occupied_ms: 0, exit: None, checkpoint: None }, outputs: Vec::new() } };
+        // A stop at or past the cutoff finds the workload ended by the scope's own cutoff.
+        let cause = if before.cutoff_at.is_some_and(|cutoff| cx.at.0 >= cutoff) { words::TIME_LIMIT } else { words::STOPPED };
+        let after = if name == &LOSE { ScopeState::CannotTell } else { ScopeState::Ended { end: End { cause, occupied_ms: 0, exit: None, checkpoint: None }, outputs: Vec::new() } };
         Ok(put(cx, view, key, &Run { state: after, ..before }))
     }
 
