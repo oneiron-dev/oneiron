@@ -56,13 +56,22 @@ pub fn keep(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCal
     land(body, cx, view, core, &asked, &read)
 }
 
+/// The most pages one walk tries, whatever the caller asks: the chief's rule 5 (every count a caller chooses has a
+/// ceiling in code). The old walk had none past "not zero".
+pub const MAX_WALK_TRIES: u32 = 1_000;
+
 /// `web.crawl`: a breadth-first walk under the caller's number of tries. A try is counted per page attempted, not
 /// per success; an address already reached is skipped and costs no try. The seed is read with no pin; its landing
 /// pins the walk (scheme, host and port) unless the walk may leave it. A failed seed ends the walk with its word; a
 /// later page's failure is listed and the walk goes on. Every page read lands in this one commit.
 #[allow(clippy::too_many_arguments)]
 pub fn walk(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, rules: &Rules, seed: &str, tries: u32, other_sites: bool) -> Result<(Walked, Batch), Refusal> {
+    // The old `CrawlPageBudget::new`: a walk of no try is refused; there is no default number of tries.
+    if tries == 0 {
+        return Err(Refusal::new(words::INPUT_UNREADABLE, "a walk names at least one try"));
+    }
     let seed = parse_web_address(seed).map_err(|(word, detail)| Refusal::new(word, detail))?.to_string();
+    let tries = tries.min(MAX_WALK_TRIES);
     let mut frontier = VecDeque::from([seed]);
     let mut visited = BTreeSet::new();
     let mut left = tries;
