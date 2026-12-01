@@ -154,3 +154,31 @@ fn an_ask_again_on_a_machine_that_is_not_the_works_executor_is_refused_by_name()
     // The executor's lease covers the wait the ask keeps (the refused try named 50), so that try is the one that runs.
     assert_eq!(a.work(work).executor().map(|e| e.lease_end), Some(Moment(50 + LEASE)));
 }
+
+/// A machine that holds an OLDER copy of the work's row, which says "failed", and gets the queued row of a later
+/// ask before the work's new row: the failure the ask came after does not take that queued row away there (a
+/// delete of it would not travel back). The failure of the asked-for try itself does.
+#[test]
+fn the_queued_row_of_an_ask_again_is_not_taken_away_by_an_older_failed_copy() {
+    let mut a = Bench::a();
+    let (work, _) = refused_once(&mut a, &[], "feed.busy");
+    let mut b = Bench::b();
+    carry(&a, &mut b, work, 4);
+    a.apply(enqueue_pack_work(&a.view(), &a.here(60), step(b"second", &[]), LEASE), 60);
+    let key = RowKey::by_id(TABLE_PACK_WORK, work.0);
+    let asked = a.view().get(&key).expect("the ask queued the work");
+    let draft = Draft::in_form(key, KIND_PACK_WORK, asked.place, &asked.read_in_form::<PackWorkRow>().unwrap()).unwrap();
+    b.try_apply(Batch::new().put(draft), 61).unwrap();
+    assert!(pack_work_left_behind(&b.view(), work).is_none(), "the copy here is older than the ask");
+    carry(&a, &mut b, work, 62);
+    assert!(pack_work_left_behind(&b.view(), work).is_none(), "the asked-for try is open");
+    // Try 2 is refused for good as well: that failure is the asked-for try's own, and the row leaves here too.
+    let (try_id, holder) = (a.work(work).open_try().expect("try 2"), worker(ma(), "boot 1"));
+    a.claim(try_id, holder, 63);
+    a.start(try_id, holder, 64);
+    let refused = PackTryEnd::Refused { word: Name::new("feed.busy"), not_before: Moment(500) };
+    a.apply(pack_try_ended(&a.view(), &a.here(65), work, a.tr(try_id).reference(), &holder, refused), 65);
+    carry(&a, &mut b, work, 66);
+    b.apply(pack_work_left_behind(&b.view(), work).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, "nothing left behind")), 67);
+    assert!(pack_work_queued(&b.view()).is_empty());
+}

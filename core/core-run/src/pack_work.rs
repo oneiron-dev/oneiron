@@ -48,6 +48,10 @@ pub struct PackWorkRow {
     /// No next try is made before this moment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_before: Option<Moment>,
+    /// The number of the try an ask again queued this row for; `None`: the work's first. A copy of the work's row
+    /// that knows fewer tries is older than the ask, and its failure does not take this row away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked_for_try: Option<u32>,
 }
 
 impl PackWorkRow {
@@ -97,13 +101,13 @@ pub struct NewPackWork<'a> {
 pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lease_ms: u64) -> Result<Batch, Refusal> {
     let work = pack_work_id(new.pack, new.kind, new.key);
     let key = queued_key(work);
-    let queued = |batch: Batch, expected: Expected, not_before: Option<Moment>| {
-        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before };
+    let queued = |batch: Batch, expected: Expected, not_before: Option<Moment>, asked_for_try: Option<u32>| {
+        let row = PackWorkRow { pack: new.pack.clone(), kind: new.kind.clone(), key: Bytes(new.key.to_vec()), bytes: Bytes(new.bytes.to_vec()), left: None, not_before, asked_for_try };
         Ok(batch.expect(key.clone(), expected).put(in_form(key.clone(), KIND_PACK_WORK, new.place, &row)?))
     };
-    if let Some((again, not_before)) = asked_again(view, here, work, &new, lease_ms)? {
+    if let Some((again, not_before, number)) = asked_again(view, here, work, &new, lease_ms)? {
         // A queued row of the failed work that this machine still holds is written over.
-        return queued(again, view.get(&key).map_or(Expected::Absent, |old| Expected::Version(old.version())), not_before);
+        return queued(again, view.get(&key).map_or(Expected::Absent, |old| Expected::Version(old.version())), not_before, Some(number));
     }
     let mut kind = WorkKind::new(new.kind.clone());
     if new.may_be_taken_again {
@@ -111,7 +115,7 @@ pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lea
     }
     let run = NewWork { work, kind, place: new.place, paid: false, named: [here.machine].into_iter().collect(), root: None, started_under: new.started_under, parent: None };
     let (_, batch) = enqueue(view, here, run, lease_ms)?;
-    if batch.is_empty() { Ok(batch) } else { queued(batch, Expected::Absent, None) }
+    if batch.is_empty() { Ok(batch) } else { queued(batch, Expected::Absent, None, None) }
 }
 
 /// True for work that failed in a way the core does not try again and that is safe to enqueue anew: its last try
@@ -125,12 +129,13 @@ fn failed_and_free(outcome: Option<&WorkOutcome>) -> bool {
 /// Audit M33: the same kind and key enqueued again by a body's own answer, after its work failed in a way the
 /// core does not try again, is the "somebody asks again" of RN-5: [`next_try`](crate::next_try) for that asker,
 /// with its checks, recorded under the act of this enqueue; an executor's lease that ran out is taken again first.
-/// Given with it: the moment the refused try named, before which the asked-for try is not run either.
+/// Given with it: the moment the refused try named, before which the asked-for try is not run either, and that
+/// try's number.
 /// `None`, and the enqueue is what it was: no such work, a try of it is open, it is not failed (done, given up and
 /// cancelled work is over for good, RN-14), or a hook enqueued (no asker). Refused: on a machine that is not the
 /// work's executor (`run.not_the_executor`, RN-13: the new bytes are not dropped in silence), and for work that is
 /// not safe to repeat ([`failed_and_free`]; `run.not_safe_to_repeat`).
-fn asked_again(view: &dyn View, here: &Here, work: WorkId, new: &NewPackWork<'_>, lease_ms: u64) -> Result<Option<(Batch, Option<Moment>)>, Refusal> {
+fn asked_again(view: &dyn View, here: &Here, work: WorkId, new: &NewPackWork<'_>, lease_ms: u64) -> Result<Option<(Batch, Option<Moment>, u32)>, Refusal> {
     let Some(row) = read_work(view, work) else { return Ok(None) };
     let (Some(WorkOutcome::Failed { .. }), None, Some(asker)) = (row.outcome(), row.open_try(), new.asker) else { return Ok(None) };
     if !failed_and_free(row.outcome()) {
@@ -141,7 +146,7 @@ fn asked_again(view: &dyn View, here: &Here, work: WorkId, new: &NewPackWork<'_>
     // over, not closed unstarted under a lease that ran out meanwhile.
     let lease_ms = lease_ms.saturating_add(not_before.map_or(0, |at| at.0.saturating_sub(here.now.0)));
     let (_, batch) = next_try_as(view, here, work, asker, Some((new.started_under, lease_ms)))?;
-    Ok(Some((batch, not_before)))
+    Ok(Some((batch, not_before, row.tries() + 1)))
 }
 
 /// The queued work of packs' own kinds, as this machine's Store holds it, in key order, each with the place its
@@ -212,11 +217,15 @@ pub fn pack_try_ended(view: &dyn View, here: &Here, work: WorkId, at: TryRef, ho
 /// The queued row of work that is over here, removed: `None` while the work has no row, is not done, not
 /// cancelled (a work whose entry gave up is over as a cancelled one) and not failed in a way that is over and free
 /// ([`failed_and_free`], audit M33), or has no queued row. On the executor the row leaves with the work's end; on
-/// another machine the end arrives with the work's row, and this takes the queued row away there.
+/// another machine the end arrives with the work's row, and this takes the queued row away there. A failure that
+/// is older than the ask the queued row was written for (the work's row knows fewer tries) takes nothing away: the
+/// queued row of an ask again may arrive before the work's new row.
 pub fn pack_work_left_behind(view: &dyn View, work: WorkId) -> Option<Batch> {
     let row = read_work(view, work)?;
-    let over = matches!(row.outcome(), Some(WorkOutcome::Done | WorkOutcome::Cancelled)) || failed_and_free(row.outcome());
-    let batch = deleted_if_here(view, queued_key(work), Batch::new());
+    let key = queued_key(work);
+    let asked_later = view.get(&key).and_then(|queued| queued.read_in_form::<PackWorkRow>().ok()).and_then(|queued| queued.asked_for_try).is_some_and(|number| row.tries() < number);
+    let over = matches!(row.outcome(), Some(WorkOutcome::Done | WorkOutcome::Cancelled)) || (failed_and_free(row.outcome()) && !asked_later);
+    let batch = deleted_if_here(view, key, Batch::new());
     (over && !batch.is_empty()).then_some(batch)
 }
 
