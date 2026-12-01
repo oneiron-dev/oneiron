@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 
 const MAIL: Name = Name::new("mail");
 const MAIL_SEND: Name = Name::new("mail.send");
+const MAIL_RELAY: Name = Name::new("mail.relay");
 const MAIL_SENT: Name = Name::new("mail.message_sent");
 const SMTP: Name = Name::new("mail.smtp");
 /// A made-up value for the tests: never a real key.
@@ -114,7 +115,9 @@ fn mail() -> Declaration {
     let mut d = Declaration::new(MAIL, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: MAIL_SENT, guarded: false }];
-    d.verbs = vec![VerbDecl::write(MAIL_SEND, Name::new("mail.text"), Name::new("mail.queued"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[MAIL_SENT]).calling(SMTP, SMTP_SEND)];
+    let verb = |name| VerbDecl::write(name, Name::new("mail.text"), Name::new("mail.queued"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[MAIL_SENT]);
+    // `mail.relay` calls no port itself: its body calls `mail.send`.
+    d.verbs = vec![verb(MAIL_SEND).calling(SMTP, SMTP_SEND), verb(MAIL_RELAY)];
     let send = core_pack_api::PortOperation::new(SMTP_SEND, core_pack_api::Reach::EffectOutside, Name::new("mail.message"), Name::new("mail.sent"));
     d.ports_offered = vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(send)];
     // The job `tick` fires as the verb of the same name (gate-j1-1).
@@ -129,6 +132,15 @@ impl CompiledBody for MailBody {
         mail().pin()
     }
     fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if *name == MAIL_RELAY {
+            // A body that makes its guess through another verb, and goes on whatever that verb answered.
+            let learned: &[u8] = match core.call_verb(&MAIL_SEND, input) {
+                core_pack_api::InnerCall::Done(_) => b"the guess is no kept value",
+                core_pack_api::InnerCall::Held(held) => return Ok(Answer { waits_on: Some(held), ..Answer::default() }),
+                core_pack_api::InnerCall::Refused(_) => b"the guess is a kept value",
+            };
+            return Ok(Answer { output: learned.to_vec(), ..Answer::default() });
+        }
         if *name != MAIL_SEND {
             return Err(Refusal::new(Name::new("mail.no_such_verb"), "not a verb of mail"));
         }
@@ -516,6 +528,37 @@ fn a_guess_at_a_kept_value_ends_the_act_with_the_word_whatever_the_body_does_wit
     assert!(crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").is_none(), "nothing is journalled");
     let (learned, _) = done(send_mail(&mut b, "a wrong guess", "guess stand-in-value-no-one-keeps-0001", at(2_100)));
     assert_eq!(learned, b"the guess is no kept value", "the body does go on after its port call");
+    crate::effect::work(&mut b.gate, at(3_000));
+    assert_eq!(script.sends(), 1, "the one request that is no guess of a kept value is sent");
+    no_row_holds(&b.gate, FAKE_KEY);
+}
+
+/// The same promise for a body that makes its guess through a nested verb (`CoreCalls::call_verb`): the inner act's
+/// refusal with the word would tell the outer body what the direct port call is stopped for telling, so the Gate ends
+/// the outer act with the word and its receipt too, whatever the outer body does with the inner refusal. A guess that
+/// is no kept value goes through both bodies as an ordinary request.
+#[test]
+fn a_guess_made_through_a_nested_verb_ends_the_outer_act_with_the_word_whatever_its_body_does_with_the_refusal() {
+    let script = Script::answering(Vec::new());
+    let mut b = open_with_mail(&script);
+    put_value(&mut b, "put", secret_verbs::USE, at(1_900));
+    // The inner act is judged under the pack on the way too: the Owner gives the pack its send, and says that a
+    // send asks no one in this vault, so the inner act reaches its body.
+    let give = core_grant::fold::Give { holder: crate::judge::pack_holder(&MAIL), role: None, powers: [MAIL_SEND].into_iter().collect(), reach: Reach::Vault, kind: core_grant::GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    done(b.call("give mail", grant_verbs::GIVE, &give, at(1_910)));
+    let (about, whom, author) = (core_checkin::Subject::Class(core_checkin::classes::OUTBOUND_SEND), core_checkin::Whom::Everyone, core_checkin::Author::PolicyHolder(b.ann));
+    let row = core_checkin::ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
+    done(b.call("a send asks no one", checkin_verbs::WRITE_MODE_ROW, &checkin_verbs::ModeChange::Put(row), at(1_920)));
+    let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
+    let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
+    let (refusal, receipt) = refused(b.call("a guess through another verb", MAIL_RELAY, &guess, at(2_000)));
+    let inner: Vec<Receipt> = b.gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read()).filter(|r: &Receipt| r.verb == MAIL_SEND).collect();
+    assert_eq!(inner.iter().map(|r| (r.end, r.word.clone())).collect::<Vec<_>>(), [(ReceiptEnd::Refused, Some(carries.clone()))], "the inner act made the guess and was stopped for it");
+    assert_eq!(refusal.word, carries, "the outer act ends with the word: {refusal:?}");
+    let receipt = receipt.expect("the guess leaves a trace: the outer act's receipt");
+    assert_eq!((receipt.verb, receipt.end, receipt.word), (MAIL_RELAY, ReceiptEnd::Refused, Some(carries)));
+    let (learned, _) = done(b.call("a wrong guess through another verb", MAIL_RELAY, &"guess stand-in-value-no-one-keeps-0001".to_string(), at(2_100)));
+    assert_eq!(learned, b"the guess is no kept value", "the outer body does go on after its inner call");
     crate::effect::work(&mut b.gate, at(3_000));
     assert_eq!(script.sends(), 1, "the one request that is no guess of a kept value is sent");
     no_row_holds(&b.gate, FAKE_KEY);

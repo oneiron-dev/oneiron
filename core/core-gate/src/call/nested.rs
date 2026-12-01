@@ -71,7 +71,8 @@ pub(crate) struct GateCalls<'g> {
     header: PortFacts<'g>,
     /// The number of the next read outside of this body.
     reads: Cell<u16>,
-    /// The refusal of the first call of a port operation the verb did not declare: the act ends with it.
+    /// The refusal the act is stopped with, whatever its body does with it: the first call of a port operation the
+    /// verb did not declare, or a request that carries a login (asked by this body or by a verb it called).
     stopped: RefCell<Option<Refusal>>,
 }
 
@@ -85,7 +86,8 @@ impl<'g> GateCalls<'g> {
     /// catalogue row of every pack that took part in a port call, expected at the version its route
     /// was judged open on. The act's commit joins it, so a removal, a switch-off or a new pin that
     /// lands before the intent is journalled refuses the write whole (PK6, PK7).
-    /// `Err`: the body called a port operation its verb did not declare; the act is stopped with that word.
+    /// `Err`: the body called a port operation its verb did not declare, or a request carried a login; the act is
+    /// stopped with that word.
     pub(crate) fn finish(self) -> Result<(Vec<OutsideRequest>, Batch), Refusal> {
         if let Some(refusal) = self.stopped.into_inner() {
             return Err(refusal);
@@ -127,8 +129,9 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-        // After a port operation the verb did not declare, the act is stopped: every later call of the core by
-        // this body answers that refusal and starts nothing, whatever the body did with it.
+        // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
+        // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
+        // with it.
         if let Some(refusal) = self.stopped.borrow().clone() {
             return InnerCall::Refused(refusal);
         }
@@ -157,7 +160,15 @@ impl CoreCalls for GateCalls<'_> {
             CallAnswer::Done { output, .. } => InnerCall::Done(output),
             // The body is told which act waits; the Gate keeps the outer act waiting on it (`waiting::keep`) and gives this same inner act when the body runs again.
             CallAnswer::Held { held, .. } => InnerCall::Held(HeldAct(held.0)),
-            CallAnswer::Refused { refusal, .. } => InnerCall::Refused(refusal),
+            CallAnswer::Refused { refusal, .. } => {
+                // The inner act was stopped for a guess at a kept value (`port_call`): its refusal would tell this
+                // body what that stop keeps from the inner one, so this act is stopped with it too, and so is every
+                // body on the way.
+                if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
+                    self.stopped.borrow_mut().get_or_insert_with(|| refusal.clone());
+                }
+                InnerCall::Refused(refusal)
+            }
         }
     }
 
@@ -181,7 +192,8 @@ impl CoreCalls for GateCalls<'_> {
 impl GateCalls<'_> {
     /// Card T12, "What a port call answers": by the reach the operation declares.
     fn port_call(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> Result<PortAnswer, Refusal> {
-        // The act was stopped by an earlier call of this body (an operation its verb did not declare): nothing more.
+        // The act was stopped by an earlier call of this body (an operation its verb did not declare, or a request
+        // that carried a login): nothing more.
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
         }
