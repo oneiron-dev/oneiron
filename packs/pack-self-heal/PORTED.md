@@ -33,8 +33,8 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
     14 Oct 2026 (a row of `heal.diagnostic` is the kind's form, read by the contract's strict reader); the old 16-byte
     ids and their domain string (the same finding still gives the same id, but not the old bytes); an `f32` leaf (only
     `f64`); the check of a scope label (the place is the act's own); the ask past `limits.detector_events` (no ask is
-    added). New: a ceiling of 65,536 evidence ids. FOR THE SPINE: `Invariant` is recursive, so its decode from a
-    caller's bytes nests before `check_invariant` runs; read it through a reader that bounds nesting.
+    added). New: a ceiling of 65,536 evidence ids; the decode of `Invariant` (hand-written; its encode is derived)
+    refuses a list deeper than 8 or wider than 64 while it reads, so a caller's bytes cannot nest the decoder.
 
 - `rules` (434 code, 273 tests) | old: `H/tripwires.rs` 24-472; in `H/`, the queue-depth file (`..._depth.rs`) 100-170 and
   the refusal-detector file (`..._detector.rs`) 20-58, both named for the old word for an ask; `H/centroid_evidence.rs`
