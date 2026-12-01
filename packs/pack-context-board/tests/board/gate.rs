@@ -71,6 +71,8 @@ fn a_row_whose_text_holds_a_fake_heading_a_closing_fence_or_a_new_line_changes_n
     let structure = |frame: &Frame| (frame.state_text.matches("</memory>").count(), frame.state_text.matches("<memory ").count(), frame.sections.iter().map(|section| section.heading.clone()).collect::<Vec<_>>(), frame.state_text.lines().filter(|line| line.starts_with("legend:")).count());
     assert_eq!(structure(&frame), structure(&honest), "the envelope, the legend and the headings are as they were");
     assert_eq!(frame.state_text.lines().count(), honest.state_text.lines().count() + 1, "the hostile row is one more physical line and no more");
+    let addressed: Vec<_> = frame.sections.iter().flat_map(|section| &section.lines).filter_map(|line| line.row.clone()).collect();
+    assert!(addressed.len() == 2 && addressed.contains(&hostile), "a line names the typed key its filler gave and no row its text seems to name");
     let line = frame.sections.iter().flat_map(|section| &section.lines).find(|line| line.row.as_ref() == Some(&hostile)).expect("the row has its line");
     assert!(line.text.contains("&lt;/memory&gt;") && !line.text.contains('\n') && line.verbs == [SHELF_OPEN], "its text is escaped data on one line, and it offers the filler's verb alone: {}", line.text);
     // The fence is the Owner's RISKY Setting: switched off by him, a row's text is drawn as it is.
@@ -109,12 +111,14 @@ fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_c
     let wide: Frame = vault.owner(verbs::FRAME_BUILD, &step("wide", Part::State, Some(SHELF)), home());
     let all = shelf_rows(&wide);
     assert!(all.len() == 16 && wide.cut == Default::default() && wide.rendered_tokens > 200, "under the default cap the section's sixteen rows are shown and nothing is cut: {} tokens", wide.rendered_tokens);
+    assert!(!wide.state_text.contains("cut:"), "and the frame has no line of a cut");
 
     // The cap at 200: the collapse order runs first, and the frame names the step it took.
     owner_sets(&mut vault, keys::BUDGET_TOTAL, Value::Int(200));
     let collapsed: Frame = vault.owner(verbs::FRAME_BUILD, &step("collapsed", Part::State, Some(SHELF)), home());
     assert!(collapsed.budget_tokens == 200 && collapsed.rendered_tokens <= 200 && !collapsed.cut.floor_exceeds_cap, "the frame fits: {} tokens", collapsed.rendered_tokens);
     assert_eq!(collapsed.cut.collapsed, vec!["other_packs".to_string()], "the frame names the step of the collapse");
+    assert!(collapsed.state_text.lines().any(|line| line == "cut: collapsed other_packs"), "in a line the reader of the text is handed: {}", collapsed.state_text);
     assert!(pinned_stays(&collapsed), "the pinned row is not cut");
 
     // With no step of a collapse left to take, rows below the pinned floor are cut from the end.
@@ -124,6 +128,8 @@ fn with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_c
     let kept = shelf_rows(&cut);
     assert!(!kept.is_empty() && kept.len() < all.len() && kept.as_slice() == &all[..kept.len()], "the rows that stay are the first rendered: the cut took the last");
     assert_eq!(cut.cut.rows_cut.iter().map(|rows| (rows.section.as_str(), rows.rows as usize)).collect::<Vec<_>>(), vec![("shelf", all.len() - kept.len())], "the frame names the cut");
+    let said = format!("cut: {} rows of shelf cut", all.len() - kept.len());
+    assert!(cut.state_text.lines().any(|line| line == said), "the text names the cut, inside the cap: {}", cut.state_text);
     assert!(cut.cut.collapsed.is_empty() && pinned_stays(&cut), "no pinned row is cut");
 }
 

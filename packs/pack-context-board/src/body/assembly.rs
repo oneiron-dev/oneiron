@@ -4,7 +4,7 @@
 use super::{Call, done, kept, layout_rows, pins, unreadable};
 use crate::delta::{Base, FrameKind, Snapshot};
 use crate::forms::{BuildArgs, CellValue, Cut, Delta, Frame, FrameLine, FrameSection, Part, RowsCut, SectionAnswer, SectionLayoutState, SectionRequest, SectionView, TypedRow};
-use crate::frame::{self, BudgetRequest, CollapseRank, FrameInput, Header, RenderRules, Section, SectionPolicy, SettledView};
+use crate::frame::{self, BudgetRequest, CollapseRank, FrameInput, Header, RenderRules, Section, SectionPolicy, Settled, SettledView};
 use crate::layout::{self, FoldSummary, Layout};
 use crate::{keys, port};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -25,6 +25,8 @@ pub const COUNTS_MAX: usize = 8;
 pub const ATTENTION_ROWS_MAX: usize = 64;
 /// The rows of a section that `board.rows.section` does not name.
 pub const ROWS_DEFAULT: usize = 16;
+/// The most times a frame is rendered again for the line that names its cut.
+const CUT_LINE_ROUNDS: usize = 4;
 
 const PURPOSE_TEXT: Purpose = Purpose::new("board.frame.text");
 const PURPOSE_HANDLE: Purpose = Purpose::new("board.row.handle");
@@ -190,6 +192,16 @@ fn filled_section(call: &Call<'_>, filler: &Name, request: &SectionRequest) -> R
     Ok(Some(Drafted { heading: key.to_uppercase(), key, part: request.part, total: answer.total, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::OtherPacks) }, lines, count_rows: vec![format!("count: {total}")], summary: Some(summary) }))
 }
 
+/// The line that names what the cap cost a frame: the steps of the collapse that were taken, the rows cut below a
+/// pinned floor by section, shares that were scaled, a floor that is over the cap. No line when nothing was cut.
+fn cut_line(settled: &Settled, drafted: &[Drafted], shares_scaled: bool) -> Vec<String> {
+    let mut said: Vec<String> = settled.applied.iter().map(|rank| format!("collapsed {}", rank.as_str())).collect();
+    said.extend(drafted.iter().zip(&settled.sections).filter(|(_, section)| section.rows_cut > 0).map(|(draft, section)| format!("{} rows of {} cut", section.rows_cut, draft.key)));
+    said.extend(shares_scaled.then(|| "shares scaled to the cap".to_owned()));
+    said.extend(settled.floor_exceeds_cap.then(|| "the pinned floor is over the cap".to_owned()));
+    if said.is_empty() { Vec::new() } else { vec![format!("cut: {}", said.join(" · "))] }
+}
+
 /// What the layout asks of one section's filler.
 fn layout_state(layout: &Layout, section: &str) -> SectionLayoutState {
     let (fold, filter) = (layout.fold(section), layout.filter(section));
@@ -276,7 +288,18 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     let laid = layout::apply_layout(&sections, &layout, cap, settings.attention_rows, &rules);
     let header = Header { epoch: 0, scope: call.cx.place.world.short() };
     let parts: Vec<Part> = drafted.iter().map(|draft| draft.part).collect();
-    let split = frame::render_split(&FrameInput { header: &header, sections: &laid.sections, you: None, changes: &[] }, &parts, request, &rules);
+    // The frame names what the cap cost in a line of its own under the legend, counted inside the cap: the render
+    // runs again with the line it calls for, until the line says what the render did.
+    let mut cut_lines: Vec<String> = Vec::new();
+    let mut split = frame::render_split(&FrameInput { header: &header, sections: &laid.sections, you: None, changes: &cut_lines }, &parts, request, &rules);
+    for _ in 0..CUT_LINE_ROUNDS {
+        let said = cut_line(&split.render.settled, &drafted, shares_scaled);
+        if said == cut_lines {
+            break;
+        }
+        cut_lines = said;
+        split = frame::render_split(&FrameInput { header: &header, sections: &laid.sections, you: None, changes: &cut_lines }, &parts, request, &rules);
+    }
 
     let settled = &split.render.settled;
     cut.collapsed = settled.applied.iter().map(|rank| rank.as_str().to_owned()).collect();
