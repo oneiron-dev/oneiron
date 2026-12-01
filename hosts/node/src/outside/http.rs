@@ -536,7 +536,8 @@ struct AnswerHead {
 /// chunk or the end of the trailers has not come yet. `Err`: the bytes are no chunked body, with the reason. A
 /// chunk's extension and every trailer are read and dropped; a size line that holds anything but a size and
 /// extensions as the grammar writes them, and a line after the last chunk that is no field, make the bytes no
-/// chunked body. `room` is what the largest answer leaves for the
+/// chunked body. One thing is read that the grammar does not write: blanks and tabs that end a size line, behind
+/// the size or behind its last extension, as far sides pad a size with them. `room` is what the largest answer leaves for the
 /// coded body: a chunk whose size line says that it ends beyond it is refused at its size line, and the port
 /// asks the far side for nothing more (what the read that brought the size line took behind it is dropped).
 /// Nothing is copied before the body is whole.
@@ -1052,7 +1053,9 @@ mod tests {
     /// The door "a chunk's extension is read as the grammar writes it" (RFC 9112, 7.1.1): behind a chunk's size
     /// stand extensions, each a ";", a name that is a token and, behind a "=", a value that is a token or a quoted
     /// string, with blanks and tabs around the ";" and the "="; anything else on the size line makes the bytes no
-    /// chunked body. A ";" inside a quoted value ends nothing.
+    /// chunked body, with ONE exception that is kept knowingly: blanks and tabs that end the size line, behind the
+    /// size or behind its last extension, are passed over, as far sides pad a size with them (the grammar writes
+    /// none there). A ";" inside a quoted value ends nothing.
     #[test]
     fn a_chunks_extension_is_read_past_as_the_grammar_allows_and_nothing_else() {
         for as_allowed in ["6;made-up", "6;made-up=1", "6 ;\tmade-up = one;second", "6;made-up=\"a;b \\\" c\" ; second=2 ", "6;a=\"\";b"] {
@@ -1063,6 +1066,9 @@ mod tests {
             assert_eq!(read_as_the_answer_to("POST", chunked(&format!("{other}\r\nqueued\r\n0\r\n\r\n"))), None, "{other:?}");
         }
         assert_eq!(unchunked(b"6\r\nqueued\r\n0;made-up=\x01\r\n\r\n", 1_000), Err(NO_CHUNK_EXTENSION), "the last chunk's extension is read the same way");
+        for padded in [b"0;a=1 \r\n\r\n".as_slice(), b"0 \t\r\n\r\n", b"0;a \t\r\n\r\n", b"0;a=\"b\"\t\r\n\r\n"] {
+            assert_eq!(unchunked(padded, 1_000), Ok(Some(Vec::new())), "blanks and tabs that end a size line are passed over");
+        }
     }
 
     fn chunked(coded: &str) -> String {
