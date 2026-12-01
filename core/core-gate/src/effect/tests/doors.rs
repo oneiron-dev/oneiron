@@ -165,3 +165,50 @@ fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_by
     assert!(contains(&with.body, b"look_up") && contains(&with.body, b"operation"));
     assert_eq!(with.read_in_form::<IntentRow>().expect("it reads").look_up, Some(true));
 }
+
+/// A later declaration of `mail`, installed and switched on in the store, in which `mail.send` names an entry that
+/// hears its outcomes; the table of verbs in force is built again from it (the pack's body is not on this machine).
+fn mail_names_an_entry_now(g: &mut Gate) -> Name {
+    let entry = Name::new("mail.on_outcome");
+    let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
+    core.body = BodyForm::Compiled;
+    let mut mail = Declaration::new(MAIL, Version::new(1, 1, 0));
+    mail.body = BodyForm::Compiled;
+    let effect = Name::new("mail.message_sent");
+    mail.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    let verb = |name: Name| VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack_api::Undo::OneWay, &[effect.clone()]);
+    let mut send = verb(MAIL_SEND);
+    send.on_outcome = Some(entry.clone());
+    mail.verbs = vec![send, VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..verb(entry.clone()) }];
+    mail.grant_asked.powers.insert(entry.clone());
+    let (_, installed) = core_pack::install(&g.store.snapshot(), &mail, place()).expect("the install's rows");
+    commit_rows(g, installed, 200);
+    let passed = core_pack::Verdict { hash: mail.content_hash(), passed: true };
+    let on = core_pack::record_verdict(&g.store.snapshot(), &MAIL, passed, place()).expect("the verdict's rows");
+    commit_rows(g, on, 201);
+    let later = core_pack::put_together(&core, &[mail]).expect("the later tables put together");
+    g.verbs = Arc::new(crate::verbs::build_verb_table(&later, &[], &[], &g.store.snapshot()).expect("the table of verbs built again"));
+    entry
+}
+
+/// Card T12: who hears an outcome is frozen at the bind. A pack's port call (its request names its operation)
+/// whose verb named no outcome entry froze "no entry hears it": a later declaration that names one gets nothing of
+/// that intent, at its first move and at the commit that records its outcome. A request of the Gate's own (no
+/// operation) froze nothing at the bind, and is told by the table of verbs in force at its first move.
+#[test]
+fn t12_a_port_call_whose_verb_named_no_outcome_entry_gets_none_from_a_later_declaration() {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let through_an_operation = OutsideRequest { operation: Some(Name::new("mail.smtp.send_once")), ..request(b"hello") };
+    journal_act(&mut g, &header("a port call", MAIL_SEND, Origin::Host), &[through_an_operation], None, &JournalFacts::default(), 100);
+    journal_act(&mut g, &header("the gate's own", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 101);
+    assert_eq!((intent(&g, key("a port call", 0)).told, intent(&g, key("the gate's own", 0)).told), (None, None), "neither names an entry at the bind");
+
+    let entry = mail_names_an_entry_now(&mut g);
+    assert_eq!(g.verbs.get(&MAIL_SEND).and_then(|row| row.entry.decl.on_outcome.clone()), Some(entry.clone()), "the table of verbs in force names an entry for the verb");
+    tick(&mut g, 1_000);
+    let (port_call, own) = (intent(&g, key("a port call", 0)), intent(&g, key("the gate's own", 0)));
+    assert!(matches!(port_call.outcome, Some(IntentOutcome::Sent { .. })) && matches!(own.outcome, Some(IntentOutcome::Sent { .. })), "both outcomes are recorded");
+    assert_eq!(port_call.told, None, "the port call's intent still names none");
+    assert_eq!(own.told, Some(super::super::rows::ToldTo { pack: MAIL, entry }), "the Gate's own request is told by the table in force");
+}
