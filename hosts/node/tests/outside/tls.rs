@@ -8,8 +8,8 @@ const FAILED: Name = core_gate::effect::words::SEND_FAILED;
 
 /// An opening whose network leads the one name to `service` over TLS and trusts `roots` beside the roots built in.
 fn reaching_over_tls(m: &Machine, service: &Service, roots: Vec<Vec<u8>>, deadline: Duration) -> Opening {
-    let reached = Reached { address: service.address(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
-    Opening { network: Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: roots }, ..m.opening() }
+    let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
+    Opening { network: Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline, largest_answer: LARGEST_ANSWER, more_trusted_roots: roots, resolver: no_resolver() }, ..m.opening() }
 }
 
 /// One more use of a login the Owner keeps, under a call id of its own.
@@ -20,7 +20,7 @@ fn use_kept(host: &mut Host, name: &str, secret: SecretId) {
 }
 
 /// Why the one send of the closed vault failed, as its intent keeps it.
-fn why_the_one_send_failed(m: &Machine) -> String {
+pub(super) fn why_the_one_send_failed(m: &Machine) -> String {
     match intents(m).as_slice() {
         [IntentRow { outcome: Some(IntentOutcome::Failed { why, .. }), .. }] => why.clone(),
         other => panic!("one intent, failed: {:?}", other.iter().map(|intent| &intent.outcome).collect::<Vec<_>>()),
@@ -111,8 +111,8 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
 #[test]
 fn by_default_a_login_leaves_over_tls_or_for_this_machine_and_over_tls_wins_over_the_long_word() {
     let m = Machine::new();
-    let beyond = Reached { address: "192.0.2.1:443".parse().expect("an address"), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), beyond)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new() };
+    let beyond = Reached { address: "192.0.2.1:443".parse::<std::net::SocketAddr>().expect("an address").into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
+    let network = Network { leads_to: [(MAIL.to_string(), beyond)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, more_trusted_roots: Vec::new(), resolver: no_resolver() };
     let mut host = open(Opening { network, ..m.opening() });
     keep_and_use(&mut host);
     let report = tick(&m, &mut host, 3_000);

@@ -57,7 +57,7 @@ impl Build {
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
     /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
-        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
         self
     }
 
@@ -65,7 +65,7 @@ impl Build {
     /// trusts `authority` beside the roots built into it. The service's certificate is still checked against
     /// that root and against `name`.
     pub fn reaching_over_tls(mut self, name: &str, service: &Service, authority: &Authority) -> Build {
-        self.network.leads_to.insert(name.to_string(), Reached { address: service.address(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false });
+        self.network.leads_to.insert(name.to_string(), Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false });
         self.network.more_trusted_roots.push(authority.root());
         self
     }

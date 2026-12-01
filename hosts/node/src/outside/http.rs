@@ -14,8 +14,13 @@
 //! A row that does not say so leaves in the clear, a placed login and the value an issuer is handed with it: for
 //! this machine's loopback only, unless the row says [`Reached::leaves_in_the_clear_beyond_this_machine`].
 //!
+//! Where a request goes is said by the same row ([`Address`]): to one socket address the opener handed in, or
+//! to an address the destination's name has when the request leaves. The host is where the network lives, so it
+//! is the one place that asks a resolver ([`Resolver`]: this machine's, or the fixed addresses an opener hands
+//! in, as every test does); a name that has no address fails the send with [`NAME_NOT_RESOLVED`].
+//!
 //! What a send ends in: `Sent` with the far side's status and body when a whole answer came back, whatever its
-//! status; `Failed` when no byte of the request left (no address for the name, a destination beyond this machine
+//! status; `Failed` when no byte of the request left (no row for the name, a name that has no address, a destination beyond this machine
 //! whose row neither says TLS nor lets a request leave in the clear, a request whose own headers name one this
 //! host or the broker writes, a request that is not one request, a refused connection, a certificate that is
 //! refused, a TLS session that was not made: [`NO_TLS_SESSION`], a deadline that ran out before the first write of
@@ -40,7 +45,7 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
@@ -58,10 +63,57 @@ pub const CERTIFICATE_REFUSED: &str = "outside.certificate_refused";
 /// certificate can be checked against, a root handed in at open is no certificate. No byte of the request left.
 pub const NO_TLS_SESSION: &str = "outside.no_tls_session";
 
+/// The word the why of a failed send starts with when the destination's row says that its name is resolved when
+/// a request leaves, and the name has no address. Nobody was connected to: no byte of the request left.
+pub const NAME_NOT_RESOLVED: &str = "outside.name_not_resolved";
+
+/// The socket address of a destination: the one the opener hands in, or the ones its name has when a request
+/// leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Address {
+    /// One socket address the opener hands in for the name. Nothing is resolved.
+    Fixed(SocketAddr),
+    /// The destination's name is resolved each time a request leaves, by [`Network::resolver`], and the request
+    /// goes to this port of the first of the name's addresses that takes the connection. Nobody knows before
+    /// then where the name leads, so such a row leaves over TLS, or in the clear under
+    /// [`Reached::leaves_in_the_clear_beyond_this_machine`], and in no other way. The far side's certificate is
+    /// checked against the NAME, as for a fixed address, never against an address the name resolved to.
+    ResolvedAtPort(u16),
+}
+
+impl From<SocketAddr> for Address {
+    fn from(address: SocketAddr) -> Address {
+        Address::Fixed(address)
+    }
+}
+
+/// Who is asked for the addresses of a name whose row says [`Address::ResolvedAtPort`].
+#[derive(Clone, Debug)]
+pub enum Resolver {
+    /// This machine's resolver, through the standard library: the host is the one place of the workspace that
+    /// asks it. The name is asked of it as every resolver is asked, outside any TLS session. Its wait is its
+    /// own (the deadline of a request cannot be applied inside it); the time it took counts against the
+    /// request's deadline, and a request whose deadline ran out by then fails before it connects.
+    OfThisMachine,
+    /// The addresses the opener hands in for names, and no other: a name that is not here does not resolve, and
+    /// nobody outside the process is asked. What a test hands in, and what a network that reaches nothing has.
+    Fixed(BTreeMap<String, Vec<IpAddr>>),
+}
+
+impl Resolver {
+    /// The socket addresses of `name` at `port`, in the order they are tried; none when it does not resolve.
+    fn addresses(&self, name: &str, port: u16) -> Vec<SocketAddr> {
+        match self {
+            Resolver::OfThisMachine => (name, port).to_socket_addrs().map(Iterator::collect).unwrap_or_default(),
+            Resolver::Fixed(names) => names.get(name).into_iter().flatten().map(|address| SocketAddr::new(*address, port)).collect(),
+        }
+    }
+}
+
 /// Where one destination's name leads on the network.
 #[derive(Clone, Debug)]
 pub struct Reached {
-    pub address: SocketAddr,
+    pub address: Address,
     /// The path under which the far side tells what became of a request, asked by the act's id: `GET <path><id>`
     /// answers 200 (it is there; the body is the body the request itself was answered with) or 404 (it is not).
     /// The look-up tells no status of the first answer: an answer found by a look-up is kept with the status 200.
@@ -72,7 +124,8 @@ pub struct Reached {
     /// destination's name. The address may be anywhere. False: the request leaves in the clear.
     pub over_tls: bool,
     /// True: a request for this destination leaves in the clear for an address that is not this machine's
-    /// loopback, with the login placed in it. False, the default of every row: such a request does not leave.
+    /// loopback, or for wherever its name resolves, with the login placed in it. False, the default of every
+    /// row: such a request does not leave.
     /// Not read for a row that says `over_tls`: that row never leaves in the clear.
     pub leaves_in_the_clear_beyond_this_machine: bool,
 }
@@ -92,12 +145,15 @@ pub struct Network {
     /// private authority, a test's own. It adds roots and cannot take the check away: a row that says `over_tls`
     /// is always checked against a root and against its name.
     pub more_trusted_roots: Vec<Vec<u8>>,
+    /// Who is asked for the addresses of a name whose row says [`Address::ResolvedAtPort`]. A row with a fixed
+    /// address asks nobody.
+    pub resolver: Resolver,
 }
 
 impl Network {
     /// The network of a host that reaches no destination.
     pub fn reaching_nothing() -> Network {
-        Network { leads_to: BTreeMap::new(), deadline: Duration::ZERO, largest_answer: 0, more_trusted_roots: Vec::new() }
+        Network { leads_to: BTreeMap::new(), deadline: Duration::ZERO, largest_answer: 0, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(BTreeMap::new()) }
     }
 }
 
@@ -165,6 +221,21 @@ impl Write for Bounded {
     }
 }
 
+/// A connection to the first of `addresses` that takes one before `until`. `Err`: the why of the last one that
+/// took none, or that the name of `destination` has no address. A connection that is not made has taken no byte
+/// of a request, so the next address is tried.
+fn connected(destination: &str, addresses: &[SocketAddr], until: Instant) -> Result<TcpStream, String> {
+    let mut why = format!("{NAME_NOT_RESOLVED}: the name of the destination {destination:?} has no address when the request leaves");
+    for address in addresses {
+        let left = left(until).ok_or("the deadline handed to this host leaves no time to connect")?;
+        match TcpStream::connect_timeout(address, left) {
+            Ok(socket) => return Ok(socket),
+            Err(e) => why = format!("no connection: {}", e.kind()),
+        }
+    }
+    Err(why)
+}
+
 /// What is wrong with a certificate, in this host's own words: the why of a failed send is kept in the vault, and
 /// nothing the far side wrote into its certificate enters it.
 fn refused_because(reason: &CertificateError) -> &'static str {
@@ -210,15 +281,17 @@ impl HttpPort {
         HttpPort { tls: tls_settings(&network.more_trusted_roots), network }
     }
 
-    /// Where `destination` leads, when a request may leave for it: a row that says `over_tls`, this machine's
-    /// loopback, or an address beyond it whose row says that a request leaves in the clear. The refusal names
-    /// the two fields.
+    /// Where `destination` leads, when a request may leave for it: a row that says `over_tls`, a fixed address
+    /// on this machine's loopback, or a row that says that a request leaves in the clear (for a fixed address
+    /// beyond this machine, or for a name that is resolved when the request leaves: the verdict falls before
+    /// anybody is asked for the name). The refusal names the two fields.
     fn reached(&self, destination: &str) -> Result<&Reached, String> {
         let reached = self.network.leads_to.get(destination).ok_or_else(|| format!("this host is handed no address for the destination {destination:?}"))?;
-        if reached.over_tls || reached.address.ip().is_loopback() || reached.leaves_in_the_clear_beyond_this_machine {
+        let on_this_machine = matches!(reached.address, Address::Fixed(address) if address.ip().is_loopback());
+        if reached.over_tls || on_this_machine || reached.leaves_in_the_clear_beyond_this_machine {
             return Ok(reached);
         }
-        Err(format!("the destination {destination:?} leads beyond this machine and its row of the network table does not say `over_tls`: a request, and a login placed in it, leaves in the clear only when the row says `leaves_in_the_clear_beyond_this_machine`"))
+        Err(format!("the destination {destination:?} leads beyond this machine, or wherever its name resolves, and its row of the network table does not say `over_tls`: a request, and a login placed in it, leaves in the clear only when the row says `leaves_in_the_clear_beyond_this_machine`"))
     }
 
     /// The send of `wire`: its own headers after the act's id, the header the login was placed in last.
@@ -255,9 +328,11 @@ impl HttpPort {
         let before = |why: String| Lost::BeforeAnyByte(why);
         // A session that cannot be made connects nowhere.
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
-        let socket = TcpStream::connect_timeout(&reached.address, left(until).ok_or_else(|| before("the deadline handed to this host leaves no time to connect".to_string()))?)
-            .map_err(|e| before(format!("no connection: {}", e.kind())))?;
-        let mut socket = Bounded { socket, until, wrote: false };
+        let addresses = match reached.address {
+            Address::Fixed(address) => vec![address],
+            Address::ResolvedAtPort(port) => self.network.resolver.addresses(destination, port),
+        };
+        let mut socket = Bounded { socket: connected(destination, &addresses, until).map_err(before)?, until, wrote: false };
         let Some(mut session) = session else { return self.dispatch(&mut socket, None, method, head, payload) };
         // The far side's certificate is checked inside the handshake. The request is handed to the session only
         // after the handshake ended well: a refused certificate has seen no byte of it.
@@ -528,8 +603,8 @@ mod tests {
 
     /// A port whose one destination leads to `address`.
     fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
-        let reached = Reached { address, look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
-        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new() })
+        let reached = Reached { address: address.into(), look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
+        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, more_trusted_roots: Vec::new(), resolver: Resolver::Fixed(BTreeMap::new()) })
     }
 
     /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.
@@ -561,9 +636,9 @@ mod tests {
             assert!(why.contains("leaves_in_the_clear_beyond_this_machine"), "{why}");
             assert!(matches!(closed.look_up(act(), &request), LookUp::CannotTell), "no look-up leaves either");
         }
-        assert_eq!(port(beyond, true).reached(MAIL).map(|reached| reached.address), Ok(beyond), "the row says so");
+        assert_eq!(port(beyond, true).reached(MAIL).map(|reached| reached.address), Ok(beyond.into()), "the row says so");
         let here: SocketAddr = "127.0.0.1:9".parse().expect("an address");
-        assert_eq!(port(here, false).reached(MAIL).map(|reached| reached.address), Ok(here), "this machine, with no word");
+        assert_eq!(port(here, false).reached(MAIL).map(|reached| reached.address), Ok(here.into()), "this machine, with no word");
     }
 
     /// The door "the host's own headers are the host's": a request whose own headers name, in any letter case, a
@@ -618,8 +693,8 @@ mod tests {
 
         let authority = Authority::new();
         let service = Service::start_over_tls(Vec::new(), authority.certificate_for(MAIL));
-        let reached = Reached { address: service.address(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
-        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()] });
+        let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
+        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], resolver: Resolver::Fixed(BTreeMap::new()) });
         let mut socket = Bounded { socket: TcpStream::connect(service.address()).expect("a connection"), until: Instant::now() + Duration::from_secs(10), wrote: false };
         let mut session = port.session(MAIL).expect("this host's side of a session");
         while session.is_handshaking() {
@@ -743,5 +818,17 @@ mod tests {
             let coded = format!("HTTP/1.1 200 -\r\nTransfer-Encoding: {coding}\r\n\r\n6\r\nqueued\r\n0\r\n\r\n");
             assert_eq!(read_as_the_answer_to("POST", &coded), None, "{coding}");
         }
+    }
+
+    /// The door of the two resolvers. The fixed one gives the addresses handed in for a name, in their order, at
+    /// the row's port, and none for a name it was not handed. This machine's reads an address written in the
+    /// place of a name as it is: the standard library asks nobody for it, so this test asks no resolver.
+    #[test]
+    fn the_fixed_resolver_knows_the_names_handed_in_and_this_machines_reads_an_address_as_it_is() {
+        let (first, second): (IpAddr, IpAddr) = ("127.0.0.2".parse().expect("an address"), "127.0.0.1".parse().expect("an address"));
+        let fixed = Resolver::Fixed([(MAIL.to_string(), vec![first, second])].into());
+        assert_eq!(fixed.addresses(MAIL, 443), [SocketAddr::new(first, 443), SocketAddr::new(second, 443)]);
+        assert!(fixed.addresses("other.example", 443).is_empty());
+        assert_eq!(Resolver::OfThisMachine.addresses("127.0.0.1", 443), [SocketAddr::new(second, 443)]);
     }
 }

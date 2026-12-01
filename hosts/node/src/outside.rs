@@ -1,10 +1,10 @@
 //! The values through which the engine reaches outside itself. Each is made here, in the host, and handed to the Gate at
 //! open: this file and `outside/http.rs` are the only place of the workspace that reads a clock or a random number, and
-//! the only one that opens a socket or makes a TLS session.
+//! the only one that opens a socket, asks a resolver for a name or makes a TLS session.
 
 mod http;
 
-pub use http::{ACT_HEADER, CERTIFICATE_REFUSED, HttpPort, NO_TLS_SESSION, Network, Reached};
+pub use http::{ACT_HEADER, Address, CERTIFICATE_REFUSED, HttpPort, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 
 use core_base::register::Refusal;
 use core_gate::open::FreshSource;
