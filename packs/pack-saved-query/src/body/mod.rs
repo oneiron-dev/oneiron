@@ -64,7 +64,7 @@ impl CompiledBody for SavedQueryBody {
             n if n == verbs::CHANGES.as_str() => at.changes(self.args(name, cx, input)?),
             n if n == verbs::WATCH_SET.as_str() => at.set_watch(self.args(name, cx, input)?, true),
             n if n == verbs::WATCH_CLEAR.as_str() => at.set_watch(self.args(name, cx, input)?, false),
-            n if n == verbs::WATCH_LIST.as_str() => at.watches(),
+            n if n == verbs::WATCH_LIST.as_str() => at.watches(self.args(name, cx, input)?),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not an entry of this pack"))),
         }
     }

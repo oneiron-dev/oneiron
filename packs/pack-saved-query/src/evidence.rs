@@ -13,6 +13,7 @@ use crate::forms::{Matcher, QueryView};
 use crate::purposes;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::RowKey;
 use serde::Serialize;
 
 /// The "why" of a verdict (old `SAVED_QUERY_WHY_*`, fixed text).
@@ -83,20 +84,26 @@ struct Fingerprinted<'a> {
     scope: &'a Place,
     entity: Id,
     entity_place: &'a Place,
+    entity_level: u8,
     evidence: (&'a [(String, String)], &'a [(String, String)], &'a [(String, Id)]),
+    rows: &'a [(RowKey, u8)],
 }
 
 /// The fingerprint a verdict is kept under: the definition's version and owner, the scope as evaluated (the query's
-/// place), the entity and its own place, and only the evidence the definition reads, sorted. A change of reach that
-/// the version cannot see still moves it.
-pub fn fingerprint(definition: &Definition, scope: &Place, entity: Id, entity_place: &Place, evidence: &Evidence) -> Id {
+/// place), the entity, its own place and its sensitivity level, only the evidence the definition reads, sorted, and
+/// the sorted keys of the claim and edge rows it was read from, each with its level (`rows`). A change of reach that
+/// the version cannot see still moves it. A kept verdict is read by the readers its sources had when it was
+/// written, so a claim replaced by a claim of the same value, and a row whose level moved, are new evidence.
+pub fn fingerprint(definition: &Definition, scope: &Place, entity: Id, entity_place: &Place, entity_level: u8, evidence: &Evidence, rows: &[(RowKey, u8)]) -> Id {
     let framed = Fingerprinted {
         version: definition.view.version,
         owner: definition.view.owner,
         scope,
         entity,
         entity_place,
+        entity_level,
         evidence: (&evidence.claims, &evidence.fields, &evidence.edges),
+        rows,
     };
     Id::of(purposes::EVIDENCE, &[&postcard::to_allocvec(&framed).expect("plain data")])
 }

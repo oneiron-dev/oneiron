@@ -162,7 +162,7 @@ fn verdicts_and_changes_are_read_in_pages_from_a_cursor_and_a_limit_over_the_cei
     for expected in [2, 2, 1] {
         let page: Vec<Verdict> = owner(&mut vault, verbs::VERDICTS, &VerdictsArgs { query, after, limit: 2 });
         assert_eq!(page.len(), expected);
-        after = page.last().map(|v| v.entity);
+        after = page.last().map(|v| (v.entity, v.evidence));
         paged.extend(page.into_iter().map(|v| v.entity));
     }
     assert_eq!(paged, all, "the pages are the whole, in order, each row once");
@@ -243,9 +243,103 @@ fn s8_for_a_claim_an_erased_claim_takes_the_verdict_worked_out_from_it_at_the_ti
         }
         assert!(ticks < 8, "the erase landed within its ticks");
     }
-    // The person is still there: the next sweep works the verdict out again from what is left, and reports "left".
+    // The change that said "the claim matched" named the claim as a source and went with it: the person is still
+    // there, the next sweep works the verdict out again from what is left ("no"), and has no "entered" to end.
+    assert!(changes(&mut vault, query).iter().all(|c| c.entity != people[0]), "no change of the erased claim is left");
     let after = sweep(&mut vault, query);
-    assert_eq!((after.written, after.left), (1, 1), "{after:?}");
+    assert_eq!((after.written, after.left, after.entered), (1, 0, 0), "{after:?}");
+}
+
+/// A kept verdict names the rows it was worked out from, so a claim replaced by a claim of the SAME value is new
+/// evidence: a new verdict that names the new row, and the old verdict goes. Erase the new claim: its verdict goes.
+#[test]
+fn s8_a_claim_replaced_by_one_of_the_same_value_is_a_new_verdict_and_an_erase_of_the_new_claim_takes_it() {
+    let (mut vault, people, claims, query) = people_with_tiers();
+    assert_eq!(sweep(&mut vault, query).entered, 2);
+    let replaced = replace_tier(&mut vault, &claims[0], people[0], "gold");
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.written, next.kept, next.entered, next.left), (1, 3, 0, 0), "one new verdict, no turn: {next:?}");
+    let names = |key: &core_pack_api::rows::store::RowKey, id: Id| key.key.windows(33).any(|part| part == id.to_stored());
+    assert_eq!(verdict_rows(&mut vault).into_iter().filter(|(key, _)| names(key, people[0])).count(), 1, "one stored verdict for the pair");
+    vault.reopen();
+    vault.erase_confirmed(&replaced, home());
+    let mut ticks = 0;
+    loop {
+        vault.ticks(1);
+        ticks += 1;
+        let rows = vault.stored_rows();
+        vault.reopen();
+        if rows.iter().all(|(key, _)| *key != replaced) {
+            let left = rows.iter().filter(|(key, _)| (key.table == kinds::VERDICT || key.table == kinds::CHANGE) && names(key, people[0])).count();
+            assert_eq!(left, 0, "the tick that landed the erase (tick {ticks}) took the verdict worked out from the new claim, and the standing \"entered\" that follows it");
+            break;
+        }
+        assert!(ticks < 8, "the erase landed within its ticks");
+    }
+}
+
+/// Sentence 7 for a claim replaced by a sealed one of the same value: a reader of the old claim sees no verdict.
+#[test]
+fn s7_a_claim_replaced_by_a_sealed_one_of_the_same_value_leaves_a_reader_of_the_old_claim_no_verdict() {
+    use core_pack_api::rows::scope::level;
+    let mut vault = opened();
+    let person = person(&mut vault, "p0", "Berlin");
+    let claim = state_tier(&mut vault, person, "gold");
+    let bea = vault.let_in("bea", Some(home()));
+    let query = put_query(&mut vault, IS_GOLD).query;
+    assert_eq!(sweep(&mut vault, query).entered, 1);
+    let hers = |vault: &mut proofs_host::Vault| -> Vec<Verdict> { done_as(vault.call_as(&bea.key, verbs::VERDICTS, &VerdictsArgs { query, after: None, limit: 0 }, home())) };
+    assert_eq!(hers(&mut vault).len(), 1, "the door is open: bea sees the verdict on the claim she may read");
+    replace_tier_at_level(&mut vault, &claim, person, "gold", level::SEALED);
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.written, next.kept), (1, 0), "the sealed claim is new evidence: {next:?}");
+    assert_eq!(verdicts(&mut vault, query).len(), 1, "the owner sees the one verdict in force");
+    assert_eq!(hers(&mut vault), Vec::new(), "bea sees no verdict worked out from a claim she may not read");
+    // The standing "entered" follows the evidence that decides it now: bea is shown no change and counts no member.
+    let her_changes: Vec<pack_saved_query::forms::Change> = done_as(vault.call_as(&bea.key, verbs::CHANGES, &ChangesArgs { query, entity: None, after: None, limit: 0 }, home()));
+    let her_health: pack_saved_query::forms::Health = done_as(vault.call_as(&bea.key, verbs::HEALTH, &QueryRef { query }, home()));
+    assert_eq!((her_changes.len(), her_health.members, her_health.verdicts), (0, 0, 0), "{her_changes:?}");
+    assert_eq!(changes(&mut vault, query).len(), 1, "the owner still reads the one change");
+}
+
+/// The same for evidence that is the person's own fact: the person is sealed AFTER the verdict was kept and the
+/// change written, the fact unchanged. The next sweep writes a new verdict and the standing "entered" follows.
+#[test]
+fn s7_a_person_sealed_after_the_verdict_was_kept_leaves_a_second_reader_no_verdict_and_no_change() {
+    use core_pack_api::rows::scope::level;
+    let mut vault = opened();
+    let sealed_later = person_at_level(&mut vault, "p0", "Berlin", home(), level::PRIVATE);
+    let bea = vault.let_in("bea", Some(home()));
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    assert_eq!(sweep(&mut vault, query).entered, 1);
+    let hers = |vault: &mut proofs_host::Vault| -> (usize, usize) {
+        let verdicts: Vec<Verdict> = done_as(vault.call_as(&bea.key, verbs::VERDICTS, &VerdictsArgs { query, after: None, limit: 0 }, home()));
+        let changes: Vec<pack_saved_query::forms::Change> = done_as(vault.call_as(&bea.key, verbs::CHANGES, &ChangesArgs { query, entity: None, after: None, limit: 0 }, home()));
+        (verdicts.len(), changes.len())
+    };
+    assert_eq!(hers(&mut vault), (1, 1), "the door is open: bea reads the verdict and the change of a person she may read");
+    assert_eq!(person_at_level(&mut vault, "p0", "Berlin", home(), level::SEALED), sealed_later);
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.written, next.kept, next.entered, next.left), (1, 0, 0, 0), "a new verdict, no turn: {next:?}");
+    assert_eq!(hers(&mut vault), (0, 0), "bea reads nothing of a person who is sealed now");
+    assert_eq!((verdicts(&mut vault, query).len(), changes(&mut vault, query).len()), (1, 1), "the owner reads both");
+}
+
+/// A person who is DELETED (not erased) is no longer given by the read: the sweep finds the pair in the query's own
+/// rows, takes the kept verdict and counts the pair undecided. The "left" cannot be written yet (need SQ-N8): no row
+/// can name a deleted row as its source, and a "left" that names the query alone would be shown too widely.
+#[test]
+fn a_deleted_person_loses_the_kept_verdict_at_the_next_sweep_and_the_pair_is_counted_undecided() {
+    let mut vault = opened();
+    let gone = person(&mut vault, "p0", "Berlin");
+    let stays = person(&mut vault, "p1", "Berlin");
+    let query = put_query(&mut vault, IN_BERLIN).query;
+    assert_eq!(sweep(&mut vault, query).entered, 2);
+    delete_person(&mut vault, gone);
+    let next = sweep(&mut vault, query);
+    assert_eq!((next.evaluated, next.kept, next.written, next.undecided, next.left), (1, 1, 0, 1, 0), "{next:?}");
+    let kept: Vec<Id> = verdicts(&mut vault, query).into_iter().map(|v| v.entity).collect();
+    assert_eq!(kept, vec![stays], "no verdict is kept for a deleted person");
 }
 
 /// Sentence 7 for a claim: the claim is sealed, the person is not.
@@ -259,9 +353,16 @@ fn s7_for_a_claim_a_second_reader_who_may_not_see_a_persons_claim_sees_no_verdic
     state_tier_at_level(&mut vault, hidden, "gold", level::SEALED);
     let bea = vault.let_in("bea", Some(home()));
     let query = put_query(&mut vault, IS_GOLD).query;
-    evaluate(&mut vault, query);
+    assert_eq!(sweep(&mut vault, query).entered, 2, "the sweep reports both people to the owner");
     let owners: Vec<Id> = verdicts(&mut vault, query).into_iter().filter(|v| v.matched).map(|v| v.entity).collect();
     assert!(owners.contains(&open) && owners.contains(&hidden), "the owner sees a yes for both people: {owners:?}");
+    // A change says that its evidence matched: it names the claim as a source, as its verdict does.
+    let her_changes: Vec<pack_saved_query::forms::Change> = done_as(vault.call_as(&bea.key, verbs::CHANGES, &ChangesArgs { query, entity: None, after: None, limit: 0 }, home()));
+    assert_eq!(her_changes.iter().map(|c| c.entity).collect::<Vec<_>>(), vec![open], "bea is shown the change of the claim she may read, and no change of the sealed one");
+    let her_health: pack_saved_query::forms::Health = done_as(vault.call_as(&bea.key, verbs::HEALTH, &QueryRef { query }, home()));
+    assert_eq!((her_health.verdicts, her_health.members, her_health.changes), (1, 1, 1), "bea's counts hold nothing of the hidden person");
+    let owners_health: pack_saved_query::forms::Health = owner(&mut vault, verbs::HEALTH, &QueryRef { query });
+    assert_eq!((owners_health.verdicts, owners_health.members, owners_health.changes), (2, 2, 2));
     let hers: Vec<Id> = match vault.call_as(&bea.key, verbs::VERDICTS, &VerdictsArgs { query, after: None, limit: 0 }, home()) {
         CallAnswer::Done { output, .. } => proofs_host::decode::<Vec<Verdict>>(&output).into_iter().map(|v| v.entity).collect(),
         other => panic!("bea reads the verdicts of a query she may read: {other:?}"),
@@ -348,8 +449,12 @@ fn s8_an_erase_of_one_evidence_row_takes_its_verdict_at_the_tick_that_lands_the_
     let people: Vec<_> = (0..3).map(|n| person(&mut vault, &format!("p{n}"), "Berlin")).collect();
     let query = put_query(&mut vault, IN_BERLIN).query;
     assert_eq!(sweep(&mut vault, query).entered, 3);
+    // The person's evidence changes once before the erase: the verdict that is replaced leaves its lineage row
+    // behind (a bare delete), and the erase must reach that row too.
+    person(&mut vault, "p0", "Lyon");
+    assert_eq!(sweep(&mut vault, query).left, 1);
     let gone = people[0].to_stored();
-    let pack_tables = |vault: &mut proofs_host::Vault| -> Vec<String> { vault.tables_holding(&gone).into_iter().filter(|t| t.starts_with("savedquery.")).collect() };
+    let pack_tables = |vault: &mut proofs_host::Vault| -> Vec<String> { vault.tables_holding(&gone).into_iter().filter(|t| t.starts_with("savedquery.") || t.starts_with("memory.lineage")).collect() };
     let before = pack_tables(&mut vault);
     assert!(before.iter().any(|t| t.starts_with("savedquery.verdict")) && before.iter().any(|t| t.starts_with("savedquery.change")), "first, the rows that name the person are there: {before:?}");
     vault.reopen();
@@ -370,7 +475,7 @@ fn s8_an_erase_of_one_evidence_row_takes_its_verdict_at_the_tick_that_lands_the_
         }
         assert!(ticks < 8, "the erase landed within its ticks");
     }
-    assert_eq!(pack_tables(&mut vault), Vec::<String>::new(), "no row of the pack holds the person's id, in a key or a body");
+    assert_eq!(pack_tables(&mut vault), Vec::<String>::new(), "no row of the pack and no lineage row holds the person's id, in a key or a body");
     vault.reopen();
     assert_eq!(verdicts(&mut vault, query).len(), 2);
 }
@@ -404,7 +509,7 @@ fn a_watch_on_one_row_says_it_changed_once_the_row_is_written_again_and_a_clear_
     let set: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_SET, &pack_saved_query::forms::WatchArgs { row: row.clone() });
     let again: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_SET, &pack_saved_query::forms::WatchArgs { row: row.clone() });
     assert_eq!(set, again, "one watch for each watcher and row");
-    let list = |vault: &mut proofs_host::Vault| -> Vec<pack_saved_query::forms::Watch> { owner(vault, verbs::WATCH_LIST, &QueryRef { query: p0 }) };
+    let list = |vault: &mut proofs_host::Vault| -> Vec<pack_saved_query::forms::Watch> { owner(vault, verbs::WATCH_LIST, &pack_saved_query::forms::WatchListArgs {}) };
     assert_eq!(list(&mut vault).iter().map(|w| w.changed).collect::<Vec<_>>(), vec![false]);
     vault.tick_after(1_000);
     person(&mut vault, "p0", "Berlin");
@@ -415,10 +520,15 @@ fn a_watch_on_one_row_says_it_changed_once_the_row_is_written_again_and_a_clear_
     assert_eq!(list(&mut vault).iter().map(|w| w.changed).collect::<Vec<_>>(), vec![true], "still changed after a second set");
     // The list is cut to the call's place: asked in another world, the Owner's watch of this one is not in it.
     let elsewhere = core_pack_api::rows::scope::Place::whole_world(Id::of(core_pack_api::base::fingerprint::Purpose::new("savedquery.door_test.other"), &[b"other"]));
-    let there: Vec<pack_saved_query::forms::Watch> = owner_at(&mut vault, verbs::WATCH_LIST, &QueryRef { query: p0 }, elsewhere);
+    let there: Vec<pack_saved_query::forms::Watch> = owner_at(&mut vault, verbs::WATCH_LIST, &pack_saved_query::forms::WatchListArgs {}, elsewhere);
     assert!(there.is_empty(), "{there:?}");
-    let _: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_CLEAR, &pack_saved_query::forms::WatchArgs { row });
+    let _: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_CLEAR, &pack_saved_query::forms::WatchArgs { row: row.clone() });
     assert!(list(&mut vault).is_empty());
+    // A watch on a row that is deleted afterwards is not answered as "unchanged": it is out of the list.
+    let _: pack_saved_query::forms::Watch = owner(&mut vault, verbs::WATCH_SET, &pack_saved_query::forms::WatchArgs { row });
+    assert_eq!(list(&mut vault).len(), 1);
+    delete_person(&mut vault, p0);
+    assert!(list(&mut vault).is_empty(), "the watch of a deleted row is not in the list");
 }
 
 #[test]

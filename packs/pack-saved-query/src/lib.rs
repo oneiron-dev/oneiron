@@ -28,7 +28,7 @@ pub mod kinds {
     /// A standing question: an Entity of Memory's, its definition in the entity's fields.
     pub const QUERY: Name = Name::new("savedquery.query");
     /// A kept verdict for one entity under one query: a row of a table of the pack's own, read by the readers of
-    /// its sources (the entity and the query), erased with either, kept on the machine that worked it out.
+    /// its sources (the query, the entity and its evidence rows), erased with any, kept on the machine that worked it out.
     pub const VERDICT: Name = Name::new("savedquery.verdict");
     /// A change of membership: "entered" or "left", once for each epoch. It travels; `crm` hears it.
     pub const CHANGE: Name = Name::new("savedquery.change");
@@ -89,12 +89,6 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("savedquery.no_such_entry");
 
     pub const ERRORS: &[Name] = &[RANKED_OPERATOR, UNREADABLE, INPUT_UNREADABLE, STALE_VERSION, NOT_ACTIVE, NO_SUCH_ENTRY];
-
-    pub const EVALUATED: Name = Name::new("savedquery.evaluated");
-    pub const ENTERED: Name = Name::new("savedquery.entered");
-    pub const LEFT: Name = Name::new("savedquery.left");
-    pub const PAUSED: Name = Name::new("savedquery.paused");
-    pub const RECEIPTS: &[Name] = &[EVALUATED, ENTERED, LEFT, PAUSED];
 
 }
 

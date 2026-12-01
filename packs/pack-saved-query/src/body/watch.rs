@@ -6,7 +6,7 @@
 //! takes it.
 
 use super::{Act, done, unreadable};
-use crate::forms::{Watch, WatchArgs};
+use crate::forms::{Watch, WatchArgs, WatchListArgs};
 use crate::kinds;
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
@@ -39,8 +39,9 @@ impl Act<'_> {
     }
 
     /// The caller's watches inside the call's place that are on, each with "it changed": the row stands at another
-    /// version than the one the watch saw. A row the reader is no longer shown takes its watch out of the answer.
-    pub(crate) fn watches(&self) -> Result<Answer, Refusal> {
+    /// version than the one the watch saw. A row the view no longer gives (deleted, or no longer shown) takes its
+    /// watch out of the answer: a watch outlives a deleted row, since a delete keeps what was derived.
+    pub(crate) fn watches(&self, _: WatchListArgs) -> Result<Answer, Refusal> {
         let watches: Vec<Watch> = self
             .view
             .scan(&kinds::WATCH, &self.cx.for_whom.id.to_stored())
@@ -48,7 +49,7 @@ impl Act<'_> {
             .filter(|(_, row)| row.place.is_inside(&self.cx.place))
             .filter_map(|(_, row)| row.read_in_form::<Watch>().ok())
             .filter(|watch| watch.on)
-            .map(|watch| Watch { changed: self.view.get(&watch.row).is_some_and(|row| row.version() != watch.seen_version), ..watch })
+            .filter_map(|watch| self.view.get(&watch.row).map(|row| Watch { changed: row.version() != watch.seen_version, ..watch }))
             .collect();
         done(&watches, Batch::new())
     }

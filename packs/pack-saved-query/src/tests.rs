@@ -189,11 +189,17 @@ fn the_fingerprint_moves_with_the_version_the_scope_and_the_evidence_it_reads_on
     let other_place = Place::whole_world(Id::of(TEST, &[b"w2"]));
     let entity = Id::of(TEST, &[b"e"]);
     let ev = |city: &str| Evidence { fields: vec![("city".into(), city.into())], ..Evidence::default() };
-    let base = fingerprint(&d, &place, entity, &place, &ev("Berlin"));
-    assert_eq!(base, fingerprint(&d, &place, entity, &place, &ev("Berlin")), "the same rows give the same fingerprint");
-    assert_ne!(base, fingerprint(&d, &place, entity, &place, &ev("Lyon")));
-    assert_ne!(base, fingerprint(&d, &other_place, entity, &place, &ev("Berlin")), "a change of reach moves it");
+    let base = fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[]);
+    assert_eq!(base, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[]), "the same rows give the same fingerprint");
+    assert_ne!(base, fingerprint(&d, &place, entity, &place, 0, &ev("Lyon"), &[]));
+    assert_ne!(base, fingerprint(&d, &other_place, entity, &place, 0, &ev("Berlin"), &[]), "a change of reach moves it");
     let mut v2 = definition(&field("city", "eq", "Berlin"));
     v2.view.version = 2;
-    assert_ne!(base, fingerprint(&v2, &place, entity, &place, &ev("Berlin")), "a new version moves it");
+    assert_ne!(base, fingerprint(&v2, &place, entity, &place, 0, &ev("Berlin"), &[]), "a new version moves it");
+    let row = |n: u8, level: u8| (core_pack_api::rows::store::RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, vec![n]), level);
+    let from_one_row = fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row(1, 0)]);
+    assert_ne!(base, from_one_row, "the rows the evidence was read from are part of it");
+    assert_ne!(from_one_row, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row(2, 0)]), "the same value read from another row is new evidence");
+    assert_ne!(from_one_row, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row(1, 1)]), "a row whose level moved is new evidence");
+    assert_ne!(base, fingerprint(&d, &place, entity, &place, 1, &ev("Berlin"), &[]), "an entity whose level moved is new evidence");
 }

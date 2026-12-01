@@ -35,7 +35,8 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::SWEEP, When::PerArming).at_its_subject().under_power(verbs::SWEEP)];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
-        receipt_words: words::RECEIPTS.to_vec(),
+        // No receipt word: no body can name the word a done act's receipt ends in yet (see NOTES.md).
+        receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
@@ -51,8 +52,8 @@ pub fn declaration() -> Declaration {
 /// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The kinds. A verdict and a change name the query and the entity as their sources: the reader rule shows them
-/// only to a reader of both, and an erase of either takes them in its commit.
+/// The kinds. A verdict and a change name the query, the entity and the evidence rows that decided them as their
+/// sources: the reader rule shows them only to a reader of every one, and an erase of one takes them.
 pub fn declared_kinds() -> Vec<KindDecl> {
     let mut query = KindDecl::new(kinds::QUERY, TABLE_ENTITY, Shape::Entity { document: None });
     query.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
@@ -73,7 +74,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::VERDICTS, form::VERDICTS_ARGS, form::VERDICTS),
         VerbDecl::read(verbs::CHANGES, form::CHANGES_ARGS, form::CHANGES),
         VerbDecl::read(verbs::HEALTH, form::QUERY_REF, form::HEALTH),
-        VerbDecl::read(verbs::WATCH_LIST, form::QUERY_REF, form::WATCHES),
+        VerbDecl::read(verbs::WATCH_LIST, form::WATCH_LIST_ARGS, form::WATCHES),
         // A put of the version before undoes a put: it writes that definition again as the next version.
         write(verbs::PUT, form::PUT_ARGS, form::PUT_ANSWER, Undo::ByVerb { verb: verbs::PUT }),
         write(verbs::PAUSE, form::STATE_ARGS, form::STATE_ANSWER, Undo::ByVerb { verb: verbs::RESUME }),

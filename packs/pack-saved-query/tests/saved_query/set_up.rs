@@ -116,9 +116,24 @@ pub fn people_with_tiers() -> (Vault, Vec<Id>, Vec<RowKey>, Id) {
 
 /// The Owner replaces the claim at `old` with a new value, with the core's own verb. The new claim's key.
 pub fn replace_tier(vault: &mut Vault, old: &RowKey, subject: Id, value: &str) -> RowKey {
+    replace_tier_at_level(vault, old, subject, value, level::PRIVATE)
+}
+
+/// The same, the new claim at a sensitivity level of the test's choosing.
+pub fn replace_tier_at_level(vault: &mut Vault, old: &RowKey, subject: Id, value: &str, at_level: u8) -> RowKey {
     let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
-    let input = core_gate::core_body::part_a::memory::SupersedeClaimInput { old, claim: tier_claim(subject, value, "the second statement") };
+    let claim = core_gate::core_body::part_a::memory::StateClaimInput { level: at_level, ..tier_claim(subject, value, "the second statement") };
+    let input = core_gate::core_body::part_a::memory::SupersedeClaimInput { old, claim };
     owner_framed(vault, core_gate::core_body::part_a::memory::SUPERSEDE_CLAIM, &input)
+}
+
+/// The Owner deletes a person with the core's own verb (a delete, not an erase).
+pub fn delete_person(vault: &mut Vault, person: Id) {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&entity_key(person)).expect("plain data"), ..ActInput::default() };
+    match vault.owner_frame(core_gate::core_body::part_a::memory::DELETE, frame, home()) {
+        CallAnswer::Done { .. } => {}
+        other => panic!("the Owner's delete was not applied: {other:?}"),
+    }
 }
 
 pub fn person(vault: &mut Vault, origin: &str, city: &str) -> Id {

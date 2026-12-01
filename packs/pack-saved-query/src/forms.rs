@@ -24,6 +24,7 @@ pub mod names {
     pub const HEALTH: Name = Name::new("savedquery.form.health");
     pub const SWEEP_ARGS: Name = Name::new("savedquery.form.sweep_args");
     pub const WATCH_ARGS: Name = Name::new("savedquery.form.watch_args");
+    pub const WATCH_LIST_ARGS: Name = Name::new("savedquery.form.watch_list_args");
     pub const WATCH_ANSWER: Name = Name::new("savedquery.form.watch_answer");
     pub const WATCHES: Name = Name::new("savedquery.form.watches");
 }
@@ -164,11 +165,12 @@ pub struct Verdict {
     pub judge: Option<JudgeEnvelope>,
 }
 
-/// `after`: the entity of the last verdict read. `limit`: 0 asks for `PAGE_ROWS_CEILING`; more is refused.
+/// `after`: the entity and the evidence of the last verdict read (a pair may hold more than one verdict in a
+/// reader's view). `limit`: 0 asks for `PAGE_ROWS_CEILING`; more is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictsArgs {
     pub query: Id,
-    pub after: Option<Id>,
+    pub after: Option<(Id, Id)>,
     pub limit: u32,
 }
 
@@ -241,6 +243,10 @@ pub struct SweepArgs {
 pub struct WatchArgs {
     pub row: RowKey,
 }
+
+/// `savedquery.watch.list`: nothing to say; the list is the caller's own, cut to the call's place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchListArgs {}
 
 /// The stored row of `savedquery.watch`, and what `savedquery.watch.list` answers: the row's write it last saw.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
