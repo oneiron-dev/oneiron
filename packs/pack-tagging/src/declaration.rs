@@ -17,6 +17,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
+/// The form of the tag slot's request and answer, for whoever serves the slot.
+pub const TAG_SLOT_TEXT: &[u8] = include_bytes!("../TAG-SLOT.md");
+
 /// The defaults of the keys: today's numbers, read from the old code (`tagging/input.rs`, `tagging/register.rs`,
 /// `tagging/output.rs`, `tagging/reconciler/older_sets.rs`) and from the design's table of keys.
 pub mod defaults {
@@ -60,7 +63,7 @@ pub fn declaration() -> Declaration {
     };
     // The Grant the pack asks for itself: its three entries, the read that shows it the talk, the tag slot.
     d.grant_asked.powers = [verbs::MARK, verbs::PAY, verbs::REMARK, powers::READ, theirs::MODEL_TAG, theirs::MODEL_OFFERS].into_iter().collect();
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("TAG-SLOT.md", TAG_SLOT_TEXT)];
     d
 }
 

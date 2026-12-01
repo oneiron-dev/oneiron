@@ -236,6 +236,10 @@ fn the_inputs_hash_follows_what_the_tagger_is_shown_and_the_text_hash_only_the_t
     let edited = Shown::of(seen("turn", &["the word"]), Vec::new(), Vec::new()).expect("text");
     assert_ne!(edited.text_hash, alone.text_hash);
     assert!(Shown::of(seen("turn", &[]), vec![seen("before", &["earlier talk"])], Vec::new()).is_none(), "a turn with no text owes nothing");
+    // The request as a tagger is sent it (the file TAG-SLOT.md): later turns are left out when there are none.
+    let id = |name: &str| to_hex(&key(name).key);
+    let sent = format!(r#"{{"turn":"{}","messages":[{{"id":"{}","text":"the words"}}],"context":[{{"turn":"{}","messages":[{{"id":"{}","text":"earlier talk"}}],"speaker":"A"}}],"speaker":"A"}}"#, id("turn"), id("turn/0"), id("before"), id("before/0"));
+    assert_eq!(serde_json::to_string(&with_before.request).expect("plain data"), sent);
     assert_eq!(with_both.sources().len(), 6, "the turn, the talk it was shown, and every message of them");
 }
 
