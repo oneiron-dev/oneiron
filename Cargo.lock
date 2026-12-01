@@ -2283,6 +2283,8 @@ name = "pack-claim-extraction"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
+ "icu_casemap",
+ "icu_normalizer",
  "postcard",
  "proptest",
  "serde",

@@ -2,5 +2,6 @@
 //! modules ported ahead of the pack's first build; `PORTED.md` says what each stands for.
 
 pub mod call_labels;
+pub mod declared_people;
 pub mod quote_binding;
 pub mod screen_score;
