@@ -222,4 +222,7 @@ pub struct TargetRow {
     pub made_by_act: Id,
     pub provider_voice_id: Option<String>,
     pub state: TargetState,
+    /// The persons whose captured clips were sent in the make: the pointer names their rows as its sources, so it is
+    /// read only by whoever reads them all and goes with the erase of each, whatever becomes of the packs later.
+    pub persons: Vec<Id>,
 }

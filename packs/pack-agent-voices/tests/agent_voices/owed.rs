@@ -86,3 +86,18 @@ fn s8_data_with_no_copy_ref_remove_of_a_captured_clip_goes_through_as_the_mode_i
     vault.done_or_confirmed(answer, &verbs::REF_REMOVE);
     assert!(super::tables_holding(&mut vault, marker).is_empty(), "the clip is gone from every stored row");
 }
+
+#[test]
+fn a_pointer_still_making_is_looked_up_by_its_act_before_the_drop_and_the_providers_copy_goes() {
+    use pack_agent_voices::forms::{TargetDrop, TargetDropped};
+    let mut vault = vault_with(Answers::NotYet);
+    let _: RefAdded = vault.owner(verbs::REF_ADD, &designed("narrator", "calm", "designed-drop"), home());
+    let make = TargetMake { voice: "narrator".into(), provider: name("example-provider"), filler: super::stand_in_cloner::STAND_IN, name: "Narrator".into(), language: "en".into() };
+    let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, super::priced(&make, 500), home()), &verbs::TARGET_MAKE).0);
+    assert_eq!(made.state, TargetState::Making);
+    assert_eq!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).len(), 1, "the provider holds the voice");
+    vault.reopen();
+    let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &TargetDrop { voice: "narrator".into(), provider: name("example-provider") }, home());
+    assert!(dropped.asked_provider, "the id was found by the make's act and the copy asked to go");
+    assert!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).is_empty());
+}

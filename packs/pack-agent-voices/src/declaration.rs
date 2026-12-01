@@ -63,6 +63,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         remove,
         make,
         VerbDecl::write(verbs::TARGET_DROP, form::TARGET_DROP, form::TARGET_DROPPED, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::TARGET_MAKE }, &at_provider)
+            .calling(port::CLONER, port::LOOK)
             .calling(port::CLONER, port::DELETE),
         VerbDecl::read(verbs::VOICE_FOR, form::VOICE_FOR, form::VOICE_GIVEN),
     ]

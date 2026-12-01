@@ -4,6 +4,7 @@
 use crate::bank::{self, ref_key, ref_prefix, table_of, target_key};
 use crate::forms::*;
 use crate::{PACK, declaration, intake, keys, kinds, port, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
@@ -73,18 +74,18 @@ fn packs_of(view: &dyn View, cx: &ActContext, voice: &str) -> Vec<(RowKey, RefRo
         .collect()
 }
 
-/// The rows a pointer made from these packs hangs on: the person each captured pack was recorded from.
-fn sources_of(packs: &[(RowKey, RefRow)]) -> Vec<RowKey> {
-    let mut sources: Vec<RowKey> = packs
+/// The persons the captured packs among these were recorded from, once each.
+fn persons_of(packs: &[(RowKey, RefRow)]) -> Vec<Id> {
+    let mut persons: Vec<Id> = packs
         .iter()
         .filter_map(|(_, pack)| match pack.origin {
-            Origin::Captured { person } => Some(RowKey::by_id(TABLE_ENTITY, person)),
+            Origin::Captured { person } => Some(person),
             _ => None,
         })
         .collect();
-    sources.sort();
-    sources.dedup();
-    sources
+    persons.sort();
+    persons.dedup();
+    persons
 }
 
 /// The pointer of `voice` at `provider` this act is shown at the call's place, in either table of pointers.
@@ -96,8 +97,8 @@ impl AgentVoicesBody {
     /// The batch that puts a pointer: in the table of a voice made from captured packs when it names a person. It
     /// expects the row as this act read it (`over`: none, or that row), so two acts that make the same pointer at
     /// once cannot both commit: one make per pointer.
-    fn put_target(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, packs: &[(RowKey, RefRow)], target: &TargetRow, over: Option<&Row>) -> Result<Batch, Refusal> {
-        let sources = sources_of(packs);
+    fn put_target(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, target: &TargetRow, over: Option<&Row>) -> Result<Batch, Refusal> {
+        let sources: Vec<RowKey> = target.persons.iter().map(|person| RowKey::by_id(TABLE_ENTITY, *person)).collect();
         let table = if sources.is_empty() { kinds::DESIGNED_TARGET } else { kinds::TARGET };
         let key = target_key(&table, &cx.place, &target.voice, &target.provider);
         let draft = Draft::in_form(key.clone(), table.clone(), cx.place, target).map_err(|_| unreadable("the pointer row"))?;
@@ -166,22 +167,25 @@ impl AgentVoicesBody {
             PortAnswer::Journalled(_) => return Err(unreadable("the filler's answer")),
         };
         let state = bank::settled(&made)?;
-        let target = TargetRow { voice: make.voice, provider: make.provider, filler: make.filler, made_by_act: cx.act, provider_voice_id: made.provider_voice_id, state };
-        answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &packs, &target, None)?)
+        let target = TargetRow { voice: make.voice, provider: make.provider, filler: make.filler, made_by_act: cx.act, provider_voice_id: made.provider_voice_id, state, persons: persons_of(&packs) };
+        answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &target, None)?)
+    }
+
+    /// What the provider says became of the make of a pointer, asked by the act that made it.
+    fn seen_at_provider(&self, core: &dyn CoreCalls, target: &TargetRow) -> Result<CloneSeen, Refusal> {
+        let to = PortCall::new(port::CLONER, port::LOOK).filled_by(target.filler.clone());
+        let request = CloneLook { act: target.made_by_act, provider: target.provider.clone() };
+        decode(&core.call_port(&to, &encode(&request), None).answered()?, "the filler's look")
     }
 
     /// Ask the provider what became of the make of a pointer that is not verified, and settle the row by it.
     fn look(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, target: TargetRow, over: &Row) -> Result<Answer, Refusal> {
-        let to = PortCall::new(port::CLONER, port::LOOK).filled_by(target.filler.clone());
-        let request = CloneLook { act: target.made_by_act, provider: target.provider.clone() };
-        let seen: CloneSeen = decode(&core.call_port(&to, &encode(&request), None).answered()?, "the filler's look")?;
-        let state = match seen {
+        let state = match self.seen_at_provider(core, &target)? {
             CloneSeen::Made { provider_voice_id, state } => {
                 let made = CloneMade { provider_voice_id: Some(provider_voice_id), state };
                 let state = bank::settled(&made)?;
-                let packs = packs_of(view, cx, &target.voice);
                 let target = TargetRow { provider_voice_id: made.provider_voice_id, state, ..target };
-                return answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &packs, &target, Some(over))?);
+                return answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &target, Some(over))?);
             }
             // The provider documents it holds none: the make failed, the pointer goes.
             CloneSeen::NotThere => return Err(Refusal::new(words::MAKE_FAILED, "the provider holds no voice made by this pointer's act")),
@@ -194,7 +198,16 @@ impl AgentVoicesBody {
         let drop: TargetDrop = decode(args, "the pointer to drop")?;
         let (key, row) = target_of(view, cx, &drop.voice, &drop.provider).ok_or_else(|| Refusal::new(words::NO_SUCH_TARGET, "no pointer for this voice at this provider here"))?;
         let target: TargetRow = read_row(&row, "the stored pointer")?;
-        let Some(provider_voice_id) = target.provider_voice_id else {
+        // A pointer still making names no id yet: the provider is asked by the make's act id first, so a copy it made
+        // is deleted too; one it does not tell of leaves nothing to delete by id.
+        let known = match &target.provider_voice_id {
+            Some(id) => Some(id.clone()),
+            None => match self.seen_at_provider(core, &target)? {
+                CloneSeen::Made { provider_voice_id, .. } => Some(provider_voice_id),
+                CloneSeen::NotThere | CloneSeen::CannotTell => None,
+            },
+        };
+        let Some(provider_voice_id) = known else {
             return answer(&TargetDropped { asked_provider: false }, Batch::new().delete(key));
         };
         let to = PortCall::new(port::CLONER, port::DELETE).filled_by(target.filler);
