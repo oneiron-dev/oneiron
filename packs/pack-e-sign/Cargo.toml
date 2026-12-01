@@ -17,4 +17,9 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # The decoder and encoder the old signature image used (crates/oneiron/Cargo.toml: image 0.25), PNG and JPEG only:
 # an uploaded signature is decoded and written again as PNG before it is evidence.
+# The HTML parser and the PDF writer of the old template (crates/oneiron/Cargo.toml pins both exactly).
+dom_query = "=0.28.0"
+lopdf = { version = "=0.44.0", default-features = false }
+# The template's text is written in the standard fonts' WinAnsi encoding (the old engine's encoding_rs 0.8).
+encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
