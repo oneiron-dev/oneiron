@@ -735,9 +735,13 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
 
 /// The actor is an Owner AND proved as one. "The Gate takes the caller's proof only at owner grade" (Check-in's
 /// `OwnersOwnProof`): an Owner proved by a key that is not an owner key acts as any other person.
+///
+/// Only a person proved for THIS call counts. A body's call of another verb (`Carried`) is never the Owner's own act,
+/// though its first caller may be an Owner: a pack that sets a risky key inside an Owner's call would otherwise pass as
+/// the Owner switching off his own guard.
 fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
-    let owner = actor.holder().as_person().is_some_and(|p| is_owner(p, &read.folded.grant, &read.folded.people));
-    owner && !matches!(actor, ProvedActor::Person(p) if !p.owner_grade)
+    let ProvedActor::Person(proved) = actor else { return false };
+    proved.owner_grade && is_owner(proved.person, &read.folded.grant, &read.folded.people)
 }
 
 /// Who may change the Setting `key`, judged at the door BEFORE the wait (the owner's ruling of 1 Dec 2026: "a risky
