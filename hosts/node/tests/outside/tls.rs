@@ -27,7 +27,11 @@ fn why_the_one_send_failed(m: &Machine) -> String {
     }
 }
 
-/// No part of the request and no byte of the login is in what a client wrote to a far side it made no session with.
+/// No part of the request and no byte of the login stands readable in what a client wrote to a far side it made
+/// no session with. This reads the bytes as they came off the socket: it finds a request written in the clear,
+/// and cannot find one written inside records of a session. That nothing of the request was handed to a session
+/// that was not made is the port's own order (the request is written after the handshake ended well) and is
+/// proved by the far side: it read no request, and no second connection came.
 fn holds_nothing_of_the_request(heard: &[u8]) -> bool {
     ![ACCESS, b"Bearer", b"POST", b"/send", ACT_HEADER.as_bytes()].into_iter().any(|part| holds(heard, part))
 }
@@ -62,8 +66,9 @@ fn a_send_over_tls_reaches_the_service_once_with_the_login_in_its_header() {
 
 /// One use of the kept login towards a service over TLS that shows `shows`, by a host that trusts `trusted`
 /// beside the roots built in. The send ends as failed with the certificate's own word and the reason `what`; the
-/// service read no request; what the host wrote to it before it ended the handshake holds no part of the request
-/// and no byte of the login; a second tick connects nowhere (nothing is tried again, in the clear or otherwise).
+/// service read no request; what the host wrote to it before it ended the handshake shows no part of the request
+/// and no byte of the login in the clear; a second tick connects nowhere (nothing is tried again, in the clear or
+/// otherwise).
 fn the_certificate_is_refused_and_no_byte_of_the_request_leaves(what: &str, shows: Certified, trusted: Vec<Vec<u8>>) {
     let (m, service) = (Machine::new(), Service::start_over_tls(sends(), shows));
     let mut host = open(reaching_over_tls(&m, &service, trusted, ANSWERED));
@@ -77,7 +82,7 @@ fn the_certificate_is_refused_and_no_byte_of_the_request_leaves(what: &str, show
     assert!(service.seen().is_empty(), "{what}: the service read no request");
     let heard = service.heard_without_a_session();
     assert_eq!(heard.len(), 1, "{what}: one connection, and no second one at the next tick");
-    assert!(!heard[0].is_empty() && holds_nothing_of_the_request(&heard[0]), "{what}: the host wrote its hello and nothing of the request");
+    assert!(!heard[0].is_empty() && holds_nothing_of_the_request(&heard[0]), "{what}: the host wrote its hello and nothing of the request in the clear");
     assert!(!m.a_stored_row_holds(ACCESS), "{what}: a row holds the login");
 }
 
@@ -147,7 +152,7 @@ fn a_far_side_that_closes_in_the_handshake_fails_the_send_and_the_host_sends_the
     assert!(report.receipts.iter().any(|r| r.word == Some(FAILED)), "{:?}", report.receipts);
     let heard = service.heard_without_a_session();
     assert_eq!(heard.len(), 1, "one connection the service closed");
-    assert!(!heard[0].is_empty() && holds_nothing_of_the_request(&heard[0]), "the host wrote its hello and nothing of the request");
+    assert!(!heard[0].is_empty() && holds_nothing_of_the_request(&heard[0]), "the host wrote its hello and nothing of the request in the clear");
     assert!(service.seen().is_empty());
 
     use_kept(&mut host, "use again", secret);
