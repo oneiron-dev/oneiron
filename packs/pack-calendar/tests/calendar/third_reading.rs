@@ -182,15 +182,15 @@ fn a_pull_goes_on_from_its_stored_cursor_fetches_only_what_changed_ends_what_is_
     admit(&mut vault, account);
     let cursor = |vault: &mut Vault| stored(vault).into_iter().find(|(key, _)| key.table == pack_calendar::kinds::ACCOUNT).and_then(|(_, row)| row.read_in_form::<pack_calendar::forms::AccountRow>().ok()).expect("the account's row").cursor;
     synced_holds(&mut vault, &[(KEPT, "a"), (LOST, "a")]);
-    let first = pull(&mut vault, account);
+    let first = pull_settled(&mut vault, account);
     assert_eq!((first.listed, first.fetched, first.import.landed), (2, 2, 2), "{first:?}");
     assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-1"));
     // Nothing changed since the cursor: nothing is listed, fetched or written.
-    let idle = pull(&mut vault, account);
+    let idle = pull_settled(&mut vault, account);
     assert_eq!((idle.listed, idle.fetched, idle.import.clone()), (0, 0, Default::default()), "{idle:?}");
     // One resource changes and the other is removed: the listing from the cursor names the one and says the other gone.
     synced_holds(&mut vault, &[(KEPT, "b")]);
-    let delta = pull(&mut vault, account);
+    let delta = pull_settled(&mut vault, account);
     assert_eq!((delta.listed, delta.fetched, delta.import.updated, delta.import.cancelled, delta.import.unchanged), (1, 1, 1, 1, 0), "{delta:?}");
     let gone = read(&mut vault, event_of(LOST));
     assert_eq!((gone.status, gone.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)), "a tombstone is the source's own cancel: {gone:?}");
@@ -203,13 +203,13 @@ fn a_pull_goes_on_from_its_stored_cursor_fetches_only_what_changed_ends_what_is_
         synced_holds(&mut vault, &[(KEPT, "b")]);
     }
     synced_holds(&mut vault, &[(KEPT, "b"), (LOST, "a")]);
-    let unknown = pull(&mut vault, account);
+    let unknown = pull_settled(&mut vault, account);
     assert_eq!((unknown.listed, unknown.fetched, unknown.import.clone()), (0, 0, Default::default()), "{unknown:?}");
     assert_eq!(cursor(&mut vault), None, "a cursor the service no longer knows is dropped");
     assert_eq!(read(&mut vault, event_of(LOST)).status, StatusSaid::Cancelled);
     // The next pull lists the calendar whole: the resource at the revision the vault holds is not fetched again;
     // the resource that is there again is fetched, its passport is live again, and the source's cancel stands.
-    let whole = pull(&mut vault, account);
+    let whole = pull_settled(&mut vault, account);
     assert_eq!((whole.listed, whole.fetched, whole.import.unchanged, whole.import.updated, whole.import.cancelled), (2, 1, 1, 1, 0), "{whole:?}");
     let again = read(&mut vault, event_of(LOST));
     assert!(again.passports.len() == 1 && again.passports[0].present && again.passports[0].admitted, "{again:?}");

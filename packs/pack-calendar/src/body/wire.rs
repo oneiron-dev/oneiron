@@ -290,9 +290,12 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
         *uid_of.entry(resource).or_insert(uid) == uid && *resource_of.entry(uid).or_insert(resource) == resource
     });
     let whole = listing.whole_view && every_listed_came && one_uid_each;
-    // The standing admission the Owner gave this account himself (the import Setting at its row, off by default):
-    // with it the account's events land settled; without it each waits for the review. The value stays on the
-    // machine it was set on: an account pulled on another machine waits there until the Owner sets it there.
+    // The import Setting at the account's row (off by default), as it READS: set by the Owner himself it is his
+    // standing admission, and it reads the same where a member set it under a Grant that names the key. This act
+    // cannot tell which (need CAL-N6), so it settles nothing: every revision lands waiting, stated from the
+    // account's row where the Setting reads as set, and the pack's own work settles at the next tick what MEMORY
+    // approved; the review names the rest. The value stays on the machine it was set on: an account pulled on
+    // another machine waits there until the Owner sets it there.
     let admitted = call.core.setting_at_row(&keys::IMPORT_SETTLES, &kinds::ACCOUNT, &key, None).ok().and_then(|value| value.as_bool()).unwrap_or(false);
     let (import, batch) = match import_listed(call, &row.system, &events, whole, admitted.then_some(&key), &said) {
         Ok(landed) => landed,
@@ -311,5 +314,7 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     }
     let batch = batch.put(draft(key.clone(), stored.place, &row)?);
     let output = PullOutput { listed, fetched: u32::try_from(came.len()).unwrap_or(u32::MAX), import: import.counts, paused: row.paused, erased_here: import.erased_here };
-    done(&output, batch).map(|answer| if row.paused { answer.disarming(verbs::PULL, key) } else { answer.arming(verbs::PULL, key, again) })
+    let answer = done(&output, batch)?;
+    let answer = if row.paused { answer.disarming(verbs::PULL, key) } else { answer.arming(verbs::PULL, key, again) };
+    Ok(if admitted && output.import.proposed > 0 { super::import::settling(call, id, answer) } else { answer })
 }

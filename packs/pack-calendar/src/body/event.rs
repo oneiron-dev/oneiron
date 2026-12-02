@@ -41,6 +41,10 @@ pub(crate) struct ClaimSeen {
     /// Stated by a person as their own word: only a person's act closes it (Memory's rule for a claim that is
     /// replaced, kept here for a claim that a write closes).
     pub persons: bool,
+    /// Memory approved it at its birth (a claim stated from an admitted account's row) and a revision that still
+    /// WAITS names it: it reads as `proposed` and not as `believed` until that revision is settled, so that no read
+    /// builds on a fact of a revision before its settle. The pack's own work settles on this verdict.
+    pub approved_waits: bool,
 }
 
 impl ClaimSeen {
@@ -160,13 +164,22 @@ pub(crate) fn event_id(place: &Place, uid: &str) -> (Vec<u8>, EntityId) {
 pub(crate) fn claims_by_subject(call: &Call) -> BTreeMap<EntityId, Vec<ClaimSeen>> {
     let filter = Filter { kinds: kinds::CLAIMS.to_vec(), inside: Some(call.cx.place), ..Filter::default() };
     let mut by_subject: BTreeMap<EntityId, Vec<ClaimSeen>> = BTreeMap::new();
+    // The claims that a revision which still waits names, each with its event: one pass over the kept texts.
+    let mut named_waiting = std::collections::BTreeSet::new();
+    for (key, row) in call.view.scan(&kinds::SOURCE_TEXT, &[]) {
+        if let (true, Some(event), Ok(text)) = (key.ends_with(super::import::WAITING) && row.place.is_inside(&call.cx.place), key.get(..33).and_then(Id::from_stored), row.read_in_form::<crate::forms::SourceTextRow>()) {
+            named_waiting.extend(text.claims.into_iter().map(|claim| (EntityId(event), claim)));
+        }
+    }
     for seen in call.core.memory().read_rows(call.view, &TABLE_CLAIM, &filter, 0) {
         let (Some((_, id)), Some(claim)) = (claim_of_key(&seen.key), seen.row.read::<ClaimBody>()) else { continue };
         // A claim whose text does not read as its predicate's form carries no fact a read may build on.
         let Some(fact) = Fact::read(&claim.predicate, &claim.value) else { continue };
         let open = claim.belief == BeliefState::Believed;
         let (imported, persons) = (claim.source == Source::Imported, claim.writer.class == WriterClass::Human && claim.source == Source::UserStated);
-        by_subject.entry(claim.subject).or_default().push(ClaimSeen { id, fact, believed: open && claim.believed_at(call.cx.at), proposed: open && claim.approval == ApprovalState::Proposed, imported, persons });
+        let believed = open && claim.believed_at(call.cx.at);
+        let approved_waits = believed && named_waiting.contains(&(claim.subject, id));
+        by_subject.entry(claim.subject).or_default().push(ClaimSeen { id, fact, believed: believed && !approved_waits, proposed: approved_waits || (open && claim.approval == ApprovalState::Proposed), imported, persons, approved_waits });
     }
     by_subject
 }
@@ -335,10 +348,6 @@ pub(crate) enum Land {
     /// believed is closed and the event's words stay as the admitted revision set them (the old pull request
     /// 10371). The settle moves the event.
     Proposed,
-    /// It comes from an account the Owner admitted (the import Setting): its facts are stated whole and land
-    /// settled, the event's words are written now, and what it replaces is named by its caller, as for a revision
-    /// that waits: the claims of its own source, and no claim of another.
-    Settled,
 }
 
 /// The fields of an event's row.

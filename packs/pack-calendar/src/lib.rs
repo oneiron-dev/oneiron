@@ -108,6 +108,9 @@ pub mod verbs {
     /// The pack's own work that hands the text of one committed push to the connector: one piece for each
     /// approved push, tried by the core. Only the core calls it.
     pub const PUSH_WRITE: Name = Name::new("calendar.push.write");
+    /// The pack's own work that settles what a pull or the look-up of a push landed waiting from an account whose
+    /// import Setting reads as set: only what Memory approved. Only the core calls it.
+    pub const PULL_SETTLE: Name = Name::new("calendar.pull.settle");
     /// The send verb of an invitation: one revision of one event to the recipients its frame names. It writes a
     /// draft of mail's with the calendar text as its part, written from the event, and calls mail's own send.
     pub const INVITE_SEND: Name = Name::new("calendar.invite.send");
@@ -177,7 +180,9 @@ pub mod purposes {
     pub const PUSH_WORK: Purpose = Purpose::new("calendar.push_work");
     /// The exact envelope of one invitation: every recipient's role and address.
     pub const ENVELOPE: Purpose = Purpose::new("calendar.envelope");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS, PUSH_WORK, ENVELOPE];
+    /// The one piece of work that settles what one act landed waiting from one account: the account and the act.
+    pub const PULL_SETTLE_WORK: Purpose = Purpose::new("calendar.pull_settle_work");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS, PUSH_WORK, ENVELOPE, PULL_SETTLE_WORK];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.

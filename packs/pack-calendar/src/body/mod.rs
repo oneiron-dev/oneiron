@@ -112,6 +112,8 @@ impl CompiledBody for CalendarBody {
             push::push(&call, args(&frame.args)?)
         } else if name == &verbs::PUSH_WRITE {
             push::write(&call, input)
+        } else if name == &verbs::PULL_SETTLE {
+            import::settle_approved(&call, input)
         } else if name == &verbs::PUSH_SETTLE {
             push::settle(&call, input, &frame.args)
         } else if name == &verbs::OCCURRENCES {

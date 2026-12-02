@@ -39,7 +39,8 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::PULL, When::PerArming).at_its_subject().under_power(verbs::PULL), JobDecl::new(verbs::PUSH_SETTLE, When::PerArming).at_its_subject().under_power(verbs::PUSH_SETTLE)];
     // The write of one committed push: one piece of work for each approved push. A try that finds the connector's
     // entry held for an ask cannot wait; it ends in the Gate's word and the next try finds that same held entry.
-    d.work = vec![WorkDecl::new(verbs::PUSH_WRITE).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
+    // And the settle of what an account's pull landed waiting, on Memory's verdict: one piece for each such act.
+    d.work = vec![WorkDecl::new(verbs::PUSH_WRITE).may_be_taken_again(&[Name::new("gate.work_entry_guarded")]), WorkDecl::new(verbs::PULL_SETTLE)];
     d.ports_offered = vec![wire_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -52,7 +53,7 @@ pub fn declaration() -> Declaration {
     // a nested call for the verb's power, the pack among them. They give the pack's own jobs nothing: none calls them.
     use crate::forms::mail;
     let of_mail = [mail::ACCOUNT_LIST, mail::DRAFT_PUT, mail::DRAFT_PUT_PARTS, mail::DRAFT_READ, mail::DRAFT_DISCARD, mail::MESSAGE_SEND];
-    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, verbs::PUSH_WRITE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_mail).collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::PULL, verbs::PUSH_SETTLE, verbs::PUSH_WRITE, verbs::PULL_SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().chain(of_mail).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -119,6 +120,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSH_OUTPUT, OUTBOUND_SEND, Undo::OneWay, &[effects::ROWS, effects::SENT_OUTSIDE]).calling(ports::WIRE, ports::LOOK_UP),
         // The entry of the pack's work that hands one committed push to the connector: only the core calls it.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::PUSH_WRITE, form::WORK_TRY, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_HANDED]).calling(ports::WIRE, ports::PUT) },
+        // The entry of the pack's work that settles what an account's pull landed waiting, on Memory's verdict: it
+        // writes rows and nothing leaves with it. Only the core calls it.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::PULL_SETTLE, form::WORK_TRY, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::ROWS]) },
         // An invitation is a send to people outside, and it is not taken back (a later cancel is a new send). The
         // verb writes a draft of mail's and a row of its own; what leaves, leaves by mail's own send, a nested
         // call that mail asks its person about. The recipients are in the frame.

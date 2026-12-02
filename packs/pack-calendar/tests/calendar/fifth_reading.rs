@@ -1,0 +1,104 @@
+//! The doors of the fifth reading's lines: a pulled revision is settled only on Memory's own verdict, one tick
+//! after its pull; the pack's Grant and mail's verbs; the invitation's retire and its marks; an account's id.
+
+use crate::set_up::*;
+use crate::wire_filler::{Far, SET};
+use core_pack_api::base::fingerprint::Id;
+use pack_calendar::forms::{ReviewList, ReviewRef};
+use pack_calendar::verbs;
+use proofs_host::Vault;
+
+const UID: &str = "delegated-0001@example.com";
+
+/// What the far calendar holds of the one event from now on: its words, and the service's revision of it.
+fn far_says(vault: &mut Vault, summary: &str, mark: &str) {
+    let resources = vec![(format!("/calendars/team-0001/{UID}.ics"), format!("\"etag-{mark}\""), resource(UID, summary, "20260312T090000Z", "20260312T100000Z"))];
+    let _: Far = owner(vault, SET, &Far { login_refused: false, resources });
+}
+
+fn review(vault: &mut Vault) -> ReviewList {
+    owner(vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() })
+}
+
+/// A member sets the import Setting at the account's row under a Grant of the Owner's that names the key. The
+/// Setting then reads as set; Memory counts only the Owner's own set.
+fn a_member_sets_the_import_setting(vault: &mut Vault, account: Id) {
+    use core_gate::CallAnswer;
+    use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET as SET_A_KEY, SET_AT_ROW};
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_calendar::{keys, kinds};
+    let member = vault.let_in("a member with the key", Some(home()));
+    vault.give(Holder::person(member.person), None, &[SET_A_KEY, proofs_host::setting_key_power(&keys::IMPORT_SETTLES).expect("the power of a key")], Reach::At(home()));
+    let admission = RowSlotValue { at: RowSlot { key: keys::IMPORT_SETTLES, kind: kinds::ACCOUNT, row: core_pack_api::rows::store::RowKey::by_id(kinds::ACCOUNT, account), person: None }, value: core_pack_api::decls::setting::Value::Bool(true) };
+    match vault.call_as(&member.key, SET_AT_ROW, &admission, home()) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            vault.ticks(8);
+        }
+        other => panic!("the member's set under a Grant that names the key: {other:?}"),
+    }
+}
+
+/// The fifth reading's HIGH (the open half of the need CAL-N6). The import Setting reads as set also where a
+/// member set it under a Grant that names the key, and Memory counts only the Owner's own set. A pull settles
+/// nothing on the Setting's value: the revision LANDS WAITING, the event keeps its words and its believed facts,
+/// and the pack's own work at the next tick settles only what Memory approved. Here Memory holds the claims as
+/// proposed: the revision stays waiting, the review names it, and a decline leaves no word and no byte of it.
+#[test]
+fn under_an_import_setting_that_a_member_set_a_pulled_revision_waits_the_event_keeps_its_believed_facts_the_review_names_it_and_a_decline_leaves_nothing_of_it() {
+    let (mut vault, account) = opened_with_an_account();
+    // The event stands admitted: pulled with no admission and settled by the Owner.
+    far_says(&mut vault, "the first words", "a");
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let event = event_of(UID);
+    let before = read(&mut vault, event);
+    assert!(before.summary == "the first words" && !before.proposed && before.passports.len() == 1 && before.passports[0].admitted, "{before:?}");
+    a_member_sets_the_import_setting(&mut vault, account);
+    far_says(&mut vault, "words nobody admitted", "b");
+    pull(&mut vault, account);
+    vault.ticks(8);
+    let waits = read(&mut vault, event);
+    assert_eq!((waits.summary.as_str(), waits.proposed, waits.status), ("the first words", true, before.status), "the event keeps its words while the revision waits: {waits:?}");
+    let believed: Vec<_> = waits.passports.iter().filter(|passport| passport.admitted).collect();
+    assert!(believed.len() == 1 && believed[0].present && believed[0].content_hash == before.passports[0].content_hash, "the believed passport stands: {waits:?}");
+    assert_eq!(review(&mut vault).events, vec![event], "the review names the revision that waits");
+    assert_eq!(settle_as(&mut vault, TEAM, false).events, 1);
+    let after = read(&mut vault, event);
+    assert_eq!((after.summary.as_str(), after.proposed, after.passports.len()), ("the first words", false, 1), "{after:?}");
+    assert!(after.passports[0].admitted && after.passports[0].content_hash == before.passports[0].content_hash, "{after:?}");
+    let rows: Vec<String> = vault.tables_holding(b"words nobody admitted").into_iter().filter(|table| table.starts_with("calendar.") || table.starts_with("memory.")).collect();
+    vault.reopen();
+    let bytes = vault.large_bytes_holding(b"words nobody admitted");
+    vault.reopen();
+    assert!(rows.is_empty() && bytes.is_empty(), "the declined revision left a word or a byte: rows {rows:?}, large bytes {bytes:?}");
+}
+
+/// Sentence 4 under the Owner's ruling (a connected and admitted calendar's events come in with no OK for each):
+/// from an account the Owner admitted HIMSELF, a pulled revision waits inside the pull's act (the verdict is not
+/// known there) and is settled by the pack's own work at the next tick, on Memory's verdict: no ask, and no
+/// settle by a person. A newer revision takes the same route, and the facts of the one before are closed then.
+#[test]
+fn from_an_account_the_owner_admitted_himself_a_pulled_revision_is_settled_at_the_next_tick_with_no_ask_and_no_settle_by_a_person() {
+    let (mut vault, account) = opened_with_an_account();
+    admit(&mut vault, account);
+    far_says(&mut vault, "the first words", "a");
+    let pulled = pull(&mut vault, account);
+    assert_eq!((pulled.import.landed, pulled.import.proposed), (1, 1), "the revision lands waiting: {pulled:?}");
+    let event = event_of(UID);
+    let waits = read(&mut vault, event);
+    assert!(waits.proposed && waits.summary.is_empty(), "inside the pull's act nothing of the revision is published: {waits:?}");
+    vault.ticks(8);
+    let seen = read(&mut vault, event);
+    assert_eq!((seen.summary.as_str(), seen.proposed), ("the first words", false), "the tick settled it: {seen:?}");
+    assert!(seen.passports.len() == 1 && seen.passports[0].admitted, "{seen:?}");
+    assert!(review(&mut vault).events.is_empty(), "nothing waits for a person");
+    far_says(&mut vault, "the second words", "b");
+    pull(&mut vault, account);
+    assert_eq!(read(&mut vault, event).summary, "the first words", "until the tick the event stands as the admitted revision set it");
+    vault.ticks(8);
+    let moved = read(&mut vault, event);
+    assert_eq!((moved.summary.as_str(), moved.proposed, moved.passports.len()), ("the second words", false, 1), "{moved:?}");
+    assert!(review(&mut vault).events.is_empty());
+}

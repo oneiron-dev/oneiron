@@ -202,6 +202,14 @@ pub fn pull(vault: &mut Vault, account: Id) -> pack_calendar::forms::PullOutput 
     owner(vault, verbs::PULL, &pack_calendar::forms::AccountRef { account })
 }
 
+/// One pull of an account the Owner admitted himself, and the tick at which the pack's own work settles what the
+/// pull brought, on Memory's verdict: a connected and admitted calendar's events come in one tick after their pull.
+pub fn pull_settled(vault: &mut Vault, account: Id) -> pack_calendar::forms::PullOutput {
+    let pulled = pull(vault, account);
+    vault.ticks(8);
+    pulled
+}
+
 pub fn settle_system(vault: &mut Vault, system: &str) -> pack_calendar::forms::SettleOutput {
     settle_as(vault, system, true)
 }

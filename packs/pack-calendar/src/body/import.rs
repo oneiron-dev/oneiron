@@ -28,14 +28,14 @@ use crate::claim_checks::check_series_exception;
 use crate::claim_text::{Fact, PassportValue};
 use crate::claim_values::{CalendarOrigin, CalendarSeriesExceptionValue, CalendarStatus, CalendarStatusBasis, CalendarStatusValue};
 use crate::event_facts::CalendarClaimValue;
-use crate::forms::{ImportAnswer, ImportArgs, ImportOutput, ReviewList, ReviewRef, SettleArgs, SettleOutput, SourceTextRow};
+use crate::forms::{AccountRef, ImportAnswer, ImportArgs, ImportOutput, ReviewList, ReviewRef, SettleArgs, SettleOutput, SourceTextRow};
 use crate::ics::{ParsedVEvent, parse_ics_feed_in_text_order};
 use crate::import_values::{check_import_values, import_claim_values};
 use crate::passport_decision::{PassportDecision, PassportHead, classify_against_admitted};
 use crate::{kinds, words};
-use core_pack_api::Answer;
+use core_pack_api::{Answer, WorkTry};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, Source, claim_key};
+use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, Source, WriterClass, claim_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, RowKey};
 use std::collections::BTreeSet;
@@ -270,9 +270,9 @@ pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
 
 /// Lands parsed events under `system`, at the call's place. `whole_view`: the events are every event the system
 /// holds, so one that is absent is ended on the basis "absent". `admitted_account`: the row of the account the events
-/// come from, when the Owner set the import Setting at it: its events land SETTLED, with no review of each (the
-/// owner's ruling: a connected calendar syncs by default). With none, and for an event a person wrote (Memory
-/// settles no claim against a person's word), each revision waits for the review.
+/// come from, when its import Setting reads as set: the claims are stated from that row, so Memory approves them at
+/// their birth where the Owner set the Setting himself. Every revision lands WAITING; the pack's own work settles
+/// at the next tick what Memory approved ([`settle_approved`]), and the review names the rest.
 pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_view: bool, admitted_account: Option<&RowKey>) -> Result<(ImportAnswer, Batch), Refusal> {
     import_listed(call, system, events, whole_view, admitted_account, &Listed::default())
 }
@@ -401,21 +401,16 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         }
         // A revision of THIS system that still waits is replaced by this one: the claims it stated are closed. No
         // claim another source stated is touched, waiting or admitted.
-        let mut withdraw = waits.clone().unwrap_or_default();
+        let withdraw = waits.clone().unwrap_or_default();
         let origin = existing.as_ref().and_then(EventState::origin).unwrap_or(CalendarOrigin::Imported);
-        let settles = admitted_account.filter(|_| !existing.as_ref().is_some_and(written_by_a_person));
-        // From an admitted account the revision is settled at its birth, so this act does what an approval does:
-        // it closes what the revision replaces (the settle's rule: its own source's facts, its system's passport,
-        // the status a cancel or a live revision ends) and writes the event's words.
-        let own_claims = settles.and(existing.as_ref()).and_then(|event| admitted_row(call, event.id, system)).map_or(Vec::new(), |own| own.claims);
-        let own_set: BTreeSet<ClaimId> = own_claims.iter().copied().collect();
-        let replaced: BTreeSet<ClaimId> = match (settles, existing.as_ref()) {
-            (Some(_), Some(event)) => event.claims.iter().filter(|claim| claim.believed).filter(|claim| replaced_by_a_revision(claim, system, &parsed.uid, parsed.cancelled && !said_already, &own_set)).map(|claim| claim.id).collect(),
-            _ => BTreeSet::new(),
-        };
-        withdraw.extend(replaced.iter().copied());
-        let (land, from) = settles.map_or((Land::Proposed, Vec::new()), |account| (Land::Settled, vec![account.clone()]));
-        let written = match write_event_from(call, existing.as_ref(), &own_uid, origin, Some(&said), state, withdraw, Source::Imported, Vec::new(), land, &from) {
+        // EVERY revision lands WAITING: nothing believed is closed, and no word of it is written to the event. From
+        // an account whose import Setting reads as set, its claims are stated FROM the account's row: Memory
+        // approves them at their birth where the Owner set the Setting himself and holds them as proposed where
+        // anyone else did, and this act cannot tell which (need CAL-N6). The pack's own work settles the revision
+        // at the next tick on Memory's verdict ([`settle_approved`]). A revision of an event a person wrote names
+        // no account: Memory settles no claim against a person's word, and it waits for the review.
+        let from: Vec<RowKey> = admitted_account.filter(|_| !existing.as_ref().is_some_and(written_by_a_person)).into_iter().cloned().collect();
+        let written = match write_event_from(call, existing.as_ref(), &own_uid, origin, Some(&said), state, withdraw, Source::Imported, Vec::new(), Land::Proposed, &from) {
             Ok(written) => written,
             // An event erased here stays erased: Memory keeps its key shut. This one event is passed over and the
             // rest of the text is imported. Only Memory's own word says so: a hidden or a stale row never does.
@@ -425,24 +420,18 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
             }
             Err(refusal) => return Err(refusal),
         };
-        // The event's kept text, exact, as the large bytes of the revision's row; the row is written from the event
-        // this batch puts. A revision that waits has its own row; a settled one is its system's admitted row, which
-        // names what stands of that system after it.
+        // The event's kept text, exact, as the large bytes of the waiting revision's own row, with the claims it
+        // stated; the row is written from the event this batch puts. The settle makes it the admitted one.
         let bytes = call.core.stage_blob(&came.raw)?;
-        let stands: Vec<ClaimId> = own_claims.into_iter().filter(|claim| !replaced.contains(claim)).chain(written.stated).collect();
-        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, summary: said.summary.clone(), description: said.description.clone(), kept: Some((bytes, came.raw.len() as u64)), claims: stands, seen_as: came.seen_as.clone() };
-        let at = if settles.is_some() { text_key(id, system) } else { waiting_key(id, system) };
-        batch = put_text_row(call, at, id, existing.as_ref().map_or(place, |event| event.place), &kept, batch.and(written.batch))?;
-        if settles.is_some() && waits.is_some() {
-            batch = end_waiting(call, id, existing.as_ref().map_or(place, |event| event.place), system, batch)?;
-        }
+        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, summary: said.summary.clone(), description: said.description.clone(), kept: Some((bytes, came.raw.len() as u64)), claims: written.stated, seen_as: came.seen_as.clone() };
+        batch = put_text_row(call, waiting_key(id, system), id, existing.as_ref().map_or(place, |event| event.place), &kept, batch.and(written.batch))?;
         written_here.insert(id);
         if written.created {
             output.landed += 1;
         } else {
             output.updated += 1;
         }
-        output.proposed += u32::from(settles.is_none());
+        output.proposed += 1;
     }
     {
         // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent". The events a
@@ -468,8 +457,10 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
             }
             // This system's waiting revision is replaced: the claims it stated are closed, and no other source's.
             let waits = waiting_row(call, event.id, system).map(|row| ids(&waiting_claims(&event, &row)));
-            let mut withdraw = waits.clone().unwrap_or_default();
-            let settles = admitted_account.filter(|_| !written_by_a_person(&event));
+            let withdraw = waits.clone().unwrap_or_default();
+            // Stated from the account's row where its import Setting reads as set (as a revision is, above): the
+            // absence waits, and the pack's own work settles it on Memory's verdict.
+            let from: Vec<RowKey> = admitted_account.filter(|_| !written_by_a_person(&event)).into_iter().cloned().collect();
             let origin = event.origin().unwrap_or(CalendarOrigin::Imported);
             let mut state = Vec::new();
             // Only this system's passport flips. The event is cancelled only when no admitted inbound passport of
@@ -490,29 +481,7 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
                 state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedCancel, recorded_at: now }));
             }
             let ended = state.iter().any(|fact| matches!(fact, Fact::Status(_)));
-            if let (Some(account), false) = (settles, state.is_empty()) {
-                // Settled at its birth: the absent passport takes the place of the system's admitted one, and the
-                // admitted row names what stands of the system after it; its kept text stays.
-                let own = admitted_row(call, event.id, system);
-                // An absent passport takes the place of the system's own; a host's delete states no passport.
-                let flips = state.iter().any(|fact| matches!(fact, Fact::Passport(_)));
-                let replaced: Vec<ClaimId> = event.claims.iter().filter(|claim| flips && claim.believed && matches!(&claim.fact, Fact::Passport(value) if value.system == system)).map(|claim| claim.id).collect();
-                withdraw.extend(replaced.iter().copied());
-                let written = write_event_from(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Settled, std::slice::from_ref(account))?;
-                let stands: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone()).into_iter().filter(|claim| !replaced.contains(claim)).chain(written.stated).collect();
-                let row = match own {
-                    // The system no longer holds the resource: the row forgets it, so the event seen again is fetched.
-                    Some(own) => SourceTextRow { kept: staged_again(call, &text_key(event.id, system), own.kept)?, claims: stands, seen_as: None, ..own },
-                    None => SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: stands, seen_as: None },
-                };
-                batch = put_text_row(call, text_key(event.id, system), event.id, event.place, &row, batch.and(written.batch))?;
-                if waits.is_some() {
-                    batch = end_waiting(call, event.id, event.place, system, batch)?;
-                }
-                output.cancelled += u32::from(ended);
-                continue;
-            }
-            let written = write_event_from(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Proposed, &[])?;
+            let written = write_event_from(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Proposed, &from)?;
             batch = batch.and(written.batch);
             if written.stated.is_empty() {
                 if waits.is_some() {
@@ -553,18 +522,6 @@ fn written_by_a_person(event: &EventState) -> bool {
     event.claims.iter().any(|claim| claim.persons)
 }
 
-/// The settle's rule for what an accepted revision of `system` and `uid` replaces among the BELIEVED claims of its
-/// event (old `calendar/ingest/property_claims.rs`, `reconcile`): its system's passport of the UID; the status,
-/// when the text says a cancel, and an absence's cancel in any case (seen again, the event is live); and of the
-/// facts a revision says whole only those its own source's admitted revision stated (`own`).
-fn replaced_by_a_revision(claim: &ClaimSeen, system: &str, uid: &str, cancel_said: bool, own: &BTreeSet<ClaimId>) -> bool {
-    match &claim.fact {
-        Fact::Passport(value) => value.system == system && value.uid == uid,
-        Fact::Status(value) => cancel_said || value.basis == CalendarStatusBasis::ImportedAbsence,
-        fact => SAID_WHOLE.contains(&fact.predicate()) && own.contains(&claim.id),
-    }
-}
-
 /// The events not yet taken out of `claims` by this act's loads.
 fn load_all_with(call: &Call, claims: &mut std::collections::BTreeMap<EntityId, Vec<ClaimSeen>>) -> Vec<EventState> {
     let subjects: Vec<EntityId> = claims.keys().copied().collect();
@@ -579,14 +536,6 @@ fn review_of(call: &Call, system: &str) -> Vec<(EventState, SourceTextRow)> {
     load_all(call).into_iter().filter(|event| event.place == call.cx.place).filter_map(waits).collect()
 }
 
-/// What Memory holds as PROPOSED of one system though the pack's own row says "admitted": each event at the call's
-/// place whose ADMITTED revision of that system names claims that wait. The pack writes that row on the value of
-/// the import Setting; the admission that counts is Memory's own (only the Owner's own set of the Setting admits),
-/// and its verdict stands on each claim. The review names these too, so that nothing waits unseen (need CAL-N6).
-fn held_back_of(call: &Call, system: &str) -> Vec<(EventState, SourceTextRow)> {
-    let held_back = |event: EventState| admitted_row(call, event.id, system).filter(|row| !waiting_claims(&event, row).is_empty()).map(|row| (event, row));
-    load_all(call).into_iter().filter(|event| event.place == call.cx.place).filter_map(held_back).collect()
-}
 
 /// The version of a review's list: a fingerprint of the system, the events and the claims that wait, in order of
 /// id. A revision that arrives, or one that is settled, changes it.
@@ -604,108 +553,134 @@ fn version_of<'l>(system: &str, list: impl Iterator<Item = &'l (EventState, Sour
 /// `calendar.review.list`: what waits for the review of one system at the call's place, as ids and a count, with
 /// the version a settle names.
 pub(crate) fn review_list(call: &Call, args: ReviewRef) -> Result<Answer, Refusal> {
-    let (list, held_back) = (review_of(call, &args.system), held_back_of(call, &args.system));
-    let claims = list.iter().chain(&held_back).map(|(event, row)| waiting_claims(event, row).len()).sum::<usize>();
-    // Each event once: with a revision that waits first, then with claims Memory held back of an admitted row.
-    let mut once = BTreeSet::new();
-    let events = list.iter().chain(&held_back).map(|(event, _)| event.id).filter(|id| once.insert(*id)).map(|id| id.0).collect();
-    done(&ReviewList { version: version_of(&args.system, list.iter().chain(&held_back)), events, claims: u32::try_from(claims).unwrap_or(u32::MAX) }, Batch::new())
+    let list = review_of(call, &args.system);
+    let claims = list.iter().map(|(event, row)| waiting_claims(event, row).len()).sum::<usize>();
+    done(&ReviewList { version: version_of(&args.system, list.iter()), events: list.iter().map(|(event, _)| event.id.0).collect(), claims: u32::try_from(claims).unwrap_or(u32::MAX) }, Batch::new())
 }
 
 /// `calendar.review.settle`: one answer for the list of one system that the caller reviewed, at the call's place.
 /// The settle names the list's version: a list that changed since it was read is refused, and nothing moves.
-/// Accepted, each event moves in this commit: the claims its waiting revision stated are believed, the claims they
-/// replace are closed, its words are written from the waiting revision's text, and that text becomes the admitted
-/// one. Declined, those claims are closed and the waiting row is put again with no content ([`end_waiting`]: a state
-/// every machine takes, where a delete would let the declined text come back from another machine); the admitted revision keeps its text and
-/// the event stays as it set it. No claim, text or passport of another source is touched.
+/// Each revision of the list is decided as [`settle_one`] says.
 pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
-    let (memory, writer) = (call.core.memory(), call.writer());
     let (mut output, mut batch) = (SettleOutput::default(), Batch::new());
-    let (list, held_back) = (review_of(call, &args.system), held_back_of(call, &args.system));
-    if version_of(&args.system, list.iter().chain(&held_back)) != args.reviewed {
+    let list = review_of(call, &args.system);
+    if version_of(&args.system, list.iter()) != args.reviewed {
         return Err(refuse(words::REVIEW_CHANGED, "the list of this system changed since it was read: read calendar.review.list again and settle that version"));
     }
     for (event, row) in &list {
-        let waiting = waiting_claims(event, row);
-        let own = admitted_row(call, event.id, &args.system);
-        // What this source's admitted revision stated and still stands: the one set of facts its approval replaces.
-        let own_claims: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone());
-        let own_set: BTreeSet<ClaimId> = own_claims.iter().copied().collect();
         output.events += 1;
-        output.claims += u32::try_from(waiting.len()).unwrap_or(u32::MAX);
-        batch = end_waiting(call, event.id, event.place, &args.system, batch)?;
-        if !args.accept {
-            for claim in &waiting {
-                batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim.id))?);
-            }
-            continue;
-        }
-        // A waiting revision says the event whole: what it replaces is every believed fact a write decides.
-        // Each imported revision states its passport as present; an absence states it as absent.
-        let revision_waits = states_revision(event, row);
-        // The passport of a push waits with the text the service holds: no word of the event moves with its
-        // approval, and that text becomes the admitted one of its system.
-        let text_waits = revision_waits || waiting.iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.present && value.outbound));
-        // A cancel said in the text replaces the status that stands. An absence replaces none: where a cancel of
-        // another basis was written since the import, the waiting absence is closed and that cancel stays.
-        let cancel_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Status(value) if value.basis == CalendarStatusBasis::ImportedCancel));
-        let stronger_stands = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(value) if value.status == CalendarStatus::Cancelled && value.basis != CalendarStatusBasis::ImportedAbsence));
-        // The event keeps one origin: a second waiting revision's origin claim is closed, not believed beside it.
-        let origin_stands = event.claims.iter().any(|claim| claim.believed && matches!(claim.fact, Fact::Origin(_)));
-        let (weak, waiting): (Vec<&ClaimSeen>, Vec<&ClaimSeen>) = waiting.into_iter().partition(|claim| match &claim.fact {
-            Fact::Status(value) => stronger_stands && value.basis == CalendarStatusBasis::ImportedAbsence,
-            Fact::Origin(_) => origin_stands,
-            _ => false,
-        });
-        let replaced = |claim: &&ClaimSeen| match &claim.fact {
-            Fact::Passport(value) => waiting.iter().any(|other| matches!(&other.fact, Fact::Passport(new) if new.system == value.system && new.uid == value.uid)),
-            // Seen again, an event an absence ended is live: a live revision ends an absence's cancel and no other.
-            Fact::Status(value) => cancel_waits || (revision_waits && value.basis == CalendarStatusBasis::ImportedAbsence),
-            // The old `reconcile` of `calendar/ingest/property_claims.rs`: a source's revision retracts only the
-            // claims that source holds. A fact another source admitted, or a person stated, stands beside it.
-            fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()) && own_set.contains(&claim.id),
-        };
-        let closed: BTreeSet<ClaimId> = event.claims.iter().filter(|claim| claim.believed).filter(replaced).map(|claim| claim.id).collect();
-        // The admitted row of this source names what stands of it after this approval: what it stated before and
-        // this approval did not close, and what is accepted now. Accepted with a text, the waiting text becomes the
-        // admitted one and the text of the revision before it is replaced.
-        let stands: Vec<ClaimId> = own_claims.iter().copied().filter(|claim| !closed.contains(claim)).chain(ids(&waiting)).collect();
-        // The row is put again by this act, so its large bytes are staged again by this act: the waiting text's when
-        // it becomes the admitted one, else the admitted text's own.
-        let admitted = if text_waits {
-            SourceTextRow { kept: staged_again(call, &waiting_key(event.id, &args.system), row.kept)?, ..row.clone() }
-        } else {
-            match own {
-                Some(own) => SourceTextRow { kept: staged_again(call, &text_key(event.id, &args.system), own.kept)?, ..own },
-                None => SourceTextRow { summary: String::new(), description: String::new(), kept: None, ..row.clone() },
-            }
-        };
-        // An accepted absence forgets the resource the system no longer holds: the event seen again is fetched.
-        let admitted = SourceTextRow { claims: stands, seen_as: admitted.seen_as.filter(|_| text_waits), ..admitted };
-        let (label, document, span) = if revision_waits { (row.summary.clone(), Some(row.description.clone()), (row.start_utc, row.end_utc)) } else { (event.body.label.clone(), None, event.span()) };
-        let new = NewEntity { origin: event_id(&event.place, event.uid()).0, place: event.place, label, fields: fields_of(event.uid(), event.revision().saturating_add(1), span), level: level::PRIVATE, document, source: Source::Imported, written_from: Vec::new() };
-        batch = batch.and(memory.put_entity(call.view, call.kind(&kinds::EVENT), &writer, new)?.1);
-        // The admitted row, written from the event this batch has just put again.
-        batch = put_text_row(call, text_key(event.id, &args.system), event.id, event.place, &admitted, batch)?;
-        for claim in &waiting {
-            batch = batch.and(memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)?);
-        }
-        for claim in closed.into_iter().chain(weak.iter().map(|claim| claim.id)) {
-            batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
-        }
-    }
-    // What Memory held back of a row the pack wrote as admitted: the answer is for exactly these claims. Accepted,
-    // Memory believes them; declined, they are closed. The row and the event's words stand as the import wrote them.
-    for (event, row) in &held_back {
-        let held = waiting_claims(event, row);
-        output.events += u32::from(!list.iter().any(|(listed, _)| listed.id == event.id));
-        output.claims += u32::try_from(held.len()).unwrap_or(u32::MAX);
-        for claim in held {
-            batch = batch.and(if args.accept { memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)? } else { memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim.id))? });
-        }
+        output.claims += u32::try_from(waiting_claims(event, row).len()).unwrap_or(u32::MAX);
+        batch = settle_one(call, &args.system, event, row, args.accept, batch)?;
     }
     done(&output, batch)
+}
+
+/// `calendar.pull.settle`: one try of the pack's own work for one account, enqueued by the act that landed a
+/// revision waiting under an import Setting that reads as set (a pull, the look-up of a push: [`settling`]). The
+/// Setting reads as set whoever set it, and Memory counts only the Owner's own set: so this try reads MEMORY'S OWN
+/// VERDICT on the claims each waiting revision of the account's system stated. Memory approved every one: the
+/// revision is settled as an approval settles it, with no act of a person (the owner's ruling: a connected and
+/// admitted calendar syncs with no OK for each event). Memory holds one as proposed: the revision stays waiting,
+/// and the review names it. A revision that says an event a person wrote is left to a person.
+pub(crate) fn settle_approved(call: &Call, input: &[u8]) -> Result<Answer, Refusal> {
+    let about: AccountRef = super::args(&WorkTry::read(input)?.bytes)?;
+    let mut batch = Batch::new();
+    if let Some((_, account)) = super::wire::account(call, about.account).ok().filter(|(stored, _)| stored.place == call.cx.place) {
+        for (event, row) in &review_of(call, &account.system) {
+            let approved = waiting_claims(event, row).iter().all(|claim| claim.approved_waits);
+            if approved && !(states_revision(event, row) && written_by_a_person(event)) {
+                batch = settle_one(call, &account.system, event, row, true, batch)?;
+            }
+        }
+    }
+    done(&(), batch)
+}
+
+/// `answer`, which also enqueues the one piece of the pack's own work that settles what this act landed waiting
+/// from `account` ([`settle_approved`]): one piece for each such act, tried at the next tick.
+pub(crate) fn settling(call: &Call, account: Id, answer: Answer) -> Answer {
+    let work = Id::of(crate::purposes::PULL_SETTLE_WORK, &[&account.to_stored(), &call.cx.act.to_stored()]);
+    answer.enqueuing(crate::verbs::PULL_SETTLE, &work.to_stored(), postcard::to_allocvec(&AccountRef { account }).expect("plain data"))
+}
+
+/// One waiting revision of `system` on its event, decided, in the act's batch. Accepted, the event moves: the
+/// claims the revision stated are believed (Memory approved them at their birth, or approves them here), the claims
+/// they replace are closed, the event's words are written from the waiting revision's text, and that text becomes
+/// the admitted one. Declined, those claims are closed and the waiting row is put again with no content
+/// ([`end_waiting`]: a state every machine takes, where a delete would let the declined text come back from another
+/// machine); the admitted revision keeps its text and the event stays as it set it. No claim, text or passport of
+/// another source is touched.
+fn settle_one(call: &Call, system: &str, event: &EventState, row: &SourceTextRow, accept: bool, batch: Batch) -> Result<Batch, Refusal> {
+    let (memory, writer) = (call.core.memory(), call.writer());
+    let waiting = waiting_claims(event, row);
+    let own = admitted_row(call, event.id, system);
+    // What this source's admitted revision stated and still stands: the one set of facts its approval replaces.
+    let own_claims: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone());
+    let own_set: BTreeSet<ClaimId> = own_claims.iter().copied().collect();
+    let mut batch = end_waiting(call, event.id, event.place, system, batch)?;
+    if !accept {
+        for claim in &waiting {
+            batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim.id))?);
+        }
+        return Ok(batch);
+    }
+    // A waiting revision says the event whole: what it replaces is every believed fact a write decides.
+    // Each imported revision states its passport as present; an absence states it as absent.
+    let revision_waits = states_revision(event, row);
+    // The passport of a push waits with the text the service holds: no word of the event moves with its
+    // approval, and that text becomes the admitted one of its system.
+    let text_waits = revision_waits || waiting.iter().any(|claim| matches!(&claim.fact, Fact::Passport(value) if value.present && value.outbound));
+    // A cancel said in the text replaces the status that stands. An absence replaces none: where a cancel of
+    // another basis was written since the import, the waiting absence is closed and that cancel stays.
+    let cancel_waits = waiting.iter().any(|claim| matches!(&claim.fact, Fact::Status(value) if value.basis == CalendarStatusBasis::ImportedCancel));
+    let stronger_stands = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(value) if value.status == CalendarStatus::Cancelled && value.basis != CalendarStatusBasis::ImportedAbsence));
+    // The event keeps one origin: a second waiting revision's origin claim is closed, not believed beside it.
+    let origin_stands = event.claims.iter().any(|claim| claim.believed && matches!(claim.fact, Fact::Origin(_)));
+    let (weak, waiting): (Vec<&ClaimSeen>, Vec<&ClaimSeen>) = waiting.into_iter().partition(|claim| match &claim.fact {
+        Fact::Status(value) => stronger_stands && value.basis == CalendarStatusBasis::ImportedAbsence,
+        Fact::Origin(_) => origin_stands,
+        _ => false,
+    });
+    let replaced = |claim: &&ClaimSeen| match &claim.fact {
+        Fact::Passport(value) => waiting.iter().any(|other| matches!(&other.fact, Fact::Passport(new) if new.system == value.system && new.uid == value.uid)),
+        // Seen again, an event an absence ended is live: a live revision ends an absence's cancel and no other.
+        Fact::Status(value) => cancel_waits || (revision_waits && value.basis == CalendarStatusBasis::ImportedAbsence),
+        // The old `reconcile` of `calendar/ingest/property_claims.rs`: a source's revision retracts only the
+        // claims that source holds. A fact another source admitted, or a person stated, stands beside it.
+        fact => revision_waits && SAID_WHOLE.contains(&fact.predicate()) && own_set.contains(&claim.id),
+    };
+    // Only a person's act closes what a person stated (Memory's rule): the pack's own work closes none of it.
+    let by_a_person = writer.writer.class == WriterClass::Human;
+    let closed: BTreeSet<ClaimId> = event.claims.iter().filter(|claim| claim.believed && (by_a_person || !claim.persons)).filter(replaced).map(|claim| claim.id).collect();
+    // The admitted row of this source names what stands of it after this approval: what it stated before and
+    // this approval did not close, and what is accepted now. Accepted with a text, the waiting text becomes the
+    // admitted one and the text of the revision before it is replaced.
+    let stands: Vec<ClaimId> = own_claims.iter().copied().filter(|claim| !closed.contains(claim)).chain(ids(&waiting)).collect();
+    // The row is put again by this act, so its large bytes are staged again by this act: the waiting text's when
+    // it becomes the admitted one, else the admitted text's own.
+    let admitted = if text_waits {
+        SourceTextRow { kept: staged_again(call, &waiting_key(event.id, system), row.kept)?, ..row.clone() }
+    } else {
+        match own {
+            Some(own) => SourceTextRow { kept: staged_again(call, &text_key(event.id, system), own.kept)?, ..own },
+            None => SourceTextRow { summary: String::new(), description: String::new(), kept: None, ..row.clone() },
+        }
+    };
+    // An accepted absence forgets the resource the system no longer holds: the event seen again is fetched.
+    let admitted = SourceTextRow { claims: stands, seen_as: admitted.seen_as.filter(|_| text_waits), ..admitted };
+    let (label, document, span) = if revision_waits { (row.summary.clone(), Some(row.description.clone()), (row.start_utc, row.end_utc)) } else { (event.body.label.clone(), None, event.span()) };
+    let new = NewEntity { origin: event_id(&event.place, event.uid()).0, place: event.place, label, fields: fields_of(event.uid(), event.revision().saturating_add(1), span), level: level::PRIVATE, document, source: Source::Imported, written_from: Vec::new() };
+    batch = batch.and(memory.put_entity(call.view, call.kind(&kinds::EVENT), &writer, new)?.1);
+    // The admitted row, written from the event this batch has just put again.
+    batch = put_text_row(call, text_key(event.id, system), event.id, event.place, &admitted, batch)?;
+    // A claim Memory approved at its birth needs no approval; one it holds as proposed is approved here.
+    for claim in waiting.iter().filter(|claim| !claim.approved_waits) {
+        batch = batch.and(memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)?);
+    }
+    for claim in closed.into_iter().chain(weak.iter().map(|claim| claim.id)) {
+        batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
+    }
+    Ok(batch)
 }
 
 #[cfg(test)]

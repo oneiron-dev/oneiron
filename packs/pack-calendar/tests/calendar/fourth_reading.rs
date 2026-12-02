@@ -30,21 +30,21 @@ fn an_unchanged_event_seen_at_another_resource_is_known_there_no_claim_is_rewrit
     admit(&mut vault, account);
     let text = resource(RENAMED_UID, "the weekly review", "20260312T090000Z", "20260312T100000Z");
     synced_holds_as(&mut vault, &[("a", "1", text.clone())]);
-    assert_eq!(pull(&mut vault, account).import.landed, 1);
+    assert_eq!(pull_settled(&mut vault, account).import.landed, 1);
     let event = event_of(RENAMED_UID);
     let claims = claim_rows(&mut vault);
     // The rename: A is gone, B holds the same text.
     synced_holds_as(&mut vault, &[("b", "2", text)]);
-    let renamed = pull(&mut vault, account);
+    let renamed = pull_settled(&mut vault, account);
     assert_eq!((renamed.fetched, renamed.import.unchanged, renamed.import.updated, renamed.import.cancelled), (1, 1, 0, 0), "{renamed:?}");
     assert_eq!(read(&mut vault, event).status, StatusSaid::Confirmed, "the event stands: its text is carried at another resource");
     assert_eq!(claim_rows(&mut vault), claims, "no claim of the event is rewritten");
     // The listing names B at the revision the vault now holds it at: it is not fetched again.
-    let quiet = pull(&mut vault, account);
+    let quiet = pull_settled(&mut vault, account);
     assert_eq!((quiet.fetched, quiet.import.cancelled), (0, 0), "{quiet:?}");
     // B disappears: the event is ended.
     synced_holds_as(&mut vault, &[]);
-    let gone = pull(&mut vault, account);
+    let gone = pull_settled(&mut vault, account);
     assert_eq!(gone.import.cancelled, 1, "the tombstone of the resource the event moved to ends it: {gone:?}");
     assert_eq!(read(&mut vault, event).status, StatusSaid::Cancelled);
 }
@@ -72,12 +72,12 @@ fn a_detached_occurrence_that_vanished_from_its_source_no_longer_masks_its_maste
     let starts = |vault: &mut Vault| occurrences(vault, "UTC").items.iter().map(|item| item.start.utc).collect::<Vec<_>>();
     let busy_starts = |vault: &mut Vault| busy(vault, "UTC").spans.iter().map(|span| span.start.utc).collect::<Vec<_>>();
     synced_holds_as(&mut vault, &[("series", "1", series_with(&format!("{MOVED}{DROPPED}")))]);
-    let landed = pull(&mut vault, account);
+    let landed = pull_settled(&mut vault, account);
     assert_eq!((landed.import.landed, landed.import.refused), (3, 0), "the series and its two detached instances: {landed:?}");
     assert_eq!(starts(&mut vault), vec![first, moved_to, first + 3 * week, first + 4 * week], "9 March is moved and 16 March is cancelled");
     // The source no longer carries the moved instance; it still carries the cancelled one.
     synced_holds_as(&mut vault, &[("series", "2", series_with(DROPPED))]);
-    let after = pull(&mut vault, account);
+    let after = pull_settled(&mut vault, account);
     assert_eq!(after.import.cancelled, 1, "the vanished instance is ended by its absence: {after:?}");
     let expected = vec![first, first + week, first + 3 * week, first + 4 * week];
     assert_eq!(starts(&mut vault), expected, "the master's own occurrence of 9 March is visible again, and 16 March stays cancelled");
@@ -212,8 +212,8 @@ fn a_declined_revision_leaves_neither_its_text_nor_its_bytes_on_a_second_machine
 /// member sets the import Setting at the account's row under a Grant of the Owner's that names the key: the pack
 /// reads the Setting as set, but Memory counts only the Owner's own set and holds what the pull states as
 /// PROPOSED. The review names every such event, so nothing waits unseen, and the Owner's settle accepts its claims.
-/// NOT DONE (CAL-N6): inside the pull's own act the pack cannot read that verdict, so the event's words are
-/// written there on the Setting's value.
+/// Inside the pull's own act the pack cannot read that verdict (need CAL-N6), so the revision lands waiting and the
+/// pack's own work at the next tick settles nothing Memory did not approve.
 #[test]
 fn the_review_names_an_event_whose_claims_memory_holds_as_proposed_also_when_the_packs_own_row_says_admitted_and_the_owners_settle_accepts_them() {
     use core_gate::CallAnswer;
@@ -235,7 +235,8 @@ fn the_review_names_an_event_whose_claims_memory_holds_as_proposed_also_when_the
     }
     far_holds(&mut vault, false, &["delegated-0001@example.com"]);
     let pulled = pull(&mut vault, account);
-    assert_eq!((pulled.import.landed, pulled.import.proposed), (1, 0), "the pack read the Setting as set and wrote its row as admitted: {pulled:?}");
+    assert_eq!((pulled.import.landed, pulled.import.proposed), (1, 1), "the Setting reads as set, and the revision lands waiting all the same: {pulled:?}");
+    vault.ticks(8);
     let event = event_of("delegated-0001@example.com");
     assert!(read(&mut vault, event).proposed, "Memory holds the claims as proposed: only the Owner's own set admits");
     let waits: ReviewList = owner(&mut vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() });
