@@ -847,7 +847,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
         let wait = judge::does_it_wait_paying(read, &facts, &judged.power, answer.as_ref(), None)?;
         // Ruling R1: the Owner's yes to an act further out on this chain covers this act for the same request.
-        let covered = matches!(wait, Waits::Ask { .. }) && f.from_outer.cover.as_ref().is_some_and(|cover| cover.covers(&facts, &judged, &f.origin));
+        let covered = matches!(wait, Waits::Ask { .. }) && f.from_outer.cover.as_ref().is_some_and(|cover| cover.covers(&facts, &judged, &f.origin, &read.snapshot));
         f.from_outer.covered.set(covered);
         let wait = if covered { Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() }) } else { wait };
         let beyond = facts.act.reaches.iter().any(|n| !judged.verb.effects.contains(n));
