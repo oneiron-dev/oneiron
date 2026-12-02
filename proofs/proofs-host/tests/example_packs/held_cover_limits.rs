@@ -1,8 +1,8 @@
 //! What ONE yes to a held act does NOT cover below it (ruling R1 of the Gate's chain, as the chief ruled it on the
 //! second reading of HELD ACTS IN DEPTH), through the base host in a rooted vault with the packs of
-//! [`super::model_hub`]: a fill bound to a row the ask did not carry, a row edited between the ask and the yes, and
-//! an act reached through a verb of another pack that went with no ask. Each asks again, and nothing is served
-//! before its own yes.
+//! [`super::model_hub`]: a row edited between the ask and the yes, an act reached through a verb of another pack
+//! that went with no ask, and money held under the yes beyond the ask's amount. Each asks again, and nothing is
+//! served before its own yes. A fill bound to a row as it stood at the ask goes under the yes.
 
 use super::home;
 use super::model_hub::{Ask, Reply, asker, hub, serving};
@@ -41,19 +41,16 @@ fn draft_and_send(vault: &mut Vault, bea: &LetIn, text: &str) {
     assert_eq!(vault.open_asks().len(), 1, "one ask: the send");
 }
 
-/// R1, "the same bound row and revision": the held send carried no row (its input names none), and its body fills
-/// the port BOUND to the draft's row (`BoundEnvelope::of_row`). The yes does not cover a bound row the ask did not
-/// carry: the fill asks again, and the request is served once, after its own yes.
+/// R1, "the same bound row and revision", with a row bound under the cover: the held send carried no row (its input
+/// names none), and its body fills the port BOUND to the draft's row (`BoundEnvelope::of_row`) as it stood at the
+/// ask (no commit put it between the ask and the yes). The fill goes under the yes: one ask, one request served.
 #[test]
-fn a_fill_bound_to_a_row_the_held_ask_did_not_carry_asks_again_after_the_yes() {
+fn a_fill_bound_to_a_row_as_it_stood_at_the_ask_goes_under_the_yes_and_is_served_once() {
     let (mut vault, bea) = vault();
     draft_and_send(&mut vault, &bea, "a gannet");
     vault.confirm_the_one_open_ask();
-    assert_eq!(vault.open_asks().len(), 1, "the bound fill asks again");
-    assert_eq!(served(&mut vault), 0, "nothing served under the first yes");
-    vault.confirm_the_one_open_ask();
-    assert!(vault.open_asks().is_empty(), "no third ask");
-    assert_eq!(served(&mut vault), 1, "one request served, after its own yes");
+    assert!(vault.open_asks().is_empty(), "no second ask for the bound fill");
+    assert_eq!(served(&mut vault), 1, "one request served for one yes");
 }
 
 /// The door of the reading's HIGH: the draft is EDITED between the ask and the yes. The send's body then binds its
