@@ -515,7 +515,7 @@ fn archive(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 
 fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&restore_decl(), cx, input)?;
-    // c-gate-13c's reading, MED 11: a row a pack archived is that pack's to restore, as to archive.
+    // A row a pack archived is that pack's to restore, as to archive.
     not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &RESTORE)?;
     let batch = core_memory::restore(view, &key)?;
     Ok(answer(&key, batch))
@@ -523,7 +523,7 @@ fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 
 /// The delete of one row with what the kinds in force declare as going with it (`KindDecl::erased_with`; need
 /// G85), every row it reaches judged before the batch is answered ([`judge_reach`]).
-/// A claim of a pack's kind that goes with the row is that pack's to take out (c-gate-13c's reading, MED 14): the
+/// A claim of a pack's kind that goes with the row is that pack's to take out: the
 /// whole delete is refused ([`not_a_packs_claim_kind`]); an erase is not judged so.
 fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name) -> Result<CoreAnswer, Refusal> {
     let (statement, batch) = core_memory::delete_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;

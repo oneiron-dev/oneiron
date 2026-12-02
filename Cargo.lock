@@ -2938,6 +2938,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-artifacts"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "similar",
+]
+
+[[package]]
+name = "pack-browser-automation"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-vault-views",
+ "pack-web-access",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
@@ -3621,6 +3657,25 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-personal-asr"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-gpu-jobs",
+ "pack-model-routing",
  "postcard",
  "proofs-host",
  "proptest",

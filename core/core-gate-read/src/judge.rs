@@ -1512,11 +1512,26 @@ impl Judged {
     /// The narrowed view the body reads through, over `read` (the newest snapshot): narrowed to
     /// every holder on the way, and to the audience when the verb shows to others.
     pub fn view(&self, read: &ReadState) -> NarrowedView {
+        self.view_of(read, self.body_of(), &self.audience.readers)
+    }
+
+    /// The view of the act's CALLER over `read`: the view the body of `by_pack`, the pack whose body made the call,
+    /// read in its own act: narrowed to every holder on the way (`readers`), with no audience: neither this verb's own
+    /// nor an outer act's. With no such pack, the act's own view. It can NOT give a row the calling pack's body
+    /// is not given, whatever the called verb's own body may read.
+    pub fn callers_view(&self, read: &ReadState, by_pack: Option<&Name>) -> NarrowedView {
+        match by_pack {
+            Some(pack) => self.view_of(read, BodyOf::Pack(pack.clone()), &[]),
+            None => self.view(read),
+        }
+    }
+
+    fn view_of(&self, read: &ReadState, body: BodyOf, audience: &[Reader]) -> NarrowedView {
         let mut readers = self.readers.iter().cloned();
         let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(self.actor.holder().id, self.times.authority)));
         let mut others: Vec<Reader> = readers.collect();
-        others.extend(self.audience.readers.iter().cloned());
-        NarrowedView::new(read, self.body_of(), caller, others).written_by(self.writer(read))
+        others.extend(audience.iter().cloned());
+        NarrowedView::new(read, body, caller, others).written_by(self.writer(read))
     }
 
     /// Who writes in this act, as Memory's content trust reads it (persona's need W1): the proved actor's id (the id
