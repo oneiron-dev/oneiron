@@ -5,9 +5,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A pack names `core-pack-api` and nothing else of the core. This first part holds the pure rules ported ahead of
-# the pack's declaration and body (values in, values out); the spine adds the declaration, the body and the tests
-# through a real vault.
+# A pack names `core-pack-api` and nothing else of the core: the declaration, the body's contract and the values
+# they are made of. The Gate is reached only at run time, through the contract.
 
 [package.metadata.order]
 layer = "pack"
@@ -25,9 +24,6 @@ similar = { version = "2.7.0", default-features = false }
 core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-grant = { workspace = true }
-core-memory = { workspace = true }
-core-setting = { workspace = true }
-core-store = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

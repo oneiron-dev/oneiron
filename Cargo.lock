@@ -2703,11 +2703,8 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
- "core-memory",
  "core-pack",
  "core-pack-api",
- "core-setting",
- "core-store",
  "core-vault",
  "postcard",
  "proofs-host",
