@@ -7,6 +7,8 @@ use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, VerbDecl, Version};
 use pack_e_sign::port;
 use pack_e_sign::seal_port::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// What the appended part of a stand-in seal begins with.
 pub const SEAL_MARK: &[u8] = b"\n%stand-in seal over ";
@@ -24,11 +26,43 @@ pub enum Mode {
     /// `Unable::Retryable` with the code `seal.organ_not_here`, and `inspect` (a form with no `Unable`) is refused
     /// with the filler's own word.
     OrganNotHere,
+    /// The sealer says it sealed and verified; the port's verify says `Passed` with the flag `self_verify_ok` false.
+    SecondFlagFalse,
+    /// The "sealed" bytes are the frozen bytes, unchanged, and every report passes.
+    BytesUnchanged,
+    /// The first seal asked is answered `Unable::Unavailable`; every later one seals.
+    FailsOnce,
+    /// The organ seals, and is gone for the first report asked after it: the try ends between the filler's answer
+    /// and the commit.
+    GoneAfterTheFirstSeal,
+    /// The seal asked as the n-th (from 1) is answered `Unable::Fatal`; every other one seals.
+    FatalOn(usize),
+    /// The first seal asked is answered `Unable::Retryable` with a wait of its own, in milliseconds; then it seals.
+    RetryAfter(u64),
+}
+
+/// What the filler was asked, counted on the filler's side: the seals, the reports, and each seal's operation id.
+#[derive(Clone, Default)]
+pub struct Calls {
+    pub seals: Arc<AtomicUsize>,
+    pub verifies: Arc<AtomicUsize>,
+    pub operations: Arc<Mutex<Vec<String>>>,
+}
+
+impl Calls {
+    pub fn seals(&self) -> usize {
+        self.seals.load(Ordering::SeqCst)
+    }
+
+    pub fn operations(&self) -> Vec<String> {
+        self.operations.lock().expect("no test panics while it holds the list").clone()
+    }
 }
 
 pub struct StandSealer {
     declaration: Declaration,
     mode: Mode,
+    pub calls: Calls,
 }
 
 fn name_under(pack: &str, last: &str) -> Name {
@@ -48,7 +82,7 @@ pub fn sealer(pack: &'static str, mode: Mode) -> (Declaration, StandSealer) {
     d.ports_filled = vec![port::SEAL];
     d.grant_asked.powers = [seal, verify, inspect].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable"), name_under(pack, "organ_not_here")];
-    (d.clone(), StandSealer { declaration: d, mode })
+    (d.clone(), StandSealer { declaration: d, mode, calls: Calls::default() })
 }
 
 fn verdict(passed: bool, achieved: SealProfile) -> Verdict {
@@ -74,10 +108,16 @@ impl CompiledBody for StandSealer {
         let not_here = || Unable::Retryable { stage: "seal".to_string(), code: "seal.organ_not_here".to_string(), retry_after_ms: None };
         let output = if name == &name_under(&pack, "seal") {
             let asked: SealRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let nth = self.calls.seals.fetch_add(1, Ordering::SeqCst) + 1;
+            self.calls.operations.lock().expect("no test panics while it holds the list").push(asked.operation.to_hex());
             let answer = match self.mode {
                 Mode::Unavailable => SealAnswer::Unable(Unable::Unavailable { retry_after_ms: None }),
                 Mode::OrganNotHere => SealAnswer::Unable(not_here()),
-                Mode::Seals => {
+                Mode::FailsOnce if nth == 1 => SealAnswer::Unable(Unable::Unavailable { retry_after_ms: None }),
+                Mode::FatalOn(n) if nth == n => SealAnswer::Unable(Unable::Fatal { stage: "seal".to_string(), code: "stand-sealer.will_not_seal".to_string() }),
+                Mode::RetryAfter(ms) if nth == 1 => SealAnswer::Unable(Unable::Retryable { stage: "seal".to_string(), code: "stand-sealer.busy".to_string(), retry_after_ms: Some(ms) }),
+                Mode::BytesUnchanged => SealAnswer::Sealed(Sealed { bytes: asked.original.clone(), requested: asked.profile, achieved: asked.profile, degraded: Vec::new(), self_verify: verdict(true, asked.profile) }),
+                _ => {
                     let mut bytes = asked.original.clone();
                     bytes.extend_from_slice(SEAL_MARK);
                     let images = asked.fields.iter().filter(|field| matches!(&field.value, SealValue::SignaturePng(png) if png.starts_with(b"\x89PNG"))).count();
@@ -98,8 +138,15 @@ impl CompiledBody for StandSealer {
             postcard::to_allocvec(&inspected).expect("plain data")
         } else {
             let asked: VerifyRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+            let nth = self.calls.verifies.fetch_add(1, Ordering::SeqCst) + 1;
             let sealed = asked.pdf.windows(SEAL_MARK.len()).any(|window| window == SEAL_MARK);
-            postcard::to_allocvec(&VerifyAnswer::Verified(verdict(sealed, SealProfile::BaselineB))).expect("plain data")
+            let answer = match self.mode {
+                Mode::GoneAfterTheFirstSeal if nth == 1 => VerifyAnswer::Unable(Unable::Unavailable { retry_after_ms: None }),
+                Mode::SecondFlagFalse => VerifyAnswer::Verified(Verdict { self_verify_ok: false, ..verdict(true, SealProfile::BaselineB) }),
+                Mode::BytesUnchanged => VerifyAnswer::Verified(verdict(true, SealProfile::BaselineB)),
+                _ => VerifyAnswer::Verified(verdict(sealed, SealProfile::BaselineB)),
+            };
+            postcard::to_allocvec(&answer).expect("plain data")
         };
         Ok(Answer { output, ..Answer::default() })
     }

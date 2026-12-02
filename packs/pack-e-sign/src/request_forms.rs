@@ -333,6 +333,11 @@ pub enum EsignEvent {
         owner: String,
         authority: String,
     },
+    /// The filler said the seal will not be made with these bytes and this request: its own code, kept as its
+    /// word. The seal waits for the Owner's `esign.reseal`; a reseal that failed is no longer pending.
+    SealFailed {
+        code: String,
+    },
 }
 
 impl EsignEvent {
@@ -356,6 +361,7 @@ impl EsignEvent {
             } => "completed",
             Self::Sealed { rejected: true, .. } => "rejected",
             Self::ResealRequested { .. } => "reseal_requested",
+            Self::SealFailed { .. } => "seal_failed",
         }
     }
 

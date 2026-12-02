@@ -3105,6 +3105,7 @@ dependencies = [
  "encoding_rs",
  "image",
  "lopdf",
+ "pack-document-seal",
  "postcard",
  "proofs-host",
  "proptest",

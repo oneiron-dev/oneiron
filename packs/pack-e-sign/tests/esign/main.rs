@@ -4,6 +4,7 @@
 
 mod ceremony;
 mod event_records;
+mod seal_work;
 mod stand_sealer;
 
 use core_gate::types::CallAnswer;
@@ -19,7 +20,7 @@ use pack_e_sign::request_forms::*;
 use pack_e_sign::seal_port::{SealVerdict, VerifyAnswer};
 use pack_e_sign::{declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, LetIn, Vault, done, refused};
-use stand_sealer::{Mode, PAGE_BREAK, SEAL_MARK, sealer};
+use stand_sealer::{Calls, Mode, PAGE_BREAK, SEAL_MARK, sealer};
 
 const TEST: Purpose = Purpose::new("esign.real_vault_test");
 /// The title of every test request: looked for in every stored row before and after an erase.
@@ -58,6 +59,19 @@ fn installed(build: Build, declarations: &[core_pack_api::Declaration]) -> Vault
         vault.install(declaration);
     }
     vault
+}
+
+/// The name of the one filler of [`vault_sealed_by`].
+const UNDER_TEST: &str = "stand-sealer-under-test";
+
+/// A rooted vault with the pack and ONE test filler that answers as `mode` says, named in the Setting; and what
+/// that filler was asked, counted on its side.
+fn vault_sealed_by(mode: Mode) -> (Vault, Calls) {
+    let (filler, body) = sealer(UNDER_TEST, mode);
+    let calls = body.calls.clone();
+    let mut vault = installed(Build::default().with_pack(declaration(), pack_e_sign::body()).with_pack(filler.clone(), body), &[declaration(), filler]);
+    name_the_sealer(&mut vault, UNDER_TEST);
+    (vault, calls)
 }
 
 /// A rooted vault with the pack and the test fillers.
@@ -163,15 +177,22 @@ fn words_of(shown: &RequestShown) -> Vec<&'static str> {
 
 #[test]
 fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_are_one_commit_with_no_ask() {
-    let mut vault = vault();
-    name_the_sealer(&mut vault, GOOD);
-    let mia = vault.let_in("Mia", Some(home()));
+    let (mut vault, calls) = vault_sealed_by(Mode::Seals);
+    let mia = vault.let_in("signer-a", Some(home()));
     let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
     let signed = signs(&mut vault, &mia, request, "mia");
     assert_eq!((signed.step, signed.state.status), (Step::AwaitingSeal, Status::AwaitingSeal), "the seal is owed, not written inline");
     assert!(shown(&mut vault, request).sealed.is_empty());
     let ticked = vault.ticks(4);
-    assert_eq!(ticked.iter().filter(|receipt| receipt.word == Some(Name::new("esign.completed"))).count(), 1, "the seal's own act ends in completed, once: {ticked:?}");
+    // ONE act wrote all three: its receipt names the sealed copy's row, the event's record with its place in the
+    // chain, and the request's row with the newer status. One receipt is one commit.
+    let [completed] = ticked.iter().filter(|receipt| receipt.word == Some(Name::new("esign.completed"))).collect::<Vec<_>>()[..] else { panic!("the seal's own act ends in completed, once: {ticked:?}") };
+    let wrote: std::collections::BTreeSet<&str> = completed.changed.iter().map(|key| key.table.as_str()).collect();
+    for table in ["esign.sealed", "memory.record", "esign.event_ref", "esign.request"] {
+        assert!(wrote.contains(table), "the one commit of the seal wrote a row of {table}: {wrote:?}");
+    }
+    assert!(completed.changed.contains(&RowKey::by_id(kinds::REQUEST, request)));
+    assert_eq!(calls.seals(), 1, "the filler was asked for one seal");
     assert!(vault.open_asks().is_empty(), "the seal asks nobody");
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Completed);
@@ -188,23 +209,24 @@ fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_a
 
 #[test]
 fn with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_the_work_is_tried_again() {
-    let mut vault = vault();
-    name_the_sealer(&mut vault, DOWN);
-    let mia = vault.let_in("Mia", Some(home()));
+    let (mut vault, calls) = vault_sealed_by(Mode::FailsOnce);
+    let mia = vault.let_in("signer-a", Some(home()));
     let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
     signs(&mut vault, &mia, request, "mia");
     vault.ticks_and_refusals(3);
     let waiting = shown(&mut vault, request);
     assert_eq!(waiting.state.status, Status::AwaitingSeal, "a sealer that cannot work completes nothing");
     assert!(waiting.sealed.is_empty());
-    // The Owner names a sealer that works: the same owed work is tried again and seals once.
-    name_the_sealer(&mut vault, GOOD);
+    assert_eq!(calls.seals(), 1, "the filler was asked once, and could not");
+    // The SAME filler is asked again after the wait, by the same owed work, and seals once.
     vault.tick_after(20_000);
     vault.ticks_and_refusals(3);
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Completed);
     assert_eq!(after.sealed.len(), 1);
     assert_eq!(words_of(&after).iter().filter(|word| **word == "completed").count(), 1);
+    assert_eq!(calls.seals(), 2, "one failed try and one that sealed");
+    assert_eq!(calls.operations()[0], calls.operations()[1], "the try after the failure asks for the same seal");
 }
 
 #[test]
@@ -287,8 +309,7 @@ fn at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal
 
 #[test]
 fn esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs() {
-    let mut vault = vault();
-    name_the_sealer(&mut vault, GOOD);
+    let (mut vault, calls) = vault_sealed_by(Mode::Seals);
     let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
     let request = sent(&mut vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
     signs(&mut vault, &mia, request, "mia");
@@ -302,13 +323,13 @@ fn esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs() {
     assert_eq!(after.state.status, Status::Voided);
     assert!(!words_of(&after).contains(&"completed") && words_of(&after).iter().filter(|word| **word == "reviewed").count() == 1, "only the review before the void stands: {:?}", words_of(&after));
     assert!(after.sealed.is_empty(), "no seal runs for a voided request");
+    assert_eq!(calls.seals(), 0, "the filler was asked for no seal");
 }
 
 #[test]
 fn after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once() {
-    let mut vault = vault();
-    name_the_sealer(&mut vault, GOOD);
-    let mia = vault.let_in("Mia", Some(home()));
+    let (mut vault, calls) = vault_sealed_by(Mode::Seals);
+    let mia = vault.let_in("signer-a", Some(home()));
     let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
     signs(&mut vault, &mia, request, "mia");
     vault.close();
@@ -320,6 +341,7 @@ fn after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Completed);
     assert_eq!(words_of(&after).iter().filter(|word| **word == "completed").count(), 1, "sealed once");
+    assert_eq!(calls.seals(), 1, "the filler was asked for one seal, before and after the reopen");
     assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SEALED).count(), 1, "one sealed copy is stored");
 }
 

@@ -27,6 +27,8 @@ pub struct EsignState {
     pub rejection: Option<String>,
     pub sealed_sha256: Vec<[u8; 32]>,
     pub reseal_pending: bool,
+    /// The filler's code for a seal it said will not be made; until the Owner asks for the seal again.
+    pub seal_failed: Option<String>,
     sent_at: Option<u64>,
     /// Reminders sent to each recipient: their rungs are 0 to the count less one, in order.
     reminders_sent: BTreeMap<String, u32>,
@@ -82,6 +84,7 @@ impl EsignState {
             rejection: None,
             sealed_sha256: vec![],
             reseal_pending: false,
+            seal_failed: None,
             sent_at: None,
             reminders_sent: BTreeMap::new(),
             reminder_at: BTreeMap::new(),
@@ -140,7 +143,7 @@ impl EsignState {
     /// One target at the first overdue recipient who still acts; an outcome already waiting for its seal wins.
     pub fn expiry_target(&self, now: u64) -> ExpiryTarget {
         if !matches!(self.status, DocumentStatus::Draft | DocumentStatus::Pending)
-            || self.ready_to_seal()
+            || self.seal_owed()
         {
             return None;
         }
@@ -156,7 +159,14 @@ impl EsignState {
         (now >= self.document.expires_at).then_some(None)
     }
 
+    /// A seal is owed and no filler said it will not be made: the seal work may try.
     pub fn ready_to_seal(&self) -> bool {
+        self.seal_owed() && self.seal_failed.is_none()
+    }
+
+    /// The outcome is in (every needed answer, or a decline), or a reseal was asked: a seal is owed. Such a
+    /// request no longer expires, whether or not a filler can make the seal.
+    pub fn seal_owed(&self) -> bool {
         // FIX 9607: a request with only copies and viewers is sealable; no signer is invented.
         self.document.kind == DocumentKind::Document
             && ((self.status == DocumentStatus::Pending
@@ -499,19 +509,28 @@ impl EsignState {
                 self.sealed_sha256 = item_sha256.clone();
                 self.reseal_pending = false;
             }
+            EsignEvent::SealFailed { code } => {
+                if !self.ready_to_seal() || code.is_empty() || code.len() > TEXT_BYTES_AT_MOST {
+                    return Err(Refused("seal failure is not justified"));
+                }
+                self.seal_failed = Some(code.clone());
+                self.reseal_pending = false;
+            }
             EsignEvent::ResealRequested { owner, authority } => {
                 canonical_reference(owner)?;
                 if authority.is_empty()
                     || authority.len() > TEXT_BYTES_AT_MOST
-                    || !matches!(
+                    || !(matches!(
                         self.status,
                         DocumentStatus::Completed | DocumentStatus::Rejected
-                    )
+                    ) || self.seal_failed.is_some())
                 {
                     return Err(Refused(
                         "reseal needs owner authorization and a sealed outcome",
                     ));
                 }
+                // A seal the filler refused is asked again: the failure no longer stands in its way.
+                self.seal_failed = None;
                 self.reseal_pending = true;
             }
         }

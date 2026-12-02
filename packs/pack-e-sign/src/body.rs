@@ -154,6 +154,7 @@ pub fn coherent(sealed: &Sealed, checked: &Verdict, profile: SealProfile) -> boo
 fn status_of(state: &EsignState) -> Status {
     match state.status {
         DocumentStatus::Draft => Status::Draft,
+        DocumentStatus::Pending if state.seal_failed.is_some() => Status::SealFailed,
         DocumentStatus::Pending if state.ready_to_seal() => Status::AwaitingSeal,
         DocumentStatus::Pending => Status::Pending,
         DocumentStatus::Completed => Status::Completed,
@@ -276,7 +277,7 @@ impl Loaded {
         let state = &self.state;
         let windows = state.document.recipients.iter().filter(|known| known.role.acts()).filter_map(|known| state.recipients.get(&known.id)).filter(|progress| progress.signing != SigningStatus::Completed).map(|progress| progress.expires_at);
         let due = Moment(windows.chain([state.document.expires_at]).min().unwrap_or(0).saturating_mul(1_000));
-        let (key, waits, wrote) = (self.request_key(), state.status == DocumentStatus::Pending && !state.ready_to_seal(), self.events.len() > self.read_events);
+        let (key, waits, wrote) = (self.request_key(), state.status == DocumentStatus::Pending && !state.seal_owed(), self.events.len() > self.read_events);
         let answer = self.done(batch)?;
         // A step that wrote no event moved no window and ended nothing: the deadline armed before it stands.
         Ok(if !wrote { answer } else if waits { answer.arming(verbs::EXPIRE, key, due) } else { answer.disarming(verbs::EXPIRE, key) })
@@ -595,9 +596,10 @@ impl EsignBody {
     fn seal_step(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
         let handed = WorkTry::read(input)?;
         let id = handed.key.get(..33).and_then(Id::from_stored).ok_or_else(|| unreadable("the key of the seal work"))?;
-        let again = || {
-            let after_ms = cx.settings.get(&keys::SEAL_RETRY_MS).and_then(|value| value.as_int()).unwrap_or(SEAL_RETRY_MS).max(1) as u64;
-            Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }))
+        // The next try: after the wait the filler named, where it named one; else after the vault's own.
+        let again = |fillers_wait: Option<u64>| {
+            let own = cx.settings.get(&keys::SEAL_RETRY_MS).and_then(|value| value.as_int()).unwrap_or(SEAL_RETRY_MS).max(1) as u64;
+            Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: fillers_wait.unwrap_or(own).max(1), left: Vec::new() }))
         };
         // A request that is gone (erased, discarded) or no longer owes a seal (voided, sealed) ends the work; a
         // request that does not read (a chain that no longer checks) refuses the try, and is seen.
@@ -610,7 +612,7 @@ impl EsignBody {
         if !request.state.ready_to_seal() {
             return Ok(Answer::default());
         }
-        let Some(filler) = self.sealer(cx) else { return again() };
+        let Some(filler) = self.sealer(cx) else { return again(None) };
         let profile = match cx.settings.get(&keys::SEAL_PROFILE).and_then(|value| value.as_int()).unwrap_or(0) {
             ..=0 => SealProfile::BaselineB,
             1 => SealProfile::BaselineT,
@@ -650,25 +652,35 @@ impl EsignBody {
             let sealed = match core.call_port(&to, &encode(&asked), None) {
                 PortAnswer::Answered(bytes) => match decode::<SealAnswer>(&bytes, "the sealer's answer") {
                     Ok(SealAnswer::Sealed(sealed)) => sealed,
-                    Ok(SealAnswer::Unable(Unable::Fatal { .. } | Unable::InputInvalid { .. })) => return Ok(Answer::default().then(NextMove::GiveUp { word: words::SEAL_NOT_MADE })),
-                    _ => return again(),
+                    // The filler will not make this seal: the request says so, with the filler's own code, in an
+                    // event of its chain, and the work ends. The Owner's `esign.reseal` asks again. What was
+                    // staged for the items before this one is not written.
+                    Ok(SealAnswer::Unable(Unable::Fatal { code, .. } | Unable::InputInvalid { code })) => {
+                        let code = if code.is_empty() { words::SEAL_NOT_MADE.as_str().to_string() } else { code };
+                        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::SealFailed { code }, Batch::new())?;
+                        return request.done_armed(batch);
+                    }
+                    Ok(SealAnswer::Unable(Unable::Retryable { retry_after_ms, .. } | Unable::Unavailable { retry_after_ms })) => return again(retry_after_ms),
+                    Err(_) => return again(None),
                 },
                 // No filler here, a filler that waits or refuses: the request stays as it is, and the work is tried again.
-                _ => return again(),
+                _ => return again(None),
             };
-            // "Completed" and "rejected" are written only with a sealed copy that verified and that begins with
-            // the frozen bytes, unchanged: the drawing appends.
+            // "Completed" and "rejected" are written only with a sealed copy that verified and that is a real new
+            // revision of the frozen bytes: they stand first, unchanged, and the seal is appended after them.
             let verified = sealed.self_verify.self_verify_ok && sealed.self_verify.verdict == SealVerdict::Passed;
-            if !verified || !sealed.bytes.starts_with(&asked.original) {
-                return again();
+            let new_revision = sealed.bytes.len() > asked.original.len() && sealed.bytes.starts_with(&asked.original);
+            if !verified || !new_revision {
+                return again(None);
             }
             // The sealer's own word never admits a seal alone: the port's verify reads the sealed bytes again, and
             // its report must agree with what the sealer said, field by field.
             let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler.clone());
             let checked = core.call_port(&to, &encode(&VerifyRequest { pdf: sealed.bytes.clone() }), None).answered().ok().and_then(|bytes| decode::<VerifyAnswer>(&bytes, "the sealer's answer").ok());
-            let Some(VerifyAnswer::Verified(checked)) = checked else { return again() };
-            if !coherent(&sealed, &checked, profile) {
-                return again();
+            let Some(VerifyAnswer::Verified(checked)) = checked else { return again(None) };
+            // BOTH flags (the old seal's rule): the sealer's own verification above, and the report's here.
+            if !checked.self_verify_ok || !coherent(&sealed, &checked, profile) {
+                return again(None);
             }
             let hash = core.stage_blob(&sealed.bytes)?;
             let row = SealedRow { item, event, hash: hash.0, len: sealed.bytes.len() as u64, achieved: sealed.achieved, rejected };
@@ -729,14 +741,30 @@ impl EsignBody {
             Some(event) => view.get(&sealed_key(request, item, event)).map(|row| (sealed_key(request, item, event), row)),
             None => view.scan(&kinds::SEALED, &sealed_prefix(request, item)).pop().map(|(key, row)| (RowKey::new(kinds::SEALED, key), row)),
         };
-        let (key, row) = found.ok_or_else(|| refusal(words::NO_SUCH_REQUEST, "the request holds no such sealed copy of that item"))?;
+        let Some((key, row)) = found else {
+            // The route is asked before the copy is said to be missing: with no filler here there is none to have.
+            self.route(cx, core)?;
+            return Err(refusal(words::NO_SUCH_REQUEST, "the request holds no such sealed copy of that item"));
+        };
         Ok((key, row.read_in_form().map_err(|_| unreadable("a sealed copy's row"))?))
+    }
+
+    /// The pack that fills the port here, or `esign.no_sealer_here`: the Setting names none, or the pack it names
+    /// is not installed, is off or does not fill the port. No call tells a body whether a pack fills a port, so
+    /// an empty report is asked of it and only the route's own refusal is read.
+    fn route(&self, cx: &ActContext, core: &dyn CoreCalls) -> Result<Name, Refusal> {
+        let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
+        let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler.clone());
+        match core.call_port(&to, &encode(&VerifyRequest { pdf: Vec::new() }), None).answered() {
+            Err(refused) if no_sealer(refused.clone()).word == words::NO_SEALER_HERE => Err(no_sealer(refused)),
+            _ => Ok(filler),
+        }
     }
 
     /// `esign.verify`: the report of the pack that fills the port, on the sealed copy as it is stored.
     fn verify(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRef) -> Result<Answer, Refusal> {
-        let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
         let (key, row) = self.sealed_row(cx, view, core, args.request, args.item, args.event)?;
+        let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
         let pdf = core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.len })?;
         let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler);
         let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(no_sealer)?;

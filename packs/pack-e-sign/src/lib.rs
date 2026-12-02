@@ -163,6 +163,7 @@ pub mod receipts {
         Name::new("esign.completed"),
         Name::new("esign.rejected"),
         Name::new("esign.reseal_requested"),
+        Name::new("esign.seal_failed"),
     ];
 
     /// The receipt word of an event's own word (`EsignEvent::receipt_word`), when the pack declares it.
@@ -199,7 +200,8 @@ pub mod words {
     pub const REVIEW_MISMATCH: Name = Name::new("esign.review_mismatch");
     /// The verb is the Owner's own direct act: a Grant that names it gives it to nobody else.
     pub const OWNERS_DIRECT_ACT: Name = Name::new("esign.owners_direct_act");
-    /// The sealer could not seal now; the seal work is tried again.
+    /// The sealer said the seal will not be made and named no code of its own: the code the event `seal_failed`
+    /// then holds.
     pub const SEAL_NOT_MADE: Name = Name::new("esign.seal_not_made");
     /// A ceiling in code on a count or a size the caller chose; the text says which.
     pub const CEILING: Name = Name::new("esign.ceiling");

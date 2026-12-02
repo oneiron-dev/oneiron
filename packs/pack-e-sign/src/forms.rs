@@ -43,6 +43,9 @@ pub enum Status {
     Rejected,
     Voided,
     Expired,
+    /// The seal is owed and the filler said it will not be made (the event `seal_failed` holds its code): the
+    /// Owner's `esign.reseal` asks again. Added last: the states before it keep their bytes.
+    SealFailed,
 }
 
 /// The frozen bytes of one item: a PDF as it is (the floor: it needs no template), or a template with its values,

@@ -90,7 +90,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // who may not read the request reads no item, no sealed copy and no report of it.
         under_read(VerbDecl::read(verbs::VERIFY, form::ITEM_REF, port::FORM_VERIFY_ANSWER).calling(port::SEAL, port::VERIFY)),
         under_read(VerbDecl::read(verbs::ITEM_READ, form::ITEM_RANGE, form::BYTES)),
-        under_read(VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES)),
+        // Where no sealed copy stands, the copy's read asks the route why: a filler named that does not fill the port.
+        under_read(VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES).calling(port::SEAL, port::VERIFY)),
         // A draft's fields are laid on pages the port's filler read: this pack decodes no PDF.
         write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
         write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),

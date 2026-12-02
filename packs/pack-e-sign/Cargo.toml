@@ -33,4 +33,6 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+# The real filler of the port this pack offers, for one door of the seal against it.
+pack-document-seal = { path = "../pack-document-seal" }
 proptest = { workspace = true }

@@ -165,13 +165,13 @@ const GOLDEN_SEAL_ANSWER: &str = "0005255044462b0100010100000000010001000000";
 
 #[test]
 fn every_event_the_body_writes_has_a_declared_receipt_word_and_none_is_an_error_word() {
-    for word in ["drafted", "sent", "viewed", "access_verified", "field_saved", "reviewed", "signed", "declined", "voided", "expired", "extended", "completed", "rejected", "reseal_requested"] {
+    for word in ["drafted", "sent", "viewed", "access_verified", "field_saved", "reviewed", "signed", "declined", "voided", "expired", "extended", "completed", "rejected", "reseal_requested", "seal_failed"] {
         let name = receipts::of(word).unwrap_or_else(|| panic!("{word} is a declared receipt word"));
         assert!(declaration().words.receipt_words.contains(&name) && !words::ALL.contains(&name));
     }
     // No reminder is written by this build: its word is not declared.
     assert_eq!(receipts::of("reminded"), None);
-    assert_eq!(receipts::ALL.len(), 14);
+    assert_eq!(receipts::ALL.len(), 15);
 }
 
 /// The old ledger's rule (`ledger.rs`, "event clock moved backwards"): an event earlier than the last one is refused
