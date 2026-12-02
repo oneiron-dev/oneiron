@@ -8,8 +8,8 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::{ActInput, Audience};
 use pack_model_routing::forms::CallKind;
-use pack_voice::forms::{CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, SessionsLive};
-use pack_voice::{keys, receipt_words, verbs, words};
+use pack_voice::forms::{CallRow, CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, SessionsLive};
+use pack_voice::{keys, kinds, receipt_words, verbs, words};
 use proofs_host::{Vault, refused};
 use std::collections::BTreeMap;
 
@@ -211,4 +211,26 @@ fn someone_who_joins_while_a_reply_plays_stops_it_and_the_receipt_ends_in_voice_
     assert_eq!((same.parts.len(), receipt.word), (0, None));
     let (next, _) = part(&mut vault, Some(same.state), 3_000, utterance(), &with_guest);
     assert!(matches!(next.parts.last(), Some(PartOut::ReplyRendered { .. })), "{:?}", next.parts.len());
+}
+
+// Reading line 1 (what a caller hands back is data, never truth), through the real Gate: a state is taken once,
+// at the place it was handed out at; the call's one row holds ids and a number and is deleted when the call ends.
+#[test]
+fn a_state_handed_in_a_second_time_or_at_another_place_is_refused_and_the_calls_one_row_holds_no_word_and_is_deleted_when_the_call_ends() {
+    let mut vault = vault();
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
+    let (next, _) = part(&mut vault, Some(started.state.clone()), 500, PartIn::Roster, &[]);
+    let replayed = SessionPart { state: Some(started.state), at_ms: 600, part: PartIn::Roster };
+    assert_eq!(refused(vault.owner_answer(verbs::SESSION, &replayed, home())).word, words::STATE_UNREADABLE, "an older state is not taken again");
+    let moved = SessionPart { state: Some(next.state.clone()), at_ms: 600, part: PartIn::Roster };
+    assert_eq!(refused(vault.owner_answer(verbs::SESSION, &moved, elsewhere())).word, words::STATE_UNREADABLE, "nor the current one at another place");
+    let rows: Vec<CallRow> = rows_in_form(&mut vault, &kinds::CALL);
+    assert_eq!(rows.iter().map(|row| row.sequence).collect::<Vec<_>>(), [2], "one row a call: the sequence of the state last handed out");
+    // A close and a reopen later the call goes on from the state its caller holds, and its end deletes the row.
+    let (ended, _) = part(&mut vault, Some(next.state.clone()), 700, PartIn::HangUp, &[]);
+    assert_eq!(ended.parts, [PartOut::Ended]);
+    assert!(vault.stored_rows().iter().all(|(key, _)| key.table != kinds::CALL), "the row of an ended call is deleted");
+    vault.reopen();
+    let late = SessionPart { state: Some(next.state), at_ms: 800, part: PartIn::Roster };
+    assert_eq!(refused(vault.owner_answer(verbs::SESSION, &late, home())).word, words::CALL_ENDED);
 }

@@ -1,5 +1,6 @@
-//! The compiled body: three verbs. It writes no row and keeps nothing between two acts; everything it starts is a
-//! nested call of another pack's verb, judged by the Gate as an act of its own.
+//! The compiled body: three verbs. Between two acts it keeps one small row for each live call (ids, a number and a
+//! digest: no word, no sound); everything it starts is a nested call of another pack's verb, judged by the Gate as
+//! an act of its own.
 
 mod say;
 mod session;
@@ -37,11 +38,11 @@ impl CompiledBody for VoiceBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.decl.verbs.iter().find(|v| &v.name == name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("{PACK} has no entry {name}")))?;
         // The frame is read as the verb's declaration says: the audience of a part of a call is the frame's.
         let frame = core_pack_api::read_input(verb, &cx.place, input)?;
-        let at = At { cx, core };
+        let at = At { cx, view, core };
         if name == &verbs::SAY {
             at.say(args(name, &frame.args)?)
         } else if name == &verbs::SESSION {
@@ -90,6 +91,7 @@ fn done<T: Serialize>(output: &T) -> Answer {
 /// One act: its context and its calls of the core.
 struct At<'a> {
     cx: &'a ActContext,
+    view: &'a dyn View,
     core: &'a dyn CoreCalls,
 }
 

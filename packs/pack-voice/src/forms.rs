@@ -1,6 +1,7 @@
 //! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`) and
 //! the output bytes of each verb, postcard, fields in the order written, variants numbered in the order written.
-//! A field is only ever added at the end of a form. The core never reads them.
+//! A field is only ever added at the end of a form. The core never reads them. And the stored form of the pack's
+//! one row ([`CallRow`]).
 //!
 //! WHO CAN HEAR is not a field of these forms: it is the audience of the frame (`ActInput::audience`), which the
 //! Gate judges and narrows the act's view by. A part whose frame names another audience than the part before it
@@ -10,6 +11,7 @@ use core_pack_api::Audience;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -134,6 +136,23 @@ pub struct CallLive {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SessionsLive {
     pub calls: Vec<CallLive>,
+}
+
+/// The one row of a live call, in the stored form by name: which state the pack last handed out. No word and no
+/// sound. Keyed by the person whose call it is and the call's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallRow {
+    pub session: Id,
+    /// The sequence of the state last handed out: one more with every part that is done.
+    pub sequence: u64,
+    /// The digest of that state's bytes.
+    pub digest: Id,
+}
+
+/// The key of a call's row: the stored id of the person whose call it is, then `/call/` and the call's id, so the
+/// row goes with that person.
+pub fn call_key(person: Id, session: Id) -> RowKey {
+    RowKey::new(crate::kinds::CALL, [person.to_stored().as_slice(), b"/call/", session.to_stored().as_slice()].concat())
 }
 
 /// Reads `bytes` as exactly one `T`: bytes after the form are refused, as bytes that do not decode are.

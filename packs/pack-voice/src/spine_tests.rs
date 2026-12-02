@@ -11,11 +11,11 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{Batch, Expected, Row, RowKey, Stamp, View, Want};
 use core_pack_api::{ActContext, ActInput, Answer, Audience, CompiledBody, CoreCalls, HeldAct, InnerCall, SettingsInForce};
 use proptest::prelude::*;
-use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 
 const RATE: u32 = 16_000;
 /// The script's sound: ten milliseconds for each byte of the text spoken.
@@ -159,6 +159,49 @@ fn defaults() -> SettingsInForce {
     declaration().keys.into_iter().map(|k| (k.name, k.default)).collect()
 }
 
+/// The rows the body put, as its view gives them. The batch of an act that is done is applied as the Gate applies
+/// it: whole, and only while what it expects still stands.
+#[derive(Default)]
+struct Rows(BTreeMap<RowKey, Row>);
+
+impl View for Rows {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.0.get(key).cloned()
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.0.iter().filter(|(key, _)| &key.table == table && key.key.starts_with(prefix)).map(|(key, row)| (key.key.clone(), row.clone())).collect()
+    }
+    fn seq(&self) -> u64 {
+        0
+    }
+}
+
+impl Rows {
+    fn apply(&mut self, batch: Batch, who: Id) {
+        for expected in &batch.expects {
+            let stands = self.0.get(&expected.key).map(Row::version);
+            match expected.is {
+                Expected::Absent => assert_eq!(stands, None, "the batch expects no row"),
+                Expected::Present => assert!(stands.is_some(), "the batch expects a row"),
+                Expected::Version(version) => assert_eq!(stands, Some(version), "the batch expects the row as the act read it"),
+            }
+        }
+        let stamp = Stamp { who, when: Moment(1_000), basis: id("act"), machine: id("machine") };
+        for want in batch.wants {
+            match want {
+                Want::Put(draft) => {
+                    let (key, row) = draft.stamped(&stamp);
+                    self.0.insert(key, row);
+                }
+                Want::Delete(key) => {
+                    self.0.remove(&key);
+                }
+                Want::Owe { work, .. } => panic!("the body owes no work, and owed {work}"),
+            }
+        }
+    }
+}
+
 /// One call on the bench: the script, the Settings in force, and the state the last part handed out.
 struct Call {
     script: Script,
@@ -166,21 +209,26 @@ struct Call {
     state: Option<Vec<u8>>,
     /// Who heard the last part (the property test carries it from part to part).
     roster: Vec<Audience>,
+    rows: RefCell<Rows>,
+    /// Who calls, and where: the Owner at home unless a test says otherwise.
+    actor: Holder,
+    place: Place,
+    acts: Cell<u64>,
 }
 
 impl Call {
     fn new(script: Script) -> Call {
-        Call { script, settings: defaults(), state: None, roster: Vec::new() }
+        Call { script, settings: defaults(), state: None, roster: Vec::new(), rows: RefCell::default(), actor: Holder::person(id("owner")), place: Place::whole_world(id("home")), acts: Cell::new(0) }
     }
 
     fn body_call(&self, verb: &Name, args: Vec<u8>, audience: &[Audience]) -> Result<Answer, Refusal> {
-        let actor = Holder::person(id("owner"));
-        let place = Place::whole_world(id("home"));
-        let cx = ActContext { actor, for_whom: actor, place, settings: self.settings.clone(), at: Moment(1_000), act: id("act"), scope: ScopeValue::nothing(actor.id, Moment(1_000)) };
-        let (store, _write) = core_store::Store::open_in_memory();
+        let (actor, place) = (self.actor, self.place);
+        let act = id(&format!("act {}", self.acts.replace(self.acts.get() + 1)));
+        let cx = ActContext { actor, for_whom: actor, place, settings: self.settings.clone(), at: Moment(1_000), act, scope: ScopeValue::nothing(actor.id, Moment(1_000)) };
         let input = ActInput { args, audience: audience.to_vec(), ..ActInput::default() }.encode();
-        let answer = body().call(verb, &cx, &store.snapshot(), &input, &self.script)?;
-        assert!(answer.batch.is_empty(), "the body writes no row");
+        let mut answer = body().call(verb, &cx, &*self.rows.borrow(), &input, &self.script)?;
+        assert!(verb == &verbs::SESSION || answer.batch.is_empty(), "only a part of a call puts a row");
+        self.rows.borrow_mut().apply(std::mem::take(&mut answer.batch), actor.id);
         Ok(answer)
     }
 
@@ -611,6 +659,74 @@ proptest! {
             unheard = if ends_an_utterance { 0 } else { unheard + sound };
             let carried = call.state.as_ref().map_or(0, Vec::len);
             prop_assert!(carried < unheard + 2_000, "the state is {carried} bytes with {unheard} bytes of sound not heard yet");
+        }
+    }
+}
+
+// Reading line 1 (the state a caller hands back is data, never truth).
+#[test]
+fn a_state_is_taken_once_and_only_from_the_actor_and_at_the_place_it_was_handed_to_and_the_calls_row_holds_no_word_and_goes_with_the_call() {
+    let mut call = Call::started(Script::default());
+    let after_start = call.state.clone();
+    call.part(1_000, utterance(500));
+    let after_reply = call.state.clone();
+    let refused = |call: &mut Call, state: &Option<Vec<u8>>, part: PartIn| {
+        let kept = call.state.replace(state.clone().unwrap());
+        let refusal = call.part_heard_by(5_000, part, &[]).unwrap_err();
+        call.state = kept;
+        refusal.word
+    };
+    // An older state (a replay: the floor, the words heard and the turns owed of an earlier moment) is refused.
+    assert_eq!(refused(&mut call, &after_start, utterance(500)), words::STATE_UNREADABLE);
+    // The current state with one byte changed is refused, wherever the byte sits.
+    let current = after_reply.clone().unwrap();
+    for at in (1..current.len()).step_by(current.len() / 23 + 1) {
+        let mut changed = current.clone();
+        changed[at] ^= 0x01;
+        let word = refused(&mut call, &Some(changed), PartIn::Roster);
+        assert!(word == words::STATE_UNREADABLE || word == words::CALL_ENDED, "byte {at}: {word}");
+    }
+    // Another proved actor, and the same actor at another place, hand the current state in: refused.
+    let owner = std::mem::replace(&mut call.actor, Holder::person(id("someone else")));
+    assert!([words::STATE_UNREADABLE, words::CALL_ENDED].contains(&refused(&mut call, &after_reply, PartIn::Roster)));
+    call.actor = owner;
+    let home = std::mem::replace(&mut call.place, Place::whole_world(id("elsewhere")));
+    assert!([words::STATE_UNREADABLE, words::CALL_ENDED].contains(&refused(&mut call, &after_reply, PartIn::Roster)));
+    call.place = home;
+    // None of that moved the call: its own next part is done.
+    call.part(5_000, PartIn::Played { epoch: 1, samples: 1 });
+    // One row for the call, and no word and no sound in it: not what was heard, not the reply.
+    {
+        let rows = call.rows.borrow();
+        assert_eq!(rows.0.len(), 1, "one small row a call");
+        let (key, row) = rows.0.iter().next().unwrap();
+        assert!(key.key.starts_with(&id("owner").to_stored()) && key.key[33] == b'/', "the row is keyed by the person, so it goes with them");
+        assert!(row.body.len() < 256, "{} bytes", row.body.len());
+        for words in ["what is the plan", "The first sentence"] {
+            assert!(!row.body.windows(words.len()).any(|window| window == words.as_bytes()));
+        }
+    }
+    // The part that ends the call deletes the row, and a state handed in after it finds no call.
+    call.part(6_000, PartIn::HangUp);
+    assert!(call.rows.borrow().0.is_empty(), "the call's row is deleted when the call ends");
+    assert_eq!(call.part_heard_by(7_000, PartIn::Roster, &[]).unwrap_err().word, words::CALL_ENDED);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    // Reading line 1: nothing a caller hands in as a state makes the body panic, and none is taken that the
+    // pack did not hand out last.
+    #[test]
+    fn no_bytes_handed_in_as_a_state_are_taken_or_make_the_body_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512), at in any::<proptest::sample::Index>(), flip in 1_u8..=255) {
+        let mut call = Call::started(Script::default());
+        call.part(1_000, utterance(500));
+        let current = call.state.clone().unwrap();
+        let mut changed = current.clone();
+        let at = at.index(changed.len());
+        changed[at] ^= flip;
+        for state in [bytes, changed, current[..at].to_vec()] {
+            call.state = Some(state);
+            prop_assert!(call.part_heard_by(2_000, PartIn::Roster, &[]).is_err());
         }
     }
 }

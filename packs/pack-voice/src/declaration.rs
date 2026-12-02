@@ -1,11 +1,13 @@
-//! The declaration of the pack `voice`: everything the core carries it by. Data only. No kind, no job, no hook, no
-//! port and no request outside: the turns of a call are the pack `talk`'s rows, the speech wires are other packs',
-//! and a call's state lives for the length of an act.
+//! The declaration of the pack `voice`: everything the core carries it by. Data only. One kind (the row of a live
+//! call: ids, a number and a digest), no job, no hook, no port and no request outside: the turns of a call are the
+//! pack `talk`'s rows, the speech wires are other packs', and a call's state travels with the caller.
 
 use crate::forms::names as form;
 use crate::clauses::{DEFAULT_MIN_WORDS, DEFAULT_PUNCTUATION};
 use crate::listen_words::SHIPPED_LISTEN_WORDS;
-use crate::{EFFECT_SOUND_HANDED_OUT, PACK, called, keys, receipt_words, verbs, words};
+use crate::{EFFECT_SOUND_HANDED_OUT, PACK, called, keys, kinds, purposes, receipt_words, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -39,11 +41,14 @@ pub mod defaults {
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
+    // The row of a live call: keyed by the person whose call it is, it goes with them; a call's parts run on the
+    // machine the call started on, and its row is deleted there when the call ends.
+    d.kinds = vec![KindDecl::new(kinds::CALL, kinds::CALL, Shape::Table).goes_with(&[kinds::PERSON]).stays_on_one_machine("a call's parts run on the machine the call started on")];
     d.effects = vec![EffectDecl { name: EFFECT_SOUND_HANDED_OUT, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        purposes: Vec::new(),
+        purposes: purposes::ALL.iter().map(|purpose| Name::parse(purpose.as_str()).expect("a purpose of the pack is a name")).collect(),
         receipt_words: receipt_words::ALL.to_vec(),
         error_words: words::ALL.to_vec(),
         // A member says a text aloud and sees which calls are live. `voice.session` is in no preset: the Owner
@@ -60,8 +65,8 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
-    // One part of a call. Reversible work: it writes no row of its own, and what it starts are nested calls, each
-    // judged as its own act. One-way: sound that was played cannot be taken back. It shows to the room's roster,
+    // One part of a call. Reversible work: its one row names the state it last handed out (no word, no sound), and
+    // what it starts are nested calls, each judged as its own act. One-way: sound that was played cannot be taken back. It shows to the room's roster,
     // people and contacts, which the frame of every part names. Its answer is sound and words: not kept.
     let session = VerbDecl {
         shows_to: ShownTo::Input { people: true, contacts: true },

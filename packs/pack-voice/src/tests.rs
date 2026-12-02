@@ -14,11 +14,14 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
 }
 
 #[test]
-fn the_declaration_names_three_verbs_and_no_kind_job_hook_port_or_outside_request() {
+fn the_declaration_names_three_verbs_one_kind_of_row_that_goes_with_a_person_and_no_job_hook_port_or_outside_request() {
     let d = declaration();
     let names: Vec<_> = d.verbs.iter().map(|v| v.name.clone()).collect();
     assert_eq!(names, [verbs::SESSION, verbs::SAY, verbs::SESSIONS]);
-    assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.hears.is_empty() && d.work.is_empty());
+    // The one kind: the row of a live call. It goes with the person it is keyed by and stays on the call's machine.
+    let kinds: Vec<_> = d.kinds.iter().map(|kind| (kind.name.clone(), kind.goes_with.clone(), kind.travels())).collect();
+    assert_eq!(kinds, [(crate::kinds::CALL, vec![crate::kinds::PERSON], false)]);
+    assert!(d.jobs.is_empty() && d.hooks.is_empty() && d.hears.is_empty() && d.work.is_empty());
     assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty(), "no port offered, none filled");
     assert_eq!(d.requests, Default::default(), "the body names no request outside the vault");
     assert!(d.verbs.iter().all(|v| v.ports.is_empty()), "no verb reaches a port");

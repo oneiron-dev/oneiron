@@ -4,30 +4,43 @@
 //! `voice_host/brain.rs`, `voice_host/record.rs` and `voice_host/media_bridge.rs`, whose rules sit in the modules
 //! this file calls.
 //!
-//! What the state holds travels to the caller and back and is kept nowhere: the floor, the sound of an utterance
-//! that has not ended, the words heard of it so far, the roster, the ledger of the reply that plays and of a
-//! stopped reply that waits for the player's acknowledgement, and the turns owed to the pack `talk`.
+//! What the state holds travels to the caller and back: the floor, the sound of an utterance that has not ended,
+//! the words heard of it so far, the roster, the ledger of the reply that plays and of a stopped reply that waits
+//! for the player's acknowledgement, and the turns owed to the pack `talk`.
+//!
+//! WHAT A CALLER HANDS BACK IS DATA, NEVER TRUTH. The state names its call, the proved actor it was handed to, the
+//! place and a sequence number that only grows; the pack keeps one small row for each live call ([`CallRow`]: the
+//! call's id, the last sequence and a digest of the last state; no word, no sound). A state is taken only when it
+//! is the one the row names, handed back by that actor at that place: an older state, a changed one, another
+//! caller's or another place's is refused before any field of it is used. The row is put with every part that is
+//! done and deleted by the part that ends the call.
 
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, Step, done, refused};
 use crate::clauses::ClauseCutter;
 use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
-use crate::forms::{CallStart, PartIn, PartOut, SessionPart, SessionParts, read_exactly, roster_of};
+use crate::forms::{CallRow, CallStart, PartIn, PartOut, SessionPart, SessionParts, call_key, read_exactly, roster_of};
 use crate::heard::{HeardLedger, heard_note};
 use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
 use crate::speakable::pieces;
 use crate::speech_answer::{HeardWords, MAX_SPOKEN_CLIP_BYTES, heard_words};
 use crate::stop_plan::{StopPlan, StopReason, StopStep};
-use crate::{receipt_words, words};
+use crate::{kinds, purposes, receipt_words, words};
 use base64::Engine;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Batch, Draft, Expected};
 use core_pack_api::{ActInput, Answer, Audience, HeldAct};
 use serde::{Deserialize, Serialize};
 
 /// The form of the state, as its first byte says it: a state of another form is not read.
-const STATE_FORM: u8 = 1;
+const STATE_FORM: u8 = 2;
+
+fn digest_of(state: &[u8]) -> Id {
+    Id::of(purposes::CALL_STATE, &[state])
+}
 
 /// Ceilings of what a state handed in may hold, set high: a state is data from the caller, and each entry of these
 /// lists is one nested call. A state past one is not a state this pack handed out.
@@ -37,6 +50,14 @@ pub const MAX_HEARD_STRETCHES: usize = 4_096;
 /// A call between two parts.
 #[derive(Serialize, Deserialize)]
 struct CallState {
+    /// The call's id, made from the act that started it.
+    session: Id,
+    /// The proved actor the state was handed to, and the place of the call: a state is taken back from no other
+    /// and nowhere else.
+    actor: Id,
+    place: Place,
+    /// One more with every part that is done: the row names the last.
+    sequence: u64,
     start: CallStart,
     started: Moment,
     floor: Floor,
@@ -132,21 +153,27 @@ impl CallState {
     }
 }
 
+fn not_the_state_handed_out() -> Refusal {
+    Refusal::new(words::STATE_UNREADABLE, "the state handed in is not the state this pack last handed out for this call to this caller at this place; hand in the state of the part before, once")
+}
+
 impl At<'_> {
     pub(super) fn session(&self, asked: SessionPart, audience: &[Audience]) -> Result<Answer, Refusal> {
         let roster = roster_of(audience);
         let mut run = Run::default();
-        let mut state = match (&asked.state, &asked.part) {
+        let (mut state, row_before) = match (&asked.state, &asked.part) {
             (None, PartIn::Start(start)) => {
                 let format = PcmFormat::new(start.sample_rate, start.channels)
                     .map_err(|why| Refusal::new(words::SOUND_REFUSED, format!("the start names sound this pack cannot take ({why:?})")))?;
                 let mut floor = Floor::default();
                 floor.roster_refreshed(AudienceRead::First).map_err(floor_refused)?;
-                CallState { start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, stopped: None, heard_note: None, owed: Vec::new() }
+                let session = Id::of(purposes::CALL, &[self.cx.act.to_stored().as_slice()]);
+                let state = CallState { session, actor: self.cx.actor.id, place: self.cx.place, sequence: 0, start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, stopped: None, heard_note: None, owed: Vec::new() };
+                (state, Expected::Absent)
             }
             (None, _) => return Err(Refusal::new(words::NOT_STARTED, "the first part of a call is its start: it carries no state")),
             (Some(_), PartIn::Start(_)) => return Err(Refusal::new(words::NOT_STARTED, "a start carries no state: a call starts once")),
-            (Some(bytes), _) => CallState::read(bytes)?,
+            (Some(bytes), _) => self.state_handed_back(bytes)?,
         };
         if state.floor.is_ended() {
             return Err(floor_refused(FloorRefusal::Ended));
@@ -208,11 +235,41 @@ impl At<'_> {
             return Ok(Answer::waiting_on(held));
         }
         state.last_at_ms = asked.at_ms;
-        let answer = done(&SessionParts { state: state.encode(), parts: run.out });
+        state.sequence = state.sequence.checked_add(1).ok_or_else(|| part_refused("the call has had more parts than its sequence counts; start a new call"))?;
+        let bytes = state.encode();
+        // The call's row names the state handed out now; the part that ends the call deletes it. The row as this
+        // act read it is expected still to stand: of two parts that hand in the same state, one is refused.
+        let key = call_key(state.actor, state.session);
+        let batch = Batch::new().expect(key.clone(), row_before);
+        let batch = if state.floor.is_ended() {
+            batch.delete(key)
+        } else {
+            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes) };
+            batch.put(Draft::in_form(key, kinds::CALL, self.cx.place, &row).map_err(|_| part_refused("the call's row does not encode"))?)
+        };
+        let answer = Answer { batch, ..done(&SessionParts { state: bytes, parts: run.out }) };
         Ok(match run.word {
             Some(word) => answer.ending_in(word),
             None => answer,
         })
+    }
+
+    /// The state a caller hands back, taken only as the one the call's row names: the state this pack last handed
+    /// out for that call to this proved actor at this place. Nothing of it is used before that is settled. With it,
+    /// the row's version as this act read it.
+    fn state_handed_back(&self, bytes: &[u8]) -> Result<(CallState, Expected), Refusal> {
+        let state = CallState::read(bytes)?;
+        if state.actor != self.cx.actor.id || state.place != self.cx.place {
+            return Err(not_the_state_handed_out());
+        }
+        let Some(row) = self.view.get(&call_key(state.actor, state.session)).filter(|row| row.kind == kinds::CALL && row.place == self.cx.place) else {
+            return Err(Refusal::new(words::CALL_ENDED, "no call of this state is live for this caller at this place: it has ended; start a new one"));
+        };
+        let kept: CallRow = row.read_in_form().map_err(|_| not_the_state_handed_out())?;
+        if kept.session != state.session || kept.sequence != state.sequence || kept.digest != digest_of(bytes) {
+            return Err(not_the_state_handed_out());
+        }
+        Ok((state, Expected::Version(row.version())))
     }
 
     /// Runs a stop's steps, each whatever the one before did, and settles the record of the reply it stopped:
@@ -530,7 +587,9 @@ impl At<'_> {
 }
 
 impl CallState {
+    /// The format of the call's sound: the utterance buffer's, which passed its constructor when it was made and
+    /// again when the state was read.
     fn utterance_format(&self) -> PcmFormat {
-        PcmFormat::new(self.start.sample_rate, self.start.channels).expect("the start was read with this format")
+        self.utterance.format()
     }
 }

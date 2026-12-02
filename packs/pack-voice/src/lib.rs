@@ -1,6 +1,6 @@
 //! The pack `voice`: the live spoken exchange. A person speaks with an agent: sound becomes text, the text model
 //! answers, the answer becomes sound, and the person may cut in at any moment. The pack decides who holds the
-//! floor and what a cut does; it keeps no sound and no row of its own.
+//! floor and what a cut does; it keeps no sound and no word: one small row for each live call, deleted at its end.
 //!
 //! A host adds it with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
 //! body). Every name the pack declares stands in this file. Its pure modules are ported from the old voice
@@ -8,7 +8,9 @@
 //!
 //! `// CHOICE[VOICE-G1]`: the contract has no verb whose input stays open for the length of a call, so
 //! [`verbs::SESSION`] takes ONE part of a call and answers the parts that follow from it; the session's state is
-//! handed out with the answer and handed in with the next part. Nothing of a call is kept by the process.
+//! handed out with the answer and handed in with the next part. Nothing of a call is kept by the process. The
+//! state a caller hands back is data: it is taken only when it is the one the pack last handed out to that proved
+//! actor at that place, by the call's row ([`kinds::CALL`]).
 
 mod body;
 pub mod call_wording;
@@ -53,6 +55,25 @@ pub mod verbs {
     pub const SAY: Name = Name::new("voice.say");
     /// Which calls are live, and where.
     pub const SESSIONS: Name = Name::new("voice.sessions");
+}
+
+/// Its one kind of row: one small row for each live call, which names the state the pack last handed out. No
+/// word and no sound; it goes with the person whose call it is and is deleted when the call ends.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    pub const CALL: Name = Name::new("voice.call");
+    /// The core's kind of a person (a human or an agent): a call's row is keyed by the person and goes with them.
+    pub const PERSON: Name = Name::new("people.person");
+}
+
+/// What its fingerprints are made for.
+pub mod purposes {
+    use core_pack_api::base::fingerprint::Purpose;
+    /// The id of a call: made from the act that started it.
+    pub const CALL: Purpose = Purpose::new("voice.call.id");
+    /// The digest of a call's state as it was last handed out.
+    pub const CALL_STATE: Purpose = Purpose::new("voice.call.state");
+    pub const ALL: &[Purpose] = &[CALL, CALL_STATE];
 }
 
 /// Its Setting keys (all NORMAL). A key is declared when code of this pack reads it: `NOTES.md` lists the keys of

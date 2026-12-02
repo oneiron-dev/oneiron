@@ -35,9 +35,25 @@ pub enum PcmRefusal {
 
 /// The shape of the sound: its rate and its channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PcmFormatRead")]
 pub struct PcmFormat {
     sample_rate: u32,
     channels: u16,
+}
+
+/// A format as it is read: it becomes a [`PcmFormat`] only through [`PcmFormat::new`], so a format a caller
+/// hands back (inside a call's state) is one the constructor would have made, or it does not read.
+#[derive(Deserialize)]
+struct PcmFormatRead {
+    sample_rate: u32,
+    channels: u16,
+}
+
+impl TryFrom<PcmFormatRead> for PcmFormat {
+    type Error = &'static str;
+    fn try_from(read: PcmFormatRead) -> Result<Self, Self::Error> {
+        PcmFormat::new(read.sample_rate, read.channels).map_err(|_| "a format of sound this pack does not take")
+    }
 }
 
 impl PcmFormat {
@@ -97,6 +113,12 @@ impl UtteranceBuffer {
     #[must_use]
     pub fn new(format: PcmFormat) -> Self {
         Self { format, buffer: Vec::new(), next_submission: 0, ended: false }
+    }
+
+    /// The format of the sound this buffer takes: the one it was made with.
+    #[must_use]
+    pub fn format(&self) -> PcmFormat {
+        self.format
     }
 
     fn max_bytes(&self, max_seconds: u32) -> usize {
@@ -236,6 +258,19 @@ mod tests {
 
     fn mono_8k() -> PcmFormat {
         PcmFormat::new(8_000, 1).expect("supported")
+    }
+
+    // Reading line 1: a format that is read passes the constructor, so a buffer a caller hands back never holds
+    // one that divides by nothing.
+    #[test]
+    fn a_format_the_constructor_refuses_does_not_read_and_a_buffer_that_holds_one_does_not_either() {
+        let read = |rate: u32, channels: u16| postcard::from_bytes::<PcmFormat>(&postcard::to_allocvec(&(rate, channels)).expect("encodes"));
+        assert_eq!(read(8_000, 1), Ok(mono_8k()));
+        for (rate, channels) in [(8_000, 0), (8_000, 3), (0, 1), (7_999, 1), (192_001, 2)] {
+            assert!(read(rate, channels).is_err(), "{rate} Hz, {channels} channels");
+        }
+        let buffer = postcard::to_allocvec(&((8_000_u32, 0_u16), vec![1_u8, 2, 3], 0_u64, false)).expect("encodes");
+        assert!(postcard::from_bytes::<UtteranceBuffer>(&buffer).is_err());
     }
 
     #[test]
