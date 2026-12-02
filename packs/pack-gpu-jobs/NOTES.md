@@ -1,6 +1,11 @@
-# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and two short runs)
+# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and three short runs)
 
-Three numbers, measured at the end of the fifth run on the builders' machine (load 13 to 33): `cargo check -p
+Three numbers, measured at the end of the sixth run on the builders' machine (load 12 to 23): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **2.8 s** (one measurement) | `cargo test -p pack-gpu-jobs` **4.1 s** by
+`tools/test_change.py` (one run; 62 unit tests and ONE binary of 54 doors through the base host; the doors alone
+3.4 to 4.1 s in two runs) | **7,175** lines of Rust, 2,893 of them tests (the budget tool's count).
+
+The numbers before it: three numbers, measured at the end of the fifth run on the builders' machine (load 13 to 33): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **0.6 to 1.8 s** (three measurements) | `cargo test -p pack-gpu-jobs`
 **1.8 to 5.9 s** by `tools/test_change.py` (three runs; 62 unit tests and ONE binary of 51 doors through the base
 host; the doors alone 1.6 to 4.6 s) | **7,016** lines of Rust, 2,805 of them tests (the budget tool's count).
@@ -25,6 +30,50 @@ of the pack's own body, and then against the real bodies as those branches stood
 
 No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
 this pack met is one its brief lists by its id (below).
+
+## The sixth run (Thu 3 Dec 2026): three lines of the second reading of the sweep's report
+
+A short mend run. Each line was checked in the code first; all three were faults.
+
+**1. A box the vault gave up on, which a report then shows.** The report counted every `gpu.box` key as known,
+also a row that is lost or gone, which no loop looks at again. A create told not confirmed and then written off by
+the Owner is `Lost` with its let-go owed and no word on its create: the placing loop skips it for good, and a sweep
+that showed its box left it "to its own loop". A report is the provider's own word that a box it shows STANDS. A lost
+row whose let-go is owed, of the reporting provider and account, now reads its create as sent (`up_told:
+Some(true)`) and takes the provider's name of the box from the report; the placing loop's next pass sends the owed
+let-go once. A box whose row is gone, or lost with nothing owed, stands past what the vault believed: it becomes an
+unknown box, shown to the Owner, and his verb lets it go (the verb refuses only a box a row still looks after).
+Door: `money::a_box_written_off_on_a_doubt_that_a_report_then_shows_reads_its_create_as_sent_and_its_owed_let_go_goes_out_once`.
+
+**2. "Letting go" that never ended.** After the Owner's let-go of an unknown box that the provider took without
+saying "gone", the row stayed in letting go for as long as a sweep showed the box, and the verb then sent nothing.
+The state is now `LettingGoSince { since, still_shown }`: `since` is the moment of his first request, and a later
+report that still shows the box sets `still_shown`: the request did not take, and his verb asks again, one more
+request for each call, asked as before. With no report since the last request the verb still sends nothing (the
+request may yet take). The variant is added at the end of the state's enum; `LettingGo` alone is only read, from a
+row written before, and no stored form lost a field.
+Door: `money::an_unknown_box_still_shown_after_its_let_go_is_asked_for_again_by_the_owners_verb_and_the_state_says_since_when`.
+
+**3. The label is the port's.** One text, equal on both sides, is what tells a box of the vault from a stray. A
+report in which any label has not the form `forms::key_label` makes (`forms::is_key_label`: 52 characters of the
+alphabet, the last one `a` or `q`) proves nothing about any box: the entry refuses it whole with the port's new word
+`gpu.rent_label_malformed`, before any row is read or written. Before, a filler that reported labels of another form
+made every box of the vault an unknown box, and the Owner's let-go would then have taken down a box in use.
+Door: `money::a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes` (a label of 40 hex
+characters for the vault's own box beside a stray with a true label: nothing is listed, no row changes).
+
+The three doors were run against the body as it stood before the mends (all three red) and after (green).
+
+CHOICE (one line for the lead): lines 1 and 2 act on ANY report that shows the box, whole or not. A report that is
+not whole still names the boxes it lists; `whole` is read only for what a report no longer shows. A provider with
+more boxes than one report holds sends only reports that are not whole, and would otherwise never be heard.
+
+The same fault elsewhere: the Owner's let-go of an unknown box used the same "known" (mended with the report). A
+`gpu.box` row in `LettingGo` has no such dead end: the Owner's `gpu.box.let_go` sends a request at every call. The
+serving side (`body/serving.rs`) was not read again in this run.
+
+Not proved by a door: a report from a second provider that shows the label of another provider's lost box (the
+body leaves that row alone; the stand-in has one provider).
 
 ## The fifth run (Thu 3 Dec 2026): a doubted create, the caller's key, one output by its name
 
@@ -430,7 +479,10 @@ Eight more doors, of rules the brief and the old tests keep, all passing: `gate:
 `money::a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb_takes_it_down_once_and_a_box_a_row_knows_is_left_alone`,
 `gate::by_the_callers_key_the_standing_order_is_read_and_another_member_with_the_same_key_reads_nothing`,
 `money::a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standing_order_ends_it_as_a_cancel_by_id`,
-`gate::the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end`.
+`gate::the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end`. Three more of the sixth run, of the sweep's report:
+`money::a_box_written_off_on_a_doubt_that_a_report_then_shows_reads_its_create_as_sent_and_its_owed_let_go_goes_out_once`,
+`money::an_unknown_box_still_shown_after_its_let_go_is_asked_for_again_by_the_owners_verb_and_the_state_says_since_when`,
+`money::a_report_with_a_label_of_another_form_is_refused_whole_and_no_row_changes`.
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same
 result once (door 3); a second reader who must not see does not see, tried in another place with the power and in
