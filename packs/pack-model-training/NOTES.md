@@ -1,4 +1,4 @@
-# pack-model-training: notes of the first build, its three mend runs and two follow-up runs on the landed pack
+# pack-model-training: notes of the first build, its three mend runs and four follow-up runs on the landed pack
 
 The three numbers (on the builders' machine, `tools/crate_seconds.sh pack-model-training`, after the second mend run,
 while other builders compiled): SEE `HAND-IN.md` of the run for the seconds; about 3,800 lines of Rust in the crate.
@@ -279,20 +279,35 @@ erase with the body switched off is not tried yet).
   only when no order stands, and a cancel gpu-jobs refused is named in the text with "an order may stand"
   (`gpu::a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_leaves_no_order_behind_no_run`,
   red before).
-- THE OWNER'S PATH TRUSTS NO FREE `output_to`. An order found by gpu-jobs' list is the run's only when its
-  `output_to` is the run AND its workload is the run's pinned workload; every open order that matches is cancelled
-  before a done one is answered; a cancel refused because the order closed since the read is read again
-  (`gpu::the_owners_give_up_cancels_the_order_of_the_runs_pinned_workload_and_not_another_that_names_the_run`, red
-  before). `train.take` reads the order the run's row names; a run's row is written `Ordered` only from the run's
-  key (the starter's own order) or from this checked list, and the row keeps no workload once ordered (a field there
-  would change `RunSeen`, which others read): the take's own workload check is NOT DONE.
+- THE OWNER'S PATH (superseded by the fourth follow-up run below): it read gpu-jobs' list and trusted `output_to`
+  and the workload; it now reads the run's keyed order by its exact id.
 - THE OWNER WHO STARTED THE RUN HAS THE SAME EXIT: when the read or the cancel by the key does not answer, an Owner,
-  also the run's starter, falls back to the list path and, where gpu-jobs cannot answer it, gives up under
+  also the run's starter, falls back to the read by the exact id and, where gpu-jobs cannot answer it, gives up under
   `train.given_up.order_may_stand`. That branch has no door: the base host offers no way to make an installed pack
   refuse (TRAIN-N4).
-- AN UPGRADED VAULT: a run that was dispatching under the earlier landed code, started from a place that holds the
-  run's place, has its order at that wider place; its starter's give-up at the run's own place reads none there.
-  The Owner's give-up from the wider place finds it by the list.
+
+## The fourth follow-up run on the landed pack (the third reading's MED: the Owner's list path)
+- THE RUN'S ORDER IS THE ONE UNDER THE STARTER'S KEY. gpu-jobs builds a keyed order's id from the place of the call,
+  the one the act is for and the key (purpose `gpu.order_by_key`); `forms::gpu::order_id_by_key` spells it, and
+  `gpu::the_id_this_pack_spells_for_the_order_under_a_runs_key_is_the_one_gpu_jobs_gives_it` compares it with the id
+  gpu-jobs gives a start's order. The Owner's give-up reads THAT id (`gpu.order.read`; `gpu.no_such_order` is "none
+  stands") and cancels it by that id: no list, no trust in `output_to` or in a workload, which any member writes.
+  Door: `gpu::the_owners_give_up_of_a_held_run_takes_and_cancels_no_members_order_of_its_workload_and_the_yes_leaves_none_open`
+  (a member's DONE order of the run's own workload naming the run, and a member's open copy, with the run's place
+  held: the give-up takes and cancels neither; after the yes the run's own order stands cancelled by its key; red
+  before).
+- A resumed start that meets a run `Ordered` by an order that is not the keyed one (a row an earlier Owner's give-up
+  wrote from the list) cancels the order under the run's key before it refuses `train.wrong_state`; `train.take`
+  refuses such a row. By reading: no path of this code writes such a row any more, so neither has a door.
+- `body/mod.rs` (851 lines) is cut: the gpu-jobs half (`order_of_run`, `for_the_starter`, `order_under_key`,
+  `cancel_under_key`, `cancelled`, `owners_cancel`, `ended_start`, `Behind`) is `body/gpu_order.rs`; no test name
+  changed.
+- NOT DONE: AN UPGRADED VAULT whose run was dispatching under the earlier landed code from a place that holds the
+  run's place keeps its order at that wider place: the exact id is built from the run's own place, so neither give-up
+  finds it; the Owner cancels it at gpu-jobs by its id.
+- The reading's LOW on a start of an id with no run: the door
+  `gpu::a_start_of_an_id_with_no_run_cancels_no_order_under_its_bytes_that_names_no_run` passed before any change (the
+  refused start's nested cancel does not land, also after the Owner's yes): not mended.
 
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
