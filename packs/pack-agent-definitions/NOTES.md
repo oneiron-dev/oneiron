@@ -6,7 +6,7 @@
 - `cargo check -p pack-agent-definitions` after a one-line edit: 0.36, 0.31 s; `cargo test -p
   pack-agent-definitions` after a one-line edit (build and run): 2.5, 2.3 s. On the builders' machine, shared with other
   builders (load about 15 to 24).
-- Tests: 19 (5 of the pure rules, 3 of them properties; 14 through the base host in a rooted vault).
+- Tests: 20 (5 of the pure rules, 3 of them properties; 15 through the base host in a rooted vault).
 
 ## What the pack is
 A definition is a saved recipe for an agent (the pack brief, section 1). Each version is an entity of Memory's
@@ -15,7 +15,9 @@ voice and persona hole are the entity's fields, its instructions are the entity'
 (`get` reads them back with `MemoryCalls::read_document`). A new save makes a new version that names the version
 before as its source, so an erase of earlier words reaches the later ones (the chief's rule 1); no version is changed
 in place (ADEF-I4). Beside each version, a row `agentdef.form` (keyed `<the version's stored id>/form`, in the version
-kind's `erased_with`) holds its references only: skills, connectors, models, seat, bound, dials. One row per
+kind's `erased_with`) holds its references only: skills, connectors, models, seat, bound, dials. It is written from
+the version's entity, put in the same batch (`MemoryCalls::put_table_row_in_batch`, the core's page 14): its readers
+are the version's, and an erase of the version takes it by that lineage. One row per
 definition in `agentdef.state` holds ids, numbers and states only: the newest version's number, on or off, retired,
 the origin of a fork.
 
@@ -49,7 +51,8 @@ The mends of the second reading, each proved through the base host: a write from
 project (`a_write_called_from_the_world_on_a_definition_saved_in_a_project_changes_no_row`); the state after the
 newest version is erased (`after_the_newest_version_is_erased_get_list_and_save_go_on_from_the_one_before`); an
 agent's save (`an_agents_new_definition_that_names_a_model_list_is_saved_off_until_the_owner_switches_it_on`); the Owner's widening
-(`a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not`).
+(`a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not`). The form row
+beside its version (ADEF-NEW-4): `a_versions_form_row_is_written_from_the_version_and_goes_with_its_erase_and_the_next_lands_at_a_new_key`.
 
 ## The old code, piece by piece
 | piece (brief, section 3) | mark | old lines | new | state |
@@ -125,8 +128,8 @@ agent's save (`an_agents_new_definition_that_names_a_model_list_is_saved_off_unt
   of the caller's Grant; under A an off definition's residents are narrowed (ADEF-NEW-1, not built).
 - "only the vault owner brings back a proposed change it answered", the charter revision: DROPPED with
   `proposed_change.rs` and the acting revisions of another pack.
-- A version's references are read only when the view gives the version itself (its place and its level), since the
-  form row has no reader rule of its own yet.
+- A version's references are read only when the view gives the version itself: the form row is written from the
+  version (ADEF-NEW-4, landed and used), so its readers are the version's, and the body reads the version first.
 
 ## The writer and the source
 Every row is written with Memory's writer of the act (`MemoryCalls::writer()`: a human, an agent, or outside the
@@ -141,12 +144,17 @@ output, an import), and a fetched definition is `Source::Imported`.
   version still shown; a definition whose every version is erased reads `agentdef.no_such_definition` and is not listed.
 - `agentdef.made` rows stay (agents keep their rows, the brief's sentence 7); they hold ids and a moment only.
 
-## For the next run: the rows to be written with the core's page 14
-When the Gate opens the door of `put_table_row_in_batch` (the core's page 14 says it answers `memory.move_not_made`
-through the Gate today; nothing is changed to it in this run): the row `agentdef.form` at `form_key(made)` names as
-its SOURCE the version's entity at `version_key(made)` (put in the same batch), and is looked up by `form_key(made)`.
-Its readers are then the version's, and the body's own sight check of the version (in `version_of`) goes. This answers
-ADEF-NEW-4 ("answered by the core's page 14, waits for the Gate's door").
+## The form row and its version (ADEF-NEW-4, landed with the core's landing 41 and used)
+The row `agentdef.form` at `form_key(made)` names as its SOURCE the version's entity at `version_key(made)`, put in
+the same batch (`MemoryCalls::put_table_row_in_batch`), and is looked up by `form_key(made)`. Proved through the base
+host (`a_versions_form_row_is_written_from_the_version_and_goes_with_its_erase_and_the_next_lands_at_a_new_key`): the
+stored lineage of the form row names the version's entity; the erase of the version, with the pack switched off,
+leaves no form row and no lineage of it and no row that holds its references (a scan of every stored row), and the
+erase's mark keeps its key shut (the core's page 18); the next save puts its form row at a new key and reads back.
+LIMIT of the proof: "a reader not shown the version is not given the form row" holds by the Gate's door (the row's
+readers are its source's, the core's page 14) and the stored lineage above; no door through the base host shows a row
+of a pack's plain table apart from the pack's own reads, which take the version first (`memory.read_row` gives no row
+of a plain table of a pack's; an entity is not redactable, `memory.not_redactable`), so no test calls it as a reader.
 
 ## What is NOT done
 - The admit (G6-15), the narrowing of the living at `set_off` and a tightening save (ADEF-NEW-1, G31), the spawn's
