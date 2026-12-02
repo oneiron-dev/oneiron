@@ -18,7 +18,9 @@
 //! - THE WRITER IS THE PROVED ACTOR: [`library`] writes "a human" into every move, and an agent's call of its verb
 //!   neither accepts a claim held for a person nor is stored as a person's (`writer_from_the_proved_actor`);
 //! - A SEALED EDIT THAT GOES: a leaflet of [`library`] is found again by the words that stand after the source of
-//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`).
+//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`);
+//! - THE OWNERS, AND THE CORE'S OWN VERBS FROM A BODY: [`usher`] asks who the vault's Owners are, and sets and reads
+//!   another pack's Setting by nested calls with the forms the contract names (`owners_and_the_cores_verbs_from_a_body`).
 //!
 //! Each test is named as the sentence it proves.
 
@@ -28,6 +30,7 @@ pub mod labels;
 pub mod platform_filler;
 pub mod platforms;
 pub mod shelf_watch;
+pub mod usher;
 
 mod held_firing_and_refused_work;
 mod both_together;
@@ -49,6 +52,7 @@ mod row_that_goes_with_a_person;
 mod claims_about_a_subject;
 mod port_between_packs;
 mod held_fill_of_an_erased_row;
+mod owners_and_the_cores_verbs_from_a_body;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
