@@ -32,11 +32,11 @@ fn a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event(
     let mut vault = opened();
     let event = put(&mut vault, &standup()).event;
     // Without the power, in the same place.
-    let stranger = vault.let_in("cal", None);
+    let stranger = vault.let_in("an outside reader", None);
     let answer = vault.call_as(&stranger.key, verbs::READ, &EventRef { event }, home());
     assert!(matches!(answer, CallAnswer::Refused { .. }), "no power, no read: {answer:?}");
     // With the power, in another place: the event reads as none, and no window holds it.
-    let member = vault.let_in("dee", Some(elsewhere()));
+    let member = vault.let_in("a member of another place", Some(elsewhere()));
     let answer = vault.call_as(&member.key, verbs::READ, &EventRef { event }, elsewhere());
     assert_eq!(refused(answer).word, words::NO_SUCH_EVENT);
     let window = OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), cursor: None };
@@ -68,7 +68,7 @@ fn memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_
         CallAnswer::Done { output, .. } => proofs_host::decode::<Vec<SeenRow>>(&output).is_empty(),
         CallAnswer::Held { .. } => false,
     };
-    let member = vault.let_in("dee", Some(elsewhere()));
+    let member = vault.let_in("a member of another place", Some(elsewhere()));
     for kind in pack_calendar::kinds::CLAIMS.iter().chain([&pack_calendar::kinds::EVENT]) {
         for place in [elsewhere(), home()] {
             assert!(nothing(vault.call_as(&member.key, READ_BY_KIND, &of_kind(kind), place)), "{kind} at {place:?}");
@@ -93,7 +93,7 @@ fn memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_
     for place in [elsewhere(), home()] {
         assert!(nothing(vault.call_as(&member.key, READ_BY_KIND, &of_kind(&kept), place)), "the kept text at {place:?}");
     }
-    let stranger = vault.let_in("cal", None);
+    let stranger = vault.let_in("an outside reader", None);
     assert!(matches!(vault.call_as(&stranger.key, READ_ROW, &event, home()), CallAnswer::Refused { .. }), "no Grant, no read");
     assert!(matches!(vault.call_as(&stranger.key, READ_BY_KIND, &of_kind(&pack_calendar::kinds::PASSPORT), home()), CallAnswer::Refused { .. }));
 }

@@ -86,8 +86,17 @@ fn calendar_import_of_a_file_from_a_new_source_lands_its_events_proposed_review_
     assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("calendar.source_text")), "the words wait in the kept text alone: {holding:?}");
 
     // One answer for the named list; the events move in that commit.
-    let settled = settle(&mut vault, true);
+    let list: pack_calendar::forms::ReviewList = owner(&mut vault, verbs::REVIEW_LIST, &pack_calendar::forms::ReviewRef { system: FILE.to_owned() });
+    let answer = vault.owner_answer(verbs::REVIEW_SETTLE, &pack_calendar::forms::SettleArgs { system: FILE.to_owned(), accept: true, reviewed: list.version }, home());
+    let core_gate::CallAnswer::Done { output, receipt } = answer else { panic!("the settle was not applied: {answer:?}") };
+    let settled: pack_calendar::forms::SettleOutput = proofs_host::decode(&output);
     assert_eq!(settled.events, 2, "{settled:?}");
+    // The ONE commit of the settle moved both events and their claims: its receipt names each event's row and
+    // claims of each.
+    for event in [review, offsite] {
+        assert!(receipt.changed.contains(&entity_key(event)), "the settle's receipt names the event's row");
+        assert!(receipt.changed.iter().any(|key| key.table == TABLE_CLAIM && key.key.starts_with(&event.to_stored())), "and claims of that event");
+    }
     let moved = read(&mut vault, review);
     assert!(!moved.proposed, "{moved:?}");
     assert_eq!((moved.summary.as_str(), moved.description.as_str()), ("quarterly review", "bring the figures of the quarter"));
