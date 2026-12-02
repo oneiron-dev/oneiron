@@ -3,14 +3,14 @@
 //! they write.
 
 use super::reads::{facts_of, span_secs};
-use super::{MeetingsBody, believed_about, done, outcomes, own_act, read_event, read_watch, watch_key, writer};
+use super::{MeetingsBody, believed_about, derived_source, done, outcomes, own_act, read_event, read_watch, watch_key, writer};
 use crate::calendar_forms::{EventSeen, Occurrences, OccurrencesQuery};
 use crate::forms::{AskDone, BriefDelivered, Evidence, Watched, WatchRow};
 use crate::meeting_test;
 use crate::{calendar, jobs, keys, kinds, ladder, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, Source, claim_of_key};
+use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
@@ -115,7 +115,7 @@ impl MeetingsBody {
             place: row.place,
             text: assembled.text,
             fields: Default::default(),
-            source: Source::Inferred,
+            source: derived_source(cx, core),
             level: level::PRIVATE,
             written_from: cited,
             origin: cx.act.to_stored().to_vec(),
@@ -220,7 +220,7 @@ impl MeetingsBody {
         }
         let Some(status) = claims.iter().find(|b| b.claim.predicate == calendar::STATUS && b.claim.value.starts_with("cancelled;")) else { return Ok(None) };
         let Some(value) = ladder::earned(span_secs(seen).0, Evidence::CancelReceived, cx.at.0 / 1_000) else { return Ok(None) };
-        let batch = self.state_outcome_at(cx, view, core, seen.event, value, vec![status.key.clone()], Source::Observed, place)?;
+        let batch = self.state_outcome_at(cx, view, core, seen.event, value, vec![status.key.clone()], derived_source(cx, core), place)?;
         Ok(Some(batch))
     }
 }

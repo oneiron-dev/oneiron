@@ -1,7 +1,7 @@
 //! The writes of a claim on `calendar`'s event: a machine's outcome, the owner's answer, the opt-in. Each is
 //! stated with Memory's move at the call's place, about an event the act's view shows (`calendar.read` answers it).
 
-use super::{MeetingsBody, believed_about, done, outcomes, read_event, read_watch, watch_key, writer};
+use super::{MeetingsBody, believed_about, derived_source, done, outcomes, read_event, read_watch, watch_key, writer};
 use crate::body::reads::span_secs;
 use crate::forms::{Basis, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeStated, OutcomeValue, WatchRow, opt_in_value};
 use crate::{jobs, kinds, ladder, receipts, words};
@@ -26,12 +26,7 @@ impl MeetingsBody {
         let at_secs = cx.at.0 / 1_000;
         let value = ladder::earned(start, args.evidence, at_secs)
             .ok_or_else(|| Refusal::new(words::NO_EVIDENCE, "a cancellation at or after the start earns no outcome: it stays unknown"))?;
-        // An agent's or a machine's word is observed; a person who records evidence states it.
-        let source = match writer(cx, core).writer.class {
-            WriterClass::Human => Source::UserStated,
-            _ => Source::Observed,
-        };
-        self.state_outcome(cx, view, core, args.event, value, args.sources, source, receipts::EARNED)
+        self.state_outcome(cx, view, core, args.event, value, args.sources, derived_source(cx, core), receipts::EARNED)
     }
 
     /// The owner's answer: owner-attested, it stands over every machine claim. An agent's word is no owner's

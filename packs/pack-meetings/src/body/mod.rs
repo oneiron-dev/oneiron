@@ -10,7 +10,7 @@ use crate::forms::{EventRef, OutcomeValue, WatchRow};
 use crate::{PACK, calendar, declaration, jobs as job, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_of_key};
+use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, Source, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_of_key};
 use core_pack_api::rows::store::{KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
@@ -95,6 +95,15 @@ impl CompiledBody for MeetingsBody {
 /// The proved writer of this act; until the Gate fills it (DOOR-2) the act's actor as a person.
 fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Human }), at: cx.at }
+}
+
+/// The label of what the pack derives (a brief, an outcome from evidence) by the proved writer's class: a person's
+/// or an agent's reading is observed; the pack's own job (a machine) writes a tool's output.
+fn derived_source(cx: &ActContext, core: &dyn CoreCalls) -> Source {
+    match writer(cx, core).writer.class {
+        WriterClass::Human | WriterClass::Agent => Source::Observed,
+        _ => Source::ToolOutput,
+    }
 }
 
 /// The event as `calendar.read` gives it to this act: not shown, not there and refused are one answer.
