@@ -1161,6 +1161,7 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
         Ok(Ran::WaitsOn(inner)) => return waiting::keep(gate, &f, &judged, inner, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
+    out.batch = with_erase_entry(out.batch, &judged, &read.snapshot);
     // Need G4: nor from a try of a pack's work, which is run with no ask; its entry calls the verb that sends, and that verb asks.
     if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
         let r = Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks", judged.verb.name));
@@ -1180,6 +1181,33 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
         gate.read_inside = read_inside;
     }
     answer
+}
+
+/// The ruling ERASE-WAIT for the CLASS: an act of the class `checkin.class.erase`, a pack's as well as the core's,
+/// lands with its entry in the vault's activity in the same commit. A core body that names what it erased (a person,
+/// the whole vault) joins its own entry, and an entry already written for the act (at its ask) stays: neither is
+/// written again. Any other act of the class gets one naming the first row its batch deletes, else the first it
+/// writes; an act that changes no row writes none. It adds nothing to an act of another class.
+fn with_erase_entry(batch: Batch, judged: &Judged, view: &dyn View) -> Batch {
+    use core_rows::store::Want;
+    let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return batch };
+    let cx = judged.context();
+    let key = core_checkin::erase_entry_key(cx.act);
+    let joined = view.get(&key).is_some() || batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == key));
+    if *class != core_checkin::classes::ERASE || joined {
+        return batch;
+    }
+    let deleted = batch.wants.iter().find_map(|w| match w {
+        Want::Delete(row) => Some(row.clone()),
+        _ => None,
+    });
+    let written = || batch.wants.iter().find_map(|w| match w {
+        Want::Put(d) => Some(d.key.clone()),
+        _ => None,
+    });
+    let Some(row) = deleted.or_else(written) else { return batch };
+    let entry = core_checkin::EraseEntry { by: cx.actor, verb: judged.verb.name.clone(), at: cx.at, what: core_checkin::Erased::Row(row) };
+    batch.and(core_checkin::record_erase(&entry, cx.act, None, core_vault::log::log_place()))
 }
 
 /// Where and when a move of Check-in is made.

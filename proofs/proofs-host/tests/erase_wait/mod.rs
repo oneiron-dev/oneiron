@@ -26,10 +26,15 @@ fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("proofs.erase_wait"), &[b"home"]))
 }
 
+/// The build of these doors: the core and the notes pack.
+fn erase_build() -> Build {
+    Build::default().with_pack(pack_notes::declaration(), pack_notes::body())
+}
+
 /// A rooted vault with the notes pack, a second Owner made with the core's own verb, and one note of the first
 /// Owner's: the key of its row, and the second Owner.
 fn two_owners_and_a_note() -> (Vault, RowKey, LetIn) {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
+    let mut vault = Vault::open(erase_build());
     vault.install(&pack_notes::declaration());
     let second = vault.let_in("Bea", None);
     let made = vault.owner_answer(Name::new("grant.make_owner"), &Holder::person(second.person), vault_place());
@@ -153,7 +158,7 @@ fn every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_
     let (mut vault, note, second) = two_owners_and_a_note();
     let of_the_class = |access: &core_pack_api::Access| matches!(access, core_pack_api::Access::Write { class, .. } if *class == core_checkin::classes::ERASE);
     let core = core_gate::core_body::all().into_iter().filter(|v| of_the_class(&v.decl.access)).map(|v| v.decl.name);
-    let packs = pack_notes::declaration().verbs.into_iter().filter(|v| of_the_class(&v.access)).map(|v| v.name);
+    let packs = erase_build().compiled.into_iter().flat_map(|d| d.verbs).filter(|v| of_the_class(&v.access)).map(|v| v.name);
     let mut verbs: Vec<Name> = core.chain(packs).collect();
     verbs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     assert!(verbs.len() >= 3, "memory.erase, secret.erase and vault.erase at the least: {verbs:?}");
