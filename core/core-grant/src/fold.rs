@@ -844,8 +844,6 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
     Ok(())
 }
 
-const NINETY_DAYS_MS: u64 = 90 * 24 * 60 * 60 * 1000;
-
 // PORTED FROM crates/oneiron/src/authority/support_grant.rs and crates/oneiron/src/authority/support_admission.rs (a support Grant is an Owner's give and ends at its deadline; a host credential gives no Owner power, GR19).
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
     if let Some(ends) = kind.ends()
@@ -854,13 +852,9 @@ fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, peop
         return Err(refuse(words::END_NOT_ALLOWED, "a Grant that ends must end after it is given"));
     }
     match kind {
-        GrantKind::Ordinary | GrantKind::ComputePermit { .. } => Ok(()),
-        GrantKind::Delegate { ends } => {
-            if ends.0 > at.0.saturating_add(NINETY_DAYS_MS) {
-                return Err(refuse(words::END_TOO_FAR, "a Delegate's Grant ends within 90 days of the give"));
-            }
-            Ok(())
-        }
+        // A Delegate's end is the one its giver writes, however far (the design's register of the Delegate's
+        // envelope: an end one chooses); the core sets no ceiling on it.
+        GrantKind::Ordinary | GrantKind::ComputePermit { .. } | GrantKind::Delegate { .. } => Ok(()),
         GrantKind::Support { .. } => {
             if owner_grant_of(by, part, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner gives a support Grant"));

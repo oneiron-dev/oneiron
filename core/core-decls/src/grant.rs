@@ -85,7 +85,7 @@ impl From<Place> for Reach {
 pub enum GrantKind {
     /// Stands until it is taken back.
     Ordinary,
-    /// A Delegate's Grant: one hop, never passed on, ending within 90 days of the give, and met
+    /// A Delegate's Grant: one hop, never passed on, ending at the end its giver writes, and met
     /// with its parent Grant at each use (ARCH-0093 1.2).
     Delegate { ends: Moment },
     /// A support Grant: given by an Owner only; ends at a real-time deadline, read on the recording

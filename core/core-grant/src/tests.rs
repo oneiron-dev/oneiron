@@ -369,9 +369,9 @@ fn gr_7_an_ordinary_grant_has_no_end_date_and_an_end_is_an_entry() {
     let ordinary = v.give("bob", "carol", None, &[powers::WORK]).unwrap();
     let lapse = v.sign("bob", act_kinds::LAPSE, payload(&Lapse { grant: ordinary }), 1_000 * day);
     assert_eq!(v.fold(&lapse).unwrap_err().word, words::END_NOT_ALLOWED);
-    // A Delegate's Grant ends within 90 days of the give.
-    let too_far = v.give_act("bob", carol, None, &[powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(10 + 91 * day) });
-    assert_eq!(v.fold(&too_far).unwrap_err().word, words::END_TOO_FAR);
+    // A Delegate's Grant ends at the end its giver writes, however far: the core sets no ceiling.
+    let far = v.give_act("bob", carol, None, &[powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(10 + 1_000 * day) });
+    v.fold(&far).unwrap();
     let ends = Moment(10 + 30 * day);
     let delegate = v.give_act("bob", carol, None, &[powers::READ], Reach::Vault, GrantKind::Delegate { ends });
     v.fold(&delegate).unwrap();

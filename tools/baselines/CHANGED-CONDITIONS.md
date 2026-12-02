@@ -302,3 +302,11 @@ where it ended refused `gate.nested_act_held`; a waiting act has a "held" receip
   said to an unanswered "held" receipt that has a held row (a waiting act has none), where any unanswered "held"
   receipt was taken and the loop stopped at one without a row. The three assertions stand as they were: at most
   the bound answered, no held fill left, nothing applied.
+
+## A Delegate's end is the one its giver writes: no ceiling of 90 days (the re-check's row S19, the fan-out, Dec 2026)
+
+The design makes a Delegate's end one its giver chooses; the rebuilt fold refused an end more than 90 days after the
+give. The refusal and its word `grant.end_too_far` are gone; an end the giver writes still binds.
+- core-grant `tests::gr_7_an_ordinary_grant_has_no_end_date_and_an_end_is_an_entry`: a Delegate's give ending 1,000
+  days on is folded, where one ending 91 days on was refused with `grant.end_too_far`. The rest stands as it was: an
+  ordinary Grant's lapse is refused, a Delegate's Grant counts until its end and is ended by the lapse entry after it.
