@@ -434,6 +434,22 @@ impl KeyDecl {
     }
 }
 
+/// The last part of the name of a pack's import Setting: the pack declares it as `<pack>.import.settles`
+/// ([`import_settles_key`]).
+pub const IMPORT_SETTLES: &str = "import.settles";
+
+/// A pack's import Setting (the design, chapter on sources, "The laws": "Imported claims are proposed by default ...; a
+/// Setting of the import lets them land settled"; the Owner's ruling of 2 Dec 2026: a connected calendar syncs with no
+/// OK per event). One value per connected account, a row of the pack's `account_kinds`: `true` is the standing admission
+/// the Owner gives when he connects that account, after which a claim labelled imported that names the account among
+/// its sources, and on which nothing critical hangs, is approved at birth (`core_memory::approval_at_birth_admitted`).
+/// Default `false`, proposed as the design has it; risky: set only by the Owner or under a Grant of his that names it.
+/// It can NOT settle a critical claim, a claim of another label, a claim that disagrees with a person's word, nor a
+/// claim of an account whose row no longer stands.
+pub fn import_settles_key(name: Name, account_kinds: &[Name]) -> KeyDecl {
+    KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Row]).rows_of(account_kinds).risky()
+}
+
 /// What a rule across keys asks of their values in force (card T30). Each key is set, read and folded alone, so two
 /// acts that each were valid can break such a rule together; Setting reads a broken combination as the strictest
 /// (`core-setting`, `values_under_rules`), and the rule's repair stays there.
