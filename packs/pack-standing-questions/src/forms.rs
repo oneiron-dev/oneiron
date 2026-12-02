@@ -96,6 +96,8 @@ pub struct QuestionRow {
     pub authored: QuestionAuthored,
     /// When this version was written.
     pub written_at: Moment,
+    /// Who wrote this version: the asker its refreshes run for (fix 1588).
+    pub asker: Id,
 }
 
 /// The state of a question across its versions (`standq.head`, `standq.form.head_row`): ids, states, moments only.
@@ -238,16 +240,26 @@ pub struct LabelRow {
     pub yes_no: Option<bool>,
 }
 
-/// A stored window (`standq.window`, `standq.form.window_row`): one answer's window.
+/// A stored window (`standq.window`, `standq.form.window_row`): one answer's window, with the numbers of the decision
+/// that gave the answer, which each label of the answer carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowRow {
     pub answer: Id,
+    /// The answered unit: the answer's claim is about it.
+    pub unit: EntityId,
+    pub question: EntityId,
+    pub version: u32,
     /// When the window ends (the answer's moment plus the binding's horizon).
     pub ends_at: Moment,
     /// When it closed; `None` while open.
     pub closed_at: Option<Moment>,
     /// Whether a fact came inside it.
     pub fact_came: bool,
+    pub chance_permille: u16,
+    pub route: AnswerRoute,
+    pub model: Id,
+    pub policy: u32,
+    pub yes_no: Option<bool>,
 }
 
 /// `standq.labels`: the label rows of one question (and one version, or every version), after a cursor.
@@ -281,14 +293,24 @@ pub struct LabelsWritten {
     pub windows: u32,
 }
 
-/// `standq.close`'s answer: the window's row as written, and whether a label by silence was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `standq.close`'s answer: whether the window closed in this act, and whether a label by silence was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WindowClosed {
-    pub window: WindowRow,
+    pub closed: bool,
     pub labelled_by_silence: bool,
 }
 
 /// A question's name, as a decision and a fit key it: `standq.question.<id>`.
 pub fn question_name(question: &EntityId) -> String {
-    format!("standq.question.{question}")
+    format!("standq.question.{}", question.id().to_hex())
+}
+
+impl Keeping {
+    /// The cadence the refresh rules read.
+    pub fn cadence(&self) -> crate::refresh_plan::RefreshCadence {
+        match *self {
+            Keeping::Once => crate::refresh_plan::RefreshCadence { on_arrival: false, every_seconds: None },
+            Keeping::Standing { on_arrival, every_seconds } => crate::refresh_plan::RefreshCadence { on_arrival, every_seconds },
+        }
+    }
 }

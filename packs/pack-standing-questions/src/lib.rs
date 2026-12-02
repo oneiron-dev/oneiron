@@ -15,7 +15,9 @@
 //!
 //! The pure rules ported from the old code sit in modules of their own (`PORTED.md`).
 
+mod body;
 pub mod criteria;
+mod declaration;
 pub mod forms;
 pub mod outcome_binding;
 pub mod outcome_label;
@@ -23,6 +25,9 @@ pub mod question_definition;
 pub mod read_frontier;
 pub mod refresh_plan;
 pub mod unit_context;
+
+pub use body::StandqBody;
+pub use declaration::declaration;
 
 use core_pack_api::base::register::Name;
 
@@ -32,8 +37,10 @@ pub const PACK: Name = Name::new("standq");
 /// Its kinds and the tables of its own.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One version of a question: words, answer type, criteria, units, schedule, binding. An entity of Memory's.
+    /// One version of a question: words, answer type, criteria, units, schedule, binding. A row of a table of its
+    /// own, keyed under the question's first version (CHOICE[STANDQ-QUESTION-TABLE]).
     pub const QUESTION: Name = Name::new("standq.question");
+    pub const TABLE_QUESTION: Name = Name::new("standq.question");
     /// One answer: a claim about its unit, with the question's version and the rows it was read from as sources.
     pub const ANSWER: Name = Name::new("standq.answer");
     /// One label of one answer by one fact (or by silence). A row of a table of its own, read by the readers of
@@ -154,8 +161,15 @@ pub mod words {
     pub const ROW_UNREADABLE: Name = Name::new("standq.row_unreadable");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("standq.no_such_entry");
+    /// A unit asked for is not one of the question's current version.
+    pub const NOT_A_UNIT: Name = Name::new("standq.not_a_unit");
     /// No typed decision a pack can call for its own question (need G9): no unit is asked.
     pub const DECISION_NOT_SERVED: Name = Name::new("standq.decision_not_served");
     pub const RECEIPTS: &[Name] = &[LANDED, LABELLED, CLOSED_NO_FACT, STALE_UNIT, NOT_EVALUATED, DECISION_NOT_SERVED];
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, DEFINITION_REFUSED, NO_SUCH_QUESTION, NOT_CURRENT, ROW_UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, DEFINITION_REFUSED, NO_SUCH_QUESTION, NOT_CURRENT, NOT_A_UNIT, ROW_UNREADABLE, NO_SUCH_ENTRY];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> StandqBody {
+    StandqBody::new()
 }

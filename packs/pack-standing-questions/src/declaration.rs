@@ -1,0 +1,122 @@
+//! The declaration of the standq pack: everything the core carries it by. Data only.
+
+use crate::{PACK, effects, form_names as form, keys, kinds, verbs, words};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::TABLE_CLAIM;
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's values of the keys, read from the old code (paths relative to the old repository; `Q/` is
+/// `crates/oneiron/src/llm/decision/questions/`).
+pub mod defaults {
+    /// `Q/refresh.rs` line 73, `FAILED_REFRESH_HOLD_SECS`.
+    pub const REFRESH_RETRY_SECONDS: i64 = 300;
+    /// `Q/artifact_refresh.rs` line 53, `ASK_DEADLINE`.
+    pub const ASK_DEADLINE_SECONDS: i64 = 300;
+    /// The hour (UTC) the daily refresh runs at: one day, at night (the brief's section 2).
+    pub const REFRESH_HOUR_UTC: u8 = 3;
+}
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = [effects::QUESTION_ROWS, effects::ANSWERS, effects::LABEL_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.jobs = vec![
+        JobDecl::new(verbs::REFRESH, When::Setting(keys::REFRESH_EVERY)).on_the_home_machine().may_be_taken_again(),
+        JobDecl::new(verbs::CLOSE, When::PerArming).at_its_subject().under_power(verbs::CLOSE).on_the_home_machine().may_be_taken_again(),
+    ];
+    d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
+    // The Grant it asks for itself: its two jobs and the core's read (the brief's section 2). A refresh by hand runs
+    // under its caller; the job's run reads under this Grant at the vault's level.
+    d.grant_asked = GrantAsked { powers: [verbs::REFRESH, verbs::CLOSE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The kinds. A question's versions are rows of a table of the pack's own, keyed under its first version, so an
+/// erase of the first version takes every version, the head and (by their sources) the answers.
+// CHOICE[STANDQ-QUESTION-TABLE]: the brief says `Shape::Entity`; Memory's entity is one durable identity with a label,
+// small text fields and one document, and a version of a question is a form (criteria, units, binding) fixed for the
+// version. A row per version in a table of the pack's own keeps the form whole; the search over the words waits.
+pub fn declared_kinds() -> Vec<KindDecl> {
+    let mut question = KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table);
+    question.erased_with = vec![kinds::HEAD];
+    vec![
+        question,
+        KindDecl::new(kinds::HEAD, kinds::TABLE_HEAD, Shape::Table),
+        KindDecl::new(kinds::ANSWER, TABLE_CLAIM, Shape::Claim),
+        KindDecl::new(kinds::LABEL, kinds::TABLE_LABEL, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::WINDOW, kinds::TABLE_WINDOW, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+    ]
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let question = [effects::QUESTION_ROWS];
+    let answers = [effects::ANSWERS];
+    let labels = [effects::LABEL_ROWS];
+    let by = |verb| Undo::ByVerb { verb };
+    vec![
+        VerbDecl::read(verbs::READ, form::QUESTION_ASKED, form::QUESTION_SHOWN),
+        VerbDecl::read(verbs::LIST, form::NOTHING, form::QUESTIONS_SHOWN),
+        VerbDecl::read(verbs::LABELS, form::LABELS_ASKED, form::LABELS_SHOWN),
+        VerbDecl::write(verbs::CREATE, form::QUESTION_AUTHORED, form::QUESTION_WRITTEN, REVERSIBLE_WORK, by(verbs::END), &question),
+        VerbDecl::write(verbs::EDIT, form::QUESTION_EDITED, form::QUESTION_WRITTEN, REVERSIBLE_WORK, by(verbs::EDIT), &question),
+        VerbDecl::write(verbs::PAUSE, form::QUESTION_NAMED, form::QUESTION_WRITTEN, REVERSIBLE_WORK, by(verbs::RESUME), &question),
+        VerbDecl::write(verbs::RESUME, form::QUESTION_NAMED, form::QUESTION_WRITTEN, REVERSIBLE_WORK, by(verbs::PAUSE), &question),
+        VerbDecl::write(verbs::END, form::QUESTION_NAMED, form::QUESTION_WRITTEN, REVERSIBLE_WORK, by(verbs::RESUME), &question),
+        // Money leaves only through the nested typed decision (G9): declared with it when the core has it.
+        VerbDecl::write(verbs::ASK, form::ASK_ASKED, form::ASK_DONE, REVERSIBLE_WORK, by(verbs::WITHDRAW), &answers),
+        VerbDecl::write(verbs::WITHDRAW, form::WITHDRAW_ASKED, form::WITHDRAWN, REVERSIBLE_WORK, by(verbs::ASK), &answers),
+        VerbDecl::write(verbs::REFRESH, form::NOTHING, form::REFRESH_DONE, REVERSIBLE_WORK, by(verbs::WITHDRAW), &answers),
+        VerbDecl::write(verbs::CLOSE, form::NOTHING, form::WINDOW_CLOSED, REVERSIBLE_WORK, Undo::OneWay, &labels),
+    ]
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    use crate::unit_context::{NEIGHBOURS_DEFAULT, NEIGHBOUR_SCAN_DEFAULT, SOURCE_BYTES_DEFAULT};
+    let vault = [PlaceKind::Vault];
+    let int = |n: i64| Value::Int(n);
+    let whole = |name, n: i64| KeyDecl::new(name, int(n), int(n), CompareRule::NotComparable).at(&vault);
+    let nightly = Trigger::Civil { hour: defaults::REFRESH_HOUR_UTC, minute: 0, zone: "UTC".to_string(), days: Vec::new() }.to_value();
+    vec![
+        KeyDecl::new(keys::REFRESH_EVERY, nightly.clone(), nightly, CompareRule::NotComparable)
+            .at(&vault)
+            .on_change(ChangeHook { jobs_armed_again: vec![verbs::REFRESH], waits_cleared: Vec::new() }),
+        whole(keys::REFRESH_RETRY, defaults::REFRESH_RETRY_SECONDS),
+        whole(keys::ASK_DEADLINE, defaults::ASK_DEADLINE_SECONDS),
+        whole(keys::ASK_NEIGHBOURS, NEIGHBOURS_DEFAULT as i64),
+        whole(keys::ASK_NEIGHBOUR_SCAN, NEIGHBOUR_SCAN_DEFAULT as i64),
+        whole(keys::ASK_SOURCE_BYTES, SOURCE_BYTES_DEFAULT as i64),
+    ]
+}
+
+/// A member holds every verb but the two the core alone starts (the brief's section 2).
+fn role_presets() -> Vec<RolePreset> {
+    use core_pack_api::decls::grant::roles::MEMBER;
+    let powers = vec![
+        verbs::READ,
+        verbs::LIST,
+        verbs::LABELS,
+        verbs::CREATE,
+        verbs::EDIT,
+        verbs::PAUSE,
+        verbs::RESUME,
+        verbs::END,
+        verbs::ASK,
+        verbs::WITHDRAW,
+        verbs::REFRESH,
+    ];
+    vec![RolePreset { role: MEMBER, powers }]
+}
