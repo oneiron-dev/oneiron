@@ -103,3 +103,50 @@ fn every_form_this_pack_spells_for_a_verb_of_gpu_jobs_is_the_crates_own_byte_for
     let row = ours::OutputRow { hash: core_pack_api::rows::store::BlobHash::of(b"x"), bytes: 1, declared: true, refused: None };
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputsSeen>(&ours::OutputsSeen { outputs: vec![(1, "adapter_config.json".into(), row)], bytes: b"x".to_vec() }), "gpu.output.read's answer");
 }
+
+/// One act of a person's, its ask confirmed by the Owner when it is held, and the ticks that resume it: what those
+/// ticks refused.
+fn as_person<T: Serialize>(vault: &mut Vault, key: &core_secret::KeyHandle, verb: Name, args: &T) -> (CallAnswer, Vec<core_pack_api::base::register::Refusal>) {
+    let answer = vault.call_as(key, verb, args, home());
+    let refused = match &answer {
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1,
+        CallAnswer::Refused { refusal, .. } => vec![refusal.clone()],
+        _ => Vec::new(),
+    };
+    (answer, refused)
+}
+
+/// A stop between the pin and the place: a person who holds `train.start` but not `gpu.order.place` (no member's
+/// role) has the binding committed and the place refused. When the Owner has given the power, a later start places
+/// the order from the STORED workload, under the run's key: one order, of that workload.
+#[test]
+fn a_start_stopped_between_the_pin_and_the_place_is_placed_later_from_the_stored_workload_as_one_order() {
+    let mut vault = open_with_gpu();
+    let person = vault.let_in("a person", None);
+    let holder = core_pack_api::decls::grant::Holder::person(person.person.0);
+    let powers = [pack_notes::verbs::PUT, core_pack_api::decls::grant::powers::READ, verbs::PREPARE, verbs::START, verbs::PIN_DISPATCH, gpu_names::WORKLOAD_PIN];
+    vault.give(holder.clone(), None, &powers, core_grant::Reach::At(home()));
+    // The Owner's own row "reversible work never asks": the place is refused for the power alone, not held.
+    vault.never_ask_for_reversible_work();
+    let rows: Vec<_> = (0..12).map(|i| crate::harness::note(&mut vault, Some(person.key), &format!("a person's own words {i}"))).collect();
+    let prepare = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "chat".into() }, rows, held_out_permille: 300 };
+    as_person(&mut vault, &person.key, verbs::PREPARE, &prepare);
+    let runs: pack_model_training::forms::Runs = vault.owner(verbs::LIST, &(), home());
+    let [prepared] = runs.runs.as_slice() else { panic!("one run: {:?}", runs.runs) };
+    let start = StartArgs { run: prepared.run, base: base(), recipe: "lora-small".into(), request: request() };
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::START, &start);
+    assert!(refused.iter().any(|r| r.why.contains(gpu_names::ORDER_PLACE.as_str())), "the place was refused: {refused:?}");
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
+    let RunState::Dispatching { key, workload: Some(workload) } = seen.row.state else { panic!("the binding was committed before the place: {:?}", seen.row.state) };
+    assert_eq!((key, orders(&mut vault)), (prepared.run, 0), "and no order stands");
+    vault.give(holder, None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    // The later start names another base and another recipe: nothing new is chosen, the stored workload is placed.
+    let again = StartArgs { recipe: "another-recipe".into(), ..start };
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::START, &again);
+    assert!(refused.is_empty(), "the later start is taken: {refused:?}");
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
+    let RunState::Ordered { order } = seen.row.state else { panic!("the later start placed the order: {:?}", seen.row.state) };
+    assert_eq!((seen.row.recipe.as_str(), orders(&mut vault)), ("lora-small", 1), "one order, of the pinned binding");
+    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_eq!(read.row.workload, workload, "placed from the stored workload");
+}
