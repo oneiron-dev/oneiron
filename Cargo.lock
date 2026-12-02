@@ -2620,6 +2620,7 @@ name = "pack-native-mail"
 version = "0.0.1"
 dependencies = [
  "core-gate",
+ "core-grant",
  "core-memory",
  "core-pack-api",
  "postcard",

@@ -144,3 +144,22 @@ fn close_reopen_and_tick_give_the_same_description_once() {
     let after: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
     assert_eq!((before.shapes.clone(), after), (vec![AddressShape::OwnAddress], before));
 }
+
+/// Sentence 5, the risky mark itself: an agent the Owner gave `setting.set` (and not the key's own power) is
+/// still refused the risky key (`setting.risky_needs_owner`), and the refusal names the Setting.
+#[test]
+fn sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key() {
+    let mut vault = vault_reaching(None);
+    let agent = vault.let_in_agent("Scout", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    vault.never_ask_for_reversible_work();
+    let by_agent = vault.set_signed(Some(agent.key), SERVER, Value::Text(server_stand_in::HOST.into()));
+    let refusal = match by_agent {
+        core_gate::types::CallAnswer::Refused { refusal, .. } => refusal,
+        other => panic!("the agent's change of a risky key was not refused: {other:?}"),
+    };
+    assert_eq!(refusal.word, Name::new("setting.risky_needs_owner"));
+    assert!(refusal.why.contains(SERVER.as_str()), "the refusal names the Setting: {refusal:?}");
+    let described: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
+    assert!(described.shapes.is_empty(), "the agent's value is not in force");
+}
