@@ -233,6 +233,7 @@ fn a_waiting_act_whose_verb_is_gone_is_dropped_with_a_receipt_and_its_row_leaves
         request: Id::of(crate::judge::PURPOSE_EFFECT, &[b"the outer request"]),
         inner,
         inner_dropped: None,
+        handed: None,
     };
     let key = waiting_key(&inner);
     set_up(&mut gate, Batch::new().put(core_rows::store::Draft::of(key.clone(), crate::kinds::KIND_WAITING, place(), &waiting)), at(2_000));
