@@ -4,12 +4,12 @@
 //! match go below those it did, and the reply is cut to the rows asked.
 
 use super::{Keys, refused, render};
-use crate::effort_plan::plan_reads;
+use crate::effort_plan::{EffortProfile, plan_reads};
 use crate::empty_reply::{EmptyReason, check_rows_distinct, empty_hint, empty_reason};
 use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource, SpaceEvidence, reply_abstains};
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
-use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effort_and_deadline};
+use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
 use crate::budget_cut::select_critical_first;
 use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns};
@@ -62,8 +62,10 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     };
     // The deadline is resolved and a zero refused, but it cannot cut the plan: a body has no read of the time its
     // act has spent and may read no clock (RANK-N2). The plan is short enough today that it runs whole.
-    let (effort, _deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, keys.deadline_call, keys.deadline_default)
-        .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for recall.deadline_ms.default"))?;
+    // The deadline keys are not declared until a body can read the time its act spent (RANK-N2): today's values
+    // stand.
+    let (effort, _deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
+        .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
     let Some(tokens) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
@@ -74,7 +76,8 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let requested = args.rows.unwrap_or(keys.rows_default) as usize;
     let rows_wanted = scoped_word_read_limit(if requested == 0 { usize::MAX } else { requested }, keys.list_depth);
     let rows_lowered = requested == 0 || requested > rows_wanted;
-    let profile = keys.profile(effort);
+    // `recall.effort.profiles` is not declared: no number of a profile changes a read the body makes today.
+    let profile = EffortProfile::today(effort);
     let now_secs = cx.at.0 / 1000;
     let plan = plan_reads(effort, profile, args.window.is_some(), now_secs, rows_wanted);
 

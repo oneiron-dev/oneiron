@@ -87,7 +87,13 @@ holds the caller's question and a count); it is never stored by the pack.
   `recall.prune` and its keys (`recall.capture.runs`, `recall.runs.keep_for`, `recall.prune.every`), the hook
   `recall.keep_run`, the kinds `recall.run` and `recall.outcome`: RANK-N1. Not declared, so nothing is untrue.
 - The deadline cut and the mark `partial`: RANK-N2. The receipt word `recall.partial` is not declared until then
-  (no code could end in it); the keys `recall.deadline_ms.*` are read and a zero refused, but cut nothing yet.
+  (no code could end in it). The keys `recall.deadline_ms.call` and `recall.deadline_ms.default` are NOT DECLARED
+  (the mend run of 3 Dec): they wait for RANK-N2; today's values (100 and 5,000 ms) stand in code, and a caller's
+  zero is still refused.
+- The key `recall.effort.profiles` is NOT DECLARED (the mend run of 3 Dec): none of its numbers changed a read.
+  `walk_depth` waits for the walk (NEW), `time_rounds` for the widening of a window on a claim's occurred clock
+  (G11), `policy_steps` for the loop of reads (RANK-N1, G141), `rerank_block` for the rerank (G41). Today's table
+  (`EffortProfile::today`) stands in code.
 - The graph walk (medium and up), the anchor of now, a window on a claim's occurred clock, sounds, the widening of a
   time window by rounds: NEW and G11.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call

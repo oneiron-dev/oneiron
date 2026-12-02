@@ -1,8 +1,8 @@
 //! The declaration of the ranked search: everything the core carries it by. Data only.
 
-use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, EffortProfile, HALF_LIFE_DAYS_BY_KIND};
+use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
 use crate::forms::names as form;
-use crate::reply_presentation::{CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, READER_TOKEN_BUDGET};
+use crate::reply_presentation::READER_TOKEN_BUDGET;
 use crate::{PACK, keys, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
@@ -59,15 +59,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![read(verbs::ASK, form::ASK_ARGS), read(verbs::STEP, form::STEP_ARGS)]
 }
 
-/// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)).
+/// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)). Each is honoured by the
+/// body; a key nothing honours yet is not declared (`NOTES.md`).
 fn declared_keys() -> Vec<KeyDecl> {
     let people = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
     let key = |name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&people);
     vec![
         key(keys::EFFORT_DEFAULT, Value::Name(Name::new(Effort::default().name()))),
-        key(keys::EFFORT_PROFILES, profiles_today()),
-        key(keys::DEADLINE_CALL, Value::Int(CALL_DEADLINE_MS as i64)),
-        key(keys::DEADLINE_DEFAULT, Value::Int(DEFAULT_DEADLINE_MS as i64)),
         key(keys::ROWS_DEFAULT, Value::Int(ROWS_DEFAULT)),
         key(keys::READER_BUDGET, map([(DEFAULT_ENTRY.to_owned(), Value::Int(READER_TOKEN_BUDGET as i64))])),
         key(keys::FUSION_LIST_DEPTH, Value::Int(FUSION_LIST_DEPTH)),
@@ -85,20 +83,6 @@ fn map(entries: impl IntoIterator<Item = (String, Value)>) -> Value {
 /// One pair of floors, in hundredths.
 pub fn floor_pair(weak: i64, strong: i64) -> Value {
     map([("weak".to_owned(), Value::Int(weak)), ("strong".to_owned(), Value::Int(strong))])
-}
-
-/// Today's table of efforts (old `oneiron-verb-wire/src/memory/recall/mod.rs` 60 to 83).
-fn profiles_today() -> Value {
-    map(Effort::ALL.into_iter().map(|effort| {
-        let p = EffortProfile::today(effort);
-        let numbers = map([
-            ("walk_depth".to_owned(), Value::Int(i64::from(p.walk_depth))),
-            ("rerank_block".to_owned(), Value::Int(p.rerank_block as i64)),
-            ("time_rounds".to_owned(), Value::Int(p.time_rounds as i64)),
-            ("policy_steps".to_owned(), Value::Int(p.policy_steps as i64)),
-        ]);
-        (effort.name().to_owned(), numbers)
-    }))
 }
 
 /// The five seed weights of the blend in thousandths (old `oneiron-contracts/src/retrieval_telemetry.rs` 76 to 86).

@@ -14,7 +14,7 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
 /// How the body reads its keys: a value it cannot take leaves today's value in force, never a guess.
 mod keys_in_force {
     use crate::body::Keys;
-    use crate::effort_plan::{Effort, EffortProfile};
+    use crate::effort_plan::Effort;
     use crate::keys;
     use core_pack_api::SettingsInForce;
     use core_pack_api::decls::setting::Value;
@@ -27,11 +27,10 @@ mod keys_in_force {
     #[test]
     fn with_no_value_every_key_reads_todays_default() {
         let k = Keys::read(&SettingsInForce::new());
-        assert_eq!((k.effort_default, k.deadline_call, k.deadline_default, k.rows_default, k.list_depth), (Effort::Medium, 100, 5_000, 20, 80));
+        assert_eq!((k.effort_default, k.rows_default, k.list_depth), (Effort::Medium, 20, 80));
         assert_eq!(k.reader_tokens(None), Some(4_000));
         assert_eq!((k.floors.pair.floor, k.floors.pair.strong), (0.3, 0.5));
         assert_eq!(k.half_life_days("a-kind-no-row-names"), 28.0);
-        assert_eq!(k.profile(Effort::Max), EffortProfile::today(Effort::Max));
     }
 
     #[test]
@@ -43,8 +42,17 @@ mod keys_in_force {
         assert_eq!(k.half_life_days("notification"), 7.0);
         assert_eq!(k.half_life_days("a-kind-no-row-names"), 28.0);
         assert_eq!(k.blend_weights, crate::linear_blend::BlendWeights::seed(), "the five seed weights read back from thousandths");
-        for effort in Effort::ALL {
-            assert_eq!(k.profile(effort), EffortProfile::today(effort), "{effort:?}");
+    }
+
+    /// A key is declared only where the body honours it: the numbers of the effort profiles and the deadlines
+    /// change no read today, so they are not declared (`NOTES.md` names the need each waits for).
+    #[test]
+    fn only_the_keys_the_body_honours_are_declared() {
+        let declared: Vec<String> = crate::declaration().keys.iter().map(|key| key.name.as_str().to_owned()).collect();
+        let honoured = [keys::EFFORT_DEFAULT, keys::ROWS_DEFAULT, keys::READER_BUDGET, keys::FUSION_LIST_DEPTH, keys::FLOOR, keys::DECAY_HALF_LIFE, keys::BLEND_WEIGHTS, keys::DECAY_ACCESS];
+        assert_eq!(declared, honoured.iter().map(|key| key.as_str().to_owned()).collect::<Vec<_>>());
+        for waiting in ["recall.effort.profiles", "recall.deadline_ms.call", "recall.deadline_ms.default"] {
+            assert!(!declared.iter().any(|key| key == waiting), "{waiting} is honoured by no code and not declared");
         }
     }
 

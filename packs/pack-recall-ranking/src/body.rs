@@ -8,12 +8,12 @@ mod step;
 mod stand_in_tests;
 
 use crate::declaration::{DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
-use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, EffortProfile};
+use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
 use crate::claim_decay::{AccessPolicy, AgingPolicies};
 use crate::linear_blend::BlendWeights;
 use crate::forms::{Mark, Reply};
-use crate::reply_presentation::{CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, READER_TOKEN_BUDGET};
+use crate::reply_presentation::READER_TOKEN_BUDGET;
 use crate::{PACK, declaration, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -77,9 +77,6 @@ pub(crate) fn refused(word: Name, why: impl Into<String>) -> Refusal {
 /// The values of the pack's keys in force for the act, each read with today's value where the act holds none.
 pub(crate) struct Keys {
     pub effort_default: Effort,
-    pub profiles: BTreeMap<String, Value>,
-    pub deadline_call: u64,
-    pub deadline_default: u64,
     pub rows_default: u32,
     pub reader_budget: BTreeMap<String, Value>,
     pub list_depth: usize,
@@ -106,9 +103,6 @@ impl Keys {
         };
         Keys {
             effort_default: effort_default.unwrap_or_default(),
-            profiles: map(&keys::EFFORT_PROFILES),
-            deadline_call: int(&keys::DEADLINE_CALL, CALL_DEADLINE_MS as i64) as u64,
-            deadline_default: int(&keys::DEADLINE_DEFAULT, DEFAULT_DEADLINE_MS as i64) as u64,
             rows_default: u32::try_from(int(&keys::ROWS_DEFAULT, ROWS_DEFAULT)).unwrap_or(u32::MAX),
             reader_budget: map(&keys::READER_BUDGET),
             list_depth: usize::try_from(int(&keys::FUSION_LIST_DEPTH, FUSION_LIST_DEPTH)).unwrap_or(usize::MAX),
@@ -116,22 +110,6 @@ impl Keys {
             half_lives: map(&keys::DECAY_HALF_LIFE),
             blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),
             aging: aging_of(&map(&keys::DECAY_ACCESS)),
-        }
-    }
-
-    /// The numbers of `effort`: the profile's entry where it is whole, else today's.
-    pub fn profile(&self, effort: Effort) -> EffortProfile {
-        let today = EffortProfile::today(effort);
-        let Some(Value::Map(numbers)) = self.profiles.get(effort.name()) else { return today };
-        let number = |name: &str, default: u64| match numbers.get(name) {
-            Some(Value::Int(n)) if *n >= 0 => *n as u64,
-            _ => default,
-        };
-        EffortProfile {
-            walk_depth: u32::try_from(number("walk_depth", u64::from(today.walk_depth))).unwrap_or(u32::MAX),
-            rerank_block: number("rerank_block", today.rerank_block as u64) as usize,
-            time_rounds: number("time_rounds", today.time_rounds as u64) as usize,
-            policy_steps: number("policy_steps", today.policy_steps as u64) as usize,
         }
     }
 

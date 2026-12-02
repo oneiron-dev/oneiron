@@ -54,17 +54,13 @@ pub mod verbs {
     pub const STEP: Name = Name::new("recall.step");
 }
 
-/// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses.
+/// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses. A key is
+/// declared only where code honours it: `recall.effort.profiles` waits for the walk, the time rounds, the policy
+/// steps and the rerank (NEW, G11, G41), `recall.deadline_ms.call` and `.default` for RANK-N2 (`NOTES.md`).
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The effort when the caller names none: `light`, `medium`, `high`, `xhigh`, `max`.
     pub const EFFORT_DEFAULT: Name = Name::new("recall.effort.default");
-    /// The numbers of each effort: walk depth, rerank block, time rounds, policy steps.
-    pub const EFFORT_PROFILES: Name = Name::new("recall.effort.profiles");
-    /// The deadline of call mode, in milliseconds.
-    pub const DEADLINE_CALL: Name = Name::new("recall.deadline_ms.call");
-    /// The deadline when the caller names none, in milliseconds.
-    pub const DEADLINE_DEFAULT: Name = Name::new("recall.deadline_ms.default");
     /// How many rows a reply serves when the caller names no number.
     pub const ROWS_DEFAULT: Name = Name::new("recall.rows.default");
     /// The reader's budget in tokens by reader (`default` for any other); `none` skips ranked search, 0 cuts nothing.

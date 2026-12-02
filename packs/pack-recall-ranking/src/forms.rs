@@ -31,7 +31,7 @@ pub struct AskArgs {
     pub seeds: Vec<RowKey>,
     /// A window by time; `None`: the effort's anchor of now.
     pub window: Option<TimeWindow>,
-    /// `light`, `medium`, `high`, `xhigh`, `max`, or `call` (light under `recall.deadline_ms.call`); `None`:
+    /// `light`, `medium`, `high`, `xhigh`, `max`, or `call` (light under the call deadline, 100 ms); `None`:
     /// `recall.effort.default`. Another word: `recall.unknown_effort`.
     pub effort: Option<String>,
     /// How many rows to serve; `None`: `recall.rows.default`.
@@ -40,7 +40,7 @@ pub struct AskArgs {
     pub reader: Option<String>,
     /// The reader's budget in tokens, which wins over `recall.reader_budget`; `Some(0)`: no cut.
     pub reader_tokens: Option<u64>,
-    /// The deadline in milliseconds; `None`: `recall.deadline_ms.default` (`recall.deadline_ms.call` in call mode).
+    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts nothing until RANK-N2.
     /// Zero is refused; no upper bound refuses one.
     pub deadline_ms: Option<u64>,
     /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,

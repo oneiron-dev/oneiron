@@ -2,12 +2,36 @@
 
 This crate holds, for now, only the PORT rows of the pack's brief (section 3) whose rules take values and give
 values. No declaration, no body, no verb, no job. Old paths are relative to the old repository at `fc850abbb26`.
-Each module's first line names the old file and lines it stands for. The spine builder calls these functions
-from the body; nothing here reads a clock, draws a random number, starts a thread or keeps state.
+Each module's first line names the old file and lines it stands for. Nothing here reads a clock, draws a random
+number, starts a thread or keeps state. Which of them the body calls is the next section: a module not called there
+is NOT called by the body, whatever its entry below says of "the spine".
 
 Numbers on the builders' machine (load about 21 to 42): 2,923 lines of Rust code and 1,224 lines of tests, which
 stand for about 4,250 old lines. `cargo check -p pack-recall-ranking` takes 0.48 to 0.72 s after a one-line edit
 and 5.0 s cold. The tests take 0.57 to 0.74 s after a one-line edit (build and run) and 0.14 to 0.17 s warm. 68 tests.
+
+## Which modules the body calls (the mend run of 3 Dec 2026)
+
+Called by the body (`src/body.rs`, `src/body/`): `blend_signals` (`recency`), `budget_cut` (`select_critical_first`,
+the cut to the reader's budget), `claim_decay` (`access_factor`, `AgingPolicies`), `effort_plan` (`plan_reads`),
+`empty_reply`, `evidence_floors` (`reply_abstains`, the floors), `linear_blend`, `match_rank`, `reply_presentation`
+(efforts, forms, the deadline's zero), `time_score` (the read by time, `fusion_fetch_limit`, `scoped_word_read_limit`),
+`turn_fold` (`AskedKinds`, `fold_messages_into_turns`). The status gate of old `pipeline/filters.rs` lines 23 to 156
+is ported in the body itself (`body/ask.rs` `status_cut`): it reads a claim row, so it is not a pure module.
+
+Ported, not called (one line each, with what it waits for):
+- `affect_scores`: ported, not called: waits for the affect signal, off by default in the old code (whether a claim
+  is critical, RANK-N3, and the caller's mood as a rating, a field the frozen `AskArgs` does not carry: the lead's word).
+- `capability_budget`: ported, not called: waits for skills and agent definitions as candidates of a reply (rows of
+  those packs' kinds read beside memory's: NAMES[skills], NAMES[agent-definitions]).
+- `document_ladder`: ported, not called: waits for a read of a document's rungs (`Step::Expand` answers NEW).
+- `next_read_policy`: ported, not called: waits for the loop of reads over run rows (RANK-N1) and the learned fit
+  (G141).
+- `ranking_numbers`: ported, not called: waits for the scoring numbers as one Setting written on each run row
+  (RANK-N1); the body reads the two numbers it uses as constants of `evidence_floors`.
+- `rerank_order`: ported, not called: waits for the rerank, a model stage (G41).
+- `scope_filters`: ported, not called: waits for the caller's facet and relationship as inputs (a field the frozen
+  `AskArgs` does not carry: the lead's word) and a read of a claim's facet edges and world.
 
 ## The modules
 
