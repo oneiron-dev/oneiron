@@ -75,7 +75,7 @@ NOT DONE in this run, each with its reason:
   `gpu.machine.list` shows outside the vault's place wait for the lead's word.
 
 What the mend run measured (on the builders' machine, under load 35 to 46): `cargo test -p pack-gpu-jobs` 9.7 s by
-`tools/test_change.py` (62 unit tests and ONE binary of 30 doors; the doors alone 2.7 to 4.9 s). A done rent leaves
+`tools/test_change.py` (62 unit tests and ONE binary of 31 doors; the doors alone 2.7 to 4.9 s). A done rent leaves
 no hold: the line counts the whole amount of the FRAME as spent, not the quote (`money.rs` asserts held and spent
 each); what a box cost is still G21.
 

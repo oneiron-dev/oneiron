@@ -562,3 +562,21 @@ fn a_key_that_still_runs_under_an_attempt_the_placing_side_took_back_is_stopped_
     let first = runs(&mut vault).into_iter().find(|run| matches!(&run.state, ScopeState::Ended { end, .. } if end.cause == words::STOPPED));
     assert!(first.is_some(), "the key that ran under the attempt that was taken back is stopped at the scope: {:?}", runs(&mut vault));
 }
+
+#[test]
+fn a_cancel_of_an_order_whose_placement_no_machine_took_closes_it_once_the_start_window_has_passed() {
+    let mut vault = vault();
+    serving(&mut vault);
+    passes(&mut vault, 1);
+    // The machine goes away after its offer; the order is placed on that offer, and no machine takes the placement.
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(String::new()));
+    let order = placed(&mut vault);
+    passes(&mut vault, 1);
+    let cancelled: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    assert_eq!(cancelled.state, OrderState::Placed { n: 1 }, "recorded while the placement is open");
+    passes(&mut vault, 4);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.state.state.clone(), read.placements.len()), (OrderState::Cancelled, 1), "the order closed as cancelled, and was not placed again: {read:?}");
+    assert!(!rows_of_the_order(&mut vault, order).contains(&kinds::OPEN.to_string()), "and it is open no more");
+    assert!(runs(&mut vault).is_empty(), "nothing was launched");
+}
