@@ -115,12 +115,12 @@ fn a_try_ends_and_its_agent_writes_one_seal_the_draw_asks_a_check_and_the_doer_c
     assert_eq!((checked.hidden_flaws, checked.completions), (1, 1));
 }
 
-/// Sentence 5's second half, and the close, reopen and tick every pack owes: a replay is the SAME act told again
-/// (one call id through the base host): it answers the first answer and writes no second seal or check. After a
-/// close and a reopen one tick fires the draw, which with no random value stamps nothing (the first half, "draws
-/// each seal once", waits for HEALTH-RANDOM).
+/// The close, reopen and tick every pack owes, and the replay of ONE `health.seal.confess` act (one call id told
+/// twice through the base host): it answers the first answer and writes no second seal or check. This is NOT
+/// sentence 5: "After a close and a reopen, one tick draws each seal once, and a replay of the draw writes no
+/// second check" names the DRAW, which writes nothing until a random value reaches a body (HEALTH-RANDOM).
 #[test]
-fn after_a_close_and_a_reopen_a_tick_stamps_nothing_and_a_replay_of_the_same_act_writes_no_second_check() {
+fn after_a_close_and_a_reopen_a_tick_stamps_nothing_and_a_replay_of_one_confess_act_writes_no_second_seal_or_check() {
     let mut vault = with_health();
     let args = ended_try(&mut vault, None, "a", true);
     let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() }.encode();
