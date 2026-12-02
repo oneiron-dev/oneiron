@@ -23,6 +23,10 @@ pub const LOSE: Name = Name::new("scope-stand-in.lose");
 /// A test's verb: the machine is drained from this moment on. The moment is kept in a row of its own kind.
 pub const DRAIN: Name = Name::new("scope-stand-in.drain");
 const DRAINED: Name = Name::new("scope-stand-in.drained");
+/// A test's verb: the machine serves no output from now on (its fetch is refused); called again, it serves them again.
+pub const OUTPUTS_DOWN: Name = Name::new("scope-stand-in.outputs_down");
+/// A test's verb: the machine refuses every stop from now on.
+pub const STOPS_REFUSED: Name = Name::new("scope-stand-in.stops_refused");
 const ROWS: Name = Name::new("scope-stand-in.rows");
 const UNREADABLE: Name = Name::new("scope-stand-in.unreadable");
 
@@ -80,6 +84,8 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         write(FINISH, form::SCOPE_KEY),
         write(LOSE, form::SCOPE_KEY),
         write(DRAIN, form::NOTHING),
+        write(OUTPUTS_DOWN, form::NOTHING),
+        write(STOPS_REFUSED, form::NOTHING),
     ];
     d.ports_filled = vec![ports::SCOPE];
     d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).collect();
@@ -130,6 +136,18 @@ impl CompiledBody for ScopeFiller {
         if name == &DRAIN {
             let row = Draft::of(RowKey::new(DRAINED, b"since".to_vec()), DRAINED, cx.place, &cx.at.0);
             return Ok(Answer { output: encode(&ScopeState::NotKnown), batch: Batch::new().put(row), ..Answer::default() });
+        }
+        // A switch of the stand-in: a row under the switch's name in the table of the drain, put or taken away.
+        let switch = |name: &Name| RowKey::new(DRAINED, name.as_str().as_bytes().to_vec());
+        if name == &OUTPUTS_DOWN || name == &STOPS_REFUSED {
+            let batch = if view.get(&switch(name)).is_some() { Batch::new().delete(switch(name)) } else { Batch::new().put(Draft::of(switch(name), DRAINED, cx.place, &cx.at.0)) };
+            return Ok(Answer { output: encode(&ScopeState::NotKnown), batch, ..Answer::default() });
+        }
+        if name == &entry("output") && view.get(&switch(&OUTPUTS_DOWN)).is_some() {
+            return Err(Refusal::new(UNREADABLE, "the machine serves no output now"));
+        }
+        if name == &entry("stop") && view.get(&switch(&STOPS_REFUSED)).is_some() {
+            return Err(Refusal::new(UNREADABLE, "the machine refuses a stop now"));
         }
         if name == &entry("launch") {
             let ask: ScopeLaunch = read(input)?;

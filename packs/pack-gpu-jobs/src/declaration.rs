@@ -24,6 +24,8 @@ pub const UNIT_OF_PAYER: Name = Name::new("line.unit_of_payer");
 pub mod defaults {
     pub const LOOP_EVERY_MS: u64 = 30_000;
     pub const WRITE_OFF_WAIT_MS: i64 = 3_600_000;
+    /// Two cadences of the loops: the old `jobs.status.stale_after_steps` was two job steps.
+    pub const OFFER_STALE_AFTER_MS: i64 = 2 * LOOP_EVERY_MS as i64;
     pub const RENT_KEEP_OUTPUT_MS: i64 = 43_200_000;
     pub const RENT_OVERFLOW_AFTER_MS: i64 = 600_000;
     pub const RETRY_COUNT_MAX: i64 = 32;
@@ -215,6 +217,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::WORKLOAD_OUTPUTS_MAX, WORKLOAD_OUTPUTS_MAX),
         int(keys::REQUEST_DEVICE_CLAIMS_MAX, REQUEST_DEVICE_CLAIMS_MAX),
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
+        int(keys::OFFER_STALE_AFTER_MS, OFFER_STALE_AFTER_MS),
         int(keys::SESSION_RENEW_LEAD_MS, SESSION_RENEW_LEAD_MS),
         // Which pack fills a port for this pack's calls: empty, no pack.
         KeyDecl::new(keys::SCOPE_FILLED_BY, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&machine),

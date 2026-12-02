@@ -6,7 +6,7 @@
 use super::orders::{output_key, workload_id_at};
 use crate::pin::{PinBounds, check_pin_shape};
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
-use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, End, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, WorkloadRow};
+use crate::forms::{AttemptOutcome, AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, OpenRow, KeepFree, OfferRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputRow, PassReport, PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Signal, WorkloadRow};
 use crate::{blocker, fit, keys, kinds, ports, scope_bounds, step, words, write_off};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -14,9 +14,15 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, BlobHash, Expected, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
+use std::collections::BTreeSet;
 
 /// The most bytes of one output brought home in one act. It keeps the process alive; it is no policy.
 const OUTPUT_BYTES_CEILING: u64 = 256 * 1024 * 1024;
+
+/// The Setting `gpu.offer.stale_after_ms`: the age past which an offer is a gone machine's, and the start window.
+fn window_ms(call: &Call) -> u64 {
+    call.setting_int(&keys::OFFER_STALE_AFTER_MS, crate::declaration::defaults::OFFER_STALE_AFTER_MS)
+}
 
 fn no_scope() -> Refusal {
     refuse(words::NO_SCOPE, format!("no pack fills the scope of this machine: the Setting {} names it", keys::SCOPE_FILLED_BY))
@@ -35,7 +41,8 @@ fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
         roles: texts(&keys::MACHINE_WORK_ROLES),
         accepts: name(&keys::MACHINE_ACCEPTS, "any"),
         keep_free: KeepFree { threads: free("threads") as u32, memory_mib: free("memory_mib") },
-        drain_cleared_at: before.as_ref().and_then(|offer| offer.drain_cleared_at),
+        // The Owner's clear is a row of its own (`gpu.drain_clear`): the offer has one writer, this loop.
+        drain_cleared_at: call.view.get(&RowKey::by_id(kinds::DRAIN_CLEAR, facts.machine)).and_then(|row| row.read_in_form::<DrainClearRow>().ok()).map(|clear| clear.at),
         rented: before.and_then(|offer| offer.rented),
         seen_at: call.cx.at,
         facts,
@@ -43,14 +50,16 @@ fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
 }
 
 /// The attempt row of a state the scope answered, or `None` when the state leaves the row as it is.
-fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment) -> AttemptRow {
+fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64) -> AttemptRow {
     let (phase, end, cutoff_at) = match state {
         ScopeState::Running { cutoff_at } => (AttemptPhase::Running, None, *cutoff_at),
         ScopeState::Stopping => (AttemptPhase::Stopping, None, attempt.cutoff_at),
         ScopeState::Ended { end, .. } => (AttemptPhase::Ended, Some(end.clone()), attempt.cutoff_at),
-        // A launch that was asked and that the scope never saw did not start. A running attempt the scope does not
-        // know, or cannot tell of, is unconfirmed: it is not launched again.
-        ScopeState::NotKnown if attempt.phase == AttemptPhase::Asked => (AttemptPhase::Ended, Some(ended_at_zero(words::NEVER_STARTED)), attempt.cutoff_at),
+        // A launch that was asked and whose answer is not known: "not known" once is no proof that nothing started.
+        // The attempt stays asked and is looked up again through its start window. After it, as for a running
+        // attempt the scope does not know or cannot tell of, it is unconfirmed: never launched again by itself,
+        // whatever its pin says of a retry, and looked up at every pass until the scope can tell.
+        ScopeState::NotKnown if attempt.phase == AttemptPhase::Asked && !fit::window_passed(attempt.started_at, now, window_ms) => (AttemptPhase::Asked, None, attempt.cutoff_at),
         ScopeState::NotKnown | ScopeState::CannotTell => (AttemptPhase::Unconfirmed, None, attempt.cutoff_at),
     };
     let unconfirmed_since = (phase == AttemptPhase::Unconfirmed).then(|| attempt.unconfirmed_since.unwrap_or(now));
@@ -107,6 +116,9 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     let pin_stands = pin_place.is_some_and(|place| workload_id_at(&place, &pinned.pin) == order.workload) && check_pin_shape(&pinned.pin, &PinBounds::of_settings(&call.cx.settings)).is_ok();
     let attempt = if cancelled {
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
+    } else if fit::window_passed(placement.at, call.cx.at, window_ms(call)) {
+        // The placing side takes such a placement back by the same stamp and the same key: both write this end.
+        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::START_WINDOW_PASSED)), ..attempt }
     } else if offer.execution != Name::new("on") {
         // This machine runs no work while its own Setting `gpu.machine.execution` is not `on`, whatever the placing
         // side read: the attempt ends at zero seconds, and the order is back among the waiting with its reason.
@@ -130,7 +142,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
             outputs: pinned.pin.outputs.clone(),
         };
         match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LAUNCH, filler, &ask) {
-            Ok(state) => settled(&attempt, &state, call.cx.at),
+            Ok(state) => settled(&attempt, &state, call.cx.at, window_ms(call)),
             Err(PortAnswer::Held(held)) => return Ok(Err(Answer::waiting_on(held))),
             // The launch was done before and its answer is not at hand: the loop's look-up settles it.
             Err(PortAnswer::DoneNotAtHand(_)) => attempt,
@@ -144,8 +156,10 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
 /// The stop of one attempt at the scope: the attempt's row as the scope's answer leaves it.
 fn stopped(call: &Call, attempt: &AttemptRow, filler: &Name) -> Result<Result<AttemptRow, Answer>, Refusal> {
     Ok(match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_STOP, filler, &ScopeKey { key: attempt.key }) {
-        Ok(state) => Ok(settled(attempt, &state, call.cx.at)),
-        Err(PortAnswer::DoneNotAtHand(_)) => Ok(AttemptRow { phase: AttemptPhase::Stopping, ..attempt.clone() }),
+        // An end the stop answers is not written here: the pass that looks the key up next brings its outputs home
+        // and writes the end with them, so the scope is never told to forget a payload that is not home.
+        Ok(ScopeState::Ended { .. }) | Err(PortAnswer::DoneNotAtHand(_)) => Ok(AttemptRow { phase: AttemptPhase::Stopping, ..attempt.clone() }),
+        Ok(state) => Ok(settled(attempt, &state, call.cx.at, window_ms(call))),
         Err(other) => Err(not_answered(other)?),
     })
 }
@@ -183,7 +197,7 @@ pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
     if let Some(filler) = call.filler(&keys::SCOPE_FILLED_BY)
         && let Ok(ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }) = call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LOOK_UP, &filler, &ScopeKey { key: attempt.key })
     {
-        return Err(refuse(words::ATTEMPT_OPEN, "the machine's scope can tell what became of the attempt: its end is confirmed at the next pass"));
+        return Err(refuse(words::ATTEMPT_OPEN, "the machine's scope can tell what became of the attempt: the serving loop looks it up again at its next pass and takes the state the scope answers"));
     }
     let state = call.state(id).ok_or_else(|| refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
     let closed = if call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some() { OrderState::Cancelled } else { OrderState::GivenUp { why: words::WRITTEN_OFF } };
@@ -210,13 +224,16 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let offer = offer_now(call, facts);
     let mut report = PassReport::default();
     let mut batch = Batch::new().put(call.draft(RowKey::by_id(kinds::OFFER, machine), &offer)?);
-    let (mut known, mut settled_keys) = (Vec::new(), Vec::new());
-    for (key, placement) in call.rows::<PlacementRow>(&kinds::PLACEMENT, &[]) {
-        let Some((id, n)) = parted(&key).and_then(|(id, n)| Some((id, u16::from_be_bytes(n.try_into().ok()?)))) else { continue };
+    let (mut known, mut settled_keys) = (BTreeSet::new(), BTreeSet::new());
+    // The open orders only, by their index `gpu.open`, and of each its last placement: an order that closed owes
+    // this machine nothing more, and attempt n + 1 is placed only after attempt n ended.
+    for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
+        let Some((id, _)) = parted(&key) else { continue };
+        let Some((n, placement)) = call.placements(id).pop() else { continue };
         if placement.machine != machine {
             continue;
         }
-        known.push(placement.key);
+        known.insert(placement.key);
         let attempt_key = numbered(kinds::ATTEMPT, id, n);
         let order_key = RowKey::by_id(kinds::ORDER, id);
         let Some(attempt) = call.row::<AttemptRow>(&attempt_key) else {
@@ -232,14 +249,16 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             }
             continue;
         };
-        if attempt.end.is_some() || attempt.phase == AttemptPhase::Unconfirmed {
-            settled_keys.extend(attempt.end.is_some().then_some(attempt.key));
+        if attempt.end.is_some() {
+            settled_keys.insert(attempt.key);
             continue;
         }
+        // Every attempt with no end is looked up at every pass, an unconfirmed one too: the scope may tell again.
+        // A look-up that errs says nothing of the workload: the row stays as it is and is asked again next pass.
         let state: ScopeState = match call.ask_port(ports::SCOPE, ports::SCOPE_LOOK_UP, &filler, &ScopeKey { key: attempt.key }) {
             Ok(state) => state,
             Err(PortAnswer::Held(held)) => return Ok(Answer::waiting_on(held)),
-            Err(_) => ScopeState::CannotTell,
+            Err(_) => continue,
         };
         let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
         // A running attempt with a cutoff: the checkpoint signals and the warning that became due since the last
@@ -259,31 +278,49 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             }
         }
         if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) && attempt.phase != AttemptPhase::Stopping {
-            match stopped(call, &attempt, &filler)? {
-                Ok(after) => {
+            // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement.
+            match stopped(call, &attempt, &filler) {
+                Ok(Ok(after)) => {
                     batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
                     report.stopped.push((id, n));
                 }
-                Err(waits) => return Ok(waits),
+                Ok(Err(waits)) => return Ok(waits),
+                Err(_) => {}
             }
             continue;
         }
-        let after = settled(&attempt, &state, call.cx.at);
+        let after = settled(&attempt, &state, call.cx.at, window_ms(call));
         if after == attempt {
             continue;
         }
         if let ScopeState::Ended { outputs, .. } = &state {
             let declared = call.row::<OrderRow>(&order_key).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|row| row.pin.outputs).unwrap_or_default();
+            let mut owed = false;
             for output in outputs.iter().filter(|output| declared.contains(&output.name)) {
                 let row_key = output_key(id, n, &output.name);
-                // An output whose bytes do not match, or that the machine does not serve, is recorded as refused
-                // and never asked for again.
-                let home = brought_home(call, &filler, attempt.key, output)?;
-                let row = OutputRow { hash: output.hash, bytes: output.bytes, declared: true, refused: home.is_none().then_some(words::OUTPUT_MISMATCH) };
-                batch = batch.put(call.draft_beside(&order_key, row_key.clone(), &row)?);
-                if let Some(hash) = home {
-                    batch = batch.use_blob(row_key, hash);
+                // An output an earlier pass wrote is settled: it is home, or its bytes were proved wrong.
+                if call.row::<OutputRow>(&row_key).is_some() {
+                    continue;
                 }
+                // Only bytes of another length or hash than the scope stated are refused for good. A fetch that did
+                // not answer writes nothing: the output is owed, and the next pass asks again.
+                let refused = match brought_home(call, &filler, attempt.key, output)? {
+                    Fetched::Home(hash) => {
+                        batch = batch.use_blob(row_key.clone(), hash);
+                        None
+                    }
+                    Fetched::Mismatch => Some(words::OUTPUT_MISMATCH),
+                    Fetched::Owed => {
+                        owed = true;
+                        continue;
+                    }
+                };
+                batch = batch.put(call.draft_beside(&order_key, row_key, &OutputRow { hash: output.hash, bytes: output.bytes, declared: true, refused })?);
+            }
+            // While an output is owed the attempt has no end: its key stays out of the settled ones, so the scope is
+            // not told to forget the payload, and the order does not close on bytes that are not home.
+            if owed {
+                continue;
             }
             report.ended.push((id, n));
         }
@@ -304,16 +341,26 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     Ok(Answer { batch, ..answer(&report) })
 }
 
-/// One output's bytes, staged, when their length and their hash are what the scope stated; `None` otherwise: an
-/// output that does not match is not written.
-fn brought_home(call: &Call, filler: &Name, key: Id, output: &ScopeOutput) -> Result<Option<BlobHash>, Refusal> {
+/// What one fetch of an output gave.
+enum Fetched {
+    /// The bytes are staged: their length and their hash are what the scope stated.
+    Home(BlobHash),
+    /// The scope answered bytes of another length or hash: proved wrong, and final.
+    Mismatch,
+    /// The fetch did not answer (held, refused, done with no answer at hand, failed in passing), or the output is
+    /// above what one act brings home: nothing is proved, and nothing is written.
+    Owed,
+}
+
+/// One output's bytes, staged, when their length and their hash are what the scope stated.
+fn brought_home(call: &Call, filler: &Name, key: Id, output: &ScopeOutput) -> Result<Fetched, Refusal> {
     if output.bytes > OUTPUT_BYTES_CEILING {
-        return Ok(None);
+        return Ok(Fetched::Owed);
     }
     let ask = ScopeOutputAsk { key, name: output.name.clone(), from: 0, len: output.bytes };
-    let Ok(bytes) = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_OUTPUT).filled_by(filler.clone()), &encode(&ask), None).answered() else { return Ok(None) };
+    let Ok(bytes) = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_OUTPUT).filled_by(filler.clone()), &encode(&ask), None).answered() else { return Ok(Fetched::Owed) };
     if bytes.len() as u64 != output.bytes || BlobHash::of(&bytes) != output.hash {
-        return Ok(None);
+        return Ok(Fetched::Mismatch);
     }
-    call.core.stage_blob(&bytes).map(Some)
+    call.core.stage_blob(&bytes).map(Fetched::Home)
 }

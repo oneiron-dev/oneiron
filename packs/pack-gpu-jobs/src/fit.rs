@@ -72,6 +72,14 @@ pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, n
     blocked
 }
 
+/// Whether the stamp `since` (an offer's `seen_at`, a placement's `at`) lies more than `window_ms` before `now`:
+/// the machine that wrote the offer went away, or no machine took the placement in its start window. Both sides
+/// read the same stamp of the same row against the moment of their own act, so the same rows give the same state.
+/// Old: `jobs.status.stale_after_steps` (two job steps) and `DispatchClose::StartWindowPassed`.
+pub fn window_passed(since: Moment, now: Moment, window_ms: u64) -> bool {
+    now.0.saturating_sub(since.0) > window_ms
+}
+
 /// The value of `gpu.machine.execution` under which a machine serves.
 pub const EXECUTION_ON: &str = "on";
 /// The value of `gpu.machine.execution` while a machine finishes what runs and takes nothing new.

@@ -1,7 +1,7 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
-use crate::forms::{CancelArgs, CancelRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
+use crate::forms::{CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen, NETWORK_NONE, OfferRow, OpenRow, OrderListed, OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen};
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
 use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
@@ -193,6 +193,8 @@ pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
     if offer.facts.drained_since.is_none() {
         return Err(refuse(words::DRAIN_NOT_CLEARABLE, format!("the machine is not drained; who may clear a drain is the Setting {}", keys::MACHINE_DRAIN_CLEAR_BY)));
     }
-    let batch = Batch::new().put(call.draft_beside(&key, key.clone(), &OfferRow { drain_cleared_at: Some(call.cx.at), ..offer })?);
+    // The offer has one writer, the serving loop on its machine: the clear writes a row of its own beside it, and
+    // the loop's next pass reads the moment into its offer.
+    let batch = Batch::new().put(call.draft_beside(&key, RowKey::by_id(kinds::DRAIN_CLEAR, machine), &DrainClearRow { at: call.cx.at })?);
     Ok(Answer { batch, ..answer(&MachineRef { machine }) })
 }

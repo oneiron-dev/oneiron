@@ -70,7 +70,9 @@ pub mod kinds {
     pub const OFFER: Name = Name::new("gpu.offer");
     /// A rented box, keyed by the box's id (made from the rent act's id).
     pub const BOX: Name = Name::new("gpu.box");
-    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX];
+    /// The moment the Owner last cleared a machine's drain, keyed by the machine's id; written by the clear alone.
+    pub const DRAIN_CLEAR: Name = Name::new("gpu.drain_clear");
+    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] = &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT];
 }
@@ -149,6 +151,9 @@ pub mod keys {
     pub const WORKLOAD_OUTPUTS_MAX: Name = Name::new("gpu.workload.outputs_max");
     pub const REQUEST_DEVICE_CLAIMS_MAX: Name = Name::new("gpu.request.device_claims_max");
     pub const QUOTE_VALID_MS: Name = Name::new("gpu.quote.valid_ms");
+    /// An offer older than this is the offer of a machine that went away: it is not ready, and nothing is placed on
+    /// it. A placement no machine took for this long is taken back.
+    pub const OFFER_STALE_AFTER_MS: Name = Name::new("gpu.offer.stale_after_ms");
     pub const SESSION_RENEW_LEAD_MS: Name = Name::new("gpu.session.renew_lead_ms");
     /// The pack that fills `gpu.scope` on a machine; empty (default): the machine launches nothing.
     pub const SCOPE_FILLED_BY: Name = Name::new("gpu.scope.filled_by");

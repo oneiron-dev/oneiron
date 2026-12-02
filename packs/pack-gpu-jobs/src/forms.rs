@@ -398,6 +398,13 @@ pub struct OfferRow {
     pub seen_at: Moment,
 }
 
+/// A `gpu.drain_clear` row: the Owner cleared the machine's drain at this moment. The serving loop reads it into
+/// its offer; the clear writes no other row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrainClearRow {
+    pub at: Moment,
+}
+
 /// The state of a rented box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoxState {

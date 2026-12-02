@@ -4,7 +4,7 @@
 use super::{Call, answer, numbered, part, parted, refuse};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
-use crate::forms::{AttemptPhase, Blocker, BoxRow, BoxState, CancelRow, Decision, RentLookUp, RentState, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
+use crate::forms::{AttemptPhase, AttemptRow, Blocker, BoxRow, BoxState, CancelRow, Decision, End, RentLookUp, RentState, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, SlotAnswer, Wait, WorkloadRow, slots};
 use crate::{blocker, fit, keys, kinds, place, ports, purposes, rank, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -33,6 +33,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let (mut report, mut batch) = (PassReport::default(), Batch::new());
     let retry = RetryPolicy::of_setting(call.setting(&keys::RETRY).unwrap_or(&Value::Absent));
     let mut offers = call.offers();
+    let window_ms = call.setting_int(&keys::OFFER_STALE_AFTER_MS, crate::declaration::defaults::OFFER_STALE_AFTER_MS);
     // The open attempts, counted by workload (the rank rule) and by each cap their order counts against.
     let (mut running, mut capped): (BTreeMap<Id, u32>, BTreeMap<String, u32>) = (BTreeMap::new(), BTreeMap::new());
     let mut count = |order: &OrderRow| {
@@ -43,9 +44,10 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
         let Some((id, _)) = parted(&key) else { continue };
         let (Some(order), Some(mut state)) = (call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)), call.state(id)) else { continue };
-        let last = call.placements(id).last().map(|(n, _)| *n);
+        let last_placement = call.placements(id).pop();
+        let last = last_placement.as_ref().map(|(n, _)| *n);
         let cancelled = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[])).is_some();
-        if let Some(n) = last {
+        if let Some((n, placement)) = last_placement {
             match call.attempts(id).into_iter().find(|(m, _)| *m == n).map(|(_, attempt)| attempt) {
                 // An unconfirmed end: the order waits for it, and no attempt is placed again.
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
@@ -56,7 +58,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 }
                 Some(attempt) => match attempt.end {
                     // Attempt n ended: the after rule says what follows, once. A cancelled order has nothing to follow.
-                    Some(end) if state.state == (OrderState::Placed { n }) && !cancelled => {
+                    // (An attempt that was unconfirmed and whose end the scope told after all is attempt n as well.)
+                    Some(end) if (state.state == (OrderState::Placed { n }) || waits_unconfirmed(&state.state)) && !cancelled => {
                         let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
                         let (pick, _) = after_rule(&order, &pinned.pin, &end, &state.tries_by_cause, &retry, now);
                         *state.tries_by_cause.entry(end.cause.as_str().to_string()).or_default() += 1;
@@ -75,14 +78,26 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         }
                     }
                     Some(_) => {}
-                    // Attempt n is open: attempt n + 1 is not placed.
+                    // Attempt n is open: attempt n + 1 is not placed. An attempt the scope can tell of again is
+                    // unconfirmed no more: its order is placed, as before.
                     None => {
+                        if waits_unconfirmed(&state.state) {
+                            write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Placed { n }, ..state })?;
+                        }
                         count(&order);
                         continue;
                     }
                 },
-                // Placed and not yet taken by its machine: the attempt is open.
+                // Placed and not yet taken by its machine: the attempt is open. A placement no machine took in its
+                // start window is taken back: its attempt ends at zero seconds, written only while no machine wrote
+                // one, and the next pass reads that end as any other (the after rule, or the cancel that waited).
                 None => {
+                    if fit::window_passed(placement.at, now, window_ms) {
+                        let attempt_key = numbered(kinds::ATTEMPT, id, n);
+                        let end = End { cause: words::START_WINDOW_PASSED, occupied_ms: 0, exit: None, checkpoint: None };
+                        let row = AttemptRow { phase: AttemptPhase::Ended, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: None, started_at: now, end: Some(end), unconfirmed_since: None };
+                        batch = batch.expect(attempt_key.clone(), Expected::Absent).put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?);
+                    }
                     count(&order);
                     continue;
                 }
@@ -98,8 +113,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let ranked = rank::rank(&waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(), &running);
     let caps = call.setting(&keys::CAPS).and_then(Value::as_map).cloned().unwrap_or_default();
     let options = (call.setting_int(&keys::RANK_OPTIONS_MAX, 8) as usize, call.setting_int(&keys::PLACE_OPTIONS_MAX, 6) as usize);
+    let by_id: BTreeMap<Id, &Waiting> = waiting.iter().map(|w| (w.id, w)).collect();
     for (position, id) in ranked.iter().enumerate() {
-        let Some(Waiting { id, order, state, next }) = waiting.iter().find(|w| &w.id == id) else { continue };
+        let Some(Waiting { id, order, state, next }) = by_id.get(id).copied() else { continue };
         let (id, n) = (*id, *next);
         // Its `Until` time passed before an attempt was made: it is given up, whether it could run or not.
         if n == 1 && matches!(order.wait, Wait::Until(until) if until <= now) {
@@ -121,7 +137,10 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         if blocked.is_empty() {
             let Some(pinned) = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload)) else { continue };
-            let per_machine: Vec<Vec<Blocker>> = offers.iter().map(|(machine, offer)| fit::fit(order, &pinned.pin, *machine, offer, now)).collect();
+            // An offer older than the Setting allows is the offer of a machine that went away: it is not ready,
+            // and nothing is placed on it. Its state is not known, so it is not read as idle.
+            let gone = |machine: &Id| vec![Blocker { word: words::MACHINE_NOT_READY, machine: Some(*machine), key: Some(keys::OFFER_STALE_AFTER_MS), clears_at: None }];
+            let per_machine: Vec<Vec<Blocker>> = offers.iter().map(|(machine, offer)| if fit::window_passed(offer.seen_at, now, window_ms) { gone(machine) } else { fit::fit(order, &pinned.pin, *machine, offer, now) }).collect();
             let candidates: Vec<(Id, &OfferRow)> = offers.iter().zip(&per_machine).filter(|(_, reasons)| reasons.is_empty()).map(|((machine, offer), _)| (*machine, offer)).collect();
             if let Some((_, rule)) = place::place(order, &candidates, options.1) {
                 // An order whose limits name one machine has nothing to choose: no decider is asked.
@@ -158,14 +177,14 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Open { blocked, earliest }, ..state.clone() })?;
         report.waiting += 1;
     }
-    boxes_looked_up(call, &mut batch)?;
+    boxes_looked_up(call, &mut batch, now)?;
     Ok(Answer { batch, ..answer(&report) })
 }
 
 /// Every box that is neither gone nor lost is looked up at its provider: a box that was asked for and is up is
 /// written up with its resource; a box the provider took away, or has none of under the key, is lost. What the
 /// provider cannot tell changes nothing: the box stays as it is and is asked again at the next pass.
-fn boxes_looked_up(call: &Call, batch: &mut Batch) -> Result<(), Refusal> {
+fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
         let Some(box_id) = Id::from_stored(&key) else { continue };
         if matches!(row.state, BoxState::Gone | BoxState::Lost) {
@@ -175,6 +194,9 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch) -> Result<(), Refusal> {
         let after = match told {
             RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row.clone() },
             RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row.clone() },
+            // "Not there" once is no proof for a box whose request's outcome is not known: the request may land
+            // later and bill to its end. Such a box is asked again until the end it was asked with has passed.
+            RentState::NotThere if row.state == BoxState::Asked && now < row.ends_at => continue,
             RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row.clone() },
             _ => continue,
         };
@@ -182,6 +204,11 @@ fn boxes_looked_up(call: &Call, batch: &mut Batch) -> Result<(), Refusal> {
         *batch = std::mem::take(batch).put(call.draft_beside(&row_key, row_key.clone(), &after)?);
     }
     Ok(())
+}
+
+/// The order waits for an attempt whose end was not confirmed.
+fn waits_unconfirmed(state: &OrderState) -> bool {
+    matches!(state, OrderState::Open { blocked, .. } if blocked.iter().any(|reason| reason.word == words::ATTEMPT_UNCONFIRMED))
 }
 
 /// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options.

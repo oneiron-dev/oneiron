@@ -252,6 +252,8 @@ fn an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_
     let open = rows_of_the_order(&mut vault, waiting);
     assert!(open.contains(&kinds::OPEN.to_string()), "a waiting order has its open row: {open:?}");
     let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: waiting, why: words::STOPPED }, home());
+    // A third order that is still open at the erase: placed after the last pass, so no loop closed or cancelled it.
+    let still_open = placed(&mut vault);
     let (ran, cancelled) = (rows_of_the_order(&mut vault, done_order), rows_of_the_order(&mut vault, waiting));
     for kind in [kinds::ORDER, kinds::ORDER_STATE, kinds::PLACEMENT, kinds::ATTEMPT, kinds::OUTPUT] {
         assert!(ran.contains(&kind.to_string()), "before the erase the order that ran has a row of {kind}: {ran:?}");
@@ -260,7 +262,9 @@ fn an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_
     // The pack is switched off: the erase is the core's own, and no code of the pack runs for it.
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_gpu_jobs::PACK, vault_place()), &core_pack::verbs::SWITCH_OFF);
     assert_eq!(refused(vault.owner_answer(verbs::ORDER_LIST, &(), home())).word.as_str(), "gate.no_such_verb", "switched off, the pack's verbs are gone");
-    for order in [done_order, waiting] {
+    let open = rows_of_the_order(&mut vault, still_open);
+    assert!(open.contains(&kinds::OPEN.to_string()), "at the erase the third order has its `gpu.open` row: {open:?}");
+    for order in [done_order, waiting, still_open] {
         vault.erase(&RowKey::by_id(kinds::ORDER, order), home());
         assert_eq!(rows_of_the_order(&mut vault, order), Vec::<String>::new(), "no row of the pack is left of the erased order");
     }
@@ -426,4 +430,98 @@ fn a_drained_machine_starts_nothing_a_stale_offer_costs_an_attempt_of_zero_secon
     assert_eq!(last.1.phase, AttemptPhase::Running, "after the clear the order runs: {:?}", read.attempts);
     assert!(earlier.iter().all(|(_, attempt)| attempt.end.as_ref().is_some_and(|end| end.cause == words::MACHINE_DRAINING && end.occupied_ms == 0)), "an attempt placed on a stale offer ended at zero seconds for the drain: {earlier:?}");
     assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "one workload was launched at the scope, once, and only after the clear");
+}
+
+#[test]
+fn an_output_whose_fetch_does_not_answer_is_asked_again_at_the_next_pass_and_comes_home_and_the_scope_keeps_the_payload_until_then() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    let bytes = b"the only copy of what the attempt returned".to_vec();
+    done(vault.owner_answer(scope_filler::OUTPUTS_DOWN, &(), vault_place()), &scope_filler::OUTPUTS_DOWN);
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: vec![("model.bin".into(), bytes.clone())] }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    // The fetch was refused at every pass: nothing is written of the output, the attempt has no end, the order is
+    // not done, and the scope was not told that it may forget the payload.
+    let listed: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: None, from: 0, len: 0 }, home());
+    assert_eq!(listed.outputs, Vec::new(), "an output whose fetch did not answer has no row, and is not refused");
+    let read = seen(&mut vault, order);
+    assert!(read.attempts[0].1.end.is_none() && read.state.state == (OrderState::Placed { n: 1 }), "the attempt has no end while its output is owed: {read:?}");
+    assert!(matches!(runs(&mut vault).as_slice(), [Run { forgotten: false, .. }]), "the scope keeps the payload");
+    // The machine serves outputs again: the next pass asks again, and the bytes come home.
+    done(vault.owner_answer(scope_filler::OUTPUTS_DOWN, &(), vault_place()), &scope_filler::OUTPUTS_DOWN);
+    passes(&mut vault, 3);
+    let home_bytes: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: bytes.len() as u64 }, home());
+    assert_eq!(home_bytes.bytes, bytes, "the output came home, byte for byte, after a fetch that failed");
+    assert_eq!(seen(&mut vault, order).state.state, OrderState::Done);
+    assert!(matches!(runs(&mut vault).as_slice(), [Run { forgotten: true, asked: 1, .. }]), "only then was the scope told it may clean the payload");
+}
+
+#[test]
+fn an_unconfirmed_attempt_is_looked_up_again_at_each_pass_and_ends_once_the_scope_can_tell_and_its_write_off_is_then_refused() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    let key = seen(&mut vault, order).placements[0].1.key;
+    let _: ScopeState = vault.owner(LOSE, &ScopeKey { key }, vault_place());
+    passes(&mut vault, 2);
+    assert_eq!(seen(&mut vault, order).attempts[0].1.phase, AttemptPhase::Unconfirmed, "the scope cannot tell: unconfirmed");
+    // The scope can tell again: the workload had ended, with an output.
+    let bytes = b"what the lost workload had returned".to_vec();
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 2_000, outputs: vec![("model.bin".into(), bytes.clone())] }, vault_place()), &FINISH);
+    // A write-off is refused while the scope can tell, even after the wait, and its reason is what happens next.
+    vault.tick_after(3_600_000);
+    let attempt = pack_gpu_jobs::forms::AttemptRef { order, n: 1 };
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| (attempt.phase, attempt.end.as_ref().map(|end| end.cause.clone()))).collect::<Vec<_>>(), vec![(AttemptPhase::Ended, Some(words::EXITED))], "the next passes took the end the scope tells");
+    assert_eq!((read.state.state, read.placements.len()), (OrderState::Done, 1), "the order is done on its one attempt, and no second one was placed");
+    let home_bytes: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &OutputAsk { order, n: 1, name: Some("model.bin".into()), from: 0, len: bytes.len() as u64 }, home());
+    assert_eq!(home_bytes.bytes, bytes, "and its output came home");
+    assert_eq!(refused(vault.owner_answer(verbs::ATTEMPT_WRITE_OFF, &attempt, home())).word, words::ATTEMPT_OPEN, "an attempt that ended is not written off");
+}
+
+#[test]
+fn nothing_is_placed_on_a_machine_whose_offer_is_older_than_the_setting_allows_and_a_placement_no_machine_takes_is_taken_back() {
+    let mut vault = vault();
+    serving(&mut vault);
+    passes(&mut vault, 1);
+    // The machine goes away: with no scope named its loop writes no offer. Its last offer is 31 seconds old at the
+    // next pass, inside the Setting's 60: the order is placed there, and no machine takes the placement.
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(String::new()));
+    let order = placed(&mut vault);
+    passes(&mut vault, 1);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.state.state.clone(), read.attempts.len()), (OrderState::Placed { n: 1 }, 0), "placed on the last offer, taken by no machine: {read:?}");
+    // The start window passes: the placement is taken back at zero seconds, and nothing more is placed on the
+    // machine that went away. The reason names the Setting.
+    passes(&mut vault, 4);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| (end.cause.clone(), end.occupied_ms))).collect::<Vec<_>>(), vec![Some((words::START_WINDOW_PASSED, 0))], "the placement no machine took ended at zero seconds: {read:?}");
+    let OrderState::Open { blocked, .. } = &read.state.state else { panic!("the order waits for a machine: {:?}", read.state) };
+    assert!(blocked.iter().any(|reason| reason.word == words::MACHINE_NOT_READY && reason.key.as_ref().map(Name::as_str) == Some("gpu.offer.stale_after_ms")), "a machine whose offer is old is not ready: {blocked:?}");
+    assert_eq!(read.placements.len(), 1, "nothing is placed on a machine that went away");
+    assert!(runs(&mut vault).is_empty(), "and nothing was launched");
+    // The machine comes back: its offer is new, and the order runs as attempt two.
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!(read.attempts.last().map(|(n, attempt)| (*n, attempt.phase)), Some((2, AttemptPhase::Running)), "back, the machine takes attempt two: {read:?}");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "one launch at the scope");
+}
+
+#[test]
+fn a_stop_the_scope_refuses_leaves_that_attempt_as_it_is_and_the_pass_goes_on_to_the_machines_offer() {
+    let mut vault = vault();
+    let order = running(&mut vault);
+    done(vault.owner_answer(scope_filler::STOPS_REFUSED, &(), vault_place()), &scope_filler::STOPS_REFUSED);
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order, why: words::STOPPED }, home());
+    let before: Vec<pack_gpu_jobs::forms::MachineSeen> = vault.owner(verbs::MACHINE_LIST, &(), home());
+    passes(&mut vault, 2);
+    let after: Vec<pack_gpu_jobs::forms::MachineSeen> = vault.owner(verbs::MACHINE_LIST, &(), home());
+    assert!(after[0].offer.seen_at > before[0].offer.seen_at, "the pass still wrote the machine's offer");
+    assert_eq!(seen(&mut vault, order).attempts[0].1.phase, AttemptPhase::Running, "the attempt whose stop was refused stays as it is");
+    // The scope takes the stop again: the attempt is stopped, and the order closes as cancelled.
+    done(vault.owner_answer(scope_filler::STOPS_REFUSED, &(), vault_place()), &scope_filler::STOPS_REFUSED);
+    passes(&mut vault, 3);
+    assert_eq!(seen(&mut vault, order).state.state, OrderState::Cancelled);
 }
