@@ -789,6 +789,7 @@ fn wire_send(safe_to_repeat: bool) -> PortDecl {
         answer: n("mail.receipt"),
         look_up: true,
         safe_to_repeat,
+        never_sent_again: false,
     }];
     port
 }
