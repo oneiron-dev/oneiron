@@ -48,7 +48,7 @@ fn installed() -> Vault {
 
 /// The pack with the landed `tasks` pack and the queue's two read verbs: installed by the core's verb, one tick each.
 fn installed_with_tasks_and_the_queues_reads() -> Vault {
-    installed_with_reads(queue_reads::body(repository(), repository_project(), green(), encode(&green_list())))
+    installed_with_reads(queue_reads::body(repository(), repository_project(), green(), vec![(green(), encode(&green_list()))]))
 }
 
 fn installed_with_reads(reads: queue_reads::QueueReads) -> Vault {
@@ -215,7 +215,7 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
 /// the repository's project reads it.
 #[test]
 fn a_repository_of_another_project_is_refused_with_no_row_read() {
-    let reads = queue_reads::body(repository(), repository_project(), green(), encode(&green_list()));
+    let reads = queue_reads::body(repository(), repository_project(), green(), vec![(green(), encode(&green_list()))]);
     let rows_read = std::sync::Arc::clone(&reads.rows_read);
     let mut vault = installed_with_reads(reads);
     let mia = vault.let_in("Mia", Some(elsewhere())).key;
@@ -234,4 +234,42 @@ fn a_repository_of_another_project_is_refused_with_no_row_read() {
     let place = repository_project();
     done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST);
     assert_eq!(rows_read.load(std::sync::atomic::Ordering::SeqCst), 1, "the repository's own project reads it");
+}
+
+fn candidate() -> Id {
+    Id::of(TEST, &[b"a candidate's tree"])
+}
+
+/// The filler's entry `verification.statement_list`, run through the base host with the queue's fixture as the
+/// port's caller (merge-queue's forms of `queue.check`, // NAMES[merge-queue]): a candidate that removes green's
+/// statement is held under `statement_removed`, one that only adds a statement holds nothing, the Setting
+/// `verification.person_sees` is read (narrowed, the removal passes unheld), and a request whose frame does not
+/// read is refused. What passes today is this half: the real queue, its Setting naming the filler and its
+/// check's run, waits for `merge-queue`.
+#[test]
+fn the_fillers_entry_judges_through_the_port() {
+    use pack_code_verification::forms::{CheckAnswer, CheckOutcome, CheckPhase, CheckRequest};
+    const NETWORK: core_pack_api::base::register::Name = core_pack_api::base::register::Name::new("queue.network.none");
+    use pack_code_verification::{keys, tokens};
+    let added = format!("{}#[test]\nfn merge_is_total() {{\n    merge(0, 0);\n}}\n", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn merge_rows_commute() {\n        assert_eq!(merge(1, 2), merge(2, 1));\n    }\n}\n");
+    let more = adapters::list(&[("src/merge.rs".to_owned(), added)], &adapters::ToolPins::default());
+    let removed = Id::of(TEST, &[b"a tree with nothing"]);
+    let lists = vec![(green(), encode(&green_list())), (candidate(), encode(&more)), (removed, encode(&StatementList::default()))];
+    let mut vault = installed_with_reads(queue_reads::body(repository(), repository_project(), green(), lists));
+    let place = repository_project();
+    let request = |tree: Id| CheckRequest { repository: repository(), tree, base: green(), green: Some(green()), inputs: green(), phase: CheckPhase::Slow, check: String::new(), fast: Vec::new(), slow: Vec::new(), network: NETWORK, critics: 0, votes: 0 };
+    let judge = |vault: &mut Vault, tree: Id| -> CheckAnswer {
+        let (output, _) = done(vault.owner_frame(queue_reads::CHECK_BY_HAND, at(&request(tree), place), place), &queue_reads::CHECK_BY_HAND);
+        postcard::from_bytes(&output).expect("the answer's form")
+    };
+    let gone = judge(&mut vault, removed);
+    assert_eq!((gone.outcome, gone.person_sees.clone()), (CheckOutcome::Pass, vec![tokens::STATEMENT_REMOVED.to_owned()]), "{}", String::from_utf8_lossy(&gone.log));
+    let grown = judge(&mut vault, candidate());
+    assert_eq!((grown.outcome, grown.person_sees.clone()), (CheckOutcome::Pass, Vec::<String>::new()), "an added statement holds nothing");
+    let narrowed = core_pack_api::decls::setting::Value::List(vec![core_pack_api::decls::setting::Value::Text(tokens::RUNG_LOWERED.to_owned())]);
+    done(vault.set_signed(None, keys::PERSON_SEES, narrowed), &core_pack_api::base::register::Name::new("setting.set"));
+    assert_eq!(judge(&mut vault, removed).person_sees, Vec::<String>::new(), "the Setting is read: a removal it does not list passes unheld");
+    let garbage = ActInput { place: Some(place), args: vec![0xff; 3], ..ActInput::default() };
+    let refusal = refused(vault.owner_frame(queue_reads::CHECK_BY_HAND, garbage, place));
+    assert_eq!(refusal.word, words::INPUT_UNREADABLE, "the request does not read: {refusal:?}");
 }

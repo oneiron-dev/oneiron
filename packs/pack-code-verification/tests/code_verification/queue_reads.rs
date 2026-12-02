@@ -10,6 +10,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::store::View;
+use core_pack_api::{PortAnswer, PortCall};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, VerbDecl, Version};
 use pack_code_verification::forms::NamedOutput;
 use core_pack_api::rows::scope::Place;
@@ -21,6 +22,12 @@ pub const PACK: Name = Name::new("queue");
 pub const STATUS: Name = Name::new("queue.status");
 pub const CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
 pub const ENTER: Name = Name::new("queue.enter");
+/// The fixture's own step, in no published name: it hands the request in its input to the filler of
+/// `queue.check.run` as the real queue does at a check (merge-queue's names, section 1), and answers the
+/// filler's answer as it is.
+pub const CHECK_BY_HAND: Name = Name::new("queue.fixture_check");
+pub const PORT_CHECK: Name = Name::new("queue.check");
+pub const OP_CHECK_RUN: Name = Name::new("queue.check.run");
 
 pub const REPOSITORY_NOT_HERE: Name = Name::new("queue.repository_not_here");
 
@@ -46,6 +53,7 @@ pub fn declaration() -> Declaration {
         // The build wants every power of `queue` that the pack under test asks declared by the pack that owns the
         // name. The fixture enters nothing: its body refuses this name, and no test calls it.
         at_input(VerbDecl::read(ENTER, Name::new("queue.form.enter_args"), Name::new("queue.form.moved"))),
+        at_input(VerbDecl::read(CHECK_BY_HAND, pack_code_verification::forms::names::CHECK_REQUEST, pack_code_verification::forms::names::CHECK_ANSWER).calling(PORT_CHECK, OP_CHECK_RUN)),
     ];
     // The port the pack under test fills, as published (section 1): one operation, inside the vault.
     let (request, answer) = (pack_code_verification::forms::names::CHECK_REQUEST, pack_code_verification::forms::names::CHECK_ANSWER);
@@ -53,22 +61,24 @@ pub fn declaration() -> Declaration {
     d.words.error_words = vec![Name::new("queue.input_unreadable"), REPOSITORY_NOT_HERE];
     // As published: the member's preset holds `queue.status`; `queue.contract.output` is in no preset.
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: [STATUS].into_iter().collect() }];
+    // The filler of `queue.check.run` reads the lists back through `queue.contract.output` inside the fill.
+    d.grant_asked.powers = [CONTRACT_OUTPUT].into_iter().collect();
     d
 }
 
-/// What the fixture answers: one repository, the project it stands at, green's tree and the bytes of that tree's
+/// What the fixture answers: one repository, the project it stands at, green's tree and the bytes of each tree's
 /// `statements` output; `rows_read` counts the reads it answered from them.
 pub struct QueueReads {
     declaration: Declaration,
     pub repository: Id,
     pub home: Place,
     pub green: Id,
-    pub statements: Vec<u8>,
+    pub lists: Vec<(Id, Vec<u8>)>,
     pub rows_read: Arc<AtomicUsize>,
 }
 
-pub fn body(repository: Id, home: Place, green: Id, statements: Vec<u8>) -> QueueReads {
-    QueueReads { declaration: declaration(), repository, home, green, statements, rows_read: Arc::default() }
+pub fn body(repository: Id, home: Place, green: Id, lists: Vec<(Id, Vec<u8>)>) -> QueueReads {
+    QueueReads { declaration: declaration(), repository, home, green, lists, rows_read: Arc::default() }
 }
 
 impl CompiledBody for QueueReads {
@@ -76,11 +86,18 @@ impl CompiledBody for QueueReads {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(Name::new("queue.input_unreadable"), "the frame does not read");
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         if name == &ENTER {
             return Err(Refusal::new(Name::new("queue.input_unreadable"), "this fixture answers the queue's two reads and enters nothing"));
+        }
+        if name == &CHECK_BY_HAND {
+            return match core.call_port(&PortCall::new(PORT_CHECK, OP_CHECK_RUN).filled_by(pack_code_verification::PACK), &args, None) {
+                PortAnswer::Answered(output) => Ok(Answer { output, ..Answer::default() }),
+                PortAnswer::Refused(refusal) => Err(refusal),
+                _ => Err(unreadable()),
+            };
         }
         // Both reads name the repository first (`StatusArgs { repository }`, `ContractOutputArgs { repository, .. }`).
         let (repository, _) = postcard::take_from_bytes::<Id>(&args).map_err(|_| unreadable())?;
@@ -94,7 +111,8 @@ impl CompiledBody for QueueReads {
             postcard::to_allocvec(&head).expect("plain data")
         } else {
             let asked: ContractOutputArgs = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-            let held = (asked.tree == self.green && asked.name == "statements").then(|| NamedOutput { name: asked.name, status: 0, bytes: self.statements.clone() });
+            let list = self.lists.iter().find(|(tree, _)| *tree == asked.tree && asked.name == "statements");
+            let held = list.map(|(_, bytes)| NamedOutput { name: asked.name, status: 0, bytes: bytes.clone() });
             postcard::to_allocvec(&held).expect("plain data")
         };
         Ok(Answer { output, ..Answer::default() })
