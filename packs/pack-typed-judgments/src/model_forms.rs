@@ -1,8 +1,9 @@
 //! The forms of `model-routing` this pack calls (`model.score`, `model.generate`, `model.offers`), spelt again as its
-//! published names give them (its names at its commit 1d3e86e4: `CallAsked` ends in `voice`, `Part` in the variant
-//! `ImageMask`): a pack's crate cannot name another pack's crate. Postcard, fields and variants in the published
-//! order. Only the forms the calls need. `tests::the_forms_of_model_routing_are_spelt_byte_for_byte` compares one
-//! request and one answer with the published bytes, written out.
+//! published names give them (its names at its commit 4c5f5bd5: `Unable` ends in `PaidNotCarried` and `AnswerKept`,
+//! `CallAnswered` in `partial`, `ServedBy` in `model_answered`): a pack's crate cannot name another pack's crate.
+//! Postcard, fields and variants in the published order. Only the forms the calls need.
+//! `tests::the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them` compares one request and one
+//! answer of each verb with that pack's own crate, a dev-dependency.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
@@ -141,6 +142,8 @@ pub enum CooldownWhy {
     SpentWindow,
     SpentCredit,
     Unhealthy,
+    Cleared,
+    Recovered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +174,25 @@ pub enum Unable {
     Retired,
     Unpaid,
     Failed(FailureClass),
+    /// Paid by use: not served until the core carries a paid request inside its act.
+    PaidNotCarried,
+    /// The call is off the record and the offer's filler has not said that it keeps no answer.
+    AnswerKept,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpentKind {
+    Window,
+    Credit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub class: FailureClass,
+    pub retry_after_secs: Option<u64>,
+    pub resets_at: Vec<u64>,
+    pub spent: Option<SpentKind>,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +209,7 @@ pub struct ServedBy {
     pub passed_over: Vec<PassedOver>,
     pub cost: Option<u64>,
     pub attempt: Id,
+    pub model_answered: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -195,6 +218,8 @@ pub struct CallAnswered {
     pub finish: Finish,
     pub usage: Option<Usage>,
     pub served: ServedBy,
+    /// A part of the request failed with this failure and the rest answered.
+    pub partial: Option<Failure>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
