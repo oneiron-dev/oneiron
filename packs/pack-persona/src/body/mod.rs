@@ -1,5 +1,6 @@
 //! The compiled body: the reads here, the claims an act is shown in `claims`, the writes in `writes`.
 
+mod cards;
 mod claims;
 mod writes;
 
@@ -44,7 +45,7 @@ impl PersonaBody {
 }
 
 /// A read's answer.
-fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
+pub(super) fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data encodes"), ..Answer::default() })
 }
 
@@ -162,6 +163,12 @@ impl CompiledBody for PersonaBody {
             self.expression_get(&claims, self.args(name, cx, input)?)
         } else if name == &verbs::STANDING_COMPILE {
             self.standing_block(&claims, self.args(name, cx, input)?)
+        } else if name == &verbs::SNAPSHOT_PREVIEW {
+            claims.card_preview(self.args(name, cx, input)?)
+        } else if name == &verbs::SNAPSHOT_EXPORT {
+            claims.card_export(self.kind(&kinds::SNAPSHOT), write.write_context(), self.args(name, cx, input)?)
+        } else if name == &verbs::SNAPSHOT_GET {
+            claims.card_get(self.args(name, cx, input)?)
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
         } else {

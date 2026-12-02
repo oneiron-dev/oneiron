@@ -1,5 +1,5 @@
 //! The card of a person: which claims enter, which are struck, the stamp of what it was compiled from, and its two
-//! renderings. Pure: the body hands in the claims its view gave (need C1 for the read).
+//! renderings. Pure: the body hands in the claims its view gave.
 //!
 //! PORT of `crates/oneiron/src/persona_snapshot/compile.rs`: the clamp (lines 24 to 34: an unclear band never enters,
 //! the restricted band and every band above it only for a live Owner with the key on), third-person rows struck by
@@ -174,6 +174,11 @@ pub fn render(identity: &str, rows: &[CardRow], with_refs: bool) -> String {
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The bytes `hex` wrote; `None` for text that is not such.
+pub(crate) fn unhex(hex: &str) -> Option<Vec<u8>> {
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// A hint, no expiry: the card is older than `stale_after_secs` (moments in milliseconds).

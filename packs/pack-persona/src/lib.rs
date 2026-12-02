@@ -50,9 +50,9 @@ pub mod verbs {
     pub const EXPRESSION_ACCEPT: Name = Name::new("persona.expression.accept");
     pub const EXPRESSION_RETRACT: Name = Name::new("persona.expression.retract");
     pub const EXPRESSION_GET: Name = Name::new("persona.expression.get");
-    // The four verbs of a card are not declared yet: their bodies are not built (NOTES.md, "What is NOT done").
     pub const SNAPSHOT_PREVIEW: Name = Name::new("persona.snapshot.preview");
     pub const SNAPSHOT_EXPORT: Name = Name::new("persona.snapshot.export");
+    /// Not declared yet: its body is not built (NOTES.md, "What is NOT done").
     pub const SNAPSHOT_EDIT: Name = Name::new("persona.snapshot.edit");
     pub const SNAPSHOT_GET: Name = Name::new("persona.snapshot.get");
     /// The entry that fills the board's section `persona`: how the people in the room want to be spoken to.
@@ -115,9 +115,8 @@ pub mod words {
     /// compiled for its own agent, a preference is stated and a proposed value accepted by the person it is about.
     pub const NOT_THE_SUBJECT: Name = Name::new("persona.not_the_subject");
 
-    /// The words code says today. `EXPORTED`, `STALE_STAMP` and `NOT_A_PERSON` come with the card's verbs.
-    pub const RECEIPTS: &[Name] = &[PROPOSED];
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_THE_SUBJECT];
+    pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT];
 }
 
 /// The compiled body a host adds beside [`declaration`].

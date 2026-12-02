@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
@@ -66,7 +66,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::EXPRESSION_ACCEPT, form::EXPRESSION_REF, form::EXPRESSION_WRITTEN, Undo::ByVerb { verb: verbs::EXPRESSION_RETRACT }),
         write(verbs::EXPRESSION_RETRACT, form::EXPRESSION_REF, form::EXPRESSION_RETRACTED, Undo::ByVerb { verb: verbs::EXPRESSION_SET }),
         read(verbs::EXPRESSION_GET, form::EXPRESSION_GET_ARGS, form::EXPRESSION_SET),
-        // The four verbs of a card (`persona.snapshot.*`) are declared when their bodies are built.
+        VerbDecl { shows_to: ShownTo::Input { people: false, contacts: true }, ..read(verbs::SNAPSHOT_PREVIEW, form::CARD_ARGS, form::CARD_PREVIEW) },
+        VerbDecl { losses: vec![Loss::SecretLeaving], ..write(verbs::SNAPSHOT_EXPORT, form::CARD_EXPORT_ARGS, form::CARD_WRITTEN, Undo::OneWay) },
+        read(verbs::SNAPSHOT_GET, form::CARD_GET_ARGS, form::CARD),
+        // `persona.snapshot.edit` is declared when its body is built.
         // The board calls the entry at the caller's place: the place is the call's.
         VerbDecl::read(verbs::BOARD_SECTION, board_port::SECTION_REQUEST, board_port::SECTION_ANSWER).filling(board_port::PORT, board_port::FILL),
     ]
@@ -95,9 +98,9 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// preferences (states, accepts a proposed one, retracts); an admin also sets and accepts standing claims. The Owner
 /// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET];
+    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET];
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
-    let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT];
+    let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![
         RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT].into_iter().chain(reads.clone()).collect() },
         RolePreset { role: MEMBER, powers: member.clone().into_iter().chain(reads.clone()).collect() },

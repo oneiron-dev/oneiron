@@ -11,7 +11,7 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::decls::grant::roles::DELEGATE;
 use core_pack_api::rows::memory::{ApprovalState, ClaimBody, Source, WriterClass};
-use pack_persona::forms::{ClaimState, ExpressionChange, ExpressionGetArgs, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, Register, SaidBy, StandingBlock, StandingClaimArgs, StandingCompileArgs, StandingRef, StandingWritten};
+use pack_persona::forms::{Card, CardArgs, CardExportArgs, CardGetArgs, CardPreview, ClaimState, ExpressionChange, ExpressionGetArgs, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, Register, SaidBy, StandingBlock, StandingClaimArgs, StandingCompileArgs, StandingRef, StandingWritten};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
@@ -442,4 +442,68 @@ fn a_section_request_and_a_section_answer_are_byte_for_byte_the_boards_forms() {
     let our_answer = ours::SectionAnswer { rows: vec![ours::TypedRow { key: key.clone(), cells: our_cells, verbs: vec![verbs::EXPRESSION_GET], pinned: true }], total: 3, counts: vec![ours::Count { label: "open".into(), count: 2, rows: vec![key.clone()] }] };
     let their_answer = theirs::SectionAnswer { rows: vec![theirs::TypedRow { key: key.clone(), cells: their_cells, verbs: vec![verbs::EXPRESSION_GET], pinned: true }], total: 3, counts: vec![theirs::Count { label: "open".into(), count: 2, rows: vec![key] }] };
     assert_eq!(postcard::to_allocvec(&our_answer).unwrap(), postcard::to_allocvec(&their_answer).unwrap());
+}
+
+/// The keys of the kept cards, as they are stored.
+fn kept_cards(vault: &mut Vault) -> Vec<RowKey> {
+    let keys = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::SNAPSHOT && !row.body.is_empty()).map(|(key, _)| key).collect();
+    vault.reopen();
+    keys
+}
+
+/// Sentence 5. Preview, then a source changes, then export: the export is refused as stale and keeps no card; after a
+/// new preview a struck row is in neither rendering of the kept card, and the copy with the refs left out has none.
+#[test]
+fn an_export_after_a_source_changed_is_refused_as_stale_and_a_struck_row_is_in_neither_rendering() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let language: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &language_of(me, "ja"));
+    let _: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &style_of(me, "plain"));
+    let card = |strike: &[RowKey]| CardArgs { subject: me, for_contact: None, add: Vec::new(), strike: strike.to_vec() };
+    let first: CardPreview = did(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &card(&[]));
+    assert_eq!((first.rows.len(), first.copy_line.as_str()), (2, pack_persona::card::COPY_LINE), "the language and the style, and the line that a copy is a copy");
+
+    // A source changes: another style stands now.
+    let _: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &style_of(me, STYLE));
+    let stale = refused(vault.call(None, verbs::SNAPSHOT_EXPORT, framed(&CardExportArgs { card: card(&[]), stamp: first.stamp }, home()), home()));
+    assert_eq!(stale.word, words::STALE_STAMP);
+    assert!(kept_cards(&mut vault).is_empty(), "the refused export kept no card");
+
+    // A new preview, the language struck; its stamp is the yes the export is bound to.
+    let struck = [language.claim.clone()];
+    let second: CardPreview = did(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &card(&struck));
+    assert_ne!(second.stamp, first.stamp);
+    let export = vault.call(None, verbs::SNAPSHOT_EXPORT, framed(&CardExportArgs { card: card(&struck), stamp: second.stamp }, home()), home());
+    vault.done_or_confirmed(export, &verbs::SNAPSHOT_EXPORT);
+    let cards = kept_cards(&mut vault);
+    let [kept] = cards.as_slice() else { panic!("one card is kept: {cards:?}") };
+    let got: Card = did(&mut vault, None, verbs::SNAPSHOT_GET, &CardGetArgs { card: kept.clone() });
+    assert_eq!((got.stamp, got.subject, got.exported_by), (second.stamp, me, me));
+    assert!(got.rows.iter().any(|row| row.struck && row.claim == language.claim), "the record keeps which row was struck");
+    for rendering in [&got.with_refs, &got.without_refs] {
+        assert!(rendering.contains(STYLE) && !rendering.contains(": ja"), "the struck row is in neither rendering: {rendering}");
+    }
+    assert!(got.with_refs.contains("memory.claim/") && !got.without_refs.contains("memory.claim/"), "the copy with the refs left out has the same rows and no ref");
+}
+
+/// Sentence 8, its first part: an erase of a source seals the kept card. A member of the place reads the kept card;
+/// after the Owner's erase of the claim it was compiled from, the same member is shown no card.
+#[test]
+fn an_erase_of_a_source_seals_the_kept_card() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let bo = vault.let_in("Bo", Some(home()));
+    let style: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &style_of(me, STYLE));
+    let card = CardArgs { subject: me, for_contact: None, add: Vec::new(), strike: Vec::new() };
+    let preview: CardPreview = did(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &card);
+    let export = vault.call(None, verbs::SNAPSHOT_EXPORT, framed(&CardExportArgs { card, stamp: preview.stamp }, home()), home());
+    vault.done_or_confirmed(export, &verbs::SNAPSHOT_EXPORT);
+    let cards = kept_cards(&mut vault);
+    let [kept] = cards.as_slice() else { panic!("one card is kept: {cards:?}") };
+    let before: Card = did(&mut vault, Some(bo), verbs::SNAPSHOT_GET, &CardGetArgs { card: kept.clone() });
+    assert!(before.without_refs.contains(STYLE), "a member of the place reads the kept card first");
+
+    vault.erase(&style.claim, home());
+    let sealed = refused(vault.call(Some(bo.key), verbs::SNAPSHOT_GET, framed(&CardGetArgs { card: kept.clone() }, home()), home()));
+    assert_eq!(sealed.word, words::NO_SUCH_ROW, "after the erase of its source the card is sealed from the member");
 }

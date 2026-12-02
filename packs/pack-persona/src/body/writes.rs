@@ -62,7 +62,7 @@ fn stance(verb: &Name, writer: &Writer, subject: &Id) -> Result<Stance, Refusal>
 impl ClaimWrite<'_> {
     /// The act's proved writer. A Memory made for no act (a stand-in of a test) names none: the write then claims
     /// no person and no agent of the vault.
-    fn write_context(&self) -> WriteContext {
+    pub fn write_context(&self) -> WriteContext {
         let writer = self.memory.writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside });
         WriteContext { writer, at: self.cx.at }
     }
