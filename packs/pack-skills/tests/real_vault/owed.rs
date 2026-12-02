@@ -43,8 +43,12 @@ fn a_second_reader_with_no_grant_at_the_skills_place_gets_nothing_from_list_find
 #[test]
 fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_the_body_switched_off() {
     let mut vault = installed();
-    let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Sort the sandpiper mail first.")), home());
+    let with_a_file = pack_skills::forms::SaveArgs { files: vec![pack_skills::forms::FilePart { path: "notes/curlew.txt".into(), bytes: b"a curlew of a file".to_vec() }], ..save_args(skill_file("triage-inbox", "Sort the sandpiper mail first.")) };
+    let saved: Saved = vault.owner(verbs::SAVE, &with_a_file, home());
     let _: Loaded = vault.owner(verbs::LOAD, &LoadArgs { run: run("monday"), skill: saved.skill, hash: saved.hash.clone(), whole: true }, home());
+    // Reads of it and a find, whose answers the Gate must not keep either.
+    let _ = get(&mut vault, saved.skill);
+    let _: Vec<SkillFound> = vault.owner(verbs::FIND, &find("sandpiper"), home());
     let id = saved.skill.to_stored();
     let of_the_pack = |vault: &mut proofs_host::Vault| -> Vec<String> {
         let rows = vault.stored_rows().into_iter().filter(|(key, _)| [kinds::STATE, kinds::LOAD, kinds::FILE].contains(&key.table) && holds(&key.key, &id)).map(|(key, _)| key.table.as_str().to_owned()).collect();
@@ -56,13 +60,14 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
         vault.reopen();
         tables
     };
-    assert_eq!(of_the_pack(&mut vault), ["skills.load_row", "skills.state"], "a state row and a load row stand under the version");
+    assert_eq!(of_the_pack(&mut vault), ["skills.file", "skills.load_row", "skills.state"], "a file row, a load row and a state row stand under the version");
+    assert!(!holding(&mut vault, b"curlew.txt").is_empty(), "the file's path is stored");
     assert!(!holding(&mut vault, b"sandpiper").is_empty() && !holding(&mut vault, saved.hash.as_bytes()).is_empty(), "the text and the hash are stored");
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, saved.skill), home());
     assert_eq!(of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack's own is left of the erased version");
-    for words in [b"sandpiper".as_slice(), b"triage-inbox", b"three piles", saved.hash.as_bytes()] {
+    for words in [b"sandpiper".as_slice(), b"triage-inbox", b"three piles", b"curlew", saved.hash.as_bytes()] {
         let held = holding(&mut vault, words);
         assert!(held.is_empty(), "rows that still hold {:?} of the erased skill: {held:?}", String::from_utf8_lossy(words));
     }
@@ -107,6 +112,12 @@ fn archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evide
     assert_eq!((restored.state, list(&mut vault, &[]).len()), (SkillState::InUse, 1));
     assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &version, home())).word, words::NOT_IN_LIFE, "a version in use is not admitted again");
     assert_eq!(refused(vault.owner_answer(verbs::MARK_STALE, &version, home())).word, words::NOT_IN_LIFE, "a caller's word makes no version stale");
+
+    // The undo of a save that replaced a version: the archive gives the name back to the version it replaced.
+    let later: Saved = vault.owner(verbs::SAVE, &save_args(crate::gate::skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
+    let undone: Moved = vault.owner(verbs::ARCHIVE, &VersionArgs { skill: later.skill }, home());
+    assert_eq!((undone.state, undone.other), (SkillState::Archived, Some(saved.skill)));
+    assert_eq!(list(&mut vault, &[]).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [saved.skill], "the earlier version is in use again");
 
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file("sort-piles", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());

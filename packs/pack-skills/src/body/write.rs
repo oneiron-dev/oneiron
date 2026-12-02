@@ -116,10 +116,9 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let text = fork_instruction_text(&text, &args.name, &args.version, &parent.surface())
         .or_else(|_| refuse(words::FILE_UNREADABLE, "the frontmatter of the fork's SKILL.md does not read"))?;
     let mut files = Vec::new();
-    for (_, stored) in act.view.scan(&kinds::FILE, &[parent.id.to_stored().as_slice(), b"/file/"].concat()) {
-        let Ok(file) = stored.read_in_form::<FileRow>() else { continue };
-        let blob = super::read::file_bytes(act, parent.id, &file)?;
-        files.push(FilePart { path: file.path, bytes: blob });
+    for (number, file) in super::files_at(act.view, &act.cx.place, parent.id) {
+        let bytes = super::read::file_bytes(act, parent.id, number, &file)?;
+        files.push(FilePart { path: file.path, bytes });
     }
     // The fork keeps its parent's tier: a protected skill's fork is protected.
     birth(act, Birth { text, files, mark: parent.meta.protected, origin: Origin::Written, parent: Some(parent.id) })
@@ -211,9 +210,12 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         batch = batch.and(moved(act, head, Move::Replace, None)?);
     }
     batch = batch.put(row(state_key(id), kinds::STATE, act, cx.place, &standing)?);
-    for part in &born.files {
+    // In path order: a file's number is its place among the version's files, the same from the same rows.
+    let mut parts: Vec<&FilePart> = born.files.iter().collect();
+    parts.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    for (number, part) in parts.into_iter().enumerate() {
         let blob = act.core.stage_blob(&part.bytes)?;
-        let key = file_key(id, &part.path);
+        let key = file_key(id, number as u32);
         let file_row = FileRow { path: part.path.clone(), len: part.bytes.len() as u64, hash: hex(&blob.0) };
         batch = batch.put(row(key.clone(), kinds::FILE, act, cx.place, &file_row)?).use_blob(key, blob);
     }
@@ -280,7 +282,14 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
     } else if verb == &verbs::REJECT {
         done(&answer(SkillState::Rejected, None), moved(act, &version, Move::Reject, None)?, receipt_words::REJECTED)
     } else if verb == &verbs::ARCHIVE {
-        done(&answer(SkillState::Archived, None), moved(act, &version, Move::Archive, None)?, receipt_words::ARCHIVED)
+        // The undo of a save: a version in use that replaced another gives the name back to that one.
+        let earlier = (version.state.state == SkillState::InUse).then_some(version.state.earlier).flatten();
+        let earlier = earlier.and_then(|earlier| versions.iter().find(|other| other.id == earlier && other.state.state == SkillState::Replaced));
+        let mut batch = moved(act, &version, Move::Archive, None)?;
+        if let Some(earlier) = earlier {
+            batch = batch.and(moved(act, earlier, Move::ComeBack, None)?);
+        }
+        done(&answer(SkillState::Archived, earlier.map(|earlier| earlier.id)), batch, receipt_words::ARCHIVED)
     } else if verb == &verbs::MARK_STALE {
         // What the caller says is no proof: a version is stale only when a source of it is really gone.
         if !source_gone(act, &version) {

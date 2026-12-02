@@ -42,13 +42,24 @@ pub(crate) fn hash_bytes(hex: &str) -> Option<[u8; 32]> {
 }
 
 /// The bytes of one file of a version, read whole through the core: the act's view must give the file's row.
-pub(crate) fn file_bytes(act: &Act, id: Id, file: &FileRow) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn file_bytes(act: &Act, id: Id, number: u32, file: &FileRow) -> Result<Vec<u8>, Refusal> {
     let hash = BlobHash(hash_bytes(&file.hash).ok_or_else(no_such_skill)?);
-    act.core.read_blob(act.view, &file_key(id, &file.path), &hash, ByteRange { from: 0, len: file.len })
+    act.core.read_blob(act.view, &file_key(id, number), &hash, ByteRange { from: 0, len: file.len })
 }
 
-fn file_of(act: &Act, id: Id, path: &str) -> Option<FileRow> {
-    act.view.get(&file_key(id, path)).filter(|row| row.place.is_inside(&act.cx.place))?.read_in_form::<FileRow>().ok()
+/// The bytes of the file of a version at `path`; `None`: the version has no such file.
+fn file_at(act: &Act, id: Id, path: &str) -> Option<Result<Vec<u8>, Refusal>> {
+    let (number, file) = super::files_at(act.view, &act.cx.place, id).into_iter().find(|(_, file)| file.path == path)?;
+    Some(file_bytes(act, id, number, &file))
+}
+
+/// Ceilings in code on the texts a caller hands a read: they keep the process alive and are no policy.
+pub const WORDS_MAX_BYTES: usize = 64 * 1024;
+pub const PAGE_MAX_BYTES: usize = 8 * 1024;
+pub const ARGUMENTS_MAX_BYTES: usize = 1024 * 1024;
+
+fn within(text: &str, max: usize, what: &str) -> Result<(), Refusal> {
+    if text.len() > max { refuse(words::PAST_CEILING, format!("{what} has at most {max} bytes")) } else { Ok(()) }
 }
 
 /// `skills.get`.
@@ -71,6 +82,8 @@ pub(crate) fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
 /// `skills.find`: the versions in use that the core's search finds by the task's words, or, for a page, the site
 /// skills whose `site.json` names the page's exact origin; ranked by the filler of `skills.rank` when one is named.
 pub(crate) fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
+    within(&args.words, WORDS_MAX_BYTES, "the words of a find")?;
+    within(args.page.as_deref().unwrap_or(""), PAGE_MAX_BYTES, "a page's address")?;
     let limit = at_most(args.count);
     let in_use: BTreeMap<Id, Version> = act.versions().into_iter().filter(|version| version.state.state == SkillState::InUse).map(|version| (version.id, version)).collect();
     let mut found: Vec<&Version> = if args.words.trim().is_empty() {
@@ -86,7 +99,7 @@ pub(crate) fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         // Only the exact origin in `site.json` matches; a page that does not read matches no skill.
         let page = SitePage::parse(page).ok();
         found.retain(|version| {
-            let site = file_of(act, version.id, SITE_FILE).and_then(|file| file_bytes(act, version.id, &file).ok());
+            let site = file_at(act, version.id, SITE_FILE).and_then(Result::ok);
             matches!((&page, site), (Some(page), Some(site)) if SiteFolder::read(&site).matches(page))
         });
     }
@@ -140,6 +153,8 @@ pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
         .filter(|(_, row)| row.place.is_inside(&act.cx.place))
         .filter_map(|(_, row)| row.read_in_form::<LoadSeen>().ok())
         .filter(|load| args.run.is_none_or(|run| load.run == run))
+        // A load names its version's hash: it is given only to a reader who is shown the version.
+        .filter(|load| act.version(load.skill).is_some())
         .take(LOADS_AT_MOST)
         .collect();
     read(&seen)
@@ -148,6 +163,7 @@ pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
 /// `skills.call`: a callable in use, resolved by exact hash to its program with the arguments of this call and to
 /// its sandbox tier. Nothing is run here: the runner makes the program's calls as its caller's own acts.
 pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
+    within(&args.arguments, ARGUMENTS_MAX_BYTES, "the arguments of a call")?;
     let version = act.version(args.skill).ok_or_else(no_such_skill)?;
     if version.meta.hash != args.hash {
         return refuse(words::HASH_MOVED, "the hash named is not the hash of this version");
@@ -164,8 +180,7 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     if !matches_shape(&given, &shape) {
         return Err(unfit());
     }
-    let file = file_of(act, version.id, &reference).ok_or_else(no_such_skill)?;
-    let source = String::from_utf8(file_bytes(act, version.id, &file)?).map_err(|_| Refusal::new(words::NOT_CALLABLE, "the program is not UTF-8"))?;
+    let source = String::from_utf8(file_at(act, version.id, &reference).ok_or_else(no_such_skill)??).map_err(|_| Refusal::new(words::NOT_CALLABLE, "the program is not UTF-8"))?;
     let script = callable_script(&given, &source).map_err(|_| unfit())?;
     // Foreign when it or any ancestor was taken from outside; an ancestor that is not shown fails the walk.
     let ancestor = |version: &Version| Ancestor { imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk), parent: version.seen().parent };

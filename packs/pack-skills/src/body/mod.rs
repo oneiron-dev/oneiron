@@ -124,8 +124,19 @@ pub(crate) fn load_key(id: Id, run: Id) -> RowKey {
     under(kinds::LOAD, id, &[b"/load/", &run.to_stored()])
 }
 
-pub(crate) fn file_key(id: Id, path: &str) -> RowKey {
-    under(kinds::FILE, id, &[b"/file/", path.as_bytes()])
+/// The key of a version's file: its place among the version's files in path order. A path is a name its author
+/// chose, and a key outlives its row (a receipt and an erase mark keep it): no word of content sits in a key.
+pub(crate) fn file_key(id: Id, number: u32) -> RowKey {
+    under(kinds::FILE, id, &[b"/file/", &number.to_be_bytes()])
+}
+
+/// The files of a version, as `view` gives them inside `place`, in key order: each with its number.
+pub(crate) fn files_at(view: &dyn View, place: &Place, id: Id) -> Vec<(u32, crate::forms::FileRow)> {
+    view.scan(&kinds::FILE, &[id.to_stored().as_slice(), b"/file/"].concat())
+        .into_iter()
+        .filter(|(_, row)| row.place.is_inside(place))
+        .filter_map(|(key, row)| Some((u32::from_be_bytes(key.get(key.len().checked_sub(4)?..)?.try_into().ok()?), row.read_in_form().ok()?)))
+        .collect()
 }
 
 pub(crate) fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
