@@ -82,7 +82,7 @@ fn style_of(subject: Id, token: &str) -> ExpressionChange {
 }
 
 /// Installed and used with no step by hand: a person's own word lands as a live claim of Memory's, of the pack's kind,
-/// written by that person, at the person's place.
+/// written by that person as a person's own statement, approved at birth, at the person's place.
 #[test]
 fn the_pack_installed_by_the_cores_verb_states_a_persons_own_word_as_a_live_claim() {
     let mut vault = installed();
@@ -97,6 +97,8 @@ fn the_pack_installed_by_the_cores_verb_states_a_persons_own_word_as_a_live_clai
     assert_eq!(row.stamp.who, me, "the writer is the caller the Gate proved");
     assert!(row.place.is_inside(&home()));
     assert!(holds(&row.body, STYLE.as_bytes()), "the claim holds the value");
+    let stored = row.read::<ClaimBody>().expect("a claim of Memory's form");
+    assert_eq!((stored.approval, stored.writer.class, stored.source), (ApprovalState::Approved, WriterClass::Human, Source::UserStated), "the stored claim is live: approved at birth, a person's own word");
 }
 
 /// A value past the family's bound is refused and writes nothing.
@@ -120,23 +122,27 @@ fn a_standing_proposal_about_anyone_but_the_caller_is_refused() {
 
 /// Sentence 9, its second part: a Member cannot set either risky key and the Owner can. The member is given the
 /// core's power to set a Setting at the vault, so the refusal is the risky mark's and not a missing power: the same
-/// member sets a normal key of the pack.
+/// member's change of a normal key of the pack is taken up. The value in force is read back after each step: still
+/// off after the member's refusal, on after the Owner's set.
 #[test]
 fn a_member_cannot_set_either_risky_key_and_the_owner_can() {
+    use core_gate::core_body::part_a::setting::{READ, ValueInForce};
     let mut vault = installed();
     let member = vault.let_in("member", Some(home()));
     vault.give(Holder::person(member.person), None, &[Name::new("setting.set")], Reach::Vault);
+    let in_force = |vault: &mut Vault, key: &Name| -> Value { vault.owner::<_, ValueInForce>(READ, key, core_vault::log::log_place()).value };
+    // The member's change of a NORMAL key is not refused: it is held (a Setting's change waits for a confirm and for
+    // the member's own device to sign it, which a tick cannot ask of a device; its end is not driven here).
     let normal = vault.set(Some(member.key), keys::SNAPSHOT_CLAIMS, Value::Int(8));
-    assert!(!matches!(normal, core_gate::types::CallAnswer::Refused { .. }), "the member may change a normal key of the pack: {normal:?}");
+    assert!(matches!(normal, core_gate::types::CallAnswer::Held { .. } | core_gate::types::CallAnswer::Done { .. }), "the member's change of a normal key is taken up, not refused: {normal:?}");
     for key in [keys::SNAPSHOT_RESTRICTED, keys::SNAPSHOT_TOP_BAND] {
         let refusal = refused(vault.set(Some(member.key), key.clone(), Value::Bool(true)));
         assert_eq!(refusal.word, Name::new("setting.risky_needs_owner"), "{key}: refused for the risky mark: {refusal:?}");
         assert!(refusal.why.contains(key.as_str()), "the refusal names the Setting: {}", refusal.why);
-        match vault.set(None, key.clone(), Value::Bool(true)) {
-            core_gate::types::CallAnswer::Done { .. } => {}
-            core_gate::types::CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
-            other => panic!("the Owner changes the risky Setting {key}: {other:?}"),
-        }
+        assert_eq!(in_force(&mut vault, &key), Value::Bool(false), "{key} is still off after the member's refusal");
+        let set = vault.set(None, key.clone(), Value::Bool(true));
+        vault.done_or_confirmed(set, &Name::new("setting.set"));
+        assert_eq!(in_force(&mut vault, &key), Value::Bool(true), "{key} is on after the Owner's set");
     }
 }
 
