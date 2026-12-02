@@ -7,7 +7,7 @@
 //! the Gate before the move is called; a holder's move here checks only that it names the try, its
 //! fence number and its holder.
 
-use crate::executor::{Home, fence_stands, taken_again};
+use crate::executor::{Home, fence_stands, renewed_or_taken_again, taken_again};
 use crate::record::{end_owned, journal_says_started, spawn_key};
 use crate::rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, Loaded, NewWork, RunRecord, StartedUnder, TryRef, TryRow, WorkOutcome, WorkRow,
@@ -636,7 +636,10 @@ pub enum Asker {
     /// The core, for a failure whose cause the kind declared as tried again, or a lapse, of a kind
     /// that may be taken again (RN-5).
     Core,
-    /// The one who started the work, or a holder of the power over it, as the Gate judged.
+    /// The one who started the work, or a holder of the power over it, as the Gate judged. For a pack's failed
+    /// work asked again by an enqueue it is the actor of the act that enqueues: a person, or the pack itself in
+    /// an act of its own job or entry. RN-5's "a person asks again" is then the pack asking on its own timer, also
+    /// for a kind not taken again: spaced by the refused try's back-off, and only after a try that landed nothing.
     Person(Id),
 }
 
@@ -657,11 +660,8 @@ pub(crate) fn next_try_as(view: &dyn View, here: &Here, work: WorkId, asker: Ask
     let mut row = stored.value.clone();
     if let Some((under, lease_ms)) = ask {
         row.started_under = under;
-        row.executor = Some(match row.executor.filter(|e| e.machine == here.machine && e.lease_live(here.now)) {
-            Some(held) => {
-                EXECUTOR_LIFE.go(ExecutorState::Held, ExecutorMove::Renew, ExecutorState::Held)?;
-                Executor { lease_end: held.lease_end.max(later(here.now, lease_ms)), ..held }
-            }
+        row.executor = Some(match row.executor.filter(|e| e.machine == here.machine) {
+            Some(own) => renewed_or_taken_again(&row, own, here, lease_ms)?,
             None => taken_again(&row, here, Home::default(), lease_ms)?,
         });
     }

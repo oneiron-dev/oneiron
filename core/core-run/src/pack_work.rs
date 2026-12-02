@@ -7,14 +7,15 @@
 //! is made. The row travels with the work's row, so the machine that takes the work over finds it. It leaves the
 //! index in the commit that ends the work: done, given up, cancelled, or refused in a way the core does not try
 //! again (audit M33). Work that failed so is asked again by a body that enqueues its kind and key again, on the
-//! executor's machine. Work that is not safe to repeat keeps its row and is never asked again.
+//! executor's machine. Work that is not safe to repeat keeps its row and is never asked again. Where failed work
+//! is not asked again the enqueue makes nothing and refuses nothing ([`pack_work_not_asked_again`] says why).
 //!
 //! Every move here is values in and a batch part out; the Gate judges who may enqueue, calls the entry and
 //! writes each receipt. Run's own rules decide the next try ([`crate::next_try`]): never while a try is
 //! unconfirmed, by the core only for a kind that may be taken again and a cause it declared.
 
-use crate::executor::fence_check;
-use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, in_form, read_try, read_work};
+use crate::executor::{fence_check, own_executor};
+use crate::rows::{NewWork, StartedUnder, TryRef, WorkKind, WorkRow, in_form, read_try, read_work};
 use crate::tries::{Asker, Closing, cancel, deleted_if_here, end, ended, enqueue, next_try_as};
 use crate::{EndHow, Here, Holder, WorkId, WorkOutcome, words};
 use core_base::fingerprint::Id;
@@ -97,7 +98,8 @@ pub struct NewPackWork<'a> {
 /// Enqueue: the work's row, its first try (ready on this machine, its executor at fence 1) and its row in the
 /// index. The same kind and key enqueued again gives an empty batch while the work is queued and once it is done,
 /// given up or cancelled: one piece of work. Enqueued again after a failure the core does not try again, it is
-/// the ask for the work's next try ([`asked_again`]), handed the bytes of this enqueue, or it is refused.
+/// the ask for the work's next try ([`asked_again`]), handed the bytes of this enqueue; where that work is not
+/// asked again here ([`pack_work_not_asked_again`]) the batch is empty too, and the act that enqueues goes on.
 pub fn enqueue_pack_work(view: &dyn View, here: &Here, new: NewPackWork<'_>, lease_ms: u64) -> Result<Batch, Refusal> {
     let work = pack_work_id(new.pack, new.kind, new.key);
     let key = queued_key(work);
@@ -132,14 +134,13 @@ fn failed_and_free(outcome: Option<&WorkOutcome>) -> bool {
 /// Given with it: the moment the refused try named, before which the asked-for try is not run either, and that
 /// try's number.
 /// `None`, and the enqueue is what it was: no such work, a try of it is open, it is not failed (done, given up and
-/// cancelled work is over for good, RN-14), or a hook enqueued (no asker). Refused: on a machine that is not the
-/// work's executor (`run.not_the_executor`, RN-13: the new bytes are not dropped in silence), and for work that is
-/// not safe to repeat ([`failed_and_free`]; `run.not_safe_to_repeat`).
+/// cancelled work is over for good, RN-14), a hook enqueued (no asker), or the failed work is not asked again here
+/// ([`not_asked_again`]): then the enqueue makes nothing, and the act that carries it is not refused.
 fn asked_again(view: &dyn View, here: &Here, work: WorkId, new: &NewPackWork<'_>, lease_ms: u64) -> Result<Option<(Batch, Option<Moment>, u32)>, Refusal> {
     let Some(row) = read_work(view, work) else { return Ok(None) };
     let (Some(WorkOutcome::Failed { .. }), None, Some(asker)) = (row.outcome(), row.open_try(), new.asker) else { return Ok(None) };
-    if !failed_and_free(row.outcome()) {
-        return Err(Refusal::new(words::NOT_SAFE_TO_REPEAT, "a try of this work landed and asked for a next one, which its kind (not taken again) does not allow: its key enqueues nothing"));
+    if not_asked_again(&row, here).is_some() {
+        return Ok(None);
     }
     let not_before = row.latest().and_then(|latest| read_try(view, latest.id)).and_then(|tr| tr.next_not_before);
     // The executor's lease covers the wait the ask keeps: the asked-for try is the one that runs when the wait is
@@ -147,6 +148,27 @@ fn asked_again(view: &dyn View, here: &Here, work: WorkId, new: &NewPackWork<'_>
     let lease_ms = lease_ms.saturating_add(not_before.map_or(0, |at| at.0.saturating_sub(here.now.0)));
     let (_, batch) = next_try_as(view, here, work, asker, Some((new.started_under, lease_ms)))?;
     Ok(Some((batch, not_before, row.tries() + 1)))
+}
+
+/// Why failed work is not asked again by an enqueue here: `run.not_safe_to_repeat` on every machine for work
+/// whose try landed and asked for a next one its kind does not allow ([`failed_and_free`]); `run.not_the_executor`
+/// on a machine that did not run it, for work refused for good (RN-13: only the executor's machine makes tries).
+fn not_asked_again(row: &WorkRow, here: &Here) -> Option<Name> {
+    if !failed_and_free(row.outcome()) {
+        return Some(words::NOT_SAFE_TO_REPEAT);
+    }
+    own_executor(row, here.machine).err().map(|refusal| refusal.word)
+}
+
+/// The word that says why a body's enqueue of this work's kind and key makes NOTHING here, where the work stands
+/// failed and is not asked again ([`not_asked_again`]); `None` where no such work stands in the way: there is no
+/// such work, a try of it is open, it is not failed, or this machine may ask again. A value, never a refusal: the
+/// act that enqueues is not refused for it. For the Gate's note on that act, and for what a body is told. It reads
+/// the work's row alone, and gives nothing of the work's key, bytes or tries.
+pub fn pack_work_not_asked_again(view: &dyn View, here: &Here, work: WorkId) -> Option<Name> {
+    let row = read_work(view, work)?;
+    let failed_and_closed = matches!(row.outcome(), Some(WorkOutcome::Failed { .. })) && row.open_try().is_none();
+    failed_and_closed.then(|| not_asked_again(&row, here)).flatten()
 }
 
 /// The queued work of packs' own kinds, as this machine's Store holds it, in key order, each with the place its

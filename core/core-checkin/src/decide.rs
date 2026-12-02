@@ -160,7 +160,7 @@ pub struct DecideIn<'a> {
     pub model: Option<Sureness>,
     /// How many live Owners the vault has now.
     pub live_owners: usize,
-    /// The veto window in force (`checkin.veto_window_ms`).
+    /// The veto window in force (`checkin.veto_window_ms`); 0 is no window.
     pub veto_window_ms: u64,
 }
 
@@ -179,7 +179,7 @@ fn needs_veto_window(input: &DecideIn<'_>, guarded: &BTreeSet<GuardedEffect>) ->
     let by_effect = guarded.contains(&GuardedEffect::VaultDelete) || guarded.contains(&GuardedEffect::Erase);
     let by_class = input.class.is_some_and(|c| c.veto_window_with_two_owners);
     let skipped = input.act.statutory_request && (guarded.contains(&GuardedEffect::Erase) || input.class.is_some_and(|c| c.statutory_request_skips_window));
-    (by_effect || by_class) && input.live_owners >= 2 && !skipped
+    (by_effect || by_class) && input.live_owners >= 2 && !skipped && input.veto_window_ms > 0
 }
 
 /// The Gate's call until it joins card T10: [`decide_with_guards`] with every guard but erase read

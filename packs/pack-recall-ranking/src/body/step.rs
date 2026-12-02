@@ -1,0 +1,87 @@
+//! `recall.step`: one step of an agent's own loop. The handle is the caller's own data (the question it asked and
+//! how many rows it was served); it gives no power: every step reads again through the act's view, so a row the
+//! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
+
+use super::ask::{Skip, ask, status_cut};
+use super::{Keys, refused};
+use crate::forms::{AskArgs, Cut, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::words;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, CoreCalls};
+use serde::{Deserialize, Serialize};
+
+/// Ceiling of the code on a handle's bytes (rule 5).
+pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
+
+/// What a handle holds.
+#[derive(Serialize, Deserialize)]
+struct Handle {
+    ask: AskArgs,
+    served: u32,
+}
+
+pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepArgs) -> Result<Reply, Refusal> {
+    let handle = || -> Result<Handle, Refusal> {
+        let bytes = args.handle.as_deref().ok_or_else(|| refused(words::NO_SUCH_HANDLE, "this step needs the handle of the last step"))?;
+        if bytes.len() > HANDLE_BYTES_AT_MOST {
+            return Err(refused(words::NO_SUCH_HANDLE, format!("a handle passes the ceiling of {HANDLE_BYTES_AT_MOST} bytes")));
+        }
+        postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
+    };
+    let (asked, skip) = match &args.step {
+        Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
+        Step::Search(asked) => (asked.clone(), 0),
+        Step::Continue => {
+            let h = handle()?;
+            (h.ask, h.served)
+        }
+        Step::Widen => {
+            let h = handle()?;
+            // From the rows the ask was served under (`recall.rows.default` when it named none); 0 is no cut, and
+            // twice no cut stays no cut.
+            let rows = h.ask.rows.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
+            (AskArgs { rows: Some(rows), ..h.ask }, 0)
+        }
+        Step::Drill { row } => return drill(view, core, row, handle()?),
+        Step::Expand { .. } => {
+            let h = handle()?;
+            let mut reply = Reply { mark: Mark::Degraded, why: vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }], ..Reply::default() };
+            reply.handle = Some(encode(&h)?);
+            return Ok(reply);
+        }
+    };
+    let mut reply = ask(cx, view, core, &asked, Some(Skip(skip as usize)))?;
+    // The places passed over: the rows served and those the reader's budget cut, so a later step serves neither.
+    let budget_cut = reply.cut.iter().filter(|cut| cut.why == CutWhy::ReaderBudget).count();
+    let served = skip.saturating_add((reply.rows.len() + budget_cut) as u32);
+    reply.handle = Some(encode(&Handle { ask: asked, served })?);
+    Ok(reply)
+}
+
+/// The rows a row was written from, as the reader is shown them: each source the view gives, read through it. A
+/// source claim the status gate keeps out is not served: it goes to `cut` with its reason.
+fn drill(view: &dyn View, core: &dyn CoreCalls, row: &core_pack_api::rows::store::RowKey, h: Handle) -> Result<Reply, Refusal> {
+    let memory = core.memory();
+    let sources = memory.sources_of(view, row).unwrap_or_default();
+    let mut cut = Vec::new();
+    let rows: Vec<Served> = sources
+        .shown
+        .iter()
+        .filter_map(|key| {
+            let source = memory.read_row(view, key)?;
+            if let Some(why) = status_cut(key, &source) {
+                cut.push(Cut { key: key.clone(), why });
+                return None;
+            }
+            let of = memory.sources_of(view, key).unwrap_or_default();
+            Some(Served { key: key.clone(), version: source.version(), kind: source.kind.clone(), place: source.place, sources: of.shown, sources_not_shown: of.not_shown as u32, score: 0.0, parts: Vec::new(), text: String::new() })
+        })
+        .collect();
+    let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
+    Ok(Reply { effort: String::new(), rows, cut, reads, run: None, handle: Some(encode(&h)?), ..Reply::default() })
+}
+
+fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {
+    postcard::to_allocvec(h).map_err(|e| refused(words::INPUT_REFUSED, format!("the handle does not encode: {e}")))
+}

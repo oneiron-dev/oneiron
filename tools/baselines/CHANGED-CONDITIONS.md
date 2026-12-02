@@ -230,3 +230,177 @@ no longer carries it alone (finding H4 of the fan-out's read of the core).
 - core-gate-read `fold::tests::t2_two_owners_of_whom_neither_holds_the_root_never_leave_the_vault_without_an_owner`:
   the same key; and first, the put-out signed with the key of no owner grade counts for nothing with
   `people.not_an_owner_key`, where it counted before.
+
+## The packs' need TRAIN-N2: a heard kind of a pack that is not in the build waits for it (the fan-out, Dec 2026)
+
+A kind a pack names in `hears`, and the verb a hook names exactly, wait for a pack that is not installed, as the names
+of card T15 do: the hearing tells nothing and the hook stays idle until that pack is there.
+
+- core-pack `tests::a_reference_nobody_declares_is_refused`: a heard kind under a pack that is NOT in the build is no
+  longer refused: the build is taken. It still asserts the refusal of an effect and of a Setting key nobody declares,
+  and now of a heard kind nobody declares under a pack of the build, under the pack's own name and under a notion of
+  the core.
+
+## The packs' needs SUM-HELD-ORPHAN and MR-5: an inner held act ends with its outer act (the fan-out, Dec 2026)
+
+A held or waiting act that a body started ends when the act of that body ends REFUSED or dropped without waiting on
+it: it is dropped with `gate.outer_act_ended` and its ask is withdrawn. Before, it stood on alone and the Owner's yes
+ran it for an act nobody waited for. An act that ends done and left its inner act held keeps it, as before. And an act may now wait on an inner act that itself waits (a wait two deep):
+it is kept waiting where it was refused `gate.nested_act_held` while its inner acts stood on. An entry that hears and
+a try of a pack's work, which the core tells again under the same call, keep their held inner acts as before.
+
+- core-gate `call::fill_tests::g1_a_held_fill_no_act_waits_on_is_still_narrowed_by_the_outer_audience_when_it_resumes`:
+  the fill of the body that does not wait is asserted dropped with its outer act; the fill that resumes, narrowed by
+  the outer audience as before, is the one its calling act waits on.
+- core-gate `call::fill_tests::g1_a_held_fill_no_act_waits_on_does_not_resume_after_a_grant_on_the_way_was_taken_back`:
+  the fill is asserted dropped with its outer act (no held row, the word above); no go is said, there is no ask. It
+  still asserts that the entry did not run and was never applied.
+- core-gate `call::fill_tests::g1_a_middle_fill_that_is_run_again_is_still_narrowed_by_the_outer_audience`: the outer
+  act is asserted held (it waits on the middle fill), where it was asserted refused. The rest is unchanged.
+- core-gate `call::fill_tests::g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls` and
+  `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the fill a go lets
+  run ends refused and the fill it opened ends with it, so the chain ends inside the bound (asserted: at most the
+  bound, and no held fill left), where it was asserted to reach the bound exactly, one orphaned fill for each go.
+
+## The packs' needs SUM-HELD-UNKEPT and MR-6: an answer that is not kept is handed once to the act that waited (the fan-out, Dec 2026)
+
+A held inner act whose verb says its answer is not kept, run after its ask was answered, writes its answer once on
+the row of the act that waits on it; that act's next run is handed it, and the commit that ends the wait deletes it.
+
+- core-gate `call::fill_tests::g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand`: the act
+  that waited is asserted to be handed the inner act's answer at its run after the yes, where it was asserted to be
+  told "done, not at hand: NotKept". It still asserts that the inner act was applied once, and now also that the
+  waiting row is gone and the inner call's own row keeps no answer.
+- core-memory (need SUM-ERASED-KEY, ENTRES-N6, ENTRES-N7; the lead's ruling of 2 Dec 2026, as taken back that evening:
+  a key closed by an erase stays closed for good, for the erased row and every row that went with it): a put at such
+  a key of the calling pack's own table, or under an erased row of that same table, now answers `memory.row_erased`
+  where these tests asserted the one word `memory.not_shown`; a deleted key, a key that hangs only on an erased row of
+  another table (a person), a row that stands unseen and a lineage that names a row not shown still answer
+  `memory.not_shown`, one answer among them:
+  `second_reading::a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again`,
+  `third_reading::a_body_puts_no_row_under_the_key_of_an_erased_row`,
+  `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`,
+  `body_moves::a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them`.
+  Two keep their names by the lead's ruling of 2 Dec 2026 20:40, and assert the word at the erased key (the
+  caller's judged place holds it, and it is the pack's own table) beside the one word for the rest:
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row`,
+  `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`.
+
+## The Gate's door over a key an erase closed (fan-out, need ENTRES-N6, Dec 2026)
+
+The commit check answers the erase's word for a draft at the key of an erased row or under it (`core_memory::closed_by_a_mark`).
+- proofs-host `example_packs::memory_from_a_body::a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused`: both
+  drafts are still refused, now with `memory.row_erased` where the test asserted `memory.not_shown`.
+
+## The owner's rulings ERASE-WAIT and T23-FIRST-KEY (2 Dec 2026): no default wait before an erase; a sudo mode
+
+With two or more Owners an erase or a vault's delete goes on its ordinary confirm: the Setting `checkin.veto_window_ms`
+is 0 (off) by default, and a vault turns the wait on by giving it a length. No baseline test pinned the default value:
+the tests of the window hand it in as 7 days, and now prove the window as a vault that turned it on has it
+(core-checkin `with_two_owners_erase_waits_out_the_veto_window`,
+`second_pass::an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window`,
+`second_pass::a_guard_switched_off_lets_the_owners_own_act_go_but_never_skips_the_veto_window`; condition unchanged).
+Check-in keeps a fourth kind of row, a person's sudo mode (card T23-FIRST-KEY).
+
+- core-checkin `standing_yes::a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else`: Check-in's kinds
+  are five (the ask, an answer passed on, a mode row, a sudo mode, and the activity entry of an erase, which the
+  ruling ERASE-WAIT asks for: "written to the vault's activity log, where any owner sees it"); still none for a
+  standing yes.
+
+The lead accepts, as the owner's ruling, that with two or more Owners and the wait at 0 an erase under an Owner's
+explicit Grant that names the guard goes at once, an agent's erase too (S34's standing exception: an Owner's Grant is the Owner's answer
+given ahead), and under an Owner's loosening row to "never ask" goes with no ask; before the ruling, the window
+stood between that act and the other Owners. What stands between them now is the erase's entry, which every Owner
+reads. No code; no baseline test changes its condition by it.
+## Held acts in depth: an act above waits at any depth (ruling R2 of the Gate's chain, the fan-out, Dec 2026)
+
+An act that was itself held, resumed, and that a further act waits on is now kept waiting on a held act below it,
+where it ended refused `gate.nested_act_held`; a waiting act has a "held" receipt and no held row.
+
+- core-gate `call::fill_tests::g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls` and
+  `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the next go is
+  said to an unanswered "held" receipt that has a held row (a waiting act has none), where any unanswered "held"
+  receipt was taken and the loop stopped at one without a row. The three assertions stand as they were: at most
+  the bound answered, no held fill left, nothing applied.
+
+## How long access lasts: no ceiling of 90 days on a Delegate's end, a pause of an unused app or agent (the re-check's row S19, the fan-out, Dec 2026)
+
+The design makes a Delegate's end one its giver chooses ("an end you choose, a default you can switch off", the
+design's register of the Delegate's envelope); the rebuilt fold refused an end more than 90 days after the give, the
+ceiling of ARCH-0093 1.2. The owner's ruling of 2 Dec 2026 on how long access lasts ("make it configurable and those
+the defaults") replaces that ceiling with the Setting `grant.delegate_ends_after_ms` (default 90 days, absent: none):
+a Delegate may have no end. The refusal and its word `grant.end_too_far` are gone; an end the giver writes still binds.
+- core-grant `tests::gr_7_an_ordinary_grant_has_no_end_date_and_an_end_is_an_entry`: a Delegate's give ending 1,000
+  days on is folded, where one ending 91 days on was refused with `grant.end_too_far`. The rest stands as it was: an
+  ordinary Grant's lapse is refused, a Delegate's Grant counts until its end and is ended by the lapse entry after it.
+- core-grant `tests::act_kinds_words_and_kinds_are_declared_once_under_grant`: Grant's tables are five, with
+  `grant.last_use` (the row of a Grant's last use, which the pause of an app's or agent's Grant reads), where they
+  were four; the names declared once under `grant` take in the three access keys too.
+## One yes covers what it showed (ruling R1 of the Gate's chain, the reading of c-gate-10, Dec 2026)
+
+Everything that leaves under one yes, the held act's own hold with every act below it, is at most what the yes named.
+
+- proofs-host `example_packs::held_cover_limits::a_second_verb_that_holds_the_amount_of_the_ask_again_asks_again`,
+  now `a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again` (c-gate-11, the reading of
+  c-gate-10, its money line): the held act's own hold is in the sum of what leaves under one yes, so the FIRST paid
+  verb below it asks again where it went under the yes, and the second asks too (three asks where there were two).
+## The sudo mode at the Gate and the erase entry of every erase (card T23-FIRST-KEY, ruling ERASE-WAIT; run c-gate-12, Dec 2026)
+
+A hosted Owner who holds no key proves a risky change by a fresh login, which opens a sudo mode; every erase writes
+its entry in the vault's activity log.
+
+- proofs-host `sign_in::the_same_owners_change_of_a_risky_setting_is_refused_with_the_word_that_asks_for_the_key`
+  and `sign_in::a_packs_change_of_a_risky_setting_at_a_row_inside_the_call_of_an_owner_who_only_signed_in_asks_for_the_key`:
+  the hosted Owner holds no key, so the word of the Owner's own call is `checkin.sudo_lapsed` (it asks for a fresh
+  login, names a passkey, the mode's length and `people.sign_in_changes_risky_settings`) where it was
+  `people.owner_key_asked`; a pack's call inside the Owner's keeps `people.owner_key_asked` (no mode is carried).
+- proofs-host `example_packs::heard_change::a_note_the_owner_erased_is_told_to_labels_and_leaves_no_content_and_no_row_or_mark_of_the_packs`:
+  `checkin.activity` joins the core's tables that hold the erased note's id: the erase's entry names the erased row's
+  key (never its words), as the ruling ERASE-WAIT asks.
+- MED 18 of the second reading of c-people-4 (a People part folded before the let-back-in's records): accepted, no
+  stored part of that kind exists; every part is folded from the log.
+- proofs-host `sudo_mode::an_owner_with_no_key_makes_risky_changes_in_a_sudo_mode_a_fresh_login_opened_until_it_lapses`
+  and core-checkin's `tests_sudo` (the HIGH line of the readings of c-gate-12): a fresh login is our host's signed
+  attestation of a login moment (`core_people::proof::FreshLogin`, `Gate::attest_fresh_login`), handed in
+  `OpenSudoArgs::login`, and `core_checkin::open_sudo` takes that moment; the tests open the mode with one, where the
+  caller's own claim of a fresh login opened it before. What the tests assert after the opening is unchanged.
+- proofs-host `erase_wait::every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_reads`: the
+  walk reads the build's register (every compiled declaration) and drives a pack's verb of the class too; the Gate
+  joins the entry for the class (MED 28 of the readings of c-gate-12).
+- core-memory `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`,
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row` and
+  `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`
+  (c-memory-8, the readings of c-memory-7): the erase's word is given only where the reader's judged place holds the
+  place the erase mark keeps (the whole world of the row) and the kept kind is the pack's own. Their reader sees one
+  room, so the erased key answers the one word again, as each name says. The case of the pack's own kind inside the
+  place is proved by `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`.
+- core-memory `second_reading::a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again`
+  and `erase_word_by_place::an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_whose_place_holds_it`
+  (c-memory-9, MED 5 of the reading of c-memory-8): the erase mark keeps neither the erased row's written moment nor
+  its band, so the erase's word goes only to a reader one of whose sights holds the place from the start through the
+  ask at the sealed band (`could_see_erased`). Their whole-world reader's floor was RESTRICTED: the first now asserts
+  the one word for it and the erase's word for the Owner's sight; the second's reader is the Owner's sight.
+- core-memory `source_lineage_not_shown::a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts`
+  (c-memory-9, PIECE 3 of c-memory-8's order; needs CRIT-DERIVED-SOURCE, SKILL-N1, BCACHE-N6): a plain source whose
+  own source was written again IN PLACE (a later moment, the same place, a band no higher) is shown as the act's view
+  gives it now, so the row derived from it is made; before, every derived-from-derived row stopped at the first edit
+  of its root. Its last assert now proves that, and that the same row moved to another place still refuses.
+- core-memory `source_lineage_not_shown::a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts`
+  (c-memory-10, MED 15 of the reading of c-memory-9): the stored reading of an OLDER version of a plain source's own
+  source is handed only to a reader judged to see that reading (its place, moment and band): the form that judges no
+  reader (`put_table_row_in_batch`) now refuses it with the one word, and `put_table_row_in_batch_judged` with a
+  reader of every moment and band makes the row. Its assert on the source written again in place now proves both.
+- core-memory `body_moves::a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_shown`
+  (c-memory-11, needs TAKEN-ID-NOT-GIVEN and P2-ENTITY-WITHHELD): an entity put by a body at an id where a row stands
+  that its reader is not shown is refused `memory.id_taken`, the word of every id taken by a row the act is not given
+  (its view does not give it, or gives it and the reader is not shown it), where it was `memory.row_exists`. Its
+  assert holds the new word; the entity is still not rewritten.
+
+## c-gate-14: a held call names the rows its run binds (need BOUND-KEYS, the chief's ruling of 3 Dec 2026 03:10)
+
+- pack-tagging `rules::while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_reading_ends_at_the_yes_with_no_second_ask`
+  (was `..._and_an_edit_arms_no_second_firing`; not a baseline test): under one yes, a row bound below the held act goes
+  with no second ask only when the held call names it. pack-tagging's `model.tag` call now names the serving pack's
+  fill turn at its place (`ActInput::binds`). The call by hand puts that row between the ask and the yes, so the yes
+  runs nothing: the pin asserted (1 call, 1 open ask: a dead ask whose yes sent nothing) and now asserts (1 call, 0).
+  The six TAG-N10 pins hold unchanged with the named row.
