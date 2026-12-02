@@ -130,8 +130,11 @@ fn answer_call(declared: &Declaration, cx: &ActContext, view: &dyn View, input: 
     let next = call::on_answer(&row, setting_is_on(cx, &keys::LINE_ON), reach_name, cx.at)?;
     let start = CallStart { sample_rate: asked.sample_rate, channels: asked.channels, language: asked.language.clone(), thread: None, voice: None };
     let part = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start) };
-    // The request names the row its audience is made from (the chief's rule of landing 61).
-    let frame = ActInput { audience: vec![caller_audience(&row, &asked.call)], args: postcard::to_allocvec(&part).expect("a form of voice is plain data"), binds: vec![asked.call.clone()], ..ActInput::default() };
+    // NEED PHONE-N4: the chief's rule of landing 61 has the request name the row its audience is made from, and the
+    // Gate refuses that name for a row of this pack's own table (`gate.named_row_not_seen`: the person's view at the
+    // head of the chain is not given a pack's own row). Named nothing until the core takes it; the request carries the
+    // caller's contact id and the bridge's sound form, nothing else of the row.
+    let frame = ActInput { audience: vec![caller_audience(&row, &asked.call)], args: postcard::to_allocvec(&part).expect("a form of voice is plain data"), ..ActInput::default() };
     let session = match core.call_verb(&crate::forms::voice::SESSION, &frame.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<SessionStarted>(&bytes).map_err(|_| refuse(words::SESSION_REFUSED, "voice.session's answer does not read as its form"))?.state,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),

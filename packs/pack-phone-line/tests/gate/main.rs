@@ -3,6 +3,7 @@
 //! core has a door in for the bridge (G24).
 
 mod number_provider;
+mod voice_stand_in;
 
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -33,13 +34,25 @@ const CALLER: &str = "+15550199";
 /// A rooted vault with `identity`, the test provider and this pack, each installed with the core's verb and one tick,
 /// an agent let in, and a live number of the vault's own that speaks for it: the line.
 fn open() -> (Vault, LetIn, Id) {
+    open_with(false)
+}
+
+/// [`open`], and with `voice` the stand-in of the pack `voice` installed beside the others.
+fn open_with(voice: bool) -> (Vault, LetIn, Id) {
     let (numbers_declaration, numbers) = number_provider::numbers();
-    let build = Build::default()
+    let (voice_declaration, voice_body) = voice_stand_in::voice();
+    let mut build = Build::default()
         .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
         .with_pack(numbers_declaration.clone(), numbers)
         .with_pack(pack_channels::declaration(), pack_channels::body())
         .with_pack(pack_phone_line::declaration(), pack_phone_line::body());
+    if voice {
+        build = build.with_pack(voice_declaration.clone(), voice_body);
+    }
     let mut vault = Vault::open(build);
+    if voice {
+        vault.install(&voice_declaration);
+    }
     vault.install(&pack_channel_identity::declaration());
     vault.install(&pack_channels::declaration());
     vault.install(&numbers_declaration);
@@ -239,4 +252,84 @@ fn the_medium_call_is_described_to_channels_and_carries_no_word() {
     let pack_channels::forms::ReadAnswer::Carried(described) = vault.owner(pack_channels::verbs::READ, &asked, home()) else { panic!("what a platform carries") };
     assert_eq!((described.platform, described.pushes, described.words.len()), (pack_phone_line::PACK, true, 0));
     let _ = entries::PLATFORM_DESCRIBE;
+}
+
+/// The agent, under the Owner's Grant of `phone.answer` and of `voice.session` (every holder on the chain holds the
+/// power of the nested call: the agent's Grant bounds the session), answers the call: its send asks the Owner, who
+/// says yes to every ask it opens; the refusals, and how many asks were answered.
+fn answered_by_the_agent(vault: &mut Vault, agent: &LetIn, call: &RowKey) -> (Vec<core_pack_api::base::register::Refusal>, usize) {
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[verbs::ANSWER, voice_stand_in::SESSION], core_grant::Reach::At(home()));
+    let asked = CallRef { call: call.clone(), sample_rate: 8_000, channels: 1, language: "en".into() };
+    let frame = ActInput { args: postcard::to_allocvec(&asked).expect("a form"), ..ActInput::default() };
+    let answered = vault.call(Some(agent.key.clone()), verbs::ANSWER, frame, home());
+    let CallAnswer::Held { .. } = answered else { panic!("an agent's answer of a call asks the Owner: {answered:?}") };
+    let (mut refusals, mut asks) = (Vec::new(), 0);
+    while !vault.open_asks().is_empty() && asks < 4 {
+        asks += vault.open_asks().len();
+        refusals.extend(vault.confirm_every_open_ask().1);
+    }
+    (refusals, asks)
+}
+
+/// The stand-in's rows: who each session it started was shown to.
+fn sessions_started(vault: &mut Vault) -> Vec<voice_stand_in::Started> {
+    let rows = vault.rows_of::<voice_stand_in::Started>(&voice_stand_in::STARTED);
+    vault.reopen();
+    rows
+}
+
+/// Sentence 2 against a stand-in of `voice` built from its names page: the agent's answer starts ONE session, at the
+/// rate the bridge named, shown to the caller alone as a contact, and the call is answered under the reach of the
+/// caller's history. NOT PASSED: it waits for voice's landing, and the read narrowed to the reach is G31 (the caller
+/// is a contact Memory does not hold, G87: a view narrowed to it gives nothing at all).
+#[test]
+fn sentence_2_part_with_a_stand_in_of_voice_the_answer_starts_one_session_shown_to_the_caller() {
+    let (mut vault, agent, line) = open_with(true);
+    line_on(&mut vault, true);
+    let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    let (refusals, asks) = answered_by_the_agent(&mut vault, &agent, &rang.call);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    // TODAY: the Owner is asked twice, for the answer (a send, G10) and for the agent's session (one yes covers acts
+    // of the held act's own pack only). A pin of the core as it stands: it turns round when one yes covers both.
+    assert_eq!(asks, 2, "two asks for one answer");
+    let rows = call_rows(&mut vault);
+    assert_eq!((rows[0].1.state, rows[0].1.reach_at_answer.clone()), (CallState::Answered, Some(pack_phone_line::reach::CALLER_HISTORY)));
+    let started = sessions_started(&mut vault);
+    assert_eq!(started.len(), 1, "one session for one answer");
+    assert_eq!(started[0].sample_rate, 8_000);
+    assert!(matches!(started[0].audience.as_slice(), [Audience::Contact(_)]), "the caller alone, as a contact: {:?}", started[0].audience);
+}
+
+/// Sentences 3 and 5 against the stand-in, the parts this pack holds: the line switched off during a call does not
+/// end it; its end makes the row `ended`; the next call is missed; the ended call is reviewed; after a close, a
+/// reopen and a tick the rows are unchanged and nothing is answered twice. NOT PASSED: the reach narrowed during the
+/// call (G31) and the transcript as turns of talk (waits for voice's landing).
+#[test]
+fn sentences_3_and_5_part_a_call_goes_on_to_its_end_when_the_line_is_switched_off_and_the_next_is_missed() {
+    let (mut vault, agent, line) = open_with(true);
+    line_on(&mut vault, true);
+    let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    assert!(answered_by_the_agent(&mut vault, &agent, &rang.call).0.is_empty());
+    line_on(&mut vault, false);
+    let ended = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Ended));
+    assert_eq!(ended.state, CallState::Ended, "the call went on to its end");
+    let next = arrived(&mut vault, &report(line, "call-2", Some(CALLER), Reported::Rang));
+    assert_eq!(next.state, CallState::Missed);
+    let _: ReviewArgs = vault.owner(verbs::REVIEW, &ReviewArgs { call: rang.call.clone(), reviewed: true }, home());
+    let before = call_rows(&mut vault);
+    vault.close();
+    vault.reopen();
+    vault.ticks(2);
+    assert_eq!(call_rows(&mut vault), before, "unchanged after a close, a reopen and a tick");
+    assert_eq!(sessions_started(&mut vault).len(), 1, "no session started again");
+    line_on(&mut vault, true);
+    let asked = CallRef { call: rang.call.clone(), sample_rate: 8_000, channels: 1, language: "en".into() };
+    let frame = ActInput { args: postcard::to_allocvec(&asked).expect("a form"), ..ActInput::default() };
+    let again = vault.call(Some(agent.key.clone()), verbs::ANSWER, frame, home());
+    let refusals = match again {
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1,
+        other => vec![refused(other)],
+    };
+    assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::NOT_RINGING], "nothing is answered twice");
+    assert_eq!(sessions_started(&mut vault).len(), 1);
 }
