@@ -68,7 +68,7 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The ten kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds.
+/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds.
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
         .iter()
