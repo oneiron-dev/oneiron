@@ -535,6 +535,21 @@ pub trait MemoryCalls {
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
     /// The rows of a table the filter selects, in key order, cut at `limit` (0: no cut).
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen>;
+    /// One page of [`MemoryCalls::read_rows`]: of the rows of `table` the filter selects, those whose key starts with
+    /// `prefix` (empty: every key) and sorts after `after` (`None`: from the first), in key order, at most `limit`
+    /// (0: no cut). A list goes on by handing the key of the last row it was given as `after`; one kind's rows are
+    /// asked with `Filter::kinds`. The narrowing comes before the cut: a page is short only where the rows end. It
+    /// can NOT reach a row `read_rows` does not give, and it tells nothing of a row before `after` or outside
+    /// `prefix`. A key that is a hash (a record's, an entity's) has no prefix worth asking: a pack that looks rows
+    /// up by a prefix of their origin keeps a row of its own plain table under that origin.
+    /// The body given here reads the table whole through `read_rows` and cuts, so every Memory answers it; a Memory
+    /// over a range read replaces it and reads no row past the page.
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        let mut rows = self.read_rows(view, table, filter, 0);
+        rows.retain(|seen| seen.key.key.starts_with(prefix) && after.is_none_or(|after| seen.key.key.as_slice() > after));
+        rows.truncate(if limit == 0 { usize::MAX } else { limit });
+        rows
+    }
     /// The one plain search over the index rows the view gives, each hit read back through the view.
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found>;
 }
