@@ -113,7 +113,7 @@ fn t13_the_signed_give_is_recorded_against_the_chosen_hash_in_the_same_batch() {
         d
     });
     let (_, batch) = replace(&store.snapshot(), &second, place()).expect("replaces");
-    let batch = carry_give(batch, &second, installer());
+    let batch = carry_give(batch, &second, installer(), true);
     let row = row_written(&signed_give_came_with(batch, &second.name, grant), &second.name).expect("the row is written");
     assert_eq!(row.came_with.get(&grant), Some(&second.content_hash()));
 
@@ -122,7 +122,7 @@ fn t13_the_signed_give_is_recorded_against_the_chosen_hash_in_the_same_batch() {
     let (first, staged) = (notes_at(1), asking(notes_at(2)));
     apply(&mut w, install(&store.snapshot(), &first, place()).expect("installs").1);
     let (_, batch) = upgrade(&store.snapshot(), &staged, place()).expect("stages");
-    let batch = signed_give_came_with(carry_give(batch, &staged, installer()), &staged.name, grant);
+    let batch = signed_give_came_with(carry_give(batch, &staged, installer(), true), &staged.name, grant);
     let row = row_written(&batch, &staged.name).expect("the row is written");
     assert_eq!(row.came_with.get(&grant), Some(&staged.content_hash()), "never the pin in force");
     assert!(!grant_counts(&row, grant), "an upgrade's Grant is inert while the old pin is in force");

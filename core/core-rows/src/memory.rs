@@ -488,6 +488,25 @@ pub trait MemoryCalls {
     fn put_table_row_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey], _batch: &Batch) -> Result<Batch, Refusal> {
         move_not_made("put_table_row_in_batch")
     }
+    /// [`MemoryCalls::put_record`] for a record written FROM a row the SAME batch puts, or from a row of the calling
+    /// pack's own plain table (need CAL-N4: an event's kept text as a Record, in the batch that puts the event). `batch`
+    /// is what the act's body has so far; the answer is the record, its lineage and its index entries, to join to
+    /// `batch`. Each source is read and refused as [`MemoryCalls::put_table_row_in_batch`] reads and refuses it. It
+    /// can NOT reach: a row the reader is not shown, a row of another pack's kind, a looser reading of a source than
+    /// `batch` writes. A Memory that does not make it: `memory.move_not_made`.
+    fn put_record_in_batch(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewRecord, _batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
+        move_not_made("put_record_in_batch")
+    }
+    /// Deletes the row at `key`, of a kind the calling pack declares, WHOEVER wrote it (the pack's job or a person's
+    /// earlier act), with what the kinds in force declare as going with it: one batch the body joins to its own, so
+    /// the delete lands in the act's own commit (needs SHARE-PIECE-PURGE, CAL-N3, CE1-N2). One answer,
+    /// `memory.not_shown`, where no row of the pack's kinds that the act's reader is shown stands at `key`, or where
+    /// the delete would take beside it a row of another kind or one the reader is not shown. It can NOT reach: a row
+    /// of another pack's kind or of the core's, a row its reader is not shown, a row already deleted or erased. A
+    /// Memory that does not make it: `memory.move_not_made`.
+    fn delete_own_kind(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("delete_own_kind")
+    }
     /// The whole text document of an entity the act's view shows: its edits folded in order (`""` for an entity
     /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
     /// entity, and when the document has an edit this reader is not shown. It reaches no entity and no edit

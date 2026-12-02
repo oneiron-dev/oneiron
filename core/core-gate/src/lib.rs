@@ -115,6 +115,9 @@ pub struct Gate {
     /// The acts whose body was told, in this run, that an inner act of theirs is held: when such an act ends without
     /// waiting, its held inner acts end with it (`call::end_inner_acts_of`).
     pub(crate) told_held: std::collections::BTreeSet<types::CallId>,
+    /// The host's source of bytes no one can foresee, kept from `open`: an act's random bytes are drawn from it
+    /// (`call::nested::GateCalls::act_random`; needs HEALTH-RANDOM, ESIGN-LINK).
+    pub(crate) fresh: Arc<dyn open::FreshSource>,
 }
 
 impl Gate {
@@ -152,6 +155,7 @@ impl Gate {
             nested: 0,
             read_inside: None,
             told_held: Default::default(),
+            fresh: Arc::new(open::SecretFresh),
         }
     }
 

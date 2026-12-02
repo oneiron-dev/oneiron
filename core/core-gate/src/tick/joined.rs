@@ -1277,6 +1277,7 @@ fn a_job_that_waits_on_a_held_inner_act_does_not_run_again_once_its_armers_grant
         inner,
         inner_dropped: None,
         handed: None,
+        random: None,
     };
     let call_key = RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0);
     assert!(g.store.snapshot().get(&call_key).is_some(), "the key of the firing's call");
