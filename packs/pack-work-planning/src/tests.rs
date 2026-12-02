@@ -67,6 +67,8 @@ fn only_the_wide_launchs_threshold_is_risky_and_every_default_is_todays_value() 
             ("plan.solo_floor", Some(700)),
             ("plan.solo_margin", Some(50)),
             ("plan.big_plan_width", Some(16)),
+            ("plan.shape.prior_runs", Some(2)),
+            ("plan.shape.prior_mean", Some(650)),
             ("plan.shape.models_max", Some(32)),
             ("plan.market.bounty_share", Some(200)),
             ("plan.ref_bytes_max", Some(256)),

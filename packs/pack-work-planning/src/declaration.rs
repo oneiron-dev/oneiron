@@ -24,6 +24,9 @@ pub mod defaults {
     pub const SOLO_FLOOR: i64 = 700;
     pub const SOLO_MARGIN: i64 = 50;
     pub const BIG_PLAN_WIDTH: i64 = 16;
+    /// A pattern skill's "works well for" line: a prior of 2 runs at a mean of 0.65 (the old team folder's `pattern.rs`).
+    pub const SHAPE_PRIOR_RUNS: i64 = 2;
+    pub const SHAPE_PRIOR_MEAN: i64 = 650;
     /// The old planner card's bound on the models of one ask.
     pub const SHAPE_MODELS_MAX: i64 = 32;
     /// The old market's bounty share 0.2.
@@ -120,6 +123,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         steers(keys::SOLO_FLOOR, SOLO_FLOOR),
         steers(keys::SOLO_MARGIN, SOLO_MARGIN),
         steers(keys::BIG_PLAN_WIDTH, BIG_PLAN_WIDTH),
+        steers(keys::SHAPE_PRIOR_RUNS, SHAPE_PRIOR_RUNS),
+        steers(keys::SHAPE_PRIOR_MEAN, SHAPE_PRIOR_MEAN),
         steers(keys::SHAPE_MODELS_MAX, SHAPE_MODELS_MAX),
         steers(keys::MARKET_BOUNTY_SHARE, MARKET_BOUNTY_SHARE),
         steers(keys::REF_BYTES_MAX, REF_BYTES_MAX),

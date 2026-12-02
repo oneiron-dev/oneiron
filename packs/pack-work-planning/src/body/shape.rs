@@ -1,10 +1,12 @@
-//! `plan.shape`: the ranked shapes for a need, solo first, through the ported planner. The pattern skills (the
-//! five shapes of a team) are rows of the pack `skills` and the record of finished teams is `critic-review`'s:
-//! until both are read, the candidates are the solo seats and the rung of the ladder that would answer.
+//! `plan.shape`: the ranked shapes for a need, solo first, through the ported planner. The candidates are the
+//! solo seats and the five shipped pattern skills, each at its line's prior where the line names the need's type.
+//! What finished teams showed is not read yet (the record of an outcome is another pack's), so no candidate has
+//! runs of its own; a pattern skill the pack `skills` admits is not read either.
 
 use super::{Act, done, refuse};
 use crate::forms::{ShapeArgs, ShapeSeen, Shapes};
 use crate::learned_rates::{ReadNumbers, measured_rate};
+use crate::patterns::shipped_candidates;
 use crate::planner::{AvailableModel, PlanBudget, PlannerEvidence, PlannerThresholds, planned_rung, top_shapes};
 use crate::spawn_need::SpawnNeed;
 use crate::spend::ExpectedSpend;
@@ -29,8 +31,8 @@ impl Act<'_> {
         models.dedup();
         let evidence = PlannerEvidence {
             solo: models.iter().map(|model| (model.clone(), measured_rate(SHIPPED_PRIOR))).collect(),
-            models: models.into_iter().map(|model| AvailableModel { model, agent_def: String::new(), expected: ExpectedSpend::prior() }).collect(),
-            patterns: Vec::new(),
+            models: models.iter().map(|model| AvailableModel { model: model.clone(), agent_def: String::new(), expected: ExpectedSpend::prior() }).collect(),
+            patterns: shipped_candidates(&need.type_node, &models, self.setting(&keys::SHAPE_PRIOR_MEAN), self.setting(&keys::SHAPE_PRIOR_RUNS), measured_rate(SHIPPED_PRIOR)),
             budget: PlanBudget::UNMETERED,
         };
         let digest = |bytes: &[u8]| Id::of(purposes::SHAPE, &[bytes]).to_hex();

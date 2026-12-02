@@ -119,13 +119,17 @@ fn a_saved_workflow_keeps_its_revisions_and_its_run_makes_one_task_for_each_step
 }
 
 #[test]
-fn plan_shape_answers_the_solo_seats_first_with_the_rung_that_would_answer_and_refuses_more_models_than_the_key() {
+fn plan_shape_ranks_solo_first_then_the_shipped_shapes_of_a_team_and_refuses_more_models_than_the_key() {
     let mut plans = Plans::open();
-    let ask = |models: Vec<String>| ShapeArgs { need: "name the new variety".into(), type_node: "root".into(), models, count: 0 };
-    let shapes: Shapes = plans.done(None, verbs::SHAPE, &ask(vec!["stand-in-model-b".into(), "stand-in-model-a".into()]));
-    assert_eq!(shapes.shapes.iter().map(|shape| (shape.shape.as_str(), shape.width, shape.model.as_str(), shape.score, shape.runs)).collect::<Vec<_>>(), [("solo", 1, "stand-in-model-a", 500, 0), ("solo", 1, "stand-in-model-b", 500, 0)], "solo first; with no record every seat stands at the shipped prior, in the order of its name");
-    assert_eq!(shapes.rung, "cheap_classifier");
-    let too_many = plans.refused(None, verbs::SHAPE, &ask((0..33).map(|n| format!("stand-in-model-{n}")).collect()));
+    let ask = |type_node: &str, models: Vec<String>| ShapeArgs { need: "name the new variety".into(), type_node: type_node.into(), models, count: 0 };
+    let shapes: Shapes = plans.done(None, verbs::SHAPE, &ask("judge", vec!["stand-in-model".into()]));
+    let seen: Vec<(&str, u32, u32, u32)> = shapes.shapes.iter().map(|shape| (shape.shape.as_str(), shape.width, shape.score, shape.runs)).collect();
+    assert_eq!(seen[0], ("solo", 1, 500, 0), "solo first: at equal rate one agent costs the least");
+    assert_eq!(seen.len(), 6, "solo and the five shipped shapes, each at its floor width");
+    let vote = seen.iter().find(|shape| shape.0 == "vote:3").expect("a vote of three");
+    let committee = seen.iter().find(|shape| shape.0 == "committee:3").expect("a committee of three");
+    assert_eq!((vote.2, committee.2), (650, 500), "on a type its line names a shape stands at the line's prior, elsewhere at the shipped one");
+    let too_many = plans.refused(None, verbs::SHAPE, &ask("judge", (0..33).map(|n| format!("stand-in-model-{n}")).collect()));
     assert_eq!(too_many.word, words::INPUT_TOO_LARGE);
     assert!(too_many.why.contains(keys::SHAPE_MODELS_MAX.as_str()), "the refusal names the key: {}", too_many.why);
 }

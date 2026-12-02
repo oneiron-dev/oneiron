@@ -16,6 +16,7 @@ pub mod forecast;
 pub mod learned_rates;
 pub mod market;
 pub mod pattern_binding;
+pub mod patterns;
 pub mod payoff;
 pub mod planner;
 pub mod spawn_need;
@@ -100,6 +101,10 @@ pub mod keys {
     pub const SOLO_MARGIN: Name = Name::new("plan.solo_margin");
     /// The width from which a plan is a big plan.
     pub const BIG_PLAN_WIDTH: Name = Name::new("plan.big_plan_width");
+    /// The weight of a pattern skill's "works well for" line, in runs.
+    pub const SHAPE_PRIOR_RUNS: Name = Name::new("plan.shape.prior_runs");
+    /// Per mille: the mean that line stands for.
+    pub const SHAPE_PRIOR_MEAN: Name = Name::new("plan.shape.prior_mean");
     /// The most models one answer of `plan.shape` lists.
     pub const SHAPE_MODELS_MAX: Name = Name::new("plan.shape.models_max");
     /// Per mille: the part of a market's pool kept for the bounty.
