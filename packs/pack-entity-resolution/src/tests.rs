@@ -185,8 +185,12 @@ proptest! {
         // The old take-back undoes ONE settle (each settle recorded its own inverse): the take-back of a second
         // answer restores the first answer, never the lookup's decision past it.
         let restored = rungs::unsettled(&again, Moment(4)).unwrap();
-        prop_assert_eq!(Link { at: settled.at, before: settled.before.clone(), ..restored.clone() }, settled.clone(), "one step back: the answer before the second settle");
-        prop_assert_eq!(rungs::unsettled(&restored, Moment(5)), None, "nothing stands to take back");
+        if first == second {
+            prop_assert_eq!(Link { at: before.at, ..restored.clone() }, before.clone(), "the same answer twice is one answer: the decision before it");
+        } else {
+            prop_assert_eq!(Link { at: settled.at, before: settled.before.clone(), ..restored.clone() }, settled.clone(), "one step back: the answer before the second settle");
+            prop_assert_eq!(rungs::unsettled(&restored, Moment(5)), None, "nothing stands to take back");
+        }
         let rewritten = Link { state: LinkState::Suggested, rung: Rung::ExactKey, ..again };
         prop_assert_eq!(rungs::unsettled(&rewritten, Moment(5)), None, "a link changed since the settle is not taken back");
     }
