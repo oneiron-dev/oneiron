@@ -24,9 +24,9 @@ fn every_port_has_its_operations_with_their_reach() {
 
 /// A verb that sends something of the vault out says so: the search (a person's words) and the scan (the names
 /// of a package's dependencies) each reach a guarded effect and name the loss; a search's listing is not kept; the
-/// listing that sifts here is a read that reaches no effect.
+/// listing that sifts here is a read that reaches no effect; a fetched package stays on its machine.
 #[test]
-fn what_leaves_the_vault_is_declared_as_leaving() {
+fn what_leaves_the_vault_is_declared_as_leaving_and_a_fetched_package_as_staying() {
     use core_pack_api::decls::setting::Loss;
     let d = declaration();
     let verb = |name: Name| d.verbs.iter().find(|verb| verb.name == name).cloned().expect("a declared verb");
@@ -38,6 +38,7 @@ fn what_leaves_the_vault_is_declared_as_leaving() {
     let leaving: Vec<Name> = d.verbs.iter().filter(|verb| !verb.losses.is_empty()).map(|verb| verb.name.clone()).collect();
     assert_eq!(leaving, vec![crate::verbs::SCAN, crate::verbs::SEARCH], "no other verb sends a word of the vault");
     assert!(d.words.role_presets.iter().all(|preset| !preset.powers.contains(&crate::verbs::SEARCH)), "no role gives a guarded power");
+    assert!(!d.kinds.iter().find(|kind| kind.name == crate::kinds::PACKAGE).expect("the package's kind").travels());
 }
 
 /// The forms of the three ports read back from their own bytes, a pin of each variant included.

@@ -73,7 +73,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::UPDATE, kinds::UPDATE, Shape::Table),
         KindDecl::new(kinds::ORIGIN, kinds::ORIGIN, Shape::Table),
         KindDecl::new(kinds::SIGNAL, kinds::SIGNAL, Shape::Table),
-        KindDecl::new(kinds::PACKAGE, kinds::PACKAGE, Shape::Table),
+        KindDecl::new(kinds::PACKAGE, kinds::PACKAGE, Shape::Table).stays_on_one_machine("fetched bytes wait on the machine that fetched them until they are taken or dropped"),
     ]
 }
 

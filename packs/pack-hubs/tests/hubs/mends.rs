@@ -62,3 +62,23 @@ fn the_words_of_a_search_reach_the_hub_only_after_the_gates_judgement_of_the_dec
     assert_eq!(refused, vec![words::ROW_INVALID.to_string()]);
     assert_eq!(vault.market.seen().len(), 1);
 }
+
+/// A fetched package waits on the machine that fetched it: a second machine with a full copy is sent the hub's
+/// ref and neither the package's row nor its large bytes.
+#[test]
+fn a_fetched_package_stays_on_the_machine_that_fetched_it_and_neither_its_row_nor_its_bytes_reach_a_second_machine() {
+    let mut vault = Vault::installed();
+    let (hub, _) = vault.hub_following_the_skill();
+    vault.fetch(hub, REF);
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 1, "the machine that fetched holds the row");
+    assert_eq!(vault.large_bytes_holding(b"Count the herons").len(), 1, "and its large bytes");
+    vault.reopen();
+
+    let arrived: Vec<Name> = second.stored_rows().into_iter().map(|(key, _)| key.table).collect();
+    second.reopen();
+    assert!(arrived.contains(&kinds::REF), "the full copy carries the hub's followed ref");
+    assert!(!arrived.contains(&kinds::PACKAGE), "no package row reached the second machine");
+    assert!(second.large_bytes_holding(b"Count the herons").is_empty(), "and none of its large bytes");
+}
