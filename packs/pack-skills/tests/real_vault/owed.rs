@@ -63,7 +63,7 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
     let _: Vec<SkillFound> = vault.owner(verbs::FIND, &find("sandpiper"), home());
     let id = saved.skill.to_stored();
     let of_the_pack = |vault: &mut proofs_host::Vault| -> Vec<String> {
-        let rows = vault.stored_rows().into_iter().filter(|(key, _)| [kinds::STATE, kinds::LOAD, kinds::FILE].contains(&key.table) && holds(&key.key, &id)).map(|(key, _)| key.table.as_str().to_owned()).collect();
+        let rows = vault.stored_rows().into_iter().filter(|(key, row)| ([kinds::STATE, kinds::LOAD_ROW, kinds::FILE].contains(&key.table) && holds(&key.key, &id)) || row.kind == kinds::LOAD).map(|(_, row)| row.kind.as_str().to_owned()).collect();
         vault.reopen();
         rows
     };
@@ -72,7 +72,9 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
         vault.reopen();
         tables
     };
-    assert_eq!(of_the_pack(&mut vault), ["skills.file", "skills.load_row", "skills.state"], "a file row, a load row and a state row stand under the version");
+    let mut stand = of_the_pack(&mut vault);
+    stand.sort();
+    assert_eq!(stand, ["skills.file", "skills.load", "skills.load_row", "skills.state"], "a file row, a load's Record and its row, and a state row stand for the version");
     assert!(!holding(&mut vault, b"curlew.txt").is_empty(), "the file's path is stored");
     assert!(!holding(&mut vault, b"sandpiper").is_empty() && !holding(&mut vault, saved.hash.as_bytes()).is_empty(), "the text and the hash are stored");
     assert!(!vault.large_bytes_holding(b"a curlew of a file").is_empty(), "the file's large bytes are stored");
@@ -284,14 +286,14 @@ fn after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_a
 
 /// Where a version stands and its files are read by the readers of the VERSION, not by everyone in its place: both
 /// kinds are declared read by the readers of their sources, and on disk the row of where a version stands and the
-/// row of each file name the version as their source (Memory's lineage), at its birth and after a move. The load
-/// row is still read by anyone in the place (a pack hears it) and names no source.
+/// row of each file name the version as their source (Memory's lineage), at its birth and after a move, and so
+/// does the row a load is looked up by.
 #[test]
 fn where_a_version_stands_and_each_of_its_files_is_a_row_written_from_the_version_and_read_by_its_readers() {
     use core_pack_api::rows::store::ReaderRule;
     let declared = pack_skills::declaration();
     let readers = |kind| declared.kinds.iter().find(|declared| declared.name == kind).expect("declared").readers.clone();
-    assert_eq!((readers(kinds::STATE), readers(kinds::FILE), readers(kinds::LOAD)), (ReaderRule::ReadersOfSources, ReaderRule::ReadersOfSources, ReaderRule::AnyoneInThePlace));
+    assert_eq!([kinds::STATE, kinds::FILE, kinds::LOAD_ROW].map(readers), [ReaderRule::ReadersOfSources, ReaderRule::ReadersOfSources, ReaderRule::ReadersOfSources]);
 
     let mut vault = installed();
     let with_a_file = pack_skills::forms::SaveArgs { files: vec![pack_skills::forms::FilePart { path: "notes/curlew.txt".into(), bytes: b"a curlew of a file".to_vec() }], ..save_args(skill_file("triage-inbox", "Sort the sandpiper mail first.")) };
@@ -305,7 +307,7 @@ fn where_a_version_stands_and_each_of_its_files_is_a_row_written_from_the_versio
         let lineage: Vec<_> = rows.iter().filter(|(key, row)| key.table.as_str() == "memory.lineage" && holds(&row.body, &id)).collect();
         [("state", b"/state".as_slice()), ("file", b"/file/"), ("load", b"/load/")].into_iter().filter(|(_, part)| lineage.iter().any(|(key, _)| holds(&key.key, &[id.as_slice(), part].concat()))).map(|(what, _)| what).collect()
     };
-    assert_eq!(written_from_it(&mut vault), ["state", "file"], "at its birth");
+    assert_eq!(written_from_it(&mut vault), ["state", "file", "load"], "at its birth and its first load");
     let _: pack_skills::forms::Moved = vault.owner(verbs::ARCHIVE, &pack_skills::forms::VersionArgs { skill: saved.skill }, home());
-    assert_eq!(written_from_it(&mut vault), ["state", "file"], "and after a move of its life");
+    assert_eq!(written_from_it(&mut vault), ["state", "file", "load"], "and after a move of its life");
 }

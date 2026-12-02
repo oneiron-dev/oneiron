@@ -4,8 +4,9 @@
 //! A host adds the pack with two calls: [`declaration`] (data) and [`body`] (the compiled body). Every name the pack
 //! declares is a constant of this file. One VERSION of a skill is one Entity of Memory with a text document (its
 //! `SKILL.md`, never written again); where the version stands is one row of [`kinds::STATE`]; what a run was shown
-//! is one row of [`kinds::LOAD`]; a file beside `SKILL.md` is one row of [`kinds::FILE`] with its large bytes. The
-//! three kinds of row go with an erase of their version.
+//! is a Record of [`kinds::LOAD`] and the row of [`kinds::LOAD_ROW`] it is looked up by; a file beside `SKILL.md`
+//! is one row of [`kinds::FILE`] with its large bytes. Each is written from its version: read by the version's
+//! readers, and gone with an erase of it.
 //!
 //! The pure rules ported from the old code are the modules below (`PORTED.md` lists each with its old file).
 
@@ -44,8 +45,12 @@ pub mod kinds {
     pub const SKILL: Name = Name::new("skills.skill");
     /// Where one version stands: one row, keyed `<the version's stored id>/state`. Ids, a state and moments.
     pub const STATE: Name = Name::new("skills.state");
-    /// A run was shown a version: one row, keyed `<the version's stored id>/load/<the run's stored id>`.
-    pub const LOAD: Name = Name::new("skills.load_row");
+    /// A run was shown a version: a Record of Memory, written from the version. The kind another pack hears. One
+    /// for the first load of a run and version, one more when the whole body is loaded after the index line.
+    pub const LOAD: Name = Name::new("skills.load");
+    /// The row a load is looked up by: one per run and version, keyed
+    /// `<the version's stored id>/load/<the run's stored id>`, written from the version.
+    pub const LOAD_ROW: Name = Name::new("skills.load_row");
     /// A file of a version beside `SKILL.md`: one row, keyed `<the version's stored id>/file/<path>`, with its bytes.
     pub const FILE: Name = Name::new("skills.file");
 }

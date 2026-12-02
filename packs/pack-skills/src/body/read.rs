@@ -186,7 +186,7 @@ pub(crate) fn loads(act: &Act, args: LoadsArgs) -> Result<Answer, Refusal> {
     let prefix = args.skill.map(|skill| [skill.to_stored().as_slice(), b"/load/"].concat()).unwrap_or_default();
     let seen: Vec<LoadSeen> = act
         .view
-        .scan(&kinds::LOAD, &prefix)
+        .scan(&kinds::LOAD_ROW, &prefix)
         .into_iter()
         .filter(|(_, row)| row.place.is_inside(&act.cx.place))
         .filter_map(|(_, row)| row.read_in_form::<LoadSeen>().ok())

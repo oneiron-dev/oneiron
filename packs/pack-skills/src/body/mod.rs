@@ -37,6 +37,9 @@ impl Default for SkillsBody {
 /// The field of a version's Entity that holds what the pack knows of it beside its name and its text.
 pub(crate) const FIELD: &str = "skill";
 
+/// The one field of a load's Record: the JSON of [`crate::forms::LoadSeen`] in hex.
+pub(crate) const FIELD_LOAD: &str = "load";
+
 /// The field's value: the JSON of [`Meta`] in hex. The core's search indexes an Entity's fields by their words;
 /// in hex the pack's own bookkeeping (a state's name, the fit's analysis) is one token no task's words meet, so a
 /// skill is found by its name and its text alone.
@@ -138,7 +141,7 @@ pub(crate) fn state_key(id: Id) -> RowKey {
 }
 
 pub(crate) fn load_key(id: Id, run: Id) -> RowKey {
-    under(kinds::LOAD, id, &[b"/load/", &run.to_stored()])
+    under(kinds::LOAD_ROW, id, &[b"/load/", &run.to_stored()])
 }
 
 /// The key of a version's file: its place among the version's files in path order. A path is a name its author

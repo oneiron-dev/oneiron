@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
 
@@ -47,15 +47,15 @@ pub fn declaration() -> Declaration {
 /// One version is an Entity of Memory with a text document, found by the core's search by its words; the three
 /// tables of the pack's own hold ids, states, moments and a file's path, and each row goes with its version: its
 /// key starts with the version's stored id, and the version's kind names the three as erased with it.
-/// Where a version stands and its files are read by the readers of the version's Entity (each row names it as its
-/// source, put in the same batch at a birth). A load is still read by anyone in its place, so that another pack
-/// hears it, until it is a Record of Memory's (`NOTES.md`, "NOT done").
+/// Each row is read by the readers of the version's Entity: it names the version as its source (put in the same
+/// batch at a birth). A load is also a Record of Memory's, written from the version: the kind another pack hears.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut skill = KindDecl::new(kinds::SKILL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     skill.indexed.words = true;
-    skill.erased_with = vec![kinds::STATE, kinds::LOAD, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let table = |kind: Name, readers: ReaderRule| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(readers);
-    vec![skill, table(kinds::STATE, ReaderRule::ReadersOfSources), table(kinds::LOAD, ReaderRule::AnyoneInThePlace), table(kinds::FILE, ReaderRule::ReadersOfSources)]
+    skill.erased_with = vec![kinds::STATE, kinds::LOAD_ROW, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let beside = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    let load = KindDecl::new(kinds::LOAD, TABLE_RECORD, Shape::Record);
+    vec![skill, load, beside(kinds::STATE), beside(kinds::LOAD_ROW), beside(kinds::FILE)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

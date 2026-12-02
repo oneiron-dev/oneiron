@@ -20,6 +20,11 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another workshop"]))
 }
 
+/// The bytes of a hex text (a Record's field holds JSON in hex).
+pub fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).filter_map(|at| u8::from_str_radix(&text[at * 2..at * 2 + 2], 16).ok()).collect()
+}
+
 pub fn run(name: &str) -> Id {
     Id::of(TEST, &[b"run", name.as_bytes()])
 }
@@ -105,9 +110,25 @@ fn a_run_loads_the_exact_hash_it_names_and_after_a_changed_byte_is_saved_that_ru
     assert_eq!((loaded.skill, loaded.hash.as_str()), (first.skill, first.hash.as_str()));
     let record: Vec<LoadSeen> = vault.owner(verbs::LOADS, &LoadsArgs { run: Some(run("monday")), skill: None }, home());
     assert_eq!(record.iter().map(|load| (load.skill, load.hash.as_str(), load.whole)).collect::<Vec<_>>(), [(first.skill, first.hash.as_str(), true)], "the record names the exact hash");
-    let stored: Vec<LoadSeen> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_skills::kinds::LOAD).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let rows = vault.stored_rows();
     vault.reopen();
+    let stored: Vec<LoadSeen> = rows.iter().filter(|(key, _)| key.table == pack_skills::kinds::LOAD_ROW).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     assert_eq!(stored.iter().map(|load| (load.run, load.skill, load.hash.as_str(), load.whole)).collect::<Vec<_>>(), [(run("monday"), first.skill, first.hash.as_str(), true)], "the stored load row names the run, the version and the exact hash");
+    // And the Record of Memory's that another pack hears: one, of the kind `skills.load`, with the same load in it.
+    let records: Vec<LoadSeen> = rows.iter().filter(|(_, row)| row.kind == pack_skills::kinds::LOAD).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::RecordBody>()).filter_map(|record| serde_json::from_slice(&unhex(record.fields.get("load")?)).ok()).collect();
+    assert_eq!(records, stored, "one Record of the load, with the same run, version and hash");
+    // A run that loads the index line and then the whole body: one row it is looked up by, whole from then on and
+    // dated by the first load; two Records, since a Record is written once.
+    let line: Loaded = vault.owner(verbs::LOAD, &LoadArgs { whole: false, ..load(first.skill, &first.hash, run("wednesday")) }, home());
+    let whole: Loaded = vault.owner(verbs::LOAD, &load(first.skill, &first.hash, run("wednesday")), home());
+    let again: Loaded = vault.owner(verbs::LOAD, &LoadArgs { whole: false, ..load(first.skill, &first.hash, run("wednesday")) }, home());
+    assert_eq!((line.whole, whole.whole, again.whole), (false, true, true));
+    let of_the_run: Vec<LoadSeen> = vault.owner(verbs::LOADS, &LoadsArgs { run: Some(run("wednesday")), skill: None }, home());
+    assert_eq!(of_the_run.iter().map(|load| load.whole).collect::<Vec<_>>(), [true], "one load of that run and version");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let wholes: Vec<bool> = rows.iter().filter(|(_, row)| row.kind == pack_skills::kinds::LOAD).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::RecordBody>()).filter_map(|record| serde_json::from_slice::<LoadSeen>(&unhex(record.fields.get("load")?)).ok()).filter(|load| load.run == run("wednesday")).map(|load| load.whole).collect();
+    assert_eq!((wholes.len(), wholes.contains(&false), wholes.contains(&true)), (2, true, true), "the line's Record and the whole body's Record");
 
     // A changed skill carries a new version label (the old supersede door's refusal).
     assert_eq!(refused(vault.owner_answer(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest two.")), home())).word, words::VERSION_KEPT);

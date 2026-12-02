@@ -16,7 +16,7 @@ use crate::skill_file::{FileRole, read_skill_file};
 use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriterClass};
+use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, Source, WriteContext, WriterClass};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer, ContentHash, Declaration, HookOutcome, HookPoint};
@@ -208,11 +208,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         fit: analysis,
     };
     let writer = act.writer();
-    let source = match writer.writer.class {
-        WriterClass::Human => Source::UserStated,
-        WriterClass::Agent => Source::Generated,
-        _ => Source::Imported,
-    };
+    let source = source_of(&writer);
     let meta_name = file.name.clone();
     let new = NewEntity {
         // One version per act: the id is made from the act that saved it, never from the text or its hash.
@@ -250,6 +246,15 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         _ => receipt_words::CANDIDATE_ON_HIT,
     };
     done(&Saved { skill: id, hash, state, wrote: true, hits }, batch, word)
+}
+
+/// The source label Memory judges for the proved writer's class.
+fn source_of(writer: &WriteContext) -> Source {
+    match writer.writer.class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::Imported,
+    }
 }
 
 /// A name and a version label stand for one set of bytes: changed bytes carry a version label of their own.
@@ -384,8 +389,16 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
     let batch = match before {
         Some(load) if load.whole == loaded.whole => Batch::new(),
         before => {
-            let seen = LoadSeen { run: args.run, skill: version.id, hash: args.hash, whole: loaded.whole, at: before.map_or(act.cx.at, |load| load.at) };
-            Batch::new().put(row(key, kinds::LOAD, version.row.place, &seen)?)
+            let seen = LoadSeen { run: args.run, skill: version.id, hash: args.hash, whole: loaded.whole, at: before.as_ref().map_or(act.cx.at, |load| load.at) };
+            // The Record another pack hears: one for the first load of this run and version, one more when the
+            // whole body is loaded after the line (a Record is written once). Its one field is the load in the
+            // same hex of JSON as a version's field, so no word of it meets a search.
+            let writer = act.writer();
+            let origin = [b"load/".as_slice(), &version.id.to_stored(), &args.run.to_stored(), if before.is_some() { b"/whole".as_slice() } else { b"" }].concat();
+            let field = hex(&serde_json::to_vec(&seen).expect("plain data"));
+            let record = NewRecord { place: version.row.place, text: String::new(), fields: [(super::FIELD_LOAD.to_owned(), field)].into(), source: source_of(&writer), level: level::PRIVATE, written_from: vec![skill_key(version.id)], origin };
+            let (_, batch) = act.memory().put_record(act.view, act.kind(&kinds::LOAD), &writer, record)?;
+            beside(act, batch, version.id, key, kinds::LOAD_ROW, version.row.place, &seen)?
         }
     };
     done(&loaded, batch, receipt_words::LOADED)
