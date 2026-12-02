@@ -3,7 +3,7 @@
 //! Old code: `crates/oneiron/src/calendar/ingest/admission.rs` (one row of text against the passport of its
 //! system and UID), `admission/absence_sweep.rs` (what a whole view no longer carries), `admission/recurrence.rs`
 //! (a detached occurrence is an event of its own under its master), `admission/preflight.rs` (one value out of
-//! bounds refuses the event) and `ingest/consent.rs` (the review). The rules kept:
+//! bounds refuses the event) and the old file of the first import's review under `ingest/`. The rules kept:
 //! - one UID is one event within one place; a revision that is not newer and whose hash is the same writes
 //!   nothing, so a replay of an import writes nothing new (CAL-I2, CAL-I3);
 //! - an imported event moves its name, time and properties only when its revision is admitted: a revision that
