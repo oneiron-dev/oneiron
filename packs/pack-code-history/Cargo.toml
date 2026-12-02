@@ -1,0 +1,18 @@
+[package]
+name = "pack-code-history"
+description = "Code and its history kept as rows: the pure parts, ported ahead of the pack's first build."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The Rust grammar the old code parsed with (crates/oneiron/Cargo.toml at fc850abbb26 names these two
+# requirements; the old lock file is not in the export, so the requirement is the old manifest's).
+tree-sitter = "0.26.10"
+tree-sitter-rust = "0.24.2"
