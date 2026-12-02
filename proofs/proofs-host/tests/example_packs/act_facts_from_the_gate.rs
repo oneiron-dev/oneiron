@@ -1,8 +1,9 @@
 //! What the Gate hands a body of its own act (the packs' needs HEALTH-RANDOM, ESIGN-LINK, RANK-N2,
-//! TASKS-CALLER-PACK), from a pack's seat: the example pack `usher`.
+//! TASKS-CALLER-PACK, CRIT-RUN-ACTOR), from a pack's seat: the example pack `usher`.
 
 use super::library;
-use super::usher::{self, ACT_FACTS, ACT_FACTS_THROUGH, ActFacts, BIND_DRAWN, KEEP_NUMBER};
+use super::usher::{self, ACT_FACTS, ACT_FACTS_THROUGH, ActFacts, BIND_DRAWN, KEEP_NUMBER, RUN, RUN_SEEN, START_RUN};
+use core_pack_api::ActRun;
 use core_pack_api::decls::grant::{Holder, Reach};
 use super::home;
 use core_gate::types::{CallAnswer, ReceiptEnd};
@@ -74,4 +75,22 @@ fn a_body_is_told_which_packs_body_called_it() {
     assert_eq!(direct.calling_pack, None, "called through the door");
     let (inner, _): (ActFacts, [u8; 32]) = vault.owner(ACT_FACTS_THROUGH, &(), home());
     assert_eq!(inner.calling_pack, Some(usher::PACK), "called by usher's body");
+}
+
+/// The door of `CoreCalls::run_of_act` (need CRIT-RUN-ACTOR): a member's act enqueues a run of `usher`'s own work;
+/// the try of that run, an act of the pack's own, is told the run's kind and key and that the member started it, and
+/// so is the act its body calls. An act through the Gate's door is told no run.
+#[test]
+fn a_run_started_by_an_act_knows_the_acts_actor() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let direct: ActFacts = vault.owner(ACT_FACTS, &(), home());
+    assert_eq!(direct.run, None, "an act through the door belongs to no run");
+    let bea = vault.let_in("Bea", Some(home()));
+    vault.give(Holder::person(bea.person), None, &[START_RUN], Reach::At(home()));
+    let () = vault.done_by(Some(bea.key), START_RUN, &"review-7".to_string(), home());
+    vault.ticks(3);
+    let run = ActRun { kind: RUN, key: b"review-7".to_vec(), started_by: Some(Holder::person(bea.person)) };
+    let seen = vault.rows_of::<(Option<ActRun>, Option<ActRun>)>(&RUN_SEEN);
+    assert_eq!(seen, vec![(Some(run.clone()), Some(run))], "the try and the act its body called are told the run and who started it");
 }

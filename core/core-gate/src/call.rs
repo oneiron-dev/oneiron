@@ -385,6 +385,14 @@ impl Flight {
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes. The one its waiting row kept when
     /// it runs again; for an act a body called, one made from the calling act's seed and this call; else a fresh
     /// draw of the host's source. The caller of the act names none of them.
+    /// Need CRIT-RUN-ACTOR: the run of this act: for a try of a pack's own work, that work's kind, key and the actor
+    /// who started it, read from its queued row; for an act a body called, the calling act's run.
+    fn run_of_act(&self, gate: &Gate) -> Option<core_pack_api::ActRun> {
+        let Origin::Work { work, .. } = &self.origin else { return self.from_outer.run.clone() };
+        let row = core_run::read_pack_work(&gate.store.snapshot(), core_run::WorkId(*work))?;
+        Some(core_pack_api::ActRun { kind: row.kind.clone(), key: row.key().to_vec(), started_by: row.started_by })
+    }
+
     fn random_seed(&self, gate: &Gate) -> [u8; 32] {
         if let Some(kept) = self.waited.as_ref().and_then(|w| w.random) {
             return kept;
@@ -461,6 +469,8 @@ pub(crate) struct FromOuter {
     /// The seed of the random bytes of the act whose body called this one: this act's own seed is made from it and
     /// its call, so a run of the outer act again finds the same bytes in its inner acts ([`Flight::random_seed`]).
     pub(crate) random: Option<[u8; 32]>,
+    /// The run the act whose body called this one belongs to (need CRIT-RUN-ACTOR; [`Flight::run_of_act`]).
+    pub(crate) run: Option<core_pack_api::ActRun>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -1429,8 +1439,8 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
-            let random = f.random_seed(gate);
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone());
+            let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;

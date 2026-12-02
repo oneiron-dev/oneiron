@@ -9,7 +9,8 @@
 //!   packs' need TRAIN-N1).
 //! - it reads WHAT THE GATE HANDS ITS ACT of its own: random bytes, the time its body has taken and the pack whose
 //!   body called it (`CoreCalls::act_random`, `act_spent_micros`, `calling_pack`; the packs' needs HEALTH-RANDOM,
-//!   ESIGN-LINK, RANK-N2, TASKS-CALLER-PACK).
+//!   ESIGN-LINK, RANK-N2, TASKS-CALLER-PACK), and in a try of its own work the run it belongs to and who started it
+//!   (`CoreCalls::run_of_act`; need CRIT-RUN-ACTOR).
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -17,8 +18,8 @@ use core_pack_api::decls::grant::{Give, GrantKind, Holder, Reach, powers};
 use core_pack_api::decls::people::{InvitationArgs, InviteArgs, Invited, PersonId, PersonKind};
 use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value, ValueInForce};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, ActRun, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version, WorkDecl, WorkTry};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,13 @@ pub const BIND_DRAWN: Name = Name::new("usher.bind_drawn");
 /// A ONE-WAY write of the class of an outbound send, so it asks: answers the number it is handed, writes nothing.
 pub const KEEP_NUMBER: Name = Name::new("usher.keep_number");
 pub const DRAWN_CHANGED: Name = Name::new("usher.drawn_changed");
+/// A write: enqueues one piece of the work [`RUN`] under the key it is handed.
+pub const START_RUN: Name = Name::new("usher.start_run");
+/// The kind of work [`START_RUN`] enqueues, and its entry: it keeps, in one row of [`RUN_SEEN`] under the work's key,
+/// the run its own act is told and the run [`ACT_FACTS`] is told when the entry's body calls it.
+pub const RUN: Name = Name::new("usher.run");
+/// The kind and table of the rows [`RUN`] keeps: `(Option<ActRun>, Option<ActRun>)`.
+pub const RUN_SEEN: Name = Name::new("usher.run_seen");
 const EFFECT_ADMISSIONS: Name = Name::new("usher.admissions");
 
 // The core's own verbs, by the names their owners declare.
@@ -70,6 +78,7 @@ pub struct ActFacts {
     pub drawn: [[u8; 32]; 2],
     pub spent: Option<(u64, u64)>,
     pub calling_pack: Option<Name>,
+    pub run: Option<ActRun>,
 }
 
 /// The number [`BIND_DRAWN`] makes from a draw.
@@ -83,7 +92,7 @@ fn act_facts(core: &dyn CoreCalls) -> Result<ActFacts, Refusal> {
         (Ok(first), Ok(second)) => Some((first, second)),
         _ => None,
     };
-    Ok(ActFacts { drawn, spent, calling_pack: core.calling_pack() })
+    Ok(ActFacts { drawn, spent, calling_pack: core.calling_pack(), run: core.run_of_act() })
 }
 
 pub fn declaration() -> Declaration {
@@ -101,9 +110,14 @@ pub fn declaration() -> Declaration {
         VerbDecl::write(BIND_DRAWN, Name::new("usher.nothing"), Name::new("usher.number"), class, Undo::Unstated, &[EFFECT_ADMISSIONS]),
         VerbDecl::write(KEEP_NUMBER, Name::new("usher.number"), Name::new("usher.number"), Name::new("checkin.class.outbound_send"), Undo::OneWay, &[EFFECT_ADMISSIONS]),
     ];
+    d.verbs.push(VerbDecl::write(START_RUN, Name::new("usher.key"), Name::new("usher.nothing"), Name::new("checkin.class.reversible_work"), Undo::Unstated, &[EFFECT_ADMISSIONS]));
+    let run = VerbDecl::write(RUN, Name::new("usher.work_try"), Name::new("usher.nothing"), Name::new("checkin.class.standing_grant_work"), Undo::Unstated, &[EFFECT_ADMISSIONS]);
+    d.verbs.push(VerbDecl { callers: Callers::CoreOnly, ..run });
+    d.work = vec![WorkDecl::new(RUN)];
+    d.kinds = vec![KindDecl::new(RUN_SEEN, RUN_SEEN, Shape::Table)];
     d.words.error_words = vec![UNREADABLE, DRAWN_CHANGED];
     // The pack is on the way of every nested call: it asks for the power of each verb it calls.
-    d.grant_asked = GrantAsked { powers: [OWNERS, ADMIT_AGENT, BIND, ACT_FACTS, BIND_DRAWN, KEEP_NUMBER, PEOPLE_INVITE, PEOPLE_ACCEPT, GRANT_GIVE, SETTING_SET, powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [OWNERS, ADMIT_AGENT, BIND, ACT_FACTS, BIND_DRAWN, KEEP_NUMBER, START_RUN, RUN, PEOPLE_INVITE, PEOPLE_ACCEPT, GRANT_GIVE, SETTING_SET, powers::READ].into_iter().collect() };
     d
 }
 
@@ -169,6 +183,19 @@ impl CompiledBody for Usher {
                 Ok(_) => Err(Refusal::new(DRAWN_CHANGED, "the inner act answered another number than this run drew")),
                 Err(held) => Ok(Answer::waiting_on(held)),
             };
+        }
+        if name == &START_RUN {
+            let key: String = args(input)?;
+            return Ok(Answer::default().enqueuing(RUN, key.as_bytes(), Vec::new()));
+        }
+        if name == &RUN {
+            let handed = WorkTry::read(input)?;
+            let inner: ActFacts = match nested(core, &ACT_FACTS, &())? {
+                Ok(output) => postcard::from_bytes(&output).map_err(unreadable)?,
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            };
+            let seen = (core.run_of_act(), inner.run);
+            return Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(RUN_SEEN, handed.key), RUN_SEEN, cx.place, &seen)), ..Answer::default() });
         }
         if name == &KEEP_NUMBER {
             return done(&args::<i64>(input)?);
