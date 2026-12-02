@@ -26,6 +26,7 @@ const TITLE: &str = "Lease of the orchard cottage";
 const ORIGINAL: &[u8] = b"%PDF-1.7 stand-in original of the orchard cottage lease";
 const GOOD: &str = "stand-sealer";
 const DOWN: &str = "stand-sealer-down";
+const NO_ORGAN: &str = "stand-sealer-no-organ";
 
 fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home"]))
@@ -43,9 +44,10 @@ fn reference(label: &str) -> String {
 fn vault() -> Vault {
     let (good, good_body) = sealer(GOOD, Mode::Seals);
     let (down, down_body) = sealer(DOWN, Mode::Unavailable);
-    let build = Build::default().with_pack(declaration(), pack_e_sign::body()).with_pack(good.clone(), good_body).with_pack(down.clone(), down_body);
+    let (absent, absent_body) = sealer(NO_ORGAN, Mode::OrganNotHere);
+    let build = Build::default().with_pack(declaration(), pack_e_sign::body()).with_pack(good.clone(), good_body).with_pack(down.clone(), down_body).with_pack(absent.clone(), absent_body);
     let mut vault = Vault::open(build);
-    for declaration in [&declaration(), &good, &down] {
+    for declaration in [&declaration(), &good, &down, &absent] {
         vault.install(declaration);
     }
     vault
@@ -572,4 +574,29 @@ fn a_decline_owes_the_seal_and_rejected_is_written_only_with_a_sealed_copy_that_
     assert_eq!(after.state.status, Status::Rejected);
     assert_eq!(words_of(&after)[2..], ["viewed", "declined", "viewed", "rejected"]);
     assert!(after.sealed.len() == 1 && after.sealed[0].rejected, "the sealed copy of a declined request says so");
+}
+
+#[test]
+fn against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_the_fillers_word_and_a_seal_waits() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, NO_ORGAN);
+    let mia = vault.let_in("Mia", Some(home()));
+    // The pages cannot be read: a draft whose fields would lie on them is refused, with the filler's own word.
+    let with_fields = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![ORIGINAL.to_vec()] };
+    assert_eq!(refused(vault.owner_answer(verbs::DRAFT, &with_fields, home())).word.as_str(), "stand-sealer-no-organ.organ_not_here");
+    // A request with no field needs no page: it is sent, owes its seal, and waits while the filler cannot seal.
+    let mut copies = document(&vault, false, &[("mia", &mia)], 3_600);
+    copies.recipients[0].role = RecipientRole::Cc;
+    copies.fields.clear();
+    let request = send_document(&mut vault, copies);
+    vault.ticks_and_refusals(3);
+    vault.tick_after(20_000);
+    vault.ticks_and_refusals(3);
+    let waiting = shown(&mut vault, request);
+    assert_eq!((waiting.state.status, waiting.sealed.len()), (Status::AwaitingSeal, 0));
+    // With a filler that seals, the same owed work completes it.
+    name_the_sealer(&mut vault, GOOD);
+    vault.tick_after(20_000);
+    vault.ticks_and_refusals(3);
+    assert_eq!(shown(&mut vault, request).state.status, Status::Completed);
 }

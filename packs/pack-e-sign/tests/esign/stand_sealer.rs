@@ -20,6 +20,10 @@ pub enum Mode {
     Seals,
     /// The organ cannot work now: its answer is `Unable::Unavailable`.
     Unavailable,
+    /// As the first real filler's names page says it answers while no organ runs: `seal` and `verify` answer
+    /// `Unable::Retryable` with the code `seal.organ_not_here`, and `inspect` (a form with no `Unable`) is refused
+    /// with the filler's own word.
+    OrganNotHere,
 }
 
 pub struct StandSealer {
@@ -43,7 +47,7 @@ pub fn sealer(pack: &'static str, mode: Mode) -> (Declaration, StandSealer) {
     ];
     d.ports_filled = vec![port::SEAL];
     d.grant_asked.powers = [seal, verify, inspect].into_iter().collect();
-    d.words.error_words = vec![name_under(pack, "unreadable")];
+    d.words.error_words = vec![name_under(pack, "unreadable"), name_under(pack, "organ_not_here")];
     (d.clone(), StandSealer { declaration: d, mode })
 }
 
@@ -67,10 +71,12 @@ impl CompiledBody for StandSealer {
         let pack = self.declaration.name.as_str().to_string();
         let unreadable = || Refusal::new(name_under(&pack, "unreadable"), format!("the request of {name} does not read as the port's form"));
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        let not_here = || Unable::Retryable { stage: "seal".to_string(), code: "seal.organ_not_here".to_string(), retry_after_ms: None };
         let output = if name == &name_under(&pack, "seal") {
             let asked: SealRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
             let answer = match self.mode {
                 Mode::Unavailable => SealAnswer::Unable(Unable::Unavailable { retry_after_ms: None }),
+                Mode::OrganNotHere => SealAnswer::Unable(not_here()),
                 Mode::Seals => {
                     let mut bytes = asked.original.clone();
                     bytes.extend_from_slice(SEAL_MARK);
@@ -80,6 +86,10 @@ impl CompiledBody for StandSealer {
                 }
             };
             postcard::to_allocvec(&answer).expect("plain data")
+        } else if name == &name_under(&pack, "inspect") && self.mode == Mode::OrganNotHere {
+            return Err(Refusal::new(name_under(&pack, "organ_not_here"), "no organ runs here: the pages are not read"));
+        } else if self.mode == Mode::OrganNotHere {
+            postcard::to_allocvec(&VerifyAnswer::Unable(not_here())).expect("plain data")
         } else if name == &name_under(&pack, "inspect") {
             // The stand-in's "PDF" has one page, and one more after each form feed; every page is A4, upright.
             let asked: InspectRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;

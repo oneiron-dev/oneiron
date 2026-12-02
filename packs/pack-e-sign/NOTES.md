@@ -1,13 +1,13 @@
 # pack-e-sign: notes of the first build
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.50 to 0.60 s. `cargo test -p pack-e-sign`: 2.3 to 3.2 s
-(58 tests: 40 in the library, 18 through the base host). Lines of Rust: 6,396, of which 4,353 are code and 2,043
+(59 tests: 40 in the library, 19 through the base host). Lines of Rust: 6,434, of which 4,353 are code and 2,081
 tests. Measured with `tools/crate_seconds.sh pack-e-sign`, three times, on the builders' machine while other builds
 ran (load 9 to 15).
 
 The pure parts were ported before this build (`PORTED.md` lists each module and the old lines it stands for). This
 build added the declaration, the forms, the body and the tests through the base host: 1,373 lines of code
-(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 836 lines of tests.
+(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 874 lines of tests.
 
 ## What is built
 
@@ -156,7 +156,12 @@ One request and one answer of `esign.seal.seal`, as bytes (`src/tests.rs` pins t
 
 The test filler (`tests/esign/stand_sealer.rs`) answers as a seal organ does and is shaped on the old port's
 answers (`EsignSealed` with the sealer's own verification, `EsignSealerError::Unavailable`): a sealed copy is the
-frozen bytes with the seal appended; `verify` passes a copy that carries its mark; `inspect` counts pages.
+frozen bytes with the seal appended; `verify` passes a copy that carries its mark; `inspect` counts pages. Its
+third mode answers as the first real filler's names page says that pack answers while no organ runs (`seal` and
+`verify`: `Unable::Retryable` with the code `seal.organ_not_here`; `inspect`: refused with the filler's own word):
+`against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_the_fillers_word_and_a_seal_waits`.
+So, with that filler named in `esign.sealer` and no organ: a draft, a placement and a send WITH FIELDS are refused
+with the filler's word, and a request with no field waits for its seal; with `esign.sealer` empty no page is read.
 
 NO KIND OF THIS PACK IS TOLD TO A PACK THAT HEARS YET: the kinds are plain tables with no reader rule (a hearer is
 told only a plain table read by anyone in the place); another pack reads a request through `esign.read`. The two
