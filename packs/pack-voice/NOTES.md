@@ -149,8 +149,8 @@ words are in no stored row (proved by a scan in the test of the whole path).
   hub's walk may serve a speech call by an offer of ANOTHER provider, where that id names nothing or another voice.
   This pack cannot name the offer of the voice's provider: it would read the hub's offers and make one attempt at
   the right one. Until then a voice is right only where the role for speech is bound to offers of its provider.
-  (The old code let a voice made from the owner's clips fall back to other speech routes only where its consent
-  reached, FIX 3195; that rule is the binding's, in the pack `agent-voices`.) The voice is bound once for each
+  (The old code let a voice made from the owner's clips fall back to other speech routes only where the leave to
+  render it reached, FIX 3195; that rule is the binding's, in the pack `agent-voices`.) The voice is bound once for each
   reply; the old render checked it again before each sentence, and here all clauses of a reply are rendered by one
   act.
 - **The offer to say more than a listener may hear** (the old `genui/voice_offer.rs`): not started.
