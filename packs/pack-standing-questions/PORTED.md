@@ -70,6 +70,9 @@ they meet a moment.
 
 ## Left for the spine
 
+The spine of the first build took these up: what it built and what still waits is in `NOTES.md` (the table of old
+lines). The list below is as the pre-port left it.
+
 Every PORT row of section 3, part by part, that is not in a module above:
 
 - The record of a question: `Q/records.rs` `QuestionDefinition`, `QuestionRecord`, `with_identity` (fix 1586: the author's
