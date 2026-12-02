@@ -63,6 +63,8 @@ fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_the
     let paid: Vec<Name> = decl.verbs.iter().filter(|verb| verb.can_make_money_leave()).map(|verb| verb.name.clone()).collect();
     assert_eq!(paid, vec![verbs::BOX_RENT], "money can leave through a rent alone");
     assert!(verb(&verbs::BOX_RENT).money.is_some(), "and the rent says how its amount and its payer are read");
+    // The placing loop sends the same let-go as `gpu.box.let_go` under the same rule: it declares the same loss.
+    assert_eq!((verb(&jobs::LOOP_PLACE).losses.clone(), verb(&verbs::BOX_LET_GO).losses.clone()), (vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], vec![core_pack_api::decls::setting::Loss::DataWithNoCopy]));
 }
 
 /// A secret leaving: the ask of a launch has these fields and no other. A field added to it fails here, where its
