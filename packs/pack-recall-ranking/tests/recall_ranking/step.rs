@@ -93,3 +93,21 @@ fn a_malformed_question_abstains_and_serves_no_row() {
     assert_eq!((reply.mark, reply.rows.len(), &reply.why), (pack_recall_ranking::forms::Mark::Abstained, 0, &vec![Why::NoEvidence]));
     assert_eq!(receipt.word, Some(words::ABSTAINED));
 }
+
+/// Widen doubles the rows the ask was served under: `recall.rows.default` when it named none, and 0 (no cut) stays
+/// no cut.
+#[test]
+fn widen_doubles_the_default_rows_when_none_were_named_and_keeps_no_cut_as_no_cut() {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = opened();
+    proofs_host::done(vault.set(None, pack_recall_ranking::keys::ROWS_DEFAULT, Value::Int(2)), &core_gate::core_body::part_a::setting::SET);
+    for n in 0..5 {
+        record(&mut vault, &format!("w{n}"), &format!("heron sighting number {n} by the river"));
+    }
+    let first = stepped(&mut vault, None, Step::Search(light("heron")));
+    assert_eq!(first.rows.len(), 2, "the default rows");
+    assert_eq!(stepped(&mut vault, first.handle, Step::Widen).rows.len(), 4, "twice the default rows");
+    let all = stepped(&mut vault, None, Step::Search(AskArgs { rows: Some(0), ..light("heron") }));
+    assert_eq!(all.rows.len(), 5, "0 is no cut");
+    assert_eq!(stepped(&mut vault, all.handle, Step::Widen).rows.len(), 5, "and stays no cut when widened");
+}

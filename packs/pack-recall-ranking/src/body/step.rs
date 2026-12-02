@@ -3,7 +3,7 @@
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
 use super::ask::{Skip, ask, status_cut};
-use super::refused;
+use super::{Keys, refused};
 use crate::forms::{AskArgs, Cut, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::words;
 use core_pack_api::base::register::Refusal;
@@ -38,7 +38,9 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         }
         Step::Widen => {
             let h = handle()?;
-            let rows = h.ask.rows.unwrap_or(0).saturating_mul(2).max(1);
+            // From the rows the ask was served under (`recall.rows.default` when it named none); 0 is no cut, and
+            // twice no cut stays no cut.
+            let rows = h.ask.rows.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
             (AskArgs { rows: Some(rows), ..h.ask }, 0)
         }
         Step::Drill { row } => return drill(cx, view, core, row, handle()?),
