@@ -87,8 +87,9 @@ impl CompiledBody for Lister {
 /// its arguments and answers it with that base. The other verbs are the stand-in's own.
 fn code_declaration() -> Declaration {
     let mut d = code_stand_in::declaration();
-    let opened = d.verbs.iter().find(|verb| verb.name == code_stand_in::COMMIT_RECORD).cloned().expect("the stand-in records commits");
-    d.verbs.push(VerbDecl { name: pack_code_verification::leaned::CODE_CHANGE_OPEN, ..opened });
+    let form = |last: &str| Name::parse(&format!("code.form.{last}")).expect("a name");
+    let open = VerbDecl::write(pack_code_verification::leaned::CODE_CHANGE_OPEN, form("args"), form("answer"), core_pack_api::decls::checkin::classes::REVERSIBLE_WORK, core_pack_api::Undo::Unstated, &[Name::new("code.rows")]);
+    d.verbs.push(VerbDecl { place: core_pack_api::PlaceFrom::Input, ..open });
     d
 }
 
@@ -306,4 +307,42 @@ fn a_second_run_of_the_same_raise_makes_no_second_task() {
     let fault = FaultArgs { repository: q.repository, statement, rung: Rung::Test, fixing_commits: Vec::new() };
     let trial: Started = owner(&mut q.vault, pack_code_verification::verbs::TRY_FAULTS, &fault);
     assert_ne!(trial.task, first.task, "another finding, another task");
+}
+
+/// A kept counterexample is ENTERED in the real queue: `verification.keep_counterexample` opens the change (the
+/// stand-in of `code-history`) and enters it through the real `queue.enter`; the proposal it answers is the one the
+/// queue's status shows, at the change it opened, on green's tree.
+#[test]
+fn a_kept_counterexample_is_entered_as_a_proposal_of_the_real_queue() {
+    let mut q = with_green(&green_list());
+    let keep = mine::KeepArgs { repository: q.repository, found_on: q.green, counterexample: mine::Counterexample { input_digest: [7; 32], test_path: "tests/kept_merge_case.rs".into() } };
+    let kept: mine::Kept = owner(&mut q.vault, pack_code_verification::verbs::KEEP_COUNTEREXAMPLE, &keep);
+    let (change, proposal) = (kept.change.expect("the change opened"), kept.proposal.expect("the proposal entered"));
+    let seen = status(&mut q.vault, q.repository);
+    let row = seen.proposals.iter().find(|row| row.proposal == proposal).expect("the queue holds the proposal");
+    assert_eq!((row.change, row.base), (change, q.green));
+}
+
+/// An erase of the repository takes what the queue keeps of this pack's checks with it: the verdict of the
+/// `verification` item and the statement list kept as its named output are written from the repository's row, and
+/// after the Owner's erase no stored row holds the list's bytes, and the queue reads no verdict of it.
+#[test]
+fn an_erase_of_the_repository_takes_the_verdicts_and_the_lists_of_its_checks() {
+    let mut q = with_green(&green_list());
+    set_checks(&mut q.vault, &["lister", "verification"]);
+    let grown = plus_one(&green_list());
+    let tree = q.land("a change that adds a statement", q.green, &grown);
+    assert!(verdict_and_proposal(&mut q, tree, "a change that adds a statement").0.is_some(), "the verdict stands before the erase");
+    // The added statement's name is in the candidate's list alone: the queue keeps it in the list's row.
+    let holding = |vault: &mut Vault| {
+        let tables = vault.tables_holding(b"merge_is_total");
+        vault.reopen();
+        tables
+    };
+    assert!(!holding(&mut q.vault).is_empty(), "the kept list is stored before the erase");
+    q.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, q.repository), home());
+    assert_eq!(holding(&mut q.vault), Vec::<String>::new(), "no row holds the list after the erase");
+    let queue_rows = q.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("queue.")).map(|(key, _)| key.table.to_string()).collect::<Vec<_>>();
+    q.vault.reopen();
+    assert_eq!(queue_rows, Vec::<String>::new(), "no row of the queue's outlives the repository");
 }

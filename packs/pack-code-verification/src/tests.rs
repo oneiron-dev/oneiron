@@ -630,7 +630,7 @@ mod bench {
         assert_eq!(act(&verbs::CAMPAIGN, &CampaignArgs { repository: id(1), statement: raise_args(Rung::Test).statement, budget: "1".into() }, &unread).map_err(|r| r.word).err(), Some(words::NOT_CHECKED_HERE));
         let right = core();
         let faults = FaultArgs { repository: id(1), statement: raise_args(Rung::Test).statement, rung: Rung::Proof, fixing_commits: vec![id(11)] };
-        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULTS_TRIED));
+        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULT_TRIAL_STARTED));
         assert_eq!(right.args_of(&leaned::QUEUE_STATUS), vec![encode(&id(1))], "the repository the caller named is the one read");
         // Sent with no caller's key, the request ends at `written_from`: the tasks pack reads it as its second form.
         let task: pack_tasks::forms::CreateArgs = postcard::from_bytes::<pack_tasks::forms::CreateArgsSecond>(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form").into();

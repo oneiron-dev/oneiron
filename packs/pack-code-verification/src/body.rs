@@ -316,7 +316,7 @@ impl VerificationBody {
         limits.extend(a.fixing_commits.iter().map(|c| format!("the parent of the fixing commit {} is always tried", c.to_hex())));
         let done = vec!["the run's verdict file, kept as a buildcache.result, carries bites (k of n caught)".to_owned()];
         let t = task("try one statement against faults".to_owned(), "count the seeded faults the statement catches".to_owned(), a.repository, &at, rung, limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned()], done);
-        start_task(core, &t, words::FAULTS_TRIED)
+        start_task(core, &t, words::FAULT_TRIAL_STARTED)
     }
 
     fn campaign(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {

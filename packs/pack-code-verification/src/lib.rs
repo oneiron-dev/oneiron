@@ -99,13 +99,15 @@ pub mod words {
     pub const RAISED: Name = Name::new("verification.raised");
     // The brief's `verification.raise_blocked` is not declared: no act of this pack ends in it. What blocked a raise
     // is the result of the raise's task, which the `tasks` pack keeps.
-    pub const FAULTS_TRIED: Name = Name::new("verification.faults_tried");
+    /// A fault trial was STARTED as a task (the trial's count, `bites`, is the run's, read from its verdict file):
+    /// the word says the start, never that faults were tried.
+    pub const FAULT_TRIAL_STARTED: Name = Name::new("verification.fault_trial_started");
     pub const CAMPAIGN_STARTED: Name = Name::new("verification.campaign_started");
     pub const COUNTEREXAMPLE_KEPT: Name = Name::new("verification.counterexample_kept");
     /// The change was opened by this act before and its id is not at hand: it is opened, NOT entered; whoever holds
     /// it (`code-history`'s row) enters it with `queue.enter`.
     pub const CHANGE_OPENED_NOT_ENTERED: Name = Name::new("verification.change_opened_not_entered");
-    pub const RECEIPT_ALL: &[Name] = &[RAISED, FAULTS_TRIED, CAMPAIGN_STARTED, COUNTEREXAMPLE_KEPT, CHANGE_OPENED_NOT_ENTERED];
+    pub const RECEIPT_ALL: &[Name] = &[RAISED, FAULT_TRIAL_STARTED, CAMPAIGN_STARTED, COUNTEREXAMPLE_KEPT, CHANGE_OPENED_NOT_ENTERED];
 
     /// No adapter of this build reads the statement's file: a raise, a fault trial or a campaign of it could not be
     /// judged by the queue.

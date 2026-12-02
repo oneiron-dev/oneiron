@@ -247,7 +247,8 @@ fn a_task_holds_no_statement_name_and_no_path_of_the_repository() {
     let fault = FaultArgs { repository, statement: statement.clone(), rung: Rung::Test, fixing_commits: Vec::new() };
     let campaign = CampaignArgs { repository, statement, budget: "stand-in budget of one hour".into() };
     done(q.vault.owner_frame(verbs::RAISE, at(&raise_args(repository, Rung::Test), place), place), &verbs::RAISE);
-    done(q.vault.owner_frame(verbs::TRY_FAULTS, at(&fault, place), place), &verbs::TRY_FAULTS);
+    let (_, trial) = done(q.vault.owner_frame(verbs::TRY_FAULTS, at(&fault, place), place), &verbs::TRY_FAULTS);
+    assert_eq!(trial.word, Some(words::FAULT_TRIAL_STARTED), "the receipt says the trial started, not that faults were tried");
     done(q.vault.owner_frame(verbs::CAMPAIGN, at(&campaign, place), place), &verbs::CAMPAIGN);
     assert_eq!(holding(&mut q.vault, b"stand-in cap of one hour"), ["memory.document (memory.document_edit)"], "the tasks were written");
     for words in [&b"merge_rows_commute"[..], b"src/merge.rs", b"merge.rs"] {
