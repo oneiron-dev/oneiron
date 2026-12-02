@@ -66,6 +66,19 @@ fn a_body_reads_the_time_its_run_has_taken() {
     assert!(second >= first, "{first} then {second}");
 }
 
+/// The promise of `CoreCalls::act_spent_micros` (MED 14 of the reading of c-gate-16): the time is handed in whole
+/// milliseconds, so a body can not time a read of a row it is not shown against a read of a row that is absent.
+#[test]
+fn a_body_reads_the_time_its_run_has_taken_in_whole_milliseconds() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    for _ in 0..3 {
+        let facts: ActFacts = vault.owner(ACT_FACTS, &(), home());
+        let (first, second) = facts.spent.expect("the base host hands a steady clock: the time is measured");
+        assert_eq!((first % 1_000, second % 1_000), (0, 0), "{first} then {second}");
+    }
+}
+
 /// The door of `CoreCalls::calling_pack`: an act called through the Gate's door is told no pack; the same verb
 /// called by the body of `usher` is told `usher`, whoever started the chain.
 #[test]
