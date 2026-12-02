@@ -10,7 +10,7 @@
 //! What is told is decided by [`stretch`], alike for the step and the firing: a change of a kind the pack hears,
 //! in this machine's commit order, of a row the view of the pack's own act gives (a row it may not read is not
 //! told), not yet told by the row's mark (`call::heard`); a row that has gone is told only when the pack was told
-//! of it before, with its key and nothing else. A row has one line in a stretch: the body reads the row as it
+//! of it before or the row was ERASED ([`untold_marks_of_an_erase`]), with its key and nothing else. A row has one line in a stretch: the body reads the row as it
 //! stands, so two changes of one row that wait together are told as one. A machine that is not the home moves its own cursor over what
 //! the marks say was told and waits before the first change that was not: when the home moves to it, it goes on
 //! from there.
@@ -59,6 +59,35 @@ fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: Heard
     // Named by the pack, the cursor's place and the stretch itself: a stretch cut inside one commit leaves the cursor where it was, and the stretch after it is another act.
     let call = CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &args]);
     super::due::job_call(gate, job, pack.clone(), crate::open::vault_place(), call, args, work)
+}
+
+/// The packs' need VOL-HEARD-ERASE, for the commit of an ERASE (Memory's purge): a told mark for every row `batch`
+/// takes away, for each pack in force that hears the row's kind, was never told of the row, and whose own act's
+/// view gives it (the reach every hearing has). The pack's next stretch then tells it that the row went, with the
+/// key alone, and takes the mark away; a plain delete and a redaction write none. Only the home in force writes
+/// them, as only it runs the entries that hear: a second machine's purge of the same row leaves no second mark.
+pub(crate) fn untold_marks_of_an_erase(gate: &Gate, batch: &Batch, times: crate::types::Times) -> Batch {
+    let whole = gate.store.snapshot();
+    let mut marks = Batch::new();
+    if !super::due::home_in_force(gate, &whole) {
+        return marks;
+    }
+    for (pack, kinds) in gate.tables.hears.iter() {
+        let Some(job) = gate.tables.jobs.iter().find(|d| d.what.hears() && &d.owner == pack) else { continue };
+        let mut view = None;
+        for want in &batch.wants {
+            let core_rows::store::Want::Delete(key) = want else { continue };
+            let Some(row) = whole.get(key).filter(|row| kinds.contains(&row.kind) && heard::told(&whole, pack, key).is_none()) else { continue };
+            if view.is_none() {
+                let (req, origin) = request(gate, pack, &job.what, WorkId(core_base::fingerprint::Id::of(super::PURPOSE_TICK, &[b"hearing"])), HeardChanges::default());
+                view = crate::call::own_view(gate, req, origin, times).ok();
+            }
+            if view.as_ref().is_some_and(|v| v.get(key).is_some()) {
+                marks = marks.put(heard::mark(pack, key, row.place, Told { basis: row.stamp.basis, archived: false }));
+            }
+        }
+    }
+    marks
 }
 
 /// The next stretch for `pack`, from its cursor. `Err`: the reader has no cursor, the feed has a gap, or the
@@ -213,7 +242,8 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
         // moves the cursor in a commit of its own only when it held a change of a heard kind or half a page of
         // others: a commit for every few of the Gate's own receipts would write a receipt, which the next tick
         // would read, and the tick would feed itself; one commit for a full page cannot.
-        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2;
+        // Need C-3: a cursor idle for longer than the feed is kept moves too (`upkeep::idle_past_retention`).
+        let passed = found.more || found.heard_kinds || found.others >= FEED_PAGE / 2 || super::upkeep::idle_past_retention(gate, &reader, pass.times.recording);
         if passed {
             let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });

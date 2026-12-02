@@ -73,7 +73,8 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
         }
     }
     drop(view);
-    let only_own = page.items.iter().all(|i| i.entry.kind == crate::kinds::KIND_RECEIPT);
+    // Need C-3: a page of the Gate's own receipts moves a cursor idle for longer than the feed is kept.
+    let only_own = page.items.iter().all(|i| i.entry.kind == crate::kinds::KIND_RECEIPT) && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
     if woke == 0 && (!whole || only_own) {
         return;
     }

@@ -35,15 +35,22 @@ fn pk20_a_before_hooks_rewrite_or_skip_takes_effect_before_the_body_and_nothing_
     assert_eq!(point.stop, Some(Stop::Skip { hook: n("guard.skip"), reason: "kept out".into() }));
     assert!(point.notices.is_empty(), "a hook after the stop is not heard");
 
-    // A decision at a step its hook is not declared for, or an outcome its declaration does not name: the hook failed,
-    // nothing it returned applies, and a before-point does not go on unguarded.
+    // A decision at a step its hook is not declared for, or an outcome its declaration does not name: the hook failed
+    // and nothing it returned applies. A BLOCKING hook (it declares `Skip` or `Ask`) that fails stops the act: a
+    // before-point does not go on unguarded. Any other fails open: a notice by its name, and the act goes on. It is
+    // the rule the Gate's own loop before a verb runs by (`blocks`).
     let after = hook("guard.after", Phase::After, &[AddNote]);
     let mut point = AtPoint::before(b"as sent".to_vec());
-    assert_eq!(point.take(&after, HookEnd::Returned(vec![HookOutcome::AddNote("wrong step".into())])), Taken::Stopped);
-    assert_eq!(point.stop, Some(Stop::Failed { hook: n("guard.after") }));
-    let mut point = AtPoint::before(b"as sent".to_vec());
-    assert_eq!(point.take(&note, HookEnd::Returned(vec![HookOutcome::Rewrite(b"undeclared".to_vec())])), Taken::Stopped);
-    assert_eq!(point.bytes, b"as sent");
+    assert_eq!(point.take(&after, HookEnd::Returned(vec![HookOutcome::AddNote("wrong step".into())])), Taken::Same);
+    assert_eq!((point.stop.clone(), point.notices.clone()), (None, vec![Notice::Failed { hook: n("guard.after") }]));
+    assert_eq!(point.take(&note, HookEnd::Returned(vec![HookOutcome::Rewrite(b"undeclared".to_vec())])), Taken::Same);
+    assert_eq!((point.bytes.as_slice(), point.stop.clone()), (&b"as sent"[..], None), "an undeclared rewrite rewrites nothing and stops nothing");
+    for end in [HookEnd::Failed { why: "the guard's own words".into() }, HookEnd::Returned(vec![HookOutcome::Rewrite(b"undeclared".to_vec())])] {
+        let mut point = AtPoint::before(b"as sent".to_vec());
+        assert_eq!(point.take(&skip, end), Taken::Stopped);
+        assert_eq!((point.stop, point.bytes.as_slice()), (Some(Stop::Failed { hook: n("guard.skip") }), &b"as sent"[..]));
+    }
+    assert!((super::blocks(&skip.decl), super::blocks(&note.decl), super::blocks(&rewrite.decl)) == (true, false, false));
     // A hook that could not start did not fail: the act goes on.
     let mut point = AtPoint::before(b"as sent".to_vec());
     assert_eq!(point.take(&skip, HookEnd::CouldNotStart { why: "no body here".into() }), Taken::Same);

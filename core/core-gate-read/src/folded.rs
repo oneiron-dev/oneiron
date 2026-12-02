@@ -364,7 +364,7 @@ impl Folded {
     /// the first commit wrote; a lost default reads as the strictest (SG-2), and so does a stored
     /// default that does not fit the key (Setting's `value_fits`: a role's power named twice).
     // TRIAL[join-setting-default]: Setting's own reader of a fitted default (`row::read_default`) is not public; the same condition is asked here through `value_fits`.
-    pub(crate) fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
+    pub fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
         let value = match keys.get(&KEY_ROLE_TABLE) {
             None => Value::Map(BTreeMap::new()),
             Some(decl) => {
