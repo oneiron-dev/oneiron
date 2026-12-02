@@ -81,6 +81,9 @@ fn declaration() -> Declaration {
     d.requests.shapes = vec![RequestShape { host: HOST.into(), method: "POST".into(), path: PATH.into(), class: RequestClass::Send }];
     let mut encode = VerbDecl::write(ENCODE, form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(port::PLATFORM, port::ENCODE).calling(WIRE, WIRE_SEND);
     encode.on_outcome = Some(OUTCOME);
+    // The port's rule for a platform pack (PACK.md): the answer of the entry that fills `encode` holds the
+    // service's id of the message (`slack:<channel>:<ts>`, with the conversation's id), so it is kept nowhere.
+    encode.answer_not_kept = true;
     d.verbs = vec![
         VerbDecl::write(CONNECT, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::read(DESCRIBE, form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
@@ -437,4 +440,30 @@ fn a_turn_erased_between_the_call_and_the_tick_stops_the_request_and_nothing_rea
     assert!(seen.is_empty(), "the request was bound to the turn: after the erase nothing reaches the service: {seen:?}");
     assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "no stored row holds the turn's words");
     assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
+}
+
+/// The erase of a thread on a platform that owns a wire. The service's id of a message holds the conversation's
+/// id (`slack:<channel>:<ts>`); after the send is settled that id stands in the thread's binding row, in the
+/// delivery row and in the platform pack's own rows, and after the erase of the thread in no row but the platform
+/// pack's own. (This platform's `encode` answers "leaving" and the id comes by the look-up, so this test is green
+/// with and without the declaration `answer_not_kept`; the rows platform's test of the thread's erase is the one
+/// that is red without it.)
+#[test]
+fn an_erase_of_a_thread_on_a_platform_that_owns_its_wire_leaves_the_conversations_id_in_the_platform_packs_rows_alone() {
+    let service = a_service_that_takes_messages();
+    let mut vault = vault_reaching(&service);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
+    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
+    vault.ticks(4);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.ticks(3);
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].service_id.as_deref()), (1, Some(MESSAGE)), "the delivery holds the service's id of the message");
+    let outside_the_platform_pack = |vault: &mut Vault| vault.tables_holding(CHANNEL.as_bytes()).into_iter().filter(|table| !table.starts_with("wire-platform.")).collect::<Vec<_>>();
+    let before = outside_the_platform_pack(&mut vault);
+    assert_eq!(before, ["channels.binding (channels.binding)", "channels.delivery (channels.delivery)"].map(str::to_string).to_vec(), "the conversation's id sits in the binding row and the delivery row, and in no kept answer");
+    vault.reopen();
+    vault.erase_confirmed(&thread, home());
+    vault.ticks_and_refusals(8);
+    assert_eq!(outside_the_platform_pack(&mut vault), Vec::<String>::new(), "before the erase: {before:?}");
 }

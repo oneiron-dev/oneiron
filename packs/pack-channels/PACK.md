@@ -31,9 +31,25 @@ Each platform is a pack of its own that fills this pack's port; this pack holds 
   thread bound again makes the send ask again. If the turn is erased meanwhile, nothing leaves.
 - OPEN: if the turn is EDITED while a send waits for the person's yes, the send is not stopped. Tell the person
   when a turn was edited after they were asked.
-- OPEN: on a vault with two machines an unbound thread can read as bound again after the machines exchange, and a
-  send into it can leave. Check `channels.read` before a send into a thread that was unbound.
+- An unbound thread stays unbound on every machine of the vault: the unbind is kept as a state of the thread
+  (unbound, and when), and a send into it is refused (`channels.not_bound`) until it is bound again.
+- A turn is sent only when it is kept at the thread's own place. A turn kept at a narrower place inside it (a
+  person's own, a room's) may have fewer readers than the thread has contacts, and is refused
+  (`channels.narrower_turn`): keep the words at the thread's place to send them. This stands until the vault
+  itself judges what each contact of a thread may be shown.
 - A word a platform says costs money for each send is refused for now (`channels.metered_word`): nothing here
   holds money for a send yet.
 - A send that left cannot be taken back here: there is no cancel and no undo window in this pack.
 - Nothing comes in through this pack yet: it sends, and it does not receive.
+
+## For a platform pack: the port `channels.platform`
+
+- One verb for each operation you fill (`describe`, `encode`, `lookup`; `decode`, `sender_check` and `pull_plan`
+  are declared and not called yet). Your `encode` entry is a write of the class of a send: it sends once under the
+  request's key, binds its request outside to the request's `source` at `source_revision`, and keeps what became
+  of it for `lookup`.
+- YOUR `encode` ENTRY DECLARES `answer_not_kept: true`. Its answer holds the service's id of the message, and that
+  id may hold the conversation's id. An answer the vault kept for a repeat of the call would outlive the erase of
+  the thread; the delivery row holds the id, and the thread's erase takes that row.
+- A word that costs money for each send says so in `describe` (`metered`): it is refused here until money can be
+  held for a send.
