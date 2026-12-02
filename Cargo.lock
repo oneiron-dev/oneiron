@@ -2616,6 +2616,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-model-wire"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "core-pack-api",
+ "pack-model-routing",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
@@ -2738,6 +2752,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "pack-context-board",
  "postcard",
  "proofs-host",
  "proptest",
@@ -2750,6 +2765,7 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-pack-api",
+ "pack-model-routing",
  "postcard",
  "proofs-host",
  "proptest",
