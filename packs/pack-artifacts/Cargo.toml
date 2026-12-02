@@ -16,3 +16,5 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The diff the old anchor carry called (crates/oneiron/Cargo.toml, `similar = "2.7"`); only its slice diff is used.
+similar = { version = "2.7.0", default-features = false }
