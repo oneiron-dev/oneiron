@@ -258,6 +258,16 @@ fn a_machines_outcome_is_earned_only_by_a_row_that_is_evidence_of_it_about_this_
     let absence = status_claim(&mut vault, absent);
     let by_absence = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event: absent, evidence: Evidence::CancelReceived, sources: vec![absence] }, home());
     assert_eq!(refused(by_absence).word, words::NOT_EVIDENCE, "an absence after an import is no cancel");
+    // A cancel said once the meeting began earns nothing, by its own moment, not the hearing's.
+    let begun = meeting(&mut vault, "uid-begun", MINUTE, &[]);
+    vault.tick_after(2 * MINUTE * 1_000);
+    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event: begun }, home());
+    let late = status_claim(&mut vault, begun);
+    let by_late = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event: begun, evidence: Evidence::CancelReceived, sources: vec![late] }, home());
+    assert_eq!(refused(by_late).word, words::NO_EVIDENCE, "a cancel said after the start");
+    vault.ticks(3);
+    let stated = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == absent || c.subject.0 == begun).count();
+    assert_eq!(stated, 0, "the hearing states no outcome for an absence or a cancel after the start");
 }
 
 /// NOT PASSED (NAMES[recall-ranking]) for "a reader who may not see a note gets a brief without it". Proved: a member
