@@ -1,9 +1,9 @@
 # Notes of the context board (`pack-context-board`, pack name `board`)
 
-THE THREE NUMBERS, on the builders' machine while eleven other builds ran (`tools/crate_seconds.sh
-pack-context-board`, once, load 65): `cargo check -p pack-context-board` after a one-line edit 0.77 s; `cargo test -p
-pack-context-board` 11.8 s (55 tests: 29 unit tests and properties, 26 through the base host; 7.2 s in
-`tools/test_change.py`); lines of Rust 3,925 (2,537 of code, 1,388 of tests).
+THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
+twice, load 65 and 35): `cargo check -p pack-context-board` after a one-line edit 0.77 and 0.32 s; `cargo test -p
+pack-context-board` 11.8 and 3.7 s (55 tests: 29 unit tests and properties, 26 through the base host); lines of Rust
+3,924 (2,537 of code, 1,387 of tests).
 
 First build, then a mend run after a second reading (part 9). What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -76,7 +76,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 676 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,537 of code and 1,388 of tests (533 of unit tests and properties, 855 through the base host). The
+Lines of Rust: 2,537 of code and 1,387 of tests (533 of unit tests and properties, 854 through the base host). The
 old lines the built pieces stand for: about 8,400, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
