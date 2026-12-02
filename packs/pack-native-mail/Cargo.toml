@@ -1,6 +1,6 @@
 [package]
 name = "pack-native-mail"
-description = "The vault's own mail service: a mailbox made, read back and closed on the server; fills identity.provider."
+description = "The vault's own mail service: a mailbox made and read back on the server; fills identity.provider."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

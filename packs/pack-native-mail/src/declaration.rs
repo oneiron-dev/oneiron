@@ -3,7 +3,7 @@
 use crate::forms::{port, wire_forms};
 use crate::{PACK, effects, entries, keys, purposes, server_port};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
 
@@ -23,7 +23,7 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![port::PROVIDER];
     d.ports_offered = vec![server_api()];
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS].into_iter().collect() };
-    d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX], ..Words::default() };
+    d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // G19: the table of outside requests names a host, and this pack's host is the value of `nativemail.server`,
     // known only while the vault runs. No row is written for a host the declaration cannot know (the brief, section
@@ -44,8 +44,10 @@ fn server_key() -> KeyDecl {
 /// (old `stalwart.rs` has none), so it answers `identity.not_offered` (a read entry, where the port names a write).
 fn declared_entries() -> Vec<VerbDecl> {
     let reads = |verb: VerbDecl| verb.calling(server_port::PORT, server_port::READ);
-    // A mailbox made is closed by `release`, which keeps its mail: the mailbox is not taken back to "never made".
-    let provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, REVERSIBLE_WORK, Undo::Unstated, &[effects::MAILBOX_MADE]);
+    // A mailbox made at the server has no way back today (no close, no delete is sent): one-way. Its class is the
+    // core's for a request that leaves under a kept login and cannot be called back (the core's own `secret.use` is
+    // `outbound_send`, one-way): never on the no-ask path of a standing Grant, and an agent's make waits for a person.
+    let provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, OUTBOUND_SEND, Undo::OneWay, &[effects::MAILBOX_MADE]);
     vec![
         VerbDecl::read(entries::DESCRIBE, port::NOTHING, port::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
         reads(provision).calling(server_port::PORT, server_port::MAKE).filling(port::PROVIDER, port::PROVISION),

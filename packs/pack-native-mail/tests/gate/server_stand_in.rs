@@ -1,12 +1,9 @@
-//! The stand-in mail server on loopback: it speaks the subset of the server's JMAP interface the pack uses (the
-//! session resource, `x:Domain/query`, `x:Domain/get`, `x:Account/query`, `x:Account/get`, `x:Account/set` with
-//! `create`). Shapes: the old driver's requests and what it read of the answers (old `stalwart.rs`), in the envelopes
-//! of RFC 8620 (session 2; `/get` 5.1; `/set` 5.3; `/query` 5.5). It checks the path, the method in the body and the
-//! bearer, and refuses what the real one refuses: 401 with no bearer; an unknown method is JMAP's `unknownMethod`; a
-//! second create of a name that stands is `notCreated` (the server's name and domain are unique; RFC 8620's
-//! `alreadyExists` is the word here, the server's own type is not read by the pack); an update of a property the
-//! account does not have is `notUpdated` `invalidProperties` (RFC 8620, 5.3), never echoed as updated. Every
-//! account made is counted.
+//! The stand-in mail server on loopback: it speaks the subset of the server's JMAP interface the pack uses, as the
+//! server's release 0.16.0 answers it (upstream files named per line) and as the old driver asked it (old
+//! `crates/oneiron/src/channel_identity_provider/stalwart.rs`), in the envelopes of RFC 8620. It checks the bearer, the
+//! `using` list, the account id, and counts every account made. A request the pack must never send (an update, a
+//! destroy) is not answered as the provider would: it is a route assertion (500 with "not a route"), and the tests
+//! scan what the stand-in saw.
 
 use proofs_host::{Answer, Route, Seen, Service};
 use serde_json::{Value, json};
@@ -16,54 +13,94 @@ pub const HOST: &str = "mail.example.test";
 pub const DOMAIN: &str = "example.test";
 /// The made-up key of the server; the test binds it and scans for it.
 pub const KEY: &str = "stand-in-token-0001";
+/// The capabilities of every call (old `stalwart.rs`, `CORE, MAIL, SUBMISSION, STALWART`).
+const USING: [&str; 4] = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission", "urn:stalwart:jmap"];
 
+/// The accounts made: (id, name, domain id).
 #[derive(Default)]
-pub struct Accounts(pub Vec<(String, String)>);
+pub struct Accounts(pub Vec<(String, String, String)>);
+
+/// Only the asked properties of an object, its id always (upstream `crates/jmap/src/registry/get.rs` 375-380).
+fn projected(object: Value, properties: &Value) -> Value {
+    let Some(asked) = properties.as_array() else { return object };
+    let keep = |key: &String| key == "id" || asked.iter().any(|p| p == key.as_str());
+    Value::Object(object.as_object().into_iter().flatten().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), v.clone())).collect())
+}
 
 pub fn start(accounts: Arc<Mutex<Accounts>>) -> Service {
     let bearer = |seen: &Seen| seen.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("authorization") && v == &format!("Bearer {KEY}"));
+    // Upstream `crates/http/src/request.rs` 193, 253-257: the well-known path answers a redirect to the session.
+    let well_known = |_: &Seen| Answer::as_written("HTTP/1.1 307 Temporary Redirect\r\nLocation: /jmap/session\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let session = move |seen: &Seen| {
-        if !bearer(seen) { return Answer::new(401, "{}"); }
-        let caps = json!({"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {}, "urn:stalwart:jmap": {}});
-        let session = json!({"capabilities": caps, "accounts": {}, "primaryAccounts": {}, "username": "stand-in-admin", "apiUrl": format!("https://{HOST}/jmap/"),
+        if !bearer(seen) {
+            return Answer::new(401, "{}");
+        }
+        // The session of the signed-in login names its own account (RFC 8620 2; the server's session handler).
+        let caps: serde_json::Map<String, Value> = USING.iter().map(|c| (c.to_string(), json!({}))).collect();
+        let account = json!({"name": "stand-in-admin", "isPersonal": true, "isReadOnly": false, "accountCapabilities": caps});
+        let primary: serde_json::Map<String, Value> = USING.iter().map(|c| (c.to_string(), json!("0"))).collect();
+        let session = json!({"capabilities": caps, "accounts": {"0": account}, "primaryAccounts": primary, "username": "stand-in-admin", "apiUrl": format!("https://{HOST}/jmap/"),
             "downloadUrl": format!("https://{HOST}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?accept={{type}}"), "uploadUrl": format!("https://{HOST}/jmap/upload/{{accountId}}/"),
             "eventSourceUrl": format!("https://{HOST}/jmap/eventsource/?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"), "state": "s0"});
         Answer::new(200, session.to_string())
     };
     let api = move |seen: &Seen| {
-        if !bearer(seen) { return Answer::new(401, "{}"); }
+        if !bearer(seen) {
+            return Answer::new(401, "{}");
+        }
         let Ok(asked) = serde_json::from_slice::<Value>(&seen.body) else { return Answer::new(400, "{}") };
+        // RFC 8620 3.6.1: a capability the request needs and does not name is a request-level error.
+        if !USING.iter().all(|cap| asked["using"].as_array().is_some_and(|using| using.iter().any(|u| u == cap))) {
+            return Answer::new(400, json!({"type": "urn:ietf:params:jmap:error:unknownCapability", "status": 400}).to_string());
+        }
         let call = &asked["methodCalls"][0];
         let (method, args, tag) = (call[0].as_str().unwrap_or(""), &call[1], call[2].clone());
+        let error = |kind: &str| Answer::new(200, json!({"methodResponses": [["error", {"type": kind}, tag]], "sessionState": "s0"}).to_string());
+        // The old driver's account id of the registry (old `stalwart.rs`, every call: `"accountId": "0"`).
+        if args["accountId"] != "0" {
+            return error("accountNotFound");
+        }
         let mut held = accounts.lock().unwrap();
-        let query = |ids: Vec<String>| json!({"accountId": "0", "queryState": "q0", "canCalculateChanges": false, "position": 0, "ids": ids});
-        let get = |found: Vec<Value>, asked: &Value| {
-            let missing: Vec<&Value> = asked.as_array().into_iter().flatten().filter(|id| !found.iter().any(|f| &f["id"] == *id)).collect();
-            json!({"accountId": "0", "state": "g0", "list": found, "notFound": missing})
+        // Upstream `crates/jmap/src/registry/query.rs` 252-261, 303-317: the query state is the initial state `n`
+        // (`crates/jmap-proto/src/types/state.rs` 127-129); `limit` is honoured.
+        let query = |ids: Vec<String>| {
+            let limit = args["limit"].as_u64().map_or(ids.len(), |l| l as usize);
+            json!({"accountId": "0", "queryState": "n", "canCalculateChanges": false, "position": 0, "ids": ids.into_iter().take(limit).collect::<Vec<_>>()})
+        };
+        // Upstream `crates/jmap/src/registry/get.rs` 74-87: no state is given; the asked properties are projected.
+        let get = |found: Vec<Value>| {
+            let missing: Vec<&Value> = args["ids"].as_array().into_iter().flatten().filter(|id| !found.iter().any(|f| &f["id"] == *id)).collect();
+            json!({"accountId": "0", "list": found.into_iter().map(|f| projected(f, &args["properties"])).collect::<Vec<_>>(), "notFound": missing})
         };
         let domain = json!({"id": "d1", "name": DOMAIN, "isEnabled": true, "catchAllAddress": null, "memberTenantId": null});
+        let asked_ids = |id: &str| args["ids"].as_array().into_iter().flatten().any(|a| a == id);
         let result = match method {
-            "x:Domain/query" if args["filter"]["name"] == DOMAIN => query(vec!["d1".into()]),
-            "x:Domain/query" => query(Vec::new()),
-            "x:Domain/get" => get(args["ids"].as_array().into_iter().flatten().filter(|id| *id == "d1").map(|_| domain.clone()).collect(), &args["ids"]),
-            "x:Account/query" if args["filter"]["domainId"] != "d1" => query(Vec::new()),
-            "x:Account/query" => query(held.0.iter().filter(|(_, n)| args["filter"]["name"] == n.as_str()).map(|(id, _)| id.clone()).collect()),
-            "x:Account/get" => get(held.0.iter().filter(|(id, _)| args["ids"].as_array().into_iter().flatten().any(|a| a == id.as_str())).map(|(id, n)| json!({"id": id, "name": n, "domainId": "d1", "@type": "User", "memberTenantId": null})).collect(), &args["ids"]),
-            "x:Account/set" if args.get("destroy").is_some() => return Answer::new(500, "a destroy reached the stand-in"),
-            "x:Account/set" if args.get("create").is_some() => {
-                let name = args["create"]["mailbox"]["name"].as_str().unwrap_or("").to_string();
-                if held.0.iter().any(|(_, n)| n == &name) {
-                    json!({"accountId": "0", "oldState": "g0", "newState": "g0", "notCreated": {"mailbox": {"type": "alreadyExists"}}})
+            "x:Domain/query" if args["filter"]["name"].as_str().is_some_and(|name| name != DOMAIN) => query(Vec::new()),
+            "x:Domain/query" => query(vec!["d1".into()]),
+            "x:Domain/get" => get(if asked_ids("d1") { vec![domain] } else { Vec::new() }),
+            "x:Account/query" => query(held.0.iter().filter(|(_, n, d)| args["filter"]["name"] == n.as_str() && args["filter"]["domainId"] == d.as_str()).map(|(id, ..)| id.clone()).collect()),
+            "x:Account/get" => get(held.0.iter().filter(|(id, ..)| asked_ids(id)).map(|(id, n, d)| json!({"id": id, "name": n, "domainId": d, "@type": "User", "memberTenantId": null})).collect()),
+            "x:Account/set" if args.get("create").is_some() && args.get("update").is_none() && args.get("destroy").is_none() => {
+                let made = &args["create"]["mailbox"];
+                let (name, domain_id) = (made["name"].as_str().unwrap_or(""), made["domainId"].as_str().unwrap_or(""));
+                // Upstream `crates/jmap/src/registry/set.rs` 872-879: the name and the domain are one unique key;
+                // a conflict is `primaryKeyViolation`. The states of the set are not read by the pack: left out.
+                if made["@type"] != "User" || domain_id != "d1" || name.is_empty() {
+                    json!({"accountId": "0", "notCreated": {"mailbox": {"type": "invalidProperties", "properties": ["@type", "domainId", "name"]}}})
+                } else if held.0.iter().any(|(_, n, d)| n == name && d == domain_id) {
+                    json!({"accountId": "0", "notCreated": {"mailbox": {"type": "primaryKeyViolation"}}})
                 } else {
                     let id = format!("a{}", held.0.len() + 1);
-                    held.0.push((id.clone(), name));
-                    json!({"accountId": "0", "oldState": "g0", "newState": "g1", "created": {"mailbox": {"id": id}}})
+                    held.0.push((id.clone(), name.to_string(), domain_id.to_string()));
+                    json!({"accountId": "0", "created": {"mailbox": {"id": id}}})
                 }
             }
-            "x:Account/set" => json!({"accountId": "0", "oldState": "g0", "newState": "g0", "notUpdated": args["update"].as_object().map(|u| u.keys().map(|k| (k.clone(), json!({"type": "invalidProperties"}))).collect::<serde_json::Map<_, _>>()).unwrap_or_default()}),
-            _ => return Answer::new(200, json!({"methodResponses": [["error", {"type": "unknownMethod"}, tag]]}).to_string()),
+            "x:Account/set" => return Answer::new(500, "not a route of this stand-in: the pack sends no update and no destroy"),
+            _ => return error("unknownMethod"),
         };
         Answer::new(200, json!({"methodResponses": [[method, result, tag]], "sessionState": "s0"}).to_string())
     };
-    Service::start(vec![Route::new("GET", "/.well-known/jmap", session), Route::new("POST", "/jmap/", api)])
+    let api_slashed = api.clone();
+    // Upstream `crates/http/src/request.rs` 67-85: the interface is routed with and without the final slash.
+    Service::start(vec![Route::new("GET", "/.well-known/jmap", well_known), Route::new("GET", "/jmap/session", session), Route::new("POST", "/jmap", api), Route::new("POST", "/jmap/", api_slashed)])
 }

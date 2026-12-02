@@ -51,6 +51,11 @@ fn provision_request(address: &str) -> ProvisionRequest {
 
 const ADDRESS: &str = "agent@example.test";
 
+/// The mailbox this pack derives for `identity-1`: the only name `provision` makes.
+fn derived_address() -> String {
+    format!("{}@{}", pack_native_mail::wire::derived_local_part(id("identity-1")), server_stand_in::DOMAIN)
+}
+
 #[test]
 fn sentence_5_with_the_server_empty_the_pack_offers_no_address_and_describe_says_so() {
     let mut vault = vault_reaching(None);
@@ -101,7 +106,7 @@ fn the_gate_refuses_the_first_read_to_the_host_a_setting_names_and_nothing_leave
     let service = server_stand_in::start(accounts.clone());
     let mut vault = vault_reaching(Some(&service));
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
-    let refusal = refused(ask(&mut vault, port::PROVISION, &provision_request(ADDRESS)));
+    let refusal = refused(ask(&mut vault, port::PROVISION, &provision_request(&derived_address())));
     assert_eq!(refusal.word, Name::new("gate.read_outside_not_a_read"), "{refusal:?}");
     vault.ticks_and_refusals(4);
     assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
@@ -115,13 +120,13 @@ fn the_pack_declares_no_kind_and_stores_no_row_of_its_own() {
     assert!(pack_native_mail::declaration().kinds.is_empty());
     let mut vault = vault_reaching(None);
     done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
-    let _ = ask(&mut vault, port::PROVISION, &provision_request(ADDRESS));
+    let _ = ask(&mut vault, port::PROVISION, &provision_request(&derived_address()));
     let _ = ask(&mut vault, port::DESCRIBE, &());
     vault.ticks_and_refusals(4);
     let own = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count();
     assert_eq!(own, 0);
     // The address the provision named is in no table of this pack (an erase of the address leaves nothing here).
-    assert!(vault.tables_holding(ADDRESS.as_bytes()).iter().all(|table| !table.starts_with("nativemail.")));
+    assert!(vault.tables_holding(derived_address().as_bytes()).iter().all(|table| !table.starts_with("nativemail.")));
 }
 
 /// A member let in at the vault's place holds no power over the filler's entries, nor over the stand-in's call of
@@ -167,4 +172,39 @@ fn sentence_5_an_agent_holding_setting_set_is_refused_the_risky_key() {
     assert!(refusal.why.contains(SERVER.as_str()), "the refusal names the Setting: {refusal:?}");
     let described: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
     assert!(described.shapes.is_empty(), "the agent's value is not in force");
+}
+
+/// HIGH 2 of the reading, the door: the Owner's provision of a name that is not the derived one is refused with the
+/// pack's word before anything is read or journalled; the stand-in sees nothing and holds no account.
+#[test]
+fn a_provision_of_a_name_that_is_not_derived_is_refused_and_nothing_leaves() {
+    let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
+    let service = server_stand_in::start(accounts.clone());
+    let mut vault = vault_reaching(Some(&service));
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let refusal = refused(ask(&mut vault, port::PROVISION, &provision_request(ADDRESS)));
+    assert_eq!(refusal.word, pack_native_mail::body::NAME_NOT_DERIVED, "{refusal:?}");
+    vault.ticks_and_refusals(4);
+    assert!(service.seen().is_empty() && accounts.lock().unwrap().0.is_empty());
+}
+
+/// HIGH 4 of the reading, the door: under the shipped defaults an agent's provision is HELD for a person's yes, again
+/// after the Owner said yes to the agent's ask of `identity`, and nothing leaves. The core asks for every write of an
+/// agent, so this door holds under any class; the class and the undo are `provision_is_declared_one_way_and_not_reversible_work`.
+#[test]
+fn an_agents_provision_under_the_defaults_is_held_and_nothing_leaves() {
+    let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
+    let service = server_stand_in::start(accounts.clone());
+    let mut vault = vault_reaching(Some(&service));
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let agent = vault.let_in_agent("Scout", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[ASK, pack_native_mail::entries::PROVISION], core_grant::Reach::Vault);
+    let asked: Ask = (port::PROVISION, postcard::to_allocvec(&provision_request(&derived_address())).expect("a form"));
+    let answer = vault.call_as(&agent.key, ASK, &asked, home());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "an agent's ask was not held: {answer:?}");
+    // The Owner says yes to the agent's ask of `identity`; the filler's make, one-way, is held again for a person.
+    vault.confirm_the_one_open_ask();
+    let asks = vault.open_asks();
+    assert_eq!(asks.len(), 1, "the agent's provision waits for a person's yes: {asks:?}");
+    assert!(service.seen().is_empty() && accounts.lock().unwrap().0.is_empty());
 }

@@ -34,7 +34,7 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
     let provision = ProvisionRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), shape: AddressShape::OwnAddress, speaks_for: s };
     assert_eq!(enc(&provision), [enc(&k), enc(&i), email.clone(), address.clone(), vec![0], enc(&s)].concat());
     assert_eq!(enc(&Provisioned::Held { login: None, reference: vec![9] }), vec![0, 0, 1, 9]);
-    assert_eq!(enc(&Provisioned::Unknown), vec![2]);
+    assert_eq!(enc(&Provisioned::Unknown { reference: vec![9] }), vec![2, 1, 9]);
     assert_eq!(enc(&Provisioned::Failed { reason: "x".into() }), vec![3, 1, b'x']);
     // NAMES-GAP[channel-identity]: `reference` last, as the lead ordered it into the names of `identity`.
     let prove = ProveRequest { key: k, identity: i, platform: PLATFORM_EMAIL, address: "agent@example.test".into(), reference: vec![9] };
@@ -56,10 +56,10 @@ fn the_forms_of_identity_provider_are_byte_for_byte_those_of_the_names_file() {
 #[test]
 fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle() {
     let (method, args) = wire::account_make("agent", "d1");
-    let frame = wire::call("mail.example.test", "/jmap/", method, args);
+    let frame = wire::call("mail.example.test", "/jmap", method, args);
     let old = r#"{"methodCalls":[["x:Account/set",{"accountId":"0","create":{"mailbox":{"@type":"User","domainId":"d1","name":"agent"}}},"mail"]],"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission","urn:stalwart:jmap"]}"#;
     assert_eq!(String::from_utf8(frame.body.clone()).unwrap(), old);
-    assert_eq!((frame.method.as_str(), frame.path.as_str(), frame.host.as_str()), ("POST", "/jmap/", "mail.example.test"));
+    assert_eq!((frame.method.as_str(), frame.path.as_str(), frame.host.as_str()), ("POST", "/jmap", "mail.example.test"));
     assert!(frame.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
     let login = frame.login.expect("the server's kept login, by its handle");
     assert_eq!((login.login, login.destination.host.as_str(), login.destination.subdomains), (crate::server_login("mail.example.test"), "mail.example.test", false));
@@ -68,11 +68,11 @@ fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle
 proptest! {
     /// No request this wire builds carries a `destroy` or an `update`, and none is a `DELETE`: the frames only.
     #[test]
-    fn no_request_this_wire_builds_destroys_or_updates(name in "[a-z0-9._-]{1,20}", ident in "[a-zA-Z0-9]{1,20}", domain in "[a-z]{1,10}\\.test") {
-        let built = [wire::domain_query(&domain), wire::domain_get(&ident), wire::account_query(&name, &ident), wire::account_get(&ident), wire::account_make(&name, &ident)];
+    fn no_request_this_wire_builds_destroys_or_updates(name in "[a-z0-9._-]{1,20}", ident in "[a-zA-Z0-9]{1,20}") {
+        let built = [wire::domain_query(), wire::domain_get(std::slice::from_ref(&ident)), wire::account_query(&name, &ident), wire::account_get(&ident), wire::account_make(&name, &ident)];
         for (method, args) in built {
             prop_assert!(args.get("destroy").is_none() && args.get("update").is_none());
-            let frame = wire::call("mail.example.test", "/jmap/", method, args);
+            let frame = wire::call("mail.example.test", "/jmap", method, args);
             prop_assert_eq!(frame.method.as_str(), "POST");
             prop_assert!(!String::from_utf8(frame.body).unwrap().contains("\"destroy\""));
         }
@@ -85,8 +85,10 @@ proptest! {
     fn the_api_address_is_kept_only_on_the_same_origin(other in "[a-z]{1,12}\\.(test|example)", path in "/[a-z]{1,8}/") {
         let caps = json!({"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {}, "urn:stalwart:jmap": {}});
         let session = |api: String| ok(json!({"capabilities": caps, "apiUrl": api, "downloadUrl": "/d"}));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test{path}"))), Ok(path.clone()));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(path.clone())), Ok(path.clone()));
+        // MED 18: the path is kept without its final slash (the server routes both).
+        let sent = path.trim_end_matches('/').to_string();
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test{path}"))), Ok(sent.clone()));
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(path.clone())), Ok(sent.clone()));
         prop_assume!(other != "mail.example.test");
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://{other}{path}"))), Err(Fault::OtherOrigin));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://u@mail.example.test{path}"))), Err(Fault::OtherOrigin));
@@ -94,8 +96,8 @@ proptest! {
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("//{other}{path}"))), Err(Fault::OtherOrigin));
         // Joined by the URL library as the old `session_url.join` did: the default port, a host in capitals and a
         // relative path are the same origin; another port, a query or a fragment are not kept.
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://MAIL.example.test:443{path}"))), Ok(path.clone()));
-        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("..{path}"))), Ok(path.clone()));
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://MAIL.example.test:443{path}"))), Ok(sent.clone()));
+        prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("..{path}"))), Ok(sent.clone()));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test:8443{path}"))), Err(Fault::OtherOrigin));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("{path}?x=1"))), Err(Fault::OtherOrigin));
         // Old `connect`: a session with no download address is refused.
@@ -114,8 +116,8 @@ proptest! {
         prop_assert_eq!(wire::mailbox_parts(&format!("{a}.{b}@Example.Test"), mine), Ok((format!("{a}.{b}"), "example.test".to_string())));
     }
 
-    /// HIGH 3 of the reading: the make declares no look-up, and whatever far answer is handed to the body, it cannot
-    /// tell (never "taken", never "not there").
+    /// The make declares no look-up, and whatever far answer is handed to the body (the contract's own reading: the
+    /// pack does not repeat it), it cannot tell (never "taken", never "not there").
     #[test]
     fn the_make_declares_no_look_up_and_no_answer_is_read_as_one(ids in proptest::collection::vec("[a-z0-9]{1,6}", 0..3), status in 200u16..600) {
         let made = crate::declaration().ports_offered.iter().flat_map(|p| p.operations.iter()).filter(|op| op.name == server_port::MAKE).map(|op| op.look_up).collect::<Vec<_>>();
@@ -125,14 +127,21 @@ proptest! {
     }
 }
 
-/// Old `stalwart/reputation.rs`: a report is told only whole and of the identity's own mailbox; each rule refuses on
-/// its own, and one observation handed in twice has one key.
+fn report() -> crate::report::Report {
+    crate::report::Report { observation: "obs-1".into(), evidence: id("host-record"), address: "agent@example.test".into(), delivered: 10, bounces: 1, complaints: 2, replies: 3, out_of_office: 1, at: Moment(9) }
+}
+
+fn verified() -> crate::report::Told {
+    crate::report::Told { evidence_known: true, ..Default::default() }
+}
+
+/// Old `reputation.rs` `project` 71-75 and `record_reputation` 170-177: a report is told only whole, and of the
+/// identity's own mailbox on the server's one domain (a regular name on another domain is refused).
 #[test]
-fn a_report_of_the_server_meets_the_old_rules_before_it_is_told() {
-    use crate::report::{Report, observation_key, report_fits};
-    let me = id("identity-1");
-    let fit = Report { observation: "obs-1".into(), address: "agent@example.test".into(), delivered: 10, bounces: 1, complaints: 2, replies: 3, out_of_office: 1, at: Moment(9) };
-    assert_eq!(report_fits(&fit, me), Ok(()));
+fn a_report_is_told_only_whole_and_of_the_identitys_own_mailbox_on_the_one_domain() {
+    use crate::report::{Report, report_fits};
+    let (me, fit) = (id("identity-1"), report());
+    assert_eq!(report_fits(&fit, me, "example.test", &verified()), Ok(true));
     let unfit = [
         Report { observation: " ".into(), ..fit.clone() },
         Report { observation: "o".repeat(257), ..fit.clone() },
@@ -141,20 +150,64 @@ fn a_report_of_the_server_meets_the_old_rules_before_it_is_told() {
         Report { replies: 10, out_of_office: 1, ..fit.clone() },
     ];
     for report in unfit {
-        assert_eq!(report_fits(&report, me), Err(Fault::Unreadable), "{report:?}");
+        assert_eq!(report_fits(&report, me, "example.test", &verified()), Err(Fault::Unreadable), "{report:?}");
     }
     let others = Report { address: format!("{}@example.test", wire::derived_local_part(id("identity-2"))), ..fit.clone() };
-    assert_eq!(report_fits(&others, me), Err(Fault::AddressUnfit), "a report of another identity's mailbox");
-    assert_eq!(observation_key(me, "obs-1"), observation_key(me, "obs-1"));
-    assert_ne!(observation_key(me, "obs-1"), observation_key(id("identity-2"), "obs-1"));
+    assert_eq!(report_fits(&others, me, "example.test", &verified()), Err(Fault::AddressUnfit), "a report of another identity's mailbox");
+    let elsewhere = Report { address: "agent@other.test".into(), ..fit };
+    assert_eq!(report_fits(&elsewhere, me, "example.test", &verified()), Err(Fault::AddressUnfit), "a mailbox outside the server's domain");
+}
+
+/// Old `reputation.rs` 178-184: a report whose evidence is no verified record of the host is refused.
+#[test]
+fn a_report_without_verified_evidence_is_refused() {
+    let told = crate::report::Told { evidence_known: false, ..Default::default() };
+    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told), Err(Fault::NoEvidence));
+}
+
+/// Old `reputation.rs` 210-219: a report older than one already told is refused as stale; one as new is told.
+#[test]
+fn a_report_older_than_one_told_is_refused_as_stale() {
+    let told = |at| crate::report::Told { newest: Some(Moment(at)), ..verified() };
+    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told(10)), Err(Fault::Stale));
+    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told(9)), Ok(true));
+}
+
+/// Old `reputation.rs` 236-240: a report of an erased observation is refused, never told again.
+#[test]
+fn a_report_of_an_erased_observation_is_refused() {
+    let told = crate::report::Told { erased: true, ..verified() };
+    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told), Err(Fault::Erased));
+}
+
+/// Old `reputation.rs` 241-245: an observation told before with other counts is refused as reused; the same report
+/// handed in again tells nothing new.
+#[test]
+fn a_reused_observation_with_other_counts_is_refused_and_the_same_report_tells_nothing_new() {
+    use crate::report::{Report, Told, report_fits};
+    let other_counts = Told { same_key: Some(Report { bounces: 2, ..report() }), ..verified() };
+    assert_eq!(report_fits(&report(), id("identity-1"), "example.test", &other_counts), Err(Fault::Reused));
+    let same = Told { same_key: Some(report()), ..verified() };
+    assert_eq!(report_fits(&report(), id("identity-1"), "example.test", &same), Ok(false));
+}
+
+/// LOW 21 of the reading: two observations of one identity have two keys, one observation of two identities has two
+/// keys, and the same observation handed in twice has one.
+#[test]
+fn an_observation_key_is_one_per_identity_and_observation() {
+    use crate::report::observation_key;
+    let (me, other) = (id("identity-1"), id("identity-2"));
+    assert_ne!(observation_key(me, "obs-1"), observation_key(me, "obs-2"));
+    assert_ne!(observation_key(me, "obs-1"), observation_key(other, "obs-1"));
+    assert_eq!(observation_key(me, "obs-1"), observation_key(me, &String::from("obs-1")));
 }
 
 /// Old `check_domain` and `mailbox`: every condition of the binding refuses on its own.
 #[test]
 fn the_domain_and_the_account_fit_only_as_the_old_driver_required() {
     let domain = |d: Value| wire::domain_fits(&json!({"list": [d]}), "example.test");
-    assert_eq!(domain(json!({"name": "example.test", "isEnabled": true})), Ok(()));
-    for unfit in [json!({"name": "other.test", "isEnabled": true}), json!({"name": "example.test", "isEnabled": false}), json!({"name": "example.test", "isEnabled": true, "catchAllAddress": "x@example.test"}), json!({"name": "example.test", "isEnabled": true, "memberTenantId": "t"})] {
+    assert_eq!(domain(json!({"id": "d1", "name": "example.test", "isEnabled": true})), Ok("d1".into()));
+    for unfit in [json!({"id": "d1", "name": "other.test", "isEnabled": true}), json!({"id": "d1", "name": "example.test", "isEnabled": false}), json!({"id": "d1", "name": "example.test", "isEnabled": true, "catchAllAddress": "x@example.test"}), json!({"id": "d1", "name": "example.test", "isEnabled": true, "memberTenantId": "t"})] {
         assert_eq!(domain(unfit), Err(Fault::DomainUnfit));
     }
     let account = |a: Value| wire::account_fits(&json!({"list": [a]}), "agent", "d1");
@@ -186,6 +239,43 @@ fn the_pace_rows_are_values_in_the_row_form_of_delivery_pace() {
         other => panic!("{other:?}"),
     }).collect();
     assert_eq!(numbers, [("new".into(), 25), ("warming".into(), 100), ("constrained".into(), 50), ("degraded".into(), 10)]);
+}
+
+/// MED 5 of the reading: no place names the permitted domain, so a domain is taken only when the server's own list
+/// holds exactly ONE eligible domain and it is the asked one (old `native_mail.rs` 432-442, `stalwart.rs` 202-209).
+#[test]
+fn a_domain_is_taken_only_when_it_is_the_servers_one_eligible_domain() {
+    let fits = |list: Value| wire::domain_fits(&json!({ "list": list }), "example.test");
+    let mine = json!({"id": "d1", "name": "example.test", "isEnabled": true});
+    let other = json!({"id": "d2", "name": "other.test", "isEnabled": true});
+    let disabled = json!({"id": "d2", "name": "other.test", "isEnabled": false});
+    assert_eq!(fits(json!([mine, disabled])), Ok("d1".into()), "one eligible of two: taken");
+    assert_eq!(fits(json!([mine, other])), Err(Fault::DomainUnfit), "two eligible: the asked one is not the only one");
+    assert_eq!(fits(json!([other])), Err(Fault::DomainUnfit), "the one eligible is another domain");
+    let many: Vec<String> = (0..16).map(|n| format!("d{n}")).collect();
+    assert_eq!(wire::domain_ids(&json!({ "ids": many })), Err(Fault::DomainUnfit), "a full page may hide another eligible domain");
+    assert_eq!(wire::domain_ids(&json!({ "ids": ["d1", "d2"] })), Ok(vec!["d1".to_string(), "d2".to_string()]));
+}
+
+/// MED 19 of the reading: the old bound is the whole reference (512 bytes, old `native_mail.rs` 305-309) and no
+/// control character in a binding (old `stalwart.rs` 87-90); an account id is not capped on its own.
+#[test]
+fn a_reference_is_at_most_512_bytes_with_no_control_character() {
+    let long_id = "a".repeat(300);
+    assert_eq!(wire::one_id(&json!({ "ids": [long_id] })), Ok(Some(long_id.clone())));
+    assert!(crate::body::reference("mail.example.test", &long_id).is_ok());
+    assert_eq!(crate::body::reference("mail.example.test", &"a".repeat(500)), Err(Fault::Unreadable));
+    assert_eq!(crate::body::reference("mail.example.test", "a\n1"), Err(Fault::Unreadable));
+}
+
+/// HIGH 4 of the reading: a mailbox made has no way back today, so `provision` is declared one-way, of the class of
+/// a request that leaves under a kept login (`outbound_send`), never the reversible work a standing Grant does unasked.
+#[test]
+fn provision_is_declared_one_way_and_not_reversible_work() {
+    let d = crate::declaration();
+    let provision = d.verbs.iter().find(|v| v.name == crate::entries::PROVISION).expect("provision");
+    let want = core_pack_api::Access::Write { class: core_pack_api::decls::checkin::classes::OUTBOUND_SEND, undo: core_pack_api::Undo::OneWay };
+    assert_eq!(provision.access, want);
 }
 
 #[test]

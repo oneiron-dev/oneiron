@@ -1,14 +1,13 @@
 //! The body: one entry per operation of `identity.provider`. It keeps no row: every answer is read from the
-//! server in the act, and the make and the close are effects the core journals and sends after the commit.
+//! server in the act, and the make is an effect the core journals and sends after the commit. No close is sent.
 
-use crate::declaration::declaration;
 use crate::forms::{AddressShape, Described, MailboxReference, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
 use crate::wire::{self, Fault};
 use crate::{entries, keys, server_port};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, PortCall, RequestFrame, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, Pin, PortCall, RequestFrame, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -17,7 +16,7 @@ pub struct NativeMail {
 }
 
 pub fn body() -> NativeMail {
-    NativeMail { declaration: declaration() }
+    NativeMail { declaration: crate::declaration() }
 }
 
 /// Why an entry stopped before it had an answer of the port's form: a refusal (the Gate's, G19 today, or this pack's
@@ -46,21 +45,21 @@ fn not_offered(what: &str) -> Refusal {
 }
 
 /// The frame read by the contract's reader for the entry's own declaration; then the port's form of its args.
-fn request_of<T: DeserializeOwned>(entry: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-    let verb = declaration().verbs.into_iter().find(|v| &v.name == entry).ok_or_else(|| Refusal::new(Name::new("identity.no_such_entry"), format!("{entry} is no entry of nativemail")))?;
-    let args = read_input(&verb, &cx.place, input)?.args;
+fn request_of<T: DeserializeOwned>(declared: &Declaration, entry: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+    let verb = declared.verbs.iter().find(|v| &v.name == entry).ok_or_else(|| Refusal::new(Name::new("identity.no_such_entry"), format!("{entry} is no entry of nativemail")))?;
+    let args = read_input(verb, &cx.place, input)?.args;
     postcard::from_bytes(&args).map_err(|_| Refusal::new(Name::new("identity.unreadable"), "the request does not read as the port's form"))
 }
 
-/// The reference handed back at `prove` and `release` names the server of NOW and is this pack's form; an empty one
-/// names nothing. Another server: refused before anything is sent (old `stalwart.rs`: a mailbox outside the
-/// configured instance is refused).
+/// The reference handed back at `prove` names the server of NOW, is this pack's form and within the old bound; an
+/// empty one names nothing. Another server: refused before anything is sent (old `stalwart.rs`: a mailbox outside
+/// the configured instance is refused).
 fn reference_of(server: &str, bytes: &[u8]) -> Result<Option<MailboxReference>, Refusal> {
     if bytes.is_empty() {
         return Ok(None);
     }
     match postcard::from_bytes::<MailboxReference>(bytes) {
-        Ok(kept) if kept.server == server => Ok(Some(kept)),
+        Ok(kept) if kept.server == server && bytes.len() <= wire::REFERENCE_AT_MOST => Ok(Some(kept)),
         _ => Err(other_mailbox("the mailbox was provisioned on another server than `nativemail.server` names now, or its reference is not this pack's")),
     }
 }
@@ -71,6 +70,10 @@ fn other_mailbox(why: &str) -> Refusal {
 
 /// The pack's word for a request that names a mailbox this server did not provision for it.
 pub const OTHER_MAILBOX: Name = Name::new("nativemail.other_mailbox");
+/// The pack's word for a `provision` of a local part that is not the one derived for the identity (`mail-<32 hex>`):
+/// until the make's own answer can be read back (NMAIL-EFFECT-ANSWER, NMAIL-LOOKUP-BODY) such a mailbox could be made
+/// and never proved, so none is made.
+pub const NAME_NOT_DERIVED: Name = Name::new("nativemail.name_not_derived");
 
 fn answer<T: Serialize>(output: &T) -> Answer {
     Answer { output: postcard::to_allocvec(output).expect("a port form is plain data"), ..Answer::default() }
@@ -95,11 +98,10 @@ impl<'a> Session<'a> {
         Ok(wire::method_result(&far, method)?)
     }
 
-    /// The domain is found and checked; its id.
+    /// The server's one eligible domain, which must be the asked one; its id.
     fn domain(&self, domain: &str) -> Result<String, Stop> {
-        let id = wire::one_id(&self.ask(wire::domain_query(domain))?).map_err(|_| Fault::DomainUnfit)?.ok_or(Fault::DomainUnfit)?;
-        wire::domain_fits(&self.ask(wire::domain_get(&id))?, domain)?;
-        Ok(id)
+        let ids = wire::domain_ids(&self.ask(wire::domain_query())?)?;
+        Ok(wire::domain_fits(&self.ask(wire::domain_get(&ids))?, domain)?)
     }
 
     /// The account of this name on the domain, read back and checked; none when the server holds none.
@@ -131,12 +133,16 @@ fn mailbox(platform: &Name, address: &str, identity: core_pack_api::base::finger
 
 /// The inherited no-blind-retry rule (FIX 4747 of the old send, here for the make): the account is looked for first
 /// and made only when the server holds none; the make's answer is not waited on, its outcome is asked through
-/// `prove`. A standing account is adopted ONLY when its name is the one this pack derives for the identity
-/// (`mail-<32 hex>`): a second make of that name meets the server's own account of it, so two acts make one mailbox.
-/// Any other standing account of the name is `address_taken`, never adopted.
-fn provision(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+/// `prove` with the reference handed back with `Unknown` (the server, the account not yet read). Only the local part
+/// this pack derives for the identity (`mail-<32 hex>`) is provisioned: another is refused before anything is read
+/// or journalled (`nativemail.name_not_derived`); the old driver also made a named one (old `stalwart.rs` 272-299).
+fn provision(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let server = server_of(cx).ok_or_else(|| not_offered("provision"))?;
-    let asked: ProvisionRequest = request_of(&entries::PROVISION, cx, input)?;
+    let asked: ProvisionRequest = request_of(declared, &entries::PROVISION, cx, input)?;
+    let derived = wire::derived_local_part(asked.identity);
+    if matches!(wire::mailbox_parts(&asked.address, asked.identity), Ok((name, _)) if name != derived) {
+        return Err(Refusal::new(NAME_NOT_DERIVED, format!("only the mailbox derived for the identity ({derived}) is made: another name could be made and never proved")));
+    }
     // NAMES-GAP[channel-identity]: old `shared_validate.rs` 84-118 (an agent-bound identity, the address its own row's)
     // stands at the offerer: `identity` refuses both before it calls `provision`. Here: the platform and the shape.
     if asked.shape != AddressShape::OwnAddress {
@@ -147,27 +153,35 @@ fn provision(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answ
         let session = Session::open(core, server.clone())?;
         let domain_id = session.domain(&domain)?;
         match session.account(&name, &domain_id)? {
-            Some(account) if name == wire::derived_local_part(asked.identity) => Ok(Provisioned::Held { login: None, reference: reference(&server, account) }),
-            Some(_) => Err(Fault::AddressTaken.into()),
+            Some(account) => Ok(Provisioned::Held { login: None, reference: reference(&server, &account)? }),
             None => {
+                // The binding is known before the make leaves: the server of now; the account is read by `prove`.
+                let kept = reference(&server, "")?;
                 session.effect(server_port::MAKE, wire::account_make(&name, &domain_id))?;
-                Ok(Provisioned::Unknown)
+                Ok(Provisioned::Unknown { reference: kept })
             }
         }
     };
     finish(run(), |fault| Provisioned::Failed { reason: fault.word().into() })
 }
 
-fn reference(server: &str, account: String) -> Vec<u8> {
-    postcard::to_allocvec(&MailboxReference { server: server.into(), account }).expect("a reference is plain data")
+/// The server and the server's id of the account, as bytes: at most 512 and no control character (old
+/// `native_mail.rs` 305-309, the receipt; old `stalwart.rs` 87-90, a configured binding). An empty account: a make
+/// whose outcome is not read yet.
+pub(crate) fn reference(server: &str, account: &str) -> Result<Vec<u8>, Fault> {
+    let bytes = postcard::to_allocvec(&MailboxReference { server: server.into(), account: account.into() }).expect("a reference is plain data");
+    let plain = !server.chars().chain(account.chars()).any(char::is_control);
+    if plain && bytes.len() <= wire::REFERENCE_AT_MOST { Ok(bytes) } else { Err(Fault::Unreadable) }
 }
 
-/// The account read back on the server of now. With a reference: it must be that server and that account. With none
-/// (a make whose outcome was unknown): only the derived mailbox of the identity is proved; another name cannot tell.
-fn prove(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+/// The account read back on the server of now. The reference must name that server (else refused before any read).
+/// With an account in it: it must be that account. With the account empty (a make whose outcome was unknown): only
+/// the derived mailbox of the identity is proved. With NO reference nothing binds the mailbox to a server: never
+/// `Held`, and nothing is read.
+fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let server = server_of(cx).ok_or_else(|| not_offered("prove"))?;
-    let asked: ProveRequest = request_of(&entries::PROVE, cx, input)?;
-    let kept = reference_of(&server, &asked.reference)?;
+    let asked: ProveRequest = request_of(declared, &entries::PROVE, cx, input)?;
+    let Some(kept) = reference_of(&server, &asked.reference)? else { return Ok(answer(&Proved::CannotTell)) };
     let run = || -> Result<Proved, Stop> {
         let (name, domain) = mailbox(&asked.platform, &asked.address, asked.identity)?;
         let session = Session::open(core, server.clone())?;
@@ -175,11 +189,11 @@ fn prove(cx: &ActContext, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, 
         // A query that finds no account is not documented by the server as proof that a make never landed: it
         // is answered as "cannot tell", never as "not held" (the guide, "AN UNKNOWN OUTCOME").
         let held = session.account(&name, &domain_id)?;
-        Ok(match (held, &kept) {
-            (Some(account), Some(kept)) if account == kept.account => Proved::Held { login: None },
-            (Some(_), Some(_)) => return Err(Stop::Refused(other_mailbox("the account of that name on this server is not the one provisioned"))),
-            (Some(_), None) if name == wire::derived_local_part(asked.identity) => Proved::Held { login: None },
-            _ => Proved::CannotTell,
+        Ok(match held {
+            Some(account) if account == kept.account => Proved::Held { login: None },
+            Some(_) if kept.account.is_empty() && name == wire::derived_local_part(asked.identity) => Proved::Held { login: None },
+            Some(_) => return Err(Stop::Refused(other_mailbox("the account of that name on this server is not the one provisioned"))),
+            None => Proved::CannotTell,
         })
     };
     finish(run(), |_| Proved::CannotTell)
@@ -212,8 +226,8 @@ impl CompiledBody for NativeMail {
                 let shapes = server_of(cx).map_or_else(Vec::new, |_| vec![AddressShape::OwnAddress]);
                 Ok(answer(&Described { platform: PLATFORM_EMAIL, shapes, rotates: false, price_minor: None, currency: None }))
             }
-            n if n == &entries::PROVISION => provision(cx, core, input),
-            n if n == &entries::PROVE => prove(cx, core, input),
+            n if n == &entries::PROVISION => provision(&self.declaration, cx, core, input),
+            n if n == &entries::PROVE => prove(&self.declaration, cx, core, input),
             n if n == &entries::RELEASE => release(cx),
             // What the server knows of an address is not read yet (NOTES.md, "not done").
             n if n == &entries::SIGNALS => Err(server_of(cx).map_or_else(|| not_offered("signals"), |_| Refusal::new(port::NOT_OFFERED, "signals: this provider does not read the server's delivery reports yet"))),
@@ -223,10 +237,5 @@ impl CompiledBody for NativeMail {
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
-    }
-
-    /// The make declares no look-up (NMAIL-LOOKUP-BODY): whatever the core hands here, this pack cannot tell.
-    fn read_look_up(&self, _operation: &Name, _answer: &FarAnswer) -> LookUpVerdict {
-        LookUpVerdict::CannotTell
     }
 }

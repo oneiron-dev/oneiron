@@ -2,9 +2,9 @@
 //! (`packs/pack-channel-identity/src/forms.rs`): postcard, fields in the order written there, an enum by the
 //! index of its variant. A test compares one request and one answer of each operation byte for byte.
 // NAMES[channel-identity]: the pack `identity` has not landed on `rebuild`; these are the forms of its names file.
-// NAMES-GAP[channel-identity]: `reference` at the END of `Provisioned::Held`, `ProveRequest` and `ReleaseRequest` is the
-// form the lead ordered into the spine run of `identity` (the provider's own bytes, kept on the address row and handed
-// back; empty: none kept). Not yet on its names page.
+// NAMES-GAP[channel-identity]: `reference` at the END of `Provisioned::Held`, `Provisioned::Unknown`, `ProveRequest` and
+// `ReleaseRequest` is the form the lead ordered into the spine run of `identity` (the provider's own bytes, kept on the
+// address row and handed back; empty: none kept). Not yet on its names page.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -72,7 +72,8 @@ pub struct ProvisionRequest {
 pub enum Provisioned {
     Held { login: Option<Id>, reference: Vec<u8> },
     Leaving,
-    Unknown,
+    /// The make left and its outcome is not read: `reference` binds it to the server it went to (asked at `prove`).
+    Unknown { reference: Vec<u8> },
     Failed { reason: String },
 }
 
@@ -139,7 +140,8 @@ pub struct SignalsSeen {
 }
 
 /// What this pack puts into `reference` at `provision` (old receipt `stalwart:<instance>:<account>`, `stalwart.rs`
-/// `provision`): the server the mailbox was made on and the server's own id of its account. No secret.
+/// `provision`): the server the mailbox was made on and the server's own id of its account (empty with `Unknown`:
+/// not read yet). No secret; at most 512 bytes and no control character.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxReference {
     pub server: String,
