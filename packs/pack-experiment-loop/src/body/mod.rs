@@ -73,9 +73,11 @@ impl Call<'_> {
             _ => 0,
         }
     }
-    /// Who writes, as Memory's moves ask it. The class is told to no reader and decides nothing here.
+    /// Who writes, as Memory's moves ask it: the act's proved writer, as the core tells it. Where it tells none, the
+    /// proved actor's id with the class that claims no person.
     pub fn writer(&self) -> WriteContext {
-        WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Agent }, at: self.cx.at }
+        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Agent });
+        WriteContext { writer, at: self.cx.at }
     }
     /// One call of a filler's entry. The pack's own act names the place of the row it works on.
     pub fn fill<Q: Serialize, T: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, place: Place, request: &Q) -> Result<Step<T>, Refusal> {
