@@ -3,10 +3,11 @@
 //! Reading reactions: the pills of a turn, and what is new on one's own turns. Values in, values out: the body
 //! hands in only the entries its act's view gave.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::forms::{Pill, ReactionEntry, Reactor};
+use crate::reaction_chain::{BoundIds, standing_puts};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -15,31 +16,28 @@ use core_pack_api::rows::store::RowKey;
 /// Old `reaction/read.rs`, `NAMED_REACTORS`.
 pub const NAMED_REACTORS: usize = 2;
 
-/// The most bytes a cursor's text may hold. A ceiling on text the caller chose, set high: no policy. A longer one
-/// is refused as [`BadCursor`] before it is decoded.
-pub const MAX_CURSOR_TEXT_BYTES: usize = 4096;
+/// The most signals one read answers; a larger ask is served in pages of this size, each with the cursor of the
+/// next. A ceiling in code, the old number.
+/// Old `reaction/signal.rs`, `MAX_REACTION_SIGNAL_PAGE`.
+pub const MAX_SIGNAL_PAGE: usize = 1000;
+
+/// The chains of one turn in which a put stands ([`standing_puts`]: the one rule of which put is live), each with
+/// the place of its oldest standing put, in the order of those places.
+fn live_chains<'a>(entries: &'a [ReactionEntry], bound: &BoundIds) -> Vec<(usize, &'a Reactor, &'a str)> {
+    let mut live: Vec<(usize, &Reactor, &str)> =
+        standing_puts(entries, bound).into_iter().filter_map(|((by, mark), puts)| puts.first().map(|&place| (place, by, mark))).collect();
+    live.sort_unstable_by_key(|&(place, _, _)| place);
+    live
+}
 
 /// The pills of one turn from every entry on it (oldest first): the marks that are live, each with the count of
-/// its reactors and whether `me` is one of them. Two entries of one reactor and mark count once; a mark whose
-/// every chain is taken back has no pill. Marks stand in the order of their first live put.
+/// its reactors and whether `me` is one of them. Two puts of one reactor and mark count once; a mark none of whose
+/// puts stands has no pill. Marks stand in the order of their first standing put.
 /// Old `reaction/read.rs`, `pills_in`.
-pub fn pills(entries: &[ReactionEntry], me: &Reactor) -> Vec<Pill> {
-    // Per chain: the place of its first put since its last take-back (`None` while the chain is taken back).
-    let mut first_live_put: BTreeMap<(&Reactor, &str), Option<usize>> = BTreeMap::new();
-    for (place, entry) in entries.iter().enumerate() {
-        let slot = first_live_put.entry((&entry.by, entry.mark.as_str())).or_default();
-        match (entry.put, *slot) {
-            (false, _) => *slot = None,
-            (true, None) => *slot = Some(place),
-            (true, Some(_)) => {}
-        }
-    }
-    let mut live: Vec<(usize, &Reactor, &str)> =
-        first_live_put.into_iter().filter_map(|((by, mark), place)| place.map(|place| (place, by, mark))).collect();
-    live.sort_unstable_by_key(|&(place, _, _)| place);
+pub fn pills(entries: &[ReactionEntry], bound: &BoundIds, me: &Reactor) -> Vec<Pill> {
     let mut pills: Vec<Pill> = Vec::new();
     let mut pill_of_mark: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, by, mark) in live {
+    for (_, by, mark) in live_chains(entries, bound) {
         let at = *pill_of_mark.entry(mark).or_insert_with(|| {
             pills.push(Pill { mark: mark.to_owned(), count: 0, mine: false });
             pills.len() - 1
@@ -49,6 +47,25 @@ pub fn pills(entries: &[ReactionEntry], me: &Reactor) -> Vec<Pill> {
         pill.mine |= by == me;
     }
     pills
+}
+
+/// The reactors a line of `mark` NAMES: the first [`NAMED_REACTORS`] of the mark's live reactors (in the pill's
+/// order) that `nameable` admits. A reactor it does not admit is counted in the line's total and falls into its
+/// `+N`, never named; `nameable` is asked only until the line is full. EVERY reactor answered is a SOURCE of the
+/// read: the line's name is read from that reactor's own row, and the body names that row as read, so the line
+/// goes with the row (FIX 1435).
+/// Old `reaction/read.rs`, `grouped_lines_in`.
+pub fn named_reactors<'a>(entries: &'a [ReactionEntry], bound: &BoundIds, mark: &str, mut nameable: impl FnMut(&Reactor) -> bool) -> Vec<&'a Reactor> {
+    let mut named = Vec::with_capacity(NAMED_REACTORS);
+    for (_, by, _) in live_chains(entries, bound).into_iter().filter(|&(_, _, of)| of == mark) {
+        if named.len() == NAMED_REACTORS {
+            break;
+        }
+        if nameable(by) {
+            named.push(by);
+        }
+    }
+    named
 }
 
 /// One line for a reader: the mark, its count, the first names and how many more (`mark x8 (Anna, Ben, +6)` with
@@ -75,68 +92,108 @@ pub struct Signal {
     /// When the entry was written here.
     pub recorded_at: Moment,
     pub taken_back: bool,
-    /// The key of the entry's row: it orders two signals of one moment.
-    pub entry: RowKey,
+    /// The id of the entry: it orders two signals of one moment.
+    pub entry: Id,
 }
 
-/// Why a cursor is refused.
+/// A signal as the body read it, with the three facts the old read checked before it built one. Each is read
+/// through the view of the act: none is a word of the input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub signal: Signal,
+    /// The turn was IMPORTED: it names who its source says spoke, never a turn the reader wrote here (FIX 15412).
+    pub turn_is_imported: bool,
+    /// The reactor may read the entry: the audience rule of the write, read again.
+    pub reactor_reads_it: bool,
+    /// The reader may read the entry.
+    pub reader_reads_it: bool,
+}
+
+/// Why a read of the feed is refused before the feed is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BadCursor;
-
-/// The place of a signal in the feed: its moment, the key of its entry's row, then a put before its take-back.
-/// Every entry is a row of one table (`channels.reaction`), so its key's bytes order it.
-fn feed_place(signal: &Signal) -> (u64, &[u8], u8) {
-    (signal.recorded_at.0, &signal.entry.key, u8::from(signal.taken_back))
+pub enum PageFault {
+    /// The text is no signal cursor (FIX 1435).
+    BadCursor,
+    /// A page of no signal was asked for.
+    NoLimit,
 }
 
-/// The cursor of a signal: its moment, its entry and whether it is a take-back, as text.
-/// Old `reaction/signal.rs`, `ReactionSignal::key` and `cursor_hex`.
+/// One bounded page. `next` is the exclusive cursor of its last signal, given only when more signals stand after
+/// it; it tells apart several signals recorded in one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignalPage {
+    pub signals: Vec<Signal>,
+    pub next: Option<String>,
+}
+
+/// The bytes of one stored id (`Id::to_stored`).
+const STORED_ID_BYTES: usize = 33;
+
+/// The bytes of a cursor: eight of the moment, the entry's stored id, one of the flag. ONE fixed shape.
+/// Old `reaction/signal.rs`, `CURSOR_BYTES` (25: the old id held 16 bytes).
+pub const CURSOR_BYTES: usize = 8 + STORED_ID_BYTES + 1;
+
+/// The place of a signal in the feed: its moment, its entry's id, then a put before its take-back.
+/// Old `reaction/signal.rs`, `ReactionSignal::key`.
+fn feed_place(signal: &Signal) -> [u8; CURSOR_BYTES] {
+    let mut place = [0u8; CURSOR_BYTES];
+    place[..8].copy_from_slice(&signal.recorded_at.0.to_be_bytes());
+    place[8..CURSOR_BYTES - 1].copy_from_slice(&signal.entry.to_stored());
+    place[CURSOR_BYTES - 1] = u8::from(signal.taken_back);
+    place
+}
+
+/// The cursor of a signal: its place in the feed, as text.
+/// Old `reaction/signal.rs`, `cursor_hex`.
 pub fn cursor_of(signal: &Signal) -> String {
-    let (moment, entry, taken_back) = feed_place(signal);
-    let mut text = hex::encode(&moment.to_be_bytes());
-    hex::encode_into(entry, &mut text);
-    hex::encode_into(&[taken_back], &mut text);
-    text
+    hex::encode(&feed_place(signal))
 }
 
-/// The feed place a cursor names: hex of either case, eight bytes of moment, the entry's key, one byte of flag.
+/// The feed place a cursor names. A signal cursor is hex (of either case) of EXACTLY [`CURSOR_BYTES`] bytes whose
+/// entry reads as a stored id and whose last byte is 0 or 1: any other text is refused, before it is decoded when
+/// its length is wrong.
 /// Old `reaction/signal.rs`, `parse_cursor` (FIX 1435: a text that is no signal cursor is refused).
-fn place_of_cursor(cursor: &str) -> Result<(u64, Vec<u8>, u8), BadCursor> {
-    if cursor.len() > MAX_CURSOR_TEXT_BYTES {
-        return Err(BadCursor);
+fn place_of_cursor(cursor: &str) -> Result<[u8; CURSOR_BYTES], PageFault> {
+    if cursor.len() != 2 * CURSOR_BYTES {
+        return Err(PageFault::BadCursor);
     }
-    let bytes = hex::decode_vec_any_case(cursor).ok_or(BadCursor)?;
-    if bytes.len() < 9 {
-        return Err(BadCursor);
+    let place: [u8; CURSOR_BYTES] = hex::decode_vec_any_case(cursor).and_then(|bytes| bytes.try_into().ok()).ok_or(PageFault::BadCursor)?;
+    if Id::from_stored(&place[8..CURSOR_BYTES - 1]).is_none() || place[CURSOR_BYTES - 1] > 1 {
+        return Err(PageFault::BadCursor);
     }
-    let (moment, rest) = bytes.split_at(8);
-    let (entry, flag) = rest.split_at(rest.len() - 1);
-    let moment = u64::from_be_bytes(moment.try_into().map_err(|_| BadCursor)?);
-    Ok((moment, entry.to_vec(), flag[0]))
+    Ok(place)
 }
 
-/// What is new for `me`: the signals strictly after `after`, in feed order (by moment, then by entry, a put
-/// before its take-back), never one `me` made, with the cursor of the last one given. (The old FIX 15412 also
-/// guards an imported message, which names who its source says spoke and is not the reader's own turn: that is the
-/// rule of whoever picks the reader's own turns, the body that hands the signals in.) A cursor that
-/// is no signal cursor is refused (FIX 1435). The caller hands in only signals of turns the reader may read, so
-/// a cursor never names a signal the reader was not shown.
-/// Old `reaction/signal.rs`, `ReactionSignalPaging::checked`, `page` and `page_reaction_signals`.
-pub fn signals_after(signals: Vec<Signal>, me: &Reactor, after: Option<&str>) -> Result<(Vec<Signal>, Option<String>), BadCursor> {
-    // The cursor is checked before the feed is read (old `ReactionSignalPaging::checked`).
+/// What is new for `me`: at most `limit` signals (and at most [`MAX_SIGNAL_PAGE`]) strictly after `after`, in feed
+/// order (by moment, then by entry, a put before its take-back), with the cursor of the page's last signal when
+/// more stand after it. A limit of 0 and a cursor that is no signal cursor are refused before the feed is read
+/// (FIX 1435). Never told (FIX 15412 and the old read's admissions): a reaction `me` made; one on an IMPORTED
+/// turn; one its reactor may not read; one the reader may not read.
+/// Old `reaction/signal.rs`, `ReactionSignalPaging::checked`, `page`, `each_reaction_signal_since`.
+// WAITS[CHAN-R3]: no read verb answers the feed yet; the body that will hands in each candidate with its facts.
+pub fn signals_after(candidates: Vec<Candidate>, me: &Reactor, after: Option<&str>, limit: usize) -> Result<SignalPage, PageFault> {
+    if limit == 0 {
+        return Err(PageFault::NoLimit);
+    }
+    let limit = limit.min(MAX_SIGNAL_PAGE);
     let after = after.map(place_of_cursor).transpose()?;
-    let mut signals: Vec<Signal> = signals
-        .into_iter()
-        .filter(|signal| &signal.by != me)
-        .filter(|signal| {
-            after.as_ref().is_none_or(|(moment, entry, flag)| {
-                feed_place(signal).cmp(&(*moment, entry.as_slice(), *flag)) == Ordering::Greater
-            })
-        })
-        .collect();
-    signals.sort_by(|a, b| feed_place(a).cmp(&feed_place(b)));
-    let next = signals.last().map(cursor_of);
-    Ok((signals, next))
+    // The first `limit + 1` places after the cursor are kept, never the whole feed (old `page`).
+    let mut kept: BTreeMap<[u8; CURSOR_BYTES], Signal> = BTreeMap::new();
+    for candidate in candidates {
+        let told = !candidate.turn_is_imported && candidate.reactor_reads_it && candidate.reader_reads_it && &candidate.signal.by != me;
+        let place = feed_place(&candidate.signal);
+        if !told || after.is_some_and(|cursor| place <= cursor) {
+            continue;
+        }
+        kept.insert(place, candidate.signal);
+        if kept.len() > limit + 1 {
+            kept.pop_last();
+        }
+    }
+    let mut signals: Vec<Signal> = kept.into_values().collect();
+    let next = (signals.len() > limit).then(|| cursor_of(&signals[limit - 1]));
+    signals.truncate(limit);
+    Ok(SignalPage { signals, next })
 }
 
 #[cfg(test)]
@@ -160,15 +217,28 @@ mod tests {
         }
     }
 
-    fn signal(by: &str, at: u64, entry: &[u8], taken_back: bool) -> Signal {
+    fn none() -> BoundIds {
+        BoundIds::new()
+    }
+
+    fn signal(by: &str, at: u64, entry: u8, taken_back: bool) -> Signal {
         Signal {
             turn: RowKey::new(Name::new("notes.note"), b"turn-1".to_vec()),
             by: reactor(by),
             mark: "👍".to_owned(),
             recorded_at: Moment(at),
             taken_back,
-            entry: RowKey::new(Name::new("channels.reaction"), entry.to_vec()),
+            entry: Id::of(crate::purposes::THREAD_KEY, &[&[entry]]),
         }
+    }
+
+    /// A candidate every admission of which holds.
+    fn told(signal: Signal) -> Candidate {
+        Candidate { signal, turn_is_imported: false, reactor_reads_it: true, reader_reads_it: true }
+    }
+
+    fn feed_of(signals: &[Signal]) -> Vec<Candidate> {
+        signals.iter().cloned().map(told).collect()
     }
 
     /// Two entries of one reactor and mark count once, a taken-back chain has no pill, a put after a take-back
@@ -187,70 +257,135 @@ mod tests {
             entry("d", "❤", false),
         ];
         assert_eq!(
-            pills(&entries, &reactor("b")),
+            pills(&entries, &none(), &reactor("b")),
             vec![
                 Pill { mark: "🎉".to_owned(), count: 2, mine: true },
                 Pill { mark: "👍".to_owned(), count: 2, mine: true },
             ]
         );
-        assert_eq!(pills(&[], &reactor("b")), Vec::new());
+        assert_eq!(pills(&[], &none(), &reactor("b")), Vec::new());
+    }
+
+    /// The pills read which put stands by the chain's one rule: a platform's removal of ONE of two peer puts of a
+    /// reactor leaves the reactor's pill, and the removal of the other takes it.
+    #[test]
+    fn a_pill_stands_while_one_put_of_its_reactor_stands() {
+        let removal = |id: &str| ReactionEntry { origin: Some(id.to_owned()), ..entry("a", "👍", false) };
+        let mut entries = vec![entry("a", "👍", true), entry("a", "👍", true), removal("s2")];
+        let bound = BoundIds::from([(0, "s1".to_owned()), (1, "s2".to_owned())]);
+        assert_eq!(pills(&entries, &bound, &reactor("a")), vec![Pill { mark: "👍".to_owned(), count: 1, mine: true }]);
+        entries.push(removal("s1"));
+        assert_eq!(pills(&entries, &bound, &reactor("a")), Vec::new());
     }
 
     /// The old line: the mark, `×`, the count, at most two names, and the rest as `+N`.
     #[test]
     fn a_line_names_two_reactors_and_counts_the_rest() {
-        let names = ["Anna".to_owned(), "Ben".to_owned(), "Cleo".to_owned()];
-        assert_eq!(reaction_line("👍", 8, &names), "👍×8 (Anna, Ben, +6)");
-        assert_eq!(reaction_line("👍", 2, &names[..2]), "👍×2 (Anna, Ben)");
+        let names = ["First".to_owned(), "Second".to_owned(), "Third".to_owned()];
+        assert_eq!(reaction_line("👍", 8, &names), "👍×8 (First, Second, +6)");
+        assert_eq!(reaction_line("👍", 2, &names[..2]), "👍×2 (First, Second)");
         assert_eq!(reaction_line("👍", 3, &[]), "👍×3 (+3)", "a reactor the reader may not be told is only counted");
-        assert_eq!(reaction_line("👍", 1, &names[..1]), "👍×1 (Anna)");
+        assert_eq!(reaction_line("👍", 1, &names[..1]), "👍×1 (First)");
     }
 
-    /// FIX 1435: a cursor that is no signal cursor is refused, before any signal is read; a cursor of either
-    /// case is read; the text is bounded before it is decoded.
+    /// FIX 1435 and the old ruling on withheld names: a line names only reactors the reader may be told, the first
+    /// two of them in the pill's order; each one named is answered so that its row is a source of the read; a
+    /// reactor who is not nameable is never answered; nobody is asked once the line is full.
+    #[test]
+    fn fix_1435_a_line_names_only_nameable_reactors_and_each_is_a_source_of_the_read() {
+        let entries = [entry("a", "👍", true), entry("b", "👍", true), entry("c", "🎉", true), entry("d", "👍", true), entry("e", "👍", true), entry("b", "👍", false)];
+        let mut asked = Vec::new();
+        let named = named_reactors(&entries, &none(), "👍", |by| {
+            asked.push(by.clone());
+            by != &reactor("a")
+        });
+        assert_eq!(named, vec![&reactor("d"), &reactor("e")], "a is withheld, b took the mark back, c put another mark");
+        assert_eq!(asked, vec![reactor("a"), reactor("d"), reactor("e")]);
+        let mut asks = 0;
+        assert_eq!(named_reactors(&entries, &none(), "👍", |_| { asks += 1; true }).len(), NAMED_REACTORS);
+        assert_eq!(asks, NAMED_REACTORS, "the line was full: the third reactor's row is not read");
+    }
+
+    /// FIX 1435: a cursor is ONE fixed shape (the moment, the entry's id, a flag of 0 or 1); any other text is
+    /// refused before a signal is read: a shorter or longer one, one that is no hex, one whose flag is no boolean,
+    /// one whose entry is no stored id. A cursor of either case is read. A page of no signal is refused.
     #[test]
     fn fix_1435_a_cursor_that_is_no_signal_cursor_is_refused() {
         let me = reactor("me");
-        for bad in ["", "zz", "0", "00000000000000", &"0".repeat(MAX_CURSOR_TEXT_BYTES + 2)] {
-            assert_eq!(signals_after(vec![signal("a", 1, b"e", false)], &me, Some(bad)), Err(BadCursor), "{bad:?}");
+        let feed = || feed_of(&[signal("a", 7, 1, true)]);
+        let good = cursor_of(&signal("a", 7, 1, false));
+        assert_eq!(good.len(), 2 * CURSOR_BYTES);
+        let no_flag = &good[..good.len() - 2];
+        let (flag_of_two, longer, no_hex) = (format!("{no_flag}02"), format!("{good}00"), format!("{no_flag}zz"));
+        let no_id = format!("{}{}", &good[..16], "f".repeat(good.len() - 16 - 2) + "00");
+        for bad in ["", "zz", "0", "00000000000000", "000000000000000000", no_flag, &flag_of_two, &longer, &no_hex, &no_id] {
+            assert_eq!(signals_after(feed(), &me, Some(bad), 10), Err(PageFault::BadCursor), "{bad:?}");
         }
-        let cursor = cursor_of(&signal("a", 7, b"\xab", false)).to_uppercase();
-        assert_eq!(signals_after(vec![signal("a", 7, b"\xab", true)], &me, Some(&cursor)).map(|page| page.0.len()), Ok(1));
+        assert_eq!(signals_after(feed(), &me, Some(&good.to_uppercase()), 10).map(|page| page.signals.len()), Ok(1));
+        assert_eq!(signals_after(feed(), &me, None, 0), Err(PageFault::NoLimit));
     }
 
-    /// FIX 15412: the reader's own reactions never come back to them as news.
+    /// Old `page`: a read answers at most its limit, in feed order, with a cursor only while more stand after it;
+    /// reading on from that cursor gives the rest, nothing twice.
     #[test]
-    fn fix_15412_a_reader_is_never_told_of_a_reaction_of_their_own() {
+    fn a_page_holds_at_most_its_limit_and_names_a_cursor_only_while_more_stand() {
         let me = reactor("me");
-        let (page, next) = signals_after(vec![signal("me", 5, b"e1", false), signal("a", 6, b"e2", false)], &me, None).unwrap();
-        assert_eq!(page.iter().map(|s| s.by.clone()).collect::<Vec<_>>(), vec![reactor("a")]);
-        assert_eq!(next, Some(cursor_of(&page[0])));
-        assert_eq!(signals_after(vec![signal("me", 5, b"e1", false)], &me, None), Ok((Vec::new(), None)));
+        let feed = [signal("a", 3, 1, false), signal("a", 1, 2, false), signal("a", 2, 3, false)];
+        let first = signals_after(feed_of(&feed), &me, None, 2).unwrap();
+        assert_eq!(first.signals, vec![feed[1].clone(), feed[2].clone()]);
+        assert_eq!(first.next, Some(cursor_of(&feed[2])));
+        let rest = signals_after(feed_of(&feed), &me, first.next.as_deref(), 2).unwrap();
+        assert_eq!(rest, SignalPage { signals: vec![feed[0].clone()], next: None });
+        assert_eq!(signals_after(feed_of(&feed), &me, None, usize::MAX).unwrap().next, None, "a limit over the ceiling is served as the ceiling");
+    }
+
+    /// FIX 15412: the reader is never told of a reaction of their own, of one on an IMPORTED turn (it names who
+    /// its source says spoke, not a turn the reader wrote here), of one its reactor may not read, or of one the
+    /// reader may not read.
+    #[test]
+    fn fix_15412_a_reader_is_told_only_of_admitted_reactions_of_others_on_turns_written_here() {
+        let me = reactor("me");
+        let shown = told(signal("a", 6, 2, false));
+        let feed = vec![
+            told(signal("me", 5, 1, false)),
+            shown.clone(),
+            Candidate { turn_is_imported: true, ..told(signal("a", 7, 3, false)) },
+            Candidate { reactor_reads_it: false, ..told(signal("a", 8, 4, false)) },
+            Candidate { reader_reads_it: false, ..told(signal("a", 9, 5, false)) },
+        ];
+        assert_eq!(signals_after(feed, &me, None, 10), Ok(SignalPage { signals: vec![shown.signal], next: None }));
     }
 
     proptest! {
         /// Any feed, given in any order and read from any of its own cursors, gives exactly the signals after that
-        /// cursor, in feed order (moment, entry, a put before its take-back), and reading on from the last cursor
-        /// gives nothing new: no signal is skipped or repeated across moments that tie.
+        /// cursor, in feed order (moment, entry, a put before its take-back), and paging through it with any limit
+        /// gives every signal once: no signal is skipped or repeated across moments that tie.
         #[test]
         fn a_feed_read_from_its_own_cursor_skips_and_repeats_nothing(
-            raw in proptest::collection::vec((0u64..4, proptest::collection::vec(any::<u8>(), 0..3), any::<bool>()), 0..16),
+            raw in proptest::collection::btree_set((0u64..4, 0u8..4, any::<bool>()), 0..16),
             cut in any::<prop::sample::Index>(),
+            limit in 1usize..5,
         ) {
             let me = reactor("me");
-            let feed: Vec<Signal> = raw.iter().map(|(at, key, back)| signal("a", *at, key, *back)).collect();
-            let (all, last) = signals_after(feed.clone(), &me, None).unwrap();
-            prop_assert!(all.windows(2).all(|w| feed_place(&w[0]) <= feed_place(&w[1])));
-            prop_assert_eq!(all.len(), feed.len());
-            if let Some(last) = last {
-                prop_assert_eq!(signals_after(feed.clone(), &me, Some(&last)).unwrap(), (Vec::new(), None));
+            let feed: Vec<Signal> = raw.iter().rev().map(|(at, key, back)| signal("a", *at, *key, *back)).collect();
+            let all = signals_after(feed_of(&feed), &me, None, MAX_SIGNAL_PAGE).unwrap();
+            prop_assert!(all.signals.windows(2).all(|w| feed_place(&w[0]) < feed_place(&w[1])));
+            prop_assert_eq!((all.signals.len(), &all.next), (feed.len(), &None));
+            let (mut paged, mut cursor) = (Vec::new(), None::<String>);
+            loop {
+                let page = signals_after(feed_of(&feed), &me, cursor.as_deref(), limit).unwrap();
+                prop_assert!(page.signals.len() <= limit);
+                paged.extend(page.signals);
+                match page.next {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
             }
-            if !all.is_empty() {
-                let from = cut.index(all.len());
-                let cursor = cursor_of(&all[from]);
-                let (rest, _) = signals_after(feed.clone(), &me, Some(&cursor)).unwrap();
-                let expected: Vec<Signal> = all.iter().filter(|s| feed_place(s) > feed_place(&all[from])).cloned().collect();
-                prop_assert_eq!(rest, expected);
+            prop_assert_eq!(&paged, &all.signals);
+            if !all.signals.is_empty() {
+                let from = cut.index(all.signals.len());
+                let rest = signals_after(feed_of(&feed), &me, Some(&cursor_of(&all.signals[from])), MAX_SIGNAL_PAGE).unwrap();
+                prop_assert_eq!(rest.signals, all.signals[from + 1..].to_vec());
             }
         }
     }
