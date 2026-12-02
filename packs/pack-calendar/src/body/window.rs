@@ -152,8 +152,11 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
 /// `calendar.titles`: the occurrences of a window, each with its event's title and its times; no description, no
 /// attendee, no link. The same walk and the same pages as `calendar.occurrences`.
 pub(crate) fn titles_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
-    let (zone, found, next, titles, said) = walked(call, &query)?;
+    let (zone, found, next, rows, said) = walked(call, &query)?;
     let civil = civil_of(&found, &said);
+    // The title of each event that has an occurrence on the page: one pass over the page, one over the events.
+    let on_page: BTreeSet<EntityId> = found.iter().map(|(_, event, _, _)| *event).collect();
+    let titles: std::collections::BTreeMap<EntityId, String> = rows.into_iter().filter(|(event, _)| on_page.contains(&event.id)).map(|(event, _)| (event.id, event.body.label)).collect();
     let items = found.into_iter().map(|(start, event, end, all_day)| Ok(TitleSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day, title: titles.get(&event).cloned().unwrap_or_default() })).collect::<Result<Vec<_>, Refusal>>()?;
     done(&Titles { zone: query.zone.clone(), items, next, civil }, Batch::new())
 }
@@ -169,9 +172,10 @@ fn civil_of(found: &[Found], said: &CivilSaid) -> Vec<CivilSeen> {
 type CivilSaid = std::collections::BTreeMap<(EntityId, u64), CalendarCivilSpan>;
 
 /// One page of the occurrences of a window, in order of start and then of event, with the cursor of the next page,
-/// the title of each event that has one on the page, and the civil time of each occurrence that is in civil time.
+/// the events the walk read (the titles read takes their names from them), and the civil time of each occurrence
+/// that is in civil time.
 #[allow(clippy::type_complexity)]
-fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q>, Vec<Found>, Option<Vec<u8>>, std::collections::BTreeMap<EntityId, String>, CivilSaid), Refusal> {
+fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q>, Vec<Found>, Option<Vec<u8>>, Vec<(EventState, CalendarEventRow)>, CivilSaid), Refusal> {
     let zone = AnswerZone::new(&query.zone)?;
     let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let rows = rows(call);
@@ -218,8 +222,7 @@ fn walked<'q>(call: &Call, query: &'q OccurrencesQuery) -> Result<(AnswerZone<'q
     }
     found.sort_unstable();
     found.dedup();
-    let titles = rows.iter().filter(|(event, _)| found.iter().any(|(_, id, _, _)| *id == event.id)).map(|(event, _)| (event.id, event.body.label.clone())).collect();
-    Ok((zone, found, next, titles, said))
+    Ok((zone, found, next, rows, said))
 }
 
 /// The event as each revision of it that waits for the review would set it. An absence that waits says no time: it
