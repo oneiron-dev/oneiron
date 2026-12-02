@@ -77,6 +77,10 @@ pub struct Guest {
     pub receipt_of_another_act: bool,
     /// A read of a held image is answered with bytes that are no answer at all: the picture cannot be read.
     pub images_break: bool,
+    /// The page's rows are answered in two pages, the first with this many rows.
+    pub page_rows: Option<usize>,
+    /// The second page of rows is of another capture than the first (the page changed between the two reads).
+    pub second_page_of_another_capture: bool,
     /// How many of its answers carried the cookie it keeps.
     pub cookie_carried: usize,
 }
@@ -117,7 +121,7 @@ impl Guest {
             mail,
             message,
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, cookie_carried: 0 }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, page_rows: None, second_page_of_another_capture: false, cookie_carried: 0 }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
@@ -134,6 +138,24 @@ impl Guest {
         answer["set_cookie"] = Value::from(COOKIE);
         self.cookie_carried += 1;
         answer
+    }
+
+    /// The answer to `observe`: the whole page, or one of its two pages. Both pages of one capture carry the same
+    /// `seq` (the old contract repeated the capture's identity on every page).
+    fn observed(&mut self, cursor: Option<String>) -> Value {
+        let Some(first) = self.page_rows else { return self.observation(None) };
+        let capture = self.seq + 1;
+        let mut page = self.observation(None);
+        match cursor {
+            None => (page["rows"], page["next"]) = (Value::from(self.rows[..first].to_vec()), Value::from("the-second-page")),
+            Some(_) => {
+                page["rows"] = Value::from(self.rows[first..].to_vec());
+                if !self.second_page_of_another_capture {
+                    (self.seq, page["seq"]) = (capture - 1, Value::from(capture - 1));
+                }
+            }
+        }
+        page
     }
 
     fn name_of(&self, target: &str) -> Option<String> {
@@ -232,7 +254,7 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
     };
     let body = |seen: &Seen| serde_json::from_slice::<Value>(&seen.body).unwrap_or(Value::Null);
     vec![
-        Route::new("GET", "/observe", with(guest, |guest, _| Answer::new(200, guest.observation(None).to_string()))),
+        Route::new("GET", "/observe", with(guest, |guest, seen| Answer::new(200, guest.observed(asked(&seen.path, "cursor")).to_string()))),
         Route::new("POST", "/act", with(guest, move |guest, seen| guest.effect(&serde_json::from_slice::<Value>(&seen.body).unwrap_or(Value::Null), false))),
         Route::new("POST", "/press", { let guest = guest.clone(); move |seen: &Seen| guest.lock().expect("the guest").effect(&body(seen), true) }),
         // The driver's history: the receipt of the act the client names, or "no receipt of that act".

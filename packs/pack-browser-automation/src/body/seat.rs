@@ -123,6 +123,12 @@ pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: 
 pub(super) fn show_ask(view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let unreadable = || Refusal::new(words::INPUT_UNREADABLE, "the piece of work does not read as an ask to show");
     let show: AskToShow = postcard::from_bytes(&WorkTry::read(input)?.bytes).map_err(|_| unreadable())?;
+    // The ask is shown only while it stands (the old ask was closed for every owner once it was answered): a seat
+    // that was taken, handed back or ended since, or asked again at another moment, is shown to nobody for this ask.
+    let stands = view.get(&seat_key(show.seat)).and_then(|row| row.read_in_form::<SeatRow>().ok()).is_some_and(|seat| seat.holder == SeatHolder::Awaited && seat.asked_at == Some(show.asked_at));
+    if !stands {
+        return Ok(Answer::default());
+    }
     // A reason that is gone (its run was erased) is shown to nobody.
     let Some(reason) = core.memory().read_row(view, &record_key(RecordId(show.reason))).and_then(|row| row.read::<RecordBody>()) else { return Ok(Answer::default()) };
     let event = Id::of(purposes::TAKEOVER_ASK, &[&show.seat.to_stored(), &show.asked_at.0.to_be_bytes()]);

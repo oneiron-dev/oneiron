@@ -75,7 +75,7 @@ fn observe_once(core: &dyn CoreCalls, seat: Id, full: bool, cursor: Option<Strin
     read_json(&read_driver(core, ports::DRIVER_OBSERVE, PATH_OBSERVE, query)?)
 }
 
-/// The whole page as it is now: every page of rows.
+/// The whole page as it is now: every page of rows, all of one capture.
 fn look(core: &dyn CoreCalls, seat: Id) -> Result<Observation, Refusal> {
     let mut whole = observe_once(core, seat, true, None)?;
     let mut pages = 1;
@@ -85,6 +85,11 @@ fn look(core: &dyn CoreCalls, seat: Id) -> Result<Observation, Refusal> {
             return Err(too_large("the page's rows"));
         }
         let mut more = observe_once(core, seat, true, Some(cursor))?;
+        // Every page is of ONE capture (the old pages repeated the capture's scope and sequence for this): rows
+        // stitched from two captures are no evidence for an act.
+        if (more.seq, &more.scope, &more.url, more.generation) != (whole.seq, &whole.scope, &whole.url, whole.generation) {
+            return Err(Refusal::new(words::DRIVER_FAILED, "the pages of the page's rows are not of one capture: the page changed while it was read; observe again"));
+        }
         whole.rows.append(&mut more.rows);
         whole.next = more.next;
     }
