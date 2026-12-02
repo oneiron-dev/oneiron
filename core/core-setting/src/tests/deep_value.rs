@@ -139,3 +139,33 @@ fn an_act_that_saw_two_acts_in_conflict_gives_the_last_value_both_descend_from_a
     let agreed = (SlotRead::Value(text("agreed")), SlotStanding::Pending);
     assert_eq!(reads, (agreed.clone(), agreed));
 }
+
+/// The levels of the ladder below whose sides are read first through other heads. Few, since the fold of a ladder is
+/// slow (see `STEPS`), and so on a stack smaller still: with a frame for each level the read of 24 levels ended the
+/// process on it, and the read of 2 did not (60 levels fit in 64 KiB, and took half a minute to fold).
+const LEVELS: usize = 24;
+const STACK_OF_THE_LADDER: usize = 16 * 1024;
+
+/// The door: any signer whose acts count in full on a key with no order, and every machine that reads the slot. The
+/// promise: the read of a slot uses no stack for each level of a ladder of conflicts, also where the two acts in
+/// conflict of every level were read first through heads of their own (a proposal that saw one of them alone, read
+/// before the ladder's top since its id sorts first): the step back from each conflict then asks for the acts behind
+/// acts that are worked out already.
+#[test]
+fn a_ladder_of_conflicts_whose_sides_other_heads_read_first_is_read_on_a_small_stack() {
+    let keys = table();
+    let mut part = SettingPart::new();
+    fold(&mut part, &act("proposal 0", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("agreed"), vec![])]), &owner_proofs(), &keys).unwrap();
+    let top = id(&format!("proposal {LEVELS}"));
+    for n in 1..=LEVELS {
+        step(&mut part, &keys, n);
+        for side in ["left", "right"] {
+            // A name whose id sorts before the top's: the heads are read in the order of their ids.
+            let name = (0..).map(|draw| format!("saw {side} {n} alone, draw {draw}")).find(|name| id(name) < top).expect("a draw sorts first");
+            let saw_one = vec![id(&format!("{side} {n}"))];
+            fold(&mut part, &act(&name, vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("proposed"), saw_one)]), &unproved(), &keys).expect("the act is held");
+        }
+    }
+    let read = on_a_stack_of(STACK_OF_THE_LADDER, move || part.read(&vault_slot(&MODEL), &keys, &SlotRead::NoRow).unwrap());
+    assert_eq!(read, (SlotRead::Value(text("agreed")), SlotStanding::Conflict), "the last value every head descends from");
+}

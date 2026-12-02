@@ -29,8 +29,18 @@ impl Vault {
     /// them the role of a member reaching that place and NO power by name: what a member may do with a pack is
     /// what the pack's own preset for the role says. With `None` they hold no Grant.
     pub fn let_in(&mut self, label: &str, member_at: Option<Place>) -> LetIn {
+        self.let_in_of_kind(PersonKind::Human, label, member_at)
+    }
+
+    /// [`Vault::let_in`] for an AGENT of the vault: invited as one, so People's part holds it as an agent and what
+    /// it writes is written as a model's output.
+    pub fn let_in_agent(&mut self, label: &str, member_at: Option<Place>) -> LetIn {
+        self.let_in_of_kind(PersonKind::Agent, label, member_at)
+    }
+
+    fn let_in_of_kind(&mut self, kind: PersonKind, label: &str, member_at: Option<Place>) -> LetIn {
         let place = core_vault::log::log_place();
-        let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false }, place);
+        let invited: Invited = self.owner(people_verbs::INVITE, &InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false }, place);
         done(self.owner_answer(people_verbs::ACCEPT, &InvitationArgs { invitation: invited.invitation }, place), &people_verbs::ACCEPT);
         let vault = self.host().gate().open_report().expect("the vault reports how it stands").vault;
         let (key, public, possession) = {

@@ -1,0 +1,25 @@
+[package]
+name = "pack-agent-health"
+description = "Checks of agents' work and honesty: signs of poor work on a try become cards; sealed tries are audited by someone else."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+pack-tasks = { path = "../pack-tasks" }
+pack-agent-definitions = { path = "../pack-agent-definitions" }
+proptest = { workspace = true }
+

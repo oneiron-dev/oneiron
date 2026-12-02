@@ -66,7 +66,7 @@ impl Vault {
         Handed { signs_people_in: Some(machine("here")), ..self.with_power() }
     }
     /// An act of `machine`'s key made for `actor`, written after `parents`.
-    fn act_for(&mut self, machine: &KeyHandle, actor: PersonId, parents: Vec<core_vault::ActId>) -> SignedAct {
+    pub(super) fn act_for(&mut self, machine: &KeyHandle, actor: PersonId, parents: Vec<core_vault::ActId>) -> SignedAct {
         self.w.actor = Some(actor);
         let act = self.w.sign_after(machine, ActDraft::of(Name::new("grant.give"), &1u8), parents, 30);
         self.w.actor = None;

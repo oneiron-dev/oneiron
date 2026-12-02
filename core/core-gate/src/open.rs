@@ -635,7 +635,8 @@ fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option
     root.or_else(|| folded.machine.record(&core_machine::MachineId(machine)).and_then(|r| held(r.key)))
 }
 
-/// What Setting asks of every later open (the default rows of keys new in this build) and what
+/// What Setting asks of every later open (the default rows of keys new in this build, and its rows as the fold gives
+/// them under this build's keys: `core_setting::projection_at_open`) and what
 /// Schedule asks (the jobs in force armed, a job armed already left as it is), in one commit when
 /// it writes anything. A copy that joins later holds no vault yet and is left as it is.
 fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
@@ -653,6 +654,10 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         Err(r) if r.word == core_setting::words::ACCEPTED_LIST_LOST => Batch::new(),
         Err(r) => return Err(r),
     };
+    // Setting's rows as the fold gives them under this build's keys, in the same commit as the defaults of the keys
+    // new in it: a signed value of a key the build learned gets its row; a stored row no signed act backs stays
+    // where its removal would loosen, and is removed with its entry in the list of changes where it would not.
+    batch = batch.and(core_setting::projection_at_open(&view, &gate.folded.setting, keys, gate.folded.rooted));
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, keys, &jobs)?;
     let home = arms_as_home(gate);

@@ -14,6 +14,21 @@ pub fn all() -> Vec<CoreVerb> {
     v
 }
 
+/// The ruling ERASE-WAIT: the entry of an erase in the vault's activity, for the batch of the act that erases, so
+/// both land in one commit or neither does. Every verb of the class `checkin.class.erase` joins it (memory.erase,
+/// secret.erase, vault.erase). It sits at the vault's log place, where the vault's Owners read it, whatever place
+/// the erased row had; it is keyed by the act. `erased` is the person the act erases, if any: their id is written
+/// nowhere in it. It reaches Check-in's table of entries and nothing else.
+pub(crate) fn erase_entry(
+    cx: &core_pack_api::ActContext,
+    verb: core_base::register::Name,
+    what: core_checkin::Erased,
+    erased: Option<core_people::PersonId>,
+) -> core_rows::store::Batch {
+    let entry = core_checkin::EraseEntry { by: cx.actor, verb, at: cx.at, what };
+    core_checkin::record_erase(&entry, cx.act, erased, core_vault::log::log_place())
+}
+
 /// What THIS call of a core verb reaches beyond the effects its verb declares for every call (card
 /// T15): a guarded effect bound to the change and not to the verb. The Gate's door asks it once per
 /// act, with the view its judgement read, and hands the answer to `core_checkin::undeclared_guarded`
