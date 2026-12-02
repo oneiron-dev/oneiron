@@ -1452,7 +1452,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
     // Need G4: the work the body enqueues, and for a try's entry the end of its try, both in this act's commit.
-    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.next, &under, times).map(|batch| armed.and(batch)) {
+    let armed = match work::batch_of(gate, &read, f, judged, &out.work, &out.next, &under, times, &mut notes).map(|batch| armed.and(batch)) {
         Ok(batch) => batch,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };

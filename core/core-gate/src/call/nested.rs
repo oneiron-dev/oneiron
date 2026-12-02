@@ -389,6 +389,12 @@ impl CoreCalls for GateCalls<'_> {
         &self.header.memory
     }
 
+    // Need G4: Run's own word for failed work of the CALLING pack that an enqueue would not ask again here.
+    fn work_not_asked_again(&self, kind: &Name, key: &[u8]) -> Option<Name> {
+        let gate = self.gate.try_borrow().ok()?;
+        let here = core_run::Here { machine: core_machine::MachineId(gate.machine), copy: gate.copy, now: self.times.authority };
+        core_run::pack_work_not_asked_again(&gate.store.snapshot(), &here, core_run::pack_work_id(&self.pack, kind, key))
+    }
     // Need G80: the calling pack's own key at a row of its own kind, read through the act's own view and snapshot.
     fn setting_at_row(&self, key: &Name, kind: &Name, row: &RowKey, person: Option<core_base::fingerprint::Id>) -> Result<core_decls::setting::Value, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
