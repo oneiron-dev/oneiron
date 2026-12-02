@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const HOST: &str = "api.linear.app";
 pub const PATH: &str = "/graphql";
 
-pub const PAGE_QUERY: &str = "query OneironLinearChanges($team: ID!, $before: String, $last: Int!) { issues(filter: { team: { id: { eq: $team } } }, orderBy: updatedAt, last: $last, before: $before) { nodes { id identifier updatedAt title description priority team { id } state { id } assignee { id } } pageInfo { hasPreviousPage startCursor } } }";
+pub const PAGE_QUERY: &str = "query OneironLinearChanges($team: ID!, $since: DateTimeOrDuration!, $before: String, $last: Int!) { issues(filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since } }, orderBy: updatedAt, last: $last, before: $before) { nodes { id identifier updatedAt title description priority team { id } state { id } assignee { id } } pageInfo { hasPreviousPage startCursor } } }";
 pub const CREATE: &str = "mutation OneironCreateIssue($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier updatedAt title description priority team { id } state { id } assignee { id } } } }";
 
 /// The table of outside requests (D10). One path carries a query (a read) and a mutation (a send); the core cannot
@@ -32,8 +32,15 @@ fn post(query: &str, variables: Value) -> RequestFrame {
 }
 
 /// One page of the team's issues by `updatedAt`, read backwards from `before` (old `changes_since`).
-pub fn page(team: &str, before: Option<&str>, last: u32) -> RequestFrame {
-    post(PAGE_QUERY, json!({ "team": team, "before": before, "last": last }))
+/// One page of the issues updated at or after `since_ms` (the start of time for a first sweep).
+pub fn page(team: &str, since_ms: u64, before: Option<&str>, last: u32) -> RequestFrame {
+    post(PAGE_QUERY, json!({ "team": team, "since": moment(since_ms), "before": before, "last": last }))
+}
+
+/// A moment in milliseconds as Linear reads a `DateTime`: RFC 3339 in UTC, to the millisecond.
+pub fn moment(ms: u64) -> String {
+    let at = chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap_or(i64::MAX)).unwrap_or_default();
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// The mapping of the task's status and assignee to Linear's ids, from the keys `linear.status_map` and

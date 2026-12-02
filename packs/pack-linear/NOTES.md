@@ -43,7 +43,7 @@ REWRITE the requests to Linear | `oneiron-linear/src/source.rs`, `egress.rs`, `w
 REWRITE the owner's title edit, as cases | `task_verb/mirror_edit.rs` (191) | `edit_mapping` of `body.rs`
 
 Where each shape is read from (for the tests that will run against a stand-in): the page query (`last`/`before`,
-`orderBy: updatedAt`, the nodes reversed to oldest first, `hasPreviousPage` and `startCursor`), the issue fields and
+`orderBy: updatedAt`, the team's filter with `updatedAt: { gte }` added for the checkpoint, the nodes reversed to oldest first, `hasPreviousPage` and `startCursor`), the issue fields and
 the page's `pageInfo` from old `oneiron-linear/src/source.rs` lines 18 and 205 to 237, exactly (SCHEMA under NOT
 DONE); `Issue.priority` is read as a whole `Float`; the create mutation, `IssueCreateInput.id`, `teamId` and `IssuePayload.success`/`issue` from
 `egress.rs`, as the stand-in of `tests/linear/send.rs` answers them (the team's default state, no assignee, priority 0);
@@ -88,12 +88,18 @@ documentation as the builder knows it (not read from a page in this build: a sec
   brief's integer seconds is not a form the scheduler reads, `core-schedule` trigger.rs).
 - A clash holds two hashes, never a value. The task's side of a field is read from `tasks.get`, so no word of a task
   is kept in a row of this pack.
-- THE PULL keeps the old wire's paging exactly (old `oneiron-linear/src/source.rs` 18 and 205 to 237: `last`/`before`,
-  each page's nodes reversed to oldest first, `hasPreviousPage` and `startCursor`), and keeps the cursor at the terminal
-  page as old `task_verb/linear_store.rs` 371 to 416 kept it. A connection that obeys the Relay rule for a backward page
-  is read whole and in order across two pages, and the next sweep sees an issue updated since
-  (`wire_shapes::two_backward_pages_read_every_issue_oldest_first_and_the_next_sweep_sees_a_newer_issue`). Each change
-  is applied by a nested `linear.apply` AT THE PLACE OF ITS LINK.
+- THE PULL keeps the old wire's paging INSIDE ONE SWEEP (old `oneiron-linear/src/source.rs` 18 and 205 to 237:
+  `last`/`before`, each page's nodes reversed to oldest first, `hasPreviousPage` and `startCursor`). No cursor is kept
+  across sweeps: a provider's opaque cursor need not hold the sort value, and the issue it names moves when it is
+  updated. A finished sweep stores a checkpoint, the moment and the id of the newest update it read, and the next sweep
+  asks only the issues with `updatedAt` at or after that moment (`updatedAt: { gte }`, as old `linear_sync/engine.rs`
+  `inbound_already_seen` judged by the update moment); the update the checkpoint names exactly is not applied again,
+  another issue at the same moment is. Proved against a connection that obeys the Relay rule: two pages read every
+  issue once, oldest first; the checkpoint's own issue updated, the issue a kept cursor would name updated, and a
+  newer issue are all read by the next sweep, and a sweep with nothing new reads nothing
+  (`wire_shapes::a_sweep_reads_every_issue_once_and_the_next_reads_every_update_since_its_checkpoint`). Each change
+  is applied by a nested `linear.apply` AT THE PLACE OF ITS LINK. The filter's type (`DateTimeOrDuration`) is
+  written as the builder knows Linear's schema, not read from a schema file (SCHEMA).
 - OWED WITHOUT AN ASK: while the pack sends only a create, a change of a task whose link holds its issue is marked
   owed in the link's row and enqueues no work; a work enqueued before the create ends when it finds the issue made.
   No ask of the Owner for an update that could never leave (`linear.no_atomic_compare`).
@@ -137,11 +143,11 @@ Linear's page cursor) and `linear.account` (a login handle) hold no content of p
   are called on; two joined copies can bind two tasks to one issue before they exchange, or journal two pushes of one
   link. The owed push runs as work, which the core runs on one machine. No test pairs a second machine yet.
 - A team change between two firings of the pull (A, then B, then A) keeps A's cursor: nothing acts at a Setting's
-  change but a job's arming (SETTING-CHANGE-AT). The pull does not separate a page cursor in progress from the last
-  sweep's checkpoint (the old store did not either).
+  change but a job's arming (SETTING-CHANGE-AT).
 - SCHEMA: Linear's own `schema.graphql` was not at hand (no host but loopback). The paging is the old wire's. If the
   schema says a `last`/`before` page comes oldest first, the `.rev()` of `Mapping::read_page` goes and the order check
-  stays; if it names `endCursor` as the next `before`, the continuation reads it instead of `startCursor`.
+  stays; if it names `endCursor` as the next `before`, the continuation reads it instead of `startCursor`; if the
+  filter on `updatedAt` takes another type than `DateTimeOrDuration`, the query's variable says it.
 - The hearing of the task kinds as a fallback for a missed fill; the module for `tool-connectors`.
 - Sentence 7's second half at run time (no Grant or charge changed); the host on the outside effect's receipt
   (sentence 1).

@@ -170,11 +170,52 @@ pub struct EventRow {
     pub content: Option<Id>,
 }
 
-/// `linear.cursor`: where the pull stands, for one team: a pull under another team starts again.
+/// `linear.cursor`: where the pull stands, for one team: a pull under another team starts again. A sweep reads the
+/// issues updated at or after the checkpoint of the last finished sweep, page by page (the page's cursor is kept
+/// inside ONE sweep only: a provider's opaque cursor need not hold the sort value, and an issue it names moves when
+/// it is updated). Old `linear_sync/engine.rs` judged what is behind by the update moment (`inbound_already_seen`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorRow {
     pub team: String,
+    /// The next page's cursor inside the running sweep; `None` between sweeps.
     pub cursor: Option<String>,
+    /// The newest update the last finished sweep read: the next sweep reads from its moment on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Checkpoint>,
+    /// The newest update the running sweep has read so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<Checkpoint>,
+}
+
+/// One update of one issue: its moment (Linear's `updatedAt`, in milliseconds) and the issue's id.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub updated_at_ms: u64,
+    pub issue_id: String,
+}
+
+impl Checkpoint {
+    pub fn of(change: &IssueChange) -> Checkpoint {
+        Checkpoint { updated_at_ms: change.updated_at_ms, issue_id: change.issue.issue_id.clone() }
+    }
+}
+
+impl CursorRow {
+    /// The state after one page: inside the sweep, the next page's cursor and the newest update read so far; at the
+    /// sweep's last page, no cursor, and the newest update read is the next sweep's checkpoint.
+    pub fn after_page(&self, changes: &[IssueChange], next: Option<String>) -> CursorRow {
+        let newest = changes.iter().map(Checkpoint::of).chain(self.newest.clone()).max();
+        match next {
+            Some(cursor) => CursorRow { team: self.team.clone(), cursor: Some(cursor), since: self.since.clone(), newest },
+            None => CursorRow { team: self.team.clone(), cursor: None, since: newest.or_else(|| self.since.clone()), newest: None },
+        }
+    }
+
+    /// The update the checkpoint names exactly was read by the last sweep. Another issue at the same moment is not
+    /// (two updates may share a moment: old `inbound_already_seen` compares strictly).
+    pub fn read_already(&self, change: &IssueChange) -> bool {
+        self.since.as_ref() == Some(&Checkpoint::of(change))
+    }
 }
 
 /// `linear.issue`: the task that links one issue; `None` once that link was unbound (the row stays: a plain delete

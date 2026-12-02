@@ -687,10 +687,12 @@ impl LinearBody {
         }
         let key = RowKey::new(kinds::CURSOR, CURSOR_KEY);
         let stored: CursorRow = view.get(&key).and_then(|row| row.read_in_form().ok()).unwrap_or_default();
-        // A cursor of another team is not carried over: the pull starts again (the key changed).
-        let before = if stored.team == mapping.team { stored.cursor.clone() } else { None };
+        // A cursor and a checkpoint of another team are not carried over: the pull starts again (the key changed).
+        let stored = if stored.team == mapping.team { stored } else { CursorRow { team: mapping.team.clone(), ..CursorRow::default() } };
+        let before = stored.cursor.clone();
+        let since_ms = stored.since.as_ref().map_or(0, |since| since.updated_at_ms);
         let last = self.int(cx, &keys::PAGE_SIZE).clamp(1, crate::defaults::PAGE_SIZE_MOST) as u32;
-        let frame = self.with_login(view, wire::page(&mapping.team, before.as_deref(), last))?;
+        let frame = self.with_login(view, wire::page(&mapping.team, since_ms, before.as_deref(), last))?;
         let answer = wire::far_answer(&core.call_port(&PortCall::new(ports::API, ports::QUERY), &frame.encode(), None).answered()?)?;
         let body = match wire::read_answer(&answer) {
             // A full rate window leaves the page to a later pass and moves nothing.
@@ -698,7 +700,8 @@ impl LinearBody {
             other => other?,
         };
         let (changes, next) = mapping.read_page(&body, last, before.as_deref())?;
-        for change in changes {
+        let after = stored.after_page(&changes, next);
+        for change in changes.into_iter().filter(|change| !stored.read_already(change)) {
             // The change's link, by the issue's key; the apply is called AT the place of the link (the guide's page
             // 15 of the core: a job at the vault's level names the place of a row its view gave it), so it reads
             // and writes there and `tasks` answers there. A change no link names is ignored with no call.
@@ -720,7 +723,7 @@ impl LinearBody {
                 ApplyHow::NoopEcho => pulled.echoes += 1,
             }
         }
-        let cursor = Draft::in_form(key.clone(), kinds::CURSOR, cx.place, &CursorRow { team: mapping.team, cursor: next.or(before) }).map_err(|_| unreadable_row(&key))?;
+        let cursor = Draft::in_form(key.clone(), kinds::CURSOR, cx.place, &after).map_err(|_| unreadable_row(&key))?;
         done(&pulled, Batch::new().put(cursor))
     }
 }

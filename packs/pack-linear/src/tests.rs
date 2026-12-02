@@ -278,9 +278,11 @@ mod wire_shapes {
     /// `oneiron-linear/src/source.rs`, the comment over its page query), paged by the Relay rule for a backward page:
     /// `last: n, before: c` answers the n edges just before `c` in the connection's order (its end with no `before`),
     /// in that order, the edge closest to the cursor LAST; `hasPreviousPage` says edges stand before the first one,
-    /// whose cursor is `startCursor`, the next `before`. A cursor names its issue.
-    fn relay_page(issues: &[(&str, &str)], before: Option<&str>, last: usize) -> Value {
-        let mut ordered = issues.to_vec();
+    /// whose cursor is `startCursor`, the next `before`. A cursor names its issue. The filter `updatedAt: { gte }`
+    /// keeps the issues updated at or after `since_ms`.
+    fn relay_page(issues: &[(&str, &str)], since_ms: u64, before: Option<&str>, last: usize) -> Value {
+        let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).expect("a moment").timestamp_millis() as u64;
+        let mut ordered: Vec<(&str, &str)> = issues.iter().copied().filter(|(_, updated)| at(updated) >= since_ms).collect();
         ordered.sort_by(|a, b| b.1.cmp(a.1));
         let end = before.map_or(ordered.len(), |c| ordered.iter().position(|(id, _)| format!("cursor-{id}") == c).expect("a cursor of this connection"));
         let edges = &ordered[end.saturating_sub(last)..end];
@@ -288,33 +290,50 @@ mod wire_shapes {
         page(edges.iter().map(|(id, at)| node(id, at, id)).collect(), end > last, &cursor)
     }
 
-    /// The reading's HIGH 5, as the lead ruled it: the pull keeps the old wire's paging (`last`/`before`, the next
-    /// `before` is `startCursor` while `hasPreviousPage`, each page's nodes reversed to oldest first). Against a
-    /// connection that obeys the Relay rule, two pages read every issue once, oldest first across the pages; and the
-    /// next sweep, started from the cursor the pull keeps at the terminal page (`next.or(before)`, as old
-    /// `task_verb/linear_store.rs` kept it), reads an issue updated since.
+    /// Sweeps of the pull as the body runs them, page by page from the stored state to the sweep's end: the ids
+    /// applied, in order, and the state stored after the sweep.
+    fn sweep(m: &Mapping, issues: &[(&str, &str)], stored: &crate::forms::CursorRow) -> (Vec<String>, crate::forms::CursorRow) {
+        let (mut state, mut read) = (stored.clone(), Vec::new());
+        loop {
+            let since_ms = state.since.as_ref().map_or(0, |since| since.updated_at_ms);
+            let (changes, next) = m.read_page(&relay_page(issues, since_ms, state.cursor.as_deref(), 2), 2, state.cursor.as_deref()).expect("a page");
+            read.extend(changes.iter().filter(|c| !state.read_already(c)).map(|c| c.issue.issue_id.clone()));
+            let end = next.is_none();
+            state = state.after_page(&changes, next);
+            if end {
+                return (read, state);
+            }
+        }
+    }
+
+    /// The reading's HIGH 5, as the lead ruled it: the pull keeps the old wire's paging inside one sweep (`last`/
+    /// `before`, the next `before` is `startCursor` while `hasPreviousPage`, each page's nodes reversed to oldest
+    /// first): against a connection that obeys the Relay rule, two pages read every issue once, oldest first.
+    /// The second mend's MED (the finished sweep's checkpoint): the next sweep reads from the moment of the newest
+    /// update read (old `linear_sync/engine.rs`, `inbound_already_seen`: the update moment decides what is behind),
+    /// never from a cursor kept across sweeps. The checkpoint's own issue updated between two sweeps, the issue a
+    /// kept cursor would have named updated too, and a newer issue: the next sweep reads all three, and a sweep with
+    /// nothing new reads nothing.
     #[test]
-    fn two_backward_pages_read_every_issue_oldest_first_and_the_next_sweep_sees_a_newer_issue() {
+    fn a_sweep_reads_every_issue_once_and_the_next_reads_every_update_since_its_checkpoint() {
         let m = mapping();
-        let mut issues = vec![("i1", "2026-01-01T00:00:00Z"), ("i2", "2026-01-02T00:00:00Z"), ("i3", "2026-01-03T00:00:00Z")];
-        let (first, next) = m.read_page(&relay_page(&issues, None, 2), 2, None).expect("the first page");
-        assert_eq!(next.as_deref(), Some("cursor-i2"), "the next before is the first edge's cursor");
-        let (second, end) = m.read_page(&relay_page(&issues, next.as_deref(), 2), 2, next.as_deref()).expect("the second page");
-        assert_eq!(end, None, "the terminal page");
-        let ids: Vec<String> = first.iter().chain(&second).map(|c| c.issue.issue_id.clone()).collect();
-        assert_eq!(ids, ["i1", "i2", "i3"], "every issue once, oldest first across the pages");
-        let checkpoint = end.or(next);
-        issues.push(("i4", "2026-01-04T00:00:00Z"));
-        let (again, _) = m.read_page(&relay_page(&issues, checkpoint.as_deref(), 2), 2, checkpoint.as_deref()).expect("the next sweep");
-        assert!(again.iter().any(|c| c.issue.issue_id == "i4"), "the next sweep sees the issue updated since: {again:?}");
+        let issues = vec![("i1", "2026-01-01T00:00:00Z"), ("i2", "2026-01-02T00:00:00Z"), ("i3", "2026-01-03T00:00:00Z")];
+        let (first, after_first) = sweep(&m, &issues, &crate::forms::CursorRow::default());
+        assert_eq!(first, ["i1", "i2", "i3"], "every issue once, oldest first across the pages");
+        let updated = vec![("i1", "2026-01-01T00:00:00Z"), ("i2", "2026-01-05T00:00:00Z"), ("i3", "2026-01-06T00:00:00Z"), ("i4", "2026-01-04T00:00:00Z")];
+        let (second, after_second) = sweep(&m, &updated, &after_first);
+        assert_eq!(second, ["i4", "i2", "i3"], "the newer issue and both updated issues, the checkpoint's own among them");
+        assert_eq!((after_first.cursor.as_deref(), after_first.since.as_ref().map(|c| c.issue_id.as_str())), (None, Some("i3")), "no cursor kept; the checkpoint is the newest update");
+        let (third, _) = sweep(&m, &updated, &after_second);
+        assert_eq!(third, Vec::<String>::new(), "nothing new: nothing read again");
     }
 
     #[test]
     fn the_page_request_is_the_old_query_with_its_variables() {
-        let frame = wire::page("team-1", Some("c1"), 50);
+        let frame = wire::page("team-1", 1_796_256_000_000, Some("c1"), 50);
         assert_eq!((frame.host.as_str(), frame.method.as_str(), frame.path.as_str()), ("api.linear.app", "POST", "/graphql"));
         let body: Value = serde_json::from_slice(&frame.body).expect("JSON");
-        assert_eq!(body, json!({ "query": wire::PAGE_QUERY, "variables": { "team": "team-1", "before": "c1", "last": 50 } }));
+        assert_eq!(body, json!({ "query": wire::PAGE_QUERY, "variables": { "team": "team-1", "since": "2026-12-03T00:00:00.000Z", "before": "c1", "last": 50 } }));
         assert!(frame.login.is_none() && frame.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
     }
 
