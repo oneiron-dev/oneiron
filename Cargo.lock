@@ -2431,6 +2431,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-definitions"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-budget-presets"
+version = "0.0.1"
+dependencies = [
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-store",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-clipboard"
 version = "0.0.1"
 dependencies = [
@@ -2449,6 +2478,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-code-verification"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-commitments"
 version = "0.0.1"
 dependencies = [
@@ -2457,6 +2502,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",
@@ -2513,6 +2559,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-critic-review"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-delivery-policy"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "pack-mail",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-egress-policy"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-mail",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-entity-resolution"
 version = "0.0.1"
 dependencies = [
@@ -2555,6 +2656,25 @@ dependencies = [
  "core-vault",
  "jsonschema",
  "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-lens-adoption"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "pack-lens",
  "postcard",
  "proofs-host",
  "proptest",
@@ -2684,6 +2804,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-persona"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-context-board",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-saved-query"
 version = "0.0.1"
 dependencies = [
@@ -2709,6 +2845,19 @@ dependencies = [
  "core-schedule",
  "core-vault",
  "proofs-host",
+]
+
+[[package]]
+name = "pack-seat-endpoint"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "pack-model-routing",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "serde",
 ]
 
 [[package]]
@@ -2818,11 +2967,14 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-context-board",
+ "pack-lens",
  "pack-notes",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

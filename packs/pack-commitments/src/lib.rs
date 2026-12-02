@@ -135,11 +135,14 @@ pub mod words {
     pub const CALENDAR_RULE_NOT_BUILT: Name = Name::new("commitments.calendar_rule_not_built");
     /// The task a link or a make names is no task the caller is shown (`tasks.get` does not answer it).
     pub const NOT_A_TASK: Name = Name::new("commitments.not_a_task");
+    /// A link, or a make that names a task, by a caller who is neither the one who owes the promise nor the one it
+    /// is owed to: the task whose result keeps a promise is named by one of the two.
+    pub const NOT_A_PARTY: Name = Name::new("commitments.not_a_party");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("commitments.no_such_entry");
 
     pub const ALL: &[Name] =
-        &[NO_EVIDENCE, TEXT_TOO_LONG, REFERENCE_TOO_LONG, INPUT_UNREADABLE, NO_SUCH_PROMISE, NOT_OPEN, CALENDAR_RULE_NOT_BUILT, NOT_A_TASK, NO_SUCH_ENTRY];
+        &[NO_EVIDENCE, TEXT_TOO_LONG, REFERENCE_TOO_LONG, INPUT_UNREADABLE, NO_SUCH_PROMISE, NOT_OPEN, CALENDAR_RULE_NOT_BUILT, NOT_A_TASK, NOT_A_PARTY, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
