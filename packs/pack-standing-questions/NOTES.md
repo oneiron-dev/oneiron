@@ -3,11 +3,13 @@
 - `cargo check -p pack-standing-questions` after a one-line edit: 0.34 to 0.38 s; `cargo test -p pack-standing-questions`:
   1.96 to 2.59 s (56 tests: 47 in `src/`, 9 through the base host in ONE binary `tests/standq/`). Measured with
   `tools/crate_seconds.sh`, three runs on the builders' machine while other builds ran.
-- Lines of Rust: 3,203 in the crate (`tools/crate_seconds.sh`). Added by this build, tests apart: 1,298 (`forms.rs`
-  316, `lib.rs` 167, `declaration.rs` 124, `body/` 691); tests 405 (`src/tests.rs` 199, `tests/standq/` 206). The pure
+- Lines of Rust: 3,264 in the crate (`tools/check_budget.py`). Added by this build, tests apart: 1,315 (`forms.rs`
+  316, `lib.rs` 167, `declaration.rs` 126, `body/` 706); tests 449 (`src/tests.rs` 199, `tests/standq/` 250). The pure
   modules (`criteria`, `outcome_binding`, `outcome_label`, `question_definition`, `read_frontier`, `refresh_plan`,
   `unit_context`; 1,489 lines with their tests) are the pre-port's (`PORTED.md`); this build changed one of them: the
   binding's weight is a whole number of thousandths and its source an untagged enum, so both encode with postcard.
+  The pieces built stand for 8,400 old lines (the PORT and REWRITE rows of the table below that are DONE or PART);
+  2,464 old lines are dropped.
 - The design: the pack design "standing-questions"; the brief's sections 2, 3, 6 and 9.
 
 ## The gate (the brief, section 6), sentence by sentence
