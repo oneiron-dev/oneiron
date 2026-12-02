@@ -441,13 +441,26 @@ pub struct Binding {
 /// The body of a thread's `channels.binding` row: the destination and THE CONTACTS OF THAT DESTINATION. The
 /// contacts belong to the binding, not to the thread: a bind to another destination names that destination's
 /// contacts in the same act and they replace the old ones; an unbind takes them with the row. The row sits in the
-/// pack's own table under the thread's stored id (`<id>/binding`): a bind writes it, a bind again writes it again
-/// in place, an unbind deletes it, and the thread's erase takes it.
+/// pack's own table under the thread's stored id (`<id>/binding`) as the `Bound` state of [`BindingState`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingRow {
     pub to: Binding,
     /// The addresses at the platform of the people in the conversation, sorted, each once.
     pub contacts: Vec<String>,
+}
+
+/// What a thread's `channels.binding` row holds: a bind writes `Bound`, a bind again writes it again in place, AN
+/// UNBIND WRITES `Unbound` IN PLACE, and the thread's erase takes the row in either state. An unbind is a state
+/// and not a delete because a row written again travels between the machines of a vault, and a row a body
+/// deletes comes back from the other machine at the next exchange: a binding that came back would send to a
+/// conversation the Owner had unbound. `Unbound` holds its moment and nothing of the destination or its contacts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BindingState {
+    Bound(BindingRow),
+    Unbound {
+        /// When the thread was unbound.
+        at: Moment,
+    },
 }
 
 /// The input of `channels.thread.bind`. With no `thread`: a new thread is made at the place of the call and bound

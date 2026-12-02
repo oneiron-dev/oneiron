@@ -255,13 +255,15 @@ fn a_member_of_one_room_reads_no_thread_and_no_delivery_of_the_thread_in_the_sib
     }
 }
 
-/// TODAY, on two machines (the second reading's line on the unbind). An unbind is a plain delete of the binding
-/// row, and a body's plain delete does not travel between machines yet: the second machine's copy of the binding
-/// row comes back to the first with the next exchange, the thread reads as bound again and a send into it leaves.
-/// THIS IS NOT THE PROMISE. When the core's delete travels this test is turned round: after the exchange the send
-/// is refused with `channels.not_bound` on both machines and nothing reaches the platform.
+/// On two machines an unbind holds (the second reading's line on the unbind). An unbind WRITES THE BINDING ROW
+/// AGAIN, in the state unbound with its moment, and a row written again travels between machines. (A row a body
+/// deletes does not travel yet: the second machine's copy of the binding came back with its contacts at the next
+/// exchange, and a send left to a conversation the Owner had unbound.) After the exchange the row stands on both
+/// machines and holds neither the conversation's id nor a contact's address; a send on the machine that keeps the
+/// Owner's key is refused with `channels.not_bound` and nothing reached a platform. A later bind writes over the
+/// state as a bind does, and its send goes to the new destination.
 #[test]
-fn today_on_two_machines_an_unbound_threads_binding_comes_back_from_the_other_machine_and_a_send_leaves() {
+fn on_two_machines_an_unbound_thread_stays_unbound_after_the_exchange_and_a_send_is_refused() {
     use core_gate::types::CallId;
     let mut first = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
     let (turn, thread) = (a_turn(&mut first, home()), a_thread(&mut first, "platform-a", "chat-42", home()));
@@ -272,6 +274,35 @@ fn today_on_two_machines_an_unbound_threads_binding_comes_back_from_the_other_ma
     let send = |vault: &mut Vault, call: &[u8]| vault.host().call_with_this_machines_key(CallId::of(&[call]), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()).encode(), home()).expect("this machine keeps the Owner's key");
     assert_eq!(refused(send(&mut first, b"while it is unbound")).word, pack_channels::words::NOT_BOUND, "unbound on the machine that unbound it");
     first.exchange_with(&mut second);
-    done(send(&mut first, b"after the exchange"), &verbs::SEND);
-    assert_eq!(reached(&mut first), (1, 0), "today: the binding came back from the other machine and the send left");
+    assert_eq!(refused(send(&mut first, b"after the exchange")).word, pack_channels::words::NOT_BOUND, "still unbound after the exchange: nothing came back");
+    for (machine, which) in [(&mut first, "first"), (&mut second, "second")] {
+        assert_eq!(binding_row(machine), (1, false), "on the {which} machine the row stands, unbound, with no id of the conversation and no address");
+    }
+    first.reopen();
+    bind_again(&mut first, &thread, Some(("platform-b", "chat-77")));
+    done(send(&mut first, b"bound again"), &verbs::SEND);
+    assert_eq!(reached(&mut first), (0, 1), "nothing reached a platform while the thread was unbound; a later bind writes over the state and its send goes to the new destination");
+}
+
+/// The rows of the table of bindings, and whether one of them holds the test conversation's id or the contact's
+/// address.
+fn binding_row(vault: &mut Vault) -> (usize, bool) {
+    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::TABLE_BINDING).count();
+    let holds = |vault: &mut Vault, bytes: &[u8]| vault.tables_holding(bytes).iter().any(|table| table.starts_with("channels.binding"));
+    (rows, holds(vault, b"chat-42") || holds(vault, CONTACT.as_bytes()))
+}
+
+/// An erase of a thread that was unbound takes the row of its state too, with the pack's body switched off: the
+/// state is the thread's binding row, and that kind goes with its thread.
+#[test]
+fn an_erase_of_an_unbound_thread_takes_the_row_of_its_unbound_state() {
+    let mut vault = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
+    let thread = a_thread(&mut vault, "platform-a", "chat-42", home());
+    bind_again(&mut vault, &thread, None);
+    assert_eq!(binding_row(&mut vault), (1, false), "unbound: the row stands and holds nothing of the destination");
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase_confirmed(&thread, home());
+    vault.ticks_and_refusals(8);
+    assert_eq!(binding_row(&mut vault), (0, false), "the row of the state went with its thread");
 }
