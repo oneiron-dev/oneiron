@@ -2672,10 +2672,9 @@ dependencies = [
  "core-gate",
  "core-pack",
  "core-pack-api",
+ "core-schedule",
  "core-vault",
- "postcard",
  "proofs-host",
- "serde",
 ]
 
 [[package]]

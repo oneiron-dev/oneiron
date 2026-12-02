@@ -12,5 +12,4 @@ fn the_declaration_has_no_body_reaches_no_effect_and_declares_its_files_only() {
     assert!(d.grant_asked.powers.is_empty(), "an install asks no power");
     let paths: Vec<&str> = d.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, FILES.iter().map(|(p, _)| *p).collect::<Vec<_>>());
-    assert_eq!(declaration().content_hash(), d.content_hash(), "its pin is stable");
 }

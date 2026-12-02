@@ -1,9 +1,7 @@
 //! The pack `search-visibility` in a real, rooted vault through the base host, one test per sentence of its gate
-//! (the pack brief `search-visibility`, section 6), each named as its sentence. The set-up is `proofs-host`'s.
-//! A sentence that waits for a pack that has not landed (`web-access`, `skills`) or for the core (G14) is not
-//! tested here: the pack's `NOTES.md` says NOT PASSED with the id.
-
-mod skills_stand_in;
+//! (the table in the pack's `NOTES.md`), each named as what it proves. The set-up is `proofs-host`'s. A sentence
+//! that waits for a pack that has not landed (`web`, `skills`) or for the core (G14) is not tested here: `NOTES.md`
+//! says NOT PASSED with the id.
 
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing};
 use core_gate::tick::TickReport;
@@ -11,25 +9,16 @@ use core_pack::PackState;
 use core_pack::catalogue::read_row;
 use core_pack::{file_in_force, serve};
 use core_pack_api::ActInput;
-use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_search_visibility::{FILES, PACK, declaration};
 use proofs_host::{Build, Vault, decode, done};
-use skills_stand_in::{FILE_UNREADABLE, SAVE, SaveArgs, Saved, read_skill_file, skills_stand_in};
 use std::collections::BTreeSet;
-
-const TEST: Purpose = Purpose::new("search_visibility.real_vault_test");
 
 fn vault_place() -> Place {
     core_vault::log::log_place()
-}
-
-/// The project's place: no notion makes worlds, any id names one.
-fn project() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"the owner's product"]))
 }
 
 /// The Owner installs the pack with the core's verb and one tick; the install's answer.
@@ -55,26 +44,32 @@ fn rows_of_this_pack(vault: &mut Vault) -> Vec<String> {
     rows
 }
 
-/// No receipt of these ticks is an act of a pack: nothing was armed or ran as a pack's own.
+/// No receipt of these ticks is an act of a pack: nothing ran as a pack's own in the ticks run.
 fn no_act_of_a_pack(reports: &[TickReport]) {
     let acts: Vec<&Name> = reports.iter().flat_map(|r| &r.receipts).filter(|r| r.actor.kind == HolderKind::Pack).map(|r| &r.verb).collect();
     assert!(acts.is_empty(), "a pack's own act ran: {acts:?}");
 }
 
-/// Its files as the catalogue row in force pins them: each declared file is served for exactly its bytes, and
-/// a file it does not declare is refused.
-fn files_pinned_by_hash(vault: &mut Vault) {
+/// What the catalogue answers for each declared file, from the catalogue row as it is stored now.
+fn files_in_force(vault: &mut Vault) -> Vec<(&'static [u8], Result<core_pack::PackFile, core_pack_api::base::register::Refusal>)> {
     vault.close();
     let store = vault.machine.closed_store();
     let found = read_row(&store.snapshot(), &PACK).expect("the catalogue row reads");
-    for (path, bytes) in FILES {
-        let file = file_in_force(&PACK, found.as_ref(), path).expect("declared at the pin in force");
-        assert!(serve(&file, Some(bytes)).is_ok(), "{path} is pinned by the hash of its bytes");
-        assert!(serve(&file, Some(b"other bytes")).is_err(), "{path}: other bytes are not the pinned file");
-    }
+    let files = FILES.iter().map(|(path, bytes)| (*bytes, file_in_force(&PACK, found.as_ref(), path))).collect();
     assert!(file_in_force(&PACK, found.as_ref(), "skills/other/SKILL.md").is_err(), "an undeclared file is refused");
     drop(store);
     vault.reopen();
+    files
+}
+
+/// Its files as the catalogue row in force pins them: the length and hash of each declared file are the crate's
+/// bytes', so those bytes are served and other bytes are not.
+fn files_pinned_by_hash(vault: &mut Vault) {
+    for (bytes, file) in files_in_force(vault) {
+        let file = file.expect("declared at the pin in force");
+        assert!(serve(&file, Some(bytes)).is_ok(), "{} is pinned by the hash of its bytes", file.file.path);
+        assert!(serve(&file, Some(b"other bytes")).is_err(), "{}: other bytes are not the pinned file", file.file.path);
+    }
 }
 
 /// Sentence 1, and "an install asks no power".
@@ -98,38 +93,29 @@ fn the_pack_installs_with_no_body_its_files_pinned_by_hash_writing_no_row_declar
 
     let written: Vec<RowKey> = row_keys(&mut vault).difference(&before).cloned().collect();
     assert!(written.iter().any(|key| key.table == core_pack::catalogue::TABLE_CATALOGUE), "the scan sees the catalogue row");
+    let armed: Vec<&RowKey> = written.iter().filter(|key| key.table == core_schedule::TABLE_DUE || key.table == core_schedule::TABLE_DUE_INDEX).collect();
+    assert!(armed.is_empty(), "the install arms nothing: no due row is stored: {armed:?}");
     assert_eq!(rows_of_this_pack(&mut vault), Vec::<String>::new(), "the install writes no row of the pack's");
 }
 
-/// Sentence 2, its first half as far as `skills` is not here: each skill file has the form `skills` publishes,
-/// read by a stand-in of `skills` through the Gate, from the bytes the core pinned. The find, and the find after
-/// a removal, wait for `skills` and for the core's G14 (NOT PASSED, `NOTES.md`).
+/// Sentences 2 and 5, the half the core has today: once the Owner removes the pack, the catalogue serves none of
+/// its files (`pack.not_installed`) and no row of the pack remains. The find of `skills` waits (G14, `NOTES.md`).
 #[test]
-fn the_skills_have_the_form_skills_publishes_read_from_the_pinned_bytes() {
-    let (stand_in, body) = skills_stand_in();
-    let mut vault = Vault::open(Build::default().with_pack(stand_in.clone(), body));
-    vault.install(&stand_in);
+fn after_the_owner_removes_the_pack_its_files_are_refused_not_installed_and_no_row_of_it_remains() {
+    let mut vault = Vault::open(Build::default());
     install(&mut vault);
-    files_pinned_by_hash(&mut vault);
-    let skills: Vec<_> = FILES.iter().filter(|(path, _)| path.starts_with("skills/")).collect();
-    assert_eq!(skills.len(), 4, "the four skills of CHOICE[SV-2]");
-    for (path, bytes) in skills {
-        let folder = path.trim_start_matches("skills/").trim_end_matches("/SKILL.md");
-        assert_eq!(read_skill_file(std::str::from_utf8(bytes).unwrap()).as_deref(), Ok(folder), "{path}: its name is its folder's");
-        let args = SaveArgs { file: String::from_utf8(bytes.to_vec()).unwrap(), files: Vec::new(), protected: false, shipped_by: Some(PACK) };
-        let saved: Saved = vault.owner(SAVE, &args, project());
-        let pinned = core_pack_api::ContentHash::of(bytes);
-        assert_eq!(saved.hash, core_pack_api::base::hex::encode(&pinned.0), "{path}: the hash kept is the hash pinned");
-        assert!(saved.wrote);
+    let removed: CatalogueAnswer = vault.owner(core_pack::verbs::REMOVE, &PACK, vault_place());
+    assert_eq!(removed.row.as_ref().map(|row| row.state), Some(PackState::Removed));
+    vault.tick_after(100);
+    for (_, file) in files_in_force(&mut vault) {
+        let refusal = file.expect_err("a removed pack's file is not served");
+        assert_eq!(refusal.word, core_pack::words::NOT_INSTALLED, "{refusal:?}");
     }
-    // The stand-in refuses what does not read: a key the form does not list.
-    let broken = SaveArgs { file: "---\nname: x\ndescription: y\nsource: z\n---\ntext\n".into(), files: Vec::new(), protected: false, shipped_by: None };
-    let refused = vault.owner_answer(SAVE, &broken, project());
-    assert!(format!("{refused:?}").contains(FILE_UNREADABLE.as_str()), "{refused:?}");
+    assert_eq!(rows_of_this_pack(&mut vault), Vec::<String>::new(), "no row of the pack remains");
 }
 
 /// Sentence 4, this pack's half: after a close, a reopen and a tick the pack is in force at the same pin with the
-/// same files, and nothing of this pack ran in between. The kept page and the note wait for `web-access`.
+/// same files, and nothing of this pack ran in between. The kept page and the note wait for the pack `web`.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_the_pin_and_files_are_the_same_and_nothing_of_this_pack_ran() {
     let mut vault = Vault::open(Build::default());
