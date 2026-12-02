@@ -24,6 +24,9 @@ impl CoreCalls for OwnersAre {
     fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
         InnerCall::Refused(Refusal::new(NOT_ASKED, "no verb in this test"))
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
     fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
         PortAnswer::Refused(Refusal::new(NOT_ASKED, "no port in this test"))
     }

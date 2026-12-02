@@ -307,6 +307,9 @@ mod plain_read_on_a_bench {
         fn read_blob(&self, _view: &dyn View, _row: &RowKey, _hash: &core_pack_api::rows::store::BlobHash, _range: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
             Err(Refusal::new(words::NO_SUCH_ENTRY, "no bytes here"))
         }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
         fn call_port(&self, call: &PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
             if let (true, Some(render)) = (call.port == ports::RENDER, self.render) {
                 self.rendered.set(self.rendered.get() + 1);

@@ -98,77 +98,105 @@ impl CommitmentsBody {
         Ok((id, batch))
     }
 
-    /// The entry that hears `tasks.result`. The task's id is read from the heard key and the task is asked of
-    /// `tasks.get`, the read verb `tasks` publishes, at the heard row's place. When the task reads as done by the
-    /// result of the holder whose accept counts, WHOEVER that is, every open promise linked to it is settled at the
-    /// earliest occurrence that was open when the result that closed the task was written, by the one mechanism a
-    /// keep by hand uses (the old `fulfill_commitments_for_brief`: a finished brief discharged every open promise it
-    /// fulfils, whoever finished it; what guards it is the link, the act of the one who owes or of the one it is
-    /// owed to). The entry reads the view AFTER the whole stretch, so the order of two changes inside one stretch
-    /// changes nothing. The evidence rests on THE TASK ("a task with a result", the brief): the task
-    /// is an Entity of Memory's, so an erase of the task takes the evidence; a row of a plain table, as the result
-    /// is, can be no source of a record.
+    /// The entry that hears `tasks.result` and `tasks.fact`. The task's id is read from the heard key and the task
+    /// is asked of `tasks.get`, the read verb `tasks` publishes, at the heard row's place. When the task reads as done
+    /// by the result of the holder whose accept counts, WHOEVER that is, every open promise linked to it is settled
+    /// at the earliest occurrence that was open when the result that closed the task was written, by the one
+    /// mechanism a keep by hand uses (the old `fulfill_commitments_for_brief`: a finished brief discharged every open
+    /// promise it fulfils, whoever finished it; what guards it is the link, the act of the one who owes or of the one
+    /// it is owed to). A keep is judged again whenever the stretch tells of its task: one whose task no longer reads
+    /// as done by its holder (the owner's redo set the closing result aside, a fork), or whose task was closed since
+    /// by a later result, keeps nothing, and its occurrence is open again (the old code is silent: a fulfilled promise
+    /// never reopened, and nothing in it set a brief's completion aside). The entry reads the view AFTER the whole
+    /// stretch, so the order of two changes inside one stretch changes nothing. The evidence rests on THE TASK ("a
+    /// task with a result", the brief): the task is an Entity of Memory's, so an erase of the task takes the
+    /// evidence; a row of a plain table, as the result is, can be no source of a record.
     pub(crate) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let mut answer = Answer::default();
-        let (mut settled, mut kept_now, mut named) = (Vec::new(), Vec::new(), None);
-        // A result is told once as written; a later change of it keeps nothing a second time.
-        for change in heard.changes.iter().filter(|c| c.kind == tasks::RESULT && c.how == HeardHow::Written) {
+        let (mut settled, mut kept_now) = (Vec::new(), Vec::new());
+        // A result or a fact is told once as written; a later change of it keeps nothing a second time.
+        let of_tasks: Vec<_> = heard.changes.iter().filter(|c| (c.kind == tasks::RESULT || c.kind == tasks::FACT) && c.how == HeardHow::Written).collect();
+        // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows, ONE
+        // scan for a stretch however many changes it tells. An index row `<task>/<promise>` must go with its
+        // promise in an erase, so it must name the promise as its source, and a row cannot name a source put
+        // in the same batch (the make).
+        let named = if of_tasks.is_empty() { Vec::new() } else { promises_naming_a_task(view) };
+        // Each task a promise names, once: as `tasks.get` shows it, and the moment of the result that closed it.
+        let mut told: Vec<(Id, Option<TaskSeen>, Moment)> = Vec::new();
+        for change in of_tasks {
             let Some((task, _)) = id_then_rest(&change.key.key) else { continue };
-            // NAMES[tasks]: the task is the Entity of Memory's whose id is the task's. A task that has gone since,
-            // or that this act is not shown, can be no source and settles nothing. (Skipped, not refused: one
-            // refusal would stop the whole stretch.)
-            let rests_on = RowKey::by_id(TABLE_ENTITY, task);
-            // The entry runs at the vault's level and `tasks.get` shows a task only inside the call's place: the
-            // inner call names the place of the heard row, which is the task's (C-9, landed).
-            let Some(heard_row) = view.get(&change.key) else { continue };
-            if !task_seen(core, task, Some(heard_row.place)).filter(|_| view.get(&rests_on).is_some()).is_some_and(|seen| seen.done_by_its_holder()) {
+            if told.iter().any(|(seen, ..)| *seen == task) || !named.iter().any(|(_, names)| *names == task) {
                 continue;
             }
+            // NAMES[tasks]: the task is the Entity of Memory's whose id is the task's. A task that has gone since,
+            // or that this act is not shown, can be no source and settles nothing. (Skipped, not refused: one
+            // refusal would stop the whole stretch.) The entry runs at the vault's level and `tasks.get` shows a
+            // task only inside the call's place: the inner call names the place of the heard row, which is the
+            // task's (C-9, landed).
+            let Some(heard_row) = view.get(&change.key) else { continue };
+            let seen = task_seen(core, task, Some(heard_row.place)).filter(|_| view.get(&RowKey::by_id(TABLE_ENTITY, task)).is_some());
             // WHETHER the task is done is read from the task as it stands; WHEN, from the result that CLOSED it:
             // the latest Gate's stamp of the task's result rows the view gives (a result row before it is a try
             // that was set aside), whichever of them this stretch tells. Which occurrence it keeps is judged at that
             // moment, never at the moment this entry happens to run (a late tick, a vault that was closed, a result
             // from another machine): the same rows give the same state.
             let results = view.scan(&tasks::RESULT, &task.to_stored());
-            let written = results.iter().map(|(_, row)| row.stamp.when).max().unwrap_or(heard_row.stamp.when);
-            // NEEDS THE CORE (C-6): the promises that name a task are found by a scan of the pack's state rows, ONE
-            // scan for a stretch however many results it tells. An index row `<task>/<promise>` must go with its
-            // promise in an erase, so it must name the promise as its source, and a row cannot name a source put
-            // in the same batch (the make).
-            let named = named.get_or_insert_with(|| {
-                let of_row = |(key, row): (Vec<u8>, Row)| Some((id_then_rest(&key)?.0, row.read_in_form::<StateRow>().ok()?.task?));
-                view.scan(&kinds::STATE, &[]).into_iter().filter_map(of_row).collect::<Vec<(Id, Id)>>()
-            });
-            for id in named.iter().filter(|(_, names)| *names == task).map(|(id, _)| *id) {
-                // One result settles a promise once, also when the stretch tells two results of its task.
-                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.reads_as == Stated::Open && !settled.contains(&id)) else { continue };
+            told.push((task, seen, results.iter().map(|(_, row)| row.stamp.when).max().unwrap_or(heard_row.stamp.when)));
+        }
+        // The evidence of a keep went (an erase of the row it rested on took it), or no longer stands for the
+        // result that closes its task (written before that result, or the task no longer reads as done by its
+        // holder): the occurrence that named it is open again. The evidence record stays, as a row of what was
+        // once said.
+        let mut gone: Vec<Id> = heard.changes.iter().filter(|c| c.kind == kinds::EVIDENCE && c.how == HeardHow::Erased).filter_map(|c| Id::from_stored(&c.key.key)).collect();
+        for (task, seen, closed_at) in &told {
+            let Some(seen) = seen else { continue };
+            let done = seen.done_by_its_holder();
+            for evidence in core.memory().rows_written_from(view, &RowKey::by_id(TABLE_ENTITY, *task)) {
+                if !(done && view.get(&evidence).is_some_and(|row| row.stamp.when >= *closed_at)) {
+                    gone.extend(Id::from_stored(&evidence.key));
+                }
+            }
+        }
+        // (C-6: the occurrences are found by one scan of the occurrence rows.)
+        let reopened: Vec<(RowKey, Place, OccurrenceRow)> = match gone.is_empty() {
+            true => Vec::new(),
+            false => view.scan(&kinds::OCCURRENCE, &[]).into_iter().filter_map(|(key, row)| {
+                let occurrence = row.read_in_form::<OccurrenceRow>().ok().filter(|o| o.settled.is_some_and(|evidence| gone.contains(&evidence)))?;
+                Some((RowKey::new(kinds::OCCURRENCE, key), row.place, OccurrenceRow { settled: None, ..occurrence }))
+            }).collect(),
+        };
+        for (task, seen, written) in &told {
+            if !seen.as_ref().is_some_and(TaskSeen::done_by_its_holder) {
+                continue;
+            }
+            let rests_on = RowKey::by_id(TABLE_ENTITY, *task);
+            for id in named.iter().filter(|(_, names)| names == task).map(|(id, _)| *id) {
+                // One result settles a promise once, also when the stretch tells two changes of its task. "Kept"
+                // is read from the occurrences, so a promise whose keep this stretch set aside is open again.
+                let Some(held) = read_promise(cx, view, id).ok().filter(|held| held.state.state == Stated::Open && !settled.contains(&id)) else { continue };
                 // The earliest occurrence that was OPEN as the result was written: one whose lapse moment came
                 // later, also when a late tick has since committed its lapsed record (evidence stands over a
                 // lapse that did not see it); never one that had lapsed before (an old lapsed one stays lapsed
                 // while the current one is kept), and none when every one had lapsed.
                 let lead = self.lead_ms(cx, &held.promise);
                 let lapses = |o: &OccurrenceRow| o.due.map(|due| schedule::phase_at(due, o.to, Phase::Lapsed, lead));
-                let open = occurrences_of(view, id).into_iter().filter(|(_, _, o)| open_at(view, o, lapses(o), written)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
+                let as_it_stands = |(key, n, o): (RowKey, Id, OccurrenceRow)| match reopened.iter().find(|(opened, ..)| *opened == key) {
+                    Some((_, _, open)) => (key, n, open.clone()),
+                    None => (key, n, o),
+                };
+                let open = occurrences_of(view, id).into_iter().map(as_it_stands).filter(|(_, _, o)| open_at(view, o, lapses(o), *written)).min_by_key(|(_, _, o)| o.due.map_or(u64::MAX, |d| d.0));
                 let Some((occurrence_key, _, occurrence)) = open else { continue };
                 kept_now.push(occurrence_key.clone());
                 (_, answer) = self.settle(&Act { cx, view, core }, &held, (occurrence_key, occurrence), &rests_on, answer)?;
                 settled.push(id);
             }
         }
-        // The evidence of a keep went (an erase of the row it rested on took it): the occurrence that named it is
-        // open again. Its row is written without the evidence, and its phases, which the keep disarmed, are armed
-        // again for now: the firing commits each phase whose moment passed, once, and arms the next. An occurrence
-        // a result of this same stretch has just kept is settled by what stands, and is not opened. (C-6: the
-        // occurrence is found by one scan of the occurrence rows.)
-        let gone: Vec<Id> = heard.changes.iter().filter(|c| c.kind == kinds::EVIDENCE && c.how == HeardHow::Erased).filter_map(|c| Id::from_stored(&c.key.key)).collect();
-        for (key, row) in if gone.is_empty() { Vec::new() } else { view.scan(&kinds::OCCURRENCE, &[]) } {
-            let Some(occurrence) = row.read_in_form::<OccurrenceRow>().ok().filter(|o| o.settled.is_some_and(|evidence| gone.contains(&evidence))) else { continue };
-            let key = RowKey::new(kinds::OCCURRENCE, key);
-            if kept_now.contains(&key) {
-                continue;
-            }
-            let open_again = Draft::in_form(key.clone(), kinds::OCCURRENCE, row.place, &OccurrenceRow { settled: None, ..occurrence }).expect("an occurrence row encodes");
+        // An occurrence open again is written without the evidence, and its phases, which the keep disarmed, are
+        // armed again for now: the firing commits each phase whose moment passed, once, and arms the next. One a
+        // result of this same stretch has just kept is settled by what stands, and is not opened.
+        for (key, place, occurrence) in reopened.into_iter().filter(|(key, ..)| !kept_now.contains(key)) {
+            let open_again = Draft::in_form(key.clone(), kinds::OCCURRENCE, place, &occurrence).expect("an occurrence row encodes");
             answer.batch = std::mem::take(&mut answer.batch).put(open_again);
             answer = answer.arming(jobs::PHASE, key, cx.at);
         }
@@ -176,6 +204,12 @@ impl CommitmentsBody {
         let answer = Answer { output: encode(&(settled.len() as u64)), ..answer };
         Ok(if settled.is_empty() { answer } else { answer.ending_in(receipts::KEPT) })
     }
+}
+
+/// Every promise that names a task, with the task: one scan of the pack's state rows.
+fn promises_naming_a_task(view: &dyn View) -> Vec<(Id, Id)> {
+    let of_row = |(key, row): (Vec<u8>, Row)| Some((id_then_rest(&key)?.0, row.read_in_form::<StateRow>().ok()?.task?));
+    view.scan(&kinds::STATE, &[]).into_iter().filter_map(of_row).collect()
 }
 
 /// The task `task` as `tasks.get` shows it to this act's caller, at `place` (none: the call's own place); `None`
@@ -226,7 +260,7 @@ impl TaskSeen {
     /// Whether the task was done by "the holder whose accept counts": it reads as done, nobody disputes who holds
     /// it, and the result that closed it says done and is its holder's own (of the open try where one still reads
     /// as open, else of the one assigned, where the task names one).
-    fn done_by_its_holder(&self) -> bool {
+    pub(crate) fn done_by_its_holder(&self) -> bool {
         let holder = self.holder.or(self.assignee);
         let by_the_holder = |result: &ResultSeen| result.outcome == Outcome::Done && holder.is_none_or(|holder| holder == result.by);
         self.state == TaskState::Done && self.fork.is_none() && self.result.as_ref().is_some_and(by_the_holder)
