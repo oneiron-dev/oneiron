@@ -2920,6 +2920,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-linear"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
