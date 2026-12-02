@@ -2534,6 +2534,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-notes",
+ "pack-skills",
  "proofs-host",
  "serde_json",
 ]

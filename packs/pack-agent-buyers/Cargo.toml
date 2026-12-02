@@ -23,3 +23,5 @@ core-vault = { workspace = true }
 proofs-host = { workspace = true }
 serde_json = { workspace = true }
 pack-notes = { path = "../pack-notes" }
+# The real pack `skills`: sentence 2 is proved against its find.
+pack-skills = { path = "../pack-skills" }
