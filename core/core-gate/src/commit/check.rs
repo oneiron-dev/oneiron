@@ -396,7 +396,10 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         if !stands && !key_in_parts(&d.key.key) {
             return refuse(core_memory::words::WRONG_SHAPE, format!("a new row of {} has a key that starts with a stored id and is not whole stored ids, then parts that each begin with '/'", d.kind));
         }
-        if (stands && !kind.readers.is_undeclared() && !given(&d.key)) || core_memory::kept_out_by_a_mark(core_memory::SideRows(view), &d.key) {
+        if let Some(closed) = core_memory::closed_by_a_mark(core_memory::SideRows(view), &d.key) {
+            return Err(closed);
+        }
+        if stands && !kind.readers.is_undeclared() && !given(&d.key) {
             return refuse(core_memory::words::NOT_SHOWN, "no row can be made at this key by this reader".to_string());
         }
         // A kind read by the readers of its sources: a new row with no lineage row beside it would be shown to every

@@ -55,6 +55,7 @@ mod large_bytes_on_two_machines;
 mod setting_at_a_row;
 mod setting_reads_beside_the_act;
 mod setting_at_the_open_on_two_machines;
+mod entity_made_again_after_an_erase;
 mod sealed_formats;
 mod sealed_edit_then_erase;
 mod document_with_a_hidden_edit;

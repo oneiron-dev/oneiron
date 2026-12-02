@@ -106,7 +106,7 @@ impl MemoryCalls for ActMemory<'_> {
         let kind = self.own_kind(kind)?;
         self.document_shown(kind, &new)?;
         let claims = claims.into_iter().map(|(kind, claim)| Ok((self.own_kind(kind)?, claim))).collect::<Result<Vec<_>, Refusal>>()?;
-        self.kept(core_memory::put_entity_with_claims(self.0, &|key| self.shown(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        self.kept(core_memory::put_entity_with_claims_over(self.0, core_memory::SideRows(self.0.whole()), &|key| self.shown(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown(self.0, &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
