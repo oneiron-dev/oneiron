@@ -348,8 +348,8 @@ pub struct LoadSeen {
     pub at: Moment,
 }
 
-/// A row of `attribution.retire`: a question about one version stands on this evidence (its sources are the
-/// judgments it was asked on, so a new judgment, or an erase of one, makes another key).
+/// A row of `attribution.retire`: the ask of one question about one version, written from no row (its key is the
+/// version, the executor, the type and the answered ask it follows; `None`: the ask's id was not at hand).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetireRow {
     pub ask: Option<Id>,
