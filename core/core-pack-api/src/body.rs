@@ -433,6 +433,18 @@ pub trait CoreCalls {
     fn setting_at_row(&self, _key: &Name, _kind: &Name, _row: &RowKey, _person: Option<Id>) -> Result<Value, Refusal> {
         Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a row"))
     }
+    /// Need G4 (the ruling on the second reading of audit M33): why an enqueue of the calling pack's OWN kind of
+    /// work `kind` under `key` ([`Answer::enqueuing`]) would make NOTHING on this machine now, where that work stands
+    /// failed and is not asked again. `Some(run.not_safe_to_repeat)`: a try of it landed and asked for a next one
+    /// that its kind, not taken again, does not allow; so on every machine. `Some(run.not_the_executor)`: its entry
+    /// was refused for good on another machine, and only that machine asks it again. `None`: nothing of that stands
+    /// in the way (the enqueue makes the work or asks it again, or the work is queued, running or over).
+    /// A value, never a refusal: the act is not refused for it, and the body says it in its own answer.
+    /// It can NOT tell anything of work of a kind another pack declared (the work is looked for under the calling
+    /// pack's own name), nor the work's bytes, its tries or who enqueued it.
+    fn work_not_asked_again(&self, _kind: &Name, _key: &[u8]) -> Option<Name> {
+        None
+    }
     /// The ids of the vault's Owners who are in, in id order, as the Gate read them for this act (the packs' needs
     /// CRIT-OWNER, HEALTH-OWNER-ID, SPKR-N1, VIEWS-N6): the people an ask to the Owner goes to, and the list a
     /// body holds an id against ([`ActContext::actor_is_owner`] does that for the proved actor). `Ok` of an empty
