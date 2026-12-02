@@ -224,15 +224,38 @@ fn adapter_reads(s: &StatementRef) -> Result<(), Refusal> {
     }
 }
 
+/// How many times a finding whose task ended is taken again: once (the brief's section 6, sentence 6).
+const TAKEN_AGAIN_AT_MOST: u8 = 1;
+
+/// The caller's key of a finding's attempt: the first attempt's is the finding's key, a later one's is made from it
+/// and the attempt's number.
+fn attempt_key(first: &[u8], attempt: u8) -> Vec<u8> {
+    if attempt == 0 {
+        return first.to_vec();
+    }
+    Id::of(core_pack_api::base::fingerprint::Purpose::new("verification.finding_attempt"), &[first, &[attempt]]).to_stored().to_vec()
+}
+
 /// Starts one task through `tasks.create` (at the act's place) and answers its id with the receipt word. A task
-/// started before whose answer is not at hand is done, once: the same receipt word and no id.
+/// started before whose answer is not at hand is done, once: the same receipt word and no id. `tasks.create` answers
+/// a task that ALREADY STANDS under the finding's key with its state: one that has not ended is answered with
+/// `verification.finding_already_worked` and nothing starts; one that ended is followed by the next attempt's key,
+/// taken again once; a finding whose attempts all ended is refused (`verification.taken_again_once`).
 fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result<Answer, Refusal> {
-    let task = match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, args)? {
-        Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-        Nested::Done(created) => Some(created.task),
-        Nested::DoneBefore => None,
-    };
-    Ok(Answer { output: encode(&Started { task }), ..Answer::default() }.ending_in(word))
+    let first = args.caller_key.clone().unwrap_or_default();
+    let mut args = args.clone();
+    for attempt in 0..=TAKEN_AGAIN_AT_MOST {
+        args.caller_key = Some(attempt_key(&first, attempt));
+        let (task, stood, ends_in) = match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, &args)? {
+            Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+            Nested::DoneBefore => (None, None, word),
+            Nested::Done(created) if !created.already_stood => (Some(created.task), None, word),
+            Nested::Done(created) if !created.state.ended() => (Some(created.task), Some(created.state), words::FINDING_ALREADY_WORKED),
+            Nested::Done(_) => continue,
+        };
+        return Ok(Answer { output: encode(&Started { task, stood }), ..Answer::default() }.ending_in(ends_in));
+    }
+    Err(Refusal::new(words::TAKEN_AGAIN_ONCE, "the finding's task ended, was taken again once, and ended again: a changed statement or another rung is another finding"))
 }
 
 /// Why a read of the queue was refused, in words: `queue.no_such_row` is a repository that is not this place's

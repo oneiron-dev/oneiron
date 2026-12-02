@@ -107,7 +107,10 @@ pub mod words {
     /// The change was opened by this act before and its id is not at hand: it is opened, NOT entered; whoever holds
     /// it (`code-history`'s row) enters it with `queue.enter`.
     pub const CHANGE_OPENED_NOT_ENTERED: Name = Name::new("verification.change_opened_not_entered");
-    pub const RECEIPT_ALL: &[Name] = &[RAISED, FAULT_TRIAL_STARTED, CAMPAIGN_STARTED, COUNTEREXAMPLE_KEPT, CHANGE_OPENED_NOT_ENTERED];
+    /// The finding's task already stands and has not ended: nothing starts, and the act answers the standing task
+    /// and its state.
+    pub const FINDING_ALREADY_WORKED: Name = Name::new("verification.finding_already_worked");
+    pub const RECEIPT_ALL: &[Name] = &[RAISED, FAULT_TRIAL_STARTED, CAMPAIGN_STARTED, COUNTEREXAMPLE_KEPT, CHANGE_OPENED_NOT_ENTERED, FINDING_ALREADY_WORKED];
 
     /// No adapter of this build reads the statement's file: a raise, a fault trial or a campaign of it could not be
     /// judged by the queue.
@@ -123,7 +126,10 @@ pub mod words {
     /// A kept counterexample's `test_path` names no file a tree can hold: empty, absolute, with a `..` step or a
     /// backslash, or not a Rust file. Whether it names a file of the tree `found_on` waits for `code-history`.
     pub const TEST_PATH_NOT_IN_TREE: Name = Name::new("verification.test_path_not_in_tree");
-    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY, TEST_PATH_NOT_IN_TREE];
+    /// The finding's task ended and was taken again once (the brief's section 6, sentence 6), and that task ended
+    /// too: a changed statement, or another rung, is another finding.
+    pub const TAKEN_AGAIN_ONCE: Name = Name::new("verification.taken_again_once");
+    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY, TEST_PATH_NOT_IN_TREE, TAKEN_AGAIN_ONCE];
 }
 
 /// Names of other packs this pack reaches: ports and verbs, spelled from their published names.

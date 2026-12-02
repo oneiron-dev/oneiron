@@ -550,7 +550,7 @@ mod bench {
         core.answers.push((leaned::TASKS_CREATE, InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept)));
         let answer = act(&verbs::RAISE, &raise_args(Rung::Test), &core).expect("done, not refused");
         assert_eq!(answer.ends_in, Some(words::RAISED));
-        assert_eq!(postcard::from_bytes::<Started>(&answer.output), Ok(Started { task: None }));
+        assert_eq!(postcard::from_bytes::<Started>(&answer.output), Ok(Started { task: None, stood: None }));
         assert_eq!(core.args_of(&leaned::TASKS_CREATE).len(), 1);
         // A change opened before is never entered under an id this run cannot name, and is never opened again.
         let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld))], ..Scripted::default() };

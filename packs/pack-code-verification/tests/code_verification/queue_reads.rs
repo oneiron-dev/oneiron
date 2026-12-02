@@ -309,6 +309,35 @@ fn a_second_run_of_the_same_raise_makes_no_second_task() {
     assert_ne!(trial.task, first.task, "another finding, another task");
 }
 
+/// A finding whose task ENDED is raised again as a new attempt (the brief's section 6, sentence 6: "taken again
+/// once"), and a finding whose task stands ends the act in a word of its own, answering the standing task: raise,
+/// the task ends failed, raise again (a new task), raise a third time while the second is open (the standing one,
+/// said so).
+#[test]
+fn a_raise_whose_task_failed_starts_a_new_task_and_one_whose_task_stands_says_so() {
+    use pack_code_verification::forms::{RaiseArgs, Rung, Started};
+    let mut q = with_green(&green_list());
+    let statement = green_list().entries.remove(0).statement;
+    let raise = RaiseArgs { repository: q.repository, statement, from: Rung::Test, cap: "stand-in cap of one hour".into() };
+    let verb = pack_code_verification::verbs::RAISE;
+    let raise_once = |vault: &mut Vault| {
+        let (output, receipt) = done(vault.owner_frame(verb.clone(), frame(&raise, home()), home()), &verb);
+        (decode::<Started>(&output).task, receipt.word.map(|w| w.to_string()))
+    };
+    let (first, word) = raise_once(&mut q.vault);
+    assert_eq!(word.as_deref(), Some("verification.raised"));
+    let first = first.expect("the first task");
+    let fail = pack_tasks::forms::NoteArgs { task: first, text: "stand-in: the checker did not hold".into() };
+    done(q.vault.owner_frame(pack_tasks::verbs::FAIL, ActInput { args: encode(&fail), ..ActInput::default() }, home()), &pack_tasks::verbs::FAIL);
+    let (second, word) = raise_once(&mut q.vault);
+    let second = second.expect("the second task");
+    assert_ne!(second, first, "a failed task is not answered as raised: a new task starts");
+    assert_eq!(word.as_deref(), Some("verification.raised"), "a new attempt is a raise");
+    let (third, word) = raise_once(&mut q.vault);
+    assert_eq!(third, Some(second), "the standing task");
+    assert_eq!(word.as_deref(), Some("verification.finding_already_worked"), "said so");
+}
+
 /// A kept counterexample is ENTERED in the real queue: `verification.keep_counterexample` opens the change (the
 /// stand-in of `code-history`) and enters it through the real `queue.enter`; the proposal it answers is the one the
 /// queue's status shows, at the change it opened, on green's tree.
