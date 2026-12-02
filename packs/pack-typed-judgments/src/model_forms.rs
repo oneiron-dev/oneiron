@@ -1,0 +1,227 @@
+//! The forms of `model-routing` this pack calls (`model.score`, `model.generate`, `model.offers`), spelt again as its
+//! published names give them (its names at its commit 1d3e86e4: `CallAsked` ends in `voice`, `Part` in the variant
+//! `ImageMask`): a pack's crate cannot name another pack's crate. Postcard, fields and variants in the published
+//! order. Only the forms the calls need. `tests::the_forms_of_model_routing_are_spelt_byte_for_byte` compares one
+//! request and one answer with the published bytes, written out.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The verbs and their form names.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const SCORE: Name = Name::new("model.score");
+    pub const GENERATE: Name = Name::new("model.generate");
+    pub const OFFERS: Name = Name::new("model.offers");
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallKind {
+    Generate,
+    Embed,
+    Rerank,
+    Tag,
+    Score,
+    Transcribe,
+    Speak,
+    Image,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bind {
+    Role(String),
+    Purpose(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReasoningKind {
+    Full,
+    Summary,
+    Encrypted,
+    Count,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageContent {
+    Base64 { data: String },
+    Url { url: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    Text { text: String, signature: Option<String> },
+    Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
+    ToolCall { call_id: String, name: String, input: String, signature: Option<String> },
+    ToolResult { call_id: String, output: String, is_error: bool },
+    Image { media_type: String, image: ImageContent },
+    Audio { media_type: String, data: String },
+    Vector { values: Vec<f32> },
+    Score { index: u32, score: f32 },
+    /// In an Image call: the mask of the reference image before it.
+    ImageMask { media_type: String, image: ImageContent },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallAsked {
+    pub bind: Bind,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub params: BTreeMap<String, String>,
+    pub schema: Option<String>,
+    pub deadline: Option<Moment>,
+    pub nobody_waits: bool,
+    /// A Speak call's voice, by the provider's own name; none for every call of this pack.
+    pub voice: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Finish {
+    Stop,
+    Length,
+    ToolCalls,
+    ContentFiltered,
+    Cancelled,
+    Other { name: String },
+    Incomplete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputUsage {
+    pub total: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputUsage {
+    pub total: u64,
+    pub text: u64,
+    pub reasoning: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: InputUsage,
+    pub output: OutputUsage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Locality {
+    OnDevice,
+    OwnServer,
+    ThirdParty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CooldownWhy {
+    RateWindow,
+    SpentWindow,
+    SpentCredit,
+    Unhealthy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureClass {
+    RateLimited,
+    QuotaSpent,
+    ServerError,
+    Timeout,
+    NotSent,
+    RouteRefused,
+    Auth,
+    SeatSignedOut,
+    Empty,
+    InvalidRequest,
+    ContextExceeded,
+    ContentFiltered,
+    Unsupported,
+    CutAfterSend,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unable {
+    NotInCatalogue,
+    KindNotServed,
+    Cooling { until: Moment, why: CooldownWhy },
+    NotReadyHere,
+    OutsideCallersModels,
+    Retired,
+    Unpaid,
+    Failed(FailureClass),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedOver {
+    pub offer: String,
+    pub why: Unable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedBy {
+    pub offer: String,
+    pub model: String,
+    pub locality: Locality,
+    pub passed_over: Vec<PassedOver>,
+    pub cost: Option<u64>,
+    pub attempt: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallAnswered {
+    pub parts: Vec<Part>,
+    pub finish: Finish,
+    pub usage: Option<Usage>,
+    pub served: ServedBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersAsked {
+    pub bind: Bind,
+    pub kind: CallKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaidBy {
+    Use,
+    Plan,
+    Free,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferAble {
+    pub offer: String,
+    pub model: String,
+    pub provider: String,
+    pub locality: Locality,
+    pub paid: PaidBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersShown {
+    pub role: String,
+    pub able: Vec<OfferAble>,
+    pub unable: Vec<PassedOver>,
+}

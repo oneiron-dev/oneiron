@@ -1,5 +1,5 @@
-//! What Memory keeps, as values: the entity, the record, a read's filter and a search's question and hits; and the
-//! calls a body may make of Memory ([`MemoryCalls`]).
+//! What Memory keeps, as values: the entity, the record, the stored forms of a claim and of an edge, a read's filter
+//! and a search's question and hits; and the calls a body may make of Memory ([`MemoryCalls`]).
 //!
 //! Owner: Memory (`core-memory`). The values are defined once, here. Every rule of Memory (what a writer may put,
 //! what is indexed, what an erase takes, what a reader is shown) stays in `core-memory`; a pack's body reaches
@@ -194,6 +194,143 @@ pub struct NewClaim {
     pub origin: Vec<u8>,
 }
 
+/// Whether a claim is still believed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BeliefState {
+    Believed,
+    Replaced,
+    Withdrawn,
+}
+
+/// Whether a claim is approved. `Written` is the moment of birth, never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApprovalState {
+    Written,
+    Approved,
+    /// Read for review and not built on.
+    Proposed,
+    Rejected,
+}
+
+/// The stored form of a claim: a belief about an entity, with two clocks. `holds` is when it is true in
+/// the world; `believed` is when the vault believed it, closed in place when it is replaced or
+/// withdrawn (ME-1 lets a close be written in place, nothing else).
+///
+/// A body decodes a claim row it was handed with `row.read::<ClaimBody>()`. The form reaches no row: a body
+/// holds only the rows the view of its act gives. A claim is stated with [`MemoryCalls::state_claim`], which
+/// keeps Memory's rules (who may state what, approval at birth, the sources, the index). A draft of this form
+/// made by hand keeps none of them: do not write one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimBody {
+    pub subject: EntityId,
+    pub predicate: Name,
+    pub value: String,
+    pub holds: Window,
+    pub believed: Window,
+    pub writer: Writer,
+    pub source: Source,
+    pub level: u8,
+    pub belief: BeliefState,
+    pub approval: ApprovalState,
+    /// The claim this one replaces: the link from new to old.
+    pub supersedes: Option<ClaimId>,
+    /// The claim that replaced this one, written with the close.
+    pub replaced_by: Option<ClaimId>,
+}
+
+impl ClaimBody {
+    /// True when the vault believed this claim at `at` (belief time).
+    pub fn believed_at(&self, at: Moment) -> bool {
+        self.approval == ApprovalState::Approved && self.believed.contains(at)
+    }
+    /// True when the claim says it holds at `at` (valid time).
+    pub fn holds_at(&self, at: Moment) -> bool {
+        self.holds.contains(at)
+    }
+}
+
+/// The key of a claim: its subject first, so the claims about an entity are one prefix.
+pub fn claim_key(subject: EntityId, id: ClaimId) -> RowKey {
+    let mut k = subject.0.to_stored().to_vec();
+    k.extend_from_slice(&id.0.to_stored());
+    RowKey::new(TABLE_CLAIM, k)
+}
+
+/// The subject and the id of the claim at `key`, the other way round from [`claim_key`]; `None` for a key
+/// that is not a claim's. It reads the key alone: whether the claim is there is the view's to say.
+pub fn claim_of_key(key: &RowKey) -> Option<(EntityId, ClaimId)> {
+    if key.table != TABLE_CLAIM || key.key.len() != 66 {
+        return None;
+    }
+    Some((EntityId(crate::store::subject_of_key(&key.key)?), ClaimId(Id::from_stored(&key.key[33..])?)))
+}
+
+/// One claim named by its subject and its id: the input of the core's verbs on a claim that stands
+/// (`memory.withdraw_claim`), written as a body writes any input. It names a claim and reaches none: the verb is
+/// judged by the Gate for its caller like any other call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRef {
+    pub subject: EntityId,
+    pub id: ClaimId,
+}
+
+impl ClaimRef {
+    /// The claim at `key`; `None` for a key that is not a claim's ([`claim_of_key`]).
+    pub fn of_key(key: &RowKey) -> Option<ClaimRef> {
+        claim_of_key(key).map(|(subject, id)| ClaimRef { subject, id })
+    }
+}
+
+/// What a body is told of the rows ITS OWN row names as its sources, as three counts and nothing else
+/// ([`MemoryCalls::sources_seen`]): no key, no row, no place and no band of a source, and nothing of any row the
+/// body's row does not itself name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourcesSeen {
+    /// Sources this act's view gives.
+    pub shown: usize,
+    /// Sources that stand in the vault and that this act's view does not give: another place, a higher band, a
+    /// moment outside the reader's window, or sealed.
+    pub withheld: usize,
+    /// Sources that do not stand on this machine: deleted, erased, or never held here.
+    pub gone: usize,
+}
+
+/// The rows a row names as its sources, as far as an act's view gives each ([`MemoryCalls::sources_of`]): a source
+/// the view gives is named by its key, one it does not give is counted and nothing more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourcesOf {
+    /// The keys of the sources this act's view gives, in key order.
+    pub shown: Vec<RowKey>,
+    /// How many of the row's sources this act's view does not give: withheld from this act, or gone. Which of the
+    /// two is not said here ([`MemoryCalls::sources_seen`] says it of a row of the pack's own kind).
+    pub not_shown: usize,
+}
+
+/// The table edges between entities live in.
+pub const TABLE_EDGE: Name = Name::new("memory.edge");
+
+/// The stored form of an edge between two entities. Its weight is written in place (ME-1).
+///
+/// A body decodes an edge row it was handed with `row.read::<EdgeBody>()`. The form reaches nothing: a
+/// body holds only the rows the view of its act gives, and no call of [`MemoryCalls`] puts an edge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeBody {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub relation: Name,
+    pub weight: f32,
+    pub level: u8,
+    pub writer: Writer,
+}
+
+/// The key of an edge: from, to, then the relation.
+pub fn edge_key(from: EntityId, to: EntityId, relation: &Name) -> RowKey {
+    let mut k = from.0.to_stored().to_vec();
+    k.extend_from_slice(&to.0.to_stored());
+    k.extend_from_slice(relation.as_str().as_bytes());
+    RowKey::new(TABLE_EDGE, k)
+}
+
 /// An entity to put, with its document when its kind declares a text document (need: a body
 /// writes an Entity with a document).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +452,72 @@ pub trait MemoryCalls {
     fn put_table_row(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _row: Draft, _written_from: &[RowKey]) -> Result<Batch, Refusal> {
         move_not_made("put_table_row")
     }
+    /// The whole text document of an entity the act's view shows: its edits folded in order (`""` for an entity
+    /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
+    /// entity, and when the document has an edit this reader is not shown. It reaches no entity and no edit
+    /// beyond the view of the act, and gives the text only: no edit row, no writer, no source of an edit.
+    /// A Memory that reads no document (a stand-in of a test) answers `None`.
+    fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+        None
+    }
+    /// Accepts the claim `id` about `subject`, of a kind whose shape is `Claim`, that waits for approval: it is
+    /// believed from this act's moment and indexed, and the claim it replaces is closed. For the verb of a pack
+    /// that a PERSON calls to approve: a writer who is not a person is refused (`memory.model_over_person`), since
+    /// a claim is held so that a person looks at it. It reaches no claim the act's view does not give (one that is
+    /// not there and one that is not shown answer the same, `memory.not_shown`), no claim of another kind than
+    /// `kind`, and it changes no word of the claim. Whether `kind` is the pack's own is the Gate's to judge.
+    fn accept_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _subject: EntityId, _id: ClaimId) -> Result<Batch, Refusal> {
+        move_not_made("accept_claim")
+    }
+    /// Withdraws the believed claim at `key` ([`claim_key`]): it is closed at this act's moment and stays as
+    /// history; nothing is deleted. It reaches no claim the act's view does not give (`memory.not_shown`, the same
+    /// for a key where nothing stands and for a key that is not a claim's), and through the Gate's door no claim
+    /// of a kind the calling pack did not declare.
+    fn withdraw_claim(&self, _view: &dyn View, _cx: &WriteContext, _key: &RowKey) -> Result<Batch, Refusal> {
+        move_not_made("withdraw_claim")
+    }
+    /// The proved writer of the act this door was made for, as Memory's content trust reads it: the act's actor,
+    /// with its class from the vault's own row of that person (a human, an agent; a machine or a pack under its
+    /// own Grant writes as outside the vault's people). A body puts it into the [`WriteContext`] of its moves
+    /// instead of choosing a class. It reads no input of the act and tells nothing of any other person. `None`
+    /// from a Memory that was made for no act (a stand-in of a test).
+    fn writer(&self) -> Option<Writer> {
+        None
+    }
+    /// How this act's view stands to the rows that the row at `row` names as its sources (the keys it was written
+    /// from, by `put_table_row`, `put_entity`, `state_claim` or `put_record`): how many the view gives, how many
+    /// stand and are withheld from this act, how many are gone. So a body tells "its evidence is out of this
+    /// reader's reach" from "its evidence is no more". `None` when no row of the calling pack's own kind stands at
+    /// `row`, when that row sits where this act's reader does not reach (its own place, moment or band: only its
+    /// sources may be what withholds it), when it names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: a source's key, row, place or band; a row of another
+    /// pack's kind or of the core's; any row the row at `row` does not itself name; whether a row stands at a
+    /// place the reader does not reach; how many rows of any kind the vault holds.
+    fn sources_seen(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesSeen> {
+        None
+    }
+    /// The rows that the row at `row` names as its sources (the keys it was written from, by `put_table_row`,
+    /// `put_entity`, `state_claim` or `put_record`): the key of each source this act's view gives, and how many it
+    /// does not give. For a row of ANY kind that this act's view gives; a body reads each named source with
+    /// [`MemoryCalls::read_row`]. `None` when the act's view does not give the row at `row` (not there, withheld
+    /// and not shown are one answer), when the row names no source, and from a Memory that holds no view but the
+    /// body's (a stand-in of a test). It can NOT reach: the key, row, place or band of a source the view does not
+    /// give (it is counted, and whether it stands is not said); a source of a source (ask again with the source's
+    /// key); the sources of a row the view does not give; an edit of a document; how the row's writer read a source.
+    fn sources_of(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesOf> {
+        None
+    }
+    /// The rows of the calling pack's OWN kinds that were written from `source`: the key of every row this act's
+    /// view gives that names `source` among the rows it was written from, in key order (the other way round from
+    /// [`MemoryCalls::sources_of`]). Empty when the act's view does not give `source`, when no such row is given,
+    /// and from a Memory that holds no view but the body's (a stand-in of a test). It can NOT reach: a row of
+    /// another pack's kind or of a kind of the core's; a row this act's view does not give (it is not counted
+    /// either, so the answer never tells that one stands); a row that came from `source` only through another row
+    /// (ask again with that row's key); any byte of a row (read each with [`MemoryCalls::read_row`]). It reads
+    /// every lineage row of the vault once: ask it for the one source at hand, not in a loop over a table.
+    fn rows_written_from(&self, _view: &dyn View, _source: &RowKey) -> Vec<RowKey> {
+        Vec::new()
+    }
     /// One row by its key, as the narrowed view gives it; `None` when it is not there, withheld or not shown.
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row>;
     /// The rows of a table the filter selects, in key order, cut at `limit` (0: no cut).
@@ -326,6 +529,48 @@ pub trait MemoryCalls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The body bytes of a claim and of an edge as `core-memory` wrote them on 2 Dec 2026, before the two forms
+    /// became values of this crate, and the bytes of their keys.
+    const CLAIM_BEFORE: &str = "21017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb0a746573742e6c696b657303746561018088d6b9ad3300018188d6b9ad33018988d6b9ad332101c1e532b34746fd75def0830159ff8417f57b1008d52d5ec0c9e472ff9efc39b20000020101012101925f9720da70e469b4d51e4a91e8a3bf8f52080ec33af9339962ca697887ebb601210131fbbedf9c83c147754dbf5233b3ab72f1907e62161ba8019d2e553da4b9fc17";
+    const EDGE_BEFORE: &str = "21017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb2101e890eb5b03f65fe2018ac944f34a177befc5da378431578d9e37ec7394fa92d70a746573742e6b6e6f77730000403f012101c1e532b34746fd75def0830159ff8417f57b1008d52d5ec0c9e472ff9efc39b201";
+    const CLAIM_KEY_BEFORE: &str = "017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb01925f9720da70e469b4d51e4a91e8a3bf8f52080ec33af9339962ca697887ebb6";
+    const EDGE_KEY_BEFORE: &str = "017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb01e890eb5b03f65fe2018ac944f34a177befc5da378431578d9e37ec7394fa92d7746573742e6b6e6f7773";
+
+    #[test]
+    fn a_claim_and_an_edge_written_before_their_forms_moved_here_read_and_keep_their_bytes() {
+        let who = Id::of(core_base::fingerprint::Purpose::new("test.rows.memory"), &[b"ann"]);
+        let (ann, bo, older) = (EntityId::of(&[b"ann"]), EntityId::of(&[b"bo"]), ClaimId::of(&[b"older"]));
+        let claim = ClaimBody {
+            subject: ann,
+            predicate: Name::new("test.likes"),
+            value: "tea".into(),
+            holds: Window { from: Some(Moment(1_764_547_200_000)), until: None },
+            believed: Window { from: Some(Moment(1_764_547_200_001)), until: Some(Moment(1_764_547_200_009)) },
+            writer: Writer { id: who, class: WriterClass::Human },
+            source: Source::UserStated,
+            level: 2,
+            belief: BeliefState::Replaced,
+            approval: ApprovalState::Approved,
+            supersedes: Some(older),
+            replaced_by: Some(ClaimId::of(&[b"newer"])),
+        };
+        let edge = EdgeBody { from: ann, to: bo, relation: Name::new("test.knows"), weight: 0.75, level: 1, writer: Writer { id: who, class: WriterClass::Agent } };
+        let row_of = |frozen: &str| {
+            let stamp = crate::store::Stamp { who, when: Moment(1), basis: who, machine: who };
+            Row::new(Name::new("test.kind"), Place::whole_world(who), stamp, core_base::hex::decode_vec(frozen).unwrap())
+        };
+        assert_eq!(row_of(CLAIM_BEFORE).read::<ClaimBody>(), Some(claim.clone()), "a claim written before the move reads as the same claim");
+        assert_eq!(row_of(EDGE_BEFORE).read::<EdgeBody>(), Some(edge.clone()), "an edge written before the move reads as the same edge");
+        let written = |draft: Draft| core_base::hex::encode(&draft.body);
+        assert_eq!(written(Draft::of(claim_key(ann, older), Name::new("test.kind"), Place::whole_world(who), &claim)), CLAIM_BEFORE, "and is written again in the same bytes");
+        assert_eq!(written(Draft::of(edge_key(ann, bo, &Name::new("test.knows")), Name::new("test.kind"), Place::whole_world(who), &edge)), EDGE_BEFORE);
+        assert_eq!(core_base::hex::encode(&claim_key(ann, older).key), CLAIM_KEY_BEFORE, "a claim's key is the key it had");
+        assert_eq!(core_base::hex::encode(&edge_key(ann, bo, &Name::new("test.knows")).key), EDGE_KEY_BEFORE, "an edge's key is the key it had");
+        assert_eq!(claim_of_key(&claim_key(ann, older)), Some((ann, older)), "a claim's key reads back as its subject and its id");
+        assert_eq!(claim_of_key(&edge_key(ann, bo, &Name::new("test.knows"))), None, "an edge's key is no claim's");
+        assert!(claim.believed_at(Moment(1_764_547_200_001)) && !claim.believed_at(Moment(1_764_547_200_009)), "believed from its first moment until its close");
+    }
 
     #[test]
     fn a_query_names_the_embedding_space_of_its_vector_and_names_none_unless_told() {

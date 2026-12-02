@@ -209,6 +209,12 @@ impl<'v> Upkeep<'v> {
         self
     }
 
+    /// Owes the entries of a stored row whose kind is not at hand: the marker [`super::WORK_INDEX_OWED`], which the
+    /// tick drains with the kinds in force (`crate::index_arrived`).
+    pub(crate) fn owe(&mut self, row: &RowKey) {
+        self.batch.wants.push(Want::Owe { work: super::WORK_INDEX_OWED, key: encode_row_key(row) });
+    }
+
     /// The batch: the entries' deletes and puts in the order they were made, then the per-row
     /// lists as they stand at the end.
     pub fn finish(mut self) -> Batch {
