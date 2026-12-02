@@ -1,5 +1,5 @@
 //! The sentences of the brief's section 6 that can pass on the core as it stands, one test each, named as the
-//! sentence. Sentences 3, 4 (its first half), 5, 6, 7, 8 and 9 are NOT PASSED (the pack's NOTES.md names the need of
+//! sentence. Sentences 1, 3, 4, 5, 6, 7, 8 and 9 are NOT PASSED (the pack's NOTES.md names the need of
 //! each); a test named `pin_of_s<n>` holds the safe side of a sentence that is NOT PASSED.
 
 use crate::set_up::*;
@@ -93,10 +93,12 @@ fn s2_a_row_a_second_reader_may_not_read_does_not_appear_and_her_scores_counts_a
     assert_eq!((hers.reads, hers.withheld_by_floor, hers.cut), (without.reads, without.withheld_by_floor, without.cut), "and her counts");
 }
 
-/// Sentence 4, its second half. `recall.reader_budget` set to `none` returns `skipped` with no run id and no rows;
-/// the receipt ends in `recall.skipped`. (Its first half, a deadline of 1 ms, is NOT PASSED: RANK-N2.)
+/// Sentence 4 is NOT PASSED: its first half, a deadline of 1 ms, needs RANK-N2; its second half's "no run row and no
+/// run id" holds for EVERY reply until run rows exist (RANK-N1), so it is not proved by the skip. This PINS what
+/// stands: `recall.reader_budget` set to `none` returns `skipped`, reads nothing, serves no row and names no run id,
+/// and the receipt ends in `recall.skipped`.
 #[test]
-fn s4_recall_reader_budget_set_to_none_returns_skipped_with_no_run_id() {
+fn pin_of_s4_recall_reader_budget_set_to_none_returns_skipped_and_reads_nothing() {
     let mut vault = opened();
     record(&mut vault, "r8", "a heron by the river");
     let none: BTreeMap<String, Value> = [("default".to_owned(), Value::Text("none".into()))].into_iter().collect();
