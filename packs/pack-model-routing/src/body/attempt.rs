@@ -5,16 +5,15 @@
 //! verbs refuse before anything is read or sent, and the Gate gives the hold of the refused act back. The pack's
 //! notes list what the paid attempt must do when the core carries it.
 
-use super::catalogue::{ATTESTED_ROUTE, cooldown_key, recovered_key};
-use super::{Act, bounded_name, encode, read, read_with_last_flag, unreadable};
+use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, no_role, recovered_key};
+use super::{Act, bounded_name, encode, read_with_last_flag, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, AttemptAsked, Bound, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, OffersAsked, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
+use crate::forms::{AttemptAnswered, AttemptAsked, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, SlotAnswer, SlotRequest, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
 use crate::{kinds, port, verbs, words};
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::{ActInput, Answer, BoundEnvelope, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 /// The Gate's word for a fill whose ask a person answered with a no.
@@ -31,12 +30,35 @@ fn failed(class: FailureClass, detail: &str) -> SlotAnswer {
     SlotAnswer::Failed(bounded(Failure { detail: detail.to_string(), ..Failure::of(class) }))
 }
 
-/// The refusal of a run of an attempt that starts no request and cannot say that none left. A body is not told whether
-/// it runs for the first time or again after it waited on its filler's held entry; it reads it from its kept binding
-/// (withheld, or of an earlier moment than this run), and after a wait the fill HAS run: so such a run never says
-/// "nothing is sent". The walk hands on to no other offer after this word.
+/// The Gate's word for a call of an operation that this act had filled before by another pack than the call names.
+const FILL_CHANGED: &str = "gate.fill_changed";
+
+/// The refusal of a run again of an attempt whose fill stands and whose outcome this run cannot take. It says what
+/// is not known, never "nothing is sent": the walk hands on to no other offer after this word.
 fn not_confirmed(what: &str) -> Refusal {
-    Refusal::new(words::NOT_CONFIRMED, format!("{what}: this run starts no request; a request this attempt waited on before may have left, and nothing is sent again"))
+    Refusal::new(words::NOT_CONFIRMED, format!("{what}: a request this attempt waited on before may have left, and nothing is sent again"))
+}
+
+/// The fill THIS act already started (it waited on its filler's held entry and runs again), asked of the core
+/// before any row decides: the filler it stands at and its outcome. `None`: this act started none that stands, so
+/// this run may refuse with a word a walk hands on for, or start one. The filler the offer's rows name now is asked
+/// first; when the Gate says that the fill stands at another filler, every other filler a provider's row or a
+/// report names here is asked. A fill that stands at a filler no row names any more is not found: not confirmed.
+fn standing_fill(act: &Act<'_>, catalogue: &Catalogue, named: Option<&Name>) -> Result<Option<(Name, PortAnswer)>, Refusal> {
+    let line = PortCall::new(port::SLOT, port::SERVE);
+    let Some(first) = named.or_else(|| catalogue.providers.values().map(|provider| &provider.filler).next()) else {
+        // No filler is named here at all: a call that names none is told whether a fill stands, not where.
+        return act.core.fill_outcome(&line).map_or(Ok(None), |_| Err(not_confirmed("the fill this attempt started stands at a filler no row names here any more")));
+    };
+    let others = catalogue.providers.values().map(|provider| &provider.filler).chain(catalogue.here.keys()).filter(|filler| *filler != first);
+    for filler in [first].into_iter().chain(others.collect::<std::collections::BTreeSet<_>>()) {
+        match act.core.fill_outcome(&line.clone().filled_by(filler.clone())) {
+            None => return Ok(None),
+            Some(PortAnswer::Refused(refusal)) if refusal.word.as_str() == FILL_CHANGED => {}
+            Some(outcome) => return Ok(Some((filler.clone(), outcome))),
+        }
+    }
+    Err(not_confirmed("the fill this attempt started stands at a filler no row names here any more"))
 }
 
 pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
@@ -47,85 +69,69 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::PAID_NOT_CARRIED, format!("a paid request cannot be sent and answered inside its act yet: nothing is sent and nothing stays held; {} tries an offer that is free or paid by a plan", verbs::ATTEMPT_FREE)));
     }
     let (now, health) = (act.cx.at, act.health_bounds());
-    let deadline = CallDeadline::of_caller(asked.call.deadline);
+    let late = CallDeadline::of_caller(asked.call.deadline).expired(now);
     let catalogue = act.catalogue();
-    // It binds again itself: the caller's word that an offer is bound to the role is not taken. The binding is a
-    // nested `model.bind` of its own, kept by the Gate with this act: an attempt that waited on a held fill and runs
-    // again decides as its first run did, so an offer that began to rest during the hold does not lose the answer
-    // of the request that was sent. The kept binding carries the moment of the first run.
-    let (able, unable, bound_at): (Vec<String>, _, Option<Moment>) = match act.core.call_verb(&verbs::BIND, &ActInput { args: encode(&OffersAsked { bind: asked.call.bind.clone(), kind: asked.kind }), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => {
-            let bound: Bound = read(&bytes, "the binding")?;
-            (bound.offers.able.into_iter().map(|able| able.offer).collect(), bound.offers.unable, Some(bound.at))
-        }
-        InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-        // The kept binding is withheld (a row it read was erased since): the rows as they stand now decide. This act
-        // RAN BEFORE, so an offer the rows now pass over is no leave to try another: its request may have left.
-        InnerCall::DoneNotAtHand(_) => {
-            let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| not_confirmed("the role this attempt was bound under is bound to no offer any more"))?;
-            (binding.able, binding.unable, None)
-        }
-        InnerCall::Refused(refusal) => return Err(refusal),
-    };
-    // The one deadline of the call binds every attempt (old `ladder/sends.rs`: checked before each send): no request
-    // is STARTED past it. It is tested against the moment of the bind. Past it at the bind: the first run ended here
-    // and started no fill, so the timeout's word is true at every run. Passed SINCE the bind: this is a run again
-    // of an attempt that waited, its fill may have run, and the fill is asked for FIRST (`late`, below). A run again
-    // whose binding is withheld has no moment to test: it starts nothing and says what it cannot know.
-    match bound_at {
-        Some(at) if deadline.expired(at) => return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline had passed when this attempt was bound: no request was started")),
-        None if deadline.expired(now) => return Err(not_confirmed("the call's deadline has passed")),
-        _ => {}
-    }
-    let late = deadline.expired(now);
-    // A run again that this body can tell: its kept binding is withheld, or is of an earlier moment than this run.
-    let (rebound, ran_before) = (bound_at.is_none(), bound_at.is_none_or(|at| at < now));
+    let offer = catalogue.offers.get(&asked.offer);
+    let provider = offer.and_then(|offer| catalogue.providers.get(&offer.provider));
+    // FIRST, before an offer is chosen: a body is not told whether it runs for the first time or again after it
+    // waited on its filler's held entry, so it asks the core for the fill this act already started. Where one
+    // stands, ITS outcome is this attempt's answer, whatever the rows say now (the offer rests since, the filler's
+    // report changed, the model lost an ability): the request left, and its answer is handed, not dropped. No word
+    // a walk hands on for is given by such a run, and no second fill is started.
+    let standing = standing_fill(act, &catalogue, provider.map(|provider| &provider.filler))?;
+    let ran_before = standing.is_some();
+    // It binds again itself, from the rows as they stand: the caller's word that an offer is bound to the role is
+    // not taken. No nested call: one act of each verb in one attempt's chain.
+    let binding = act.binding(&catalogue, &asked.call.bind, asked.kind);
     // An offer marked as an outside agent is among those passed over for every walk, and for that reason alone: an
     // attempt of a caller's own names it, so it is served. A RUNG OF A WALK is not: the walk's binding may be from
     // before the mark (it waited on an earlier rung), and this attempt's own binding is of the moment of the rung.
-    let passed = unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why);
+    let passed = binding.as_ref().and_then(|binding| binding.unable.iter().find(|passed| passed.offer == asked.offer)).map(|passed| &passed.why);
     let marked_rung = passed == Some(&Unable::OutsideAgent) && asked.rung_of_walk;
-    let not_bound = !able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent);
-    // FIRST, before any word a walk hands on for: a run whose kept binding is withheld RAN BEFORE, and the rows as
-    // they stand now are no proof that its fill was not started. It says so, and no next offer is tried. (A kept
-    // binding decides as the first run did: a word it gives below was the first run's end, before any fill.)
-    if rebound && (marked_rung || not_bound) {
-        return Err(not_confirmed("the offer cannot be tried by the rows as they stand now"));
+    if ran_before {
+        // The mark came while this rung waited: a walk takes no answer of an offer that is marked now, and its
+        // request may have left, so no other offer is tried either.
+        if marked_rung {
+            return Err(not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"));
+        }
+    } else {
+        // No fill of this act stands: every word below is true of this act, at its first run and at any later one.
+        // The one deadline of the call binds every attempt (old `ladder/sends.rs`: checked before each send).
+        if late {
+            return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline has passed: no request was started"));
+        }
+        let binding = binding.as_ref().ok_or_else(|| no_role(&asked.call.bind))?;
+        if marked_rung {
+            return Err(Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent: a walk hands it no call, and nothing is sent"));
+        }
+        if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
+            return Err(match passed {
+                Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
+                Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
+                _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
+            });
+        }
     }
-    if marked_rung {
-        return Err(Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent: a walk hands it no call, and nothing is sent"));
-    }
-    if not_bound {
-        return Err(match passed {
-            Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
-            Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
-            _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
-        });
-    }
-    // The rows as they stand now: a binding kept from before a hold may name an offer whose row, whose provider's
-    // row or whose codec has gone since. A binding of this same run names none of those (it read the same rows), so
-    // each of the three is met only by a run AFTER a wait: the fill may have run.
-    let gone = || not_confirmed("the offer's row or its provider's does not stand here any more");
-    let offer = catalogue.offers.get(&asked.offer).ok_or_else(gone)?;
-    let provider = catalogue.providers.get(&offer.provider).ok_or_else(gone)?;
+    // The rows as they stand now. Where a fill stands, a row that has gone since leaves its answer with no offer
+    // to tell it as: not confirmed. Where none stands, nothing is sent.
+    let gone = |what: &str| if ran_before { not_confirmed(what) } else { Refusal::new(words::OFFER_NOT_BOUND, format!("{what}: nothing is sent")) };
+    let (Some(offer), Some(provider)) = (offer, provider) else {
+        return Err(gone("the offer's row or its provider's does not stand here"));
+    };
     let (Some(locality), Some(codec)) = (catalogue.locality(offer), provider.codecs.get(&asked.kind)) else {
-        return Err(not_confirmed("this offer's provider names no codec for this kind of call any more"));
+        return Err(gone("this offer's provider names no codec for this kind of call"));
     };
     // Off the record: only a filler that said of its own entry that the Gate keeps no answer of it is asked (the
     // port's contract, `SlotDescribed::serve_keeps_no_answer`, as its last report here has it). Every other filler
-    // would leave the model's words in a kept answer: it is not called.
+    // would leave the model's words in a kept answer: it is not called. (A fill that stands was started under the
+    // report of its first run: what the report says now does not take its answer away.)
     let unkept = act.name == &verbs::ATTEMPT_FREE_UNKEPT || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
-    if unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
-        // The filler's report is read as it stands NOW. On a run again the first run read an earlier one and may have
-        // started its fill: the word below would let a walk try the next offer after a request had left.
-        if ran_before {
-            return Err(not_confirmed("the filler of this offer does not say any more that its entry keeps no answer"));
-        }
+    if !ran_before && unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
         return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
     }
     // EVERY fill is bound to the offer's own row, at the version this act read: a change, a remove or an erase of
     // the offer ends a held fill refused.
-    let (bound_row, revision) = act.offer_row(&asked.offer).ok_or_else(gone)?;
+    let (bound_row, revision) = act.offer_row(&asked.offer).ok_or_else(|| gone("the offer's row does not stand here"))?;
     let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
     // binds an act here that has no row of its own (old `cooldown/offer_core.rs`: one state an offer). On probation
@@ -141,16 +147,20 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     // A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a
     // parameter this model's row does not admit fails the request before the filler is called.
     let lacks = |ability| !catalogue.models.get(&offer.model).is_some_and(|model| model.abilities.contains(&ability));
-    if let Some((name, _)) = params.iter().find(|(name, value)| raw_control_needs(name, value).is_some_and(lacks)) {
-        // The model's row is read as it stands NOW: on a run again the first run may have started its fill.
-        if ran_before {
-            return Err(not_confirmed("a parameter of the call is not admitted by the model's row as it stands now"));
-        }
+    // (A fill that stands was started when the model's row admitted the call's parameters.)
+    if let Some((name, _)) = params.iter().find(|(name, value)| !ran_before && raw_control_needs(name, value).is_some_and(lacks)) {
         let shown: String = name.chars().take(bounds::NAME_BYTES / 4).collect();
         return answered(failed(FailureClass::Unsupported, &shown), Batch::new());
     }
     let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice, raw_controls: raw_controls_admitted(&limits) };
-    let answer = match act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(provider.filler.clone()), &encode(&request), Some(&envelope)) {
+    let fill = |filler: &Name| act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(filler.clone()), &encode(&request), Some(&envelope));
+    let outcome = match standing {
+        None => fill(&provider.filler),
+        // Done, its answer not at hand: the same call hands the kept answer or withholds it, and fills nothing twice.
+        Some((filler, PortAnswer::DoneNotAtHand(_))) => fill(&filler),
+        Some((_, outcome)) => outcome,
+    };
+    let answer = match outcome {
         PortAnswer::Answered(bytes) => match super::exactly::<SlotAnswer>(&bytes) {
             // The filler's entry is done, so its request left: an answer this pack cannot take is an end that
             // is not known. Nothing is sent to a next offer.
@@ -179,6 +189,9 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         // The person asked said no: the filler's entry did not run, nothing was sent, and the no is the caller's to
         // read as it is. No rest is counted against the offer.
         PortAnswer::Refused(refusal) if refusal.word.as_str() == ASK_DENIED => return Err(refusal),
+        // The fill stands and its kept answer is asked for with a request made from rows that changed since it was
+        // started (the core tells no body the request a fill was started with): its answer is not at hand.
+        PortAnswer::Refused(refusal) if ran_before && refusal.word.as_str() == FILL_CHANGED => return Err(not_confirmed("the rows this attempt's request is made from changed while it waited, and the kept answer of its fill is handed only for the same request")),
         // The row the fill was bound to is gone or was changed while it was held: it was not done.
         PortAnswer::Refused(refusal) if refusal.word.as_str() == "gate.envelope_changed" => return Err(Refusal::new(words::OFFER_CHANGED, "the offer was changed or erased while its filler's entry was held: nothing was sent under the old request")),
         // The filler's act was refused: only a word of the Gate from before its entry proves that nothing left.

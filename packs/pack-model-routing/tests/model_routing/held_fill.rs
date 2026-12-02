@@ -11,10 +11,11 @@ use super::fillers::*;
 use core_checkin::{ProofKind, Reply};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs};
 use core_gate::types::{CallAnswer, ReceiptEnd};
-use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, CallAnswered, CallAsked, CallKind, Cooldown, FailureClass, Model, Offer, PaidBy, Part, PassedOver, RowsChanged, SlotAnswer, Unable};
+use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, CallAnswered, CallAsked, CallKind, Cooldown, FailureClass, Model, ModelAbility, Offer, PaidBy, Part, PassedOver, Prices, RowsChanged, SlotAnswer, Unable};
 use pack_model_routing::{kinds, verbs, words};
 use core_pack_api::rows::scope::Moment;
 use proofs_host::{done, refused};
+use std::collections::BTreeMap;
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -148,6 +149,32 @@ fn an_offer_that_began_to_rest_while_an_attempts_fill_was_held_does_not_lose_the
     let receipts = vault.confirm_the_one_open_ask();
     assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited read its answer and is done: {receipts:?}");
     assert_eq!(requests_at(&mut vault, "filler-b"), 2, "the Owner's request and the one the yes sent");
+}
+
+// Under the default asking policy, for a member who calls. An attempt that waited asks the core FIRST for the fill it
+// already started (`CoreCalls::fill_outcome`), before any row decides. While the fill is held the model's row loses
+// the ability a raw parameter of the call needs: a new attempt now fails as unsupported with no request, and the
+// attempt that waited is handed the answer of the request the yes sent. It does not end `model.not_confirmed`, and
+// nothing is sent again.
+#[test]
+fn an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_is_handed_the_answer_of_the_request_the_yes_sent() {
+    let mut vault = vault_with(&[asks_first("filler-b")]);
+    let member = vault.let_in("member-a", Some(home()));
+    let model = |abilities: Vec<ModelAbility>| Model { id: "family/filler-b".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(vec![ModelAbility::ToolCalling]), home());
+    let with_a_raw_control = CallAsked { params: BTreeMap::from([("tool_choice".to_string(), "\"auto\"".to_string())]), ..chat() };
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: with_a_raw_control, ends_when_held: false, rung_of_walk: false };
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(Vec::new()), home());
+    let unsupported: AttemptAnswered = vault.owner(verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(&unsupported.answer, SlotAnswer::Failed(failure) if failure.class == FailureClass::Unsupported), "the model's row lost the ability: {unsupported:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0, "nothing was sent before the yes");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited is done: {receipts:?}");
+    let answer: AttemptAnswered = kept_answer_of(&mut vault, waiting.call).expect("the answer of the attempt that waited");
+    assert!(matches!(&answer.answer, SlotAnswer::Served { parts, .. } if parts == &vec![Part::Text { text: ANSWER_WORDS.to_string(), signature: None }]), "it is handed the answer of the request the yes sent: {answer:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request: the one the yes sent");
 }
 
 // Under the default asking policy, for a member who calls. A rung of a WALK never fills at an offer that is marked as
