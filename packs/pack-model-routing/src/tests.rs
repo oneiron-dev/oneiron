@@ -282,13 +282,13 @@ fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_thi
 }
 
 // A filler's report is a fact of one machine: its rows do not travel, so no other machine's report reads as "ready
-// here". Every other kind of the pack travels.
+// here". The turn of a place's fills is one machine's too: a held fill waits on one machine. Every other kind travels.
 #[test]
-fn the_rows_of_model_here_stay_on_the_machine_whose_report_wrote_them_and_every_other_kind_travels() {
+fn the_rows_of_model_here_and_the_fill_turns_stay_on_the_machine_that_wrote_them_and_every_other_kind_travels() {
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE], "a filler's report is one machine's");
-    assert_eq!(declared.kinds.len(), 6);
+    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
+    assert_eq!(declared.kinds.len(), 7);
 }
 
 // The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a
@@ -314,15 +314,26 @@ fn a_raw_spelling_of_a_typed_control_needs_the_ability_the_typed_field_needs_and
 // a new one only at the end. An offer's mark is left out of its bytes when it is not set.
 #[test]
 fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_marked_as_an_outside_agent_has_the_bytes_it_had_before_the_field() {
-    use crate::forms::{CallKind, CooldownWhy, FailureClass, Offer, PaidBy, Unable};
-    use core_pack_api::rows::scope::Moment;
+    use crate::forms::{CallKind, CooldownWhy, FailureClass, Offer, OfferRow, PaidBy, Unable};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::{Moment, Place};
+    use core_pack_api::rows::store::{Draft, RowKey};
     let all = [Unable::NotInCatalogue, Unable::KindNotServed, Unable::Cooling { until: Moment(0), why: CooldownWhy::RateWindow }, Unable::NotReadyHere, Unable::OutsideCallersModels, Unable::Retired, Unable::Unpaid, Unable::Failed(FailureClass::RateLimited), Unable::PaidNotCarried, Unable::AnswerKept, Unable::OutsideAgent];
     let positions: Vec<u8> = all.iter().map(|why| postcard::to_allocvec(why).expect("plain data")[0]).collect();
     assert_eq!(positions, (0..11).collect::<Vec<u8>>());
-    let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
     let before = postcard::to_allocvec(&("o", "fam/m", "p", "m", vec![CallKind::Generate], PaidBy::Free)).expect("plain data");
+    // `Offer` keeps the six fields other packs write in full; the mark is the last field of the row's own form.
     assert_eq!(postcard::to_allocvec(&offer).expect("plain data"), before);
-    let marked = postcard::to_allocvec(&Offer { outside_agent: true, ..offer.clone() }).expect("plain data");
+    let row = |outside_agent| OfferRow { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent };
+    assert_eq!(postcard::to_allocvec(&row(false)).expect("plain data"), before, "a row that is not marked has the bytes of its offer");
+    let marked = postcard::to_allocvec(&row(true)).expect("plain data");
     assert_eq!(marked, [before.as_slice(), &[1]].concat());
-    assert_eq!(postcard::from_bytes::<Offer>(&marked).expect("the marked form reads").outside_agent, true);
+    assert_eq!(postcard::from_bytes::<OfferRow>(&marked).expect("the marked form reads"), row(true));
+    assert_eq!(row(true).offer(), offer);
+    // STORED, a row names its fields: a row that is not marked is stored as its offer is, and reads as either form.
+    let stored = |outside_agent| Draft::in_form(RowKey::new(crate::kinds::OFFER, b"o".to_vec()), crate::kinds::OFFER, Place::whole_world(Id::of(Purpose::new("model-routing.tests"), &[b"home"])), &row(outside_agent)).expect("the row").body;
+    let as_its_offer = Draft::in_form(RowKey::new(crate::kinds::OFFER, b"o".to_vec()), crate::kinds::OFFER, Place::whole_world(Id::of(Purpose::new("model-routing.tests"), &[b"home"])), &offer).expect("the row").body;
+    assert_eq!(stored(false), as_its_offer, "the stored bytes of a row with no mark are those of the six-field offer");
+    assert_ne!(stored(true), as_its_offer);
 }

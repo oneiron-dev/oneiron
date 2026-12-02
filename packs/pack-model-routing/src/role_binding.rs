@@ -113,7 +113,7 @@ mod tests {
     use crate::forms::Prices;
 
     fn offer(name: &str, model: &str) -> Offer {
-        Offer { name: name.into(), model: model.into(), provider: "p".into(), wire_model: name.into(), kinds: vec![CallKind::Generate], paid: crate::forms::PaidBy::Free, outside_agent: false }
+        Offer { name: name.into(), model: model.into(), provider: "p".into(), wire_model: name.into(), kinds: vec![CallKind::Generate], paid: crate::forms::PaidBy::Free }
     }
 
     fn model(id: &str) -> Model {
