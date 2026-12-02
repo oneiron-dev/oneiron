@@ -4,9 +4,9 @@
 - Lines of Rust, tests apart: 1,961 (the third mend run: 1,942; the second: 1,852; the first: 1,596; the first
   build: 1,478); tests 1,079 (1,016; 860; 645; 479). The old code it stands for: 5,889 lines (14 files of the old
   `crates/oneiron/src/connector_key/`), of which 679 are dropped.
-- `cargo check -p pack-grant-slate` after a one-line edit: 0.44 s; the workspace check after that edit 0.60 s
+- `cargo check -p pack-grant-slate` after a one-line edit: 0.30 s; the workspace check after that edit 0.39 s
   (`tools/crate_seconds.sh`, on the builders' machine, shared).
-- `cargo test -p pack-grant-slate`: 5.86 s by the same tool (the machine was loaded: the gate's binary ran 1.3 s).
+- `cargo test -p pack-grant-slate`: 4.81 s by the same tool (the gate's binary ran 0.4 s).
 - 45 tests: 19 pure, 26 through the base host; all pass.
 
 ## The gate (the brief's section 6), sentence by sentence
