@@ -4,13 +4,13 @@ Ranked search: `recall.ask` answers a question with the rows of the vault that b
 was left out and why; `recall.step` is one step of an agent's own loop over the same ranking. Both are READS: the
 pack keeps no row, holds no state between acts, calls no model and sends nothing.
 
-- Lines of Rust (comments and blank lines apart): 1,025 of code added by this build (body 523, forms 145,
-  declaration 100, lib 50, `linear_blend` 136, `claim_decay` 71), on top of the pre-port's 2,923 lines of pure
-  modules; 553 lines of tests added.
-- `cargo check -p pack-recall-ranking` after a one-line edit: 0.30, 0.31 and 0.32 s (three runs of
-  `tools/crate_seconds.sh`, load 17 to 22) on the builders' machine.
-- `cargo test -p pack-recall-ranking`: 2.08, 2.13 and 2.36 s for 102 tests (86 unit tests, 16 doors through the
-  base host); 6,188 lines of Rust in the crate.
+- Lines of Rust (comments and blank lines apart): 1,028 of code added by this build (body 525, forms 145,
+  declaration 102, lib 49, `linear_blend` 136, `claim_decay` 71), on top of the pre-port's 2,923 lines of pure
+  modules; 556 lines of tests added.
+- `cargo check -p pack-recall-ranking` after a one-line edit: 0.34, 0.35 and 0.41 s (three runs of
+  `tools/crate_seconds.sh`, load about 20) on the builders' machine.
+- `cargo test -p pack-recall-ranking`: 2.19, 2.33 and 2.80 s for 102 tests (86 unit tests, 16 doors through the
+  base host); 6,202 lines of Rust in the crate.
 - Outside crates: none. Dev-dependencies: `proofs-host`, `core-gate`, `core-memory`, `core-pack`, `core-vault`,
   `core-secret` (the base host's set-up and the core's own verbs that put the test rows), `proptest`.
 
@@ -68,8 +68,8 @@ claim through the base host: `gate::a_claim_of_an_ephemeral_class_ranks_below_a_
 ## Old lines
 | Piece | Old lines it stands for | New lines |
 |---|---|---|
-| Declaration and forms (REWRITE) | `oneiron-verb-wire/src/memory/recall/` 394; `context_pack/builder/` 2,804, `context_pack/mod.rs` 65, `types.rs` 63 (the input and reply forms: the cases) | 245 (forms 145, declaration 100) |
-| The body of `recall.ask` (PORT, partial) | the parts it runs of `pipeline/builder/` 1,137, `builder_effort.rs` 98, `execution/pack.rs` 880, the collectors of `pipeline/channels.rs` 1,031 and `scoped_channels.rs` 795, `blend.rs` 416, `budget.rs` 627; `memory/recall/mod.rs` 879, `selection.rs` 311, `call_mode.rs` 75 | 458 (ask 258, render 22, keys and dispatch 178) |
+| Declaration and forms (REWRITE) | `oneiron-verb-wire/src/memory/recall/` 394; `context_pack/builder/` 2,804, `context_pack/mod.rs` 65, `types.rs` 63 (the input and reply forms: the cases) | 247 (forms 145, declaration 102) |
+| The body of `recall.ask` (PORT, partial) | the parts it runs of `pipeline/builder/` 1,137, `builder_effort.rs` 98, `execution/pack.rs` 880, the collectors of `pipeline/channels.rs` 1,031 and `scoped_channels.rs` 795, `blend.rs` 416, `budget.rs` 627; `memory/recall/mod.rs` 879, `selection.rs` 311, `call_mode.rs` 75 | 460 (ask 260, render 22, keys and dispatch 178) |
 | The linear-log blend (PORT, whole) | `oneiron-retrieval/src/fusion.rs` lines 40 to 175, 226 to 300, 340 to 430 (about 310), the seed weights of `retrieval_telemetry.rs` (19); cases `fusion/tests.rs` 1 to 158 | 136 |
 | The read-side decay of a claim (PORT, whole) | `claim/decay.rs` 175, the constants of `oneiron-verb-wire/src/claim/decay.rs` (60) and `aging_profiles.rs` 49 to 61, `predicate_root` (6), the reaction weight (5) | 71 |
 | `recall.step` (PORT, partial) | `pipeline/retrieval_loop.rs` 585 | 65 |
