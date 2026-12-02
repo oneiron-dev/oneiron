@@ -226,3 +226,44 @@ fn a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_no
     let workload: pack_gpu_jobs::forms::WorkloadSeen = vault.owner(pack_gpu_jobs::verbs::WORKLOAD_READ, &pack_gpu_jobs::forms::WorkloadRef { workload: seen.row.workload }, home());
     assert_eq!(workload.row.pin.outputs, adapter_writes().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), "the adapter's files are the outputs kept");
 }
+
+/// HIGH 3's other half, through a full serve: an adapter recipe's order is placed, launched on the trainer's scope,
+/// ended with the adapter's files, and taken: those files are kept beside the run, each checked against its hash.
+#[test]
+fn an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept() {
+    use crate::trainer_scope::{self, FINISH, Finish};
+    let (scope, scope_body) = trainer_scope::filler();
+    let build = Build::default()
+        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+        .with_pack(pack_model_training::declaration(), pack_model_training::body())
+        .with_pack(scope.clone(), scope_body);
+    let mut vault = Vault::open(build);
+    for d in [pack_notes::declaration(), pack_gpu_jobs::declaration(), pack_model_training::declaration(), scope] {
+        vault.install(&d);
+    }
+    let set = |vault: &mut Vault, key: Name, value: core_pack_api::decls::setting::Value| {
+        let answer = vault.set(None, key, value);
+        vault.done_or_confirmed(answer, &core_gate::core_body::part_a::setting::SET);
+    };
+    set(&mut vault, pack_gpu_jobs::keys::SCOPE_FILLED_BY, core_pack_api::decls::setting::Value::Text(trainer_scope::FILLER.into()));
+    set(&mut vault, pack_gpu_jobs::keys::MACHINE_EXECUTION, core_pack_api::decls::setting::Value::Name(Name::new("on")));
+    let started = started_here(&mut vault);
+    let RunState::Ordered { order } = started.state else { panic!("ordered: {:?}", started.state) };
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    let [(1, placement)] = seen.placements.as_slice() else { panic!("one placement: {:?}", seen) };
+    let files: Vec<(String, Vec<u8>)> = vec![("adapter_model.safetensors".into(), b"an adapter's weights".to_vec()), ("adapter_config.json".into(), b"{\"r\":8}".to_vec())];
+    let finished = vault.owner_answer(FINISH, &Finish { key: placement.key, outputs: files.clone() }, core_vault::log::log_place());
+    proofs_host::done(finished, &FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: started.run }, home());
+    assert_eq!(taken.state, RunState::KeptUnproved, "every file matched and is kept (the probe replay is not built)");
+    let mut kept: Vec<String> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == pack_model_training::kinds::RESULT).filter_map(|(_, row)| row.read_in_form::<pack_model_training::forms::FilePin>().ok()).map(|pin| pin.name).collect();
+    kept.sort();
+    assert_eq!(kept, vec!["adapter_config.json".to_string(), "adapter_model.safetensors".to_string()], "the adapter's files are kept beside the run");
+}

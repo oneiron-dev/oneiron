@@ -8,6 +8,7 @@ mod gate;
 mod harness;
 mod owed;
 mod take;
+mod trainer_scope;
 mod base;
 mod dispatch;
 mod gpu;
