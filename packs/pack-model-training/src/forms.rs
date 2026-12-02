@@ -200,6 +200,8 @@ pub struct StartOutsideArgs {
     pub filler: Name,
     /// The pack's probes of the run: the service's report must cover exactly these.
     pub probes: ProbePlan,
+    /// The files the recipe writes, by kind: the take admits exactly these.
+    pub writes: Vec<(FileKind, String)>,
 }
 
 /// The pack's own probes of a run (old `TrainingPlan`'s `harness`, `settings` and `probes`): pinned with the run
@@ -233,6 +235,8 @@ pub struct PinDispatchArgs {
     pub workload: Option<Id>,
     /// The pack's probes of a run sent outside.
     pub probes: Option<ProbePlan>,
+    /// The files the recipe writes, by kind.
+    pub writes: Vec<(FileKind, String)>,
 }
 
 /// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the Owner's
@@ -272,6 +276,9 @@ pub struct RunRow {
     /// would shift `score`.
     #[serde(default)]
     pub probes: Option<ProbePlan>,
+    /// The files the recipe writes, by kind (old `CheckpointFileKind`): only these are admitted as the run's files.
+    #[serde(default)]
+    pub writes: Vec<(FileKind, String)>,
 }
 
 /// `train.read`'s answer.

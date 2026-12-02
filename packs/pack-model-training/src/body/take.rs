@@ -89,7 +89,10 @@ impl TrainBody {
         };
         let model = body.base.as_ref().map(|b| b.model.clone()).unwrap_or_default();
         let pin = CheckpointPin { model, files: returned.files.iter().map(|(p, _)| p.clone()).collect() };
-        let custody = returned.timeline_holds && pure::checkpoint_well_formed(&pin).is_ok() && returned.files.iter().all(|(_, staged)| staged.is_some());
+        // Only the load files the recipe writes are admitted (old `CheckpointFileKind`): exactly those, each once.
+        let written: std::collections::BTreeSet<&str> = body.writes.iter().map(|(_, name)| name.as_str()).collect();
+        let admitted = returned.files.len() == written.len() && returned.files.iter().all(|(file, _)| written.contains(file.name.as_str()));
+        let custody = admitted && returned.timeline_holds && pure::checkpoint_well_formed(&pin).is_ok() && returned.files.iter().all(|(_, staged)| staged.is_some());
         if !custody {
             body.state = RunState::CustodyFailed { word: words::CUSTODY_FAILED };
             return Ok((self.put_run(row, run, &body), body.state));

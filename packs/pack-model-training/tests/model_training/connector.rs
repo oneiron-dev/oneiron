@@ -45,6 +45,8 @@ pub struct Faults {
     pub flipped_probe: bool,
     /// The service's probe report adds a probe the pack never pinned.
     pub invented_probe: bool,
+    /// The service returns, beside the recipe's files, one file the recipe does not write.
+    pub extra_file: bool,
     /// The service answers `Ended` for another spec than the one asked about.
     pub other_spec: bool,
     /// The end's manifest names `tokenizer.json` twice.
@@ -148,6 +150,9 @@ impl CompiledBody for Connector {
                 let mut pins: Vec<FilePin> = pins;
                 if self.faults.duplicate_file {
                     pins.push(pins[1].clone());
+                }
+                if self.faults.extra_file {
+                    pins.push(FilePin { name: "notes.txt".into(), bytes: 1, hash: BlobHash::of(b"x") });
                 }
                 let spec = if self.faults.other_spec { core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("trainshop.spec"), &[b"another"]) } else { asked.spec };
                 let mut probes = vec![ProbeOutcome { probe: "probe-1".into(), training_argmax: 3, export_argmax: if self.faults.flipped_probe { 4 } else { 3 }, max_logit_difference: 0.001 }];

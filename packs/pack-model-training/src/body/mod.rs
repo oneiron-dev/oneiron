@@ -295,6 +295,7 @@ impl TrainBody {
             replaced: None,
             sets,
             probes: None,
+            writes: Vec::new(),
         };
         let draft = Draft::in_form(run_key(run), kinds::RUN, cx.place, &body).expect("a run row encodes");
         let left_out = cut.left_out.into_iter().collect();
@@ -325,6 +326,7 @@ impl TrainBody {
         body.base = Some(args.base);
         body.recipe = args.recipe;
         body.probes = args.probes;
+        body.writes = args.writes;
         body.state = RunState::Dispatching { key: args.run, workload: args.workload };
         self.outcome(args.run, &row, body)
     }
@@ -353,6 +355,7 @@ impl TrainBody {
         body.base = Some(args.base);
         body.recipe = args.recipe;
         body.probes = args.probes;
+        body.writes = args.writes;
         body.state = RunState::Dispatching { key: run, workload: args.workload };
         Ok(Ok(()))
     }
@@ -440,7 +443,7 @@ impl TrainBody {
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),
                 };
-                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Here, base: args.base, recipe: args.recipe, workload: Some(workload.workload), probes: None };
+                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Here, base: args.base, recipe: args.recipe, workload: Some(workload.workload), probes: None, writes: args.writes };
                 if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
                     return Ok(wait);
                 }
@@ -466,8 +469,8 @@ impl TrainBody {
         match (&body.state, &body.runs_on) {
             (RunState::Prepared, _) => {
                 self.startable(view, core, &body, &args.base, &args.recipe)?;
-                pure::probe_plan_well_formed(&args.probes).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
-                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Outside { filler: args.filler }, base: args.base, recipe: args.recipe, workload: None, probes: Some(args.probes) };
+                pure::probe_plan_well_formed(&args.probes).and_then(|()| pure::writes_well_formed(&args.writes)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Outside { filler: args.filler }, base: args.base, recipe: args.recipe, workload: None, probes: Some(args.probes), writes: args.writes };
                 if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
                     return Ok(wait);
                 }
