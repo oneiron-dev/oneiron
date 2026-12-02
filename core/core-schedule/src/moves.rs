@@ -436,7 +436,10 @@ pub fn lapse_with_zones(view: &dyn View, key: &DueKey, now: Moment, zones: &Know
     row.next_due = next_due;
     row.resume_at = None;
     row.requested_at = None;
-    row.armed_again_in_flight = false;
+    if row.armed_again_in_flight {
+        // The arming made again is another occurrence: nothing of the lapsed one goes with it, as after `finish`.
+        (row.cursor, row.failures, row.refusal_noticed, row.armed_again_in_flight) = (None, 0, false, false);
+    }
     Ok(write(Some(&found), key, Some(&row), found.stored.place))
 }
 
