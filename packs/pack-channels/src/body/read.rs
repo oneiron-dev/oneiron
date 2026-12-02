@@ -6,7 +6,7 @@ use crate::forms::{BindArgs, Binding, Bound, Delivery, ReadAnswer, ReadArgs, Thr
 use crate::{kinds, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, Source, TABLE_RECORD, record_key};
+use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, Source, TABLE_RECORD, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
@@ -72,8 +72,11 @@ pub(super) fn bind(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
         // The same rows give the same state: the contacts are kept sorted, each once.
         let contacts: Vec<String> = args.contacts.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let origin = Id::of(purposes::THREAD_KEY, &[to.platform.as_str().as_bytes(), to.outside.as_bytes()]).to_stored().to_vec();
-        let new = NewRecord { place: cx.place, text: String::new(), fields: fields_of(&contacts), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin };
-        let (id, batch) = core.memory().put_record(view, body.kind(&kinds::THREAD), &writer(cx), new)?;
+        // The source says what the proved writer is: a person states the binding, anyone else is seen making it.
+        let writer = writer(cx, core);
+        let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Observed };
+        let new = NewRecord { place: cx.place, text: String::new(), fields: fields_of(&contacts), source, level: level::PRIVATE, written_from: Vec::new(), origin };
+        let (id, batch) = core.memory().put_record(view, body.kind(&kinds::THREAD), &writer, new)?;
         let thread = record_key(id);
         let key = binding_key(&thread);
         return Ok(done(&Bound { thread }, batch.and(Batch::new().expect(key.clone(), Expected::Absent).put(row_of(&key, cx.place, &to)?))));

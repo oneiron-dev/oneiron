@@ -318,6 +318,11 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
     let ours = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("platform-a.") && !table.starts_with("platform-b.")).collect::<Vec<_>>();
     let binding_row = vec!["channels.binding (channels.binding)".to_string()];
     assert_eq!(send(&mut vault, "the first send"), DeliveryState::Delivered);
+    // The thread's record is written by the act's PROVED writer, the Owner, and labelled as a person's statement.
+    use core_pack_api::rows::memory::{RecordBody, Source, WriterClass};
+    let record: RecordBody = vault.stored_rows().into_iter().find(|(key, _)| key == &thread).and_then(|(_, row)| row.read()).expect("the thread's record");
+    assert_eq!((record.writer.class, record.source), (WriterClass::Human, Source::UserStated));
+    vault.reopen();
 
     // Bound again, to another platform: the same thread, its one binding row written again in place.
     assert_eq!(bind(&mut vault, Some(("platform-b", "room-7-of-the-crane"))).thread, thread);

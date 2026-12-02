@@ -116,7 +116,7 @@ fn fits_the_word(carried: &WordCarried, args: &SendArgs) -> Result<(), Refusal> 
 /// `place`: the thread's own place for a new send, the row's own place for a row written again.
 fn put_delivery(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: Place, key: &RowKey, delivery: &Delivery, was: Expected) -> Result<Batch, Refusal> {
     let draft = Draft::in_form(key.clone(), kinds::DELIVERY, place, delivery).map_err(|_| unreadable("the delivery row"))?;
-    Ok(core.memory().put_table_row(view, body.kind(&kinds::DELIVERY), &writer(cx), draft, std::slice::from_ref(&delivery.turn))?.expect(key.clone(), was))
+    Ok(core.memory().put_table_row(view, body.kind(&kinds::DELIVERY), &writer(cx, core), draft, std::slice::from_ref(&delivery.turn))?.expect(key.clone(), was))
 }
 
 /// Hands the word to the thread's platform, once for this act, and reads what became of it. The fill is BOUND TO

@@ -10,7 +10,7 @@ mod send;
 
 use crate::declaration::declaration;
 use crate::forms::{Delivery, Described, SelectArgs, Selected, Thread};
-use crate::{PACK, identity, kinds, port, purposes, verbs, words};
+use crate::{identity, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -85,10 +85,12 @@ fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
     Answer { output: encode(output), batch, ..Answer::default() }
 }
 
-/// Who writes a row of Memory's in this act: the person who called, or the pack for its own work.
-fn writer(cx: &ActContext) -> WriteContext {
-    let class = if cx.is_own_act_of(&PACK) { WriterClass::Outside } else { WriterClass::Human };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+/// Who writes a row of Memory's in this act: the act's PROVED writer as the Gate's door tells it (a human, an
+/// agent, or outside: a machine, the pack's own job). The body never says `Human` of its own: where no writer is
+/// proved (a stand-in of a test) the row claims no person.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside });
+    WriteContext { writer, at: cx.at }
 }
 
 /// Who speaks in the thread at `key`: the answer of `identity.select`, asked at the thread's own place. Never data
