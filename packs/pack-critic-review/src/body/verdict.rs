@@ -12,7 +12,7 @@ use crate::forms::{
     TaskOutcome, TaskResultRow, TriageArgs, TriageBody, Triaged, TypeOf,
 };
 use crate::rules::{Read, Reliability, check_anchor, triage, weights};
-use crate::{keys, kinds, others, verbs, words};
+use crate::{keys, kinds, others, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
@@ -68,7 +68,7 @@ impl CriticBody {
         let row = draft(part_key(kinds::TRIAGE, &args.review, &triage_id), kinds::TRIAGE, review_row.place, &body)?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::TRIAGE), &writer(cx), row, &[review.subject.clone()])?;
         let out = Triaged { triage: triage_id, verdict: body.verdict, findings: findings.len() as u32, joined: body.joined.len() as u32 };
-        Ok(Answer { output: output(&out), batch, ..Answer::default() })
+        Ok(Answer { output: output(&out), batch, ..Answer::default() }.ending_in(receipts::TRIAGED))
     }
 
     pub(super) fn outcome_record(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -93,7 +93,8 @@ impl CriticBody {
         let place = triage_place(view, cx, &args.review, &args.triage)?;
         let anchored = args.anchor.is_some();
         let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, args.anchor)?;
-        Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored }), batch, ..Answer::default() })
+        let answer = Answer { output: output(&OutcomeRecorded { outcome, anchored }), batch, ..Answer::default() };
+        Ok(if anchored { answer.ending_in(receipts::ANCHORED) } else { answer })
     }
 
     /// `critic.outcome.owner_verdict`: the anchor is the verb the Gate judged, never a field of the input.
@@ -108,7 +109,7 @@ impl CriticBody {
         let (_, review) = review_at(view, cx, &args.review)?;
         let place = triage_place(view, cx, &args.review, &args.triage)?;
         let (outcome, batch) = self.outcome(cx, view, core, (place, &review.subject), &args.review, &args.triage, args.held, Some(Anchor::OwnerVerdict { by: cx.actor.id }))?;
-        Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored: true }), batch, ..Answer::default() })
+        Ok(Answer { output: output(&OutcomeRecorded { outcome, anchored: true }), batch, ..Answer::default() }.ending_in(receipts::ANCHORED))
     }
 
     /// One outcome of one triage. The same settlement (triage, held, anchor) is one row: asked again it
@@ -161,7 +162,8 @@ impl CriticBody {
                 }
             }
         }
-        Ok(Answer { output: output(&Heard { outcomes: count, skipped }), batch, ..Answer::default() })
+        let answer = Answer { output: output(&Heard { outcomes: count, skipped }), batch, ..Answer::default() };
+        Ok(if count > 0 { answer.ending_in(receipts::ANCHORED) } else { answer })
     }
 }
 

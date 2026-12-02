@@ -5,7 +5,7 @@
 use super::{CriticBody, FINDING_PURPOSE, REVIEW_PURPOSE, bounds, draft, made_by_act, output, part_key, review_at, review_key, review_of_key, writer};
 use crate::forms::{FindingAdded, FindingArgs, FindingBody, FlawPlace, Narrowing, ReviewArgs, ReviewBody, ReviewStarted, SpawnArgs};
 use crate::rules::{check_finding, check_review, flaw_fits, run_id};
-use crate::{kinds, others, verbs, words};
+use crate::{kinds, others, receipts, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
 use core_pack_api::rows::store::{Batch, View};
@@ -59,7 +59,7 @@ impl CriticBody {
         let batch = row_of(&body)?;
         let started = |at: &usize| !body.not_started.contains(&(*at as u32));
         let runs = body.runs.iter().enumerate().filter(|(at, _)| started(at)).map(|(_, run)| *run).collect();
-        Ok(Answer { output: output(&ReviewStarted { review, runs, waiting, refused: body.not_started.len() as u32 }), batch, ..Answer::default() })
+        Ok(Answer { output: output(&ReviewStarted { review, runs, waiting, refused: body.not_started.len() as u32 }), batch, ..Answer::default() }.ending_in(receipts::REVIEWING))
     }
 
     pub(super) fn finding_add(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -114,6 +114,6 @@ impl CriticBody {
             }
         }
         let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx), row, &sources)?;
-        Ok(Answer { output: output(&FindingAdded { finding }), batch, ..Answer::default() })
+        Ok(Answer { output: output(&FindingAdded { finding }), batch, ..Answer::default() }.ending_in(receipts::FOUND))
     }
 }

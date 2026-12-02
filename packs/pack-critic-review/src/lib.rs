@@ -95,8 +95,21 @@ pub mod others {
     pub const UNIT_MICRO_USD: Name = Name::new("model.unit.micro_usd");
 }
 
-/// The words a refusal of this pack can end in. (No receipt word is declared: the brief names none, and a
-/// declared word that no code says is untrue.)
+/// The words a done act's receipt of this pack ends in (the brief's `reviewing`, `found`, `triaged`, `anchored`).
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    /// `critic.review.run`: the critics are started.
+    pub const REVIEWING: Name = Name::new("critic.reviewing");
+    /// `critic.finding.add`: a finding was written.
+    pub const FOUND: Name = Name::new("critic.found");
+    /// `critic.triage.make`: a triage was written.
+    pub const TRIAGED: Name = Name::new("critic.triaged");
+    /// An outcome WITH an anchor stands (by a verb or by the entry that hears).
+    pub const ANCHORED: Name = Name::new("critic.anchored");
+    pub const ALL: &[Name] = &[REVIEWING, FOUND, TRIAGED, ANCHORED];
+}
+
+/// The words a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
     /// An outcome with no anchor while `critic.outcome.needs_anchor` is on.

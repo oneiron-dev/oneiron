@@ -8,7 +8,7 @@ use core_pack_api::rows::store::RowKey;
 use pack_critic_review::forms::{
     Anchor, FindingArgs, GetArgs, ListArgs, OutcomeArgs, OutcomeRecorded, OwnerVerdictArgs, ReviewSeen, ReviewStarted, ReviewsSeen, Severity, TriageArgs, Triaged, Verdict, WeightSource,
 };
-use pack_critic_review::{PACK, kinds, verbs, words};
+use pack_critic_review::{PACK, kinds, receipts, verbs, words};
 use proofs_host::{decode, done, refused};
 
 fn triage(vault: &mut proofs_host::Vault, review: Id) -> Triaged {
@@ -89,7 +89,10 @@ fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_ow
     assert!(refusals.iter().any(|refusal| refusal.word == words::NOT_A_PERSON), "{refusals:?}");
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0);
 
-    let first: OutcomeRecorded = vault.owner(verbs::OUTCOME_OWNER_VERDICT, &verdict, home());
+    let (first, receipt) = done(vault.owner_answer(verbs::OUTCOME_OWNER_VERDICT, &verdict, home()), &verbs::OUTCOME_OWNER_VERDICT);
+    assert_eq!(receipt.word, Some(receipts::ANCHORED));
+    let first: OutcomeRecorded = decode(&first);
+    assert_eq!(done(vault.owner_answer(verbs::TRIAGE_MAKE, &TriageArgs { review: started.review }, home()), &verbs::TRIAGE_MAKE).1.word, Some(receipts::TRIAGED));
     let again: OutcomeRecorded = vault.owner(verbs::OUTCOME_OWNER_VERDICT, &verdict, home());
     assert_eq!(first, again, "the same settlement asked again is the row that stands");
     assert!(first.anchored);
@@ -219,7 +222,8 @@ fn money_leaving_a_review_on_a_line_that_cannot_hold_the_quoted_maximum_is_refus
     assert!(matches!(run_review(&mut vault, &work, no_line, 1_000), core_gate::CallAnswer::Refused { .. }));
     // With room for it, the hold for the quoted maximum stands on the payer's line, one hold for the whole review.
     let wide = vault.open_line_with_cap(owner, unit(), home(), 1_000);
-    let _: ReviewStarted = decode(&done(run_review(&mut vault, &work, wide.0, 1_000), &verbs::REVIEW_RUN).0);
+    let (_, receipt) = done(run_review(&mut vault, &work, wide.0, 1_000), &verbs::REVIEW_RUN);
+    assert_eq!(receipt.word, Some(receipts::REVIEWING), "the done review's receipt says so");
     assert_eq!(holds_on(&mut vault, wide.0), vec![1_000]);
     assert_eq!(rows_in(&mut vault, &fixtures::CHILD), 3);
 }

@@ -1,7 +1,7 @@
 //! The declaration of the critic pack (the brief's section 2): data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, keys, kinds, others, purposes, verbs, words};
+use crate::{EFFECT_ROWS, PACK, keys, kinds, others, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::JobDecl;
@@ -44,7 +44,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::hearing(verbs::OUTCOME_HEARD).under_power(verbs::OUTCOME_HEARD)];
     d.words = Words {
         purposes: purposes::ALL.to_vec(),
-        receipt_words: Vec::new(),
+        receipt_words: receipts::ALL.to_vec(),
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
