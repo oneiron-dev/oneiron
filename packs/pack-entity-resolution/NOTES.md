@@ -1,11 +1,11 @@
 # pack-entity-resolution (`resolve`): notes of the first build and of its three mend runs
 
-- SMALL CODE: 1,685 lines of Rust, tests apart (tests: 1,246; `tools/check_budget.py`). The pieces built stand for
+- SMALL CODE: 1,685 lines of Rust, tests apart (tests: 1,267; `tools/check_budget.py`). The pieces built stand for
   about 3,450 old lines (table below); the whole brief is 6,628. The first mend run added 149 lines of code and 183
   of tests; the second 123 of code (229 added, 106 removed) and 270 of tests (278 added, 8 removed); the third 113
-  of code (166 added, 53 removed) and 136 of tests (141 added, 5 removed).
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.8 s; its tests 5.7 s (measured with 44 tests; 45 at the tip,
-  `tools/test_change.py` on the builders' machine while other builds ran). 2,931 lines in all.
+  of code (166 added, 53 removed) and 157 of tests (162 added, 5 removed).
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.8 s; its tests 5.7 s (measured with 44 tests; 46 at the tip,
+  `tools/test_change.py` on the builders' machine while other builds ran). 2,952 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
@@ -214,7 +214,14 @@ settled (above); the stored row is the core's to take.
     answer for that mention again. It would take the core (ENTRES-N7), or a link key with a part that changes, which
     is a published key.
   - NOT PROVED BY A TEST in this run: `ByName` (needs 256 hits of one name), the ceiling of the take-back (needs
-    more than 256 links), the guard `source_withheld`.
+    more than 256 links), the guard `source_withheld`. That an ARCHIVE of a person keeps the stored link and the
+    person's answer over a replay IS proved
+    (`an_archive_of_the_person_keeps_the_stored_link_and_the_persons_answer_over_a_replay_of_the_observation`), but
+    not by which part: the test passes with the guard switched off, and with the pass-over of a closed key switched
+    off, so what keeps the link there was not established.
+  - NOT TOLD APART: an entity a "someone new" answer put that is ARCHIVED and one that is erased (the links of that
+    answer do not name it as a source, ENTRES-N3). If the entry that hears is not shown an archived one, a replay
+    writes those links again without it, as after an erase; the doors serve them so already.
   - `proptest-regressions/tests.txt` holds one saved case of FIX 3327's property (the same answer given twice).
 - OPEN, A COST: every `resolve.need` that would answer `Settled`, every settle and take-back of a provisional
   mention and the read by entity DECODE EVERY LINK shown at the place (in pages). A link's key is the turn's key and

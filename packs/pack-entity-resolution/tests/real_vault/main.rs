@@ -728,3 +728,24 @@ fn a_replay_of_a_turn_whose_link_went_with_an_erased_entity_does_not_refuse_the_
     assert_eq!(stored.iter().map(|link| &link.mention).collect::<Vec<_>>(), vec![&cy[0]], "the other turn is linked; the mention whose key the erase took has no link: {stored:?}");
     assert_eq!(need_of(&mut vault, &named[0]), Need::NoLink, "and no sender acts for it");
 }
+
+#[test]
+fn an_archive_of_the_person_keeps_the_stored_link_and_the_persons_answer_over_a_replay_of_the_observation() {
+    let mut vault = vault();
+    let (a, _b) = (person(&mut vault, "Ann Lee", home()), person(&mut vault, "Ann Lee", home()));
+    let said = turn(&mut vault, "send it to Ann Lee");
+    let mentions = observe(&mut vault, &said, &[(11, 18)]);
+    vault.tick_after(1_000);
+    let chosen: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Entity(a) }, home());
+    assert_eq!(chosen.binding, Binding::Known(a));
+    let archive = core_pack_api::base::register::Name::new("memory.archive");
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&RowKey::by_id(TABLE_ENTITY, a.0)).unwrap(), ..Default::default() };
+    done(vault.call(None, archive.clone(), frame, home()), &archive);
+    assert_ne!(need_of(&mut vault, &mentions[0]), Need::Settled(a), "no sender acts for a person put away");
+    // The tagger reads the turn again. An archive is not an erase: the entry that hears is not refused (`tick_after`
+    // fails on a refused act) and the stored link and the person's answer in it stay as they are.
+    observe_at(&mut vault, &said, &[(11, 18)], Moment(1));
+    vault.tick_after(1_000);
+    let stored = stored_links(&mut vault);
+    assert!(stored.len() == 1 && stored[0].binding == Binding::Known(a) && stored[0].state == LinkState::Settled, "an archive keeps the link and the answer: {stored:?}");
+}
