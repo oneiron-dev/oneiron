@@ -8,7 +8,7 @@ use core_gate::tick::TickReport;
 use core_gate::types::Receipt;
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_grant::Reach;
-use core_pack::catalogue::{CatalogueRow, TABLE_CATALOGUE, row_key};
+use core_pack::catalogue::{CatalogueRow, row_key};
 use core_pack::{PackState, verbs as pv};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -105,6 +105,15 @@ fn changed_between(before: &[(RowKey, Row)], after: &[(RowKey, Row)]) -> Vec<Row
     keys
 }
 
+/// The keys an Owner's act on this pack's catalogue row wrote, by the difference of every stored row and by its
+/// receipt, that are neither that row nor a table of `BOOKKEEPING_OF_AN_ACT`; and whether that row is among them.
+fn written_beside_the_catalogue_row(before: &[(RowKey, Row)], after: &[(RowKey, Row)], receipt: &Receipt) -> (bool, Vec<RowKey>) {
+    let allowed = |key: &RowKey| *key == row_key(&PACK) || BOOKKEEPING_OF_AN_ACT.iter().any(|(table, _)| key.table.as_str() == *table);
+    let written = changed_between(before, after);
+    let catalogue_row = written.contains(&row_key(&PACK)) && receipt.changed.contains(&row_key(&PACK));
+    (catalogue_row, written.iter().chain(&receipt.changed).filter(|k| !allowed(k)).cloned().collect())
+}
+
 /// The schedule's stored rows: every arm of a job, of the core or of a pack, is one of them.
 fn schedule_rows(rows: &[(RowKey, Row)]) -> Vec<(RowKey, Row)> {
     rows.iter().filter(|(key, _)| key.table.is_under(&Name::new("schedule"))).cloned().collect()
@@ -148,12 +157,9 @@ fn the_pack_installs_with_no_body_writes_no_row_declares_no_verb_and_arms_nothin
     let (answer, receipt) = owner_installs(&mut vault, &declaration());
     assert_eq!(answer.row.map(|r| r.state), Some(PackState::Active), "a pack with no body lands active");
     let at_the_install = vault.stored_rows();
-    let allowed = |key: &RowKey| *key == row_key(&PACK) || BOOKKEEPING_OF_AN_ACT.iter().any(|(table, _)| key.table.as_str() == *table);
-    let written = changed_between(&before, &at_the_install);
-    assert!(written.contains(&row_key(&PACK)) && receipt.changed.contains(&row_key(&PACK)), "the install writes the catalogue's row of the pack");
-    let others: Vec<&RowKey> = written.iter().chain(&receipt.changed).filter(|k| !allowed(k)).collect();
-    assert!(others.is_empty(), "the install wrote rows other than the catalogue's and the act's bookkeeping: {others:?}");
-    assert!(written.iter().all(|k| k.table != TABLE_CATALOGUE || *k == row_key(&PACK)), "no other pack's catalogue row");
+    let (catalogue_row, others) = written_beside_the_catalogue_row(&before, &at_the_install, &receipt);
+    assert!(catalogue_row, "the install writes the catalogue's row of the pack");
+    assert_eq!(others, Vec::<RowKey>::new(), "rows the install wrote beside the catalogue's row and the act's bookkeeping");
     assert_eq!(schedule_rows(&at_the_install), schedule_rows(&before), "the install arms nothing");
     vault.reopen();
     let listing: CatalogueListing = vault.owner(pack_verbs::LIST_CATALOGUE, &Nothing, vault_place());
@@ -290,9 +296,9 @@ fn a_member_of_the_project_without_the_read_power_reads_no_note_and_after_its_er
 }
 
 /// Sentence 2, what is proved while it waits for G14 and `skills`; sentence 5, the part of this pack: the Owner
-/// removes it with the core's `pack.remove`; the catalogue then refuses its files `pack.not_installed` (served before,
-/// with the hash the catalogue row pins); a note written while it was installed reads back the same after; and no
-/// row of the pack remains.
+/// removes it with the core's `pack.remove`, which writes its catalogue row and the act's bookkeeping and nothing
+/// else; the catalogue then refuses its files `pack.not_installed` (served before, with the hash the catalogue row
+/// pins); a note written while it was installed reads back the same after; and no row of the pack remains.
 #[test]
 fn removed_by_the_owner_its_files_are_refused_a_note_made_before_stays_and_no_row_of_it_remains() {
     let (mut vault, project) = vault_with_notes_and_a_project();
@@ -303,9 +309,15 @@ fn removed_by_the_owner_its_files_are_refused_a_note_made_before_stays_and_no_ro
     let path = format!("skills/{name}/SKILL.md");
     let served = core_pack::file_in_force(&PACK, Some(&stored_catalogue(&mut vault)), &path).expect("served while installed");
     assert_eq!((served.file.hash, served.file.len), (core_pack_api::ContentHash::of(bytes), bytes.len() as u64));
+    let before_the_removal = vault.stored_rows();
     vault.reopen();
-    let removed: CatalogueAnswer = decode(&done(vault.owner_answer(pv::REMOVE, &PACK, vault_place()), &pv::REMOVE).0);
+    let (bytes, receipt) = done(vault.owner_answer(pv::REMOVE, &PACK, vault_place()), &pv::REMOVE);
+    let removed: CatalogueAnswer = decode(&bytes);
     assert_eq!(removed.row.map(|r| r.state), Some(PackState::Removed));
+    let (catalogue_row, others) = written_beside_the_catalogue_row(&before_the_removal, &vault.stored_rows(), &receipt);
+    assert!(catalogue_row, "the removal writes the catalogue's row of the pack");
+    assert_eq!(others, Vec::<RowKey>::new(), "rows the removal wrote or deleted beside the catalogue's row and the act's bookkeeping");
+    vault.reopen();
     vault.tick_after(100);
     let refused = core_pack::file_in_force(&PACK, Some(&stored_catalogue(&mut vault)), &path).expect_err("refused once removed");
     assert_eq!(refused.word, core_pack::words::NOT_INSTALLED, "{}", refused.why);
