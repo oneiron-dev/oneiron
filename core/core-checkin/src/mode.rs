@@ -10,7 +10,7 @@
 use crate::act::{Act, Actor, GuardedEffect, Undo, classes, effects};
 use crate::words;
 use core_decls::grant::roles;
-use core_grant::Reach;
+use core_grant::{Reach, ReachRule};
 use core_people::{PersonId, PersonKind};
 use core_base::register::{Name, Refusal};
 use core_scope::stricter::{Ranked, StrictEnd, stricter, strictest};

@@ -695,6 +695,7 @@ name = "core-people"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-decls",
  "core-rows",
  "core-secret",
  "core-store",

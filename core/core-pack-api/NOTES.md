@@ -1,5 +1,11 @@
 # core-pack-api: notes of builder b02 (wave 0)
 
+The fan-out, the Owners (the packs' needs CRIT-OWNER, HEALTH-OWNER-ID, SPKR-N1, VIEWS-N6). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh`, on the builders' host, other builders on the machine, Wed 2 Dec 2026): `cargo check -p core-pack-api` after a warm one-line edit **0.93 s** | `cargo test -p core-pack-api` **0.95 s** | **2,914** lines of Rust. Added: `CoreCalls::owners` (a default body: none) and `ActContext::actor_is_owner`.
+- fo-cc1-e | CONTRACT-GAP | heavy | `CoreCalls::owners` is filled by the Gate only once its holder takes the patch handed in with this piece; until then the real Gate answers the default, no Owner, and `actor_is_owner` is false for everyone.
+- fo-cc1-f | CONTRACT-GAP | medium | `actor_is_owner` says who STARTED the chain of calls: a verb another pack's body calls inside an Owner's act is told "an Owner". The contract has no way to declare a verb "by hand only".
+- fo-cc1-g | TYPE-GAP | light | Not a field of `ActContext`: packs build that struct by its fields in their tests, so a new field breaks each of them. A hook is handed no `CoreCalls` and cannot ask.
+
+
 Need G2, a heard change reaches a body, with the mends of need G1 (the second core wave, Tue 1 Dec 2026). Three numbers now (`RUNS=3 JOBS=5 tools/crate_seconds.sh core-pack-api`, on the builders' host, other builders on the machine): `cargo check -p core-pack-api` after a warm one-line edit **0.29 s** | `cargo test -p core-pack-api` **0.77 s** | **2,376** lines of Rust. Added: `HeardHow`, `HeardChange`, `HeardChanges` with `HeardChanges::read` (what the entry that hears is handed: keys and what happened, never a row's bytes); `AnswerNotAtHand`, `InnerCall::DoneNotAtHand`, `PortAnswer::DoneNotAtHand`.
 - cw2-g2-a | CONTRACT-GAP | medium | `CompiledBody` gains no entry: the entry that hears is the verb named by the pack's one job declared with `JobDecl::hearing`, called through `CompiledBody::call` with the stretch as the `args` of its input frame.
 - cw2-g2-b | TYPE-GAP | light | `InnerCall` and `PortAnswer` gained a case; a `match` on either outside this crate needs the arm (three sites outside the core were mended).
