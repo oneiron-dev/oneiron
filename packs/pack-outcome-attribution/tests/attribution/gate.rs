@@ -232,3 +232,31 @@ fn result_key_of(vault: &mut Vault, judgment: &RowKey) -> RowKey {
     vault.reopen();
     stored.read_in_form::<pack_outcome_attribution::forms::JudgmentRow>().expect("a judgment reads").outcome
 }
+
+/// The second reading's MED at judge.rs 186: with the real pack `task-types` installed and the task placed, the
+/// judgment of its try carries the task's type, and `attribution.outcomes` by that type answers it.
+#[test]
+fn a_judgment_carries_the_type_task_types_placed_its_task_at_and_outcomes_by_that_type_answer_it() {
+    let mut vault = Vault::open(
+        Build::default()
+            .with_pack(pack_task_types::declaration(), pack_task_types::body())
+            .with_pack(pack_tasks::declaration(), pack_tasks::body())
+            .with_pack(declaration(), body()),
+    );
+    vault.install(&pack_task_types::declaration());
+    vault.install(&pack_tasks::declaration());
+    vault.install(&declaration());
+    let doer = vault.let_in("Doer", Some(home()));
+    let mut placed = None;
+    a_try_riding(&mut vault, Some(doer.key), "write the release notes", true, |vault, task| {
+        let args = pack_task_types::forms::PlaceArgs { placed: key_of_task(task), label: Some("write the release notes".into()), spec_text: None, kind_hint: None };
+        let answer = vault.call(None, pack_task_types::verbs::PLACE, placed_frame(&args), home());
+        placed = Some(decoded::<pack_task_types::forms::Placed>(answer, &pack_task_types::verbs::PLACE).type_id);
+    });
+    vault.ticks(2);
+    let type_id = placed.expect("the task was placed");
+    let judged = outcomes(&mut vault).remove(0);
+    assert_eq!(judged.type_id, Some(type_id), "the judgment carries the task's type");
+    let by_type: OutcomesSeen = vault.owner(verbs::OUTCOMES, &OutcomesAsked { type_id: Some(type_id), rows: Vec::new(), count: 0 }, home());
+    assert_eq!(by_type.outcomes.iter().map(|seen| seen.row.clone()).collect::<Vec<_>>(), vec![judged.row], "outcomes by type answer it");
+}

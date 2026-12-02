@@ -12,6 +12,7 @@ use crate::{declaration, keys, kinds, others, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow};
 use super::read::{skills_of_run, uses_by_run};
@@ -142,7 +143,7 @@ impl AttributionBody {
             task: result.task,
             doer,
             ended_by,
-            type_id: type_of(core, result.task),
+            type_id: type_of(core, result.task, row.place),
             succeeded: result.outcome == TaskOutcome::Done,
             state,
             shares,
@@ -182,9 +183,11 @@ fn facts_of(skills: &BTreeSet<Id>) -> RoutingFacts {
 }
 
 
-/// The type of the task, when `task-types` is installed and placed it: `tasktype.of` at the call's place.
-fn type_of(core: &dyn CoreCalls, task: Id) -> Option<Id> {
-    let frame = ActInput { args: super::output(&PlacedRef { placed: RowKey::by_id(TABLE_ENTITY, task) }), ..ActInput::default() };
+/// The type of the task, when `task-types` is installed and placed it. `tasktype.of` reads its place from its
+/// input (the placed row's place), so its frame names the outcome row's place: the one nested verb here that does
+/// (the others act at the call's place).
+fn type_of(core: &dyn CoreCalls, task: Id, place: Place) -> Option<Id> {
+    let frame = ActInput { args: super::output(&PlacedRef { placed: RowKey::by_id(TABLE_ENTITY, task) }), place: Some(place), ..ActInput::default() };
     // `TypeOf { placed: Option<Placed> }`, and `Placed` begins with `type_id`: read that far.
     read_of_neighbour::<Option<Id>>(core, &others::TASKTYPE_OF, frame).flatten()
 }
