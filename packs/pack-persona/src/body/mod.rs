@@ -44,10 +44,11 @@ impl PersonaBody {
     }
 }
 
-/// True when the act's person is one of the Owners who are in; a card is of its caller (G116), so this is the card's
+/// True when an Owner who is in decided this call: the act's person is one of them and no other body called the verb
+/// (the core's own reading, `CoreCalls::called_by_a_body`). A card is of its caller (G116), so this is the card's
 /// person. A core that tells of no Owner (a stand-in) reads "no".
-fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
-    core.owners().map(|owners| owners.contains(&cx.actor.id)).unwrap_or(false)
+pub(crate) fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
+    core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()
 }
 
 /// A read's answer.
@@ -119,12 +120,12 @@ impl PersonaBody {
             return read(&SectionAnswer::default());
         }
         let live = claims.live(&kinds::EXPRESSION);
-        let mut people: Vec<_> = live.iter().map(|r| r.subject).collect();
-        people.sort();
-        people.dedup();
+        let mut people: std::collections::BTreeMap<_, Vec<&Read>> = Default::default();
+        for read in &live {
+            people.entry(read.subject).or_default().push(read);
+        }
         let mut rows = Vec::new();
-        for person in people {
-            let theirs: Vec<&Read> = live.iter().filter(|r| r.subject == person).collect();
+        for (person, theirs) in people {
             for value in standing_values(&theirs) {
                 let (label, words) = expression::to_claim(&value.value)?;
                 let cells = vec![

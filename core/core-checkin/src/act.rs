@@ -174,6 +174,9 @@ pub enum ProofKind {
     DelayWindow,
     /// M: the decision model's check. It routes an ask and is never proof of someone's right.
     ModelJudgement,
+    /// A fresh login (card T23-FIRST-KEY): the password typed again, or the outside provider's login done again,
+    /// as the machine that signs people in attests it. It opens a sudo mode ([`crate::sudo`]); it answers no ask.
+    FreshLogin,
 }
 
 /// How the decision model's check is used for a class (the page's column M).
@@ -198,7 +201,7 @@ pub struct ActClassDecl {
     /// The proofs an answer of the ladder may carry (H, K, Q).
     pub answer_proofs: BTreeSet<ProofKind>,
     /// "7 days with two or more Owners": the act waits out the veto window when the vault has two
-    /// or more Owners.
+    /// or more Owners and the window in force (`checkin.veto_window_ms`) is longer than 0; off by default.
     pub veto_window_with_two_owners: bool,
     /// "a person's own statutory request skips it" (the erase row).
     pub statutory_request_skips_window: bool,
