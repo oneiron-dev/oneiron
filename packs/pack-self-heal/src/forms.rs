@@ -479,12 +479,33 @@ pub struct RepairRow {
     pub at: Moment,
 }
 
-/// A row of `heal.label`.
+/// A record of `heal.label`: one person's word, written once; a later word of theirs stands beside it and over it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelRow {
     pub diagnostic: Id,
     pub real: bool,
     pub by: Id,
+    #[serde(default)]
+    pub at: Moment,
+}
+
+/// The close of a diagnostic: a later record of `heal.diagnostic` beside the finding it closes (field `closed`),
+/// written from that finding. The finding's own record is never written again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticClose {
+    /// The record of the finding it closes.
+    pub finding: Id,
+    pub valid_to: Moment,
+    pub by: Id,
+}
+
+/// The settle of a repair: a later entity of `heal.repair` beside the link (field `settle`), written from it. The
+/// link's own entity is never written again; the repair's state is the latest settle's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleRow {
+    pub to: RepairState,
+    pub by: Id,
+    pub at: Moment,
 }
 
 /// The field `case` of a `heal.case` entity.

@@ -2,14 +2,15 @@
 //! the pack's two jobs (`heal.detect`, `heal.prove`). This pack has no apply verb: the act that mends is a verb of the
 //! pack that owns the mended thing (design choice 1, `// CHOICE[heal-1]`).
 
-use super::{Act, done, refuse};
-use crate::forms::{JobDone, Mended, MendedBy, RepairLinkArgs, RepairMoved, RepairRow, RepairSettleArgs, RepairState, RevertArgs, Settle};
+use super::{Act, done, field_of, read_fields, refuse};
+use crate::forms::{JobDone, Mended, MendedBy, RepairLinkArgs, RepairMoved, RepairRow, RepairSettleArgs, RepairState, RevertArgs, Settle, SettleRow};
 use crate::{kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{RecordId, TABLE_ENTITY, record_key};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, RowKey};
+use core_pack_api::rows::store::{Batch, RowKey};
 
 
 fn mended_id(mends: &Mended) -> Id {
@@ -28,57 +29,81 @@ pub fn repair_id(mends: &Mended, by: &MendedBy) -> Id {
     Id::of(purposes::REPAIR, &[&mended_id(mends).to_stored(), sort, &by.to_stored()])
 }
 
-/// A repair's key begins with the key of what it mends (a case's or an issue's stored id, a diagnostic's key), so the
-/// repair goes with the erase of what it mends.
-fn repair_key(mended: &[u8], repair: Id) -> RowKey {
-    RowKey::new(kinds::REPAIR, [mended, b"/repair/", &repair.to_stored()].concat())
+/// The field of a `heal.repair` entity that holds the link.
+const LINK: &str = "repair";
+/// The field of a `heal.repair` entity that settles a link.
+const SETTLE: &str = "settle";
+/// The label a repair entity is shown by.
+const LABEL: &str = "a repair";
+
+/// The origin of a repair's entity: the row it mends, then the repair's id (the same pair is one repair; the same
+/// diagnostic at two places is two rows, so two repairs).
+fn repair_origin(mended: &RowKey, repair: Id) -> Vec<u8> {
+    [mended.table.as_str().as_bytes(), b"/", mended.key.as_slice(), b"/repair/", &repair.to_stored()].concat()
 }
 
 impl Act<'_> {
-    /// The place and the key of what a repair mends, when it is shown to this act and within reach.
-    fn mended(&self, mends: &Mended) -> Result<(Place, Vec<u8>), Refusal> {
+    /// The place and the row of what a repair mends, when it is shown to this act and within reach.
+    fn mended(&self, mends: &Mended) -> Result<(Place, RowKey), Refusal> {
         match mends {
-            Mended::Case(id) => self.case(*id).map(|(place, _)| (place, id.to_stored().to_vec())).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place")),
-            Mended::Issue(id) => self.issue(*id).map(|(place, _)| (place, id.to_stored().to_vec())).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place")),
-            Mended::Diagnostic { diagnostic, case } => self.find_diagnostic(*diagnostic, *case).map(|(key, row, _)| (row.place, key.key)).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place")),
+            Mended::Case(id) => self.case(*id).map(|(place, _)| (place, RowKey::by_id(TABLE_ENTITY, *id))).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place")),
+            Mended::Issue(id) => self.issue(*id).map(|(place, _)| (place, RowKey::by_id(TABLE_ENTITY, *id))).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place")),
+            Mended::Diagnostic { diagnostic, case } => self.find_diagnostic(*diagnostic, *case).map(|finding| (finding.row.place, record_key(RecordId(finding.record)))).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place")),
         }
     }
 
-    fn put_repair(&self, key: RowKey, place: Place, row: &RepairRow) -> Result<Batch, Refusal> {
-        let draft = Draft::in_form(key, kinds::REPAIR, place, row).map_err(|_| refuse(words::DRAFT_REFUSED, "a repair does not write as its stored form"))?;
-        Ok(Batch::new().put(draft))
+    /// A repair's link, shown to this act and within reach, and its state: the latest settle written from it (by
+    /// its moment, then its entity), else the link's own.
+    fn repair(&self, entity: Id) -> Option<(Place, RepairRow, RepairState)> {
+        let (row, body) = self.entity(&kinds::REPAIR, entity)?;
+        let link: RepairRow = read_fields(&body.fields, LINK)?;
+        let prefix = [entity.to_stored().as_slice(), b"/settle/"].concat();
+        let settled = self
+            .entities(&kinds::REPAIR)
+            .into_iter()
+            .filter_map(|(id, _, body)| Some((id, read_fields::<SettleRow>(&body.fields, SETTLE)?, read_fields::<Vec<u8>>(&body.fields, "of")?)))
+            .filter(|(_, _, of)| of == &prefix)
+            .max_by_key(|(id, settle, _)| (settle.at, *id))
+            .map(|(_, settle, _)| settle.to);
+        let state = settled.unwrap_or(link.state);
+        Some((row.place, link, state))
     }
 
     /// `heal.repair.link`: the proved actor records that its act or proposal mends a case, an issue or a
-    /// diagnostic. A second link of the same pair answers the first.
+    /// diagnostic: an entity written from what it mends (a reader not shown that is shown no repair of it; its erase
+    /// takes the repair). A second link of the same pair answers the first.
     pub fn repair_link(&self, args: RepairLinkArgs) -> Result<Answer, Refusal> {
         let (place, mended) = self.mended(&args.mends)?;
         let repair = repair_id(&args.mends, &args.by);
-        let key = repair_key(&mended, repair);
-        if let Some(stood) = self.view.get(&key).filter(|row| self.reaches(row)).and_then(|row| row.read_in_form::<RepairRow>().ok()) {
-            return done(&RepairMoved { repair, state: stood.state }, Batch::new());
+        let origin = repair_origin(&mended, repair);
+        if let Some((_, _, state)) = self.repair(Act::entity_id(&kinds::REPAIR, &origin)) {
+            return done(&RepairMoved { repair, state }, Batch::new());
         }
         let row = RepairRow { mends: args.mends, by: args.by, proposer: self.cx.actor.id, state: RepairState::Proposed, at: self.cx.at };
-        done(&RepairMoved { repair, state: row.state }, self.put_repair(key, place, &row)?)
+        let (_, batch) = self.put_entity(&kinds::REPAIR, origin, place, LABEL, vec![(LINK, field_of(&row))], None, vec![mended])?;
+        done(&RepairMoved { repair, state: row.state }, batch)
     }
 
-    /// `heal.repair.settle`: applied, declined or reverted; not by the proposer (its lineage: G76).
+    /// `heal.repair.settle`: applied, declined or reverted, by a LATER entity beside the link, written from it (the
+    /// link is never written again); not by the proposer (its lineage: G76).
     pub fn repair_settle(&self, args: RepairSettleArgs) -> Result<Answer, Refusal> {
         let (_, mended) = self.mended(&args.mends)?;
-        let key = repair_key(&mended, args.repair);
-        let row = self.view.get(&key).filter(|row| row.kind == kinds::REPAIR && self.reaches(row)).ok_or_else(|| refuse(words::NO_SUCH_REPAIR, "no repair with that id at this place"))?;
-        let mut stored = row.read_in_form::<RepairRow>().map_err(|_| refuse(words::NO_SUCH_REPAIR, "the repair's row does not read"))?;
-        if stored.proposer == self.cx.actor.id {
+        let entity = Act::entity_id(&kinds::REPAIR, &repair_origin(&mended, args.repair));
+        let (place, link, state) = self.repair(entity).ok_or_else(|| refuse(words::NO_SUCH_REPAIR, "no repair with that id at this place"))?;
+        if link.proposer == self.cx.actor.id {
             return Err(refuse(words::NOT_BY_THE_WRITER, "who proposed a repair does not settle it"));
         }
-        stored.state = match (stored.state, args.to) {
+        let to = match (state, args.to) {
             (RepairState::Proposed, Settle::Applied) => RepairState::Applied,
             (RepairState::Proposed | RepairState::Applied, Settle::Declined) => RepairState::Declined,
             (RepairState::Applied | RepairState::Proved, Settle::Reverted) => RepairState::Reverted,
             (state, to) => return Err(refuse(words::WRONG_STATE, format!("a repair that is {state:?} is not settled as {to:?}"))),
         };
-        let state = stored.state;
-        done(&RepairMoved { repair: args.repair, state }, self.put_repair(key, row.place, &stored)?)
+        let of = [entity.to_stored().as_slice(), b"/settle/"].concat();
+        let origin = [of.as_slice(), &self.cx.act.to_stored()].concat();
+        let settle = SettleRow { to, by: self.cx.actor.id, at: self.cx.at };
+        let (_, batch) = self.put_entity(&kinds::REPAIR, origin, place, LABEL, vec![(SETTLE, field_of(&settle)), ("of", field_of(&of))], None, vec![RowKey::by_id(TABLE_ENTITY, entity)])?;
+        done(&RepairMoved { repair: args.repair, state: to }, batch)
     }
 
     /// `heal.revert_run`: takes back what one run landed by each act's declared undo. The acts of a run are in the

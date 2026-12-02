@@ -18,7 +18,7 @@ use crate::{PACK, declaration, jobs, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass, read_entity};
+use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, read_entity, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -63,7 +63,12 @@ pub(crate) fn field_of<T: Serialize>(value: &T) -> String {
 }
 
 pub(crate) fn read_field<T: DeserializeOwned>(body: &EntityBody, name: &str) -> Option<T> {
-    postcard::from_bytes(&hex::decode_vec(body.fields.get(name)?)?).ok()
+    read_fields(&body.fields, name)
+}
+
+/// A stored form from the fields of an entity or a record.
+pub(crate) fn read_fields<T: DeserializeOwned>(fields: &std::collections::BTreeMap<String, String>, name: &str) -> Option<T> {
+    postcard::from_bytes(&hex::decode_vec(fields.get(name)?)?).ok()
 }
 
 impl HealBody {
@@ -117,18 +122,60 @@ impl Act<'_> {
         EntityId::of(&[kind.as_str().as_bytes(), origin]).0
     }
 
-    /// Puts an entity of this pack, or writes it again in place (the same origin). The writer is the act's PROVED
-    /// writer; its words' label follows that writer's class.
-    pub fn put_entity(&self, kind: &Name, origin: Vec<u8>, place: Place, label: &str, fields: Vec<(&str, String)>, document: Option<String>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
+    /// The id Memory gives the record of `kind` made from `origin`.
+    // NEED[HEAL-ENTITY-ID]: Memory's rule (`core_memory::record_id`) spelt again; a test compares it with Memory's.
+    pub fn record_id(kind: &Name, origin: &[u8]) -> Id {
+        RecordId::of(&[kind.as_str().as_bytes(), origin]).0
+    }
+
+    /// The proved writer and the source its words are labelled with, by its class.
+    fn writer_and_source(&self) -> (Writer, Source) {
         let writer = self.writer();
         let source = match writer.class {
             WriterClass::Human => Source::UserStated,
             WriterClass::Agent => Source::Generated,
             _ => Source::ToolOutput,
         };
+        (writer, source)
+    }
+
+    /// Puts an entity of this pack, or writes it again in place (the same origin). The writer is the act's PROVED
+    /// writer; its words' label follows that writer's class.
+    pub fn put_entity(&self, kind: &Name, origin: Vec<u8>, place: Place, label: &str, fields: Vec<(&str, String)>, document: Option<String>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
+        let (writer, source) = self.writer_and_source();
         let new = NewEntity { origin, place, label: label.into(), fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(), level: level::PRIVATE, document, source, written_from };
         let (EntityId(id), batch) = self.core.memory().put_entity(self.view, self.body.kind(kind), &WriteContext { writer, at: self.cx.at }, new)?;
         Ok((id, batch))
+    }
+
+    /// Puts a record of this pack: written once, never again (a later row stands beside it). It is shown only to a
+    /// reader of every row it is written from, and goes with the erase of any of them.
+    pub fn put_record(&self, kind: &Name, origin: Vec<u8>, place: Place, fields: Vec<(&str, String)>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
+        let (writer, source) = self.writer_and_source();
+        let new = NewRecord { place, text: String::new(), fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(), source, level: level::PRIVATE, written_from, origin };
+        let (RecordId(id), batch) = self.core.memory().put_record(self.view, self.body.kind(kind), &WriteContext { writer, at: self.cx.at }, new)?;
+        Ok((id, batch))
+    }
+
+    /// One record of a kind of this pack, shown to this act and within reach; else none (never "gone").
+    pub fn record(&self, kind: &Name, id: Id) -> Option<(Row, RecordBody)> {
+        let row = self.view.get(&record_key(RecordId(id))).filter(|row| &row.kind == kind && self.reaches(row))?;
+        let body = row.read::<RecordBody>()?;
+        Some((row, body))
+    }
+
+    /// Every record of a kind of this pack this act is shown, within reach.
+    pub fn records(&self, kind: &Name) -> Vec<(Id, Row, RecordBody)> {
+        self.view
+            .scan(&TABLE_RECORD, b"")
+            .into_iter()
+            .take(ceilings::ROWS_WALKED)
+            .filter(|(_, row)| &row.kind == kind && self.reaches(row))
+            .filter_map(|(key, row)| {
+                let body = row.read::<RecordBody>()?;
+                Some((Id::from_stored(&key)?, row, body))
+            })
+            .collect()
     }
 
     pub fn writer(&self) -> Writer {

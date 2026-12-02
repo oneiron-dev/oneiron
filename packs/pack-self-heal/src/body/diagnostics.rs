@@ -1,19 +1,26 @@
 //! `heal.observe`, `heal.diagnostic.close`, `heal.label`, `heal.diagnostics.list`: the typed findings.
 
-use super::{Act, ceilings, done, refuse};
+use super::{Act, done, field_of, read_fields, refuse};
 use crate::diagnostic::{AgentHealthSignal, DiagnosticClass, DiagnosticDraft, canonical_draft, diagnostic_id};
-use crate::forms::{DiagnosticClosed, DiagnosticRef, DiagnosticRow, DiagnosticSeen, DiagnosticState, Diagnostics, DiagnosticsArgs, LabelArgs, LabelRow, Labelled, ObserveArgs, Observed, Tier};
+use crate::forms::{DiagnosticClose, DiagnosticClosed, DiagnosticRef, DiagnosticRow, DiagnosticSeen, DiagnosticState, Diagnostics, DiagnosticsArgs, LabelArgs, LabelRow, Labelled, ObserveArgs, Observed, Tier};
 use crate::{kinds, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::WriterClass;
+use core_pack_api::rows::memory::{RecordId, TABLE_ENTITY, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Row, RowKey};
+use std::collections::BTreeMap;
 
-/// The part of a diagnostic's key before its place: under the case it is about (`<case>/diagnostic/<id>`: it goes
-/// with the case's erase), else under the person or agent it names as its actor (`<actor>/diagnostic/<id>`: it goes
-/// with that one's erase, `goes_with`), else its id alone.
+/// The field of a `heal.diagnostic` record that holds a finding.
+const FINDING: &str = "diagnostic";
+/// The field of a `heal.diagnostic` record that closes a finding.
+const CLOSED: &str = "closed";
+/// The field of a `heal.label` record.
+const LABEL: &str = "label";
+
+/// The part of a diagnostic's origin before its place: the case it is kept under, else the actor it names, else
+/// its id alone.
 fn diagnostic_stem(diagnostic: Id, under: Option<Id>) -> Vec<u8> {
     match under {
         Some(under) => [under.to_stored().as_slice(), b"/diagnostic/", &diagnostic.to_stored()].concat(),
@@ -21,11 +28,17 @@ fn diagnostic_stem(diagnostic: Id, under: Option<Id>) -> Vec<u8> {
     }
 }
 
-/// The key of a diagnostic, made from what it holds and where it was filed (`<stem>/at/<place digest>`): the same
-/// finding at the same place is the same row, and the same finding at another place never lands on that one.
-pub fn diagnostic_key(diagnostic: Id, case: Option<Id>, actor: Option<Id>, place: &Place) -> RowKey {
+/// The origin of a diagnostic's record, made from what it holds and where it was filed (`<stem>/at/<place digest>`):
+/// the same finding at the same place is the same record, and the same finding at another place never lands on it.
+pub fn diagnostic_origin(diagnostic: Id, case: Option<Id>, actor: Option<Id>, place: &Place) -> Vec<u8> {
     let at = Id::of(crate::diagnostic::DIAGNOSTIC_ID_PURPOSE, &[b"place", &postcard::to_allocvec(place).expect("a place encodes: plain data")]);
-    RowKey::new(kinds::DIAGNOSTIC, [diagnostic_stem(diagnostic, case.or(actor)).as_slice(), b"/at/", &at.to_stored()].concat())
+    [diagnostic_stem(diagnostic, case.or(actor)).as_slice(), b"/at/", &at.to_stored()].concat()
+}
+
+/// The rows a finding is written from: the case it is kept under, the issue it is filed beside, the actor it names.
+/// A reader shown all of them reads it; the erase of any of them takes it (and its close and its labels with it).
+pub fn finding_sources(case: Option<Id>, issue: Option<Id>, actor: Option<Id>) -> Vec<RowKey> {
+    [case, issue, actor].into_iter().flatten().map(|id| RowKey::by_id(TABLE_ENTITY, id)).collect()
 }
 
 /// The tier `heal.observe` writes: 2 or 3, whatever the caller said. Tier 1 is the pack's own job's alone.
@@ -33,44 +46,61 @@ pub fn observed_tier(wish: Tier) -> Tier {
     wish.clamp(2, 3)
 }
 
+/// One finding this act is shown: its record, its stored form, its id and its close, when a later row closed it.
+pub struct Finding {
+    pub record: Id,
+    pub row: Row,
+    pub stored: DiagnosticRow,
+    pub draft: DiagnosticDraft,
+    pub id: Id,
+    pub closed: Option<DiagnosticClose>,
+}
+
+impl Finding {
+    /// The state a reader is given: closed when a later row closed it, else as it was written.
+    pub fn state(&self) -> DiagnosticState {
+        if self.closed.is_some() { DiagnosticState::Closed } else { self.stored.state }
+    }
+}
+
 impl Act<'_> {
-    /// A diagnostic shown to this act and within reach, with its stored row.
-    pub fn diagnostic(&self, key: &RowKey) -> Option<(Row, DiagnosticRow)> {
-        let row = self.view.get(key).filter(|row| row.kind == kinds::DIAGNOSTIC && self.reaches(row))?;
-        let stored = row.read_in_form::<DiagnosticRow>().ok()?;
-        Some((row, stored))
-    }
-
-    /// A diagnostic by its id (and its case, when it is kept under one), within reach: the rows under its case, or
-    /// its id alone, or under its actor (a bounded scan for `/diagnostic/<id>/at/`). Of several places within reach,
-    /// the row at the call's own place first, then the first by key.
-    pub fn find_diagnostic(&self, diagnostic: Id, case: Option<Id>) -> Option<(RowKey, Row, DiagnosticRow)> {
-        let found = |prefix: Vec<u8>, inside: bool| -> Vec<(RowKey, Row, DiagnosticRow)> {
-            let rows = if inside { self.view.scan(&kinds::DIAGNOSTIC, b"") } else { self.view.scan(&kinds::DIAGNOSTIC, &prefix) };
-            rows.into_iter()
-                .take(ceilings::ROWS_WALKED)
-                .filter(|(key, _)| if inside { key.windows(prefix.len()).any(|part| part == prefix.as_slice()) } else { key.starts_with(&prefix) })
-                .filter_map(|(key, _)| {
-                    let key = RowKey::new(kinds::DIAGNOSTIC, key);
-                    let (row, stored) = self.diagnostic(&key)?;
-                    Some((key, row, stored))
-                })
-                .collect()
-        };
-        let at = |stem: Vec<u8>| [stem.as_slice(), b"/at/"].concat();
-        let mut rows = match case {
-            Some(case) => found(at(diagnostic_stem(diagnostic, Some(case))), false),
-            None => {
-                let alone = found(at(diagnostic_stem(diagnostic, None)), false);
-                if alone.is_empty() { found([b"/diagnostic/".as_slice(), &diagnostic.to_stored(), b"/at/"].concat(), true) } else { alone }
+    /// Every finding this act is shown, within reach, each with the close that names it.
+    pub fn findings(&self) -> Vec<Finding> {
+        let records = self.records(&kinds::DIAGNOSTIC);
+        let mut closes: BTreeMap<Id, DiagnosticClose> = BTreeMap::new();
+        for (_, _, body) in &records {
+            if let Some(close) = read_fields::<DiagnosticClose>(&body.fields, CLOSED) {
+                closes.insert(close.finding, close);
             }
-        };
-        rows.sort_by_key(|(key, row, _)| (row.place != self.cx.place, key.key.clone()));
-        rows.into_iter().next()
+        }
+        records
+            .into_iter()
+            .filter_map(|(record, row, body)| {
+                let stored: DiagnosticRow = read_fields(&body.fields, FINDING)?;
+                let draft: DiagnosticDraft = postcard::from_bytes(&stored.draft).ok()?;
+                let id = diagnostic_id(&draft).ok()?;
+                Some(Finding { record, row, stored, draft, id, closed: closes.remove(&record) })
+            })
+            .collect()
     }
 
-    pub fn put_diagnostic(&self, key: RowKey, place: Place, row: &DiagnosticRow) -> Result<Draft, Refusal> {
-        Draft::in_form(key, kinds::DIAGNOSTIC, place, row).map_err(|_| refuse(words::DRAFT_REFUSED, "a diagnostic does not write as its stored form"))
+    /// The finding of one record, shown to this act and within reach, with its close.
+    fn finding_at(&self, record: Id) -> Option<Finding> {
+        self.record(&kinds::DIAGNOSTIC, record)?;
+        self.findings().into_iter().find(|finding| finding.record == record)
+    }
+
+    /// A diagnostic by its id (and its case, when it is kept under one), within reach. Of several places within
+    /// reach, the one at the call's own place first, then the first by record.
+    pub fn find_diagnostic(&self, diagnostic: Id, case: Option<Id>) -> Option<Finding> {
+        let mut found: Vec<Finding> = self.findings().into_iter().filter(|finding| finding.id == diagnostic && case.is_none_or(|case| finding.stored.case == Some(case))).collect();
+        found.sort_by_key(|finding| (finding.row.place != self.cx.place, finding.record));
+        found.into_iter().next()
+    }
+
+    /// Writes a finding's record: once; the same origin answers the record that stands.
+    pub fn put_finding(&self, origin: Vec<u8>, place: Place, row: &DiagnosticRow, sources: Vec<RowKey>) -> Result<Batch, Refusal> {
+        Ok(self.put_record(&kinds::DIAGNOSTIC, origin, place, vec![(FINDING, field_of(row))], sources)?.1)
     }
 
     /// `heal.observe`: the old encoder's checks, the canonical body, its id; the same finding is the same row.
@@ -88,58 +118,56 @@ impl Act<'_> {
         if let Some(case) = args.case {
             self.entity(&kinds::CASE, case).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place"))?;
         }
-        let key = diagnostic_key(id, args.case, canonical.actor, &self.cx.place);
-        if let Some((_, stood)) = self.diagnostic(&key) {
-            return Ok(done(&Observed { diagnostic: id, tier: stood.tier, state: stood.state, already_stood: true }, Batch::new())?.ending_in(receipts::OBSERVED));
+        let origin = diagnostic_origin(id, args.case, canonical.actor, &self.cx.place);
+        if let Some(stood) = self.finding_at(Act::record_id(&kinds::DIAGNOSTIC, &origin)) {
+            return Ok(done(&Observed { diagnostic: id, tier: stood.stored.tier, state: stood.state(), already_stood: true }, Batch::new())?.ending_in(receipts::OBSERVED));
         }
         let writer = self.writer();
         // A model's finding lands as proposed.
         let state = if writer.class == WriterClass::Agent { DiagnosticState::Proposed } else { DiagnosticState::Open };
         let tier = observed_tier(args.tier);
         let row = DiagnosticRow { draft: postcard::to_allocvec(&canonical).expect("a draft encodes: plain data"), tier, state, case: args.case, valid_to: None, writer: writer.id };
-        let batch = Batch::new().put(self.put_diagnostic(key, self.cx.place, &row)?);
+        let batch = self.put_finding(origin, self.cx.place, &row, finding_sources(args.case, None, canonical.actor))?;
         Ok(done(&Observed { diagnostic: id, tier, state, already_stood: false }, batch)?.ending_in(receipts::OBSERVED))
     }
 
-    /// `heal.diagnostic.close`: sets "valid to"; not by the model that wrote the finding (a proposed one; its
-    /// lineage: G76). A person closes a finding of their own.
+    /// `heal.diagnostic.close`: sets "valid to" by a LATER record beside the finding, written from it (the finding's
+    /// record is never written again); not by the model that wrote the finding (a proposed one; its lineage: G76). A
+    /// person closes a finding of their own.
     pub fn close_diagnostic(&self, args: DiagnosticRef) -> Result<Answer, Refusal> {
-        let (key, row, mut stored) = self.find_diagnostic(args.diagnostic, args.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
-        if stored.state == DiagnosticState::Closed {
+        let finding = self.find_diagnostic(args.diagnostic, args.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
+        if finding.closed.is_some() {
             return Err(refuse(words::ALREADY_CLOSED, "the diagnostic is closed: a later diagnostic stands beside it"));
         }
-        if stored.state == DiagnosticState::Proposed && stored.writer == self.cx.actor.id {
+        if finding.stored.state == DiagnosticState::Proposed && finding.stored.writer == self.cx.actor.id {
             return Err(refuse(words::NOT_BY_THE_WRITER, "the model that wrote a finding does not close it"));
         }
-        stored.state = DiagnosticState::Closed;
-        stored.valid_to = Some(self.cx.at);
-        let batch = Batch::new().put(self.put_diagnostic(key, row.place, &stored)?);
+        let close = DiagnosticClose { finding: finding.record, valid_to: self.cx.at, by: self.cx.actor.id };
+        let origin = [finding.record.to_stored().as_slice(), b"/closed"].concat();
+        let (_, batch) = self.put_record(&kinds::DIAGNOSTIC, origin, finding.row.place, vec![(CLOSED, field_of(&close))], vec![record_key(RecordId(finding.record))])?;
         done(&DiagnosticClosed { diagnostic: args.diagnostic, valid_to: self.cx.at }, batch)
     }
 
-    /// `heal.label`: one person's word on one finding, kept under it; a later word stands over it.
+    /// `heal.label`: one person's word on one finding, a record written from it; a later word is a later record
+    /// beside it that stands over it (the latest by its moment). No label is written again.
     pub fn label(&self, args: LabelArgs) -> Result<Answer, Refusal> {
-        let (key, row, _) = self.find_diagnostic(args.finding.diagnostic, args.finding.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
+        let finding = self.find_diagnostic(args.finding.diagnostic, args.finding.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
         let by = self.cx.actor.id;
-        let label_key = RowKey::new(kinds::LABEL, [key.key.as_slice(), b"/label/", &by.to_stored()].concat());
-        let _shown = self.view.get(&label_key);
-        let draft = Draft::in_form(label_key, kinds::LABEL, row.place, &LabelRow { diagnostic: args.finding.diagnostic, real: args.real, by }).map_err(|_| refuse(words::DRAFT_REFUSED, "a label does not write as its stored form"))?;
-        done(&Labelled { diagnostic: args.finding.diagnostic, real: args.real }, Batch::new().put(draft))
+        let origin = [finding.record.to_stored().as_slice(), b"/label/", &by.to_stored(), b"/", &self.cx.act.to_stored()].concat();
+        let row = LabelRow { diagnostic: args.finding.diagnostic, real: args.real, by, at: self.cx.at };
+        let (_, batch) = self.put_record(&kinds::LABEL, origin, finding.row.place, vec![(LABEL, field_of(&row))], vec![record_key(RecordId(finding.record))])?;
+        done(&Labelled { diagnostic: args.finding.diagnostic, real: args.real }, batch)
     }
 
     /// Every diagnostic this machine holds within reach, oldest first, as a read gives it.
     pub fn diagnostics_seen(&self) -> Vec<DiagnosticSeen> {
         let mut seen: Vec<DiagnosticSeen> = self
-            .view
-            .scan(&kinds::DIAGNOSTIC, b"")
+            .findings()
             .into_iter()
-            .take(ceilings::ROWS_WALKED)
-            .filter(|(_, row)| row.kind == kinds::DIAGNOSTIC && self.reaches(row))
-            .filter_map(|(_, row)| {
-                let stored = row.read_in_form::<DiagnosticRow>().ok()?;
-                let draft: DiagnosticDraft = postcard::from_bytes(&stored.draft).ok()?;
-                let id = diagnostic_id(&draft).ok()?;
-                Some(DiagnosticSeen {
+            .map(|finding| {
+                let state = finding.state();
+                let Finding { stored, draft, id, closed, .. } = finding;
+                DiagnosticSeen {
                     diagnostic: id,
                     detector: draft.detector,
                     class: draft.class.word().to_string(),
@@ -155,11 +183,11 @@ impl Act<'_> {
                     replay: draft.replay,
                     evidence: draft.evidence,
                     valid_from: Moment(draft.valid_from),
-                    valid_to: stored.valid_to,
-                    state: stored.state,
+                    valid_to: closed.map(|close| close.valid_to),
+                    state,
                     case: stored.case,
                     writer: stored.writer,
-                })
+                }
             })
             .collect();
         seen.sort_by_key(|seen| (seen.valid_from, seen.diagnostic));

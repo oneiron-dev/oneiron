@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape, Travel};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -75,22 +75,24 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds. The case and the issue are Memory's Entities (content: an erase reaches them with this body off); the
-/// diagnostic, the repair and the label are plain tables of the pack's own that hold no word of the vault. A row kept
-/// under a case or an issue (`<its stored id>/...`) goes with it.
+/// The kinds, in the brief's shapes. The case and the issue are Memory's Entities; the diagnostic and the label are
+/// Memory's Records and the repair an Entity, each written from the rows it is kept under (a case, an issue, the
+/// actor it names, the finding, the link): a reader not shown those rows is shown none of it, and their erase takes it.
+/// Nothing of a record is written again: a close, a later label and a settle are later rows beside the first.
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut case = KindDecl::new(kinds::CASE, TABLE_ENTITY, Shape::Entity { document: None });
-    case.erased_with = vec![kinds::DIAGNOSTIC, kinds::REPAIR, kinds::LABEL, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let mut issue = KindDecl::new(kinds::ISSUE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    let memory = |name: Name, table: Name, shape: Shape| {
+        let mut kind = KindDecl::new(name, table, shape);
+        kind.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+        kind
+    };
+    let case = memory(kinds::CASE, TABLE_ENTITY, Shape::Entity { document: None });
+    let mut issue = memory(kinds::ISSUE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     issue.indexed = Indexed { words: true, vector: false, graph: false };
-    issue.erased_with = vec![kinds::REPAIR, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // CHOICE[heal-6]: a diagnostic stays on the machine that observed it; a second machine reads it through the list.
-    // A diagnostic, a repair and a label kept under a person's or an agent's id go with the erase of that one.
-    let person = [Name::new("people.person")];
-    let mut diagnostic = KindDecl::new(kinds::DIAGNOSTIC, kinds::DIAGNOSTIC, Shape::Table).goes_with(&person);
+    let mut diagnostic = memory(kinds::DIAGNOSTIC, TABLE_RECORD, Shape::Record);
     diagnostic.travel = Travel::StaysOnOneMachine { reason: "a diagnostic is read on the machine that observed it (design choice 6)".into() };
-    let repair = KindDecl::new(kinds::REPAIR, kinds::REPAIR, Shape::Table).goes_with(&person);
-    let label = KindDecl::new(kinds::LABEL, kinds::LABEL, Shape::Table).goes_with(&person);
+    let repair = memory(kinds::REPAIR, TABLE_ENTITY, Shape::Entity { document: None });
+    let label = memory(kinds::LABEL, TABLE_RECORD, Shape::Record);
     vec![diagnostic, case, issue, repair, label]
 }
 

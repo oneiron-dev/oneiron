@@ -82,7 +82,9 @@ impl Act<'_> {
         let draft = canonical_draft(blocked_finding(category, reporter, Some(args.try_id), self.cx.act, self.cx.at.0, hash)).map_err(|why| refuse(words::DRAFT_REFUSED, why.0))?;
         let diagnostic = diagnostic_id(&draft).map_err(|why| refuse(words::DRAFT_REFUSED, why.0))?;
         let stored = DiagnosticRow { draft: postcard::to_allocvec(&draft).expect("a draft encodes: plain data"), tier: 3, state: DiagnosticState::Open, case: None, valid_to: None, writer: reporter };
-        batch = batch.put(self.put_diagnostic(super::diagnostics::diagnostic_key(diagnostic, None, draft.actor, &self.cx.place), self.cx.place, &stored)?);
+        // Written from the reporter it names (the issue is put in this same batch, which a record cannot name yet).
+        let origin = super::diagnostics::diagnostic_origin(diagnostic, None, draft.actor, &self.cx.place);
+        batch = batch.and(self.put_finding(origin, self.cx.place, &stored, super::diagnostics::finding_sources(None, None, draft.actor))?);
         done(&Reported { issue, state, already_stood, diagnostic: Some(diagnostic) }, batch)
     }
 

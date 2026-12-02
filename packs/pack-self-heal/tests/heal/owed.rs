@@ -105,10 +105,14 @@ fn a_diagnostic_about_an_agent_goes_with_the_erase_of_that_agent_and_one_about_n
     let filed: Observed = heal.done(None, verbs::OBSERVE, &about);
     let nobody: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
     let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: DiagnosticRef { diagnostic: filed.diagnostic, case: None }, real: true });
-    let under = |heal: &mut Heal, table: &core_pack_api::base::register::Name| heal.rows_of(table).into_iter().filter(|(key, _)| key.key.starts_with(&finder.id.to_stored())).count();
-    assert_eq!((under(&mut heal, &pack_self_heal::kinds::DIAGNOSTIC), under(&mut heal, &pack_self_heal::kinds::LABEL)), (1, 1), "kept under the agent's id");
+    // A finding about the agent is written from the agent's row, and its label from the finding.
+    let about_finder = |heal: &mut Heal| {
+        let findings = heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC).into_iter().filter(|(key, row)| super::harness::field::<pack_self_heal::forms::DiagnosticRow>(key, row, "diagnostic").and_then(|stored| postcard::from_bytes::<pack_self_heal::diagnostic::DiagnosticDraft>(&stored.draft).ok()).is_some_and(|draft| draft.actor == Some(finder.id))).count();
+        (findings, heal.memory_rows_of(&pack_self_heal::kinds::LABEL).len())
+    };
+    assert_eq!(about_finder(&mut heal), (1, 1), "written from the agent's row");
     heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, finder.id), core_vault::log::log_place());
-    assert_eq!((under(&mut heal, &pack_self_heal::kinds::DIAGNOSTIC), under(&mut heal, &pack_self_heal::kinds::LABEL)), (0, 0), "gone with the agent");
+    assert_eq!(about_finder(&mut heal), (0, 0), "gone with the agent");
     let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
 }
@@ -122,7 +126,7 @@ fn the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_othe
     let here: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
     let there: Observed = heal.vault.owner(verbs::OBSERVE, &a_finding(2, None), elsewhere());
     assert_eq!((here.diagnostic, here.already_stood, there.already_stood), (there.diagnostic, false, false), "one id, two rows");
-    assert_eq!(heal.rows_of(&pack_self_heal::kinds::DIAGNOSTIC).len(), 2);
+    assert_eq!(heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC).len(), 2);
     let _: DiagnosticClosed = heal.vault.owner(verbs::DIAGNOSTIC_CLOSE, &DiagnosticRef { diagnostic: there.diagnostic, case: None }, elsewhere());
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.iter().map(|seen| seen.state).collect::<Vec<_>>(), vec![DiagnosticState::Open], "the project's own stays open");

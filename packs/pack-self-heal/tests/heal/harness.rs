@@ -7,8 +7,10 @@ use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::rows::memory::{EntityBody, RecordBody, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
+use std::collections::BTreeMap;
 use core_secret::KeyHandle;
 use pack_self_heal::diagnostic::{ActorClass, Criticality, Invariant, ReplayCoordinate, SourceKind};
 use pack_self_heal::forms::ObserveArgs;
@@ -142,10 +144,24 @@ impl Heal {
         tables
     }
 
-    /// The stored rows of one table of this pack.
-    pub fn rows_of(&mut self, table: &Name) -> Vec<(RowKey, Row)> {
-        self.stored().into_iter().filter(|(key, _)| &key.table == table).collect()
+    /// The stored rows of Memory (records and entities) of one kind of this pack.
+    pub fn memory_rows_of(&mut self, kind: &Name) -> Vec<(RowKey, Row)> {
+        self.stored().into_iter().filter(|(key, row)| fields_of(key, row).is_some_and(|(of, _)| &of == kind)).collect()
     }
+}
+
+/// The kind and the fields of a stored record or entity.
+fn fields_of(key: &RowKey, row: &Row) -> Option<(Name, BTreeMap<String, String>)> {
+    if key.table == TABLE_RECORD {
+        return row.read::<RecordBody>().map(|body| (row.kind.clone(), body.fields));
+    }
+    (key.table == TABLE_ENTITY).then(|| row.read::<EntityBody>().map(|body| (body.kind, body.fields))).flatten()
+}
+
+/// A stored form in one field of a stored record or entity.
+pub fn field<T: DeserializeOwned>(key: &RowKey, row: &Row, name: &str) -> Option<T> {
+    let (_, fields) = fields_of(key, row)?;
+    postcard::from_bytes(&core_pack_api::base::hex::decode_vec(fields.get(name)?)?).ok()
 }
 
 /// A finding of a retrieval miss, as a pack that noticed it would file it.

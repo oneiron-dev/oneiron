@@ -1,7 +1,7 @@
 //! One test per sentence of the gate (the brief's section 6) that the core lets pass, named as the sentence. The
 //! sentences that do not pass are in `NOTES.md` with the need that stops them; no test stands in for them.
 
-use super::harness::{Heal, a_finding, project};
+use super::harness::{Heal, a_finding, field, project};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
@@ -26,9 +26,9 @@ fn an_agent_files_a_diagnostic_saying_tier_1_and_the_stored_row_is_tier_2_with_n
     heal.agent_act(&agent, verbs::OBSERVE, &a_finding(3, None));
     let again: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(again, seen, "the same content filed twice is one row, its tier as first written");
-    let rows = heal.rows_of(&kinds::DIAGNOSTIC);
+    let rows = heal.memory_rows_of(&kinds::DIAGNOSTIC);
     assert_eq!(rows.len(), 1);
-    let stored = rows[0].1.read_in_form::<DiagnosticRow>().expect("the row reads as its form");
+    let stored: DiagnosticRow = field(&rows[0].0, &rows[0].1, "diagnostic").expect("the record holds its form");
     assert_eq!(stored.tier, 2);
     // No text field: a detector or a coordinate that carries words is refused by the body's own check (G71).
     let prose = pack_self_heal::forms::ObserveArgs { detector: "the seed tray flooded".into(), ..a_finding(2, None) };
@@ -91,7 +91,8 @@ fn after_a_close_and_a_reopen_one_tick_opens_an_owed_case_once_and_the_same_find
     assert_eq!((again.diagnostic, again.already_stood), (first.diagnostic, true));
     let rows = heal.stored();
     let cases = rows.iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.read::<core_pack_api::rows::memory::EntityBody>().is_some_and(|body| body.kind == kinds::CASE)).count();
-    assert_eq!((cases, rows.iter().filter(|(key, _)| key.table == kinds::DIAGNOSTIC).count()), (1, 1), "one case and one diagnostic row");
+    let findings = rows.iter().filter(|(key, row)| field::<DiagnosticRow>(key, row, "diagnostic").is_some()).count();
+    assert_eq!((cases, findings), (1, 1), "one case and one diagnostic row");
 }
 
 /// Sentence 5, the part the core lets pass: the proposer of a repair is refused its settle, and another holder
@@ -146,6 +147,14 @@ fn a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_
     let filed: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, Some(case)));
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs { case: Some(case), ..DiagnosticsArgs::default() });
     assert_eq!(listed.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![filed.diagnostic]);
+    // A label, a close and a repair of what is kept under the case: each written from the case or from the finding.
+    let finding = pack_self_heal::forms::DiagnosticRef { diagnostic: filed.diagnostic, case: Some(case) };
+    let _: pack_self_heal::forms::Labelled = heal.done(None, verbs::LABEL, &pack_self_heal::forms::LabelArgs { finding: finding.clone(), real: true });
+    let _: pack_self_heal::forms::DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &finding);
+    let proposal = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("heal.tests"), &[b"a proposal"]);
+    let _: RepairMoved = heal.done(None, verbs::REPAIR_LINK, &RepairLinkArgs { mends: Mended::Case(case), by: MendedBy::Proposal(proposal) });
+    let kept = |heal: &mut Heal| [kinds::DIAGNOSTIC, kinds::LABEL, kinds::REPAIR].map(|kind| heal.memory_rows_of(&kind).len());
+    assert_eq!(kept(&mut heal), [2, 1, 1], "the finding and its close, the label, the repair");
     let case_key = RowKey::by_id(TABLE_ENTITY, case);
     assert!(heal.stored().iter().any(|(key, _)| key == &case_key), "the case stands before the erase");
     done(heal.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
@@ -154,6 +163,7 @@ fn a_guest_files_a_report_that_is_kept_and_listed_and_sent_nowhere_and_an_erase_
     assert!(!rows.iter().any(|(key, _)| key == &case_key), "the erase reached the case");
     let left: Vec<String> = rows.iter().filter(|(key, _)| key.table.as_str().starts_with("heal.") && key.key.starts_with(&case.to_stored())).map(|(key, _)| key.table.to_string()).collect();
     assert!(left.is_empty(), "no row of the pack kept under the case is left: {left:?}");
+    assert_eq!(kept(&mut heal), [0, 0, 0], "the erase reached every row written from the case, and from those");
 }
 
 /// Sentence 9: the losses, as the declaration states them. No hold of money, no outside request, no verb that erases
@@ -166,4 +176,58 @@ fn the_pack_takes_no_money_makes_no_outside_request_erases_nothing_and_touches_n
     assert!(decl.effects.iter().all(|effect| !effect.guarded), "no guarded effect");
     assert!(decl.verbs.iter().all(|verb| verb.name.as_str().starts_with("heal.")), "every verb is the pack's own: none of the core's grant, people or setting verbs");
     assert!(decl.grant_asked.powers.iter().all(|power| !power.as_str().starts_with("grant.") && !power.as_str().starts_with("people.") && !power.as_str().starts_with("setting.")), "the Grant it asks for itself names no Grant, roster or key power");
+}
+
+/// The rows of the pack's own kinds as they are stored: its tables, and its records and entities in Memory's tables.
+fn rows_of_the_pack(heal: &mut Heal) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
+    let mine = [kinds::DIAGNOSTIC, kinds::LABEL, kinds::REPAIR, kinds::CASE, kinds::ISSUE];
+    heal.stored().into_iter().filter(|(key, row)| key.table.as_str().starts_with("heal.") || mine.iter().any(|kind| field_of_kind(key, row, kind))).collect()
+}
+
+fn field_of_kind(key: &RowKey, row: &core_pack_api::rows::store::Row, kind: &core_pack_api::base::register::Name) -> bool {
+    match key.table {
+        ref table if table == &core_pack_api::rows::memory::TABLE_RECORD => &row.kind == kind,
+        ref table if table == &TABLE_ENTITY => row.read::<core_pack_api::rows::memory::EntityBody>().is_some_and(|body| &body.kind == kind),
+        _ => false,
+    }
+}
+
+/// Sentence 9, data with no copy, RUN through the verbs: a diagnostic is labelled twice, a repair of it linked and
+/// settled, and the diagnostic closed; after each verb every row of the pack stored before it is stored with the same
+/// bytes, and the verb wrote a later row beside it.
+#[test]
+fn a_diagnostic_is_labelled_closed_and_its_repair_settled_by_later_rows_and_no_row_of_the_pack_is_written_again() {
+    use pack_self_heal::forms::{DiagnosticClosed, DiagnosticRef, LabelArgs, Labelled};
+    let mut heal = Heal::open();
+    let sam = heal.person("Sam", Some(roles::STEWARD), project());
+    let ada = heal.person("Ada", Some(roles::ADMIN), project());
+    let filed: Observed = heal.done(Some(&sam), verbs::OBSERVE, &a_finding(2, None));
+    let finding = DiagnosticRef { diagnostic: filed.diagnostic, case: None };
+    let mut before = rows_of_the_pack(&mut heal);
+    let mut after_each = |heal: &mut Heal, verb: &str| {
+        let after = rows_of_the_pack(heal);
+        let changed: Vec<String> = before.iter().filter(|stood| !after.contains(stood)).map(|(key, _)| format!("{}:{}", key.table, core_pack_api::base::hex::encode(&key.key))).collect();
+        assert!(changed.is_empty(), "{verb}: a row stored before it is written again or gone: {changed:?}");
+        assert_eq!(after.len(), before.len() + 1, "{verb}: one later row stands beside");
+        before = after;
+    };
+    let _: Labelled = heal.done(Some(&ada), verbs::LABEL, &LabelArgs { finding: finding.clone(), real: true });
+    after_each(&mut heal, "heal.label");
+    let _: Labelled = heal.done(Some(&ada), verbs::LABEL, &LabelArgs { finding: finding.clone(), real: false });
+    after_each(&mut heal, "a later heal.label");
+    let proposal = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("heal.tests"), &[b"a proposal"]);
+    let link = RepairLinkArgs { mends: Mended::Diagnostic { diagnostic: filed.diagnostic, case: None }, by: MendedBy::Proposal(proposal) };
+    let linked: RepairMoved = heal.done(Some(&sam), verbs::REPAIR_LINK, &link);
+    after_each(&mut heal, "heal.repair.link");
+    let settled: RepairMoved = heal.done(Some(&ada), verbs::REPAIR_SETTLE, &RepairSettleArgs { mends: link.mends.clone(), repair: linked.repair, to: Settle::Applied });
+    assert_eq!(settled.state, RepairState::Applied);
+    after_each(&mut heal, "heal.repair.settle");
+    let closed: DiagnosticClosed = heal.done(Some(&ada), verbs::DIAGNOSTIC_CLOSE, &finding);
+    after_each(&mut heal, "heal.diagnostic.close");
+    let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
+    assert_eq!(listed.diagnostics.iter().map(|seen| (seen.diagnostic, seen.state, seen.valid_to)).collect::<Vec<_>>(), vec![(filed.diagnostic, DiagnosticState::Closed, Some(closed.valid_to))], "the later row closes it");
+    let again: RepairMoved = heal.done(Some(&sam), verbs::REPAIR_LINK, &link);
+    assert_eq!(again.state, RepairState::Applied, "the repair reads as its latest settle");
+    let refiled: Observed = heal.done(Some(&sam), verbs::OBSERVE, &a_finding(2, None));
+    assert_eq!((refiled.already_stood, refiled.state), (true, DiagnosticState::Closed));
 }
