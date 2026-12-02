@@ -118,3 +118,17 @@ fn a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothi
     assert_eq!(requests(&mut vault), 0);
 }
 
+
+// Sentence 5, the seat's side: the seat keeps no word of what the endpoint answered in any row of its own and in no
+// kept answer of its entry (`answer_not_kept`). Scanned over EVERY stored row. The words DO stay in one table: the
+// Gate's kept answer of model-routing's `model.attempt.free` (its answer is kept, by its names), which no erase of the
+// agent reaches (the attempt read no row of the agent's). Sentence 5's erase is NOT PASSED with it (LEAD.md, ERASE-1).
+#[test]
+fn the_seat_keeps_no_word_of_the_answer_and_the_kept_answer_of_model_attempt_free_does() {
+    let mut vault = vault(setup(answers));
+    try_once(&mut vault);
+    let tables = vault.tables_holding(ANSWER_WORDS.as_bytes());
+    vault.reopen();
+    assert!(tables.iter().all(|table| !table.starts_with("seatendpoint.")), "{tables:?}");
+    assert_eq!(tables, vec!["gate.call (gate.call)".to_string()], "where the endpoint's words sit after a try");
+}

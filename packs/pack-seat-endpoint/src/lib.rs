@@ -76,3 +76,6 @@ pub mod effects {
 
 /// The label of the one stream a try leaves: the endpoint's answer as `model-routing` handed it.
 pub const STREAM_ANSWER: Name = Name::new("seatendpoint.answer");
+
+#[cfg(test)]
+mod tests;
