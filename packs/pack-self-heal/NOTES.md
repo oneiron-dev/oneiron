@@ -27,9 +27,9 @@ The four every pack owes: installed and used with no step by hand (`Heal::open`:
 reopen and tick with the same result once (sentence 4's test); a second reader in another place or without the power
 does not see (`owed::a_reader_in_another_place_or_without_the_power_does_not_see_a_diagnostic_or_a_case`); the erase
 reaches everything with the body switched off (`owed::the_owners_erase_of_an_issue_leaves_no_word_of_its_note_in_any_stored_row_with_the_packs_body_switched_off`,
-sentence 8's test). A reader at the place who is not shown a case is shown nothing kept under it: each such row is a
+sentence 8's test, `owed::a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands`). A reader at the place who is not shown a case is shown nothing kept under it: each such row is a
 Memory row written from the case (or from a finding written from it), so Memory's reader of sources gives it to the
-case's readers only; no door yet shows a reader at the place who is not shown a case (the test vault gives no way to
+case's readers only (a finding about an actor: a row of a table read by the readers of its sources); no door yet shows a reader at the place who is not shown a case (the test vault gives no way to
 make one: the pack's own act must read the task to open its case).
 Also: `owed::the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules` (a case handed through the real
 `tasks.ask`), `owed::the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_other`,
@@ -37,8 +37,8 @@ Also: `owed::the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules` (a 
 `owed::a_finding_without_its_moment_is_refused_and_the_same_content_at_another_moment_is_another_row`,
 `owed::a_blocked_report_names_the_callers_own_live_try_or_is_refused_with_one_word`,
 `owed::the_ids_the_pack_spells_for_a_case_and_a_finding_are_the_ids_memory_answers_from_its_put` (the tripwire of
-HEAL-ENTITY-ID), `owed::a_diagnostic_about_an_agent_is_listed_and_stays_after_that_agents_erase_until_the_core_gives_a_record_that_goes_with_an_actor`
-(pins HEAL-RECORD-OF-ACTOR), `forms_match` (one request and one answer of `tasks` byte for byte, mistake 15), and in
+HEAL-ENTITY-ID), `owed::a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands`
+(the finding and its label go with the agent's erase; a guest at the place reads it), `forms_match` (one request and one answer of `tasks` byte for byte, mistake 15), and in
 `src/tests.rs` three properties (a heard key cut at the id's length; tier 2 or 3; an act and a proposal are two
 repairs) and three declaration and rule tests (the one key declared; the link names no undo; a finding's state by its
 writer's class).
@@ -72,18 +72,23 @@ the set-up's own `give`, as `let_in` gives a member's; no power by name.
 | The six pure modules (PORT) | ~3,100 (`PORTED.md`) | 1,627 |
 
 ## What stays after an erase, and why
-- A finding (a Record of `heal.diagnostic`) under a case is written from the case: the erase of the case takes it, its
-  close and its labels (written from the finding). A finding with no case stays: it holds ids, typed values and
-  moments, no word of the vault. A finding about a person or an agent STAYS after that one's erase (NEEDS THE CORE,
-  HEAL-RECORD-OF-ACTOR: written from the actor's row, Memory would show it to no reader at the place).
+- A finding about NO actor is a Record of `heal.diagnostic`: under a case it is written from the case, and the erase
+  of the case takes it, its close and its labels (written from the finding). With no case it stays: ids, typed
+  values and moments, no word of the vault.
+- A finding about a person or an agent is a row of `heal.diagnostic_of_actor` under that one's id: it goes with their
+  erase (`goes_with people.person`), its close and its labels with it (later rows under its key); it is written from
+  its case (the case's erase takes it) or, under no case, from its place's anchor (`heal.place`, a row that holds
+  nothing and stays: read by anyone in the place, it makes the finding the place's).
+- A repair of a finding about an actor names no source (an Entity cannot be written from a plain row): it outlives
+  that actor's erase, ids and states only (NEEDS THE CORE, HEAL-RECORD-OF-ACTOR).
 - A case is made from the task's entity (`written_from`): the erase of the task takes it, and with it every finding,
   repair and label written from it.
 - A repair (an Entity) is written from what it mends, a settle from the repair: the erase of the mended case, issue or
   finding takes them.
 - An issue's note is its document: the erase of the issue leaves no word (proved by a scan). An issue is NOT made from
   a try's row (a report names its try by id): the erase of a try does not take an issue that names it (the brief's
-  "sealed with a row it quotes" waits for a source the report would name). A blocked report's finding names no source
-  (the issue is put in the same batch, which a record cannot name yet).
+  "sealed with a row it quotes" waits for a source the report would name). A blocked report's finding is about its reporter: a row
+  under the reporter's id, the place's.
 - The kept answer of every write holds ids, counts and states (`Observed`, `Reported`, `CaseMoved`, `RepairMoved`).
 
 ## What is NOT done, and why
