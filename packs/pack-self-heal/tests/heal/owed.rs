@@ -89,3 +89,22 @@ fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
     let noted: CaseMoved = heal.done(Some(&sam), verbs::CASE_NOTE, &note);
     assert_eq!(noted.state, CaseState::Diagnosed);
 }
+
+/// A diagnostic about a person or an agent (its actor) is kept under that one's id and goes with their erase; a
+/// finding about nobody stands. Its label goes with it.
+#[test]
+fn a_diagnostic_about_an_agent_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands() {
+    use pack_self_heal::forms::{DiagnosticRef, LabelArgs, Labelled};
+    let mut heal = Heal::open();
+    let finder = heal.agent("Finder", project());
+    let about = pack_self_heal::forms::ObserveArgs { actor: Some(finder.id), ..a_finding(2, None) };
+    let filed: Observed = heal.done(None, verbs::OBSERVE, &about);
+    let nobody: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
+    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: DiagnosticRef { diagnostic: filed.diagnostic, case: None }, real: true });
+    let under = |heal: &mut Heal, table: &core_pack_api::base::register::Name| heal.rows_of(table).into_iter().filter(|(key, _)| key.key.starts_with(&finder.id.to_stored())).count();
+    assert_eq!((under(&mut heal, &pack_self_heal::kinds::DIAGNOSTIC), under(&mut heal, &pack_self_heal::kinds::LABEL)), (1, 1), "kept under the agent's id");
+    heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, finder.id), core_vault::log::log_place());
+    assert_eq!((under(&mut heal, &pack_self_heal::kinds::DIAGNOSTIC), under(&mut heal, &pack_self_heal::kinds::LABEL)), (0, 0), "gone with the agent");
+    let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
+    assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
+}

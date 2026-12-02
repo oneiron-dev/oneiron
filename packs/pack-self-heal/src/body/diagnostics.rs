@@ -11,11 +11,12 @@ use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 
-/// The key of a diagnostic: its id, or under the case it is about (`<case>/diagnostic/<id>`), so it goes with the
-/// case's erase.
-pub fn diagnostic_key(diagnostic: Id, case: Option<Id>) -> RowKey {
-    match case {
-        Some(case) => RowKey::new(kinds::DIAGNOSTIC, [case.to_stored().as_slice(), b"/diagnostic/", &diagnostic.to_stored()].concat()),
+/// The key of a diagnostic, made from what it holds, so the same finding is the same row: under the case it is about
+/// (`<case>/diagnostic/<id>`: it goes with the case's erase), else under the person or agent it names as its actor
+/// (`<actor>/diagnostic/<id>`: it goes with that one's erase, `goes_with`), else its id alone.
+pub fn diagnostic_key(diagnostic: Id, case: Option<Id>, actor: Option<Id>) -> RowKey {
+    match case.or(actor) {
+        Some(under) => RowKey::new(kinds::DIAGNOSTIC, [under.to_stored().as_slice(), b"/diagnostic/", &diagnostic.to_stored()].concat()),
         None => RowKey::new(kinds::DIAGNOSTIC, diagnostic.to_stored().to_vec()),
     }
 }
@@ -31,6 +32,29 @@ impl Act<'_> {
         let row = self.view.get(key).filter(|row| row.kind == kinds::DIAGNOSTIC && self.reaches(row))?;
         let stored = row.read_in_form::<DiagnosticRow>().ok()?;
         Some((row, stored))
+    }
+
+    /// A diagnostic by its id (and its case, when it is kept under one): the key under its case, or its id alone, or
+    /// the one row of the table within reach whose key ends in its id (kept under its actor).
+    pub fn find_diagnostic(&self, diagnostic: Id, case: Option<Id>) -> Option<(RowKey, Row, DiagnosticRow)> {
+        let direct = diagnostic_key(diagnostic, case, None);
+        if let Some((row, stored)) = self.diagnostic(&direct) {
+            return Some((direct, row, stored));
+        }
+        if case.is_some() {
+            return None;
+        }
+        let tail = [b"/diagnostic/".as_slice(), &diagnostic.to_stored()].concat();
+        self.view
+            .scan(&kinds::DIAGNOSTIC, b"")
+            .into_iter()
+            .take(ceilings::ROWS_WALKED)
+            .filter(|(key, _)| key.ends_with(&tail))
+            .find_map(|(key, _)| {
+                let key = RowKey::new(kinds::DIAGNOSTIC, key);
+                let (row, stored) = self.diagnostic(&key)?;
+                Some((key, row, stored))
+            })
     }
 
     pub fn put_diagnostic(&self, key: RowKey, place: Place, row: &DiagnosticRow) -> Result<Draft, Refusal> {
@@ -52,7 +76,7 @@ impl Act<'_> {
         if let Some(case) = args.case {
             self.entity(&kinds::CASE, case).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place"))?;
         }
-        let key = diagnostic_key(id, args.case);
+        let key = diagnostic_key(id, args.case, canonical.actor);
         if let Some((_, stood)) = self.diagnostic(&key) {
             return Ok(done(&Observed { diagnostic: id, tier: stood.tier, state: stood.state, already_stood: true }, Batch::new())?.ending_in(receipts::OBSERVED));
         }
@@ -67,8 +91,7 @@ impl Act<'_> {
 
     /// `heal.diagnostic.close`: sets "valid to"; not by the writer of the finding (its lineage: G76).
     pub fn close_diagnostic(&self, args: DiagnosticRef) -> Result<Answer, Refusal> {
-        let key = diagnostic_key(args.diagnostic, args.case);
-        let (row, mut stored) = self.diagnostic(&key).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
+        let (key, row, mut stored) = self.find_diagnostic(args.diagnostic, args.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
         if stored.state == DiagnosticState::Closed {
             return Err(refuse(words::ALREADY_CLOSED, "the diagnostic is closed: a later diagnostic stands beside it"));
         }
@@ -83,8 +106,7 @@ impl Act<'_> {
 
     /// `heal.label`: one person's word on one finding, kept under it; a later word stands over it.
     pub fn label(&self, args: LabelArgs) -> Result<Answer, Refusal> {
-        let key = diagnostic_key(args.finding.diagnostic, args.finding.case);
-        let (row, _) = self.diagnostic(&key).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
+        let (key, row, _) = self.find_diagnostic(args.finding.diagnostic, args.finding.case).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place"))?;
         let by = self.cx.actor.id;
         let label_key = RowKey::new(kinds::LABEL, [key.key.as_slice(), b"/label/", &by.to_stored()].concat());
         let _shown = self.view.get(&label_key);

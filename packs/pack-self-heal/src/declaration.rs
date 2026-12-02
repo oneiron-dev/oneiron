@@ -85,10 +85,12 @@ fn declared_kinds() -> Vec<KindDecl> {
     issue.indexed = Indexed { words: true, vector: false, graph: false };
     issue.erased_with = vec![kinds::REPAIR, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // CHOICE[heal-6]: a diagnostic stays on the machine that observed it; a second machine reads it through the list.
-    let mut diagnostic = KindDecl::new(kinds::DIAGNOSTIC, kinds::DIAGNOSTIC, Shape::Table);
+    // A diagnostic, a repair and a label kept under a person's or an agent's id go with the erase of that one.
+    let person = [Name::new("people.person")];
+    let mut diagnostic = KindDecl::new(kinds::DIAGNOSTIC, kinds::DIAGNOSTIC, Shape::Table).goes_with(&person);
     diagnostic.travel = Travel::StaysOnOneMachine { reason: "a diagnostic is read on the machine that observed it (design choice 6)".into() };
-    let repair = KindDecl::new(kinds::REPAIR, kinds::REPAIR, Shape::Table);
-    let label = KindDecl::new(kinds::LABEL, kinds::LABEL, Shape::Table);
+    let repair = KindDecl::new(kinds::REPAIR, kinds::REPAIR, Shape::Table).goes_with(&person);
+    let label = KindDecl::new(kinds::LABEL, kinds::LABEL, Shape::Table).goes_with(&person);
     vec![diagnostic, case, issue, repair, label]
 }
 
