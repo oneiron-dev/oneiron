@@ -151,12 +151,15 @@ fn move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_an
     let old_due = watch_of(&mut vault, event).and_then(|w| w.brief_due_ms).expect("armed");
     let moved = put_event(&mut vault, "uid-move", 4 * HOUR, &["ada@example.com"]);
     assert_eq!(moved, event, "one UID at one place is one event");
-    vault.ticks(1);
-    let new_due = watch_of(&mut vault, event).and_then(|w| w.brief_due_ms).expect("armed again");
-    assert!(new_due > old_due + HOUR * 1_000, "the new time is armed");
+    // No tick between the move and the old moment: the hearing and the old firing come due in one tick.
     let mut receipts = vault.tick_after(old_due - vault.now() + 1_000).receipts;
+    receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "the old time delivers nothing");
     assert!(rows_of_kind(&mut vault, &kinds::BRIEF).is_empty());
+    let watch = watch_of(&mut vault, event).expect("watched");
+    let new_due = watch.brief_due_ms.expect("armed again");
+    assert_eq!(new_due, watch.start_ms - 45 * MINUTE * 1_000, "the new start less the lead");
+    assert!(watch.start_ms >= old_due + 2 * HOUR * 1_000, "the new start is the moved one");
     receipts.extend(vault.tick_after(new_due - vault.now() + 1_000).receipts);
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 1, "the new time delivers once");
@@ -326,6 +329,15 @@ fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_cl
         .map(|c| c.value.split(';').take(2).collect::<Vec<_>>().join(";"))
         .collect();
     assert_eq!(stated, vec!["cancelled_pre_start;machine".to_string()], "one outcome, on the machine's basis");
+    // MEET-N1: the hearing's claim lands proposed; it is not in the head.
+    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(read.head_claim, None, "a proposed claim is not the head");
+    // The same evidence cited again, by another call: still one outcome claim for the event and that row.
+    let status = status_claim(&mut vault, event);
+    let again = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
+    assert_eq!(refused(again).word.as_str(), "memory.row_exists", "Memory keeps the one claim of that origin");
+    let count = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event).count();
+    assert_eq!(count, 1, "one outcome claim for one event and one evidence row");
     receipts.extend(vault.tick_after(4 * HOUR * 1_000).receipts);
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "no question for a cancelled meeting");

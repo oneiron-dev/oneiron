@@ -125,9 +125,10 @@ proptest! {
             text: text.clone(),
         }).collect();
         match assemble(items.clone(), max) {
-            None => prop_assert!(max == 0 || items.iter().all(|i| word_count(&i.text) == 0)),
+            None => prop_assert!(max < 3 || items.iter().all(|i| word_count(&i.text) == 0)),
             Some(brief) => {
                 prop_assert!(brief.words <= max && brief.words > 0);
+                prop_assert_eq!(word_count(&brief.text), brief.words, "the whole delivered text is counted");
                 let kept: Vec<&Item> = brief.kept.iter().map(|k| items.iter().find(|i| &i.id == k).unwrap()).collect();
                 prop_assert!(kept.windows(2).all(|w| w[0].section <= w[1].section));
             }
@@ -138,9 +139,12 @@ proptest! {
 #[test]
 fn a_row_that_only_partly_fits_is_cut_to_the_words_that_remain() {
     let item = |section, at, n, text: &str| Item { section, observed_at: at, id: id(n), text: text.into() };
-    let brief = assemble(vec![item(Section::AttendeeThread, 9, 1, "ada at the orchard"), item(Section::PriorCommitment, 1, 2, "send the lease back")], 6).unwrap();
-    assert_eq!(brief.text, "Promises:\n- send the lease back\n\nWith:\n- ada at\n");
-    assert_eq!(brief.words, 6);
+    let items = vec![item(Section::AttendeeThread, 9, 1, "ada at the orchard"), item(Section::PriorCommitment, 1, 2, "send the lease back")];
+    let brief = assemble(items.clone(), 9).unwrap();
+    assert_eq!(brief.text, "Promises:\n- send the lease back\n\nWith:\n- ada\n", "headings and markers count");
+    assert_eq!((brief.words, word_count(&brief.text)), (9, 9), "the cap counts the whole delivered text");
+    assert_eq!(assemble(items.clone(), 2), None, "a heading and a marker leave no word of a row");
+    assert_eq!(assemble(items, 1), None);
     assert_eq!(take_words("  a  b c ", 2), "a b");
 }
 

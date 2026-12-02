@@ -2,8 +2,8 @@
 //! `take_words`, `PREP_SECTION_ORDER`). The rules kept:
 //! - promises first, then the threads with the attendees, then what changed about them (MEET-I3);
 //! - the ranking is total (section, then the newest first, then the id): two machines assemble the same brief;
-//! - the ceiling is spent top-down: a row that only partly fits is cut to the words that remain, the rest of the
-//!   ranking is dropped, nothing is padded;
+//! - the ceiling is spent top-down on the whole delivered text (headings and markers count): a row that only partly
+//!   fits is cut to the words that remain, the rest of the ranking is dropped, nothing is padded;
 //! - nothing left: the brief is blank (`None`).
 //!
 //! The graph walk of its own (3 hops, 64 candidates) is not carried: the rows come from what the act's view gives
@@ -47,44 +47,36 @@ pub struct Assembled {
     pub kept: Vec<Id>,
 }
 
-/// Ranks, spends the word ceiling, and groups into sections; `None` when nothing survived.
+/// Ranks, spends the word ceiling on the WHOLE delivered text (each section's heading and each line's marker count
+/// as the words they are), and groups into sections; `None` when nothing survived.
 pub fn assemble(mut items: Vec<Item>, max_words: usize) -> Option<Assembled> {
     items.sort_by_key(|item| (item.section, std::cmp::Reverse(item.observed_at), item.id));
-    let mut remaining = max_words;
-    let mut kept: Vec<Item> = Vec::with_capacity(items.len());
-    for mut item in items {
-        if remaining == 0 {
+    let (mut text, mut kept, mut section, mut remaining) = (String::new(), Vec::new(), None, max_words);
+    for item in items {
+        let heading = usize::from(section != Some(item.section));
+        // The heading (one word) when a section starts, the line's marker (one word), at least one word of the row.
+        if remaining < heading + 2 {
             break;
         }
-        if word_count(&item.text) > remaining {
-            item.text = take_words(&item.text, remaining);
-        }
-        let words = word_count(&item.text);
-        if words == 0 {
+        let words = take_words(&item.text, remaining - heading - 1);
+        if words.is_empty() {
             continue;
         }
-        remaining -= words;
-        kept.push(item);
-    }
-    if kept.is_empty() {
-        return None;
-    }
-    let mut text = String::new();
-    let mut section = None;
-    for item in &kept {
-        if section != Some(item.section) {
-            section = Some(item.section);
+        if heading == 1 {
             if !text.is_empty() {
                 text.push('\n');
             }
             text.push_str(item.section.heading());
             text.push_str(":\n");
+            section = Some(item.section);
         }
+        remaining -= heading + 1 + word_count(&words);
         text.push_str("- ");
-        text.push_str(&item.text);
+        text.push_str(&words);
         text.push('\n');
+        kept.push(item.id);
     }
-    Some(Assembled { text, words: max_words - remaining, kept: kept.iter().map(|item| item.id).collect() })
+    (!kept.is_empty()).then(|| Assembled { words: word_count(&text), text, kept })
 }
 
 /// Words in one row, by the same whitespace split the ceiling is spent in.
