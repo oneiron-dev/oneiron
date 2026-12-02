@@ -324,6 +324,31 @@ fn a_site_action_listed_above_the_calls_place_sets_the_controls_class_there() {
     assert_eq!(vault.acts_seen(), 0, "nothing reached the driver");
 }
 
+/// The first reading's HIGH line on the picture (the old rule: evidence is best effort). A picture that cannot be
+/// kept does not stop the settling of a press the driver confirmed: the step says "pressed", and says separately
+/// that its picture was not kept and why.
+#[test]
+fn a_picture_that_cannot_be_kept_does_not_stop_the_settling_of_a_press_and_the_step_says_so() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    vault.guest.lock().expect("the guest").images_break = true;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.ticks_and_refusals(6);
+    assert!(vault.service.seen().iter().any(|seen| seen.path.starts_with("/image?")), "the picture's bytes were asked for");
+    let step = vault.steps(None, seat).remove(0);
+    assert_eq!((step.state.clone(), step.picture, vault.presses_seen()), (words::PRESSED, None, 1), "the confirmed press is settled without its picture: {step:?}");
+    assert!(step.picture_not_kept.is_some(), "the step says that its picture was not kept, and why: {step:?}");
+    vault.reopen();
+    assert!(vault.large_bytes_holding(PICTURE).is_empty());
+    vault.reopen();
+    // A step whose picture was kept says nothing of the kind.
+    vault.guest.lock().expect("the guest").images_break = false;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.ticks(6);
+    let kept = vault.steps(None, seat).remove(1);
+    assert!(kept.picture.is_some() && kept.picture_not_kept.is_none(), "{kept:?}");
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the

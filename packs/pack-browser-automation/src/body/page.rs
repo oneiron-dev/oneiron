@@ -255,7 +255,7 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
     let mut fields = BTreeMap::from([("verb".to_string(), step.verb.as_str().to_string())]);
     fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
     fields.extend(step.control.map(|control| ("control".to_string(), control)));
-    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, at: cx.at, settled_at: None };
+    let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, seat, stored.place, step.driver_verb, fields, state)?;
     done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch)
 }
@@ -355,7 +355,7 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     fields.extend(quote.into_iter().flat_map(|quote| [("quote_amount".to_string(), quote.amount.to_string()), ("quote_currency".to_string(), quote.currency)]));
     fields.extend(page.origin.clone().map(|origin| ("origin".to_string(), origin)));
     fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string()]).map(|(name, value)| (name.to_string(), value)));
-    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, at: cx.at, settled_at: None };
+    let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, args.seat, stored.place, "click", fields, state)?;
     Ok(done(&StepStarted { step: id, seat: args.seat, sequence, state: words::PREPARED }, batch)?.ending_in(words::PREPARED))
 }
@@ -426,9 +426,21 @@ pub(super) fn fill_secret(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls
     Err(Refusal::new(words::FILL_NOT_BUILT, "a secret is typed by the core's use `fill`, with an origin and a kind of field, which the core does not have yet"))
 }
 
+/// The picture of a step, read from the driver by its id and staged as large bytes: its hash and its length. A
+/// picture that cannot be read or staged is the word of why, and never a refusal of the entry that asked.
+fn staged_picture(core: &dyn CoreCalls, seat: Id, image: String) -> Result<(core_pack_api::rows::store::BlobHash, u64), Name> {
+    let picture = read_driver(core, ports::DRIVER_IMAGE, PATH_IMAGE, vec![("seat", seat.to_hex()), ("image", image)]).map_err(|refusal| refusal.word)?;
+    if !(200..300).contains(&picture.status) || picture.body.is_empty() {
+        return Err(words::DRIVER_FAILED);
+    }
+    let hash = core.stage_blob(&picture.body).map_err(|refusal| refusal.word)?;
+    Ok((hash, picture.body.len() as u64))
+}
+
 /// `browser.step.settle`: the core tells how an act or a press ended. "Acted" and "pressed" are written only when
 /// the driver's receipt proves it; a failure before any input is "not made"; everything else stays unknown and is
-/// never sent again. The picture is kept with the step, unless a person holds the guest.
+/// never sent again. The picture is kept with the step, unless a person holds the guest; a picture that cannot be
+/// kept stops nothing (`StepStateRow::picture_not_kept` says why).
 pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
     let waiting = view.scan(&kinds::TABLE_STEP_STATE, b"").into_iter().find_map(|(key, stored)| {
         let state = stored.read_in_form::<StepStateRow>().ok().filter(|state| state.sent_under == Some((told.act, told.request)))?;
@@ -447,13 +459,18 @@ pub(super) fn settle(body: &BrowserBody, cx: &ActContext, view: &dyn View, core:
                     state.state = if state.press { words::PRESSED } else { words::ACTED };
                     let held = seat.and_then(|seat| view.get(&seat_key(seat))).and_then(|row| row.read_in_form::<SeatRow>().ok()).is_none_or(|seat| seat.holder != SeatHolder::Agent);
                     let kept = !held || body.switch(cx, &keys::PERSON_HOLDS_KEEPS_SCREEN);
-                    if let (Some(image), Some(seat), true) = (receipt.screenshot, seat, kept) {
-                        let picture = read_driver(core, ports::DRIVER_IMAGE, PATH_IMAGE, vec![("seat", seat.to_hex()), ("image", image)])?;
-                        if (200..300).contains(&picture.status) && !picture.body.is_empty() {
-                            let hash = core.stage_blob(&picture.body)?;
-                            batch = batch.use_blob(key.clone(), hash);
-                            state.picture = Some(Picture { hash, len: picture.body.len() as u64 });
-                        }
+                    // Evidence is best effort (the old rule): the outcome of the press is committed whatever becomes
+                    // of the picture, and the step says separately that its picture was not kept and why.
+                    match (receipt.screenshot, seat) {
+                        (Some(_), _) if !kept => state.picture_not_kept = Some(words::HELD_BY_PERSON),
+                        (Some(image), Some(seat)) => match staged_picture(core, seat, image) {
+                            Ok((hash, len)) => {
+                                batch = batch.use_blob(key.clone(), hash);
+                                state.picture = Some(Picture { hash, len });
+                            }
+                            Err(why) => state.picture_not_kept = Some(why),
+                        },
+                        _ => {}
                     }
                 }
                 Some(_) => {}

@@ -298,6 +298,8 @@ pub struct StepSeen {
     pub at: Moment,
     /// The quote the driver read for the control when a pay press was prepared: what the press may charge at most.
     pub quote: Option<RowQuote>,
+    /// Why the step keeps no picture although the driver took one (`StepStateRow::picture_not_kept`).
+    pub picture_not_kept: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -353,6 +355,12 @@ pub struct StepStateRow {
     pub at: Moment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<Moment>,
+    /// The driver took a picture as the step's evidence and it was not kept; the word of why: the refusal's own
+    /// word (the port's, the large bytes'), `browser.driver_failed` for a picture the driver no longer gives,
+    /// `browser.held_by_person` where a person holds the guest and nothing of the screen is kept. The outcome of
+    /// the step does not depend on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_not_kept: Option<Name>,
 }
 
 // NAMES[web-access]: the forms of `web.render.render`, spelt again from that pack's names page.

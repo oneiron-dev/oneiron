@@ -75,6 +75,8 @@ pub struct Guest {
     pub receipts_unavailable: bool,
     /// A look-up of a receipt is answered with the receipt of another act.
     pub receipt_of_another_act: bool,
+    /// A read of a held image is answered with bytes that are no answer at all: the picture cannot be read.
+    pub images_break: bool,
     /// How many of its answers carried the cookie it keeps.
     pub cookie_carried: usize,
 }
@@ -107,7 +109,7 @@ impl Guest {
             pay,
             row("e9", "button", "Publish post", None),
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, cookie_carried: 0 }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, cookie_carried: 0 }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
@@ -239,6 +241,7 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
             }
         })),
         Route::new("GET", "/image", with(guest, |guest, seen| match asked(&seen.path, "image").and_then(|image| guest.images.get(&image).cloned()) {
+            Some(_) if guest.images_break => Answer::as_written(b"this is no answer of a web server\r\n".to_vec()),
             Some(bytes) => Answer::new(200, bytes),
             None => Answer::new(404, json!({ "code": "browser_no_image", "message": "this session holds no such image" }).to_string()),
         })),
