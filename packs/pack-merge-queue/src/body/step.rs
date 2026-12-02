@@ -147,9 +147,11 @@ pub(crate) fn newest_landed(batches: &[BatchRow], states: &[BatchState]) -> Opti
     in_commit_order(batches, states).last().and_then(|batch| batch.landed)
 }
 
-/// A batch that is still to be staged, checked or landed, or whose survivors are not decided: it waits in line.
+/// A batch that is still to be staged, checked or landed: it waits in line. (A quarantined batch is not in line:
+/// its survivors are decided by the step before anything is formed, and a quarantine no step can decide must not
+/// hold the line.)
 pub(crate) fn waits_in_line(batch: &BatchRow) -> bool {
-    matches!(batch.state, BatchState::Queued | BatchState::Staged | BatchState::Ready) || (batch.state == BatchState::Quarantined && batch.survivors.is_none())
+    matches!(batch.state, BatchState::Queued | BatchState::Staged | BatchState::Ready)
 }
 
 /// The commit the head stands at by the queue's own rows: the prefix a landing that has not ended reached, else

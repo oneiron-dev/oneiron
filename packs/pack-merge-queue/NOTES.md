@@ -26,7 +26,7 @@ What changed in the rules:
   every step and stopped the repository's queue for good. A person's landing of an unchecked change that no row
   holds yet keeps the older answer (the change waits and says `base_moved`).
 - NOTHING IS FORMED BESIDE A BATCH THAT WAITS. A new batch takes its base from the head the line reached, so no
-  batch is formed while one is queued, staged, ready, or quarantined with its survivors undecided. A change that
+  batch is formed while one is queued, staged or ready. A change that
   enters meanwhile stays queued; if green moved past the commit it was made on, it waits with `base_moved`, and its
   writer withdraws it and enters it again on the new commit (the entry takes the new arguments now).
 - A ROLL-BACK ENDS THE BATCHES THAT WAIT IN LINE, in its own commit, and queues their changes again: they were
