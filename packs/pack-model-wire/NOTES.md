@@ -1,8 +1,8 @@
 # pack-model-wire: notes after the seventh run (the rerank partial, gate 8's class, the told end of a make and a delete)
 
 The three numbers, on the builders' machine while other builds ran (load 9 to 16): `cargo check` after a one-line
-edit 0.5 s; `cargo test` 3.5 s warm (126 tests: 111 in the crate, 15 through the base host); about 9,600 lines of
-Rust (`tools/check_budget.py`). The seventh run added 170 lines of code and removed 38 (the rerank arm and the two
+edit 0.5 s; `cargo test` 3.5 s warm (126 tests: 111 in the crate, 15 through the base host); 9,623 lines of Rust,
+of which 6,610 code and 3,013 tests (`tools/check_budget.py`). The seventh run added 170 lines of code and removed 38 (the rerank arm and the two
 outcome entries in `body.rs`, the told forms and the sent row in `forms.rs`, the kind and the entries in
 `declaration.rs` and `lib.rs`), and added 129 lines of tests.
 
