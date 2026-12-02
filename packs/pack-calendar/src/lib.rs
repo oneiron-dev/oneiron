@@ -156,8 +156,9 @@ pub mod words {
     pub const ACCOUNT_EXISTS: Name = Name::new("calendar.account_exists");
     /// The connector could not answer now (the service is busy or failing): the pull is asked again later.
     pub const WIRE_LATER: Name = Name::new("calendar.wire_later");
-    /// One series takes more recurrence steps in one slice of a window than a read walks: the read names the
-    /// ceiling and walks nothing, never a cut answer.
+    /// One series takes more recurrence steps than a read walks BEFORE the first second of a page (a counted rule
+    /// far from its start): the read names the ceiling. A series that is dense inside a page does not refuse the
+    /// read: the page ends where the budget ended, with a cursor.
     pub const SERIES_TOO_DENSE: Name = Name::new("calendar.series_too_dense");
     /// The event was written by a person, and the caller is none: what a person stated is replaced only by a
     /// person's act. An agent proposes the change to its person, or puts an event of its own.

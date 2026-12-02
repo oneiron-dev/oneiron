@@ -121,16 +121,13 @@ pub fn occurrences(
         return Ok(Vec::new());
     }
     let duration = occurrence.end.saturating_sub(occurrence.start);
-    let expanded = TimeRange {
-        start: window.start.saturating_sub(duration),
-        end: window.end,
-    };
+    let (expanded, reach_before) = anchored_walk(window, duration);
     // The slice after starts the second after this one, and its expansion
     // as far before that as an occurrence lasts.
     let next_from = window
         .end
         .checked_add(1)
-        .map(|next| next.saturating_sub(duration));
+        .map(|next| next.saturating_sub(reach_before));
     let mut starts = cursors.expand(row.id, master, expanded, next_from)?;
     for uid in row.facts.uids() {
         starts = mask_master_exceptions(row.id, uid, starts, exceptions);
@@ -183,6 +180,33 @@ fn civil_occurrences(
     .collect())
 }
 
+/// The range an anchored series' expansion walks for `window`, and how far before the window it begins: back by
+/// one occurrence's length.
+fn anchored_walk(window: TimeRange, duration: u64) -> (TimeRange, u64) {
+    (TimeRange { start: window.start.saturating_sub(duration), end: window.end }, duration)
+}
+
+/// The range a civil series' expansion walks for `window`, and how far before the window it begins: back by the
+/// civil length and the reach of the zones, forward by that reach.
+fn civil_walk(master: &CalendarSeriesMasterValue, window: TimeRange, length: u64) -> (TimeRange, u64) {
+    let (east, west) = CIVIL_REACH_SECS;
+    // A zone's starts sit up to a day of offsets off their civil times.
+    let slack = if master.tz.eq_ignore_ascii_case("UTC") { 0 } else { east + west };
+    let reach_before = length.saturating_add(west).saturating_add(slack);
+    (TimeRange { start: window.start.saturating_sub(reach_before), end: window.end.saturating_add(east).saturating_add(slack) }, reach_before)
+}
+
+/// The range the expansion of `row`'s series really walks for `window`: the one place that says so, for the walk
+/// itself and for a read that bounds it. `None` for a row with no series, or a civil one with no extent.
+#[must_use]
+pub fn walked_range(row: &CalendarEventRow, window: TimeRange) -> Option<TimeRange> {
+    let master = row.facts.series()?;
+    match row.occurred {
+        Some(occurrence) => Some(anchored_walk(window, occurrence.end.saturating_sub(occurrence.start)).0),
+        None => row.facts.placed_extent().map(|(_, length)| civil_walk(master, window, length).0),
+    }
+}
+
 /// The starts of an all-day or floating series whose span meets `window`,
 /// each as its recurrence key, its civil start on the UTC carrier and its
 /// span as the EVENT's projector places it (fix list row 17868), the
@@ -201,15 +225,8 @@ pub fn civil_starts(
     cursors: &mut SeriesCursors,
 ) -> Result<Vec<(u64, u64, TimeRange)>, CalendarError> {
     let failed = || CalendarError::InvalidWallTime;
-    let (east, west) = CIVIL_REACH_SECS;
-    // A zone's starts sit up to a day of offsets off their civil times.
     let zoned = !master.tz.eq_ignore_ascii_case("UTC");
-    let slack = if zoned { east + west } else { 0 };
-    let reach_before = length.saturating_add(west).saturating_add(slack);
-    let expanded = TimeRange {
-        start: window.start.saturating_sub(reach_before),
-        end: window.end.saturating_add(east).saturating_add(slack),
-    };
+    let (expanded, reach_before) = civil_walk(master, window, length);
     // The slice after starts the second after this one, and its expansion
     // as far before that as this one's.
     let next_from = window

@@ -241,17 +241,34 @@ fn the_losses_a_cancel_is_a_claim_and_the_row_stays_and_no_row_of_the_pack_holds
     assert_eq!((accounts[0].connector.as_str(), accounts[0].system.as_str(), accounts[0].calendar.as_str()), ("caldavstandin", TEAM, "/calendars/team-0001/"));
 }
 
-/// The ceiling of a window read (the lead's ruling on the unpaged walk): a series that steps by the second is
-/// refused by the ceiling's name, in `calendar.occurrences` and in `calendar.busy`; no answer is cut short.
+/// The budget of a window read (the lead's ruling: a dense series is answered with a cursor, not refused): a series
+/// that steps by the second, beside a plain one, ends the page where its step budget ended; the page holds what
+/// was walked, its cursor names the next instant, and the resumed page repeats nothing. The same in busy.
 #[test]
-fn a_series_too_dense_for_one_slice_of_a_window_refuses_the_read_by_the_ceilings_name() {
+fn a_dense_series_beside_a_plain_one_ends_a_page_at_its_step_budget_with_a_cursor_and_the_resumed_page_repeats_nothing() {
+    use pack_calendar::forms::{Busy, BusyQuery, Occurrences, OccurrencesQuery};
     let mut vault = opened();
-    put(&mut vault, &standup());
-    // The rule reads as a rule, so the put takes it: the ceiling is the read's.
+    let plain = put(&mut vault, &standup()).event;
+    // The rule reads as a rule, so the put takes it: the budget is the read's.
     let dense = put(&mut vault, &EventPut { rrule: Some("FREQ=SECONDLY".into()), ..timed("every-second-0001@example.com", "a tick", clock(2026, 3, 2, 9, 0), clock(2026, 3, 2, 9, 0)) });
     assert!(dense.created);
-    let window = pack_calendar::forms::OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), cursor: None };
-    assert_eq!(refused(vault.owner_answer(verbs::OCCURRENCES, &window, home())).word, words::SERIES_TOO_DENSE);
-    let window = pack_calendar::forms::BusyQuery { from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), accounts: Vec::new(), cursor: None };
-    assert_eq!(refused(vault.owner_answer(verbs::BUSY, &window, home())).word, words::SERIES_TOO_DENSE);
+    let ask = |vault: &mut proofs_host::Vault, cursor: Option<Vec<u8>>| -> Occurrences { owner(vault, verbs::OCCURRENCES, &OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), cursor }) };
+    let first = ask(&mut vault, None);
+    let cursor = first.next.clone().expect("the page ends at the dense series' budget and says where the next starts");
+    let cut = u64::from_be_bytes(cursor.as_slice().try_into().expect("eight bytes"));
+    assert!(cut > MARCH.0 && cut < MARCH.0 + 35 * 86_400, "inside the first slice: {cut}");
+    assert!(first.items.iter().any(|item| item.event == plain && item.start.utc == 1_772_438_400), "the plain series' first stand-up is on the first page");
+    assert!(first.items.len() > 1_000 && first.items.iter().all(|item| item.start.utc < cut), "what was walked, and nothing past the cut");
+    let second = ask(&mut vault, Some(cursor.clone()));
+    assert!(!second.items.is_empty() && second.items.iter().all(|item| item.start.utc >= cut), "the resumed page repeats nothing");
+    assert!(second.next.is_some(), "and ends at its own budget");
+    // A read that names the plain event alone is not cut by the dense one.
+    let alone: Occurrences = owner(&mut vault, verbs::OCCURRENCES, &OccurrencesQuery { event: Some(plain), from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), cursor: None });
+    assert_eq!((alone.items.len(), alone.next), (5, None));
+    let busy = |vault: &mut proofs_host::Vault, cursor: Option<Vec<u8>>| -> Busy { owner(vault, verbs::BUSY, &BusyQuery { from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.into(), accounts: Vec::new(), cursor }) };
+    let busy_first = busy(&mut vault, None);
+    assert_eq!(busy_first.next, Some(cursor.clone()), "busy ends its page at the same instant");
+    assert!(!busy_first.spans.is_empty() && busy_first.spans.iter().all(|span| span.end.utc < cut), "{:?}", busy_first.spans);
+    let busy_second = busy(&mut vault, Some(cursor));
+    assert!(busy_second.spans.iter().all(|span| span.start.utc >= cut), "the resumed page of busy repeats nothing");
 }

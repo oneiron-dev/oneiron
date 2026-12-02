@@ -13,7 +13,7 @@ use crate::busy::{BusyInterval, BusyRows, CalendarSel, busy_union, normalize_bus
 use crate::claim_values::{CalendarSeriesExceptionValue, CalendarTimeKind};
 use crate::event_facts::CalendarEventRow;
 use crate::forms::{Busy, BusyQuery, BusySpan, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, WallClock};
-use crate::occurrences::{SeriesCursors, occurrences};
+use crate::occurrences::{SeriesCursors, occurrences, walked_range};
 use crate::series::{EXPANSION_SCAN_CHECK_STEPS, TimeRange, expand_window_page};
 use crate::tz::{MAX_SUPPORTED_UTC, ResolvedTimeZone, WallTime, utc_to_wall, wall_to_utc};
 use crate::words;
@@ -76,22 +76,40 @@ pub(crate) fn page(from: u64, to: u64, cursor: Option<&[u8]>) -> Result<(Vec<Tim
     Ok((slices, Some(at.to_be_bytes().to_vec())))
 }
 
-/// The recurrence steps one series may take in one slice: the old code's scan check (100,000 steps), here a
-/// ceiling. A read first walks each series' slice as a page under this budget; a series the budget ends (a rule
-/// that steps by the second over weeks) refuses the read by the ceiling's name, so the walk of a rule that a
-/// caller or an imported text chose is bounded in every read.
+/// The recurrence steps one series may take in one slice: the old code's scan check (100,000 steps), here the
+/// budget of one page. The budget is measured over the very range the expansion walks (`walked_range`), so the
+/// walk of a rule that a caller or an imported text chose is bounded in every read.
 const SLICE_STEPS_AT_MOST: usize = EXPANSION_SCAN_CHECK_STEPS;
 
-fn check_steps(row: &CalendarEventRow, slice: TimeRange) -> Result<(), Refusal> {
-    let Some(master) = row.facts.series() else { return Ok(()) };
-    // The widest slice the walk below takes for this row: back by an occurrence's length, and by a day for civil time.
-    let reach = row.occurred.map_or(crate::event_facts::CIVIL_REACH_SECS.0 + 86_400, |occurred| occurred.end.saturating_sub(occurred.start));
-    let widest = TimeRange { start: slice.start.saturating_sub(reach), end: slice.end };
-    match expand_window_page(&master.rrule, master.into(), widest, None, SLICE_STEPS_AT_MOST) {
-        Ok(page) if page.resume.is_some() => Err(refuse(words::SERIES_TOO_DENSE, format!("the series of event {} takes more than {SLICE_STEPS_AT_MOST} recurrence steps in {} days of the window: this read walks no series past that ceiling", row.id.0.to_hex(), SLICE_SECS / 86_400))),
-        // What the rule itself refuses is told by the walk below, in its own words.
-        _ => Ok(()),
+/// Where the page ends inside `slice` so that the series of `row` walks no more than its budget: `None` when it
+/// walks the whole slice within it. A page that ends so answers what was walked, and its cursor names the instant
+/// the next page starts at: a dense series ends a page early, it does not refuse the read.
+fn budget_cut(row: &CalendarEventRow, slice: TimeRange) -> Result<Option<u64>, Refusal> {
+    let (Some(master), Some(walked)) = (row.facts.series(), walked_range(row, slice)) else { return Ok(None) };
+    let Ok(page) = expand_window_page(&master.rrule, master.into(), walked, None, SLICE_STEPS_AT_MOST) else {
+        // What the rule itself refuses is told by the walk, in its own words.
+        return Ok(None);
+    };
+    let Some(resume) = page.resume else { return Ok(None) };
+    // The walk of the shortened slice ends where this one ended: back by what the walk reaches past a slice's end.
+    let cut = resume.from.saturating_sub(walked.end.saturating_sub(slice.end));
+    if cut <= slice.start {
+        // The budget ended before the slice's first second (a counted rule far from its start, or a rule that
+        // steps by the second across the reach of a civil time): no instant of this page can be named.
+        return Err(refuse(words::SERIES_TOO_DENSE, format!("the series of event {} takes more than {SLICE_STEPS_AT_MOST} recurrence steps before the first second of this page: this read walks no series past that ceiling", row.id.0.to_hex())));
     }
+    Ok((cut <= slice.end).then_some(cut))
+}
+
+/// The slice as this page walks it: cut where the first series ends its budget, with the cursor of the next page.
+fn within_budget<'r>(rows: impl Iterator<Item = &'r CalendarEventRow>, slice: TimeRange) -> Result<(TimeRange, Option<Vec<u8>>), Refusal> {
+    let mut cut: Option<u64> = None;
+    for row in rows {
+        if let Some(at) = budget_cut(row, slice)? {
+            cut = Some(cut.map_or(at, |earlier| earlier.min(at)));
+        }
+    }
+    Ok(cut.map_or((slice, None), |at| (TimeRange { start: slice.start, end: at - 1 }, Some(at.to_be_bytes().to_vec()))))
 }
 
 /// The rows a window read takes: every event shown at the place whose facts are believed, with its state.
@@ -116,25 +134,24 @@ fn civil_in_zone(event: &EventState, zone: &str) -> Option<TimeRange> {
 /// `calendar.occurrences`.
 pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
     let zone = AnswerZone::new(&query.zone)?;
-    let (slices, next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
+    let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let rows = rows(call);
+    // Every exception masks its series' occurrence, a cancelled one too.
     let exceptions: Vec<CalendarSeriesExceptionValue> = rows.iter().filter_map(|(_, row)| row.facts.exception().cloned()).collect();
+    // The one event asked for, and nothing cancelled, before any expansion and any budget.
+    let rows: Vec<(EventState, CalendarEventRow)> = rows.into_iter().filter(|(_, row)| !(query.event.is_some_and(|only| only != row.id.0) || row.facts.is_cancelled())).collect();
     let nothing_withheld = BTreeSet::new();
     let mut cursors = SeriesCursors::default();
     let mut found: Vec<(u64, EntityId, u64, bool)> = Vec::new();
     let first_start = slices.first().map_or(query.from_utc, |slice| slice.start);
     for slice in &slices {
+        let (slice, cut) = within_budget(rows.iter().filter(|(event, _)| civil_in_zone(event, &query.zone).is_none()).map(|(_, row)| row), *slice)?;
+        let slice = &slice;
         for (event, row) in &rows {
-            if query.event.is_some_and(|only| only != row.id.0) || row.facts.is_cancelled() {
-                continue;
-            }
             let all_day = event.time_kind().is_some_and(|kind| kind.kind == CalendarTimeKind::AllDay);
             let spans = match civil_in_zone(event, &query.zone) {
                 Some(span) => vec![span],
-                None => {
-                    check_steps(row, *slice)?;
-                    occurrences(row, *slice, &exceptions, &nothing_withheld, &mut cursors).map_err(bad_value)?
-                }
+                None => occurrences(row, *slice, &exceptions, &nothing_withheld, &mut cursors).map_err(bad_value)?,
             };
             for span in spans {
                 // An occurrence is told in the slice its start lies in; one that began before the page, in its first.
@@ -144,6 +161,11 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
                     found.push((span.start, row.id, span.end, all_day));
                 }
             }
+        }
+        // A series ended its budget inside this slice: the page ends there, and its cursor names the next instant.
+        if cut.is_some() {
+            next = cut;
+            break;
         }
     }
     found.sort_unstable();
@@ -155,13 +177,13 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
 /// `calendar.busy`: merged spans, no id and no title.
 pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> {
     let zone = AnswerZone::new(&query.zone)?;
-    let (slices, next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
+    let (slices, mut next) = page(query.from_utc, query.to_utc, query.cursor.as_deref())?;
     let selectors = super::event::systems_of(call, &query.accounts)?.into_iter().map(|system| CalendarSel { system: Some(system) }).collect::<Vec<_>>();
     // The calendars the caller named, before any expansion and before any ceiling: a calendar that was not asked
     // for never refuses the answer.
     let all = rows(call).into_iter().filter(|(_, row)| crate::busy::matches_selectors(row.facts.systems(), &selectors));
     // Every interval is cut to the page being answered, so a resumed page repeats nothing of the page before.
-    let (page_start, page_end) = (slices.first().map_or(query.from_utc, |slice| slice.start), slices.last().map_or(query.to_utc, |slice| slice.end));
+    let (page_start, mut page_end) = (slices.first().map_or(query.from_utc, |slice| slice.start), slices.last().map_or(query.to_utc, |slice| slice.end));
     let mut civil: Vec<BusyInterval> = Vec::new();
     let mut written = Vec::new();
     for (event, row) in all {
@@ -181,10 +203,13 @@ pub(crate) fn busy_in(call: &Call, query: BusyQuery) -> Result<Answer, Refusal> 
     let mut cursors = [SeriesCursors::default(), SeriesCursors::default()];
     let mut intervals = civil;
     for slice in &slices {
-        for row in busy_rows.written.iter().filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()) {
-            check_steps(row, *slice)?;
+        let (slice, cut) = within_budget(busy_rows.written.iter().filter(|row| row.facts.blocks_time() && !row.facts.is_cancelled()), *slice)?;
+        intervals.extend(busy_union(&busy_rows, &selectors, slice, None, &mut cursors).map_err(bad_value)?);
+        // A series ended its budget inside this slice: the page ends there, and its cursor names the next instant.
+        if cut.is_some() {
+            (page_end, next) = (slice.end, cut);
+            break;
         }
-        intervals.extend(busy_union(&busy_rows, &selectors, *slice, None, &mut cursors).map_err(bad_value)?);
     }
     let spans = normalize_busy(intervals).into_iter().filter(|interval| interval.start_utc <= page_end).map(|interval| Ok(BusySpan { start: zone.instant(interval.start_utc)?, end: zone.instant((interval.end_utc - 1).min(page_end))? })).collect::<Result<Vec<_>, Refusal>>()?;
     done(&Busy { zone: query.zone.clone(), spans, next }, Batch::new())
