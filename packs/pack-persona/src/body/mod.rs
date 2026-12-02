@@ -120,12 +120,12 @@ impl PersonaBody {
             return read(&SectionAnswer::default());
         }
         let live = claims.live(&kinds::EXPRESSION);
-        let mut people: Vec<_> = live.iter().map(|r| r.subject).collect();
-        people.sort();
-        people.dedup();
+        let mut people: std::collections::BTreeMap<_, Vec<&Read>> = Default::default();
+        for read in &live {
+            people.entry(read.subject).or_default().push(read);
+        }
         let mut rows = Vec::new();
-        for person in people {
-            let theirs: Vec<&Read> = live.iter().filter(|r| r.subject == person).collect();
+        for (person, theirs) in people {
             for value in standing_values(&theirs) {
                 let (label, words) = expression::to_claim(&value.value)?;
                 let cells = vec![
