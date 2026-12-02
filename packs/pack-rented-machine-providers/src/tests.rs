@@ -134,7 +134,19 @@ fn a_listing_proves_not_there_only_when_it_is_whole() {
     assert_eq!(wire::read_find(&far(200, found), name, &labels), Seen::Box { zone: "us-central1-a".into(), class: "g2-standard-8".into(), running: false });
     assert_eq!(wire::read_find(&far(200, &found.replace(r#""k1""#, r#""k2""#)), name, &labels), Seen::NotOurs, "another key's label");
     assert_eq!(wire::read_find(&far(200, &found.replace(r#","labels":{"oneiron-vault":"t1","oneiron-key":"k1"}"#, "")), name, &labels), Seen::NotOurs, "no labels");
+    assert_eq!(wire::read_find(&far(200, "{}"), name, &labels), Seen::CannotTell, "a 200 with no listing proves nothing");
     assert_eq!(wire::read_get(&far(429, ""), &labels), Seen::CannotTell);
+}
+
+/// GCE's window for an end it enforces: 30 seconds to 120 days after the create, the end rounded down to the second.
+#[test]
+fn an_end_gce_cannot_take_is_not_asked() {
+    let now = Moment(1_000_000);
+    assert!(!wire::end_is_enforceable(now, Moment(1_029_999)), "under 30 s");
+    assert!(wire::end_is_enforceable(now, Moment(1_030_000)));
+    assert!(!wire::end_is_enforceable(Moment(1_000_500), Moment(1_030_900)), "rounded down below 30 s");
+    assert!(wire::end_is_enforceable(now, Moment(1_000_000 + 120 * 24 * 3_600_000)));
+    assert!(!wire::end_is_enforceable(now, Moment(1_000_000 + 120 * 24 * 3_600_000 + 1000)), "over 120 days");
 }
 
 /// The lead's ruling 4: Up sends the pairing link off the vault and Down deletes a disk; neither is undone.

@@ -157,7 +157,7 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
     let class = rows.iter().find(|row| row.class == ask.class && row.zone == ask.region);
     let class = class.ok_or_else(|| Refusal::new(words::NO_SUCH_CLASS, format!("no row of {} offers {} at the zone {}", keys::CLASSES, ask.class, ask.region)))?;
     // CHOICE[GQ-4]: every create names an end GCE enforces; a class that cannot end a box creates nothing.
-    let ends_at = wire::termination_time(ask.ends_at).filter(|_| class.ends && ask.ends_at.0 > cx.at.0);
+    let ends_at = wire::termination_time(ask.ends_at).filter(|_| class.ends && wire::end_is_enforceable(cx.at, ask.ends_at));
     let Some(ends_at) = ends_at else { return answer(&RentState::Refused { word: BOX_HAS_NO_END }, Batch::new()) };
     let image = match cx.settings.get(&keys::BOOT_IMAGE) {
         Some(Value::Text(image)) if !image.trim().is_empty() => image.clone(),

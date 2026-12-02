@@ -80,6 +80,15 @@ pub fn plain_segment(text: &str) -> bool {
     !bytes.is_empty() && bytes.len() <= 63 && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-') && !text.ends_with('-')
 }
 
+/// GCE takes a `terminationTime` from 30 seconds to 120 days after the create; the end asked (rounded down to the
+/// second) must fall inside, else GCE cannot end the box by itself at `ends_at`.
+pub fn end_is_enforceable(now: Moment, ends_at: Moment) -> bool {
+    const LEAST_MS: u64 = 30_000;
+    const MOST_MS: u64 = 120 * 24 * 3_600_000;
+    let asked = ends_at.0 / 1000 * 1000;
+    asked >= now.0.saturating_add(LEAST_MS) && asked <= now.0.saturating_add(MOST_MS)
+}
+
 /// The RFC 3339 moment of `scheduling.terminationTime`, to the second, rounded DOWN: the box ends no later than
 /// `ends_at`. `None` for a moment no date holds.
 pub fn termination_time(ends_at: Moment) -> Option<String> {
@@ -207,7 +216,9 @@ pub fn read_get(answer: &FarAnswer, labels: &Labels) -> Seen {
 pub fn read_find(answer: &FarAnswer, name: &str, labels: &Labels) -> Seen {
     let Some(list) = json_of(answer).filter(|_| answer.status == 200) else { return Seen::CannotTell };
     let partial = list.get("unreachables").and_then(Value::as_array).is_some_and(|zones| !zones.is_empty()) || list.get("nextPageToken").is_some();
-    let instances = list.get("items").and_then(Value::as_object).into_iter().flat_map(|zones| zones.values()).filter_map(|zone| zone.get("instances").and_then(Value::as_array)).flatten();
+    // A 200 with no listing proves nothing.
+    let Some(zones) = list.get("items").and_then(Value::as_object) else { return Seen::CannotTell };
+    let instances = zones.values().filter_map(|zone| zone.get("instances").and_then(Value::as_array)).flatten();
     match instances.into_iter().find(|instance| instance.get("name").and_then(Value::as_str) == Some(name)) {
         Some(instance) => seen_instance(instance, labels),
         None if partial => Seen::CannotTell,
