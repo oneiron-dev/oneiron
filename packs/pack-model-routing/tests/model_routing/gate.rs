@@ -108,7 +108,7 @@ fn an_attempt_at_an_offer_outside_the_callers_binding_is_refused_and_model_offer
     // The role `chat` is bound to all three by the season; the Setting binds it to two of them.
     let roles = Value::Map([("chat".to_string(), Value::List(vec![Value::Text(offer_of("filler-a")), Value::Text(offer_of("filler-b"))]))].into());
     proofs_host::done(vault.set(None, keys::ROLES, roles), &Name::new("setting.set"));
-    let outside = AttemptAsked { offer: offer_of("filler-c"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let outside = AttemptAsked { offer: offer_of("filler-c"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     let refusal = refused(vault.call_as(&member.key, verbs::ATTEMPT_FREE, &outside, home()));
     assert_eq!(refusal.word, words::OFFER_NOT_BOUND, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-c"), 0, "no request reached the filler of the offer outside the binding");
@@ -124,7 +124,7 @@ fn an_attempt_at_an_offer_outside_the_callers_binding_is_refused_and_model_offer
 fn an_offer_paid_by_use_is_refused_on_model_attempt_free_and_no_request_leaves() {
     let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", serves) }]);
     let member = vault.let_in("member-a", Some(home()));
-    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     let refusal = refused(vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home()));
     assert_eq!(refusal.word, words::OFFER_PAID_BY_USE, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 0);
@@ -285,7 +285,7 @@ fn a_member_whose_own_list_holds_one_model_is_refused_an_attempt_at_an_offer_out
     vault.never_ask_for_reversible_work();
     let signed = vault.set_signed_at(Some(member.key.clone()), keys::AGENT_MODELS, SettingPlace::Person(member.person.0), Value::List(vec![Value::Text("family/filler-b".to_string())]));
     assert!(matches!(signed, core_gate::types::CallAnswer::Done { .. }), "her own device signed the set of her own list: {signed:?}");
-    let outside = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let outside = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     let refusal = refused(vault.call_as(&member.key, verbs::ATTEMPT_FREE, &outside, home()));
     assert_eq!(refusal.word, words::OFFER_NOT_BOUND, "{refusal}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 0, "the refused attempt handed the filler no request");
@@ -324,7 +324,7 @@ fn held_and_spent(vault: &mut Vault, line: LineId) -> (u64, u64) {
 fn model_attempt_paid_and_its_unkept_twin_refuse_with_model_paid_not_carried_and_nothing_is_held_or_settled_on_the_payers_line_and_a_walk_passes_the_paid_offer_over_and_model_offers_says_why() {
     let mut vault = vault_with(&[Offered { paid: PaidBy::Use, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
     let line = open_a_line(&mut vault);
-    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     for verb in [verbs::ATTEMPT_PAID, verbs::ATTEMPT_PAID_UNKEPT] {
         let frame = ActInput { amount: Some(1_000_000), args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() };
         let refusal = refused(vault.call(None, verb, frame, home()));
@@ -420,7 +420,7 @@ fn credit_spent(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
 fn a_members_attempt_that_waited_on_its_fillers_held_entry_runs_again_after_the_go_and_one_request_reached_the_filler_and_its_answer_is_read() {
     let mut vault = vault_with(&[offered("filler-a", rate_limited), Offered { asks_first: true, ..offered("filler-b", serves) }]);
     let member = vault.let_in("member-a", Some(home()));
-    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
     let core_gate::types::CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
     assert_eq!(requests_at(&mut vault, "filler-b"), 0, "nothing reached the filler before the go");
@@ -437,7 +437,7 @@ fn the_offer_erased_or_changed_while_its_fill_is_held_ends_the_fill_refused_and_
     use pack_model_routing::forms::{Offer, RowsChanged};
     let held_attempt = |vault: &mut Vault| {
         let member = vault.let_in("member-a", Some(home()));
-        let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+        let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
         let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
         assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "the attempt waits on its filler's held entry: {held:?}");
     };
@@ -496,7 +496,7 @@ fn a_call_off_the_record_is_not_handed_to_a_filler_whose_answer_is_kept_and_goes
     vault.reopen();
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "the filler that keeps its answer was not called");
     // A direct attempt off the record at the filler that keeps its answer is refused by name.
-    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE_UNKEPT, &asked, home()));
     assert_eq!(refusal.word, words::ANSWER_KEPT, "{refusal}");
     // On the record the same filler serves.
@@ -559,7 +559,7 @@ fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
 fn an_attempt_and_a_generate_already_past_the_calls_deadline_at_their_first_run_start_no_request_and_end_as_a_timeout() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
     let past = CallAsked { deadline: Some(core_pack_api::rows::scope::Moment(vault.now())), ..chat() };
-    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past.clone(), ends_when_held: false, rung_of_walk: false }, home()));
+    let refusal = refused(vault.owner_answer(verbs::ATTEMPT_FREE, &AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: past.clone(), ends_when_held: false }, home()));
     assert_eq!(refusal.word, FailureClass::Timeout.word(), "the attempt: {refusal}");
     let refusal = refused(vault.owner_answer(verbs::GENERATE, &past, home()));
     assert_eq!(refusal.word, FailureClass::Timeout.word(), "the walk: {refusal}");

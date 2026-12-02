@@ -31,7 +31,7 @@ fn an_offer_marked_as_an_outside_agent_and_bound_under_chat_is_passed_over_by_a_
     assert_eq!((walked.served.offer.clone(), walked.served.passed_over.clone()), (offer_of("filler-b"), passed_over));
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 1), "the walk after the mark handed the marked offer's filler nothing");
     // An attempt that names it is served by it.
-    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let asked = AttemptAsked { offer: offer_of("filler-a"), kind: CallKind::Generate, call: chat(), ends_when_held: false };
     let attempted: AttemptAnswered = vault.done_by(Some(member.key), verbs::ATTEMPT_FREE, &asked, home());
     assert!(matches!(attempted.answer, SlotAnswer::Served { .. }), "{attempted:?}");
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (2, 1));
