@@ -260,8 +260,8 @@ erase with the body switched off is not tried yet).
   that branch yet: on the base host gpu-jobs answers whenever a run can be dispatching here. The Grant the pack asks
   names `gpu.order.list`.
 - A DONE ORDER IS NOT THROWN AWAY. A give-up (the starter's or the Owner's) that finds the run's order done writes the
-  run `Ordered` by it: a finished, paid result stands at gpu-jobs, and `train.take` settles it. No test reaches it
-  yet (an order is served to its end only after a start has written `Ordered`).
+  run `Ordered` by it: a finished, paid result stands at gpu-jobs, and `train.take` settles it
+  (`gpu::a_give_up_that_finds_the_runs_order_done_makes_the_run_ordered_and_the_take_brings_the_result_home`).
 - THE RULE OF AN OPEN ATTEMPT, now with a test of its own: while an attempt of the run's order is open, gpu-jobs only
   records the stop; the run stays dispatching with one CANCEL row; after the attempt has ended a later give-up ends
   the run (`gpu::a_give_up_while_an_attempt_of_the_runs_order_is_open_records_the_stop_and_a_later_give_up_ends_the_run`).

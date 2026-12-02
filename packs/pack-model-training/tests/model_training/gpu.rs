@@ -400,6 +400,41 @@ fn open_with_a_trainer_scope() -> Vault {
     vault
 }
 
+/// The reading's LOW at the give-up: an order under the run's key that is DONE is a finished, paid result. The
+/// starter's give-up does not throw it away: the run becomes `Ordered` by it, nothing is cancelled, and the take
+/// brings the result home.
+#[test]
+fn a_give_up_that_finds_the_runs_order_done_makes_the_run_ordered_and_the_take_brings_the_result_home() {
+    use crate::trainer_scope::{FINISH, Finish};
+    let Stopped { mut vault, person, holder, start, workload, .. } = stopped_in(open_with_a_trainer_scope(), None);
+    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &our_place(workload, start.run));
+    assert!(refused.is_empty(), "the order is placed: {refused:?}");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    let [order] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
+    let order = Id::from_stored(&order.key).expect("an order's key is its id");
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    let [(1, placement)] = seen.placements.as_slice() else { panic!("one placement: {seen:?}") };
+    let files: Vec<(String, Vec<u8>)> = vec![("adapter_model.safetensors".into(), b"an adapter's weights".to_vec()), ("adapter_config.json".into(), b"{\"r\":8}".to_vec())];
+    proofs_host::done(vault.owner_answer(FINISH, &Finish { key: placement.key, outputs: files }, core_vault::log::log_place()), &FINISH);
+    for _ in 0..3 {
+        vault.tick_after(31_000);
+    }
+    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_eq!(read.state.state, pack_gpu_jobs::forms::OrderState::Done, "the order is done");
+    may_give_up(&mut vault, holder);
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the give-up is taken: {refused:?}");
+    let run: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!(run.row.state, RunState::Ordered { order }, "the run is ordered by its done order, not given up");
+    assert_eq!(gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len(), 0, "nothing cancelled");
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: start.run }, home());
+    assert_eq!(taken.state, RunState::KeptUnproved, "the finished result comes home");
+}
+
 /// The reading's LOW at this file: the rule the give-up carries from `train.cancel`. While an attempt of the run's
 /// order is open, gpu-jobs only records the stop: the run stays dispatching, with one CANCEL row. Once the attempt has
 /// ended, a later give-up ends the run.
