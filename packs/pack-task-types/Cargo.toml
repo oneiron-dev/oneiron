@@ -1,6 +1,6 @@
 [package]
 name = "pack-task-types"
-description = "The learned tree of task types: one tree with its versions and a project's fork, and the placement of each task and spawn in it."
+description = "The learned tree of task types: the world's tree with its versions and a project's fork, and the placement of each task and spawn in it."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

@@ -86,8 +86,10 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // The job runs under the pack's own Grant; it reads the label rows through the core's read power.
-    d.grant_asked = GrantAsked { powers: [JOB_FIT_RUN, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The job runs under the pack's own Grant, which names only what the body uses: the body reads no row of another
+    // pack (the labelled answers wait for the read verb of `standing-questions`, whose power is asked when it is
+    // published), so no read power of the core.
+    d.grant_asked = GrantAsked { powers: [JOB_FIT_RUN].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

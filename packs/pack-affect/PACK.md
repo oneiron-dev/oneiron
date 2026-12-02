@@ -18,5 +18,7 @@ mode and changes no confidence, access or Grant.
   confidence=700 helped=true seen=1 baseline=<the baseline turn's key in hex>`: the change of the mood (the later
   reading minus the baseline's, a running mean over `seen` outcomes) and the confidence in thousandths.
 - `affect.processed.mark`: mark a claim as worked through.
-- `affect.rate.pay`: rate one claim you are shown now; a claim that is no longer believed loses its ratings and the
+- `affect.rate.pay`: rate one claim you are shown now, from the readings of its evidence turns (its sources): the
+  receipt ends in `affect.rated`, or in `affect.no_evidence` when no turn carries a reading. A claim with a source
+  you are not shown is not rated (`SourcesNotShown`). A claim that is no longer believed loses its ratings and the
   receipt ends in `affect.cleared`.

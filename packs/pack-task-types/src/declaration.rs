@@ -40,11 +40,11 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_kinds() -> Vec<KindDecl> {
-    // CHOICE[tree-rows]: the tree is a row of a table of the pack's own, one row per version of a tree (the vault's,
+    // CHOICE[tree-rows]: the tree is a row of a table of the pack's own, one row per version of a tree (a world's,
     // or a project's fork at the project's place), written once; versions stand beside each other. The seed (version 1) is data in
     // the crate until the core reads a pack's file by its kind (G14). It holds no person's words: types, the
-    // decision axes and the winners' names. A vault-level entity's document is not read back for a caller at a place
-    // inside the entity's, who must read the vault's tree, so the brief's entity with a document of the form `Tree`
+    // decision axes and the winners' names. An entity's document at the whole of a world is not read back for a caller at a
+    // place inside it, who must read the world's tree, so the brief's entity with a document of the form `Tree`
     // is a request (CORE-CHANGE-REQUESTS.md, TT-1).
     let tree = KindDecl::new(kinds::TREE, kinds::TREE, Shape::Table);
     // A placement names the placed row as its source: it is read by whoever may read that row and its place, and
@@ -73,7 +73,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A pin of the same type brings back the type the unpin took away.
         at_input(write(verbs::UNPIN, form::PLACED_REF, form::TYPE_OF, Undo::ByVerb { verb: verbs::PIN })),
         // A new version is undone by proposing the version before again (`Change::Restore`), but no proposal brings a
-        // forked place back to the vault's tree: the verb names no undo.
+        // forked place back to the world's tree: the verb names no undo.
         // CHOICE[upkeep]: the rules and the thresholds of a change are here, behind this verb; WHEN the tree is reshaped
         // is the Coach's recipe on its own wake (old `coach_host/type_tree_upkeep.rs`, dropped), which calls it.
         write(verbs::PROPOSE, form::PROPOSE_ARGS, form::PROPOSED, Undo::Unstated),

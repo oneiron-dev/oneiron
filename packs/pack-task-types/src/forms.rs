@@ -63,13 +63,15 @@ pub struct Node {
     pub merged_into: Option<String>,
 }
 
-/// Which tree a version is of: the vault's one tree, or one project's fork of it (the project is the place of the
-/// tree's row).
+/// Which tree a version is of: a world's tree (kept at the whole of the world), or one project's fork of it (the
+/// project is the place of the tree's row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scope {
+    /// A world's tree. The name stays as first published: neighbours match on it, and a stored version holds the
+    /// variant's number, not its name, so a new name would change no byte and break their code.
     Vault,
     Project {
-        /// The vault tree's version this fork left.
+        /// The version of the world's tree this fork left.
         forked_from_version: Version,
         /// True when the fork was made at the project's birth (a domain known to be different), false when
         /// divergent receipts earned it.
@@ -143,8 +145,9 @@ pub struct PlacedRef {
     pub placed: RowKey,
 }
 
-/// A placement as the verbs answer it: the type's id (the same in the vault's tree and in every fork), its stamp,
-/// whether the tree was a project's fork, and how it was made.
+/// A placement as the verbs answer it: the type's id ([`crate::tree::type_id`]: a seeded type's is one in every world;
+/// any other type's is its world's, one in the world's tree and in every fork of it), its stamp, whether the tree
+/// was a project's fork, and how it was made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
     pub type_id: Id,
@@ -185,12 +188,12 @@ pub enum Change {
     Split { node: String, axis: Axis, evidence: Vec<Evidence> },
     /// Merge two siblings that agree on every decision back into their parent.
     Merge { a: String, b: String, evidence: Vec<Evidence> },
-    /// Fork the vault's tree for the project the call is made at. Refused at a place that is not a project.
+    /// Fork the world's tree for the project the call is made at. Refused at a place that is not a project.
     Fork { seeded_at_birth: bool },
     /// Offer a leaf of the fork in force at `fork` (a place inside the call's) to the tree the call is made at (the
-    /// vault's): it takes the upstream name when the held-out runs it won (`won`, one row each) outnumber those it
+    /// world's): it takes the upstream name when the held-out runs it won (`won`, one row each) outnumber those it
     /// lost (`lost`) over enough runs. The fork and the rows are read through the caller's view, inside the call's
-    /// place; the vault's new version is written at the vault's place.
+    /// place; the world's new version is written at the whole of the world.
     Promote { fork: Place, node: String, won: Vec<RowKey>, lost: Vec<RowKey> },
     /// Propose the shape of an earlier version again, as a new version (the undo of a proposal).
     Restore { version: Version },
@@ -218,7 +221,7 @@ pub struct ProposeArgs {
 /// What a promotion came to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Promotion {
-    /// The vault's tree has the leaf (or its live twin) under this stamp.
+    /// The world's tree has the leaf (or its live twin) under this stamp.
     Promoted(TypeRef),
     /// Not enough held-out runs yet: the fork keeps the leaf.
     HeldOutInsufficient,
@@ -227,7 +230,7 @@ pub enum Promotion {
 }
 
 /// What `tasktype.tree.propose` answers: the version written (`None` when nothing was written: a promotion that did
-/// not carry, or one whose type the vault already holds), the types it made or names, and a promotion's end.
+/// not carry, or one whose type the world's tree already holds), the types it made or names, and a promotion's end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposed {
     pub version: Option<Version>,
@@ -271,7 +274,7 @@ pub struct PathSeen {
 // ---------------------------------------------------------------------------------------------
 
 /// A row of `tasktype.placement`, written once, at the placed row's own place. Key: the placed row's table, a zero byte, its key bytes, then
-/// `/judged/`, the tree's version (8 bytes, big-endian), `v` (vault) or `p` (a project's fork) and the act's id; or
+/// `/judged/`, the tree's version (8 bytes, big-endian), `v` (a world's tree) or `p` (a project's fork) and the act's id; or
 /// `/pin/` and the act's id; or, for the row that lifts a pin, `/unpin/` and the id of the act that pinned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacementRow {
