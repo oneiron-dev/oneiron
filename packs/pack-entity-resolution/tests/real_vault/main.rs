@@ -411,3 +411,179 @@ fn erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entit
     vault.reopen();
     assert!(tables.is_empty(), "no row holds the name after the erase: {tables:?}");
 }
+
+fn need_of(vault: &mut Vault, mention: &MentionAt) -> Need {
+    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mention.clone() }, home());
+    need.need
+}
+
+fn links_of_entity(vault: &mut Vault, entity: EntityId) -> Vec<Link> {
+    let read: ReadOutput = vault.owner(verbs::READ, &ReadArgs::Entity(entity), home());
+    read.links
+}
+
+fn someone_new(vault: &mut Vault, mention: &MentionAt) -> EntityId {
+    let settled: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: mention.clone(), choice: Choice::SomeoneNew }, home());
+    let Binding::Known(someone) = settled.binding else { panic!("someone new is known: {settled:?}") };
+    someone
+}
+
+/// What every door answers for a mention whose entity the caller is not shown: no candidate, not settled.
+fn assert_no_door_answers(vault: &mut Vault, gone: EntityId, said: &RowKey, mention: &MentionAt) {
+    let served = links(vault, said);
+    assert_eq!((&served[0].binding, served[0].state), (&Binding::Candidates(vec![]), LinkState::Unsure), "the read by the turn serves a link with no candidate left, not a settled one");
+    assert!(served[0].before.iter().all(|before| !pack_entity_resolution::rungs::entities(&before.binding).contains(&gone)), "nor in what the link was before: {served:?}");
+    assert!(links_of_entity(vault, gone).is_empty(), "the read by the id of an entity that is gone lists nothing");
+    assert_eq!(need_of(vault, mention), Need::Asked { candidates: vec![] }, "no sender acts for an entity that is gone");
+}
+
+#[test]
+fn someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled() {
+    let mut vault = vault();
+    let first = turn(&mut vault, "Bo Quint called");
+    let one = observe(&mut vault, &first, &[(0, 8)]);
+    let second = turn(&mut vault, "Bo Quint wrote");
+    let two = observe(&mut vault, &second, &[(0, 8)]);
+    vault.tick_after(1_000);
+    let someone = someone_new(&mut vault, &one[0]);
+    assert_eq!(links_of_entity(&mut vault, someone).len(), 2, "both links name the entity put");
+    assert_eq!(need_of(&mut vault, &two[0]), Need::Settled(someone));
+
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, someone.0), home());
+    assert_eq!(stored_of_kind(&mut vault, &kinds::SOMEONE), 0, "the entity is gone");
+    // ENTRES-N3: a move cannot name as a source a row its own batch puts, so the links the settle wrote name the
+    // entity by id and stay STORED (ids, no word) until their observation is heard again. The doors answer none.
+    let stored = stored_links(&mut vault);
+    assert!(stored.len() == 2 && stored.iter().all(|link| link.binding == Binding::Known(someone)), "ENTRES-N3, as the core stands: {stored:?}");
+    assert_no_door_answers(&mut vault, someone, &first, &one[0]);
+    assert_no_door_answers(&mut vault, someone, &second, &two[0]);
+    let third = turn(&mut vault, "Bo Quint left");
+    let three = observe(&mut vault, &third, &[(0, 8)]);
+    vault.tick_after(1_000);
+    assert!(matches!(links(&mut vault, &third)[0].binding, Binding::Provisional(_)), "a later mention finds the provisional row and nobody known");
+    assert_eq!(need_of(&mut vault, &three[0]), Need::Asked { candidates: vec![] }, "and its need is asked, never settled");
+}
+
+#[test]
+fn someone_new_then_erase_the_first_turn_that_said_the_name_and_no_door_answers_the_entity() {
+    let mut vault = vault();
+    let (first, message) = turn_and_message(&mut vault, "Bo Quint called");
+    let one = observe(&mut vault, &first, &[(0, 8)]);
+    let second = turn(&mut vault, "Bo Quint wrote");
+    let two = observe(&mut vault, &second, &[(0, 8)]);
+    vault.tick_after(1_000);
+    let someone = someone_new(&mut vault, &one[0]);
+    vault.erase(&message, home());
+    vault.erase(&first, home());
+    assert_eq!((stored_of_kind(&mut vault, &kinds::SOMEONE), stored_of_kind(&mut vault, &kinds::PROVISIONAL)), (0, 0), "the entity and the provisional row went with the observation they were written from");
+    let stored = stored_links(&mut vault);
+    assert_eq!(stored.iter().map(|link| (&link.mention, &link.binding)).collect::<Vec<_>>(), vec![(&two[0], &Binding::Known(someone))], "ENTRES-N3, as the core stands: the other turn's link stays stored with the id");
+    assert_no_door_answers(&mut vault, someone, &second, &two[0]);
+    let third = turn(&mut vault, "Bo Quint left");
+    let three = observe(&mut vault, &third, &[(0, 8)]);
+    vault.tick_after(1_000);
+    assert_eq!(need_of(&mut vault, &three[0]), Need::Asked { candidates: vec![] }, "a later mention is asked about, never settled as the entity that went");
+}
+
+#[test]
+fn erase_the_first_of_two_turns_of_one_name_and_the_second_turns_link_still_takes_someone_new() {
+    let mut vault = vault();
+    let (first, message) = turn_and_message(&mut vault, "Zed Okonkwo-Vale called");
+    observe(&mut vault, &first, &[(0, 16)]);
+    let (second, second_message) = turn_and_message(&mut vault, "Zed Okonkwo-Vale wrote");
+    let two = observe(&mut vault, &second, &[(0, 16)]);
+    vault.tick_after(1_000);
+    assert_eq!((stored_links(&mut vault).len(), stored_of_kind(&mut vault, &kinds::PROVISIONAL)), (2, 1));
+    vault.erase(&message, home());
+    vault.erase(&first, home());
+    let stored = stored_links(&mut vault);
+    assert!(stored.len() == 1 && matches!(stored[0].binding, Binding::Provisional(_)), "the second turn's link keeps the id: {stored:?}");
+    assert_eq!(stored_of_kind(&mut vault, &kinds::PROVISIONAL), 0, "the one row went with the turn it was written from");
+    // The old rule (`tagging/provisional.rs` lines 278 to 343): the provisional entity moves to a turn that still
+    // names it. The row is made anew from the settled mention's own observation.
+    let someone = someone_new(&mut vault, &two[0]);
+    assert_eq!((stored_of_kind(&mut vault, &kinds::PROVISIONAL), stored_of_kind(&mut vault, &kinds::SOMEONE)), (1, 1));
+    assert_eq!(need_of(&mut vault, &two[0]), Need::Settled(someone));
+    vault.erase(&second_message, home());
+    vault.erase(&second, home());
+    let tables = vault.tables_holding(b"Okonkwo-Vale");
+    vault.reopen();
+    assert!(tables.is_empty(), "no row holds the name after the last turn that said it is erased: {tables:?}");
+    assert_eq!((rows_of_the_pack(&mut vault), stored_of_kind(&mut vault, &kinds::SOMEONE)), (0, 0));
+}
+
+#[test]
+fn the_take_back_of_a_confirm_under_another_label_leaves_no_later_mention_settled_as_that_person() {
+    let mut vault = vault();
+    let robert = person(&mut vault, "Robert Smith", home());
+    let first = turn(&mut vault, "Bobby called");
+    let one = observe(&mut vault, &first, &[(0, 5)]);
+    vault.tick_after(1_000);
+    let made = links(&mut vault, &first)[0].binding.clone();
+    assert!(matches!(made, Binding::Provisional(_)));
+    let confirmed: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: one[0].clone(), choice: Choice::Entity(robert) }, home());
+    assert_eq!(confirmed.binding, Binding::Known(robert));
+    let later = turn(&mut vault, "Bobby wrote");
+    let two = observe(&mut vault, &later, &[(0, 5)]);
+    let own = turn(&mut vault, "Robert Smith came");
+    let three = observe(&mut vault, &own, &[(0, 12)]);
+    vault.tick_after(1_000);
+    assert_eq!(need_of(&mut vault, &two[0]), Need::Settled(robert), "the later mention found the person through the row");
+
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: one[0].clone() }, home());
+    assert!(undone.restored);
+    assert_eq!(need_of(&mut vault, &two[0]), Need::Asked { candidates: vec![] }, "after the take-back no sender acts for the person on the later mention");
+    assert_eq!(links(&mut vault, &later)[0].binding, made, "it names the provisional row again");
+    assert_eq!(need_of(&mut vault, &three[0]), Need::Settled(robert), "a mention of the person's own label is the key's, not the row's, and stays");
+}
+
+#[test]
+fn a_link_with_no_candidate_left_takes_someone_new_or_an_entity_of_its_kind_and_a_known_link_is_taken_back() {
+    let mut vault = vault();
+    // A role phrase of a turn with no author: the lookup stores no candidate and makes no row.
+    let said = turn(&mut vault, "my manager called");
+    let phrase = observe(&mut vault, &said, &[(0, 10)]);
+    let ann = person(&mut vault, "Ann Lee", home());
+    let other = person(&mut vault, "Cy Dunn", home());
+    let hill: Id = vault.owner(tag_stand_in::PUT_PLACE, &Text("Dunn Hill".into()), home());
+    let sent = turn(&mut vault, "send it to Ann Lee");
+    let named = observe(&mut vault, &sent, &[(11, 18)]);
+    vault.tick_after(1_000);
+    assert_eq!(links(&mut vault, &said)[0].binding, Binding::Candidates(vec![]));
+    let manager = someone_new(&mut vault, &phrase[0]);
+    assert_eq!((stored_of_kind(&mut vault, &kinds::PROVISIONAL), stored_of_kind(&mut vault, &kinds::SOMEONE)), (1, 1), "the row is made from the mention's own observation, and one entity is put");
+    assert_eq!(need_of(&mut vault, &phrase[0]), Need::Settled(manager));
+
+    // A link the lookup bound by the key is KNOWN; the take-back says "not that person" and stands over a replay.
+    assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(ann));
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: named[0].clone() }, home());
+    assert!(undone.restored, "a known link is taken back as well as a settled one");
+    assert_eq!(need_of(&mut vault, &named[0]), Need::Asked { candidates: vec![] });
+    observe_at(&mut vault, &sent, &[(11, 18)], Moment(1));
+    vault.tick_after(1_000);
+    assert_eq!(links(&mut vault, &sent)[0].binding, Binding::Candidates(vec![]), "the lookup does not bind it again");
+    // With no candidate left an entity of the label's kind is chosen; a place is not a person.
+    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleArgs { mention: named[0].clone(), choice: Choice::Entity(EntityId(hill)) }, home()));
+    assert_eq!(refusal.word, pack_entity_resolution::words::NO_SUCH_ENTITY);
+    let chosen: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: named[0].clone(), choice: Choice::Entity(other) }, home());
+    assert_eq!(chosen.binding, Binding::Known(other));
+    assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(other));
+}
+
+#[test]
+fn the_entity_someone_new_put_is_chosen_for_another_provisional_mention_of_its_kind() {
+    let mut vault = vault();
+    let first = turn(&mut vault, "Bo Quint called");
+    let one = observe(&mut vault, &first, &[(0, 8)]);
+    let nickname = turn(&mut vault, "Bobo called");
+    let two = observe(&mut vault, &nickname, &[(0, 4)]);
+    vault.tick_after(1_000);
+    let someone = someone_new(&mut vault, &one[0]);
+    let chosen: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: two[0].clone(), choice: Choice::Entity(someone) }, home());
+    assert_eq!(chosen.binding, Binding::Known(someone), "the nickname is the person put, not a twin");
+    assert_eq!(stored_of_kind(&mut vault, &kinds::SOMEONE), 1, "no second entity is made");
+    let later = turn(&mut vault, "Bobo wrote");
+    let three = observe(&mut vault, &later, &[(0, 4)]);
+    vault.tick_after(1_000);
+    assert_eq!(need_of(&mut vault, &three[0]), Need::Settled(someone), "a later mention of the nickname finds the person through its row");
+}

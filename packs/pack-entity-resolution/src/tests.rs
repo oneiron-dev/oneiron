@@ -44,7 +44,32 @@ fn a_link_key_hangs_on_the_turns_stored_id_in_parts_and_one_name_of_a_kind_and_a
     assert_ne!(id, provisional_id(&Place::whole_world(entity(8).0), "person", "Bo Quint", None), "and of one place");
     let (mine, yours) = (provisional_id(&home, "person", "my manager", Some(&entity(1))), provisional_id(&home, "person", "my manager", Some(&entity(2))));
     assert_ne!(mine, yours, "FIX LINKER-ROLE-PROVISIONAL-PER-SPEAKER: a role phrase's row is its possessor's alone");
-    assert_eq!(provisional_key(&id), RowKey::by_id(crate::kinds::PROVISIONAL, id), "one read by its key finds it");
+    let (first, second) = (link_key(&mention()), link_key(&other));
+    assert!(provisional_key(&id, &first).key.starts_with(&id.to_stored()), "one read by the prefix of its id finds it");
+    assert_ne!(provisional_key(&id, &first), provisional_key(&id, &second), "a row made anew from another observation has a key no erase closed");
+}
+
+#[test]
+fn a_link_is_served_with_no_entity_the_reader_is_not_shown_and_then_never_as_settled() {
+    let lookup = link(Binding::Candidates(vec![entity(1), entity(2)]), Rung::ExactKey, LinkState::Unsure);
+    let settled = rungs::settled(&lookup, &Choice::Entity(entity(1)), None, false, Moment(2)).unwrap();
+    let all = rungs::served(settled.clone(), |_| true);
+    assert_eq!(all, settled, "a reader shown every entity is served the stored link");
+    let gone = rungs::served(settled.clone(), |shown| *shown != entity(1));
+    assert_eq!((&gone.binding, gone.state), (&Binding::Candidates(vec![]), LinkState::Unsure), "the entity is gone: no candidate, not settled");
+    assert_eq!(gone.before.map(|before| before.binding), Some(Binding::Known(entity(2))), "and what it was before names only what the reader is shown");
+    assert!(rungs::no_candidate_left(&Binding::Candidates(vec![])) && !rungs::no_candidate_left(&lookup.binding));
+}
+
+#[test]
+fn a_known_link_the_lookup_made_is_taken_back_as_not_that_entity_and_a_second_take_back_restores_it() {
+    let known = link(Binding::Known(entity(1)), Rung::ExactKey, LinkState::Suggested);
+    let back = rungs::unsettled(&known, Moment(2)).unwrap();
+    assert_eq!((&back.binding, back.state, back.rung), (&Binding::Candidates(vec![]), LinkState::Settled, Rung::Settled), "a person's answer: it stands over a replay");
+    assert_eq!(rungs::settled(&back, &Choice::Entity(entity(9)), None, true, Moment(3)).unwrap().binding, Binding::Known(entity(9)), "an entity of the label's kind is taken when no candidate is left");
+    assert_eq!(rungs::settled(&back, &Choice::Entity(entity(9)), None, false, Moment(3)), None, "and no other");
+    let again = rungs::unsettled(&back, Moment(3)).unwrap();
+    assert_eq!(Link { at: known.at, ..again }, known, "the take-back of the take-back");
 }
 
 #[test]
@@ -146,13 +171,13 @@ proptest! {
         prop_assume!(!named.is_empty());
         let before = link(Binding::Candidates(named.clone()), Rung::SoundsLike, LinkState::Unsure);
         let (first, second) = (named[pick % named.len()], named[(pick + 1) % named.len()]);
-        let settled = rungs::settled(&before, &Choice::Entity(first), None, Moment(2)).unwrap();
+        let settled = rungs::settled(&before, &Choice::Entity(first), None, false, Moment(2)).unwrap();
         prop_assert_eq!(&settled.binding, &Binding::Known(first));
         prop_assert_eq!(settled.state, LinkState::Settled);
         // The old rule of `I/settlement.rs` lines 34 to 43: a choice is one of the ask's candidates, the second time too.
-        prop_assert_eq!(rungs::settled(&before, &Choice::Entity(entity(200)), None, Moment(2)), None);
-        prop_assert_eq!(rungs::settled(&settled, &Choice::Entity(entity(200)), None, Moment(3)), None);
-        let again = rungs::settled(&settled, &Choice::Entity(second), None, Moment(3)).unwrap();
+        prop_assert_eq!(rungs::settled(&before, &Choice::Entity(entity(200)), None, false, Moment(2)), None);
+        prop_assert_eq!(rungs::settled(&settled, &Choice::Entity(entity(200)), None, false, Moment(3)), None);
+        let again = rungs::settled(&settled, &Choice::Entity(second), None, false, Moment(3)).unwrap();
         let restored = rungs::unsettled(&again, Moment(4)).unwrap();
         prop_assert_eq!(Link { at: before.at, ..restored.clone() }, before.clone(), "the decision before the FIRST settle");
         prop_assert_eq!(rungs::unsettled(&restored, Moment(5)), None, "nothing stands to take back");
@@ -182,9 +207,9 @@ fn a_hint_narrows_only_two_or_more_candidates_and_only_to_one_of_them() {
 #[test]
 fn apart_takes_one_entity_out_of_the_candidates_and_applies_to_no_other() {
     let two = link(Binding::Candidates(vec![entity(1), entity(2)]), Rung::ExactKey, LinkState::Unsure);
-    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(1)), None, Moment(2)).unwrap().binding, Binding::Known(entity(2)));
-    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(3)), None, Moment(2)), None);
-    assert_eq!(rungs::settled(&two, &Choice::SomeoneNew, None, Moment(2)), None, "someone new needs the entity put");
+    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(1)), None, false, Moment(2)).unwrap().binding, Binding::Known(entity(2)));
+    assert_eq!(rungs::settled(&two, &Choice::Apart(entity(3)), None, false, Moment(2)), None);
+    assert_eq!(rungs::settled(&two, &Choice::SomeoneNew, None, false, Moment(2)), None, "someone new needs the entity put");
 }
 
 /// The rungs as `by_name` for the arms: a name found by the key is known; any other mints.

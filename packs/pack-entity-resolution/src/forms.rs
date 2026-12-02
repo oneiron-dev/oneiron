@@ -202,9 +202,10 @@ pub struct HearOutput {
 }
 
 /// The stored form of a `resolve.provisional` row: what a mention named, in its words. It is written from the
-/// observation that first named it and goes with an erase of that observation's turn. ONE row for one name: its key
-/// is its id, made from the place, the kind, the name in its normal form and, for a role phrase, its possessor.
-/// Not read by another pack: `Binding::Provisional` names its id.
+/// observation that first named it and goes with an erase of that observation's turn; a turn that still says the
+/// name then makes it anew from its own observation, under the same id. ONE row for one name: its id is made from
+/// the place, the kind, the name in its normal form and, for a role phrase, its possessor, and its key begins with
+/// it. Not read by another pack: `Binding::Provisional` names its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provisional {
     pub id: Id,
@@ -235,7 +236,10 @@ pub fn provisional_id(place: &Place, kind: &str, name: &str, possessor: Option<&
     Id::of(PROVISIONAL_ID, &[&place, kind.as_bytes(), crate::rungs::normal_form(name).as_bytes(), &possessor])
 }
 
-/// The key of a provisional row: table `resolve.provisional`, its id. One read finds it; no scan.
-pub fn provisional_key(id: &Id) -> RowKey {
-    RowKey::by_id(crate::kinds::PROVISIONAL, *id)
+/// The key of a provisional row: table `resolve.provisional`, its id, then the key bytes of the observation it is
+/// written from. The row of a name is one read by the prefix of its id; a row that went with its turn leaves the
+/// next row of the name, made from another observation, a key no erase ever closed (a key an erase took is not
+/// written again).
+pub fn provisional_key(id: &Id, observation: &RowKey) -> RowKey {
+    RowKey::new(crate::kinds::PROVISIONAL, [id.to_stored().as_slice(), &observation.key].concat())
 }

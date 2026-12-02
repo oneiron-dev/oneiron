@@ -3,24 +3,52 @@
 //! and the late pass (old `I/recheck.rs`).
 
 use super::lookup::{mentions_of, provisional_row, tag_read};
-use super::{ResolveBody, TURNS_CEILING, done, done_as, entity_key, link_of, links_inside, writer};
+use super::{ResolveBody, TURNS_CEILING, done, done_as, entity_key, link_of, links_where, shows, writer};
 use crate::forms::{Binding, Choice, Link, LinkState, Need, NeedArgs, NeedOutput, Provisional, ReadArgs, ReadOutput, RecheckOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput};
-use crate::rungs;
-use crate::{keys, words};
+use crate::rungs::{self, same_name};
+use crate::{keys, kinds, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriterClass};
-use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, WriterClass};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, Row, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
+/// The field of an entity a "someone new" answer put: the kind of thing its mention named (a kind's name, no word
+/// of the talk). By it the entity is chosen for another mention of that kind (a nickname, the name at another place).
+pub const KIND_FIELD: &str = "kind";
+
+/// Whether an entity is of a mention's kind: an entity of that kind, or one put for a provisional row of that kind.
+fn of_kind(chosen: &Row, kind: &str) -> bool {
+    chosen.kind.as_str() == kind || (chosen.kind == kinds::SOMEONE && chosen.read::<EntityBody>().is_some_and(|body| body.fields.get(KIND_FIELD).is_some_and(|its| its == kind)))
+}
+
 /// A provisional row this act may write again: one its view gives INSIDE the place the act was judged at.
-fn provisional_here(view: &dyn View, cx: &ActContext, id: &core_pack_api::base::fingerprint::Id) -> Option<(core_pack_api::rows::scope::Place, Provisional)> {
+fn provisional_here(view: &dyn View, cx: &ActContext, id: &core_pack_api::base::fingerprint::Id) -> Option<(Place, Provisional)> {
     provisional_row(view, id).filter(|(place, _)| place.is_inside(&cx.place))
+}
+
+impl ResolveBody {
+    /// The provisional row of a link's mention as this act may write it, for the link's `binding`: the stored row of
+    /// the id it names; else the stored row of the id the mention's own observation gives; else that row made ANEW
+    /// from the mention's own observation (the stored one went with the turn that first said the name, or the lookup
+    /// made none). `None` when the observation is not shown or names another row than the binding does.
+    fn provisional_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, binding: &Binding, link: &Link, place: Place) -> Result<Option<(Place, Provisional)>, Refusal> {
+        let named = match binding {
+            Binding::Provisional(id) => Some(id),
+            _ => None,
+        };
+        if let Some(stored) = named.and_then(|id| provisional_here(view, cx, id)) {
+            return Ok(Some(stored));
+        }
+        let anew = self.row_anew(cx, view, core, link, place)?.filter(|anew| named.is_none_or(|id| *id == anew.id));
+        Ok(anew.map(|anew| provisional_here(view, cx, &anew.id).unwrap_or((place, anew))))
+    }
 }
 
 impl ResolveBody {
     /// `resolve.read`: links decided again for the reader; a read writes nothing.
     pub(super) fn read(&self, cx: &ActContext, view: &dyn View, args: ReadArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let reads = |entity: &EntityId| core.memory().read_row(view, &entity_key(entity)).is_some();
+        let reads = |entity: &EntityId| shows(view, core, entity);
         let links = match args {
             ReadArgs::Turns(turns) => {
                 if turns.len() > TURNS_CEILING {
@@ -29,7 +57,7 @@ impl ResolveBody {
                 let mut links = Vec::new();
                 for asked in &turns {
                     // A turn whose observation the reader is not shown gives nothing.
-                    let Some((turn, observation, labels)) = tag_read(core, asked, cx.place) else { continue };
+                    let Some((turn, observation, labels)) = tag_read(core, asked, cx.place)? else { continue };
                     let mentions = mentions_of(&turn, &observation);
                     // The stored links first: the rungs run only when a mention has no link this reader is shown.
                     let stored: Vec<Option<Link>> = mentions.iter().map(|mention| link_of(view, mention).filter(|(row, _)| row.place.is_inside(&cx.place)).map(|(_, link)| link)).collect();
@@ -42,8 +70,9 @@ impl ResolveBody {
                     };
                     for (index, (mention, stored)) in mentions.into_iter().zip(stored).enumerate() {
                         match stored {
-                            // The stored link, as this reader may read it.
-                            Some(link) => links.push(Link { binding: rungs::for_reader(&link.binding, reads), ..link }),
+                            // The stored link, as this reader may read it: an entity he is not shown is named
+                            // nowhere in it, and it is not served as settled.
+                            Some(link) => links.push(rungs::served(link, reads)),
                             // A link the reader is not shown (it names an entity he does not read): decided again
                             // over what he reads, in the same order of the rungs; nothing is written.
                             None => {
@@ -56,11 +85,9 @@ impl ResolveBody {
                 }
                 links
             }
-            ReadArgs::Entity(entity) => links_inside(view, cx)?
-                .into_iter()
-                .filter(|(_, link)| rungs::entities(&link.binding).contains(&entity))
-                .map(|(_, link)| Link { binding: rungs::for_reader(&link.binding, reads), ..link })
-                .collect(),
+            // An entity the caller is not shown (erased, or not his to read) has no links for him.
+            ReadArgs::Entity(entity) if !reads(&entity) => Vec::new(),
+            ReadArgs::Entity(entity) => links_where(view, cx, |link| rungs::entities(&link.binding).contains(&entity)).into_iter().map(|(_, link)| rungs::served(link, reads)).collect(),
         };
         done(&ReadOutput { links }, Batch::new())
     }
@@ -72,7 +99,8 @@ impl ResolveBody {
         let Some((row, link)) = link_of(view, &args.mention).filter(|(row, _)| row.place.is_inside(&cx.place)) else {
             return done(&NeedOutput { mention: args.mention, need: Need::NoLink }, Batch::new());
         };
-        let readable = |entity: &EntityId| core.memory().read_row(view, &entity_key(entity)).is_some();
+        // An entity the caller is not shown is never answered `Settled`: no sender acts for an entity that is gone.
+        let readable = |entity: &EntityId| shows(view, core, entity);
         let own = match (&link.binding, link.state) {
             (Binding::Known(entity), LinkState::Suggested | LinkState::Settled) if readable(entity) => Need::Settled(*entity),
             (binding, _) => Need::Asked { candidates: rungs::entities(binding).into_iter().filter(|entity| readable(entity)).collect() },
@@ -81,10 +109,7 @@ impl ResolveBody {
         // `I/act_now.rs` lines 42 to 56). A link holds no word and no moment of its turn, so the rule here is the
         // stricter one: any other link the caller is shown that still weighs this entity among several stops the act.
         let open = match &own {
-            Need::Settled(entity) => links_inside(view, cx)?.into_iter().find_map(|(_, other)| match other.binding {
-                Binding::Candidates(several) if other.mention != link.mention && several.contains(entity) => Some(several),
-                _ => None,
-            }),
+            Need::Settled(entity) => links_where(view, cx, |other| other.mention != link.mention && matches!(&other.binding, Binding::Candidates(several) if several.contains(entity))).into_iter().next().map(|(_, other)| rungs::entities(&other.binding)),
             Need::Asked { .. } | Need::NoLink => None,
         };
         // A link a person settled is left as it is, "apart" too: only the lookup's own suggestion is marked unsure.
@@ -104,55 +129,65 @@ impl ResolveBody {
         let no_mention = || Refusal::new(words::NO_SUCH_MENTION, "no link for that mention at this place");
         let not_a_candidate = || Refusal::new(words::NO_SUCH_ENTITY, "the chosen entity is not one of the mention's candidates");
         let (row, link) = link_of(view, &args.mention).filter(|(row, _)| row.place.is_inside(&cx.place)).ok_or_else(no_mention)?;
+        // The link as the caller is answered it. A provisional mention, and a link with NO CANDIDATE LEFT (the lookup
+        // found nothing, a role phrase of a turn with no author, an entity that is gone, an "apart" of the only one),
+        // takes "someone new" and an entity of its label's kind. Its provisional row is the stored one, or is made
+        // anew from the mention's own observation.
+        let shown = rungs::for_reader(&link.binding, |entity| shows(view, core, entity));
+        let provisional = match matches!(shown, Binding::Provisional(_)) || rungs::no_candidate_left(&shown) {
+            true => self.provisional_of(cx, view, core, &link.binding, &link, row.place)?,
+            false => None,
+        };
         let mut batch = Batch::new();
-        let someone = match (&args.choice, &link.binding) {
-            (Choice::Entity(entity), binding) => {
+        let mut of_its_kind = false;
+        let someone = match (&args.choice, provisional) {
+            (Choice::Entity(entity), provisional) => {
                 let chosen = core.memory().read_row(view, &entity_key(entity)).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTITY, "the chosen entity is not one the caller is shown"))?;
-                // A provisional mention is confirmed as an entity OF ITS KIND (old `T/provisional.rs`,
-                // `resolve_provisional_entity`); any other choice is checked against the candidates by `rungs::settled`.
-                // The entity is named on the provisional row, so every link that named the row names the entity and a
-                // later mention of the name finds it (the old redirect of every tag set, and the row's retirement).
-                match binding {
-                    Binding::Provisional(id) => {
-                        let (place, provisional) = provisional_here(view, cx, id).filter(|(_, provisional)| chosen.kind.as_str() == provisional.kind).ok_or_else(not_a_candidate)?;
+                // An entity OF THE MENTION'S KIND (old `T/provisional.rs`, `resolve_provisional_entity`); any other
+                // choice is checked against the candidates by `rungs::settled`.
+                of_its_kind = provisional.as_ref().is_some_and(|(_, provisional)| of_kind(&chosen, &provisional.kind));
+                match (&link.binding, provisional) {
+                    // A provisional mention confirmed: the entity is named on the provisional row, so every link that
+                    // named the row names the entity and a later mention of the name finds it (the old redirect of
+                    // every tag set, and the row's retirement).
+                    (Binding::Provisional(_), Some((place, provisional))) if of_its_kind => {
                         batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: Some(*entity), ..provisional })?);
                         Some(*entity)
                     }
+                    (Binding::Provisional(_), _) => return Err(not_a_candidate()),
                     _ => None,
                 }
             }
-            (Choice::SomeoneNew, Binding::Provisional(id)) => {
-                let (place, provisional) = provisional_here(view, cx, id).ok_or_else(no_mention)?;
+            (Choice::SomeoneNew, Some((place, provisional))) => {
                 let who = writer(cx, core);
                 let new = NewEntity {
-                    origin: id.to_stored().to_vec(),
+                    // One entity for one provisional row: the row's key (its id and its observation).
+                    origin: crate::forms::provisional_key(&provisional.id, &provisional.observation).key,
                     place: row.place,
                     label: provisional.name.clone(),
-                    fields: Default::default(),
+                    fields: [(KIND_FIELD.to_string(), provisional.kind.clone())].into(),
                     level: 0,
                     document: None,
                     // A person's own word only when a person made the act; an agent's answer is reasoned from the talk.
                     source: if who.writer.class == WriterClass::Human { Source::UserStated } else { Source::Inferred },
-                    // Its label is words of the turn the name was first said in: it goes with an erase of that
-                    // turn's observation, as its provisional row does (FIX 10168: it is born at the turn's place).
+                    // Its label is words of the turn the row was made from: it goes with an erase of that turn's
+                    // observation, as its provisional row does (FIX 10168: it is born at the turn's place).
                     written_from: vec![provisional.observation.clone()],
                 };
-                let (entity, put) = core.memory().put_entity(view, self.kind(&crate::kinds::SOMEONE), &who, new)?;
+                let (entity, put) = core.memory().put_entity(view, self.kind(&kinds::SOMEONE), &who, new)?;
                 batch = batch.and(put).and(self.put_provisional(cx, view, core, place, &Provisional { someone: Some(entity), ..provisional })?);
                 Some(entity)
             }
-            (Choice::SomeoneNew, _) => return Err(Refusal::new(words::NO_SUCH_MENTION, "the mention names no provisional entity to make someone new of")),
+            (Choice::SomeoneNew, None) => return Err(Refusal::new(words::NO_SUCH_MENTION, "the mention has candidates, or its observation is not shown: nobody new is made of it")),
             (Choice::Apart(_), _) => None,
         };
-        let settled = rungs::settled(&link, &args.choice, someone, cx.at).ok_or_else(not_a_candidate)?;
+        let settled = rungs::settled(&link, &args.choice, someone, of_its_kind, cx.at).ok_or_else(not_a_candidate)?;
         batch = batch.and(self.put_link(cx, view, core, &settled, row.place)?);
         // Every other link that named the same provisional id is settled as the entity put, and keeps its `before`.
         if let (Some(entity), Binding::Provisional(_)) = (someone, &link.binding) {
-            for (other_row, other) in links_inside(view, cx)? {
-                if other.mention != link.mention && other.binding == link.binding {
-                    if let Some(named) = rungs::settled(&other, &Choice::SomeoneNew, Some(entity), cx.at) {
-                        batch = batch.and(self.put_link(cx, view, core, &named, other_row.place)?);
-                    }
+            for (other_row, other) in links_where(view, cx, |other| other.mention != link.mention && other.binding == link.binding) {
+                if let Some(named) = rungs::settled(&other, &Choice::SomeoneNew, Some(entity), false, cx.at) {
+                    batch = batch.and(self.put_link(cx, view, core, &named, other_row.place)?);
                 }
             }
         }
@@ -160,9 +195,11 @@ impl ResolveBody {
         Ok(if args.choice == Choice::SomeoneNew { answer.ending_in(words::NEW) } else { answer })
     }
 
-    /// `resolve.unsettle`: the link before the settle, restored only where the link is still the settled one. A
-    /// "someone new" is taken back whole: every link it settled goes back to the provisional id, and the provisional
-    /// row names no entity any more, so the next mention of the name finds the provisional row and nobody known.
+    /// `resolve.unsettle`: a settled link is given back the link before the settle, only where it is still the
+    /// settled one; a KNOWN link the lookup made is taken back as "not that entity" (`rungs::unsettled`). A settle
+    /// that named an entity on the name's provisional row ("someone new", or a confirm) is taken back whole: the row
+    /// names no entity any more, and every link of that name that names the entity goes back to the provisional id,
+    /// so the next mention finds the provisional row and nobody known, and no sender acts for the entity.
     pub(super) fn unsettle(&self, cx: &ActContext, view: &dyn View, args: UnsettleArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (row, link) = link_of(view, &args.mention)
             .filter(|(row, _)| row.place.is_inside(&cx.place))
@@ -171,18 +208,25 @@ impl ResolveBody {
             return done(&UnsettleOutput { mention: args.mention, restored: false }, Batch::new());
         };
         let mut batch = self.put_link(cx, view, core, &restored, row.place)?;
-        if let (Binding::Known(entity), Binding::Provisional(id)) = (&link.binding, &restored.binding) {
-            if let Some((place, provisional)) = provisional_here(view, cx, id).filter(|(_, provisional)| provisional.someone == Some(*entity)) {
-                batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional })?);
-                // An entity this pack put for the row is found through the row alone: every link that names it is
-                // this name's. An entity a person confirmed has links of its own name, which are not this row's.
-                let put_for_the_row = core.memory().read_row(view, &entity_key(entity)).is_some_and(|row| row.kind == crate::kinds::SOMEONE);
-                for (other_row, other) in links_inside(view, cx)?.into_iter().filter(|(_, other)| other.mention != link.mention && other.binding == link.binding) {
-                    // A link the settle wrote goes back to what it was; a link the lookup made since, which found the
-                    // entity put through the provisional row, names that row again.
-                    let back = match other.before.as_ref().is_some_and(|before| before.binding == restored.binding) {
-                        true => rungs::unsettled(&other, cx.at),
-                        false => (put_for_the_row && other.state != LinkState::Settled).then(|| Link { binding: restored.binding.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other }),
+        if let (Binding::Known(entity), LinkState::Settled) = (&link.binding, link.state) {
+            let named_on_its_row = self.provisional_of(cx, view, core, &restored.binding, &link, row.place)?.filter(|(_, provisional)| provisional.someone == Some(*entity));
+            if let Some((place, provisional)) = named_on_its_row {
+                batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional.clone() })?);
+                // The key finds an entity by itself when its kind and its own label are the row's: a link to it is
+                // the key's, not this row's, and stays. Any other entity (one this pack put, or a person confirmed
+                // under another label) is found through the row alone.
+                let by_its_own_label = core.memory().read_row(view, &entity_key(entity)).is_some_and(|found| found.kind.as_str() == provisional.kind && found.read::<EntityBody>().is_some_and(|body| same_name(&body.label, &provisional.name)));
+                let back_to = Binding::Provisional(provisional.id);
+                for (other_row, other) in links_where(view, cx, |other| other.mention != link.mention && other.binding == link.binding) {
+                    // A link the settle wrote goes back to what it was. A link the lookup made since through the row
+                    // (its own mention gives this row's id; an observation not shown counts as this row's, so that
+                    // no send stays open) names the row again.
+                    let back = if other.before.as_ref().is_some_and(|before| before.binding == back_to) {
+                        rungs::unsettled(&other, cx.at)
+                    } else if other.state != LinkState::Settled && !by_its_own_label && self.row_anew(cx, view, core, &other, other_row.place)?.is_none_or(|anew| anew.id == provisional.id) {
+                        Some(Link { binding: back_to.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other })
+                    } else {
+                        None
                     };
                     if let Some(back) = back {
                         batch = batch.and(self.put_link(cx, view, core, &back, other_row.place)?);
@@ -198,7 +242,7 @@ impl ResolveBody {
     /// at most `resolve.recheck.turns_per_run` of them.
     pub(super) fn recheck(&self, cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let most = cx.settings.get(&keys::RECHECK_TURNS_PER_RUN).and_then(|value| value.as_int()).unwrap_or(1).max(1) as usize;
-        let unsure = links_inside(view, cx)?.into_iter().filter(|(_, link)| link.state != LinkState::Settled && !matches!(link.binding, Binding::Known(_))).take(most).count();
+        let unsure = links_where(view, cx, |link| link.state != LinkState::Settled && !matches!(link.binding, Binding::Known(_))).len().min(most);
         done(&RecheckOutput { read: unsure as u32, ..RecheckOutput::default() }, Batch::new())
     }
 }

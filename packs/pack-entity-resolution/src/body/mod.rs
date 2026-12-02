@@ -15,7 +15,8 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The most links one act reads (a ceiling in code: it keeps the process alive; past it the act is refused).
+/// The most rows one range read of this code asks for (a ceiling in code: it keeps the process alive). The links are
+/// read in pages of this size, each from the key after the last; no act is refused for their number.
 pub const ROWS_CEILING: usize = 100_000;
 /// The most turns one `resolve.read` may name.
 pub const TURNS_CEILING: usize = 4_096;
@@ -110,12 +111,26 @@ fn link_of(view: &dyn View, mention: &MentionAt) -> Option<(Row, Link)> {
     (link.mention == *mention).then_some((row, link))
 }
 
-/// Every link this act's view gives inside its place, in key order (a row of this pack's own table is cut to the
-/// act's place here). Past the ceiling the act is refused: a scan cut silently would leave a link unwritten.
-fn links_inside(view: &dyn View, cx: &ActContext) -> Result<Vec<(Row, Link)>, Refusal> {
-    let rows = view.scan_range(&kinds::LINK, &[], None, ROWS_CEILING + 1);
-    if rows.len() > ROWS_CEILING {
-        return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("more than {ROWS_CEILING} links are shown; this code reads at most that many in one act")));
+/// Whether this act's view shows an entity. Every door asks it before it answers one: an entity that is erased, or
+/// is not the caller's to read, is answered by no door of the pack.
+fn shows(view: &dyn View, core: &dyn CoreCalls, entity: &EntityId) -> bool {
+    core.memory().read_row(view, &entity_key(entity)).is_some()
+}
+
+/// The links this act's view gives inside its place that `keep` keeps, in key order (a row of this pack's own table
+/// is cut to the act's place here). The table is read in pages, each from the key after the last one read, so no
+/// number of links refuses an act; only the kept links are held.
+fn links_where(view: &dyn View, cx: &ActContext, keep: impl Fn(&Link) -> bool) -> Vec<(Row, Link)> {
+    let (mut kept, mut from) = (Vec::new(), Vec::new());
+    loop {
+        let page = view.scan_range(&kinds::LINK, &from, None, ROWS_CEILING);
+        let Some((last, _)) = page.last() else { return kept };
+        // The smallest key after the last one read.
+        from = [last.as_slice(), &[0]].concat();
+        let full = page.len() == ROWS_CEILING;
+        kept.extend(page.into_iter().filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read_in_form::<Link>().ok().filter(&keep).map(|link| (row, link))));
+        if !full {
+            return kept;
+        }
     }
-    Ok(rows.into_iter().filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read_in_form::<Link>().ok().map(|link| (row, link))).collect())
 }

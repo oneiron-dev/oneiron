@@ -185,6 +185,22 @@ pub fn for_reader(binding: &Binding, reads: impl Fn(&EntityId) -> bool) -> Bindi
     }
 }
 
+/// A stored link as one reader is answered it: its binding, and the binding it keeps from before a settle, each
+/// narrowed by `for_reader`. A settled link whose binding was narrowed (its entity is erased, or is not the reader's
+/// to read) is no answer any more: it is served unsure, never as settled.
+pub fn served(link: Link, reads: impl Fn(&EntityId) -> bool) -> Link {
+    let binding = for_reader(&link.binding, &reads);
+    let before = link.before.map(|earlier| Earlier { binding: for_reader(&earlier.binding, &reads), ..earlier });
+    let state = if binding != link.binding && link.state == LinkState::Settled { LinkState::Unsure } else { link.state };
+    Link { binding, before, state, ..link }
+}
+
+/// Whether a binding has no candidate left: nothing the lookup found is the mention's, so "someone new" and an entity
+/// of the label's kind may be chosen for it.
+pub fn no_candidate_left(binding: &Binding) -> bool {
+    matches!(binding, Binding::Candidates(none) if none.is_empty())
+}
+
 /// The entities a binding names.
 pub fn entities(binding: &Binding) -> Vec<EntityId> {
     match binding {
@@ -196,13 +212,16 @@ pub fn entities(binding: &Binding) -> Vec<EntityId> {
 
 /// A person's answer applied to a link (old `I/settlement.rs`): a choice makes the link known and settled and keeps
 /// the binding before it; "apart" takes one entity out of the candidates. `someone` is the entity put for
-/// "someone new". `None` when the choice does not apply (apart from an entity the link does not name).
-pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
+/// "someone new". `of_its_kind`: the body found the chosen entity to be of the mention's kind, for a provisional
+/// mention or a link with no candidate left. `None` when the choice does not apply (apart from an entity the link
+/// does not name).
+pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, of_its_kind: bool, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
     let before = Some(link.before.clone().unwrap_or(Earlier { binding: link.binding.clone(), rung: link.rung, confidence: link.confidence, state: link.state }));
     let binding = match choice {
         // Only one of the ask's candidates (old `I/settlement.rs` lines 34 to 43): the link's, or those it had before
-        // an earlier answer. A provisional mention takes an entity of its kind, which the body checks.
-        Choice::Entity(entity) if !matches!(link.binding, Binding::Provisional(_)) && !candidates_of(link).contains(entity) => return None,
+        // an earlier answer. A provisional mention, and a link with no candidate left, takes an entity of its kind,
+        // which the body checks.
+        Choice::Entity(entity) if !of_its_kind && !candidates_of(link).contains(entity) => return None,
         Choice::Entity(entity) => Binding::Known(*entity),
         Choice::SomeoneNew => Binding::Known(someone?),
         Choice::Apart(entity) => {
@@ -223,14 +242,20 @@ pub fn candidates_of(link: &Link) -> Vec<EntityId> {
     named
 }
 
-/// A settled link taken back (old `I/settle_undo.rs`, ENTRES-I1): the binding before is restored only when the
-/// link is still the settled one (nothing changed it since) and that binding was kept. `None`: nothing to restore.
+/// A link taken back (old `I/settle_undo.rs`, ENTRES-I1). A settled one: the binding before is restored only when
+/// the link is still the settled one (nothing changed it since) and that binding was kept. A KNOWN link the lookup
+/// made: the mention is not that entity, which is a person's answer (it stands over a replay, and a second take-back
+/// restores the known link); no candidate is left. `None`: nothing to take back.
 pub fn unsettled(link: &Link, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
-    if link.state != LinkState::Settled || link.rung != Rung::Settled {
-        return None;
+    match (&link.binding, link.state) {
+        (_, LinkState::Settled) if link.rung == Rung::Settled => {
+            let Earlier { binding, rung, confidence, state } = link.before.clone()?;
+            Some(Link { binding, rung, confidence, state, before: None, at, ..link.clone() })
+        }
+        // Only a link no settle ever touched: one changed since a settle keeps its `before` and is not taken back.
+        (Binding::Known(entity), LinkState::Suggested | LinkState::Unsure) if link.before.is_none() => settled(link, &Choice::Apart(*entity), None, false, at),
+        _ => None,
     }
-    let Earlier { binding, rung, confidence, state } = link.before.clone()?;
-    Some(Link { binding, rung, confidence, state, before: None, at, ..link.clone() })
 }
 
 /// A name in its normal form: lower case, its parts joined by one space.

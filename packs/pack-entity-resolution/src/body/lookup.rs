@@ -2,16 +2,17 @@
 //! reader. Ported from the linking half of `T/save.rs` (the `Coref` of each mention, the arms that take an
 //! antecedent's link, and `Linker::link` with its rungs).
 
-use super::{ResolveBody, SEARCH_CEILING, done, entity_key, link_of, writer};
+use super::{ROWS_CEILING, ResolveBody, SEARCH_CEILING, done, link_of, shows, writer};
 use crate::forms::{Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, link_key, provisional_id, provisional_key};
 use crate::rungs::{self, Decided, Decision, Lookup, same_name};
 use crate::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput};
 use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityBody, EntityId, Query, TABLE_ENTITY};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Query, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall};
 use std::collections::BTreeMap;
 
@@ -47,7 +48,7 @@ impl ResolveBody {
             // The observation's row, read in this act: its place is where the links are written.
             let Some(observed) = view.get(&change.key) else { continue };
             // Read through `tag.read` with the key told, at the observation's place; its answer names the turn.
-            let Some((turn, observation, labels)) = tag_read(core, &change.key, observed.place) else { continue };
+            let Some((turn, observation, labels)) = tag_read(core, &change.key, observed.place)? else { continue };
             out.observations += 1;
             // The job acts at the vault's level. A provisional row is its observation's place's own; the key searches
             // every entity this act is shown, and `resolve.read` cuts a link to what its reader reads.
@@ -88,7 +89,7 @@ impl ResolveBody {
             .map(|context| {
                 let earlier = MentionAt { turn: context.turn.clone(), message: context.message, start: context.start, end: context.end };
                 // An earlier turn's link, as this act's view gives it: none when that turn is not shown.
-                (context.mention, (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().filter(|(row, _)| row.place.is_inside(&place)).map(|(_, link)| link.binding))
+                (context.mention, (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().filter(|(row, _)| row.place.is_inside(&place)).map(|(_, link)| rungs::for_reader(&link.binding, |entity| shows(view, core, entity))))
             })
             .collect();
         // NAMES[talk]: a speaker link names the turn's author or addressee, which no names file publishes yet.
@@ -121,7 +122,10 @@ impl ResolveBody {
         let found = made.or_else(|| provisional_row(view, &id).map(|(_, row)| row)).filter(|row| own && row.kind == named.kind && row.possessor == possessor && same_name(&row.name, named.name));
         let mut keyed = keyed(view, core, turn, named);
         // The entity a "someone new" answer put for this name is found through its provisional row alone.
-        keyed.extend(found.as_ref().and_then(|row| row.someone).filter(|entity| core.memory().read_row(view, &entity_key(entity)).is_some()));
+        keyed.extend(found.as_ref().and_then(|row| row.someone).filter(|entity| shows(view, core, entity)));
+        // An entity the key finds and the row names is one candidate, in the key's order.
+        keyed.sort();
+        keyed.dedup();
         let lookup = Lookup {
             keyed,
             provisional: found.iter().map(|row| row.id).collect(),
@@ -146,7 +150,7 @@ impl ResolveBody {
     /// A provisional row written from its observation: its one source, so the erase of the turn (which takes the
     /// observation) takes the row and the name in it.
     pub(super) fn put_provisional(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: Place, row: &Provisional) -> Result<Batch, Refusal> {
-        let key = provisional_key(&row.id);
+        let key = provisional_key(&row.id, &row.observation);
         let _over = view.get(&key);
         let draft = Draft::in_form(key, kinds::PROVISIONAL, place, row).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the provisional row does not encode"))?;
         core.memory().put_table_row(view, self.kind(&kinds::PROVISIONAL), &writer(cx, core), draft, std::slice::from_ref(&row.observation))
@@ -157,11 +161,28 @@ impl ResolveBody {
     /// names it by id.
     pub(super) fn put_link(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, link: &Link, place: Place) -> Result<Batch, Refusal> {
         let mut sources = vec![link.observation.clone()];
-        sources.extend(rungs::entities(&link.binding).iter().map(entity_key).filter(|key| view.get(key).is_some()));
+        sources.extend(rungs::entities(&link.binding).iter().map(super::entity_key).filter(|key| view.get(key).is_some()));
         let key = link_key(&link.mention);
         let _over = view.get(&key);
         let draft = Draft::in_form(key, kinds::LINK, place, link).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the link does not encode"))?;
         core.memory().put_table_row(view, self.kind(&kinds::LINK), &writer(cx, core), draft, &sources)
+    }
+}
+
+impl ResolveBody {
+    /// The provisional row of a link's mention, made anew from the mention's OWN observation as `tag.read` gives it
+    /// now (old `T/provisional.rs` lines 278 to 343: a provisional entity whose origin turn went moves to a turn
+    /// that still names it). `None` when the observation is not shown, is stale, or no longer holds the mention.
+    pub(super) fn row_anew(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, link: &Link, place: Place) -> Result<Option<Provisional>, Refusal> {
+        let Some((turn, observation, labels)) = tag_read(core, &link.mention.turn, place)? else { return Ok(None) };
+        let texts = message_texts(view, core, &observation.messages);
+        let said = observation.mentions.iter().find(|m| (m.message, m.start, m.end) == (link.mention.message, link.mention.start, link.mention.end));
+        Ok(said.and_then(|said| {
+            let (kind, name) = (labels.get(&said.label)?, mention_text(&texts, said.message, said.start, said.end)?);
+            let possessor = author_of(view, core, &turn).filter(|_| self.role_words.role_word(name).is_some());
+            let id = provisional_id(&place, kind, name, possessor.as_ref());
+            Some(Provisional { id, kind: kind.clone(), label: said.label.clone(), name: name.into(), possessor, observation: link.observation.clone(), someone: None, made_at: cx.at })
+        }))
     }
 }
 
@@ -188,15 +209,18 @@ pub(super) fn mention_text(texts: &[Option<String>], message: u32, start: u32, e
     texts.get(message as usize)?.as_deref()?.get(start as usize..end as usize).map(str::trim).filter(|name| !name.is_empty())
 }
 
+/// What `tag.read` gave for one turn: the turn, its observation and the label map in force.
+pub(super) type TagRead = (RowKey, Observation, BTreeMap<String, String>);
+
 /// The tagger's current observation of a turn, through `tag.read` (never the record), asked at `place` with a
-/// turn's key or an observation's key as heard: the turn, the observation and the label map in force. `None` when
-/// there is none the act is shown, when it is stale, or when the answer does not read as the published form.
-pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Option<(RowKey, Observation, BTreeMap<String, String>)> {
+/// turn's key or an observation's key as heard. `Ok(None)` when there is none the act is shown or it is stale. An
+/// answer that does not read as the published form is REFUSED with `resolve.observation_unreadable`, never passed
+/// over: a drift of the forms must not look like work done.
+pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Result<Option<TagRead>, Refusal> {
     let args = postcard::to_allocvec(&ReadArgs { turns: vec![key.clone()] }).expect("plain data");
-    let InnerCall::Done(bytes) = core.call_verb(&TAG_READ, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) else { return None };
-    let read: ReadOutput = postcard::from_bytes(&bytes).ok()?;
-    let seen = read.turns.into_iter().next().filter(|seen| seen.state == Freshness::Current)?;
-    Some((seen.turn, seen.observation, read.labels))
+    let InnerCall::Done(bytes) = core.call_verb(&TAG_READ, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) else { return Ok(None) };
+    let read: ReadOutput = postcard::from_bytes(&bytes).map_err(|_| Refusal::new(crate::words::OBSERVATION_UNREADABLE, "the answer of tag.read does not read as the form tag publishes"))?;
+    Ok(read.turns.into_iter().next().filter(|seen| seen.state == Freshness::Current).map(|seen| (seen.turn, seen.observation, read.labels)))
 }
 
 
@@ -207,22 +231,28 @@ pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Opti
 /// is not found.
 fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>) -> Vec<EntityId> {
     let query = Query { words: Some(named.name.to_string()), tables: vec![TABLE_ENTITY], limit: SEARCH_CEILING, ..Query::default() };
-    let mut found: Vec<EntityId> = core
-        .memory()
-        .plain_search(view, &query)
+    let hits = core.memory().plain_search(view, &query);
+    // The search takes no kind, so its cut comes BEFORE the filter by kind: a search that came back full may have
+    // lost the name's entity among turns and messages that say the name. Then the entities of the kind are read and
+    // their labels compared (until need G11 gives the read by a field's exact value).
+    let rows: Vec<(RowKey, Row)> = match (hits.len() >= SEARCH_CEILING, Name::parse(named.kind)) {
+        (true, Ok(kind)) => core.memory().read_rows(view, &TABLE_ENTITY, &Filter { kinds: vec![kind], ..Filter::default() }, ROWS_CEILING).into_iter().map(|seen| (seen.key, seen.row)).collect(),
+        _ => hits.into_iter().map(|found| (found.hit.row, found.row)).collect(),
+    };
+    let mut found: Vec<EntityId> = rows
         .into_iter()
-        .filter(|found| found.hit.row != *turn && found.row.kind.as_str() == named.kind && found.row.read::<EntityBody>().is_some_and(|body| same_name(&body.label, named.name)))
-        .filter_map(|found| Id::from_stored(found.hit.row.key.get(..33)?).map(EntityId))
+        .filter(|(key, row)| key != turn && row.kind.as_str() == named.kind && row.read::<EntityBody>().is_some_and(|body| same_name(&body.label, named.name)))
+        .filter_map(|(key, _)| Id::from_stored(key.key.get(..33)?).map(EntityId))
         .collect();
     found.sort();
     found.dedup();
     found
 }
 
-/// The provisional row of an id as this act's view gives it, with its place: one read by its key.
+/// The provisional row of an id as this act's view gives it, with its place: one read by the prefix of its id (the
+/// first in key order, should two acts that were not shown each other's row each have made one).
 pub(super) fn provisional_row(view: &dyn View, id: &Id) -> Option<(Place, Provisional)> {
-    let row = view.get(&provisional_key(id)).filter(|row| row.kind == kinds::PROVISIONAL)?;
-    Some((row.place, row.read_in_form::<Provisional>().ok().filter(|form| form.id == *id)?))
+    view.scan(&kinds::PROVISIONAL, &id.to_stored()).into_iter().filter(|(_, row)| row.kind == kinds::PROVISIONAL).find_map(|(_, row)| Some((row.place, row.read_in_form::<Provisional>().ok().filter(|form| form.id == *id)?)))
 }
 
 /// NAMES[talk]: the author of a turn, whose "my ..." a role phrase of the turn is. The brief of `talk` says a turn
