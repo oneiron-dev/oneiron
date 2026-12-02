@@ -2458,6 +2458,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-commitments"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-compliance"
 version = "0.0.1"
 dependencies = [
@@ -2473,6 +2489,22 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-context-board"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
@@ -2541,6 +2573,25 @@ dependencies = [
  "core-vault",
  "dom_query",
  "encoding_rs",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-model-routing"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-machine",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",
