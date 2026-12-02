@@ -44,7 +44,7 @@ impl CompiledBody for TrustBody {
             n if *n == verbs::END => relation::end(&act, args(d, name, cx, input)?),
             n if *n == verbs::LIST => relation::list(cx, view),
             n if *n == verbs::PROPOSE => notice::propose(args(d, name, cx, input)?),
-            n if *n == verbs::HEARD => notice::heard(view, input),
+            n if *n == verbs::HEARD => notice::heard(&act, input),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is no entry of the trust pack"))),
         }
     }

@@ -83,7 +83,7 @@ pub struct Relation {
     /// 1 at the first naming; each naming again takes the next (old lines 212 to 214, a `u64`).
     pub version: u64,
     pub state: RelationState,
-    /// Who ended it, once ended.
+    /// Who ended it, once ended: a party, or `PutOut` when the pack heard that a party was put out of the vault.
     pub ended_by: Option<Party>,
     pub changed_at: Moment,
 }
@@ -101,6 +101,9 @@ pub enum RelationState {
 pub enum Party {
     Person,
     Contact,
+    /// Not a party: the pack ended the relation when it heard that its person or its contact was put out of the
+    /// vault (the chief's ruling of 3 Dec 2026). A word, no content. Added last, so the older bytes read as before.
+    PutOut,
 }
 
 // ---- egress-policy (shared/names/egress-policy.md) ----
