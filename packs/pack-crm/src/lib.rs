@@ -4,6 +4,7 @@
 //! body and the names come with the spine.
 
 pub mod consultancy_ladder;
+pub mod copy_review_rule;
 pub mod ladder;
 pub mod member_fold;
 pub mod opt_out_line;
