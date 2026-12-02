@@ -3,7 +3,7 @@
 **The three numbers** (on the builders' machine, shared with other builders; `tools/crate_seconds.sh pack-build-cache`
 three times, `JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.23 to 0.63 s (budget 10 s);
 `cargo test -p pack-build-cache` 1.9 to 3.4 s with the build of the test binary (the 25 tests themselves run in about
-1 s); lines of Rust 1,454, of which 862 code (`src/` without `src/tests.rs`, about a third doc comments) and 592 tests.
+1 s); lines of Rust 1,456, of which 864 code (`src/` without `src/tests.rs`, about a third doc comments) and 592 tests.
 The outside crate `sha2 = "=0.10.9"` (the old cache's) was already in the workspace's lock: no first build to measure.
 
 ## The shape (changed in this run)
