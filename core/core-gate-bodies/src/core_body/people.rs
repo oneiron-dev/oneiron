@@ -308,10 +308,9 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     }
     // One machine with no root: Grant's rule on rows, one take-back after the other.
     let mut part = f.grant.clone();
-    let mut grants_batch = Batch::new();
     for grant in standing {
         let payload = core_grant::fold::payload(&core_grant::fold::TakeBack { grant });
-        let (next, batch) = core_grant::rows::apply_on_one_machine(
+        let (next, _) = core_grant::rows::apply_on_one_machine(
             view,
             &part,
             Some(by),
@@ -325,8 +324,11 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
             &super::vault_place(),
         )?;
         part = next;
-        grants_batch = batch;
     }
+    // The rooted fold's rule on a put-out, on the rows: the yeses over someone's own data the person held end too.
+    // Each take-back's batch rewrote the whole part against this view; one rewrite of the last part holds them all.
+    core_grant::fold::holder_went_out(&mut part, a.person, None);
+    let grants_batch = core_grant::rows::rewrite_rows(view, &part, &super::vault_place());
     Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
 }
 
@@ -590,5 +592,30 @@ mod tests {
         let reached = crate::core_body::reaches(&START_WAY_BACK, &bed.cx(person("ann"), "way back"), &bed.store.snapshot(), &[], &bed.facts()).unwrap();
         assert!(reached.is_empty(), "and this call reaches none");
         assert!(verb("people.cancel_way_back").decl.effects.contains(&guarded::KEYS_OR_RECOVERY_CHANGE), "the cancel stays guarded");
+    }
+
+    /// MED 24 of the readings of c-gate-12: on one machine with no root, the put-out ends the yeses over someone's
+    /// own data that the person held, as the rooted fold's `holder_went_out` does; let back in, they stay ended.
+    #[test]
+    fn with_no_root_a_put_out_ends_the_own_data_yeses_the_person_held() {
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
+        let invited: Invited = decode(&a.output);
+        bed.apply(a.batch);
+        let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
+        bed.apply(acc.batch);
+        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
+        let bob = invited.person;
+        let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::Holder::person(bob), powers: [core_decls::grant::powers::READ].into(), reach: core_grant::Reach::Vault };
+        let given = bed.run(&verb("grant.give_own_data"), ann, "yes", &yes).expect("ann's yes over her own data");
+        bed.apply(given.batch);
+        let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(ann, "yes")).to_stored()]);
+        let state = |bed: &Bed| core_grant::rows::part_from_rows(&bed.store.snapshot()).0.own_data_grant(&id).map(|(_, s)| s);
+        assert_eq!(state(&bed), Some(core_grant::GrantState::Standing));
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
+        let out = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: bob, how: PutOutHow::Remove }).expect("bob is removed");
+        bed.apply(out.batch);
+        assert_eq!(state(&bed), Some(core_grant::GrantState::Ended), "the put-out ended the yes he held");
     }
 }
