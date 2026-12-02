@@ -42,7 +42,6 @@ fn done_or_confirmed(vault: &mut Vault, answer: CallAnswer, verb: &Name) -> Opti
 /// and an agent's act of the same verb are told the same list and that they are no Owner. The body read no row of
 /// People's: it is handed none.
 #[test]
-#[ignore = "needs the Gate to fill CoreCalls::owners from the state it read for the act (the patch handed in with fo/c-contract-1; the contract's default body tells of no Owner)"]
 fn a_body_is_told_who_the_owners_are_and_whether_its_proved_actor_is_one() {
     let mut vault = vault();
     let owner = vault.owner_person();

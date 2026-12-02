@@ -70,6 +70,9 @@ pub(crate) struct PortFacts<'g> {
     pub audience: Vec<core_pack_api::Audience>,
     /// The door to Memory over the act's own view (`core_gate_read::memory_door`).
     pub memory: crate::memory_door::ActMemory<'g>,
+    /// The Owners who are in, by the state the act was read and judged on (`Folded::owners`), read when the body
+    /// asks (`CoreCalls::owners`; the packs' needs CRIT-OWNER and HEALTH-OWNER-ID).
+    pub owners: Box<dyn Fn() -> Vec<core_base::fingerprint::Id> + 'g>,
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
@@ -374,6 +377,15 @@ impl CoreCalls for GateCalls<'_> {
             }
         };
         crate::judge::setting_at_row(self.header.memory.act_view(), machine, &self.pack, key, kind, row, person, &fits)
+    }
+
+    // The packs' needs CRIT-OWNER and HEALTH-OWNER-ID: Grant's own answer on the state this act was judged on.
+    fn owners(&self) -> Result<Vec<core_base::fingerprint::Id>, Refusal> {
+        Ok((self.header.owners)())
+    }
+
+    fn called_by_a_body(&self) -> bool {
+        matches!(self.header.act.origin, Origin::Nested { .. })
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
