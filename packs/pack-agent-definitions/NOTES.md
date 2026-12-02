@@ -33,7 +33,7 @@ narrowing at a spawn. Neither is built yet (see the gate below).
 | 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | G6-15 (no resident can be admitted) |
 | 3 | a child spawned from a definition is refused a verb its bound leaves out | NOT PASSED | G31 |
 | 4 | a tightening save narrows the resident's Grant in the same act, once | NOT PASSED | ADEF-NEW-1 (a Grant's narrow), G31 |
-| 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | PART | PROVED: a Member cannot switch on and the Owner can (`a_member_cannot_switch_a_definition_on_and_an_owner_can`); the arriving copy as far as the set-up carries it: a second machine given save and not set_on is refused set_on for that power, and after the exchange the definition is off on the first machine and not on at the second (`a_second_machine_without_the_power_to_switch_on_is_refused_and_it_stays_off_on_both`; the second machine is not shown the row after the exchange, so "off on both" reads "not on" there). NOT PASSED: a forged arriving row that says on (no test door writes one), the spawn's `agentdef.off` (G31, `agent-dispatch`'s) |
+| 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | PART | PROVED: a Member cannot switch on and the Owner can (`a_member_cannot_switch_a_definition_on_and_an_owner_can`); the arriving copy as far as the set-up carries it: a second machine given save and not set_on is refused set_on for that power, and after the exchange the definition is off on the first machine and not on at the second (`a_second_machine_without_the_set_on_power_is_refused_and_nothing_is_on_after_the_exchange`, kept out of the proved part: the second machine is not shown the row after the exchange, so it proves no arriving copy). NOT PASSED: a forged arriving row that says on (no test door writes one), the spawn's `agentdef.off` (G31, `agent-dispatch`'s) |
 | 6 | a second reader with no Grant at the place gets nothing from get, list, made_from | PART | PROVED for get and list (`a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from`). NOT PASSED for `made_from`: no verb writes a `made` row (G6-15), so the test has none in the vault and its refusals come from the Gate and the state row; not counted as proved |
 | 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: G6-15 |
 | 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | G6-15 |
@@ -76,9 +76,22 @@ agent's save (`an_agent_saves_a_new_definition_and_neither_a_new_version_nor_a_f
   that leaves them (off, unless the Owner saves).
 - A save names the newest version it read (`after`); a save after another save is refused `agentdef.not_the_newest`.
 - A fork starts as its origin stands (off if the origin is off); a fetched definition lands off, written as imported.
-- Retire is Memory's archive of every version; nothing brings a retired definition back (the old code has no
-  un-retire; a restore of Memory's archive brings versions back, not the state row's mark), so it is declared ONE-WAY;
-  a retired definition is not saved again and not switched on.
+- A fork's batch expects its origin's state row as the fork read it: a fork racing a set_off of its origin is
+  refused, not landed on (no test through the base host: it commits a body's batch in the step that runs it).
+- An AGENT's new definition (old `agent_def/doors.rs`, the agent-authored create, FIX 4472 "a grant lends no model
+  choice") that names a model list, or reaches past its author's slice, is a proposal no dispatch runs: saved OFF
+  (`Saved::on` false, the state row off, the receipt word `agentdef.receipt.proposed`) until the Owner's
+  `agentdef.set_on`. The slice the body reads today is the act's place: a bound place past it counts as past the slice,
+  and so do the skills, connectors and verbs it names, until the body can read its author's Grant (ADEF-NEW-5; the
+  side the old code takes when no grant is found). One that names none of them lands on; a person's lands as before.
+- The class and the undos (the lead's rulings on this run): `retire` is `reversible_work` with `Undo::OneWay`: the
+  versions are archived, not deleted, and Memory's restore brings them back; the mark alone is one-way, so the act
+  holds on silence (the brief names no ask of the class `delete_items`). Who may retire: the old `agent_def/doors.rs`
+  has no retire door, so the holder of `agentdef.save` at the place retires, as it stands. A retired definition is not
+  saved again and not switched on.
+- `save` names `save` as its undo: a save of the version before restores what acts and the history keeps both. LIMIT:
+  untrue for a first save, whose end is `set_off`.
+- `set_off` names `set_on` as its undo: the true undo, under its own power (a Member does not hold it).
 - Each field a caller writes has one ceiling in code (`rules::ceilings`: 4,096 bytes for the name and each reference,
   65,536 for the description, 1 MiB for the instructions, 4,096 entries per list), named in the refusal
   `agentdef.over_ceiling` (the chief's rule 5). The fetched bytes of a take: 4 MiB (`portable::FETCHED_BYTES`).
@@ -169,5 +182,5 @@ the default seat in force). It reads the `made` row that names the agent at the 
 row yet (the admit waits for G6-15; a spawn is `agent-dispatch`'s act, and this pack offers it no verb to note one),
 so today it answers `agentdef.no_such_agent` (test `seat_of_an_agent_no_definition_names_answers_no_such_agent`); the
 door for an agent made from a definition (on, then off, then retired) waits for that writer. A look-up by the agent
-reads the `made` table at the place (it is keyed by the definition first) until that writer adds a key by the agent. It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
+reads the `made` table at the place (it is keyed by the definition first; a linear scan, kept) until that writer adds a key by the agent. It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
 The whole list: `NAMES.md` of the run.
