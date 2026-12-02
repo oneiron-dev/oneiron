@@ -6,7 +6,7 @@
 
 use crate::acts::{
     ActDraft, Admitted, KIND_HUMAN_BINDING, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT, KIND_KEY_ENROLLED, KIND_KEY_REMOVED,
-    KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH, KIND_WAY_BACK_CANCEL_REQUESTED,
+    KIND_PERSON_ADMITTED, KIND_PERSON_LET_BACK_IN, KIND_PERSON_PUT_OUT, KIND_RECOVERY_ROOT_SET, KIND_SIGN_IN_SWITCH, KIND_WAY_BACK_CANCEL_REQUESTED,
     KIND_WAY_BACK_ENDED, KIND_WAY_BACK_HELD, KeyRemoval,
 };
 use crate::PeoplePart;
@@ -79,6 +79,9 @@ pub fn signer_of(kind: &Name) -> Option<SignerWanted> {
         wanted(ActingKey, &[ActingKey, VaultRoot])
     } else if *k == KIND_PERSON_PUT_OUT {
         wanted(ActingKey, &[ActingKey, OurHost])
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        // An owning act: an Owner's owner key, or the Owner's kit.
+        wanted(OwnerGradeKey, &[OwnerGradeKey, Kit])
     } else if *k == KIND_KEY_ENROLLED {
         // Another key of theirs; the kit; our host while the account vouches; start A's root
         // enrolling itself; the settling machine, for the key a landed hold names.

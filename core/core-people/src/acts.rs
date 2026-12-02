@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 pub const KIND_PERSON_ADMITTED: Name = Name::new("people.person_admitted");
 /// A person put out (left, or removed).
 pub const KIND_PERSON_PUT_OUT: Name = Name::new("people.person_put_out");
+/// A person who left or was put out comes back in, as the same identity, by an Owner's owner key.
+pub const KIND_PERSON_LET_BACK_IN: Name = Name::new("people.person_let_back_in");
 /// A key enrolled for a person.
 pub const KIND_KEY_ENROLLED: Name = Name::new("people.key_enrolled");
 /// A key removed.
@@ -54,6 +56,7 @@ pub const KIND_INVITEE_ACCEPTED_BY_ACCOUNT: Name = Name::new("people.invitee_acc
 pub const ACT_KINDS: &[Name] = &[
     KIND_PERSON_ADMITTED,
     KIND_PERSON_PUT_OUT,
+    KIND_PERSON_LET_BACK_IN,
     KIND_KEY_ENROLLED,
     KIND_KEY_REMOVED,
     KIND_HUMAN_BINDING,
@@ -300,6 +303,13 @@ pub enum PutOutHow {
 pub struct PutOut {
     pub person: PersonId,
     pub how: PutOutHow,
+}
+
+/// `people.person_let_back_in`: the person the Owner lets back in. Their role is Grant's act in the
+/// same commit; the Grants that ended when they went out stay ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetBackIn {
+    pub person: PersonId,
 }
 
 /// What kind of key it is (ARCH-0096 1.3: "a device's key, their passkey, or the authority key of
@@ -583,6 +593,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<Admitted>().map(|a| a.person)
     } else if *k == KIND_PERSON_PUT_OUT {
         act.read::<PutOut>().map(|a| a.person)
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        act.read::<LetBackIn>().map(|a| a.person)
     } else if *k == KIND_KEY_ENROLLED {
         act.read::<KeyEnrolment>().map(|a| a.person)
     } else if *k == KIND_KEY_REMOVED {
@@ -652,6 +664,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         admitted(p, act, read(act)?, h)
     } else if *k == KIND_PERSON_PUT_OUT {
         put_out(p, act, read(act)?, h)
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        let_back_in(p, act, read(act)?, h)
     } else if *k == KIND_KEY_ENROLLED {
         key_enrolled(p, act, read(act)?, h)
     } else if *k == KIND_KEY_REMOVED {
@@ -806,7 +820,7 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     };
     PERSON_LIFE.go(state_in(p, &x.person), by, PersonState::Out)?;
     if h.person_is_last_owner {
-        return refuse(words::LAST_OWNER, "the last Owner can never be removed");
+        return Err(Refusal::new(words::LAST_OWNER, format!("the vault would lose its last Owner; {}", crate::start::LOCK_OUT_WAY)));
     }
     let signer = act.body.signer;
     let allowed = match x.how {
@@ -824,6 +838,27 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
         return refuse(words::SIGNER_LACKS_POWER, "a person leaves on their own proof; a removal needs the power to remove");
     }
     p.put_out(&x.person);
+    Ok(())
+}
+
+/// A person who left or was put out comes back in (the owner's ruling on removal; ARCH-0043: what
+/// they wrote stayed theirs). An owning act, as putting out an Owner is: only an Owner, with an
+/// owner key ([`signs_as_an_owner`]); the power to add or remove people does not carry it. Their
+/// keys that were not removed speak for them again; a removed key stays removed (PE-9).
+fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed) -> Result<(), Refusal> {
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let from = state_in(p, &x.person);
+    if from == PersonState::In {
+        return refuse(words::ALREADY_ON_ROSTER, "the person is already in");
+    }
+    if from == PersonState::Outside {
+        return refuse(words::PERSON_UNKNOWN, "only a person who was in the vault is let back in");
+    }
+    if !signs_as_an_owner(p, h, act) {
+        return refuse(words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner, with an owner key");
+    }
+    PERSON_LIFE.go(from, PersonMove::LetBackIn, PersonState::In)?;
+    p.let_back_in(&x.person, act.id());
     Ok(())
 }
 

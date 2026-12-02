@@ -140,6 +140,10 @@ pub struct PeoplePart {
     /// Per person: the account their record binds ([`AccountBound`]), written by their accept.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<PersonId, AccountBound>,
+    /// Per person: every act by which an Owner let them back in after they went out
+    /// ([`PeoplePart::put_out_lifted`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    let_back_acts: BTreeMap<PersonId, BTreeSet<ActId>>,
 }
 
 impl PeoplePart {
@@ -177,6 +181,28 @@ impl PeoplePart {
             entry.1 = Standing::Out;
         }
         self.accounts.remove(person);
+    }
+    /// A person who is out comes back in by the act `by`, as the same record: their bound keys speak
+    /// for them again; the account their record bound before stays ended until a new binding.
+    pub(crate) fn let_back_in(&mut self, person: &PersonId, by: ActId) {
+        if let Some(entry) = self.persons.get_mut(person) {
+            entry.1 = Standing::In;
+        }
+        self.let_back_acts.entry(*person).or_default().insert(by);
+    }
+    /// True when `end` put `person` out and an act with these parents had seen an act that let
+    /// them back in after `end`: for that act the end no longer holds. A removal of a key is never
+    /// lifted (PE-9); nor is a put-out the act had not seen, nor one after the last let-back-in.
+    pub fn put_out_lifted(&self, person: &PersonId, end: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        self.put_out_acts.get(person).is_some_and(|s| s.contains(end))
+            && self.let_back_acts.get(person).is_some_and(|s| s.iter().any(|back| ancestry.is_ancestor(end, back) && had_seen(back, parents, ancestry)))
+    }
+    /// Whether the end recorded for `key` holds for an act with these parents: it reaches the act,
+    /// and it is not a put-out of the key's person that a let-back-in the act had seen lifted.
+    fn end_holds(&self, key: &PublicKey, end: &ActId, act: Option<&ActId>, parents: &[ActId], ancestry: &Ancestry) -> bool {
+        let reaches = act.is_none_or(|act| ancestry.reaches(end, act));
+        let lifted = self.roster.get(key).is_some_and(|r| r.state != KeyState::Without && self.put_out_lifted(&r.person, end, parents, ancestry));
+        reaches && !lifted
     }
     /// Everyone who is in, in id order.
     pub fn everyone_in(&self) -> Vec<PersonId> {
@@ -302,8 +328,8 @@ impl PeoplePart {
     /// of Machine's `stood_at`; the Gate asks it for a signer that is a person's key.
     // TRIAL[people-24]: only the ends folded before the act are seen (gate-g4-13 stays): an end concurrent with the act that sorts after it does not stop it. It goes when the Gate's two passes of card T2 call `stood_for` instead.
     pub fn stood_at(&self, key: &PublicKey, parents: &[ActId], ancestry: &Ancestry) -> bool {
-        let (Some(start), None) = self.key_standing_acts(key) else { return false };
-        self.key_stands(key) && had_seen(&start, parents, ancestry)
+        let (Some(start), end) = self.key_standing_acts(key) else { return false };
+        self.key_stands(key) && had_seen(&start, parents, ancestry) && end.is_none_or(|end| !self.end_holds(key, &end, None, parents, ancestry))
     }
 
     /// Whether a key SPOKE for its person when an act with these parents was written (card T23):
@@ -340,7 +366,7 @@ impl PeoplePart {
     /// here, had seen the act. An end reaches every act it had not seen, whichever sorts first.
     pub fn stood_for(&self, key: &PublicKey, act: &ActId, parents: &[ActId], ancestry: &Ancestry) -> bool {
         let (Some(start), end) = self.key_standing_acts(key) else { return false };
-        had_seen(&start, parents, ancestry) && end.is_none_or(|end| !ancestry.reaches(&end, act))
+        had_seen(&start, parents, ancestry) && end.is_none_or(|end| !self.end_holds(key, &end, Some(act), parents, ancestry))
     }
 
     /// The acts that put `person` out, by which Scope's rosters erased their lines, in id order.
