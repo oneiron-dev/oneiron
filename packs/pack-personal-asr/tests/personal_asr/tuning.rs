@@ -460,50 +460,57 @@ fn asr_tune_takes_the_guard_of_the_due_job_a_run_of_the_person_open_or_too_few_m
 }
 
 #[test]
-fn two_runs_of_one_person_that_end_before_one_firing_of_the_settle_job_are_two_adapters_of_two_versions() {
+fn one_person_who_asks_for_a_run_from_two_places_places_one_order_and_runs_that_end_in_turn_are_two_versions() {
     use core_pack_api::base::fingerprint::Purpose;
     use core_pack_api::rows::scope::Axis;
     let mut vault = serving();
     super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
-    // The guard reads the runs inside the place a run is asked at: one run asked at the vault's place, then one at
-    // a facet inside it, where the first is not seen: one person, two runs open. The trainer is pinned at the facet,
-    // so both places see it.
+    // A run asked at the vault's place, then the same person asks at a facet inside it, whose own rows do not hold
+    // the first: the guard counts every run of the person, at any place. The trainer is pinned at the facet, so
+    // both places see it.
     let facet = Place { facet: Axis::One(Id::of(Purpose::new("asr.test_facet"), &[b"facet-a"])), ..place() };
     let pin = WorkloadPin { spec: b"a stand-in trainer at a facet".to_vec(), scope_form: scope::SCOPE_FORM, ..trainer() };
     let WorkloadRef { workload } = vault.owner(Name::new("gpu.workload.pin"), &pin, facet);
     let hex: String = workload.to_stored().iter().map(|b| format!("{b:02x}")).collect();
     done(vault.set(None, keys::TUNE_WORKLOAD, Value::Text(hex)), &super::SET);
-    let mut orders = Vec::new();
-    for (at, tag) in [(place(), "vault"), (facet, "facet")] {
-        let _ = a_corrected_clip(&mut vault, at, Split::Train, tag);
-        let asked: TuneAsked = vault.owner(verbs::TUNE, &(), at);
-        orders.push(asked.order);
-    }
-    // Both end on the machine (one after the other: one GPU) before the settle job's next firing.
-    finish(&mut vault, orders[0], runtime::ADAPTER_ONE);
-    finish(&mut vault, orders[1], runtime::ADAPTER_TWO);
-    for _ in 0..3 {
-        vault.tick_after(31_000);
-    }
-    vault.tick_after(3_600_000);
-    vault.ticks(4);
-    let mut seen: Vec<(u32, AdapterState, u64)> = adapters(&mut vault).iter().map(|a| (a.version, a.state, a.bytes)).collect();
-    seen.sort_by_key(|(v, _, _)| *v);
-    let sizes = [runtime::ADAPTER_ONE.len() as u64, runtime::ADAPTER_TWO.len() as u64];
-    assert_eq!(seen.iter().map(|(v, s, _)| (*v, *s)).collect::<Vec<_>>(), vec![(1, AdapterState::Candidate), (2, AdapterState::Candidate)], "two adapters, two versions");
-    assert!(seen.iter().all(|(_, _, b)| sizes.contains(b)));
-    assert_eq!(rows_in(&mut vault, &pack_personal_asr::kinds::ADAPTER).len(), 2, "no adapter lost");
+    let _ = a_corrected_clip(&mut vault, place(), Split::Train, "vault");
+    let first: TuneAsked = vault.owner(verbs::TUNE, &(), place());
+    let _ = a_corrected_clip(&mut vault, facet, Split::Train, "facet");
+    assert_eq!(refused(vault.owner_answer(verbs::TUNE, &(), facet)).word, words::RUN_WAITS, "a run of this person is open at another place");
+    assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 1, "one order");
+    // When the first has ended and come home, the next ask places the next order, and its adapter is the next version.
+    let settle = |vault: &mut Vault| {
+        for _ in 0..3 {
+            vault.tick_after(31_000);
+        }
+        vault.tick_after(3_600_000);
+        vault.ticks(4);
+    };
+    finish(&mut vault, first.order, runtime::ADAPTER_ONE);
+    settle(&mut vault);
+    let second: TuneAsked = vault.owner(verbs::TUNE, &(), facet);
+    assert_eq!(rows_in(&mut vault, &Name::new("gpu.order")).len(), 2, "the next order");
+    finish(&mut vault, second.order, runtime::ADAPTER_TWO);
+    settle(&mut vault);
+    let mut seen: Vec<(u32, u64)> = adapters(&mut vault).iter().map(|a| (a.version, a.bytes)).collect();
+    seen.sort_by_key(|(v, _)| *v);
+    assert_eq!(seen, vec![(1, runtime::ADAPTER_ONE.len() as u64), (2, runtime::ADAPTER_TWO.len() as u64)], "two adapters, two versions");
 }
 
 #[test]
-fn a_persons_own_off_of_asr_retain_audio_and_asr_promote_auto_holds_under_the_owners_on_at_the_vault() {
+fn asr_retain_audio_and_asr_promote_auto_stand_at_a_person_alone_the_owners_on_keeps_his_own_speech_and_a_member_who_never_set_theirs_keeps_nothing() {
     let mut vault = serving();
+    // At the vault the core takes no value of either key: no value there turns keeping or promotion on for anyone.
     for key in [keys::RETAIN_AUDIO, keys::PROMOTE_AUTO] {
-        let answer = vault.set(None, key, Value::Bool(true));
-        vault.done_or_confirmed(answer, &super::SET);
+        let _ = refused(vault.set(None, key.clone(), Value::Bool(true)));
+        // Where the declaration lets a value stand, at his own person, the Owner turns it on for his own speech.
+        super::set_own(&mut vault, None, key, Value::Bool(true));
     }
-    // A member who turned their own asr.retain_audio off: nothing of their speech is kept.
+    let _ = super::kept(super::keep(&mut vault, None, "owners-own-on"));
+    // A member who never set their own asr.retain_audio: nothing of their speech is kept.
     let member = vault.let_in("member-a", Some(place()));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip("member-never-set"), place())).word, words::AUDIO_NOT_RETAINED);
+    // A member who turned their own off: nothing is kept either.
     super::set_own(&mut vault, Some((&member.key, member.person.id())), keys::RETAIN_AUDIO, Value::Bool(false));
     assert_eq!(refused(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip("members-off"), place())).word, words::AUDIO_NOT_RETAINED);
     // The Owner's own asr.promote.auto off: a better candidate stays a candidate after the settle job.
