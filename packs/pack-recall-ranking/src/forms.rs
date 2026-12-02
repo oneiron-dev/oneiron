@@ -151,6 +151,11 @@ pub enum Why {
     StageNotStarted { stage: ModelStage, why: String },
     /// Every score lay under its floor with no word hit, or the question was malformed text.
     NoEvidence,
+    /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked.
+    ReadCeiling { read: Read, at_most: u32 },
+    /// The rows asked (0, no cut, or more than the ceiling) met the ceiling of the code: at most `at_most` rows are
+    /// served, and more stood.
+    RowsCeiling { at_most: u32 },
 }
 
 /// The reads of a plan.

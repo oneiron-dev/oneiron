@@ -10,7 +10,7 @@ use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_S
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
 use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effort_and_deadline};
-use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, score_by_time, sort_time_scores};
+use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
 use crate::{purposes, words};
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
@@ -28,9 +28,13 @@ pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
 pub const VECTOR_DIMENSIONS_AT_MOST: usize = 1 << 16;
 pub const KINDS_AT_MOST: usize = 1 << 10;
 pub const SEEDS_AT_MOST: usize = 1 << 10;
-/// How many times a read is asked again, doubled, when the kinds asked for left too few rows: a list of 80 rows
-/// doubled 40 times passes any count a store can hold.
-const READ_DOUBLINGS_AT_MOST: u32 = 40;
+/// How far a read is asked again, doubled, when the kinds asked for left too few rows: up to its first limit times
+/// this (the fold cap of the old word read: old `crates/oneiron/src/pipeline/execution/channels/text.rs` 568 to 571,
+/// `PER_SCAN_CAP_FACTOR` of `pipeline/types.rs`).
+pub const PER_SCAN_CAP_FACTOR: usize = 4;
+/// The rows the read by time takes from each table at most (old `pipeline/types.rs` `MAX_TEMPORAL_SEEK_BUFFER`): a
+/// window that holds more is read this far, in key order, and the reply says so.
+pub const TIME_READ_ROWS_AT_MOST: usize = 8_192;
 
 /// What a step hands down: the rows already served, to be passed over.
 pub struct Skip(pub usize);
@@ -66,7 +70,11 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         // `recall.reader_budget` is `none`: no ranked search, no run.
         return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader)), ..Reply::default() });
     };
-    let rows_wanted = args.rows.unwrap_or(keys.rows_default) as usize;
+    // The caller's rows under the ceiling of the code (old `MAX_SEARCH_LIMIT`, or the list depth where deeper): 0 (no
+    // cut) and a number past it serve at most the ceiling, and a reply that meets it says so.
+    let requested = args.rows.unwrap_or(keys.rows_default) as usize;
+    let rows_wanted = scoped_word_read_limit(if requested == 0 { usize::MAX } else { requested }, keys.list_depth);
+    let rows_lowered = requested == 0 || requested > rows_wanted;
     let profile = keys.profile(effort);
     let now_secs = cx.at.0 / 1000;
     let plan = plan_reads(effort, profile, args.window.is_some(), now_secs, rows_wanted);
@@ -77,12 +85,13 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // The claims the status gate kept out of every read, each with its reason (`status_cut`).
     let mut gated: BTreeMap<RowKey, CutWhy> = BTreeMap::new();
     let wants = |row: &Row| args.kinds.is_empty() || args.kinds.contains(&row.kind);
-    let limit = fusion_fetch_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth);
+    // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
+    let limit = fusion_fetch_limit(scoped_word_read_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth), keys.list_depth);
 
     // (2) The first reads: words, then the vector, each asked again doubled while the kinds asked for left too few.
     let question = args.question.trim();
     if !question.is_empty() {
-        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants, &mut gated);
+        let hits = read_until_enough(core, view, Query { words: Some(question.to_owned()), limit, ..Query::default() }, rows_wanted, &wants, &mut gated, (Read::Words, &mut why));
         reads.push(ReadMade { read: Read::Words, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).words = score;
@@ -90,7 +99,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     }
     if let Some(vector) = &args.vector {
         let query = Query { vector: Some(vector.clone()), vector_space: args.vector_space, limit, ..Query::default() };
-        let hits = read_until_enough(core, view, query, rows_wanted, &wants, &mut gated);
+        let hits = read_until_enough(core, view, query, rows_wanted, &wants, &mut gated, (Read::Vector, &mut why));
         reads.push(ReadMade { read: Read::Vector, hits: hits.len() as u32 });
         for (row, score) in hits {
             found.entry(row.0).or_insert(Candidate { row: row.1, words: 0.0, vector: 0.0, time: 0.0 }).vector = score;
@@ -102,7 +111,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     match (&args.window, plan.now_anchor) {
         (Some(window), _) if window.clock == Clock::Learned => {
             time_is_question = true;
-            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &args.kinds, &wants, limit, &mut gated);
+            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &args.kinds, &wants, limit, &mut gated, &mut why);
             reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
             for (key, row, score) in hits {
                 found.entry(key).or_insert(Candidate { row, words: 0.0, vector: 0.0, time: 0.0 }).time = score;
@@ -138,7 +147,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let kinds_of: HashMap<&RowKey, &str> = found.iter().map(|(key, c)| (key, c.row.kind.as_str())).collect();
     if reply_abstains(&candidates, &raw_scores, &SpaceEvidence::default(), abstain_question, &keys.floors, |key| kinds_of.get(key).copied()) {
         let cut = gated.into_iter().map(|(key, why)| Cut { key, why }).collect();
-        return Ok(Reply { mark: Mark::Abstained, why: vec![Why::NoEvidence], effort: effort.name().into(), reads, cut, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
+        // A ceiling a read met is named after the reason of the mark.
+        let why = std::iter::once(Why::NoEvidence).chain(why.into_iter().filter(|why| matches!(why, Why::ReadCeiling { .. }))).collect();
+        return Ok(Reply { mark: Mark::Abstained, why, effort: effort.name().into(), reads, cut, run: Some(run_id(cx)), empty: Some(empty_of(EmptyReason::BelowThreshold)), ..Reply::default() });
     }
     let mut withheld = 0_u32;
     found.retain(|_, c| {
@@ -200,6 +211,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         }
         served.push(served_row(core, view, key, c, *signals, m));
     }
+    if rows_lowered && considered >= pass_over.saturating_add(rows_wanted) {
+        why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
+    }
     let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
     let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
     let text = form.map(|form| render::rows_in_form(form, &served)).transpose()?;
@@ -227,25 +241,31 @@ fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
 /// rows than wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are
 /// passed over before they count, so they never fill the list (#10363); so are the claims the status gate keeps out,
 /// which go to `gated` with their reason.
-fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, CutWhy>) -> Vec<((RowKey, Row), f32)> {
-    let mut rounds = 0;
+/// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
+/// ceiling in `why`.
+fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, wants: &dyn Fn(&Row) -> bool, gated: &mut BTreeMap<RowKey, CutWhy>, (read, why): (Read, &mut Vec<Why>)) -> Vec<((RowKey, Row), f32)> {
+    let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
     loop {
         let found = core.memory().plain_search(view, &query);
         let full = query.limit != 0 && found.len() >= query.limit;
         let kept: Vec<((RowKey, Row), f32)> = found.into_iter().filter(|f| wants(&f.row)).filter(|f| passes_status_gate(&f.hit.row, &f.row, gated)).map(|f| ((f.hit.row, f.row), f.hit.score)).collect();
-        if !full || kept.len() >= wanted || rounds >= READ_DOUBLINGS_AT_MOST {
+        if !full || kept.len() >= wanted {
             return kept;
         }
-        query.limit = query.limit.saturating_mul(2);
-        rounds += 1;
+        if query.limit >= fold_cap {
+            why.push(Why::ReadCeiling { read, at_most: u32::try_from(query.limit).unwrap_or(u32::MAX) });
+            return kept;
+        }
+        query.limit = query.limit.saturating_mul(2).min(fold_cap);
     }
 }
 
 /// The rows of Memory's three content tables written inside the window on the learned clock, scored as the old read
 /// by time scores them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end
 /// (`proximity_weights`), ties by the distance from the window's middle, then by key; the best `limit` are kept.
-/// Every row inside the window is read: a read ordered by time, nearest first, is not a read of the core (G11).
-fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, CutWhy>) -> Vec<(RowKey, Row, f32)> {
+/// Each table is read up to `TIME_READ_ROWS_AT_MOST` rows in key order (a read ordered by time, nearest first, is
+/// not a read of the core: G11); a table that fills it names the ceiling in `why`.
+fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize, gated: &mut BTreeMap<RowKey, CutWhy>, why: &mut Vec<Why>) -> Vec<(RowKey, Row, f32)> {
     let filter = Filter { kinds: kinds.to_vec(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
     let now = now_ms / 1000;
     let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.map_or(now, |until| until / 1000));
@@ -254,7 +274,12 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
     let mut rows: BTreeMap<RowKey, Row> = BTreeMap::new();
     let mut scores = Vec::new();
     for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
-        for seen in core.memory().read_rows(view, &table, &filter, 0).into_iter().filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated)) {
+        let read = core.memory().read_rows(view, &table, &filter, TIME_READ_ROWS_AT_MOST);
+        let ceiling = Why::ReadCeiling { read: Read::Time, at_most: TIME_READ_ROWS_AT_MOST as u32 };
+        if read.len() >= TIME_READ_ROWS_AT_MOST && !why.contains(&ceiling) {
+            why.push(ceiling);
+        }
+        for seen in read.into_iter().filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated)) {
             let learned = seen.row.stamp.when.0 / 1000;
             scores.push(score_by_time(seen.key.clone(), RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring));
             rows.insert(seen.key, seen.row);

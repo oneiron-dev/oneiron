@@ -4,6 +4,8 @@
 mod ask;
 mod render;
 mod step;
+#[cfg(test)]
+mod stand_in_tests;
 
 use crate::declaration::{DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, EffortProfile};
