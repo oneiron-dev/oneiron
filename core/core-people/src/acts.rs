@@ -820,7 +820,7 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     };
     PERSON_LIFE.go(state_in(p, &x.person), by, PersonState::Out)?;
     if h.person_is_last_owner {
-        return refuse(words::LAST_OWNER, "the last Owner can never be removed");
+        return Err(Refusal::new(words::LAST_OWNER, format!("the vault would lose its last Owner; {}", crate::start::LOCK_OUT_WAY)));
     }
     let signer = act.body.signer;
     let allowed = match x.how {

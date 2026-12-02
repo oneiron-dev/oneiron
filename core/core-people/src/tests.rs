@@ -10,6 +10,7 @@ mod owner_put_out;
 mod proved_end;
 mod way_back;
 mod person_let_back_in;
+mod last_owner_guard;
 
 use crate::acts::*;
 use crate::invitation::{self, InvitationId, accept, invite, read_invitation, run_out, withdraw};
