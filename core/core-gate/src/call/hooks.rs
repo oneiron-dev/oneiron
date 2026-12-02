@@ -225,7 +225,10 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
         let end = match body_here(gate, &read, &hook.owner) {
             None => HookEnd::CouldNotStart { why: "the hook's body is not on this machine".into() },
             Some(body) => {
-                let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: Some(point.bytes.clone()) };
+                // MED 15 of the reading of c-gate-16: after a READ, a hook that may enqueue is handed no result. The
+                // answer was made under the reader's sights, and work keeps no sources: an erase would not follow it.
+                let may_carry = judged.verb.is_write() || !hook.decl.outcomes.contains(&core_pack_api::OutcomeKind::Enqueue);
+                let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: may_carry.then(|| point.bytes.clone()) };
                 match context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view_for(&read, judged, &hook.owner), &seen)) {
                     Ok(outcomes) => HookEnd::Returned(outcomes),
                     Err(refusal) => HookEnd::Failed { why: refusal.to_string() },
@@ -264,7 +267,9 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
 /// enqueue is not taken: `work::batch_of_hooks`); the core then runs the entry ONCE, as the
 /// pack's own act at the place of that act, under the pack's own Grant, held by Check-in as its class says.
 /// After a READ it is made the same way, in the read's commit (the packs' needs RANK-N1, CE1-N1): the read stays a
-/// read, its answer is the body's, and the work is the pack's own act later.
+/// read, its answer is the body's, and the work is the pack's own act later. A hook after a read that declares
+/// `OutcomeKind::Enqueue` is handed `result: None`: the read's answer never reaches the work's bytes, which keep no
+/// sources an erase could follow.
 /// It can NOT: name a verb that is not a kind of work of the hook's own pack; be enqueued before a verb; hand the
 /// entry anything but the bytes the hook gave (`WorkTry::bytes`); refuse the act it ran after (a call that is not
 /// taken is a note on that act).

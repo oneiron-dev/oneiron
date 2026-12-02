@@ -645,7 +645,9 @@ impl TestRun {
     }
 }
 
-/// What a hook reads at its point: the verb and its arguments; after the verb also the result.
+/// What a hook reads at its point: the verb and its arguments; after the verb also the result, EXCEPT after a read
+/// for a hook that declares `OutcomeKind::Enqueue`: it is handed `None`, so a read's answer never reaches the
+/// pack's own work, where an erase of a row the read served would not follow it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookPoint {
     pub verb: Name,

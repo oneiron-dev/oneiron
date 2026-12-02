@@ -138,3 +138,33 @@ fn a_hook_after_a_read_enqueues_its_own_packs_work_which_runs_once_as_its_own_ac
     ticks(&mut gate, 3_100);
     assert_eq!(marks(&gate).len(), 1, "the same read again makes no second piece");
 }
+
+/// [`TallyAfterReadBody`] whose hook puts what it was handed of the read's answer in the work's bytes.
+struct TallyCopiesTheReadBody;
+
+impl CompiledBody for TallyCopiesTheReadBody {
+    fn pin(&self) -> Pin {
+        tally_after_read().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        TallyBody.call(name, cx, view, input, core)
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(vec![HookOutcome::Enqueue { verb: COUNT, input: point.result.clone().unwrap_or_default() }])
+    }
+}
+
+/// MED 15 of the reading of c-gate-16: a hook after a READ that may enqueue is handed no result, so the read's
+/// answer, made under the READER's sights, never reaches the pack's work, where an erase of a row the read served
+/// would not follow it. The work is still made: the hook has the read's input and its own pack's view.
+#[test]
+fn a_hook_after_a_read_that_may_enqueue_is_handed_no_result() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed_with(&dir, tally_after_read(), Arc::new(TallyCopiesTheReadBody));
+    crate::g1::done(write(&mut gate, "first", "the first entry", 2_000));
+    let (read, _) = crate::g1::done(crate::g1::call(&mut gate, "read", READ.as_str(), &(), home(), at(2_050)));
+    assert!(holds(&read, b"the first entry"), "the caller is answered what the body read");
+    let queued = core_run::pack_work_queued(&gate.store.snapshot());
+    assert_eq!(queued.len(), 1, "the work is made");
+    assert!(!holds(queued[0].2.bytes(), b"the first entry"), "no byte of the read's answer is in the work");
+}
