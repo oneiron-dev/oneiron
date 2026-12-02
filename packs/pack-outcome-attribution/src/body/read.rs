@@ -136,7 +136,7 @@ pub(super) fn judgments(view: &dyn View, cx: &ActContext) -> Vec<Seen> {
 }
 
 /// The witnessed uses the act is shown, by run.
-fn uses_by_run(view: &dyn View) -> BTreeMap<Id, BTreeSet<Id>> {
+pub(super) fn uses_by_run(view: &dyn View) -> BTreeMap<Id, BTreeSet<Id>> {
     let mut uses: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
     for used in view.scan(&kinds::USE, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<UseRow>().ok()) {
         uses.entry(used.run).or_default().insert(used.skill);
@@ -146,7 +146,12 @@ fn uses_by_run(view: &dyn View) -> BTreeMap<Id, BTreeSet<Id>> {
 
 /// The versions a judged try used: a load names the run by the try's id, or by its task's.
 fn skills_of(uses: &BTreeMap<Id, BTreeSet<Id>>, judgment: &JudgmentRow) -> BTreeSet<Id> {
-    [judgment.run, judgment.task].iter().filter_map(|run| uses.get(run)).flatten().copied().collect()
+    skills_of_run(uses, judgment.run, judgment.task)
+}
+
+/// The versions the try `run` of `task` used, as the witnessed uses by run name them.
+pub(super) fn skills_of_run(uses: &BTreeMap<Id, BTreeSet<Id>>, run: Id, task: Id) -> BTreeSet<Id> {
+    [run, task].iter().filter_map(|run| uses.get(run)).flatten().copied().collect()
 }
 
 /// A judgment as the estimate folds it: a success is a win; a failure weighs the shares that charge `whom`.

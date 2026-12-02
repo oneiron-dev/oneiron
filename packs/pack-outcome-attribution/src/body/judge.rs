@@ -4,7 +4,7 @@
 //! and waits for a person's label, the ladder's last rung).
 
 use super::{AttributionBody, done, judgment_at, judgment_key, outcome_at, per_mille_shares, read_of_neighbour, row_in_form, setting_int, writer};
-use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, LabelArgsFirst, OutcomeState, PlacedRef, TaskOutcome, TaskRef, TaskResultRow, TaskSeenHead, UseRow, WithdrawArgs};
+use crate::forms::{Heard, JudgeArgs, Judged, JudgmentRow, LabelArgs, LabelArgsFirst, OutcomeState, PlacedRef, TaskOutcome, TaskRef, TaskResultRow, TaskSeenHead, WithdrawArgs};
 use crate::labels::{JudgedLane, OutcomeLabel, RoutingFacts, TryEnded};
 use crate::rule_tier::{RULE_TIER_PIN, rule_answers};
 use crate::split::{floor_from_per_mille, split_from_answers};
@@ -14,7 +14,8 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow};
-use std::collections::BTreeSet;
+use super::read::{skills_of_run, uses_by_run};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The judge's pin of a person's label.
 const LABEL_PIN: &str = "label";
@@ -25,6 +26,7 @@ impl AttributionBody {
     /// passed by and counted, so one bad row never stops the stretch.
     pub(super) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
+        let uses = uses_by_run(view);
         let mut batch = Batch::new();
         let mut seen = BTreeSet::new();
         let mut told = Heard::default();
@@ -34,8 +36,8 @@ impl AttributionBody {
                 HeardHow::Written | HeardHow::Changed => {
                     let fresh = seen.insert(change.key.clone()) && view.get(&judgment).is_none();
                     match view.get(&change.key).filter(|_| fresh) {
-                        Some(row) => match self.judgment_of(cx, view, core, &change.key, &row) {
-                            Ok(more) => {
+                        Some(row) => match self.judgment_of(cx, view, core, &uses, &change.key, &row) {
+                            Ok((more, _)) => {
                                 batch = batch.and(more);
                                 told.owed += 1;
                             }
@@ -69,8 +71,7 @@ impl AttributionBody {
         if let Ok((_, standing)) = judgment_at(view, cx, &key) {
             return done(&Judged { judgment: key, state: standing.state }, Batch::new());
         }
-        let batch = self.judgment_of(cx, view, core, &args.outcome, &row)?;
-        let state = if result.outcome == TaskOutcome::Done || rule_settles(view, &result) { OutcomeState::Judged } else { OutcomeState::Unclear };
+        let (batch, state) = self.judgment_of(cx, view, core, &uses_by_run(view), &args.outcome, &row)?;
         done(&Judged { judgment: key, state }, batch).map(|answer| answer.ending_in(receipt_of(state)))
     }
 
@@ -102,12 +103,21 @@ impl AttributionBody {
         done(&Judged { judgment: args.judgment, state }, batch).map(|answer| answer.ending_in(receipt_of(state)))
     }
 
-    /// One outcome's judgment as a batch, at the outcome row's place, written from the task's entity (Memory's row
-    /// the result goes with): another pack's plain row is no source (`memory.source_not_memory`).
-    fn judgment_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, outcome: &RowKey, row: &Row) -> Result<Batch, Refusal> {
+    /// One outcome's judgment as a batch and its state, at the outcome row's place, written from the task's entity
+    /// (Memory's row the result goes with): another pack's plain row is no source (`memory.source_not_memory`).
+    /// `uses` is the witnessed uses by run, read once per act.
+    fn judgment_of(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        uses: &BTreeMap<Id, BTreeSet<Id>>,
+        outcome: &RowKey,
+        row: &Row,
+    ) -> Result<(Batch, OutcomeState), Refusal> {
         let result: TaskResultRow = row_in_form(row)?;
         let run = result.attempt.unwrap_or(result.task);
-        let skills = skills_used(view, &result);
+        let skills = skills_of_run(uses, run, result.task);
         let floor = floor_from_per_mille(setting_int(cx, &keys::UNCLEAR_UNDER, declaration::UNCLEAR_UNDER));
         let (state, shares) = match result.outcome {
             // A try that succeeded attributes nothing: it is a win of what it rode (the estimate's work).
@@ -140,7 +150,8 @@ impl AttributionBody {
             labelled_by: None,
         };
         let draft = Draft::in_form(judgment_key(outcome), kinds::JUDGMENT, row.place, &body).map_err(|_| unencodable())?;
-        core.memory().put_table_row(view, self.kind(&kinds::JUDGMENT), &writer(cx, core), draft, &[source_of(&body.task)])
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::JUDGMENT), &writer(cx, core), draft, &[source_of(&body.task)])?;
+        Ok((batch, state))
     }
 }
 
@@ -170,16 +181,6 @@ fn facts_of(skills: &BTreeSet<Id>) -> RoutingFacts {
     RoutingFacts { ended: Some(TryEnded::Failed), has_skill: !skills.is_empty(), ..RoutingFacts::default() }
 }
 
-fn rule_settles(view: &dyn View, result: &TaskResultRow) -> bool {
-    rule_answers(&facts_of(&skills_used(view, result)), 1).is_some()
-}
-
-/// The versions a try used, as this pack's witnessed uses the act is shown name them: a load names the run by the
-/// try's id, or by its task's when the result names no try (a failure the task's owner wrote).
-pub(super) fn skills_used(view: &dyn View, result: &TaskResultRow) -> BTreeSet<Id> {
-    let runs: BTreeSet<Id> = result.attempt.into_iter().chain([result.task]).collect();
-    view.scan(&kinds::USE, &[]).into_iter().filter_map(|(_, row)| row.read_in_form::<UseRow>().ok()).filter(|used| runs.contains(&used.run)).map(|used| used.skill).collect()
-}
 
 /// The type of the task, when `task-types` is installed and placed it: `tasktype.of` at the call's place.
 fn type_of(core: &dyn CoreCalls, task: Id) -> Option<Id> {
