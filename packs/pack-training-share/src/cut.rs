@@ -1,10 +1,11 @@
 // PORTED FROM crates/oneiron-server/src/conversation_training/shipper/window.rs @ fc850abbb26
 //! The cut of a batch into requests: values in, values out. Ported from old
-//! `crates/oneiron-server/src/conversation_training/shipper/window.rs` (`Bounds::split`, `Bounds::slow`, `stricter`,
-//! `half`, and the packing of `plan`/`fit`). The multipart parts, the pages of facts and the cursor of a resumed
-//! upload went with the old transport (brief section 3, DROP); the intake's sizes are not carried (section 9): the
-//! bounds start open and only tighten after the intake refused a size. Nothing is capped or skipped: a piece that does
-//! not fit goes in the next request, and one that fits no request is sent alone, as there is none smaller.
+//! `crates/oneiron-server/src/conversation_training/shipper/window.rs` (`Bounds::split` with its four bounds,
+//! `stricter`, `half`, and the packing of `plan`/`fit`). Its `Bounds::slow`, which halved bounds on a timeout, is not
+//! carried: the brief learns bounds from a refusal for size only. The intake's sizes are not carried (section 9): the
+//! bounds start open and only tighten after the intake refused a size. NOT YET PORTED: the cut of one piece into
+//! resumable subwindows by `part_bytes` and `items_per_page` (old `window.rs` 237 to 332) and the head digest
+//! fallback (old `stream.rs` 262 to 318, FIX 7415 and 7468); until then a piece that fits no request is sent alone.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,10 @@ use serde::{Deserialize, Serialize};
 pub struct Bounds {
     /// The most bytes one request carries, counted as the bytes that will be sent.
     pub request_bytes: u64,
+    /// The most bytes one part of a request carries.
+    pub part_bytes: u64,
+    /// The most items one page of a piece carries.
+    pub items_per_page: u64,
     /// The most pieces one request carries.
     pub pieces_per_request: u64,
 }
@@ -21,13 +26,15 @@ pub struct Bounds {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SizeRefusal {
     pub max_request_bytes: Option<u64>,
+    pub max_part_bytes: Option<u64>,
+    pub max_items_per_page: Option<u64>,
     pub max_pieces_per_request: Option<u64>,
     pub dimension: Option<String>,
 }
 
 impl Bounds {
     /// Open: no bound is known until the intake refuses a size.
-    pub const OPEN: Bounds = Bounds { request_bytes: u64::MAX, pieces_per_request: u64::MAX };
+    pub const OPEN: Bounds = Bounds { request_bytes: u64::MAX, part_bytes: u64::MAX, items_per_page: u64::MAX, pieces_per_request: u64::MAX };
 
     /// Learns from a refusal for size: each bound it advertises is taken where it is stricter; when that tightens
     /// nothing, the dimension it names halves (the request bytes when it names none). Whether any bound tightened;
@@ -37,24 +44,25 @@ impl Bounds {
         if let Some(advertised) = refusal.max_request_bytes {
             self.request_bytes = stricter(self.request_bytes, advertised);
         }
+        if let Some(advertised) = refusal.max_part_bytes {
+            self.part_bytes = stricter(self.part_bytes, advertised);
+        }
+        if let Some(advertised) = refusal.max_items_per_page {
+            self.items_per_page = stricter(self.items_per_page, advertised);
+        }
         if let Some(advertised) = refusal.max_pieces_per_request {
             self.pieces_per_request = stricter(self.pieces_per_request, advertised);
         }
         if *self == before {
             let named = refusal.dimension.as_deref().map(|name| name.strip_prefix("max_").unwrap_or(name));
             let dimension = match named {
-                Some("pieces_per_request") | Some("pieces_per_batch") => &mut self.pieces_per_request,
+                Some("part_bytes") => &mut self.part_bytes,
+                Some("items_per_page") => &mut self.items_per_page,
+                Some("pieces_per_batch") => &mut self.pieces_per_request,
                 _ => &mut self.request_bytes,
             };
             *dimension = half(*dimension);
         }
-        *self != before
-    }
-
-    /// Learns from a request whose time ran out: the request bytes halve. Whether it tightened.
-    pub fn slow(&mut self) -> bool {
-        let before = *self;
-        self.request_bytes = half(self.request_bytes);
         *self != before
     }
 }

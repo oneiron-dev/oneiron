@@ -176,7 +176,7 @@ proptest! {
     /// keeps within the bound of bytes unless it holds one piece alone (there is none smaller).
     #[test]
     fn the_cut_puts_every_piece_once_in_order_within_the_bounds(sizes in prop::collection::vec(0u64..500, 0..40), base in 0u64..50, bytes in 1u64..1500, pieces in 1u64..8) {
-        let bounds = Bounds { request_bytes: bytes, pieces_per_request: pieces };
+        let bounds = Bounds { request_bytes: bytes, pieces_per_request: pieces, ..Bounds::OPEN };
         let requests = cut(&sizes, base, bounds);
         let flat: Vec<usize> = requests.iter().flatten().copied().collect();
         prop_assert_eq!(flat, (0..sizes.len()).collect::<Vec<_>>());
@@ -190,19 +190,22 @@ proptest! {
     /// A bound only tightens, never below 1; a refusal that advertises nothing stricter halves the dimension it
     /// names, the request bytes when it names none.
     #[test]
-    fn a_bound_only_tightens_after_a_refusal_for_size(start in 1u64..1_000_000, n in 1u64..64, advertised in prop::option::of(1u64..2_000_000), named in prop::option::of(prop_oneof![Just("max_pieces_per_batch".to_string()), Just("request_bytes".to_string()), Just("other".to_string())])) {
-        let mut bounds = Bounds { request_bytes: start, pieces_per_request: n };
+    fn a_bound_only_tightens_after_a_refusal_for_size(start in 1u64..1_000_000, n in 1u64..64, advertised in prop::option::of(1u64..2_000_000), named in prop::option::of(prop_oneof![Just("max_pieces_per_batch".to_string()), Just("max_part_bytes".to_string()), Just("max_items_per_page".to_string()), Just("request_bytes".to_string()), Just("other".to_string())])) {
+        // Old `window.rs` `split`: the four bounds advertised are taken where stricter; when nothing tightened, the
+        // dimension named halves (the request bytes when it names none it knows); never below 1.
+        let mut bounds = Bounds { request_bytes: start, part_bytes: start, items_per_page: n, pieces_per_request: n };
         let before = bounds;
-        let refusal = SizeRefusal { max_request_bytes: advertised, max_pieces_per_request: None, dimension: named.clone() };
+        let refusal = SizeRefusal { max_request_bytes: advertised, dimension: named.clone(), ..SizeRefusal::default() };
         let moved = bounds.split(&refusal);
-        prop_assert!(bounds.request_bytes <= before.request_bytes && bounds.pieces_per_request <= before.pieces_per_request);
-        prop_assert!(bounds.request_bytes >= 1 && bounds.pieces_per_request >= 1);
+        prop_assert!(bounds.request_bytes <= before.request_bytes && bounds.part_bytes <= before.part_bytes && bounds.items_per_page <= before.items_per_page && bounds.pieces_per_request <= before.pieces_per_request);
+        prop_assert!(bounds.request_bytes >= 1 && bounds.part_bytes >= 1 && bounds.items_per_page >= 1 && bounds.pieces_per_request >= 1);
         prop_assert_eq!(moved, bounds != before);
         if advertised.is_none_or(|a| a >= start) {
-            if named.as_deref() == Some("max_pieces_per_batch") {
-                prop_assert_eq!(bounds.pieces_per_request, (n / 2).max(1));
-            } else {
-                prop_assert_eq!(bounds.request_bytes, (start / 2).max(1));
+            match named.as_deref() {
+                Some("max_pieces_per_batch") => prop_assert_eq!(bounds.pieces_per_request, (n / 2).max(1)),
+                Some("max_part_bytes") => prop_assert_eq!(bounds.part_bytes, (start / 2).max(1)),
+                Some("max_items_per_page") => prop_assert_eq!(bounds.items_per_page, (n / 2).max(1)),
+                _ => prop_assert_eq!(bounds.request_bytes, (start / 2).max(1)),
             }
         }
     }
@@ -411,7 +414,7 @@ mod wire_shapes {
         let refused: ErrorAnswer = serde_json::from_str(r#"{"error":{"code":"split_required","bound":"request","dimension":"max_request_bytes","retry_after_secs":null,"bounds":{"max_request_bytes":1000,"max_part_bytes":900,"max_items_per_page":8,"max_pieces_per_batch":4}}}"#).unwrap();
         let mut bounds = Bounds::OPEN;
         assert!(bounds.split(&wire::size_refusal(&refused.error).unwrap()));
-        assert_eq!(bounds, Bounds { request_bytes: 1000, pieces_per_request: 4 }, "a 413's bounds are taken where stricter");
+        assert_eq!(bounds, Bounds { request_bytes: 1000, part_bytes: 900, items_per_page: 8, pieces_per_request: 4 }, "a 413's four bounds are taken where stricter");
         assert_eq!(wire::receipt_state(&PieceState::Unknown), Some((ReceiptState::Unknown, None)));
         assert_eq!(wire::receipt_state(&PieceState::Refused { reason: "r".into() }), Some((ReceiptState::Refused, Some("r".into()))));
     }

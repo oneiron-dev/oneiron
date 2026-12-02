@@ -255,6 +255,8 @@ pub fn receipt_row(batch: Id, receipt: &SignedReceipt, signed_by: &str) -> Optio
 pub fn size_refusal(body: &ErrorBody) -> Option<SizeRefusal> {
     (body.code == ERROR_SPLIT_REQUIRED).then(|| SizeRefusal {
         max_request_bytes: body.bounds.as_ref().map(|b| b.max_request_bytes),
+        max_part_bytes: body.bounds.as_ref().map(|b| b.max_part_bytes),
+        max_items_per_page: body.bounds.as_ref().map(|b| b.max_items_per_page),
         max_pieces_per_request: body.bounds.as_ref().map(|b| b.max_pieces_per_batch),
         dimension: body.dimension.clone(),
     })
