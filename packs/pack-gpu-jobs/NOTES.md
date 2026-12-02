@@ -1,6 +1,11 @@
-# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and a short fourth run)
+# pack-gpu-jobs: notes (the fan-out, Wed 2 and Thu 3 Dec 2026; the first build, three mend runs and two short runs)
 
-Three numbers, measured at the end of the fourth run on the builders' machine (load 25 to 70): `cargo check -p
+Three numbers, measured at the end of the fifth run on the builders' machine (load 18): `cargo check -p
+pack-gpu-jobs` after a warm one-line edit **0.8 s** | `cargo test -p pack-gpu-jobs` **2.0 s** by
+`tools/test_change.py` (61 unit tests and ONE binary of 49 doors through the base host; the doors alone 1.8 s) |
+**6,723** lines of Rust, 2,697 of them tests (the budget tool's count).
+
+The numbers before it: three numbers, measured at the end of the fourth run on the builders' machine (load 25 to 70): `cargo check -p
 pack-gpu-jobs` after a warm one-line edit **1.9 s** | `cargo test -p pack-gpu-jobs` **2.9 s** by
 `tools/test_change.py` (60 unit tests and ONE binary of 44 doors through the base host; the doors alone 2.7 s) |
 **6,491** lines of Rust, 2,545 of them tests (the budget tool's count).
@@ -20,6 +25,62 @@ of the pack's own body, and then against the real bodies as those branches stood
 
 No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
 this pack met is one its brief lists by its id (below).
+
+## The fifth run (Thu 3 Dec 2026): a doubted create, the caller's key, one output by its name
+
+Where this section and the four below differ, this one holds. A short run on the pack as landed: one line of the
+second reading of the fourth run, and two forms a caller asked for. Old lines these stand for: none (the old engine
+rented no box through a journal, and had no caller's key).
+
+**A create that is not confirmed is a doubt, never "not sent".** The reading was right (checked in the code:
+`UpTold` had one bool, the placing loop wrote `Some(false)` as gone, and so did the let-go). The core tells a
+create in three ways: sent, failed, and not confirmed (it may have happened). A filler that followed the page told
+the third as `sent: false`, and the box was written gone with no look-up and no request to take it down: a box that
+may stand billed to its end. The mend, at the root (the port's form could not say the third):
+- `UpTold` ends with `not_confirmed: bool`, left out of the bytes when false. `sent: true` is as before.
+  `sent: false` alone is the filler's word that no box was or will be made: gone, nothing asked.
+  `sent: false, not_confirmed: true` writes the box's state `CreateNotKnown` (a new last state) and leaves the word
+  on the row out: a doubt is no word.
+- For such a box the placing loop asks its provider's look-up at each pass with `up_told` left out, so that the
+  filler answers on what the provider shows and never "gone" by silence. A box the provider shows is written up and
+  its create is read as sent; a let-go that is owed goes out in the pass after, once. Every other answer changes
+  nothing: the box stays for the Owner's `gpu.box.write_off` after the wait, as a create never told.
+- A byte in the field's place that does not read is read as a doubt (the side on which a box is looked for).
+- The look-up runs in the placing loop, which looks every box up (its cadence `gpu.loop.place_every` has the same
+  default as the serving loop's); the serving loop names no operation of `gpu.rent`.
+
+The same fault elsewhere: looked for wherever a word of three kinds is read as two. Two twins, both mended: the
+rule "a box stands for this attempt" of `gpu.box.rent` did not know the new state (a second box beside a box that
+may stand), and a definite word that comes after a doubt met a state the late-word branch did not turn back into
+"asked". No twin on the scope's side: a launch whose answer is not known stays `Asked`, then `Unconfirmed`.
+
+**By the caller's key, placing nothing.** A caller that had to learn whether its order stands, or cancel a run whose
+placing was interrupted, could only place again: a cancel that starts work. `gpu.order.by_key` (a read, in the
+member's preset) answers the order that stands under the key, as the read by id answers it, or nothing.
+`gpu.order.cancel` takes the key in a last optional field: the order under the key is cancelled exactly as by its
+id, and when none stands the call is refused with `gpu.no_order_under_key` and nothing is written. The id is one
+function for the three verbs (the place of the call, the one the act is for, the key; the key's ceiling is checked
+there). The pack keeps no row of a key with no order: a later place under the same key is a new order.
+
+**One output by its name.** `gpu.output.read` with a name scanned and answered the order's whole manifest at every
+stretch. It now reads that output's row by its key and answers its row alone beside the stretch. A stretch past the
+end is the core's refusal (`gate.range_past_the_end`): one place for the rule, none written here.
+
+Six tests. Four doors were run red with the three mends taken out and green with them; the fifth is red by itself
+before (the verb did not exist):
+`money::a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_box_makes_it_up_and_an_owed_let_go_goes_out_once`,
+`money::a_create_told_not_confirmed_whose_provider_shows_no_box_stays_for_the_owners_write_off_after_the_wait`,
+`money::a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standing_order_ends_it_as_a_cancel_by_id`
+(no order row, nothing held on the line; the id in the unread field names another order, which stays open),
+`gate::by_the_callers_key_the_standing_order_is_read_and_another_member_with_the_same_key_reads_nothing`,
+`gate::the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end`;
+and the unit test of the bytes,
+`tests::a_create_not_confirmed_and_a_cancels_key_stand_at_the_end_of_their_forms_and_are_left_out_of_the_bytes_when_absent`.
+The door of a look-up proves that it was asked by what the box becomes; the stand-in's look-up is a read and keeps
+no count, so the bytes of that request (the word left out) are read in the code, not asserted.
+
+Not done in this run: `src/forms.rs` is 874 lines, above the 800 a file should keep (the reading's last line, not
+handed to this run): the forms of the port `gpu.rent` want a file of their own.
 
 ## The fourth run (Thu 3 Dec 2026): the word on a box's create
 
@@ -330,7 +391,7 @@ the sentence is NOT PASSED with the need's id, and the door proves what the last
 | 5 | a member of another project reads no order outside the call's place; a guest reads an order and can place none | PASSED | `gate::a_member_of_another_project_reads_no_order_outside_the_calls_place`, `gate::a_guest_reads_an_order_and_can_place_none`  |
 | 6 | an erase of an order removes its rows of `gpu.open`, `gpu.cancel`, `gpu.order_state`, `gpu.placement`, `gpu.attempt` and `gpu.output` | PASSED | `gate::an_erase_of_an_order_removes_its_rows_of_open_cancel_state_placement_attempt_and_output` : with the pack switched off; each kind is asserted to be there before the erase; a scan of every stored row |
 | 7 | money leaving: a cash line at zero rents nothing and no intent exists; with `gpu.rent.accounts` empty no account is used; after the cap is raised the hold is committed before the intent and stays held while the create's outcome is not known; a provider that cannot end a box itself is not asked | NOT PASSED: G21 (gpu-6) and G103 (gpu-7): the Gate settles the hold in the act's own commit, so "stays held while the outcome is not known" cannot hold | `money::with_the_rent_accounts_empty_no_account_is_used_and_the_line_counts_nothing`, `money::a_provider_that_cannot_end_a_box_by_itself_is_not_asked_for_one`, `money::a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount_is_counted_and_one_box_is_asked_with_an_end`, `money::the_frame_of_a_rent_carries_the_providers_quote_and_a_frame_that_carries_more_is_refused_and_spends_nothing` : a real line of the vault; the hold is given back on each refusal; the amount held and spent is the provider's quote |
-| 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` : "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down; `money::a_box_past_the_end_it_was_asked_with_is_let_go_by_the_placing_loop_with_one_request_and_a_box_in_use_is_not` : the loop lets a box go by the same rule; `money::a_let_go_that_comes_before_the_word_on_the_create_is_owed_and_nothing_is_sent_and_the_word_sent_releases_it_with_one_down`, `money::the_word_not_sent_ends_the_box_and_no_request_to_take_it_down_is_sent`, `money::a_second_word_for_a_box_already_told_changes_nothing`, `money::a_box_whose_create_is_never_told_is_written_off_by_the_owner_only_after_the_wait_and_a_late_word_sent_still_takes_it_down` : no box is let go at its provider before the word on its create; told not sent, nothing is asked; a word that never comes is said in the state and ended by the Owner's write-off alone |
+| 8 | data with no copy: a box is not let go before its outputs are held by another machine or the kept time has passed | NOT PASSED: the context names no machine (a body cannot tell which machine holds a row's bytes) | `money::a_box_is_let_go_once_the_outputs_of_its_attempt_are_held_in_the_vault`, `money::a_box_whose_output_did_not_come_home_is_kept_until_the_kept_time_has_passed` : "held" is read as held in the vault on the machine that asks; while neither holds, the provider is not asked to take the box down; `money::a_box_past_the_end_it_was_asked_with_is_let_go_by_the_placing_loop_with_one_request_and_a_box_in_use_is_not` : the loop lets a box go by the same rule; `money::a_let_go_that_comes_before_the_word_on_the_create_is_owed_and_nothing_is_sent_and_the_word_sent_releases_it_with_one_down`, `money::the_word_not_sent_ends_the_box_and_no_request_to_take_it_down_is_sent`, `money::a_second_word_for_a_box_already_told_changes_nothing`, `money::a_box_whose_create_is_never_told_is_written_off_by_the_owner_only_after_the_wait_and_a_late_word_sent_still_takes_it_down` : no box is let go at its provider before the word on its create; told not sent, nothing is asked; a word that never comes is said in the state and ended by the Owner's write-off alone; `money::a_create_told_not_confirmed_is_not_written_gone_and_a_look_up_that_finds_the_box_makes_it_up_and_an_owed_let_go_goes_out_once`, `money::a_create_told_not_confirmed_whose_provider_shows_no_box_stays_for_the_owners_write_off_after_the_wait` : a create told not confirmed is looked up, never written gone |
 | 9 | a secret leaving: a launch's ask has no field for a secret; a machine whose `gpu.machine.execution` is `off` launches nothing, and a member's change of that key is refused | NOT PASSED for one machine: G210 (gpu-15), the door sets the key at the vault; G1 (gpu-19) | `tests::the_ask_of_a_launch_names_every_field_and_none_is_a_secret_which_this_test_proves_by_compiling`; `gate::a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_that_key_is_refused`: the reason names the Setting; a member who may set the vault's Settings has her change of a normal key admitted and her change of this key refused for its risky mark |
 
 Eight more doors, of rules the brief and the old tests keep, all passing: `gate::a_cancel_of_an_order_whose_attempt_runs_waits_for_that_attempts_end_and_the_attempt_is_stopped_at_the_scope`,
@@ -342,7 +403,10 @@ Eight more doors, of rules the brief and the old tests keep, all passing: `gate:
 `money::a_box_that_was_asked_for_is_written_up_when_the_provider_says_so_and_lost_when_the_provider_takes_it_away`,
 `gate::a_drained_machine_starts_nothing_a_stale_offer_costs_an_attempt_of_zero_seconds_and_the_owners_clear_lets_the_order_run`
 (the brief's kept rule "a stale fact costs an attempt of zero seconds, not a wrong start", and the drain's clear)
-.
+. Three more of the fifth run, for the callers of the pack:
+`gate::by_the_callers_key_the_standing_order_is_read_and_another_member_with_the_same_key_reads_nothing`,
+`money::a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standing_order_ends_it_as_a_cancel_by_id`,
+`gate::the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_stretch_past_its_end`.
 
 The four every pack owes: installed and used with no step by hand (door 1); close, reopen and tick with the same
 result once (door 3); a second reader who must not see does not see, tried in another place with the power and in
@@ -454,7 +518,7 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 
 ## The names other packs lean on
 
-`gpu.order.place`, `gpu.order.cancel`, `gpu.order.read` with their forms; the kinds `gpu.order`, `gpu.order_state`,
+`gpu.order.place`, `gpu.order.cancel`, `gpu.order.read`, `gpu.order.by_key`, `gpu.output.read` with their forms; the kinds `gpu.order`, `gpu.order_state`,
 `gpu.attempt`, `gpu.offer`, `gpu.output`; the ports `gpu.scope`, `gpu.rent`, `gpu.decide` with the forms of every
 operation; the seven risky keys. All are in `src/lib.rs` and `src/forms.rs`, and written out field by field in the
 names page of this build.
