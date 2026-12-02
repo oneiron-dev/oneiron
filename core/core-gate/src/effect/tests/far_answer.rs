@@ -5,7 +5,7 @@ use super::*;
 use core_pack_api::FarAnswer;
 
 fn answered(status: u16) -> SendOutcome {
-    SendOutcome::Sent { answer: FarAnswer { status, body: b"the far side's words".to_vec() }.encode() }
+    SendOutcome::Sent { answer: FarAnswer { status, body: b"the far side's words".to_vec(), ..Default::default() }.encode() }
 }
 
 /// The promise: an effect is recorded as sent only when the far side took it. A status of the 2xx class is sent,
@@ -62,7 +62,7 @@ fn mail_3_the_query_and_the_requests_own_headers_reach_the_port() {
 /// answer kept with the outcome of an effect still reads as that form, with its status, and no row holds the login.
 #[test]
 fn mail_3_a_framed_answer_that_says_the_login_back_is_stripped_in_its_body_and_still_reads() {
-    let said_back = FarAnswer { status: 200, body: [b"you sent Bearer ".as_slice(), FAKE_KEY.as_bytes(), b" and it was taken"].concat() }.encode();
+    let said_back = FarAnswer { status: 200, body: [b"you sent Bearer ".as_slice(), FAKE_KEY.as_bytes(), b" and it was taken"].concat(), ..Default::default() }.encode();
     let script = Script::new().on_send(vec![SendOutcome::Sent { answer: said_back }]);
     let mut g = gate(&script);
     // Card T12: the answer stays on the intent after the outcome only with "keep what was sent" on.
@@ -85,7 +85,7 @@ fn mail_3_a_framed_answer_that_says_the_login_back_is_stripped_in_its_body_and_s
 /// contract's form, and no row holds the login.
 #[test]
 fn mail_3_a_look_up_is_handed_the_request_with_the_login_placed_and_its_framed_answer_is_stripped_in_its_body() {
-    let said_back = FarAnswer { status: 200, body: [b"found, sent with Bearer ".as_slice(), FAKE_KEY.as_bytes(), b" earlier"].concat() }.encode();
+    let said_back = FarAnswer { status: 200, body: [b"found, sent with Bearer ".as_slice(), FAKE_KEY.as_bytes(), b" earlier"].concat(), ..Default::default() }.encode();
     let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::Sent { answer: said_back }]);
     let mut g = gate(&script);
     // Card T12: the answer stays on the intent after the outcome only with "keep what was sent" on.

@@ -1,0 +1,24 @@
+# Requests to the core from the model routing pack
+
+`id | the signature or behaviour you need | why, in ten words | which sentence it blocks`
+
+MR-1 | `ActContext` names the machine the act runs on (an `Id`) | cooldown and here rows are one a machine | sentence 2 (the report of every machine), and the design's choice 9
+MR-2 | a pack's own job can leave a notice for the Owner (a row he is shown, or a core verb to call) | `model.retire.notify` computes notices and can tell nobody | the brief's job "tells owners at the notice days" (no sentence of the gate)
+MR-3 | the core's port `memory.index.embedder` declares an operation a pack's verb can fill (`.filling`) | the pack cannot fill the embedder port as declared | none of the gate; the brief's "ports filled"
+MR-4 | a place for a pack's rows that contains every world (the vault's level above the worlds) | a catalogue put once should serve every world | none of the gate; today a catalogue is put in each world
+MR-5 | a body can wait on a nested act that itself waits on a held act (a wait two deep): today `gate.nested_act_held` | the walk waits on an attempt that waits on its held filler | none of the nine; any call whose filler's entry is held for an ask
+MR-6 | an inner act whose answer is not kept hands its answer once to the act that waited on it, after the hold is decided: today `DoneNotAtHand` | a held filler's answer is lost and its request was sent | none of the nine; sentence 8's "no kept answer" together with a held filler
+MR-7 | `PortAnswer::Refused` says whether the filler's entry BEGAN (refused at the door, or by or after its body) | a word alone cannot prove that nothing left | sentence 6: "nothing is sent again" rests on a list of the Gate's words today
+
+Known by their ids and not filed again (the second mend run): G35 (a route the Gate attests: sentence 3, and the hosted
+"own server" of sentence 7), G114's rest (a receipt that names the offer served and the one passed over: sentence 1),
+G115 (a kept answer bound to the rows a call was served from: sentence 8), G213 (a verb only its own pack calls: the
+mark of a probe that is out across acts), MW-1 (a paid request sent and answered inside its act: sentences 5, 6, 9).
+Built by the core since and in use: the word a done act's receipt ends in (`Answer::ending_in`, landing 7). Nothing
+else of the core's landings 7 and 11 was waited for by a line of this file: MR-1 to MR-6 stand as written.
+The third mend run: BUILT by the core and in use: a held fill bound to its row (`BoundEnvelope::of_row`, landing 11,
+the packs' need CHAN-R5): every fill of this pack is bound. MR-5 is narrower now: a walk no longer answers
+`gate.nested_act_held` (its attempt does not wait and ends its held fill); the need stands for a walk that WAITS on a
+filler that asks. G35 now also blocks the whole re-ask half of sentence 7 (no offer is "on this machine" for it).
+Nothing of this file waited for `goes_with`, a heard plain row, the writer's class or Memory's claim moves: this
+pack's rows are about no person and it calls no move of Memory's.

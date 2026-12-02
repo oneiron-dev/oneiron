@@ -19,6 +19,7 @@ proofs-outside-service = { workspace = true }
 core-checkin = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
+core-line = { workspace = true }
 core-machine = { workspace = true }
 core-pack = { workspace = true }
 core-pack-api = { workspace = true }

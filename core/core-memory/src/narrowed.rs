@@ -176,8 +176,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
             if !shown(view, &key, &row) {
                 return None;
             }
-            let id = Id::from_stored(k.get(33..)?)?;
-            Some((ClaimId(id), row.body::<ClaimBody>()?))
+            Some((core_rows::memory::claim_of_key(&key)?.1, row.body::<ClaimBody>()?))
         })
         .collect()
 }
@@ -246,6 +245,19 @@ impl ScopedMemory<'_> {
             scoped::read_row(view, &self.reader, key).is_some()
         }
     }
+
+    /// True when this door's reader is shown the row at `key` over the body's view AND over the whole view `side`
+    /// (the view is the body's to hand in). A row of a pack's plain table is judged with no kind in hand, since
+    /// this door holds no register: by the strictest rule a kind declares, its own place and moment at the band of
+    /// a plain row and every source of its lineage. The Gate's door judges such a row by its kind's own rule.
+    fn gives(&self, view: &dyn View, side: &dyn View, key: &RowKey) -> bool {
+        if is_content_table(&key.table) {
+            return self.shows(view, key) && self.shows(side, key);
+        }
+        let plain = |row: &Row| crate::shapes::is_taken_by_key(&key.table) && view.get(key).as_ref() == Some(row);
+        let admitted = |row: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::admits(scope, row, level::UNSTAMPED, &crate::lineage::lineage_held(side, key)));
+        side.get(key).is_some_and(|row| plain(&row) && admitted(&row))
+    }
 }
 
 /// True when the narrowed view gives the row at `key` and it is shown. An edit of a document is asked only by a
@@ -297,6 +309,33 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
         crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from)
     }
+    fn accept_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, subject: crate::EntityId, id: crate::ClaimId) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::body_moves::accept_claim_shown(view, &|key| self.shows(view, key), kind, cx, subject, id)
+    }
+    fn withdraw_claim(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::body_moves::withdraw_claim_shown(view, &|key| self.shows(view, key), cx, key)
+    }
+    /// For a row of the ONE pack this door was made for (its kind's name sits under the pack's), by the side rows
+    /// the door was handed; `None` from a door that was handed none.
+    fn sources_seen(&self, view: &dyn View, row: &RowKey) -> Option<core_rows::memory::SourcesSeen> {
+        let (side, pack) = self.side.as_ref()?;
+        side.0.get(row).filter(|stands| stands.kind.is_under(pack))?;
+        crate::body_moves::sources_seen(*side, &|key| self.shows(view, key) && self.shows(side.0, key), opened(&self.reader), row)
+    }
+    /// By the side rows the door was handed; `None` from a door that was handed none.
+    fn sources_of(&self, view: &dyn View, row: &RowKey) -> Option<core_rows::memory::SourcesOf> {
+        let (side, _) = self.side.as_ref()?;
+        crate::body_moves::sources_of(*side, &|key| self.gives(view, side.0, key), row)
+    }
+    /// Of the ONE pack this door was made for (a kind whose name sits under the pack's); empty from a door that
+    /// was handed no side rows.
+    fn rows_written_from(&self, view: &dyn View, source: &RowKey) -> Vec<RowKey> {
+        let Some((side, pack)) = self.side.as_ref() else { return Vec::new() };
+        crate::body_moves::rows_written_from(*side, &|key| self.gives(view, side.0, key), &|kind| kind.is_under(pack), source)
+    }
+    fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
+        opened(&self.reader).and_then(|scope| crate::read::read_document(view, scope, entity))
+    }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
     }
@@ -335,6 +374,11 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     /// Refused: this door trusts the body's view, which gives no side row of a plain row.
     fn put_table_row(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: core_rows::store::Draft, _: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         Err(side_rows_not_handed())
+    }
+    /// The document as the trusted view gives it: a view that withholds an edit must withhold them all (the
+    /// Gate's does), or a withheld document reads here as a shorter one.
+    fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
+        read_document(view, entity)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)

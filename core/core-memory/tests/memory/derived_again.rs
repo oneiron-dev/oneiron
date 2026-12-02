@@ -60,8 +60,10 @@ fn a_row_derived_again_after_its_source_was_rewritten_is_read_by_the_readers_of_
 }
 
 /// Where ONE write reads one source in two states (the note as it stands, and an older summary whose words came from
-/// the note as it stood), the row is read by no one, as before: one reading cannot stand for both. It is no longer
-/// lost for good: written again from a summary that was itself written again, it is read by the note's readers.
+/// the note as it stood), the row is read by no one: one reading cannot stand for both. An unknown reading stays
+/// unknown until the row is written again from one known state (the lead's ruling): once the summary is written
+/// again, so that both sources carry the note as it stands, the row written again at its own key is read by the
+/// note's readers.
 #[test]
 fn a_row_made_from_a_source_in_two_states_is_closed_and_opens_when_written_again_from_one_state() {
     let mut v = Vault::new();
@@ -75,6 +77,62 @@ fn a_row_made_from_a_source_in_two_states_is_closed_and_opens_when_written_again
 
     put(&mut v, 50, summary(&n));
     put_card(&mut v, 60, &card, &[n.clone(), d.clone()]);
-    assert!(card_shown_to(&v, &card, &reader(level::SENSITIVE)), "written again from one state of the note, it is read by the note's readers");
-    assert!(!card_shown_to(&v, &card, &reader(level::PRIVATE)));
+    assert!(card_shown_to(&v, &card, &reader(level::SENSITIVE)), "written again from one state of the note, at its own key, it is read by the note's readers");
+    assert!(!card_shown_to(&v, &card, &reader(level::PRIVATE)), "and by no one below the note's band");
+}
+
+/// The promise "a floor only grows", for a row written again (the second reading of 2 Dec 2026, MED 2): the band of
+/// a source is lowered between two writes of a row made from it, and the row written again, once and twice, stays
+/// closed to the reader the older reading refused. A source whose band was RAISED closes the row to the reader the
+/// later reading refuses.
+#[test]
+fn a_row_written_again_after_its_sources_band_was_lowered_does_not_open_to_a_reader_the_older_reading_refused() {
+    let at_band = |band: u8, document: &str| NewEntity { level: band, ..note(document) };
+    let (sees_restricted, sees_sensitive) = (reader(level::RESTRICTED), reader(level::SENSITIVE));
+    let card = RowKey::new(card_kind().table, &b"card-of-the-note"[..]);
+
+    let mut v = Vault::new();
+    let n = put(&mut v, 10, at_band(level::RESTRICTED, "the heron stands"));
+    put_card(&mut v, 20, &card, &[n.clone()]);
+    assert!(card_shown_to(&v, &card, &sees_restricted) && !card_shown_to(&v, &card, &sees_sensitive));
+    // The note is saved again at a lower band; the card is written again from it, and once more.
+    put(&mut v, 30, at_band(level::SENSITIVE, "the heron flew"));
+    assert!(read_row(&v.view(), &sees_sensitive, &n).is_some(), "the note itself is now read at the lower band");
+    for at in [40, 50] {
+        put_card(&mut v, at, &card, &[n.clone()]);
+        assert!(!card_shown_to(&v, &card, &sees_sensitive), "the card written again at {at} is not opened by its writer's word");
+        assert!(card_shown_to(&v, &card, &sees_restricted), "and is still read where the older reading admitted");
+    }
+    let SourceMark::Seen { written, level, .. } = lineage_of(&v.view(), &card).expect("the lineage").sources[&n] else { panic!("the note was read") };
+    assert_eq!((written, level), (Moment(30), level::RESTRICTED), "the later moment at the higher of the two bands");
+
+    // Raised: the later, stricter reading stands.
+    let mut v = Vault::new();
+    let n = put(&mut v, 10, at_band(level::SENSITIVE, "the heron stands"));
+    put_card(&mut v, 20, &card, &[n.clone()]);
+    assert!(card_shown_to(&v, &card, &sees_sensitive));
+    put(&mut v, 30, at_band(level::RESTRICTED, "the heron is counted"));
+    put_card(&mut v, 40, &card, &[n.clone()]);
+    assert!(!card_shown_to(&v, &card, &sees_sensitive) && card_shown_to(&v, &card, &sees_restricted), "a raised band closes the card written again to the reader it now refuses");
+}
+
+/// Need SQ-N6 of the pack saved-query, with the moments fixed: a row of a kind read by its sources' readers is
+/// written, its source (an Entity) is put again with new fields, and the row is written again and a third time.
+/// The row stays shown to the readers of its source, whether the source was put again at a LATER moment or at the
+/// very moment of its first write: no judgement reads whether two stamps are equal.
+#[test]
+fn a_row_over_an_entity_put_again_stays_shown_whatever_the_moments_of_the_two_puts() {
+    for put_again_at in [10, 30] {
+        let mut v = Vault::new();
+        let n = put(&mut v, 10, note("the heron stands"));
+        let card = RowKey::new(card_kind().table, &b"card-of-the-note"[..]);
+        put_card(&mut v, 20, &card, &[n.clone()]);
+        let mut again = note("the heron stands");
+        again.fields.insert("state".into(), "changed".into());
+        put(&mut v, put_again_at, again);
+        for at in [40, 50] {
+            put_card(&mut v, at, &card, &[n.clone()]);
+            assert!(card_shown_to(&v, &card, &reader(level::SENSITIVE)), "after the write at {at} the card is shown to the note's readers (the note put again at {put_again_at})");
+        }
+    }
 }
