@@ -2974,6 +2974,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-context-folding"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-context-board",
+ "pack-model-routing",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-correction-record"
 version = "0.0.1"
 dependencies = [
@@ -3330,6 +3348,28 @@ dependencies = [
  "core-vault",
  "pack-notes",
  "proofs-host",
+]
+
+[[package]]
+name = "pack-outcome-attribution"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-critic-review",
+ "pack-skills",
+ "pack-task-types",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
