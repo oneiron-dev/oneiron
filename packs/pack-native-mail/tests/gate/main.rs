@@ -112,4 +112,33 @@ fn sentence_6_the_pack_keeps_no_row() {
     vault.ticks_and_refusals(4);
     let own = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count();
     assert_eq!(own, 0);
+    // The address the provision named is in no table of this pack (an erase of the address leaves nothing here).
+    assert!(vault.tables_holding(ADDRESS.as_bytes()).iter().all(|table| !table.starts_with("nativemail.")));
+}
+
+/// Owed by every pack (the guide, part 6): a second reader who must not see does not see. A member let in at the
+/// vault's place holds no power over the filler's entries, nor over the call of the port: the mailbox stays unseen.
+#[test]
+fn sentence_6_a_member_with_no_power_learns_of_no_mailbox_through_the_filler() {
+    let mut vault = vault_reaching(None);
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let mia = vault.let_in("Mia", Some(home()));
+    let prove = ProveRequest { key: id("request-1"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: ADDRESS.into() };
+    let direct = vault.call_as(&mia.key, pack_native_mail::entries::PROVE, &prove, home());
+    assert!(matches!(direct, core_gate::types::CallAnswer::Refused { .. }), "a member called the entry: {direct:?}");
+    let asked: Ask = (port::PROVE, postcard::to_allocvec(&prove).expect("a form"));
+    let through = vault.call_as(&mia.key, ASK, &asked, home());
+    assert!(matches!(through, core_gate::types::CallAnswer::Refused { .. }), "a member reached the port: {through:?}");
+}
+
+/// Owed by every pack: close, reopen and tick give the same result, once.
+#[test]
+fn close_reopen_and_tick_give_the_same_description_once() {
+    let mut vault = vault_reaching(None);
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let before: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
+    vault.reopen();
+    vault.ticks_and_refusals(4);
+    let after: Described = answer_of(ask(&mut vault, port::DESCRIBE, &()));
+    assert_eq!((before.shapes.clone(), after), (vec![AddressShape::OwnAddress], before));
 }
