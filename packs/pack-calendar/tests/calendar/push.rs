@@ -7,7 +7,7 @@ use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_gate::{Receipt, ReceiptEnd};
-use pack_calendar::forms::{AccountArgs, AccountSeen, EventPut, EventPutOutput, PushArgs, PushOutput, PushRef, PushRow, PushState, ReviewList, ReviewRef};
+use pack_calendar::forms::{AccountArgs, AccountSeen, EventPut, EventPutOutput, EventRef, StatusSaid, PushArgs, PushOutput, PushRef, PushRow, PushState, ReviewList, ReviewRef};
 use pack_calendar::{declaration, body, kinds, verbs, words};
 use proofs_host::{Build, Vault, refused};
 
@@ -337,4 +337,36 @@ fn a_members_push_held_for_the_owners_yes_and_approved_after_the_event_changed_s
     let far = vault.tables_holding(b"moved to the large room");
     vault.reopen();
     assert!(far.iter().any(|table| table.starts_with("caldavstandin.")), "the approved version is what the service holds: {far:?}");
+}
+
+/// The echo's evidence outlives a conflict (the old pull request 10364; old `crates/oneiron/src/calendar/
+/// connectors/outbound.rs`, the replay's proof). The pack pushes the event as cancelled; another writer's text
+/// stands under the UID when the look-up reads, so the push ends as a conflict; the person takes the event up
+/// again here. Then a LATE COPY of that exact cancelled write shows at the service. It is the pack's own text and
+/// no word of an organiser: the pull writes nothing for it, and the event is not cancelled.
+#[test]
+fn after_a_sequence_conflict_the_late_copy_of_the_packs_own_cancelled_write_is_known_as_its_own_and_cancels_nothing() {
+    use crate::wire_filler::{FAR, Far, SET};
+    let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
+    admit(&mut vault, account);
+    let _: EventPutOutput = owner(&mut vault, verbs::EVENT_CANCEL, &EventRef { event });
+    pushed(&mut vault, event, account);
+    let ours: Far = stored(&mut vault).into_iter().find(|(key, _)| key.table == FAR).and_then(|(_, row)| row.read()).expect("the far calendar holds the write");
+    assert!(ours.resources.len() == 1 && String::from_utf8_lossy(&ours.resources[0].2).contains("STATUS:CANCELLED\r\n"), "the pack's own write says the event is cancelled");
+    // The sequence conflict: another writer's text stands under the UID when the look-up reads.
+    far_holds(&mut vault, false, &[PLANNED_UID]);
+    let looked: PushOutput = owner(&mut vault, verbs::PUSH_SETTLE, &PushRef { event, account });
+    assert_eq!(looked.state, PushState::Differs);
+    // The person takes the event up again here: it is confirmed.
+    let _: EventPutOutput = put(&mut vault, &planned());
+    assert_eq!(read(&mut vault, event).status, StatusSaid::Confirmed);
+    // The late copy of that exact cancelled write.
+    let _: Far = owner(&mut vault, SET, &ours);
+    let before: Vec<_> = stored_content(&mut vault).into_iter().filter(|(key, _, _)| key.table != kinds::ACCOUNT).collect();
+    let late = pull(&mut vault, account);
+    assert_eq!((late.listed, late.import.unchanged, late.import.proposed, late.import.updated, late.import.landed), (1, 1, 0, 0, 0), "the late copy is the pack's own text: {late:?}");
+    let after: Vec<_> = stored_content(&mut vault).into_iter().filter(|(key, _, _)| key.table != kinds::ACCOUNT).collect();
+    assert_eq!(after, before, "the late copy wrote no row of the event: no claim, no passport, no kept text");
+    let seen = read(&mut vault, event);
+    assert!(seen.status == StatusSaid::Confirmed && !seen.proposed, "the event is not cancelled by the pack's own late text: {seen:?}");
 }

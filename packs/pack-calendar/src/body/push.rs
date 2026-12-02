@@ -17,7 +17,8 @@
 //! - the text is rendered from the event's own facts, its time as it was said; it names no attendee (a calendar
 //!   service sends invitations of its own to the attendees of a text put to it);
 //! - a text that comes back with the SEQUENCE and the content hash of a push is that push's echo: the import
-//!   writes nothing for it (the old pull request 10364), also while the push still waits for its look-up.
+//!   writes nothing for it (the old pull request 10364), also while the push still waits for its look-up, and
+//!   also AFTER the push ended as a conflict: the row keeps the write it handed over, and the writes before it.
 //! Not carried: the hold-back of cancelled members and the deposit rules (a booking pack's), the write marker (the
 //! echo is told by the hash of the pack's own parser), the render over an archived source.
 
@@ -49,10 +50,14 @@ fn push_row(call: &Call, key: &RowKey) -> Option<PushRow> {
 }
 
 /// True when a text of `event` that came from `system` with this SEQUENCE and content hash is the echo of a push
-/// of the pack's own to an account of that system: pending or settled, it is the text the pack wrote there.
+/// of the pack's own to an account of that system: the text the pack wrote there. The evidence is the write the
+/// push's row names once it was handed to the connector, WHATEVER the push's state since (pending, settled, or
+/// ended as a conflict: a late copy of a write that lost to another writer is still the pack's own text and no
+/// word of the organiser), and each earlier write the row keeps.
 pub(crate) fn is_echo_of_a_push(call: &Call, event: EntityId, system: &str, sequence: u32, content_hash: [u8; 32]) -> bool {
     let pushes = call.view.scan(&kinds::PUSH_STATE, &event.0.to_stored()).into_iter().filter(|(_, row)| row.place == call.cx.place).filter_map(|(_, row)| row.read_in_form::<PushRow>().ok());
-    pushes.filter(|push| matches!(push.state, PushState::Asked | PushState::Settled) && push.sequence == sequence && push.content_hash == content_hash).any(|push| account(call, push.account).is_ok_and(|(_, row)| row.system == system))
+    let wrote = |push: &PushRow| (push.handed_at.is_some() && (push.sequence, push.content_hash) == (sequence, content_hash)) || push.earlier.contains(&(sequence, content_hash));
+    pushes.filter(wrote).any(|push| account(call, push.account).is_ok_and(|(_, row)| row.system == system))
 }
 
 fn date_time(wall: CalendarWallTimeValue) -> String {
