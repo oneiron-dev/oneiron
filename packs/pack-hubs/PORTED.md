@@ -60,23 +60,20 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
   refuses in this repository; the spine takes it from its lead); the library and first-party pack constants (data of the packs
   that use them).
 
-## Left for the spine (PORT rows or parts not taken, with the reason)
+## What the spine of the first build did with what was left
 
-- `crates/oneiron/src/skill_hub/adapter.rs` (161): the trait is the port `hubs.transport` (its forms are the declaration's);
-  the in-process Git and local-folder adapters are stand-ins of the old tests.
-- `http_fetch.rs`: `discover` of a discovery index (one fetch per listed skill through the broker) and the assembly of a
-  package from its files (reading `SKILL.md` into a record is the forms' and the fit step's).
-- `ref_sync.rs`: the side table (the row `hubs.ref`), the git fetch of a followed ref (the git transport is a REWRITE row that
-  waits for its core need), the writes of `set_hub_ref_sync` and `mark_hub_ref` (the verb `hubs.ref.set`).
-- `crates/oneiron/src/skill_hub/index.rs` (531), `source_carrier.rs` (123), `source_custody.rs` (297): every function reads or
-  writes rows (claims, edges, the content-hash index, the custody tables, deletion). The rule "the same bytes through a second
-  hub are one package and one more origin row" is the key of `hubs.package` (by hash) and `hubs.origin` (by hash, hub, ref, pin).
-- `verdict.rs`: the ingest doors, the content anchor's id (the core's fingerprint), the reads of standing records.
-- `crates/oneiron/src/skill_hub/package_codec.rs` (330): the storage of a package (side table, carrier, custody) is the core's
-  large bytes (G3); only `encoded_file_bytes` was taken.
-- `doors/update_settlement.rs`: the settle door (rows, the ask, the refetch); the declared undo of `hubs.update.settle` ("the
-  other answer, before the take") has no old rule to port.
-- `crates/oneiron/src/skill_hub/archive.rs` (159): the restore of an archived skill from an export bundle reads and proves rows.
-- `store/default_skill_hub.rs`: the write of the first hub's row (G204).
-- `static_scan`: the credential detector the pass hands in is the core's (`batch::secret_scan` in the old code); the spine
-  finds its place in the core or files the need.
+- `adapter.rs`: the trait is the port `hubs.transport` (operations `fetch` and `list`, filled by the pack a hub's row
+  names); the pack's own index over HTTP is `body/http_index.rs`, on the functions of `hub_index`.
+- `http_fetch.rs`: `fetch_tree` and `well_known_files` are `body/http_index.rs`; `discover` lists a discovery index by
+  name alone; `check_identity` is not called (NOTES.md says why).
+- `ref_sync.rs`: the row `hubs.ref` and the verb `hubs.ref.set` (`body/hub_rows.rs`); "seen" and "taken" hold content
+  hashes. `HubPin` became a plain enum: a port's form is postcard, which reads no tag by name.
+- `index.rs`, `source_carrier.rs`, `source_custody.rs`: the keys of `hubs.package` (by hash) and `hubs.origin` (by hash,
+  hub and ref) in `body/mod.rs`, written by `body/package.rs`; the bytes are the core's large bytes.
+- `verdict.rs`: the keeping of a receipt (`body/scan.rs`, `keep`), one row per hash and scanner.
+- `package_codec.rs`: a package's stored form is the postcard of its files in large bytes; its content hash is the old
+  tree hash (`package_tree::tree_hash`, pinned by the old kept vectors).
+- `doors/update_settlement.rs`: `body/update.rs`. `check_refetched_package` is not called: the proposed package is kept
+  by its hash at the look.
+- `archive.rs`, `store/default_skill_hub.rs`: not started (the first hub; NOTES.md).
+- `static_scan`: the credential detector is the core's, in a crate a pack cannot name: need HUB-N1.
