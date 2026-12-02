@@ -214,8 +214,13 @@ fn an_erase_of_the_repository_takes_its_proposals_batches_verdicts_and_holds_wit
         assert!(before.contains(&table.to_string()), "a row of {table} is stored before the erase: {before:?}");
     }
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, repository), home());
-    assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left");
+    // Confirmed and not yet taken on, every row stands; after ONE tick, the first moment the set-up lets a test
+    // look, none is left. (That the purge is one commit is not proved: the set-up cannot look inside a tick.)
+    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, repository), home());
+    assert_eq!(of_the_queue(&mut vault), before, "confirmed and not yet taken on: every row of the queue still stands");
+    vault.tick_after(1_000);
+    assert_eq!(of_the_queue(&mut vault), Vec::<String>::new(), "no row of the queue is left after the first tick");
+    vault.ticks(8);
     let mut left = vault.tables_holding(&repository.to_stored());
     left.sort();
     left.dedup();

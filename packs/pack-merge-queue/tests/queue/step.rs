@@ -619,7 +619,13 @@ fn an_erase_of_the_repository_takes_the_verdicts_of_its_checks_and_their_named_o
     vault.reopen();
     assert!(!holding_the_output.is_empty(), "the named output's bytes are stored large bytes before the erase");
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_merge_queue::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository), home());
+    // The Owner's erase is confirmed and no tick has run: the erase is taken on by the ticks that follow, so every
+    // row still stands. Then ONE tick, and the scans: the first moment the test set-up lets a test look. What this
+    // proves is "gone after the first tick that follows the confirm"; that the purge is ONE commit is not proved
+    // here (the set-up cannot look inside a tick: the pack's notes, sentence 7, and its need of a helper).
+    vault.erase_confirmed(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository), home());
+    assert_eq!(of_the_queue(&mut vault), before, "confirmed and not yet taken on: every row of the queue still stands");
+    vault.tick_after(1_000);
     // The scan of the large bytes proves an erase at the first open after it: it comes before every other scan.
     let output_left = vault.large_bytes_holding(check_filler::OUTPUT);
     vault.reopen();
