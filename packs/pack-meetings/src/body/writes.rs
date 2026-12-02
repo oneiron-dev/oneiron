@@ -118,7 +118,9 @@ impl MeetingsBody {
         let mut claims = outcomes(&mine);
         if believed {
             claims = if value.basis == Basis::OwnerAttested { ladder::after_answer(&claims, (claim, value)) } else { claims.into_iter().chain([(claim, value)]).collect() };
-            for earlier in mine.iter().filter(|b| b.claim.predicate == kinds::OUTCOME && !claims.iter().any(|(id, _)| super::claim_of_key(&b.key).is_some_and(|(_, c)| c.0 == *id))) {
+            // One pass: the ids kept live, then every earlier outcome claim not among them is withdrawn.
+            let kept: std::collections::BTreeSet<Id> = claims.iter().map(|(id, _)| *id).collect();
+            for earlier in mine.iter().filter(|b| b.claim.predicate == kinds::OUTCOME && !super::claim_of_key(&b.key).is_some_and(|(_, c)| kept.contains(&c.0))) {
                 batch = batch.and(core.memory().withdraw_claim(view, &written, &earlier.key)?);
             }
         }

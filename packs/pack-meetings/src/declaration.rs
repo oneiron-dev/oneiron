@@ -34,16 +34,24 @@ pub mod defaults {
     pub const OUTCOME_RESTED_KEEP_SECS: i64 = 86_400;
 }
 
-/// The most a whole-number key may hold: the re-ask hour is 0 to 23 (old `calendar/prep/setting_keys.rs` 19 to 33,
-/// 53 to 71 refused other values); every other key has no top.
-pub fn most_of(key: &Name) -> u64 {
-    if key == &keys::OUTCOME_RE_ASK_LOCAL_HOUR { 23 } else { u64::MAX }
+/// The values a whole-number key may hold, as old `calendar/prep/setting_keys.rs` checked them (19 to 69): the
+/// re-ask hour 0 to 23; the word cap at least 1 (a cap of 0 would deliver every brief empty) and at most `u32::MAX`;
+/// the catch-up and the rested windows 1 to 2^53 - 1 seconds; the lead and the grace any number of seconds.
+pub fn range_of(key: &Name) -> std::ops::RangeInclusive<u64> {
+    const WINDOW_MOST: u64 = (1 << 53) - 1;
+    match key {
+        k if k == &keys::OUTCOME_RE_ASK_LOCAL_HOUR => 0..=23,
+        k if k == &keys::BRIEF_MAX_WORDS => 1..=u64::from(u32::MAX),
+        k if k == &keys::OUTCOME_CATCH_UP_SECS || k == &keys::OUTCOME_RESTED_KEEP_SECS => 1..=WINDOW_MOST,
+        _ => 0..=u64::MAX,
+    }
 }
 
-/// A whole-number Setting as the jobs read it: a key's declaration cannot say a range, so a value that is absent,
-/// negative or above `most` reads as the key's default; it never becomes a working schedule of its own.
-pub fn setting_secs(set: Option<i64>, default: i64, most: u64) -> u64 {
-    let fits = |n: i64| u64::try_from(n).ok().filter(|n| *n <= most);
+/// A whole-number Setting as the jobs read it: a key's declaration cannot say a range, so a value that is absent
+/// or outside the key's range (the old code refused it) reads as the key's default; it never becomes a working
+/// schedule of its own.
+pub fn setting_secs(set: Option<i64>, default: i64, range: std::ops::RangeInclusive<u64>) -> u64 {
+    let fits = |n: i64| u64::try_from(n).ok().filter(|n| range.contains(n));
     set.and_then(fits).or_else(|| fits(default)).unwrap_or(0)
 }
 
@@ -108,8 +116,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::IS_MEETING, form::EVENT_REF, form::MEETING_SEEN),
         VerbDecl::read(verbs::BRIEF_RENDER, form::EVENT_REF, form::BRIEF_SEEN),
         VerbDecl::read(verbs::OUTCOME_READ, form::EVENT_REF, form::OUTCOME_SEEN),
-        // A machine's outcome is undone by a newer claim of the same verb; the owner's answer by a newer answer.
-        write(verbs::OUTCOME_RECORD, form::OUTCOME_EVIDENCE, form::OUTCOME_STATED, Undo::ByVerb { verb: verbs::OUTCOME_RECORD }),
+        // A machine's outcome has no true inverse: its evidence cannot be stated again (one claim per cited row) and
+        // no input withdraws it, so its undo is unstated; the owner's answer is undone by a newer answer.
+        write(verbs::OUTCOME_RECORD, form::OUTCOME_EVIDENCE, form::OUTCOME_STATED, Undo::Unstated),
         write(verbs::OUTCOME_ANSWER, form::OUTCOME_ANSWER, form::OUTCOME_STATED, Undo::ByVerb { verb: verbs::OUTCOME_ANSWER }),
         write(verbs::OPT_IN_SET, form::OPT_IN, form::OPT_IN_STATED, Undo::ByVerb { verb: verbs::OPT_IN_SET }),
         write(verbs::WATCH, form::EVENT_REF, form::WATCHED, Undo::Unstated),

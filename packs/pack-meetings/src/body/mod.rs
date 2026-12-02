@@ -45,11 +45,11 @@ impl MeetingsBody {
         postcard::from_bytes(&frame.args).map_err(|_| unreadable(&format!("the arguments of {verb}")))
     }
 
-    /// A whole-number Setting in force, read by [`declaration::setting_secs`]: a value that is no whole number, is
-    /// negative or is above the key's most reads as the key's default (PACK.md says so).
+    /// A whole-number Setting in force, read by [`declaration::setting_secs`]: a value that is no whole number or is
+    /// outside the key's range reads as the key's default (PACK.md says so).
     fn int(&self, cx: &ActContext, key: &Name) -> u64 {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("a key this pack declares");
-        declaration::setting_secs(cx.settings.get(key).and_then(|v| v.as_int()), decl.default.as_int().unwrap_or(0), declaration::most_of(key))
+        declaration::setting_secs(cx.settings.get(key).and_then(|v| v.as_int()), decl.default.as_int().unwrap_or(0), declaration::range_of(key))
     }
 
     /// A switch in force.

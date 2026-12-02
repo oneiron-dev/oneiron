@@ -25,14 +25,22 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 /// default, never as a schedule of its own (old `calendar/prep/setting_keys.rs` refused them).
 #[test]
 fn an_invalid_value_of_a_whole_number_key_reads_as_its_default() {
-    let hour = crate::declaration::most_of(&keys::OUTCOME_RE_ASK_LOCAL_HOUR);
-    assert_eq!(crate::setting_secs(Some(30), 9, hour), 9, "an hour over 23");
-    assert_eq!(crate::setting_secs(Some(-1), 9, hour), 9, "a negative hour");
-    assert_eq!(crate::setting_secs(Some(23), 9, hour), 23);
-    assert_eq!(crate::setting_secs(Some(0), 9, hour), 0, "midnight is an hour");
-    let secs = crate::declaration::most_of(&keys::OUTCOME_CATCH_UP_SECS);
-    assert_eq!(crate::setting_secs(Some(-5), 86_400, secs), 86_400, "a negative catch-up");
-    assert_eq!(crate::setting_secs(None, 86_400, secs), 86_400);
+    let range = crate::declaration::range_of;
+    let hour = || range(&keys::OUTCOME_RE_ASK_LOCAL_HOUR);
+    assert_eq!(crate::setting_secs(Some(30), 9, hour()), 9, "an hour over 23");
+    assert_eq!(crate::setting_secs(Some(-1), 9, hour()), 9, "a negative hour");
+    assert_eq!(crate::setting_secs(Some(23), 9, hour()), 23);
+    assert_eq!(crate::setting_secs(Some(0), 9, hour()), 0, "midnight is an hour");
+    let secs = || range(&keys::OUTCOME_CATCH_UP_SECS);
+    assert_eq!(crate::setting_secs(Some(-5), 86_400, secs()), 86_400, "a negative catch-up");
+    assert_eq!(crate::setting_secs(None, 86_400, secs()), 86_400);
+    // Old `calendar/prep/setting_keys.rs` 36 to 69: a word cap of 0, a window of 0 or past 2^53 - 1 are refused.
+    assert_eq!(crate::setting_secs(Some(0), 86_400, secs()), 86_400, "a catch-up of 0");
+    assert_eq!(crate::setting_secs(Some(1 << 53), 86_400, range(&keys::OUTCOME_RESTED_KEEP_SECS)), 86_400, "a window past 2^53 - 1");
+    assert_eq!(crate::setting_secs(Some((1 << 53) - 1), 86_400, secs()), (1 << 53) - 1, "the longest window");
+    assert_eq!(crate::setting_secs(Some(0), 250, range(&keys::BRIEF_MAX_WORDS)), 250, "a word cap of 0");
+    assert_eq!(crate::setting_secs(Some(1 << 32), 250, range(&keys::BRIEF_MAX_WORDS)), 250, "a word cap past u32");
+    assert_eq!(crate::setting_secs(Some(0), 1_800, range(&keys::OUTCOME_GRACE_SECS)), 0, "a grace of 0 is a grace");
 }
 
 /// The owner's answer and the opt-in are the Owner's alone: no role preset of the pack holds them.
