@@ -153,19 +153,25 @@ fn after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_sec
     assert_eq!(epochs(&mut vault), 1, "no second epoch for the span");
 }
 
-/// Sentence 5, on the epoch (a hit on its words through a search is not tried: NOT PASSED in NOTES.md).
+/// Sentence 5, on the epoch and a search of its words.
 #[test]
-fn a_reader_who_may_not_read_one_turn_of_the_span_is_not_shown_the_epoch_and_reads_the_raw_turns() {
+fn a_reader_who_may_not_read_one_turn_of_the_span_gets_neither_the_epoch_nor_a_hit_on_its_words_and_reads_the_raw_turns() {
+    use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
     let mut vault = vault_with_a_writer(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     vault.ticks(6);
-    assert!(window_of(&mut vault, &turns).epoch.is_some(), "the Owner is shown the epoch");
-    // A member of another world, who holds the power there and is shown no turn of this log.
+    let epoch = window_of(&mut vault, &turns).epoch.expect("the Owner is shown the epoch");
+    let query = SearchQuery { words: Some("heirloom".into()), vector: None, tables: vec![TABLE_ENTITY], limit: 0 };
+    let found: Vec<SearchHit> = vault.owner(SEARCH, &query, home());
+    assert!(found.iter().any(|hit| hit.key == epoch.key), "the Owner's search finds the epoch by a word of its summary: a search that can see");
+    // A member of another world, who holds the powers there and is shown no turn of this log.
     let away = vault.let_in("Ada", Some(crate::set_up::elsewhere()));
     let args = WindowArgs { run: run(), turns: turns.clone(), step: 5, used_tokens: 10, window_tokens: 1000 };
     let seen: Window = postcard::from_bytes(&proofs_host::done(vault.call_as(&away.key, verbs::WINDOW, &args, crate::set_up::elsewhere()), &verbs::WINDOW).0).expect("a window");
     assert!(seen.epoch.is_none() && seen.stubs.is_empty() && seen.raw_from == 0, "no epoch and no stub; the raw tail from t0: {seen:?}");
+    let hits: Vec<SearchHit> = postcard::from_bytes(&proofs_host::done(vault.call_as(&away.key, SEARCH, &query, crate::set_up::elsewhere()), &SEARCH).0).expect("hits");
+    assert!(hits.iter().all(|hit| hit.key != epoch.key), "and no hit on its words: {:?}", hits.iter().map(|hit| &hit.key).collect::<Vec<_>>());
 }
 
 /// Sentence 7, without money (the writer here is a free offer: a paid one is MW-1).
