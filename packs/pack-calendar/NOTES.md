@@ -1,10 +1,10 @@
 # pack-calendar: notes of the first build
 
-Three numbers, from `tools/crate_seconds.sh pack-calendar`, three runs on the builders' machine (shared, load 35 to 45):
-`cargo check -p pack-calendar` after a warm one-line edit 0.59, 0.61 and 1.13 s; `cargo test -p pack-calendar` 3.3, 3.5
-and 4.1 s (50 tests: 35 in the crate, 15 through the base host); 8,653 lines of Rust in the crate, tests and the pure
-modules of the earlier port included (`PORTED.md` lists those modules; this build added 2,251 lines of code and 810
-of tests).
+Three numbers, from `tools/crate_seconds.sh pack-calendar`, three runs on the builders' machine (shared, load 41 to 55):
+`cargo check -p pack-calendar` after a warm one-line edit 0.60, 0.88 and 0.95 s; `cargo test -p pack-calendar` 4.5, 4.7
+and 6.3 s (50 tests: 35 in the crate, 15 through the base host; the first three runs of this build, at load 35 to
+45 and 135 lines fewer, gave 0.37 to 0.55 s and 2.5 to 3.0 s); 8,696 lines of Rust in the crate, tests and the pure modules
+of the earlier port included (`PORTED.md` lists those modules; this build added 2,274 lines of code and 830 of tests).
 
 ## What the pack is in this build
 
@@ -53,14 +53,14 @@ Old paths are relative to the old repository at fc850abbb26; `C/` is `crates/one
 
 | New file (lines) | Old files it stands for (lines) | Read in this run |
 |---|---|---|
-| `body/event.rs` (524) | `C/origin.rs` (635), `C/door.rs` (91), the two read lanes of `C/query/facts.rs` (about 360), `C/query/passport.rs` (116) | `origin.rs`: its `validate` and its list of refusals; the others not opened |
+| `body/event.rs` (542) | `C/origin.rs` (635), `C/door.rs` (91), the two read lanes of `C/query/facts.rs` (about 360), `C/query/passport.rs` (116) | `origin.rs`: its `validate` and its list of refusals; the others not opened |
 | `claim_text.rs` (198) | the encode and decode of `C/claims/codec.rs` (about 450 of 645), `C/claims/predicates.rs` (161) | not opened: the fields are those of the ported value forms |
 | `body/window.rs` (188) | `C/query/service.rs` (398), `window.rs` (357), `pages.rs` (267), `mod.rs` (61), `requests.rs` (10) | not opened |
-| `body/import.rs` (248) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs` and `recurrence.rs` whole; of `admission.rs` only its list of numbered fixes |
+| `body/import.rs` (250) | `C/ingest/admission.rs` (774), `admission/absence_sweep.rs` (122), `recurrence.rs` (151), `source_events.rs` (144), `import_claim.rs` (191), the reconcile half of `property_claims.rs` (about 120), the old file of the first import's review under `C/ingest/` (679), `C/ingest/door.rs` (307), the index and revise half of `C/passport/feed_diff.rs` (about 280) | `absence_sweep.rs` and `recurrence.rs` whole; of `admission.rs` only its list of numbered fixes |
 | `body/wire.rs` (162) | `C/ingest/poll.rs` (726), `calendar_source.rs` (315), `feed_door.rs` (525), `fetch.rs` (244), `C/setting_keys.rs` (243), and the dropped server loops (878) | not opened (REWRITE: the brief's cases) |
 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` (931) | `C/mod.rs` (443), the old verb forms (1,155) and record forms (343) of the calendar | not opened (REWRITE) |
 
-The 2,251 new lines stand for about 9,800 old ones. A SECOND READING MUST COMPARE the files marked "not opened":
+The 2,274 new lines stand for about 9,800 old ones. A SECOND READING MUST COMPARE the files marked "not opened":
 this build wrote them from the brief's "kept" lines and from the ported pure modules, under the clock.
 
 Rules of an old file kept as tests: `C/origin.rs` `validate` (an empty name, a found event with no evidence or with
