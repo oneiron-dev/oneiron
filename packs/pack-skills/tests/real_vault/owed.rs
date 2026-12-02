@@ -222,6 +222,49 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
     }
 }
 
+/// The lead's ruling on the second mend: the row a load is looked up by is written from the version AND from the
+/// load's Record, so an erase of that ONE Record takes the row: `skills.loads` no longer answers it, no stored row
+/// names that run's load, and the same run's later load of the version meets the key the erase closed and is
+/// refused with the pack's word for an erased load. Another run's load of the version stands.
+#[test]
+fn an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next_load_of_the_version_is_refused_as_erased() {
+    use core_pack_api::rows::memory::RecordBody;
+    use pack_skills::forms::{LoadSeen, LoadsArgs};
+    let mut vault = installed();
+    let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
+    let (monday, tuesday) = (run("monday"), run("tuesday"));
+    let load = |run| LoadArgs { run, skill: saved.skill, hash: saved.hash.clone(), whole: false };
+    let _: Loaded = vault.owner(verbs::LOAD, &load(monday), home());
+    let _: Loaded = vault.owner(verbs::LOAD, &LoadArgs { whole: true, ..load(monday) }, home());
+    let _: Loaded = vault.owner(verbs::LOAD, &load(tuesday), home());
+    let of_run = |vault: &mut proofs_host::Vault, run| -> Vec<RowKey> {
+        let records = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::LOAD).filter(|(_, row)| row.read::<RecordBody>().and_then(|record| serde_json::from_slice::<LoadSeen>(&crate::gate::unhex(record.fields.get("load")?)).ok()).is_some_and(|seen| seen.run == run)).map(|(key, _)| key).collect();
+        vault.reopen();
+        records
+    };
+    let records = of_run(&mut vault, monday);
+    assert_eq!(records.len(), 2, "monday's line and whole body: two Records");
+    vault.erase(&records[0], home());
+
+    let loads = |vault: &mut proofs_host::Vault, run| -> Vec<LoadSeen> { vault.owner(verbs::LOADS, &LoadsArgs { run: Some(run), skill: None }, home()) };
+    assert_eq!(loads(&mut vault, monday), Vec::new(), "the erased load is not answered");
+    assert_eq!(loads(&mut vault, tuesday).len(), 1, "another run's load stands");
+    // Every stored row but the erase's own mark and the Gate's receipt lines, which keep the ids each call was
+    // handed (the run's id was the caller's input to every load and to the read of the loads).
+    let run_bytes = monday.to_stored();
+    let naming: Vec<String> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, row)| !["memory.erase_mark", "gate.receipt_line"].contains(&row.kind.as_str()) && (holds(&key.key, &run_bytes) || holds(&row.body, &run_bytes)))
+        .map(|(key, row)| format!("{} ({})", key.table, row.kind))
+        .collect();
+    vault.reopen();
+    assert!(naming.is_empty(), "rows that still name the erased load's run: {naming:?}");
+    let refusal = refused(vault.owner_answer(verbs::LOAD, &load(monday), home()));
+    assert_eq!(refusal.word, words::LOAD_ERASED, "the run's later load meets the closed key: {refusal:?}");
+    let _: Loaded = vault.owner(verbs::LOAD, &load(tuesday), home());
+}
+
 /// An agent's save is held by the Gate for a person before it lands. An erase of that version leaves no word of
 /// it either: not in what the Gate kept of the held act.
 #[test]

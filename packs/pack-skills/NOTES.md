@@ -92,10 +92,15 @@ version's id and the keys of its rows: ids and numbers) and the Gate's receipts 
 `skills.save`, `skills.fork` and `skills.load` name the content hash, a fingerprint of the text, so the three verbs
 say `answer_not_kept`: the first erase test found the hash in the Gate's kept answers. A read's answer is not kept.
 NOT COVERED: a run's id in a load is the caller's statement (G15: no read of a run's record); a load goes with the
-version's erase and not with the run's. And an erase of ONE load's Record alone leaves the row that load is looked
-up by (ids, the version's hash, a moment): the row is written from the version, not from the Record. Naming the
-Record as a second source would take the row with it, but the same run's next load of that version would then put
-a Record at a key the erase closed, and a closed key stays shut: it wants a design word before it is built.
+version's erase and not with the run's.
+AN ERASE OF ONE LOAD'S RECORD (the lead's ruling on the second mend): the row that load is looked up by
+(`skills.load_row`) is written from the version AND from every Record of that load (the line's, and the whole
+body's after the line), so an erase of one Record takes the row: `skills.loads` no longer answers that load and no
+stored row of the pack's or of Memory's names that run's load. That run's LATER load of the version meets the key
+the erase closed (a closed key stays shut): it is refused `skills.load_erased`, "this run's load of this version was
+erased"; a new run loads it. No new key scheme and no row remembers the erased load. What stays: the Gate's receipt
+lines keep the run's id each call was handed. Proved by
+an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next_load_of_the_version_is_refused_as_erased.
 
 ## Old lines (the old repository at fc850abbb26)
 | piece | new (code) | old it stands for |

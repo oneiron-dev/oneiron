@@ -179,8 +179,10 @@ pub mod words {
     pub const FORK_KEEPS_NAME: Name = Name::new("skills.fork_keeps_name");
     /// Changed bytes under the version label of the version in use: a changed skill carries a new version.
     pub const VERSION_KEPT: Name = Name::new("skills.version_kept");
+    /// A run's load of a version whose earlier load by that run was erased: the erase closed its key for good.
+    pub const LOAD_ERASED: Name = Name::new("skills.load_erased");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_SKILL, FILE_UNREADABLE, PAST_CEILING, NOT_IN_LIFE, NOT_IN_USE, HASH_MOVED, SOURCE_GONE, WRITER_ADMITS, PROTECTED, NOT_CALLABLE, ARGUMENTS_UNFIT, NOTHING_EARLIER, FORK_KEEPS_NAME, VERSION_KEPT];
+    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_SKILL, FILE_UNREADABLE, PAST_CEILING, NOT_IN_LIFE, NOT_IN_USE, HASH_MOVED, SOURCE_GONE, WRITER_ADMITS, PROTECTED, NOT_CALLABLE, ARGUMENTS_UNFIT, NOTHING_EARLIER, FORK_KEEPS_NAME, VERSION_KEPT, LOAD_ERASED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

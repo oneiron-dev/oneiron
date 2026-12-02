@@ -16,7 +16,7 @@ use crate::skill_file::{FileRole, read_skill_file};
 use crate::{fit_kinds, keys, kinds, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, Source, WriteContext, WriterClass};
+use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, Answer, ContentHash, Declaration, HookOutcome, HookPoint};
@@ -45,7 +45,12 @@ fn row<T: serde::Serialize>(key: RowKey, kind: Name, place: Place, value: &T) ->
 /// version's Entity as its source, so it is read by the readers of that Entity and no one else, and an erase of
 /// the version takes it. At a birth the Entity's own put is in `batch` already.
 fn beside<T: serde::Serialize>(act: &Act, batch: Batch, version: Id, key: RowKey, kind: Name, place: Place, value: &T) -> Result<Batch, Refusal> {
-    let put = act.memory().put_table_row_in_batch(act.view, act.kind(&kind), &act.writer(), row(key, kind.clone(), place, value)?, &[skill_key(version)], &batch)?;
+    beside_from(act, batch, &[skill_key(version)], key, kind, place, value)
+}
+
+/// [`beside`] with the sources named: the row is read by the readers of all of them, and an erase of any takes it.
+fn beside_from<T: serde::Serialize>(act: &Act, batch: Batch, sources: &[RowKey], key: RowKey, kind: Name, place: Place, value: &T) -> Result<Batch, Refusal> {
+    let put = act.memory().put_table_row_in_batch(act.view, act.kind(&kind), &act.writer(), row(key, kind.clone(), place, value)?, sources, &batch)?;
     Ok(batch.and(put))
 }
 
@@ -399,8 +404,20 @@ pub(crate) fn load(act: &Act, args: LoadArgs) -> Result<Answer, Refusal> {
             let origin = [b"load/".as_slice(), &version.id.to_stored(), &args.run.to_stored(), if before.is_some() { b"/whole".as_slice() } else { b"" }].concat();
             let field = hex(&serde_json::to_vec(&seen).expect("plain data"));
             let record = NewRecord { place: version.row.place, text: String::new(), fields: [(super::FIELD_LOAD.to_owned(), field)].into(), source: source_of(&writer), level: level::PRIVATE, written_from: vec![skill_key(version.id)], origin };
-            let (_, batch) = act.memory().put_record(act.view, act.kind(&kinds::LOAD), &writer, record)?;
-            beside(act, batch, version.id, key, kinds::LOAD_ROW, version.row.place, &seen)?
+            let (RecordId(record), batch) = act.memory().put_record(act.view, act.kind(&kinds::LOAD), &writer, record)?;
+            // The row a load is looked up by is written from the version AND from every Record of this load, so an
+            // erase of one of them takes it. That run's later load of the version then meets the key the erase
+            // closed for good: it is refused with the pack's word, and nothing remembers the erased load.
+            let mut from = before.as_ref().and_then(|_| act.memory().sources_of(act.view, &key)).map(|seen| seen.shown).unwrap_or_default();
+            for source in [skill_key(version.id), record_key(RecordId(record))] {
+                if !from.contains(&source) {
+                    from.push(source);
+                }
+            }
+            beside_from(act, batch, &from, key, kinds::LOAD_ROW, version.row.place, &seen).map_err(|refusal| match refusal.word.as_str() {
+                "memory.row_erased" => Refusal::new(words::LOAD_ERASED, "this run's load of this version was erased: the erase closed its key for good; load it in a new run"),
+                _ => refusal,
+            })?
         }
     };
     done(&loaded, batch, receipt_words::LOADED)
