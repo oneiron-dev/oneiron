@@ -2,7 +2,7 @@
 //! (`batch/secret_scan` in the old repository); here the Gate hands the content of a pack's put (a row's text
 //! fields, a staged blob) to [`first_pattern_in`] and refuses the put with [`refused_for_pattern`] when it names a
 //! pattern, so nothing is stored. The Owner may let ONE named pattern through with the risky Setting
-//! [`KEY_SCAN_ALLOWS_PATTERN`], absent (none allowed) by default.
+//! [`KEY_SCAN_ALLOWS_PATTERN`], whose default [`SCAN_ALLOWS_NO_PATTERN`] lets none through.
 //!
 //! What this can NOT reach: no keystore, no row, no custody; it reads the bytes it is handed and answers a name of
 //! [`PATTERNS`], never a byte of the content.
@@ -11,7 +11,7 @@ use super::{PATTERNS, find};
 use crate::settings::refused_by_setting;
 use crate::words::CONTENT_HOLDS_A_SECRET;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, ValueType};
+use core_decls::setting::{CompareRule, KeyDecl, Value};
 
 /// The most bytes one read of the patterns holds: the ceiling of this parser (some of its readers search ahead, so
 /// their work grows faster than the bytes). Longer content is read in windows of this size.
@@ -20,20 +20,21 @@ pub const SCAN_WINDOW_BYTES: usize = 64 * 1024;
 /// one window, so a window's edge hides none of it.
 pub const SCAN_WINDOW_OVERLAP_BYTES: usize = 16 * 1024;
 
-/// The one pattern of [`PATTERNS`] whose values a pack's put may hold: a `Name` of a pattern. Absent: none.
+/// The one pattern of [`PATTERNS`] whose values a pack's put may hold: a `Name` of a pattern.
 pub const KEY_SCAN_ALLOWS_PATTERN: Name = Name::new("secret.scan_allows_pattern");
+/// The default of [`KEY_SCAN_ALLOWS_PATTERN`]: a name no pattern has, so none is let through.
+pub const SCAN_ALLOWS_NO_PATTERN: Name = Name::new("secret.scan.no_pattern");
 
 /// The declaration of [`KEY_SCAN_ALLOWS_PATTERN`]: risky (letting a secret be stored as plain content is a loss that
-/// cannot be undone once the bytes have travelled), at the vault, absent by default; the absent value is the strictest
-/// end, which an unreadable row reads as. Two different names have no order: a change between them is judged loose.
+/// cannot be undone once the bytes have travelled), at the vault, [`SCAN_ALLOWS_NO_PATTERN`] by default and when a
+/// row cannot be read. Names have no order, so every change of the key is judged loose.
 pub fn scan_allows_pattern_key() -> KeyDecl {
-    KeyDecl::new(KEY_SCAN_ALLOWS_PATTERN, Value::Absent, Value::Absent, CompareRule::NotComparable)
-        .absent(AbsentEnd::Strictest, ValueType::Name)
-        .risky()
+    let none = Value::Name(SCAN_ALLOWS_NO_PATTERN);
+    KeyDecl::new(KEY_SCAN_ALLOWS_PATTERN, none.clone(), none, CompareRule::NotComparable).risky()
 }
 
 /// The pattern the Owner allows, from the value of [`KEY_SCAN_ALLOWS_PATTERN`] the Gate read: a `Name` of one of
-/// [`PATTERNS`]. Anything else (no value, the absent value, another type, a name no pattern has) allows none.
+/// [`PATTERNS`]. Anything else (no value, another type, a name no pattern has) allows none.
 pub fn allowed_pattern_in_force(value: Option<&Value>) -> Option<Name> {
     match value {
         Some(Value::Name(name)) if PATTERNS.iter().any(|p| p.name == *name) => Some(name.clone()),
@@ -111,8 +112,8 @@ mod tests {
         }
     }
 
-    /// The Owner's one allowed pattern passes and every other is still named; the Setting is risky and absent by
-    /// default, and a value that is not a pattern's name allows none.
+    /// The Owner's one allowed pattern passes and every other is still named; the Setting is risky and allows none
+    /// by default, and a value that is not a pattern's name allows none.
     #[test]
     fn the_owners_one_allowed_pattern_passes_and_every_other_is_still_named() {
         let both = format!("{} then {}", github_shaped(), aws_shaped());
@@ -120,9 +121,11 @@ mod tests {
         assert_eq!(first_pattern_in(both.as_bytes(), Some(&GITHUB_TOKEN)), Some(AWS_ACCESS_KEY_ID));
         assert_eq!(first_pattern_in(github_shaped().as_bytes(), Some(&GITHUB_TOKEN)), None);
         let decl = scan_allows_pattern_key();
-        assert_eq!((decl.set_by, &decl.default, &decl.strictest), (core_decls::setting::SetBy::Risky, &Value::Absent, &Value::Absent));
+        assert_eq!(decl.set_by, core_decls::setting::SetBy::Risky);
+        core_setting::KeyTable::build([(crate::policy::KEY_OWNER, decl.clone())]).expect("Setting's table of keys takes the declaration");
+        assert_eq!(allowed_pattern_in_force(Some(&decl.default)), None);
+        assert_eq!(allowed_pattern_in_force(Some(&decl.strictest)), None);
         assert_eq!(allowed_pattern_in_force(None), None);
-        assert_eq!(allowed_pattern_in_force(Some(&Value::Absent)), None);
         assert_eq!(allowed_pattern_in_force(Some(&Value::Name(Name::new("secret.scan.no_such_pattern")))), None);
         assert_eq!(allowed_pattern_in_force(Some(&Value::Text(PRIVATE_KEY_BLOCK.as_str().to_owned()))), None);
         assert_eq!(allowed_pattern_in_force(Some(&Value::Name(PRIVATE_KEY_BLOCK))), Some(PRIVATE_KEY_BLOCK));
