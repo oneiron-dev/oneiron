@@ -22,3 +22,10 @@ the packs' need CHAN-R5): every fill of this pack is bound. MR-5 is narrower now
 filler that asks. G35 now also blocks the whole re-ask half of sentence 7 (no offer is "on this machine" for it).
 Nothing of this file waited for `goes_with`, a heard plain row, the writer's class or Memory's claim moves: this
 pack's rows are about no person and it calls no move of Memory's.
+The fifth mend run (after the Gate's runs five to eight): BUILT by the core and in use: MR-5 (a wait two deep: the walk
+waits on its attempt, the attempt on its held fill) and the first half of MR-6 (an answer that is not kept is handed
+once to the act that waited, one deep). MR-6 STANDS for the hand-over two deep: `model.generate.unkept` that waited is
+told `DoneNotAtHand` and ends `model.not_confirmed` after its one request. G115 is answered: sentence 8 passes. Known
+by their ids and not filed again: CHAN-R9 (an envelope of more than one row: a held fill bound to the offer's, the
+provider's and the model's rows), TAG-N10 (a caller that was itself held first meets `gate.nested_act_held` below it),
+the read of the outcome of a held act (an attempt that waited cannot read its fill's answer before its checks).

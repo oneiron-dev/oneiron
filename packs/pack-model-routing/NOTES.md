@@ -1,4 +1,4 @@
-# The model routing pack: notes of the first build and of its three mend runs
+# The model routing pack: notes of the first build and of its mend runs (the latest: the fifth run, after the landing)
 
 ## The three numbers (measured on the builders' machine, under load 24 to 41 on 30 threads, at the third mend run's tip)
 - Lines of Rust: 5,831 (2,380 of them tests, by `tools/check_budget.py`). The third mend run added 341 lines of code
@@ -26,7 +26,7 @@ named below passes at the merged tip.
 | 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | NOT PASSED, MW-1 (with MR-5, MR-6): THE PAID PATH IS CLOSED. `model.attempt.paid` and its unkept twin refuse with `model.paid_not_carried` before anything is sent; the Gate gives the refused act's hold back (held and spent stay 0 on the line); a walk passes an offer paid by use over and `model.offers` says why. PASSED of the sentence: an offer paid by use is refused on `model.attempt.free` | `gate::model_attempt_paid_and_its_unkept_twin_refuse_with_model_paid_not_carried_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_and_no_request_leaves` |
 | 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PART. PASSED for the three classes and for `cut_after_send` on offers that are not paid by use. ALSO NOT KNOWN, with nothing sent to a next offer: an answer over the bound, a terminal marked incomplete, and EVERY refusal of a filler's act but a word of the Gate from before the filler's entry, listed by name (`forms::FILL_REFUSED_BEFORE_ITS_ENTRY`, `FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY`): a filler's own word through the door, `secret.answer_withheld` and the rest by the rule's unit test. LIMIT, need MR-7: a word alone cannot tell a refusal at the door from the same word handed up by a filler's body. The paid verb: NOT PASSED, MW-1 | `gate::invalid_request_ends_the_call_...`, `gate::a_fillers_refusal_with_a_word_of_its_own_ends_the_call_as_not_confirmed_...`, `gate::an_answer_whose_terminal_is_marked_incomplete_...`, `gate::a_served_answer_over_the_bound_...`, `tests::only_a_refusal_of_the_gate_from_before_the_fillers_entry_hands_on_...` |
 | 7 | a reply that does not fit its schema is asked again at most `model.schema.attempts` times, never at a third party | PART. THE RE-ASK HALF IS NOT PASSED, G35 (the lead's ruling, tightened): a provider's row with no host is no proof of where a fill goes, so until the Gate attests a route NO offer is asked again and NO parameter kept for an own server reaches a filler. PASSED through the door: one request and `model.schema_not_met` whatever the row says of itself, the kept parameter stripped; "never at a third party" holds for every offer. The rule of the re-ask stays as pure code, named for what it proves (`schema_fit::asks_again`: only over an attested route that is no third party's, at most the key's count). THE FIT IS FULL: `type`, `enum`, `required`, `properties`, `additionalProperties`, `items` at every depth; a schema with another keyword, or nested deeper than 64, is refused before any request; a nested misfit through the door is refused. The key at 0: a call with a schema is asked of no offer | `gate::while_no_route_is_attested_a_reply_that_does_not_fit_its_schema_is_not_asked_again_...`, `tests::a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_...`, `tests::a_reply_is_held_to_its_schema_at_every_depth_...` |
-| 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PART, G115. PASSED: no row of this pack holds a word of the request or the answer, before and after the erase of the offer's row (a scan of every stored row). PASSED, FAIL CLOSED: the verbs off the record hand a request only to a filler that said in `describe` that the Gate keeps no answer of its entry (`SlotDescribed::serve_keeps_no_answer`, as its last report here has it); a filler whose normal answer IS kept is not called (`Unable::AnswerKept`, `model.answer_kept`), and the call off the record leaves the answer's words in no row at all. LIMIT: the filler's word is its own, read at its last report. THE ERASE HALF IS NOT PASSED, G115, and stays what it is: the kept twin's words are in the Gate's kept answers, bound to no row the call was served from, and the erase of the offer's row leaves them | `gate::no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_...`, `gate::a_call_off_the_record_is_not_handed_to_a_filler_whose_answer_is_kept_...` |
+| 8 | no part of a request or an answer in a row of this pack; the call off the record leaves no kept answer | PASSED (the erase half too, since the Gate answers G115: an erase takes a kept answer). No row of this pack holds a word of the request or the answer, before and after the erase of the offer's row (a scan of every stored row). FAIL CLOSED: the verbs off the record hand a request only to a filler that said in `describe` that the Gate keeps no answer of its entry (`SlotDescribed::serve_keeps_no_answer`, as its last report here has it); a filler whose normal answer IS kept is not called (`Unable::AnswerKept`, `model.answer_kept`), and the call off the record leaves the answer's words in no row at all. THE ERASE HALF: the call on the record read the offer's row it was served from, and the erase of that row takes the Gate's kept answers of the call and of its attempt: after it no stored row of the vault holds the answer's words (the test was turned round on the landing branch by the core's builder and asserts exactly that). LIMIT, open: the filler's word is its own, read at its last report (the core will read it from the filler's declaration) | `gate::no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_of_model_generate_unkept_leaves_no_kept_answer_and_the_erase_of_the_offers_row_takes_the_gates_kept_answers_of_the_kept_twin`, `gate::a_call_off_the_record_is_not_handed_to_a_filler_whose_answer_is_kept_...` |
 | 9 | no key byte in a row, receipt, intent or answer after a served paid call | NOT PASSED, G103 and MW-1: it needs a filler that sends a paid request with a kept login. This pack's rows hold the ids of a login and never a value; no test proves the sentence | none |
 
 What every pack owes: `owed::installed_with_the_cores_verb_and_one_tick_...`; `owed::a_call_repeated_with_the_same_call_id_...`
@@ -76,14 +76,9 @@ reader gives it:
   bound to a row the act's view gives at the version read, so an attempt cannot bind its fill to a row its own batch
   writes. Two rows therefore, each for one case. (a) An attempt that WAITS on a held filler (a direct call,
   `ends_when_held: false`) is bound to the OFFER'S OWN ROW: a put, a remove or the core's erase of the offer ends the
-  held fill refused (`gate::the_offer_erased_or_changed_while_its_fill_is_held_...`: no request). (b) A WALK'S attempt
-  does not wait (`ends_when_held: true`): it is bound to the place's fill turn, the one row of the new kind
-  `model.fill` that `model.bind` puts when none stands, and when its fill is held it CHANGES that row in its own commit
-  and answers a refused route; the walk goes on to the next offer. At the Owner's later yes the held act is gone
-  (`gate.held_act_gone` at the tick) and NO request reaches the filler
-  (`gate::a_members_generate_is_refused_while_its_fillers_ask_is_open_...`). A walk never answers
-  `gate.nested_act_held` any more; MR-5 stays a need for a walk that WAITS. NOT COVERED: a change of the PROVIDER'S row
-  while a direct attempt's fill is held (the route in the held request is the old one): open.
+  held fill refused (`gate::the_offer_erased_or_changed_while_its_fill_is_held_...`: no request). (b) REPLACED BY THE
+  FIFTH RUN (below): a walk's attempt did not wait and was bound to a row of a kind `model.fill`; that kind and its
+  test are gone, the walk waits, and every fill is bound to its offer's row.
 - HIGH 4, the verbs off the record: the gate's table, sentence 8.
 - HIGH 5, no privilege "on this machine": `catalogue::ATTESTED_ROUTE` is `None` until G35; the gate's table, sentence 7.
   `Locality` still names an offer and orders `model.prefer_local`.
@@ -126,6 +121,46 @@ reader gives it:
 - TAKEN OUT: the test `a_walk_binds_once_...and_a_refusal_that_is_not_the_lines_is_handed_back_as_it_is...`: a walk
   no longer meets `gate.nested_act_held`; its place is taken by the test of the held filler above.
 
+## What the fifth mend run changed (after the landing; the chief's order: the host rule, the held fill, the form)
+- THE HOST RULE of `model.provider.put` (a hole a reader of `seat-endpoint` found). `check_provider` took any text as
+  a host and as a base path, so a key could be stored in a row every act of the place reads (`user:token@h`,
+  `h?key=..`, `h#..`). `model_facts::check_endpoint` carries the rule of old
+  `crates/oneiron/src/dispatch_byoa/validate.rs` (`validate_endpoint`, read in this run; the old catalogue,
+  `llm/manifest.rs` and `llm/registry.rs`, had no host check of its own): the host is a bare name or a bracketed
+  address, then nothing or `:` and a port; the base path is empty or starts at a `/` (one that started otherwise would
+  be read as part of the host once the two are joined) and holds no `?`, `#`, backslash, white space or control
+  character; the two are at most 2,048 bytes (the old bound of the whole URL). The refusal is `model.row_invalid`; its
+  text names the field and nothing of the value. Tests: `model_facts::tests::a_providers_host_is_a_bare_host_...`
+  (every spelling; seen red with the call of the rule taken out) and the door
+  `provider_host::a_provider_put_whose_host_holds_user_info_a_query_or_a_fragment_...` (a provider WITH a codec; no
+  stored row and no kept answer holds the marker). THE SAME FAULT ELSEWHERE: looked for in every stored form; no other
+  field is a part of an address (`codecs` and `wire_model` are names a filler sends in its request; the old rule for a
+  model's slug was its bound and no control character, and the bound stands).
+- THE BODY WAITS ON ITS HELD FILL (the chief's rulings of 10:17 and 10:33). A walk's attempt no longer ends done as a
+  refused route while its filler's ask is open. The attempt answers `Answer::waiting_on` the held fill and the walk
+  waits on the attempt (a wait two deep). After the yes the fill runs once, the attempt is handed its answer, and the
+  walk, run again, finds its earlier attempts' kept answers and ends served. After the no the attempt hands the Gate's
+  `gate.ask_denied` on as it is: the call ends refused, nothing was sent, no rest is counted. An attempt whose caller
+  said it does not wait (`ends_when_held: true`) ends REFUSED, so the Gate ends the held fill and withdraws its ask.
+  The kind `model.fill`, its key, the put of `model.bind` and the effect `model.rows` of that verb had no other use
+  and are gone (`model.bind` writes no row again; a direct attempt at a place nobody bound at is no longer refused).
+  Tests in `tests/model_routing/held_fill.rs`, each under the DEFAULT asking policy for a MEMBER who calls (the
+  Owner's own call is not asked about; a caller that is itself held first is TAG-N10, under open): the yes (one
+  request at each of two fillers, the receipt of the call that waited ends `model.served`, the answer is kept); the no;
+  an attempt that does not wait, and a walk whose model's row is erased during the hold (no ask stands, no request);
+  off the record one deep (handed once) and two deep (`model.not_confirmed` after one request). The test
+  `gate::a_members_generate_is_refused_while_its_fillers_ask_is_open_...` pinned the way that is gone and is replaced
+  by these.
+- THE FORM CHANGE (the chief, asked by `seat-endpoint`): `Offer::outside_agent` at the end of the row and
+  `Unable::OutsideAgent`, the eleventh variant, at the end. `Catalogue::unable` says it LAST, of an offer nothing else
+  stops, so `model.bind`, every walk and `model.offers` pass a marked offer over with that reason, and an attempt
+  reads that one reason as its leave to serve the offer it names. The field follows the ruling for a field added to a
+  stored form (a default, left out when not set); because the same form is the input of `model.offer.put`, that verb
+  reads bytes that end before the field as an offer that is not marked (`catalogue::read_offer`), so a caller's copy of
+  the six fields still puts. Tests: `outside_agent::an_offer_marked_as_an_outside_agent_...`,
+  `outside_agent::a_role_whose_one_offer_is_marked_...`, `tests::unable_has_eleven_variants_in_the_published_order_...`.
+- SENTENCE 8 PASSES: the gate's table.
+
 ## Open: every MED line of the two readings that is not mended, one line each
 Second reading (its line number):
 - 9, sentence 1's receipt names no offer: G114's rest.
@@ -153,7 +188,22 @@ Second reading (its line number):
 - 35, `memory.index.embedder` is not filled: MR-3.
 - 36, an offer's row has no field for terms.
 - 37, two calls can both be an offer's probe while the first filler waits: G213.
-- Of the HIGH lines: a provider's row changed while a direct attempt's fill is held (HIGH 2's last clause).
+- THE BOUND FILL (the closing reading's second line; the core's CHAN-R9, an envelope of more than one row): a held fill
+  is bound to its offer's row alone. A put of the PROVIDER'S row (host, base path, login, filler), of the MODEL'S row or
+  of a nearer OFFER row during the hold changes none of it: the request made before is still sent at the yes. (The
+  ERASE of any row the attempt read does end the held fill: the Gate's own rule.) No one-row way round it is built.
+- THE REST OF MR-6: a call off the record whose filler asks first is sent once and its caller is told
+  `model.not_confirmed` (nothing is handed over two deep): `held_fill::off_the_record_...`.
+- A CALLER THAT IS ITSELF HELD FIRST (a pack's job under the default asking policy) meets `gate.nested_act_held` below
+  it and no model call is made: the core's TAG-N10 ("held acts in depth"); nothing here builds round it.
+- AN ATTEMPT THAT WAITED RUNS ITS CHECKS AGAIN BEFORE IT READS ITS FILL'S ANSWER (the closing reading's MED): the call's
+  deadline passed during the hold, or the offer began to rest or left the binding, ends the attempt refused after the
+  request was sent, and its answer is not read. A body cannot tell a run again from a first run before it calls the
+  port, and the Gate has no read of a held act's outcome yet: NOT DONE in the fifth run (it is not the same few lines).
+- MR-7 (a filler's own refusal after its request left reads as not sent or as a refused route when its word is one of
+  the nine) and THE FILLER'S OWN WORD for a call off the record (sentence 8's limit) stay open as they were.
+- CLOSED by the fifth run: "a refused walk leaves the filler's ask open". No walk and no attempt ends while its
+  filler's ask stays open: the walk waits, and an attempt that does not wait ends refused, which withdraws the ask.
 First reading (its MED lines the earlier runs left): a member's own list (as 11); no season shipped (as 28); a timed
 wait until a reset (as 21); the first shown part (as 15); the locality ceiling (as 16); score snapshots (as 17); the
 tag's forms (as 18); health kept apart from limits in one row (PORT 6); cache warmth (as 24); the model pack's reader
@@ -272,8 +322,7 @@ yet: the line counts the reported usage (G21: the answer carries the cost, the l
 serves now agrees with the last receipt.
 
 ## What stays after an erase, and why
-Every row of this pack is a catalogue fact, a filler's report, an offer's rest or a place's fill turn (the id of an
-act): names, numbers and moments, no word
+Every row of this pack is a catalogue fact, a filler's report or an offer's rest: names, numbers and moments, no word
 of a request or an answer, no address, no person's name. No erase reaches them and none needs to. The words of an
 answer are kept by the Gate for a repeat of `model.generate` (G115); `model.generate.unkept` and its two attempt
 twins keep none. A FILLER must say `answer_not_kept` on its entry for `model.slot.serve`: otherwise its own kept
