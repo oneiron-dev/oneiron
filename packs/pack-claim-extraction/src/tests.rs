@@ -24,6 +24,20 @@ fn the_declaration_holds_every_verb_its_body_ends_in_and_one_risky_key() {
     let _ = body();
 }
 
+/// The declaration is true: the hint drop keeps the words it deletes nowhere, so it says it is one way; a put is
+/// undone by the drop.
+#[test]
+fn the_hint_drop_is_declared_one_way_and_the_hint_put_is_undone_by_the_drop() {
+    use core_pack_api::{Access, Undo};
+    let d = declaration();
+    let undo = |verb| match d.verbs.iter().find(|v| v.name == verb).map(|v| v.access.clone()) {
+        Some(Access::Write { undo, .. }) => undo,
+        other => panic!("{verb} is a declared write: {other:?}"),
+    };
+    assert_eq!(undo(verbs::HINT_DROP), Undo::OneWay);
+    assert_eq!(undo(verbs::HINT_PUT), Undo::ByVerb { verb: verbs::HINT_DROP });
+}
+
 fn id(n: u64) -> Id {
     Id::of(Purpose::new("extract.test"), &[&n.to_be_bytes()])
 }

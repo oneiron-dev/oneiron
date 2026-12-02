@@ -76,7 +76,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::OWED_DONE, form::SPANS_NAMED, form::SPANS_CHANGED, REVERSIBLE_WORK, by(verbs::OWED_REOPEN), &owed_fx),
         VerbDecl::write(verbs::OWED_REOPEN, form::SPANS_NAMED, form::SPANS_CHANGED, REVERSIBLE_WORK, by(verbs::OWED_DONE), &owed_fx),
         VerbDecl::write(verbs::HINT_PUT, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, by(verbs::HINT_DROP), &hint_fx),
-        VerbDecl::write(verbs::HINT_DROP, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, by(verbs::HINT_PUT), &hint_fx),
+        // One way: a dropped hint's words stand in no row and no answer (an answer carries counts, never words), and
+        // the core's undo by verb carries no answer; each hint goes by the core's `memory.delete`, itself one way.
+        VerbDecl::write(verbs::HINT_DROP, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &hint_fx),
         // The entry that hears: only the core calls it, never held.
         VerbDecl {
             callers: Callers::CoreOnly,
