@@ -270,6 +270,30 @@ erase with the body switched off is not tried yet).
   So `train.base.keep_file`, and with it `train.start` on ANY real base, waits for the core's staging of large bytes
   in parts (GPU-N2), and the gate's sentence 2 cannot pass on a real model until then.
 
+## The third follow-up run on the landed pack (the third reading: one HIGH, two MED)
+- NO MONEY BEHIND A DISCARDED RUN. A start held on the yes of `gpu.order.place`, its run given up or cancelled and
+  then discarded before the yes: the yes places the order under the run's key and resumes the start, which finds no
+  row. It now cancels that order BY THE KEY before it refuses `train.no_such_run` (gpu-jobs makes a keyed order's id
+  from the place, the caller and the key: only an order this caller placed here under this run's id is touched); a
+  run left `Discarding` is treated as one that has ended. The resume's refusal says what stands behind: "cancelled"
+  only when no order stands, and a cancel gpu-jobs refused is named in the text with "an order may stand"
+  (`gpu::a_held_place_whose_run_is_given_up_or_cancelled_and_discarded_before_the_yes_leaves_no_order_behind_no_run`,
+  red before).
+- THE OWNER'S PATH TRUSTS NO FREE `output_to`. An order found by gpu-jobs' list is the run's only when its
+  `output_to` is the run AND its workload is the run's pinned workload; every open order that matches is cancelled
+  before a done one is answered; a cancel refused because the order closed since the read is read again
+  (`gpu::the_owners_give_up_cancels_the_order_of_the_runs_pinned_workload_and_not_another_that_names_the_run`, red
+  before). `train.take` reads the order the run's row names; a run's row is written `Ordered` only from the run's
+  key (the starter's own order) or from this checked list, and the row keeps no workload once ordered (a field there
+  would change `RunSeen`, which others read): the take's own workload check is NOT DONE.
+- THE OWNER WHO STARTED THE RUN HAS THE SAME EXIT: when the read or the cancel by the key does not answer, an Owner,
+  also the run's starter, falls back to the list path and, where gpu-jobs cannot answer it, gives up under
+  `train.given_up.order_may_stand`. That branch has no door: the base host offers no way to make an installed pack
+  refuse (TRAIN-N4).
+- AN UPGRADED VAULT: a run that was dispatching under the earlier landed code, started from a place that holds the
+  run's place, has its order at that wider place; its starter's give-up at the run's own place reads none there.
+  The Owner's give-up from the wider place finds it by the list.
+
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
 kinds, the keys, the words.
