@@ -245,6 +245,22 @@ fn a_stamp_naming_a_known_non_person_reads_as_no_actor_and_an_unknown_id_is_kept
     assert_eq!(person_stamp(None, known_agent), None, "an unstamped turn stays unstamped");
 }
 
+/// The rows as the brief has them: a piece holds content and is a record of Memory's (an erase reaches it, the view
+/// narrows it), with no reader rule of its own; a batch and a code name keys of the vault and stay on the home
+/// machine; a receipt travels.
+#[test]
+fn a_piece_is_a_record_of_memorys_and_a_batch_and_a_code_stay_home() {
+    use crate::kinds;
+    use core_pack_api::rows::memory::TABLE_RECORD;
+    use core_pack_api::rows::store::{ReaderRule, Shape};
+    let decl = declaration();
+    let kind = |name| decl.kinds.iter().find(|k| k.name == name).unwrap().clone();
+    let piece = kind(kinds::PIECE);
+    assert_eq!((piece.shape, piece.table, piece.readers), (Shape::Record, TABLE_RECORD, ReaderRule::Undeclared));
+    assert!(!kind(kinds::BATCH).travels() && !kind(kinds::CODE).travels(), "a batch and a code stay on the home machine");
+    assert!(kind(kinds::RECEIPT).travels());
+}
+
 fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece {
     StagedPiece { piece: piece.to_vec(), source: source.to_vec(), messages: messages.iter().map(|(m, len)| StagedMessage { message: m.to_vec(), len: *len }).collect() }
 }
@@ -454,7 +470,7 @@ mod the_filter {
             Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
         }
         fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            unimplemented!("the filter reads no row")
+            panic!("the filter reads no row of Memory's")
         }
     }
 

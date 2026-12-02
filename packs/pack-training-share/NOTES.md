@@ -1,9 +1,9 @@
 # pack-training-share (the pack `share`): notes, after the mend run of the second reading
 
-- Lines of Rust: 1,653 of code, 621 of tests (`src/tests.rs` 452, `tests/share/` 169); the old code it stands for:
-  8,417 lines, of which 2,744 are dropped (brief, section 3). The mend run added 108 lines of code and 140 of tests.
-- Seconds on the builders' machine: the pack's tests build in 0.2 s and run in 0.3 s after a warm one-line edit
-  (`tools/test_change.py`); the check of the crate after a one-line edit was 0.4 to 0.6 s in the first build.
+- Lines of Rust: 1,676 of code, 662 of tests (`src/tests.rs` 493, `tests/share/` 169); the old code it stands for: 8,417 lines, of which 2,744 are
+  dropped (brief, section 3). The mend run added 131 lines of code and 181 of tests (net).
+- `tools/crate_seconds.sh pack-training-share` on the builders' machine, on the mend run's code: the check after a
+  one-line edit 0.26 s, the workspace check 0.35 s, the tests 1.27 s (`tools/test_change.py`: build 0.2 s, run 0.4 s).
 - Files opened outside the crate in the mend run: about 25, greps included (the core's pages 00 and the rules, the
   contract's `MemoryCalls`, `KindDecl`, `ChangeHook`, `CoreCalls`, the set-up's `Vault`, model-routing's names page,
   two example packs' tests, the old intake's file named below).
@@ -50,7 +50,7 @@ source; no other row of the pack names a source.
 
 | Piece (brief, section 3) | Old files (lines) | New | State |
 | --- | --- | --- | --- |
-| PORT the selection of sources | `CT/source.rs` (601), `crates/oneiron/src/feedback/conversation_training.rs` (246) | `src/select.rs` (167) | PART: the rules are ported (C4 hook, FIX 5502; the speaker's proof, FIX 7129; the one-on-one; the strict reading of worlds and persons); reading `talk`'s rows, the typed stamp normalization and the pre-send recheck of a revision are not built |
+| PORT the selection of sources | `CT/source.rs` (601), `crates/oneiron/src/feedback/conversation_training.rs` (246) | `src/select.rs` (174) | PART: the rules are ported (C4 hook, FIX 5502; the speaker's proof, FIX 7129, with the stamp of a known non-person read as no actor; the one-on-one; the strict reading of worlds and persons); reading `talk`'s rows and the pre-send recheck of a revision are not built |
 | PORT the codes | `CT/link.rs` (325) | `batch::month_of`, `batch::batch_id` | PART: the UTC month a batch is named by; the codes are the keyed digest of G5 |
 | PORT the seal and the receipt check | `CT/crypto.rs` (242), `ST/descriptor.rs` (219) | the descriptor's shape in `src/wire.rs` | PART: the seal and the signature check are SHARE-SEAL; no look-up reads an unchecked answer |
 | PORT withdrawals, purge, signed receipts | `CT/reconcile.rs` (612), `CT/reconcile/receipts_v2.rs` (167), `CT/anonymous/apply.rs` (330), `CT/withdraw.rs` (143), `CT/purge.rs` (252) | `src/receipts.rs` (57), `src/wire.rs` (226), part of `src/batch.rs` (155) and `src/body.rs` (351) | PART: the receipt rule (FIX 7414, FIX 7469); one pending withdrawal per batch keyed to its codes, never withdrawn on admission; the upload cursors of `Uploading` are not kept (no resumed send exists before SHARE-SEAL) |
@@ -85,6 +85,9 @@ source; no other row of the pack names a source.
   its strict input checks are in `crates/oneiron-vault-contract/src/lib/conversation_training/piece_check.rs`. NO
   stand-in service on loopback is written: no request can leave before SHARE-SEAL (a send) or G5 (a withdrawal's
   codes). The next run builds it from those two files (paging, partial answers, refusals of bad codes and signatures).
+- A withdrawal's codes are checked as the old intake checks a batch's withdrawals (64 lower-case hex, none twice):
+  otherwise `share.code_invalid` and nothing is sent. The receipt page's own checks (one entry per code, receipts
+  about their entry's code, rising revisions, 128-hex signatures) are not ported yet: no live path reads a page.
 - A post-send withdrawal by source is refused (`share.not_in_batch`): it needs the pieces' sources, which wait for
   `talk` and G5.
 - The kinds of `talk` are not heard yet (`d.hears` would name kinds no installed pack declares).
