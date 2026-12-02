@@ -80,7 +80,7 @@ pub mod jobs {
     pub const BRIEF_DELIVER: Name = Name::new("meetings.brief.deliver");
     /// Armed for a watched meeting at its end plus `meetings.outcome.grace_secs`, and once more the next morning.
     pub const OUTCOME_ASK: Name = Name::new("meetings.outcome.ask");
-    /// The entry that hears `calendar.event` changes.
+    /// The entry that hears `calendar`'s changes that can make or unmake a meeting.
     pub const HEARD: Name = Name::new("meetings.heard");
 }
 
@@ -99,12 +99,6 @@ pub mod calendar {
     pub const STATUS: Name = Name::new("calendar.status");
     /// `<absolute|zoned|floating|all_day>;<busy|free>`.
     pub const TIME_KIND: Name = Name::new("calendar.time_kind");
-}
-
-/// What the pack calls of `commitments` (its NOTES): a promise tied to an event makes it a meeting.
-pub mod commitments {
-    /// The prefix of the claims of `commitments`; one about the event ties it to a promise.
-    pub const PREFIX: &str = "commitments.";
 }
 
 /// Its Setting keys, each with today's number from the old code.
@@ -139,9 +133,11 @@ pub mod receipts {
     pub const ASKED: Name = Name::new("meetings.asked");
     pub const ANSWERED: Name = Name::new("meetings.answered");
     pub const EARNED: Name = Name::new("meetings.earned");
+    /// An outcome claim that landed PROPOSED: it waits for a person's accept, settles nothing, stops no ask.
+    pub const PROPOSED: Name = Name::new("meetings.proposed");
     pub const DRAFTED: Name = Name::new("meetings.drafted");
     /// NOT DECLARED in this build: `meetings.drafted` (the follow-up).
-    pub const ALL: &[Name] = &[BRIEFED, ASKED, ANSWERED, EARNED];
+    pub const ALL: &[Name] = &[BRIEFED, ASKED, ANSWERED, EARNED, PROPOSED];
 }
 
 /// The words a refusal of this pack can end in.
@@ -155,7 +151,21 @@ pub mod words {
     pub const NO_SUCH_EVENT: Name = Name::new("meetings.no_such_event");
     /// The body was called with a name that is not one of its verbs or jobs.
     pub const NO_SUCH_ENTRY: Name = Name::new("meetings.no_such_entry");
-    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY];
+    /// The writer Memory proved for the act is no person (an agent, a tool): it records evidence instead.
+    pub const NOT_A_PERSON: Name = Name::new("meetings.not_a_person");
+    /// The act's actor is not an Owner, or the verb was reached from another pack's body.
+    pub const NOT_THE_OWNER: Name = Name::new("meetings.not_the_owner");
+    /// A job's verb called by anyone but the pack's own firing.
+    pub const JOB_ONLY: Name = Name::new("meetings.job_only");
+    /// A cited row is no evidence this pack takes for that outcome about that event: not a believed
+    /// `calendar.status` claim about it, or a cancel on no explicit basis (an absence after an import).
+    pub const NOT_EVIDENCE: Name = Name::new("meetings.not_evidence");
+    /// `held` and `no_show` are earned by a session of `source-import`, whose names do not stand yet.
+    pub const EVIDENCE_NOT_LANDED: Name = Name::new("meetings.evidence_not_landed");
+    /// An answer for an event that is no meeting, or is cancelled; or an answer that is not held, no show or
+    /// unknown (a cancel is the evidence's path).
+    pub const NOT_ANSWERABLE: Name = Name::new("meetings.not_answerable");
+    pub const ALL: &[Name] = &[NO_EVIDENCE, INPUT_UNREADABLE, NO_SUCH_EVENT, NO_SUCH_ENTRY, NOT_A_PERSON, NOT_THE_OWNER, JOB_ONLY, NOT_EVIDENCE, EVIDENCE_NOT_LANDED, NOT_ANSWERABLE];
 }
 
 /// The compiled body a host adds beside [`declaration`].

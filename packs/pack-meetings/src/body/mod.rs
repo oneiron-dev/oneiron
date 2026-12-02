@@ -5,12 +5,16 @@ mod jobs;
 mod reads;
 mod writes;
 
+use jobs::with_arms;
+
 use crate::calendar_forms::EventSeen;
 use crate::forms::{EventRef, OutcomeValue, WatchRow};
+use crate::meeting_test::{self, EventFacts};
 use crate::{PACK, calendar, declaration, jobs as job, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ClaimBody, EntityId, Filter, Source, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_of_key};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
@@ -78,7 +82,7 @@ impl CompiledBody for MeetingsBody {
             n if n == &verbs::OPT_IN_SET => self.opt_in(cx, view, self.args(n, cx, input)?, core),
             n if n == &verbs::WATCH => {
                 let EventRef { event } = self.args(n, cx, input)?;
-                self.watch(cx, view, event, cx.place, core)
+                self.watch(cx, view, event, core)
             }
             n if n == &job::BRIEF_DELIVER => self.deliver(cx, view, input, core),
             n if n == &job::OUTCOME_ASK => self.ask(cx, view, input, core),
@@ -106,24 +110,44 @@ fn derived_source(cx: &ActContext, core: &dyn CoreCalls) -> Source {
     }
 }
 
-/// The event as `calendar.read` gives it to this act: not shown, not there and refused are one answer.
-fn read_event(core: &dyn CoreCalls, event: Id) -> Result<EventSeen, Refusal> {
-    match core.call_verb(&calendar::READ, &ActInput { args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
+/// An Owner in person, through the door (old `calendar/meeting/mod.rs` 132 to 150, `check_owner`): the writer
+/// Memory proved is a person (page 09), and the act's actor is an Owner who was not reached by another pack's body.
+fn owner_in_person(cx: &ActContext, core: &dyn CoreCalls) -> Result<(), Refusal> {
+    if core.memory().writer().map(|w| w.class) != Some(WriterClass::Human) {
+        return Err(Refusal::new(words::NOT_A_PERSON, "only a person answers; an agent records evidence with meetings.outcome.record"));
+    }
+    let owners = core.owners()?;
+    if !cx.actor_is_owner(&owners) || core.called_by_a_body() {
+        return Err(Refusal::new(words::NOT_THE_OWNER, "only an Owner, in an act of his own, answers for a meeting or opts it in"));
+    }
+    Ok(())
+}
+
+/// The event as `calendar.read` gives it to this act, at `place` when the act names one (the heard row's, the
+/// watch row's); not shown, not there and refused are one answer.
+fn read_event(core: &dyn CoreCalls, event: Id, place: Option<Place>) -> Result<EventSeen, Refusal> {
+    match core.call_verb(&calendar::READ, &ActInput { place, args: encode(&EventRef { event }), ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unreadable("the answer of calendar.read")),
         InnerCall::Refused(_) | InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(no_such_event()),
     }
 }
 
-/// The claims about `event` that the act's view gives and that are believed at the act's moment.
-fn believed_about(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, event: Id) -> Vec<Believed> {
+/// The pack's OWN claims about `event` (its outcomes and opt-ins) that the act's view gives and that are believed at
+/// the act's moment. The event's facts are what `calendar.read` answers: no claim of another pack is read here.
+fn own_claims(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, event: Id) -> Vec<Believed> {
     core.memory()
-        .read_rows(view, &TABLE_CLAIM, &Filter::default(), 0)
+        .read_rows(view, &TABLE_CLAIM, &Filter { kinds: vec![kinds::OUTCOME, kinds::OPT_IN], ..Filter::default() }, 0)
         .into_iter()
         .filter_map(|seen| {
             let claim = seen.row.read::<ClaimBody>()?;
             (claim.subject == EntityId(event) && claim.believed_at(cx.at)).then_some(Believed { key: seen.key, claim })
         })
         .collect()
+}
+
+/// The facts of the event: `calendar.read`'s answer and the opt-in in force.
+fn facts_of(seen: &EventSeen, claims: &[Believed]) -> EventFacts {
+    meeting_test::facts(seen, opt_in_value(claims) == Some("on"))
 }
 
 /// The believed outcome claims among `claims`, each with its id and value (a value that does not decode is left out).
@@ -156,8 +180,13 @@ fn read_watch(view: &dyn View, key: &RowKey) -> Option<(core_pack_api::rows::sto
     Some((row, watch))
 }
 
-fn own_act(cx: &ActContext) -> bool {
-    cx.is_own_act_of(&PACK)
+/// A job's verb is the pack's own firing alone: any other caller is refused FIRST, by one word, before any row is
+/// looked up (MEET-N3: an armed job's verb cannot be declared core-only), so no hand call tells a watched row from none.
+fn own_firing(cx: &ActContext) -> Result<(), Refusal> {
+    if cx.is_own_act_of(&PACK) {
+        return Ok(());
+    }
+    Err(Refusal::new(words::JOB_ONLY, "only the pack's own firing runs this job"))
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {

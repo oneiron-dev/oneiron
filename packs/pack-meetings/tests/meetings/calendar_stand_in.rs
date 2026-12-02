@@ -28,6 +28,8 @@ pub const READ: Name = Name::new("calendar.read");
 pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
 pub const PUT: Name = Name::new("calendar.example_put");
 pub const CANCEL: Name = Name::new("calendar.example_cancel");
+/// An absence after an import: `cancelled;imported_absence;<now>` (no explicit cancel).
+pub const ABSENT: Name = Name::new("calendar.example_absent");
 const NO_SUCH_EVENT: Name = Name::new("calendar.no_such_event");
 const BAD_VALUE: Name = Name::new("calendar.bad_value");
 const ROWS: Name = Name::new("calendar.rows");
@@ -54,6 +56,7 @@ pub fn declaration() -> Declaration {
     d.verbs = vec![
         write(PUT),
         write(CANCEL),
+        write(ABSENT),
         VerbDecl::read(READ, Name::new("calendar.form.event_ref"), Name::new("calendar.form.event_seen")),
         VerbDecl::read(OCCURRENCES, Name::new("calendar.form.occurrences_query"), Name::new("calendar.form.occurrences")),
     ];
@@ -148,9 +151,10 @@ impl CompiledBody for CalendarStandIn {
             };
             return Ok(Answer { output: out(&event), batch, ..Answer::default() });
         }
-        if name == &CANCEL {
+        if name == &CANCEL || name == &ABSENT {
             let EventRef { event } = postcard::from_bytes(&args).map_err(|_| gone())?;
-            let value = format!("cancelled;owner;{}", cx.at.0 / 1_000);
+            let basis = if name == &CANCEL { "owner" } else { "imported_absence" };
+            let value = format!("cancelled;{basis};{}", cx.at.0 / 1_000);
             let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, self.claim(cx, event, &STATUS, value))?;
             return Ok(Answer { output: out(&event), batch, ..Answer::default() });
         }

@@ -11,7 +11,7 @@ use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{ClaimBody, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_meetings::forms::{BriefSeen, Evidence, EventRef, MeetingReason, MeetingSeen, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeSeen, OutcomeStated, Watched, WatchRow};
+use pack_meetings::forms::{BriefSeen, Evidence, EventRef, MeetingReason, MeetingSeen, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeSeen, OutcomeStated, WatchRow};
 use pack_meetings::{declaration, jobs, kinds, receipts, verbs, words};
 use proofs_host::{Build, Vault, done, refused};
 
@@ -62,84 +62,125 @@ fn fired(receipts: &[Receipt], job: &core_pack_api::base::register::Name, word: 
     receipts.iter().filter(|r| &r.verb == job && r.end == ReceiptEnd::Applied && r.actor.kind == HolderKind::Pack && r.word.as_ref() == Some(word)).count()
 }
 
+/// The Owner opts the event in: the watch is armed in the opt-in's own commit (no tick, no call of the watch).
+fn opt_in(vault: &mut Vault, event: Id) {
+    let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &OptIn { event, wanted: true }, home());
+}
+
+/// An event the Owner opted in: a meeting by the test (MEET-N4: no attendee is shown outside the vault yet).
+fn meeting(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> Id {
+    let event = put_event(vault, uid, in_secs, attendees);
+    vault.ticks(2);
+    opt_in(vault, event);
+    event
+}
+
+/// The key of the believed `calendar.status` claim about the event, as the stand-in wrote it.
+fn status_claim(vault: &mut Vault, event: Id) -> RowKey {
+    scan(vault).into_iter().find(|(_, row)| row.kind.as_str() == "calendar.status" && row.read::<ClaimBody>().is_some_and(|c| c.subject.0 == event)).map(|(key, _)| key).expect("a status claim")
+}
+
 fn watch_of(vault: &mut Vault, event: Id) -> Option<WatchRow> {
     let key = RowKey::new(kinds::WATCH, [event.to_stored().as_slice(), b"/watch"].concat());
     scan(vault).into_iter().find(|(k, _)| k == &key).and_then(|(_, row)| row.read_in_form().ok())
 }
 
+/// NOT PASSED (MEET-N4) for "an event with an attendee outside the vault is a meeting": `calendar.read` shows no
+/// attendee to be outside the vault, so the test fails closed. Proved: the Owner alone, people of the vault and an
+/// outside address are all no meeting, with nothing armed or written; the Owner's opt-in arms it in its own commit.
 #[test]
-fn an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_one_with_only_the_owner_is_none() {
+fn an_event_none_of_whose_attendees_is_shown_outside_the_vault_is_no_meeting_and_arms_nothing_until_the_owner_opts_it_in() {
     let mut vault = vault();
-    let meeting = put_event(&mut vault, "uid-meeting", 3 * HOUR, &["ada@example.com"]);
-    let solo = put_event(&mut vault, "uid-solo", 3 * HOUR, &[]);
-    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: meeting }, home());
-    assert_eq!((seen.meeting, seen.reasons), (true, vec![MeetingReason::Attendee]), "the attendee is the reason");
-    let none: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: solo }, home());
-    assert_eq!((none.meeting, none.reasons), (false, vec![]));
-    let watched: Watched = vault.owner(verbs::WATCH, &EventRef { event: solo }, home());
-    assert_eq!((watched.brief_at, watched.ask_at), (None, None), "nothing is armed for an event with only the owner");
-    // The hearing watched the meeting and not the other; a day of ticks fires nothing for the other.
-    let receipts = vault.ticks(3);
-    assert!(watch_of(&mut vault, meeting).is_some(), "the meeting is watched");
-    assert!(watch_of(&mut vault, solo).is_none(), "no row is written for an event with only the owner");
-    vault.tick_after(26 * HOUR * 1_000);
-    let marker = solo.to_stored();
-    let about_solo: Vec<_> = scan(&mut vault).into_iter().filter(|(key, row)| row.kind.as_str().starts_with("meetings.") && (key.key.starts_with(&marker) || row.body.windows(marker.len()).any(|w| w == marker))).collect();
-    assert!(about_solo.is_empty(), "no row of this pack is about the event with only the owner: {about_solo:?}");
-    assert!(receipts.iter().all(|r| r.end != ReceiptEnd::Refused), "nothing was refused");
+    let lists: [&[&str]; 3] = [&["owner@example.com"], &["owner@example.com", "partner@example.com"], &["ada@example.org"]];
+    let events: Vec<Id> = lists.iter().enumerate().map(|(n, who)| put_event(&mut vault, &format!("uid-{n}"), 3 * HOUR, who)).collect();
+    let mut receipts = vault.ticks(3);
+    for event in &events {
+        let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: *event }, home());
+        assert_eq!((seen.meeting, seen.reasons), (false, vec![]), "no attendee is shown outside the vault");
+        assert!(watch_of(&mut vault, *event).is_none(), "no watch is written");
+    }
+    receipts.extend(vault.tick_after(26 * HOUR * 1_000).receipts);
+    assert!(receipts.iter().all(|r| r.verb != jobs::BRIEF_DELIVER && r.verb != jobs::OUTCOME_ASK), "no job fired");
+    let markers: Vec<_> = events.iter().map(|e| e.to_stored()).collect();
+    let about: Vec<_> = scan(&mut vault).into_iter().filter(|(key, row)| row.kind.as_str().starts_with("meetings.") && markers.iter().any(|m| key.key.starts_with(m) || row.body.windows(m.len()).any(|w| w == m))).collect();
+    assert!(about.is_empty(), "no row of this pack is about them: {about:?}");
+    let event = put_event(&mut vault, "uid-opted", 3 * HOUR, &["ada@example.org"]);
+    opt_in(&mut vault, event);
+    let watch = watch_of(&mut vault, event).expect("the opt-in's own commit wrote the watch");
+    assert!(watch.brief_due_ms.is_some(), "and armed the brief");
+    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event }, home());
+    assert_eq!(seen.reasons, vec![MeetingReason::OptedIn]);
 }
 
+/// NOT PASSED (G84): "delivered" is, in this build, a record of the brief a person reads (`meetings.brief`); no
+/// notice reaches a person. Proved: the record is written once at the start less the lead, none before; blank with
+/// nothing to say writes none.
 #[test]
 fn at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing_to_say() {
     let mut vault = vault();
-    let event = put_event(&mut vault, "uid-brief", 2 * HOUR, &["ada@example.com", "grace@example.com"]);
+    let event = meeting(&mut vault, "uid-brief", 2 * HOUR, &["ada@example.com", "grace@example.com"]);
     vault.ticks(3);
     assert!(rows_of_kind(&mut vault, &kinds::BRIEF).is_empty(), "no brief row before the job fired");
     let watch = watch_of(&mut vault, event).expect("watched");
     let due_ms = watch.brief_due_ms.expect("the brief is armed");
     assert_eq!(due_ms, watch.start_ms - 45 * MINUTE * 1_000, "the start less the lead of 45 minutes");
-    let wait = due_ms - vault.now() + 1_000;
-    let mut receipts = vault.tick_after(wait).receipts;
+    let mut receipts = vault.tick_after(due_ms - vault.now() - 1_000).receipts;
+    assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "not before the moment");
+    receipts.extend(vault.tick_after(2_000).receipts);
     receipts.extend(vault.ticks(3));
     receipts.extend(vault.tick_after(30 * MINUTE * 1_000).receipts);
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 1, "delivered once");
     let briefs = rows_of_kind(&mut vault, &kinds::BRIEF);
     assert_eq!(briefs.len(), 1);
-    let text = String::from_utf8_lossy(&briefs[0].1.body).to_string();
-    assert!(text.contains("ada@example.com") && text.contains("grace@example.com"), "the brief names the attendees: {text}");
     // With nothing to say (an opted-in event with no attendee and no promise): blank, no row.
-    let quiet = put_event(&mut vault, "uid-quiet", 2 * HOUR, &[]);
-    let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &OptIn { event: quiet, wanted: true }, home());
-    let watched: Watched = vault.owner(verbs::WATCH, &EventRef { event: quiet }, home());
-    let due = watched.brief_at.expect("an opted-in event gets a brief");
+    let quiet = meeting(&mut vault, "uid-quiet", 2 * HOUR, &[]);
     let blank: BriefSeen = vault.owner(verbs::BRIEF_RENDER, &EventRef { event: quiet }, home());
     assert_eq!((blank.text.as_str(), blank.words), ("", 0), "nothing to say is blank");
-    let wait = due - vault.now() + 1_000;
-    vault.tick_after(wait);
+    let due = watch_of(&mut vault, quiet).and_then(|w| w.brief_due_ms).expect("the opt-in armed the brief");
+    vault.tick_after(due - vault.now() + 1_000);
     vault.ticks(2);
     assert_eq!(rows_of_kind(&mut vault, &kinds::BRIEF).len(), 1, "a blank brief writes no row");
 }
 
+/// NOT PASSED (the stand-in moves the event by its own short put, not `calendar.event.put`'s form). Proved: a move
+/// read before the old moment arms the new one; the old moment delivers nothing, the new one once.
 #[test]
 fn move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_and_the_new_time_delivers_once() {
     let mut vault = vault();
-    let event = put_event(&mut vault, "uid-move", 2 * HOUR, &["ada@example.com"]);
-    vault.ticks(3);
+    let event = meeting(&mut vault, "uid-move", 2 * HOUR, &["ada@example.com"]);
     let old_due = watch_of(&mut vault, event).and_then(|w| w.brief_due_ms).expect("armed");
-    // The same UID, two hours later: the hearing arms the brief again.
     let moved = put_event(&mut vault, "uid-move", 4 * HOUR, &["ada@example.com"]);
     assert_eq!(moved, event, "one UID at one place is one event");
-    vault.ticks(3);
+    vault.ticks(1);
     let new_due = watch_of(&mut vault, event).and_then(|w| w.brief_due_ms).expect("armed again");
     assert!(new_due > old_due + HOUR * 1_000, "the new time is armed");
     let mut receipts = vault.tick_after(old_due - vault.now() + 1_000).receipts;
-    receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "the old time delivers nothing");
     assert!(rows_of_kind(&mut vault, &kinds::BRIEF).is_empty());
     receipts.extend(vault.tick_after(new_due - vault.now() + 1_000).receipts);
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 1, "the new time delivers once");
-    assert_eq!(rows_of_kind(&mut vault, &kinds::BRIEF).len(), 1);
+}
+
+/// Each firing reads the event again and runs the one shared test: a move or a cancel told in the same tick as the
+/// old moment ends the old firing done, with nothing written and no ask counted.
+#[test]
+fn a_firing_at_its_old_moment_after_a_move_or_a_cancel_writes_nothing_and_counts_no_ask() {
+    let mut vault = vault();
+    let cancelled = meeting(&mut vault, "uid-c", 2 * HOUR, &["ada@example.com"]);
+    let due = watch_of(&mut vault, cancelled).and_then(|w| w.brief_due_ms).expect("armed");
+    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event: cancelled }, home());
+    let mut receipts = vault.tick_after(due - vault.now() + 1_000).receipts;
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "no brief for a meeting cancelled at the old tick");
+    assert!(rows_of_kind(&mut vault, &kinds::BRIEF).is_empty());
+    let moved = meeting(&mut vault, "uid-m", MINUTE, &["ada@example.com"]);
+    let watch = watch_of(&mut vault, moved).expect("watched");
+    put_event(&mut vault, "uid-m", 3 * HOUR, &["ada@example.com"]);
+    let mut receipts = vault.tick_after(watch.end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "no ask at the old end after a move");
+    assert_eq!(watch_of(&mut vault, moved).map(|w| w.asks), Some(0), "no ask counted");
 }
 
 /// NOT PASSED (G9): no typed question reaches the owner. What is proved: the job fires after the grace, once more
@@ -147,7 +188,7 @@ fn move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_an
 #[test]
 fn with_no_evidence_the_question_is_asked_after_the_grace_once_more_the_next_morning_and_then_rests() {
     let mut vault = vault();
-    let event = put_event(&mut vault, "uid-ask", MINUTE, &["ada@example.com"]);
+    let event = meeting(&mut vault, "uid-ask", MINUTE, &["ada@example.com"]);
     let mut receipts = vault.ticks(3);
     let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
     receipts.extend(vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts);
@@ -174,28 +215,46 @@ fn with_no_evidence_the_question_is_asked_after_the_grace_once_more_the_next_mor
     assert_eq!((outcome.head, outcome.head_claim), (Outcome::Unknown, None), "silence is unknown, never held");
 }
 
+/// NOT PASSED (NAMES[source-import], MEET-N1): no machine writes a believed `held` in this build (a session of
+/// `source-import` is not named; the claim the pack's own job states lands proposed). Proved: the Owner's NEWEST
+/// answer is his answer: his `unknown` after his `no_show` withdraws it (it stays as history) and the head is unknown.
 #[test]
-fn the_owner_answers_no_show_a_day_later_over_a_machines_held_and_the_machines_claim_is_still_read() {
+fn the_owners_newest_answer_is_his_answer_and_his_unknown_after_his_no_show_clears_it() {
     let mut vault = vault();
-    let event = put_event(&mut vault, "uid-dispute", MINUTE, &["ada@example.com"]);
-    vault.ticks(2);
+    let event = meeting(&mut vault, "uid-dispute", MINUTE, &["ada@example.com"]);
     vault.tick_after(2 * HOUR * 1_000);
-    // NAMES[source-import]: the landed session would be the evidence; the event's own row stands in for a cited row.
-    let evidence = RowKey::by_id(TABLE_ENTITY, event);
-    let none = refused(vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::Transcript, sources: vec![] }, home()));
-    assert_eq!(none.word, words::NO_EVIDENCE, "a machine's outcome cites evidence");
-    let held: OutcomeStated = vault.owner(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::Transcript, sources: vec![evidence] }, home());
-    assert_eq!(held.head, Outcome::Held);
-    vault.tick_after(24 * HOUR * 1_000);
-    let answered: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::NoShow }, home());
-    assert_eq!(answered.head, Outcome::NoShow, "the owner's answer is the head");
-    let seen: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
-    assert_eq!(seen.head, Outcome::NoShow);
-    assert_eq!(seen.disputing.iter().map(|c| (c.claim, c.value.outcome)).collect::<Vec<_>>(), vec![(held.claim, Outcome::Held)], "the machine's claim is still read");
-    // A later machine claim does not take the head from the owner's answer.
+    let no_show: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::NoShow }, home());
+    assert_eq!((no_show.head, no_show.believed), (Outcome::NoShow, true));
     vault.tick_after(HOUR * 1_000);
-    let later: OutcomeStated = vault.owner(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::JoinTelemetry, sources: vec![RowKey::by_id(TABLE_ENTITY, event)] }, home());
-    assert_eq!(later.head, Outcome::NoShow);
+    let unknown: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Unknown }, home());
+    assert_eq!(unknown.head, Outcome::Unknown, "his newest answer is his answer");
+    let seen: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(seen.head_claim.map(|c| c.claim), Some(unknown.claim));
+    let kept = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event).count();
+    assert_eq!(kept, 2, "the withdrawn answer stays as history");
+    let cancel = refused(vault.owner_answer(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::CancelledPreStart }, home()));
+    assert_eq!(cancel.word, words::NOT_ANSWERABLE, "a cancel is the evidence's path, not an answer");
+}
+
+/// `meetings.outcome.record` takes as evidence only a row of a kind this pack declares for that outcome, about this
+/// event, and works the outcome out from the row: a believed explicit `calendar.status` cancel said before the start.
+#[test]
+fn a_machines_outcome_is_earned_only_by_a_row_that_is_evidence_of_it_about_this_event() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-evidence", 2 * HOUR, &["ada@example.com"]);
+    let other = meeting(&mut vault, "uid-other", 2 * HOUR, &[]);
+    let record = |vault: &mut Vault, evidence, sources| vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence, sources }, home());
+    let entity = RowKey::by_id(TABLE_ENTITY, event);
+    assert_eq!(refused(record(&mut vault, Evidence::CancelReceived, vec![entity.clone()])).word, words::NOT_EVIDENCE, "the event's own row is no evidence");
+    assert_eq!(refused(record(&mut vault, Evidence::Transcript, vec![entity])).word, words::EVIDENCE_NOT_LANDED, "held waits for source-import");
+    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event: other }, home());
+    let others = status_claim(&mut vault, other);
+    assert_eq!(refused(record(&mut vault, Evidence::CancelReceived, vec![others])).word, words::NOT_EVIDENCE, "a cancel of another event");
+    let absent = meeting(&mut vault, "uid-absent", 2 * HOUR, &[]);
+    let _: Id = vault.owner(calendar_stand_in::ABSENT, &EventRef { event: absent }, home());
+    let absence = status_claim(&mut vault, absent);
+    let by_absence = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event: absent, evidence: Evidence::CancelReceived, sources: vec![absence] }, home());
+    assert_eq!(refused(by_absence).word, words::NOT_EVIDENCE, "an absence after an import is no cancel");
 }
 
 /// NOT PASSED (NAMES[recall-ranking]) for "a reader who may not see a note gets a brief without it". Proved: a member
@@ -203,11 +262,11 @@ fn the_owner_answers_no_show_a_day_later_over_a_machines_held_and_the_machines_c
 #[test]
 fn a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft() {
     let mut vault = vault();
-    let event = put_event(&mut vault, "uid-member", MINUTE, &["ada@example.com"]);
+    let event = meeting(&mut vault, "uid-member", MINUTE, &["ada@example.com"]);
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home());
-    let bob = vault.let_in("Bob", Some(home()));
+    let member = vault.let_in("member", Some(home()));
     for verb in [verbs::OUTCOME_READ, verbs::BRIEF_RENDER, verbs::IS_MEETING] {
-        match vault.call_as(&bob.key, verb.clone(), &EventRef { event }, home()) {
+        match vault.call_as(&member.key, verb.clone(), &EventRef { event }, home()) {
             CallAnswer::Refused { .. } => {}
             other => panic!("{verb}: a member with no power is refused, not {other:?}"),
         }
@@ -256,8 +315,7 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
 #[test]
 fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked() {
     let mut vault = vault();
-    let event = put_event(&mut vault, "uid-cancel", 2 * HOUR, &["ada@example.com"]);
-    vault.ticks(2);
+    let event = meeting(&mut vault, "uid-cancel", 2 * HOUR, &["ada@example.com"]);
     let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event }, home());
     let mut receipts = vault.ticks(3);
     let stated: Vec<String> = scan(&mut vault)
@@ -275,19 +333,20 @@ fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_cl
     assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
 }
 
-/// Only the pack's own firing counts an ask or delivers a brief: the Owner's call by hand of either job, with the
-/// watch row's key, writes nothing (sentence 5 counts the asks).
+/// A job's verb called by anyone but the pack's own firing is refused FIRST, by one word, before any lookup: the
+/// Owner's call by hand of either job is refused alike for a watched meeting's key and for a key of no watch.
 #[test]
-fn a_call_by_hand_of_the_jobs_counts_no_ask_and_delivers_no_brief() {
+fn a_call_by_hand_of_the_jobs_is_refused_alike_for_a_watched_key_and_for_none() {
     let mut vault = vault();
-    // Two hours ahead: a delivery by hand would find the meeting not started and a brief to say.
-    let event = put_event(&mut vault, "uid-hand", 2 * HOUR, &["ada@example.com"]);
-    vault.ticks(2);
+    let event = meeting(&mut vault, "uid-hand", 2 * HOUR, &["ada@example.com"]);
     vault.tick_after(10 * MINUTE * 1_000);
     let key = RowKey::new(kinds::WATCH, [event.to_stored().as_slice(), b"/watch"].concat());
-    let asked: pack_meetings::forms::AskDone = vault.owner(jobs::OUTCOME_ASK, &key, home());
-    let briefed: pack_meetings::forms::BriefDelivered = vault.owner(jobs::BRIEF_DELIVER, &key, home());
-    assert_eq!((asked.asked, briefed.brief), (false, None));
+    let none = RowKey::new(kinds::WATCH, [Id::of(TEST, &[b"no event"]).to_stored().as_slice(), b"/watch"].concat());
+    for job in [jobs::OUTCOME_ASK, jobs::BRIEF_DELIVER] {
+        for at in [&key, &none] {
+            assert_eq!(refused(vault.owner_answer(job.clone(), at, home())).word, words::JOB_ONLY, "{job} by hand");
+        }
+    }
     let watch = watch_of(&mut vault, event).expect("watched");
     assert_eq!((watch.asks, watch.brief), (0, None), "nothing was counted or delivered");
 }

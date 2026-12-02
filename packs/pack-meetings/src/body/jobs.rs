@@ -2,12 +2,15 @@
 //! ids, times and counts; the brief's job and the question's job are armed for it and read the event again before
 //! they write.
 
-use super::reads::{facts_of, span_secs};
-use super::{MeetingsBody, believed_about, derived_source, done, outcomes, own_act, read_event, read_watch, watch_key, writer};
+use super::reads::span_secs;
+use super::writes::cancel_earned;
+use super::{MeetingsBody, derived_source, done, facts_of, outcomes, own_claims, own_firing, read_event, read_watch, watch_key, writer};
 use crate::calendar_forms::{EventSeen, Occurrences, OccurrencesQuery};
-use crate::forms::{AskDone, BriefDelivered, Evidence, Watched, WatchRow};
+use crate::forms::{AskDone, BriefDelivered, Watched, WatchRow};
+use crate::meeting_test::EventFacts;
 use crate::meeting_test;
 use crate::{calendar, jobs, keys, kinds, ladder, receipts, words};
+use core_pack_api::rows::store::Row;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, claim_of_key};
@@ -16,12 +19,12 @@ use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 
 /// One step on the armings of the answer.
-enum Arm {
+pub(super) enum Arm {
     At(Name, RowKey, Moment),
     Off(Name, RowKey),
 }
 
-fn with_arms(mut answer: Answer, arms: Vec<Arm>) -> Answer {
+pub(super) fn with_arms(mut answer: Answer, arms: Vec<Arm>) -> Answer {
     for arm in arms {
         answer = match arm {
             Arm::At(job, key, at) => answer.arming(job, key, at),
@@ -39,19 +42,19 @@ fn put_watch(key: &RowKey, place: Place, row: &WatchRow) -> Result<Batch, Refusa
 
 impl MeetingsBody {
     /// `meetings.watch`: the watch of one event at the call's place.
-    pub(super) fn watch(&self, cx: &ActContext, view: &dyn View, event: Id, place: Place, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let seen = read_event(core, event)?;
-        let (watched, batch, arms) = self.watch_moves(cx, view, &seen, place, core)?;
+    pub(super) fn watch(&self, cx: &ActContext, view: &dyn View, event: Id, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let seen = read_event(core, event, None)?;
+        let facts = facts_of(&seen, &own_claims(cx, view, core, event));
+        let (watched, batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
         Ok(with_arms(done(&watched, batch), arms))
     }
 
     /// Reads the event and its claims, and says what to write and arm: nothing for an event that is no meeting and
     /// gets no brief (a watch that stood goes); else the watch row, the brief at the start less the lead while it
     /// was not delivered for this start, and the question at the end plus the grace while none was asked for this end.
-    fn watch_moves(&self, cx: &ActContext, view: &dyn View, seen: &EventSeen, place: Place, core: &dyn CoreCalls) -> Result<(Watched, Batch, Vec<Arm>), Refusal> {
+    pub(super) fn watch_moves(&self, cx: &ActContext, view: &dyn View, seen: &EventSeen, place: Place, facts: EventFacts) -> Result<(Watched, Batch, Vec<Arm>), Refusal> {
         let event = seen.event;
         let (start, end) = span_secs(seen);
-        let facts = facts_of(&believed_about(cx, view, core, event));
         let meeting = !meeting_test::reasons(&facts, start, end).is_empty();
         let briefed = meeting_test::brief_eligible(&facts, start, end, self.switch(cx, &keys::BRIEF_EXTERNAL_ONLY));
         let key = watch_key(event);
@@ -99,21 +102,36 @@ impl MeetingsBody {
         Ok((watched, put_watch(&key, place, &row)?, arms))
     }
 
-    /// `meetings.brief.deliver`, armed for a watch: reads the event again; delivers once for this start, while the
-    /// meeting has not started; a blank brief writes nothing. Only the pack's own firing delivers.
+    /// The one test each firing runs before it writes (old `calendar/prep/pack.rs` 115 to 130 checked eligibility
+    /// again): the event read again at the watch row's place is still the watched occurrence (this start and this
+    /// end), not cancelled, still a meeting (the brief: still due a brief), and `now` is not before `due_ms`. A firing
+    /// that fails it ends done, writes nothing and counts no ask.
+    fn firing_holds(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &Row, watch: &WatchRow, due_ms: u64, brief: bool) -> Option<EventSeen> {
+        let seen = read_event(core, watch.event, Some(row.place)).ok()?;
+        let (start, end) = span_secs(&seen);
+        let facts = facts_of(&seen, &own_claims(cx, view, core, watch.event));
+        let still = if brief {
+            meeting_test::brief_eligible(&facts, start, end, self.switch(cx, &keys::BRIEF_EXTERNAL_ONLY))
+        } else {
+            !meeting_test::reasons(&facts, start, end).is_empty()
+        };
+        let same = start.saturating_mul(1_000) == watch.start_ms && end.saturating_mul(1_000) == watch.end_ms;
+        (still && same && !facts.cancelled && cx.at.0 >= due_ms).then_some(seen)
+    }
+
+    /// `meetings.brief.deliver`, armed for a watch: delivers once for this start, while the meeting has not started;
+    /// a blank brief writes nothing. Only the pack's own firing runs it.
     pub(super) fn deliver(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        own_firing(cx)?;
         let key = armed_about(input)?;
-        let (row, watch) = self.armed_watch(cx, view, &key)?;
+        let (row, watch) = self.armed_watch(view, &key)?;
         let nothing = done(&BriefDelivered { event: watch.event, brief: None, words: 0 }, Batch::new());
-        if !own_act(cx) {
+        let due_ms = watch.brief_due_ms.unwrap_or(u64::MAX);
+        if watch.brief.is_some() || cx.at.0 >= watch.start_ms {
             return Ok(nothing);
         }
-        let Ok(seen) = read_event(core, watch.event) else { return Ok(nothing) };
-        let moved = span_secs(&seen).0.saturating_mul(1_000) != watch.start_ms;
-        if moved || watch.brief.is_some() || cx.at.0 >= watch.start_ms {
-            return Ok(nothing);
-        }
-        let Some((assembled, cited)) = self.rendered(cx, view, core, &seen) else { return Ok(nothing) };
+        let Some(seen) = self.firing_holds(cx, view, core, &row, &watch, due_ms, true) else { return Ok(nothing) };
+        let Some((assembled, cited)) = self.rendered(cx, &seen) else { return Ok(nothing) };
         let new = NewRecord {
             place: row.place,
             text: assembled.text,
@@ -132,28 +150,23 @@ impl MeetingsBody {
     /// `meetings.outcome.ask`, armed for a watch: asks after the grace and once more the next morning, while no
     /// outcome stands; then, or when it runs past the catch-up window, the question rests `unknown` with no ask open.
     /// G9: the typed question to the owner is not in the core; the ask is counted and ends in `meetings.asked`.
-    /// Only the pack's own firing counts: a call by hand writes nothing.
+    /// Only the pack's own firing runs it.
     pub(super) fn ask(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        own_firing(cx)?;
         let key = armed_about(input)?;
-        let (row, watch) = self.armed_watch(cx, view, &key)?;
+        let (row, watch) = self.armed_watch(view, &key)?;
         let event = watch.event;
         let quiet = |asked, rested| AskDone { event, asked, rested };
-        if watch.settled || !own_act(cx) {
-            return Ok(done(&quiet(false, false), Batch::new()));
-        }
-        let Ok(seen) = read_event(core, event) else { return Ok(done(&quiet(false, false), Batch::new())) };
-        let (start, end) = span_secs(&seen);
-        let claims = believed_about(cx, view, core, event);
-        let facts = facts_of(&claims);
-        let meeting = !meeting_test::reasons(&facts, start, end).is_empty();
+        let first_due = ladder::ask_due_secs(watch.end_ms / 1_000, self.int(cx, &keys::OUTCOME_GRACE_SECS));
+        let firing = (!watch.settled).then(|| self.firing_holds(cx, view, core, &row, &watch, first_due.saturating_mul(1_000), false)).flatten();
+        let Some(seen) = firing else { return Ok(done(&quiet(false, false), Batch::new())) };
         let now = cx.at.0 / 1_000;
         let catch_up = self.int(cx, &keys::OUTCOME_CATCH_UP_SECS);
-        let first_due = ladder::ask_due_secs(end, self.int(cx, &keys::OUTCOME_GRACE_SECS));
         let rest = |rested| -> Result<Answer, Refusal> {
             let settled = WatchRow { settled: true, ..watch.clone() };
             Ok(done(&quiet(false, rested), put_watch(&key, row.place, &settled)?))
         };
-        if !ladder::ask_is_due(meeting, facts.cancelled, &outcomes(&claims)) {
+        if !outcomes(&own_claims(cx, view, core, event)).is_empty() {
             return rest(false);
         }
         if watch.asks >= 2 || (watch.asks == 0 && ladder::ask_lapsed(first_due, catch_up, now)) {
@@ -163,7 +176,7 @@ impl MeetingsBody {
         // The first ask arms the morning's; the second arms the rest, one catch-up window later.
         let next = if asks == 1 {
             let hour = u8::try_from(self.int(cx, &keys::OUTCOME_RE_ASK_LOCAL_HOUR).min(23)).unwrap_or(9);
-            let offset = offset_minutes(core, &seen);
+            let offset = offset_minutes(core, &seen, row.place);
             ladder::re_ask_secs(now, hour, |_| offset)
         } else {
             now.saturating_add(catch_up)
@@ -173,69 +186,57 @@ impl MeetingsBody {
         Ok(answer.arming(jobs::OUTCOME_ASK, key, Moment(next.saturating_mul(1_000))))
     }
 
-    /// The watch row a job was armed for. The pack's own firing ends quietly on a row it is not given; a call by
-    /// hand is cut to the call's place, and a row out of reach is one that is not there.
-    fn armed_watch(&self, cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(core_pack_api::rows::store::Row, WatchRow), Refusal> {
-        let found = read_watch(view, key).filter(|(row, _)| own_act(cx) || row.place.is_inside(&cx.place));
-        found.ok_or_else(|| Refusal::new(words::NO_SUCH_EVENT, "no watched meeting at that key at the call's place"))
+    /// The watch row a job was armed for (the pack's own firing alone gets here).
+    fn armed_watch(&self, view: &dyn View, key: &RowKey) -> Result<(Row, WatchRow), Refusal> {
+        read_watch(view, key).ok_or_else(|| Refusal::new(words::NO_SUCH_EVENT, "no watched meeting at that key"))
     }
 
-    /// The entry that hears `calendar.event` and `calendar.status`: a written or changed event is watched again at
-    /// its own place (a new time arms the jobs again); a cancellation said before the start writes
-    /// `cancelled_pre_start`, citing the status claim. An erase takes the watch row with the event (`goes_with`).
+    /// The entry that hears `calendar`'s changes that can make or unmake a meeting (the event, an attendee, its time
+    /// kind, its status): each event is read again through `calendar.read` AT THE HEARD ROW'S PLACE (page 15, C-9)
+    /// and watched again there (a new time arms the jobs again); a heard explicit cancel said before the start writes
+    /// `cancelled_pre_start`, citing the status claim. An erase takes the watch row with the event (`goes_with`). A
+    /// change whose read is refused or held is passed over: nothing is armed for it until its next change.
     pub(super) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
-        let mut events: Vec<Id> = Vec::new();
-        for change in &heard.changes {
-            if matches!(change.how, HeardHow::Erased | HeardHow::Archived) {
-                continue;
-            }
+        // Each event once, at the place of the first heard row about it, with the status claims heard about it.
+        let mut events: Vec<(Id, Place, Vec<RowKey>)> = Vec::new();
+        for change in heard.changes.iter().filter(|c| !matches!(c.how, HeardHow::Erased | HeardHow::Archived)) {
             let event = if change.kind == calendar::EVENT { Id::from_stored(&change.key.key) } else { claim_of_key(&change.key).map(|(EntityId(e), _)| e) };
-            if let Some(event) = event.filter(|e| !events.contains(e)) {
-                events.push(event);
+            let (Some(event), Some(row)) = (event, view.get(&change.key)) else { continue };
+            let status = (change.kind == calendar::STATUS).then(|| change.key.clone());
+            match events.iter_mut().find(|(e, _, _)| *e == event) {
+                Some((_, _, cancels)) => cancels.extend(status),
+                None => events.push((event, row.place, status.into_iter().collect())),
             }
         }
         let mut answer = done(&(events.len() as u32), Batch::new());
         let mut batch = Batch::new();
         let mut arms = Vec::new();
-        for event in events {
-            let Some(place) = view.get(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, event)).map(|row| row.place) else { continue };
-            let Ok(seen) = read_event(core, event) else { continue };
-            let (moved_batch, moved_arms) = match self.watch_moves(cx, view, &seen, place, core) {
-                Ok((_, b, a)) => (b, a),
-                Err(_) => continue,
-            };
+        for (event, place, cancels) in events {
+            let Ok(seen) = read_event(core, event, Some(place)) else { continue };
+            let claims = own_claims(cx, view, core, event);
+            let Ok((_, moved_batch, moved_arms)) = self.watch_moves(cx, view, &seen, place, facts_of(&seen, &claims)) else { continue };
             batch = batch.and(moved_batch);
             arms.extend(moved_arms);
-            if let Some(cancel) = self.cancel_before_start(cx, view, core, &seen, place)? {
-                batch = batch.and(cancel);
+            let start = span_secs(&seen).0;
+            let earned = cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, event, start).ok().map(|value| (key.clone(), value)));
+            if let Some((key, value)) = earned.filter(|_| outcomes(&claims).is_empty()) {
+                let stated = self.state_outcome(cx, view, core, event, value, vec![key], derived_source(cx, core), receipts::EARNED, place)?;
+                batch = batch.and(stated.batch);
             }
         }
         answer.batch = batch;
         Ok(with_arms(answer, arms))
     }
-
-    /// A believed `calendar.status` of `cancelled` heard before the start, with no outcome yet: `cancelled_pre_start`
-    /// on the machine's basis, its source the status claim.
-    fn cancel_before_start(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, seen: &EventSeen, place: Place) -> Result<Option<Batch>, Refusal> {
-        let claims = believed_about(cx, view, core, seen.event);
-        if !outcomes(&claims).is_empty() {
-            return Ok(None);
-        }
-        let Some(status) = claims.iter().find(|b| b.claim.predicate == calendar::STATUS && b.claim.value.starts_with("cancelled;")) else { return Ok(None) };
-        let Some(value) = ladder::earned(span_secs(seen).0, Evidence::CancelReceived, cx.at.0 / 1_000) else { return Ok(None) };
-        let batch = self.state_outcome_at(cx, view, core, seen.event, value, vec![status.key.clone()], derived_source(cx, core), place)?;
-        Ok(Some(batch))
-    }
 }
 
 /// The zone's offset at the event's start, in minutes east of UTC, from `calendar.occurrences` in the event's own
 /// zone (BOOK-N1: the zone rules are calendar's); 0 for an event with no zone or no answer.
-fn offset_minutes(core: &dyn CoreCalls, seen: &EventSeen) -> i16 {
+fn offset_minutes(core: &dyn CoreCalls, seen: &EventSeen, place: Place) -> i16 {
     let (Some(zone), (start, end)) = (seen.zone.clone(), span_secs(seen)) else { return 0 };
     let query = OccurrencesQuery { event: Some(seen.event), from_utc: start, to_utc: end, zone, cursor: None };
     let args = postcard::to_allocvec(&query).expect("the query encodes");
-    match core.call_verb(&calendar::OCCURRENCES, &ActInput { args, ..ActInput::default() }.encode()) {
+    match core.call_verb(&calendar::OCCURRENCES, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<Occurrences>(&bytes).ok().and_then(|o| o.items.first().map(|i| i.start.offset_minutes)).unwrap_or(0),
         _ => 0,
     }

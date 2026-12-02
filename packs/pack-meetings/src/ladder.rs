@@ -7,6 +7,8 @@
 //! - a cancellation earns `cancelled_pre_start` only when it was known before the start;
 //! - the owner's answer other than `unknown` is the head over every machine claim, also one recorded later; an
 //!   owner's `unknown` (a reschedule) answers nothing, so later evidence still settles it (MEET-I2);
+//! - the owner's NEWEST answer is his answer: it withdraws his earlier ones (`calendar/outcome/conditional.rs`
+//!   189 to 215 retired the earlier heads), so his `unknown` after his `no_show` opens the event to evidence again;
 //! - among heads of one rank, the later `recorded_at` wins, then the higher claim id: the same rows give the same
 //!   head on every machine.
 
@@ -36,6 +38,12 @@ pub fn is_owner_answer(value: &OutcomeValue) -> bool {
 /// The head among the believed outcome claims of one event (`current_head`): `None` is silence, read as unknown.
 pub fn head(claims: &[(Id, OutcomeValue)]) -> Option<(Id, OutcomeValue)> {
     claims.iter().copied().max_by_key(|(id, value)| (is_owner_answer(value), value.recorded_at, *id))
+}
+
+/// The claims that stay live after an owner's answer: every claim that is not his, and the answer. The body
+/// withdraws the rest in the answer's own batch (Memory's `withdraw_claim`; they stay as history).
+pub fn after_answer(claims: &[(Id, OutcomeValue)], answer: (Id, OutcomeValue)) -> Vec<(Id, OutcomeValue)> {
+    claims.iter().copied().filter(|(_, value)| value.basis != Basis::OwnerAttested).chain([answer]).collect()
 }
 
 /// What the head reads as: silence is `unknown` (`project_event_outcome`).

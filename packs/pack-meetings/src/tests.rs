@@ -3,7 +3,8 @@
 use crate::brief::{Item, Section, assemble, take_words, word_count};
 use crate::declaration::defaults;
 use crate::forms::{Basis, Evidence, MeetingReason, Outcome, OutcomeValue};
-use crate::meeting_test::{ClaimSaid, brief_eligible, facts, reasons};
+use crate::calendar_forms::{AttendeeSaid, EventSeen, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
+use crate::meeting_test::{brief_eligible, facts, reasons};
 use crate::{declaration, keys, ladder};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use proptest::prelude::*;
@@ -19,6 +20,16 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
     core_pack::validate(&d).expect("the meetings pack's declaration validates");
     assert_eq!(d.pin(), declaration().pin());
+}
+
+/// The owner's answer and the opt-in are the Owner's alone: no role preset of the pack holds them.
+#[test]
+fn no_preset_but_the_owners_holds_the_answer_or_the_opt_in() {
+    let d = declaration();
+    assert!(!d.words.role_presets.is_empty());
+    for preset in &d.words.role_presets {
+        assert!(!preset.powers.contains(&crate::verbs::OUTCOME_ANSWER) && !preset.powers.contains(&crate::verbs::OPT_IN_SET), "{}", preset.role);
+    }
 }
 
 #[test]
@@ -133,24 +144,56 @@ fn a_row_that_only_partly_fits_is_cut_to_the_words_that_remain() {
     assert_eq!(take_words("  a  b c ", 2), "a b");
 }
 
+fn seen(time_kind: TimeKindSaid, attendees: &[&str], status: StatusSaid) -> EventSeen {
+    let wall = WallClock { y: 1970, mo: 1, d: 1, h: 0, mi: 0, s: 0 };
+    let attendees = attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "accepted".into() }).collect();
+    EventSeen {
+        event: id(9), version: id(8), uid: "uid".into(), revision: 1, origin: OriginSaid::Native, summary: String::new(), description: String::new(),
+        time_kind, free: false, start: wall, end: None, span_utc: Some((100, 200)), zone: None, rrule: None, exception_of: None, attendees,
+        meeting_link: None, status, status_basis: None, proposed: false, passports: Vec::new(),
+    }
+}
+
+/// MEET-N4, failing closed: the owner alone, people of the vault and an outside address are all attendees no
+/// fact of `calendar.read` shows to be outside the vault, so none of them makes a meeting; the opt-in does.
 #[test]
 fn the_test_says_why_and_a_cancelled_untimed_or_backward_event_is_none() {
-    let claim = |predicate, value| ClaimSaid { predicate, value };
-    let timed = || claim("calendar.time_kind", "zoned;busy");
-    let with = facts([timed(), claim("calendar.attendee", "req;accepted;ada@example.com")], None);
-    assert_eq!(reasons(&with, 100, 200), vec![MeetingReason::Attendee]);
-    assert!(reasons(&with, 200, 100).is_empty(), "an end before the start");
-    assert!(reasons(&with, 0, 100).is_empty(), "a start at the epoch");
-    let all_day = facts([claim("calendar.time_kind", "all_day;free"), claim("calendar.attendee", "req;accepted;ada@example.com")], None);
-    assert!(reasons(&all_day, 100, 200).is_empty(), "all day is no meeting");
-    let cancelled = facts([timed(), claim("calendar.attendee", "r;a;x"), claim("calendar.status", "cancelled;owner;5")], None);
-    assert!(reasons(&cancelled, 100, 200).is_empty(), "a cancelled event is no meeting");
-    let tied = facts([timed(), claim("campaign.step", "x"), claim("commitments.promise", "y")], Some("on"));
-    assert_eq!(reasons(&tied, 100, 200), vec![MeetingReason::Campaign, MeetingReason::Commitment, MeetingReason::OptedIn]);
-    let solo = facts([timed()], Some("off"));
-    assert!(reasons(&solo, 100, 200).is_empty(), "only the owner, opted out");
-    assert!(!brief_eligible(&solo, 100, 200, true), "external only: no brief");
+    let (timed, all_day) = (TimeKindSaid::Zoned, TimeKindSaid::AllDay);
+    for attendees in [&["owner@example.com"][..], &["owner@example.com", "partner@example.com"], &["ada@example.org"]] {
+        let none = facts(&seen(timed, attendees, StatusSaid::Confirmed), false);
+        assert!(reasons(&none, 100, 200).is_empty(), "no attendee is shown external: {attendees:?}");
+        assert!(!brief_eligible(&none, 100, 200, true), "external only: no brief for {attendees:?}");
+    }
+    let opted = facts(&seen(timed, &["ada@example.org"], StatusSaid::Confirmed), true);
+    assert_eq!(reasons(&opted, 100, 200), vec![MeetingReason::OptedIn]);
+    assert!(reasons(&opted, 200, 100).is_empty(), "an end before the start");
+    assert!(reasons(&opted, 0, 100).is_empty(), "a start at the epoch");
+    assert!(reasons(&facts(&seen(all_day, &[], StatusSaid::Confirmed), true), 100, 200).is_empty(), "all day is no meeting");
+    assert!(reasons(&facts(&seen(timed, &[], StatusSaid::Cancelled), true), 100, 200).is_empty(), "a cancelled event is no meeting");
+    let solo = facts(&seen(timed, &[], StatusSaid::Confirmed), false);
     assert!(brief_eligible(&solo, 100, 200, false), "external only off: every timed event gets one, as the old policy had it");
+}
+
+proptest! {
+    /// The owner's NEWEST answer is his answer (`calendar/outcome/conditional.rs` 189 to 215): each answer withdraws
+    /// his earlier ones, so a later `unknown` clears a `no_show` and opens the event to evidence again.
+    #[test]
+    fn the_owners_newest_answer_is_his_answer_and_his_unknown_opens_the_event_to_evidence(machine in claims(), answers in prop::collection::vec(outcome(), 1..5)) {
+        let machine: Vec<_> = machine.into_iter().map(|(id, v)| (id, OutcomeValue { basis: Basis::Machine, ..v })).collect();
+        let mut live = machine.clone();
+        for (n, outcome) in answers.iter().enumerate() {
+            live = ladder::after_answer(&live, (id(200 + n as u8), OutcomeValue { outcome: *outcome, basis: Basis::OwnerAttested, recorded_at: 1_000 + n as u64 }));
+        }
+        let newest = *answers.last().unwrap();
+        prop_assert_eq!(live.iter().filter(|(_, v)| v.basis == Basis::OwnerAttested).count(), 1, "one live answer of the owner");
+        if newest == Outcome::Unknown {
+            let later = (id(250), OutcomeValue { outcome: Outcome::Held, basis: Basis::Machine, recorded_at: 2_000 });
+            live.push(later);
+            prop_assert_eq!(ladder::head_outcome(&live), Outcome::Held, "later evidence settles it");
+        } else {
+            prop_assert_eq!(ladder::head_outcome(&live), newest);
+        }
+    }
 }
 
 #[test]

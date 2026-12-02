@@ -126,12 +126,15 @@ pub struct OutcomeAnswer {
     pub outcome: Outcome,
 }
 
-/// The answer of a write of an outcome: the claim written and the head as it reads after the write.
+/// The answer of a write of an outcome: the claim written, whether Memory believes it at once (`false`: it landed
+/// PROPOSED and waits for a person's accept; it settles nothing and stops no ask), and the head as it reads after
+/// the write (a proposed claim is not in it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutcomeStated {
     pub event: Id,
     pub claim: Id,
     pub head: Outcome,
+    pub believed: bool,
 }
 
 /// One believed outcome claim as `meetings.outcome.read` shows it.

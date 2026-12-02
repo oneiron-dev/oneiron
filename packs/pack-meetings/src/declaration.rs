@@ -43,9 +43,10 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = declared_jobs();
-    // A new time arms the jobs again; a cancel before the start writes `cancelled_pre_start` (G2: only changes
-    // after the install are told).
-    d.hears = vec![calendar::EVENT, calendar::STATUS];
+    // Every kind of `calendar` whose change can make or unmake a meeting: a new time arms the jobs again, an
+    // attendee or a time kind changes the test, a cancel before the start writes `cancelled_pre_start` (G2: only
+    // changes after the install are told).
+    d.hears = vec![calendar::EVENT, calendar::ATTENDEE, calendar::TIME_KIND, calendar::STATUS];
     d.words = Words { purposes: Vec::new(), receipt_words: receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant it asks for itself: its two jobs and its hearing, the read that shows them the rows, Memory's write
     // of a claim and a record, and `calendar.read`. Nothing that sends.
@@ -93,8 +94,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::OPT_IN_SET, form::OPT_IN, form::OPT_IN_STATED, Undo::ByVerb { verb: verbs::OPT_IN_SET }),
         write(verbs::WATCH, form::EVENT_REF, form::WATCHED, Undo::Unstated),
         // The two armed jobs. An armed job's verb may not be core-only (its firing is refused, `gate.no_such_verb`:
-        // MEET-N3); a call by hand is cut to the call's place and writes nothing, so no hand call delivers a brief
-        // early or counts an ask (sentence 5 counts the asks).
+        // MEET-N3); the body refuses any call but the pack's own firing first, `meetings.job_only`, before a lookup.
         write(jobs::BRIEF_DELIVER, form::CORE_FRAME, form::BRIEF_DELIVERED, Undo::Unstated),
         write(jobs::OUTCOME_ASK, form::CORE_FRAME, form::ASK_DONE, Undo::Unstated),
         // The entry that hears: only the core calls it.
@@ -125,9 +125,10 @@ fn declared_jobs() -> Vec<JobDecl> {
     vec![armed(jobs::BRIEF_DELIVER), armed(jobs::OUTCOME_ASK), JobDecl::hearing(jobs::HEARD).under_power(jobs::HEARD)]
 }
 
-/// The Owner holds every power. An admin and an agent's Grant (`delegate`): all the verbs of this build (the
-/// follow-up's approve, which an agent's Grant would not hold, is not built: NOT-DONE in the notes).
+/// The Owner holds every power. An admin and an agent's Grant (`delegate`): the reads, a machine's outcome and
+/// the watch. The owner's answer and the opt-in are the Owner's alone (the body refuses anyone else: a Grant of
+/// them lets a call reach the body, never an answer stand). The follow-up's approve is not built.
 fn role_presets() -> Vec<RolePreset> {
-    let all = [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::OUTCOME_RECORD, verbs::OUTCOME_ANSWER, verbs::OPT_IN_SET, verbs::WATCH];
+    let all = [verbs::IS_MEETING, verbs::BRIEF_RENDER, verbs::OUTCOME_READ, verbs::OUTCOME_RECORD, verbs::WATCH];
     [ADMIN, DELEGATE].into_iter().map(|role| RolePreset { role, powers: all.iter().cloned().collect() }).collect()
 }
