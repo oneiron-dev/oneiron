@@ -1,6 +1,7 @@
 //! Each helper of the crate, used once on the core alone: what a pack's test leans on holds before a pack is there.
 
 mod asked_by_packs;
+mod erase_wait;
 mod example_packs;
 mod owner_reach;
 mod renewal;

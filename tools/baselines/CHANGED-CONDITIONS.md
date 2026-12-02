@@ -292,6 +292,26 @@ The commit check answers the erase's word for a draft at the key of an erased ro
 - proofs-host `example_packs::memory_from_a_body::a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused`: both
   drafts are still refused, now with `memory.row_erased` where the test asserted `memory.not_shown`.
 
+## The owner's rulings ERASE-WAIT and T23-FIRST-KEY (2 Dec 2026): no default wait before an erase; a sudo mode
+
+With two or more Owners an erase or a vault's delete goes on its ordinary confirm: the Setting `checkin.veto_window_ms`
+is 0 (off) by default, and a vault turns the wait on by giving it a length. No baseline test pinned the default value:
+the tests of the window hand it in as 7 days, and now prove the window as a vault that turned it on has it
+(core-checkin `with_two_owners_erase_waits_out_the_veto_window`,
+`second_pass::an_owners_erase_with_two_owners_waits_for_his_confirm_and_the_veto_window`,
+`second_pass::a_guard_switched_off_lets_the_owners_own_act_go_but_never_skips_the_veto_window`; condition unchanged).
+Check-in keeps a fourth kind of row, a person's sudo mode (card T23-FIRST-KEY).
+
+- core-checkin `standing_yes::a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else`: Check-in's kinds
+  are five (the ask, an answer passed on, a mode row, a sudo mode, and the activity entry of an erase, which the
+  ruling ERASE-WAIT asks for: "written to the vault's activity log, where any owner sees it"); still none for a
+  standing yes.
+
+The lead accepts, as the owner's ruling, that with two or more Owners and the wait at 0 an erase under an Owner's
+explicit Grant that names the guard goes at once, an agent's erase too (S34's standing exception: an Owner's Grant is the Owner's answer
+given ahead), and under an Owner's loosening row to "never ask" goes with no ask; before the ruling, the window
+stood between that act and the other Owners. What stands between them now is the erase's entry, which every Owner
+reads. No code; no baseline test changes its condition by it.
 ## Held acts in depth: an act above waits at any depth (ruling R2 of the Gate's chain, the fan-out, Dec 2026)
 
 An act that was itself held, resumed, and that a further act waits on is now kept waiting on a held act below it,
