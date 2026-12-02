@@ -1,0 +1,21 @@
+[package]
+name = "pack-document-seal"
+description = "Document seal: the sealed copy of a frozen PDF and the report on any sealed PDF; the filler of the port esign.seal."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# Only the tests see these: the pack in a real vault through the Gate, on the set-up of `proofs-host`.
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }

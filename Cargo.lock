@@ -2815,6 +2815,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-document-seal"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-egress-policy"
 version = "0.0.1"
 dependencies = [
