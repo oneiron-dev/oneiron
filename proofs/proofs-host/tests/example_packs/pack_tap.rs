@@ -93,6 +93,20 @@ fn a_wider_grant_for_an_admitted_agent_is_still_refused_no_key_here() {
     assert_eq!(powers_of(&mut vault, agent), [powers::READ].into_iter().collect());
 }
 
+/// MED 12 of the reading of c-gate-16: the tap's give again reads what the agent holds NOW. The admitted agent holds
+/// its declared Grant, and the Owner gives it one other power by hand, in the admission's form. A second admission
+/// takes the hand Grant back and gives no second declared Grant beside the one that stands.
+#[test]
+fn a_second_admission_gives_no_declared_grant_beside_one_that_stands() {
+    let mut vault = vault();
+    let agent: PersonId = decode(&done(admit(&mut vault, WRITER, digest_of(&WRITER)), &ADMIT).0);
+    vault.give(Holder::person(agent), None, &[Name::new("grant.show")], core_pack_api::decls::grant::Reach::Vault);
+    let _ = admit(&mut vault, WRITER, digest_of(&WRITER));
+    let shown: Shown = vault.owner(Name::new("grant.show"), &(), vault_place());
+    let declared = shown.grants.iter().filter(|(g, _)| g.holder == Holder::person(agent) && g.powers.contains(&powers::READ)).count();
+    assert_eq!(declared, 1, "one declared Grant stands, never two");
+}
+
 #[test]
 fn only_the_body_of_the_pack_that_brings_an_agent_admits_it() {
     let mut vault = vault();
