@@ -20,11 +20,17 @@ fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_cl
         .map(|c| c.value.split(';').take(2).collect::<Vec<_>>().join(";"))
         .collect();
     assert_eq!(stated, vec!["cancelled_pre_start;machine".to_string()], "one outcome, on the machine's basis");
+    // Its lineage (the second reading's #4): Memory's lineage row of the stated cancel names the status claim calendar
+    // stated, and nothing else, as the row it was written from.
+    let rows = scan(&mut vault);
+    let (cancel_key, _) = rows.iter().find(|(_, row)| row.kind == kinds::OUTCOME && row.read::<ClaimBody>().is_some_and(|c| c.subject.0 == event)).expect("the stated cancel");
+    let lineage = rows.iter().find(|(key, _)| *key == core_memory::lineage::lineage_key(cancel_key)).and_then(|(_, row)| row.read::<core_memory::lineage::Lineage>()).expect("its lineage row");
+    let status = status_claim(&mut vault, event);
+    assert_eq!(lineage.written_from.into_iter().collect::<Vec<_>>(), vec![status.clone()], "written from the status claim alone");
     // MEET-N1: the hearing's claim lands proposed; it is not in the head.
     let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!(read.head_claim, None, "a proposed claim is not the head");
     // The same evidence cited again, by another call: still one outcome claim for the event and that row.
-    let status = status_claim(&mut vault, event);
     let again = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
     assert_eq!(refused(again).word.as_str(), "memory.row_exists", "Memory keeps the one claim of that origin");
     let count = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event).count();
