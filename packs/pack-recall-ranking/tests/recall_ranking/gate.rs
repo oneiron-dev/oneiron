@@ -1,5 +1,6 @@
 //! The sentences of the brief's section 6 that can pass on the core as it stands, one test each, named as the
-//! sentence. Sentences 3, 4 (its first half), 5, 6 and 9 are NOT PASSED (the pack's NOTES.md names the need of each).
+//! sentence. Sentences 3, 4 (its first half), 5, 6, 7, 8 and 9 are NOT PASSED (the pack's NOTES.md names the need of
+//! each); a test named `pin_of_s<n>` holds the safe side of a sentence that is NOT PASSED.
 
 use crate::set_up::*;
 use core_gate::types::{CallAnswer, ReceiptEnd};
@@ -100,11 +101,11 @@ fn s4_recall_reader_budget_set_to_none_returns_skipped_with_no_run_id() {
     assert_eq!((receipt.end, receipt.word), (ReceiptEnd::Applied, Some(pack_recall_ranking::words::SKIPPED)));
 }
 
-/// Sentence 7. At effort high the rerank, a model stage that could ask or spend, is not started: afterwards no held
-/// act and no ask exist, and the reply says `degraded` with the reason. It is proved on the safe side only: no
-/// model stage starts at all until a nested call can refuse where it would be held (G41).
+/// Sentence 7 is NOT PASSED (G41, G83): the body has no model stage at all, so "a stage whose nested call would need
+/// an ask, or has no line to pay on, is not started" is never put to the test. This PINS THE SAFE SIDE only: at effort
+/// high no stage starts, no nested act and no ask exist afterwards, and the reply says `degraded` naming G41.
 #[test]
-fn s7_at_effort_high_a_model_stage_that_could_ask_is_not_started_and_the_reply_says_degraded() {
+fn pin_of_s7_at_effort_high_no_model_stage_starts_at_all_and_the_reply_names_g41() {
     let mut vault = opened();
     record(&mut vault, "r9", "a heron by the river");
     let asks_before = vault.open_asks().len();
@@ -120,10 +121,11 @@ fn s7_at_effort_high_a_model_stage_that_could_ask_is_not_started_and_the_reply_s
     assert_eq!(vault.open_asks().len(), asks_before, "no ask was opened");
 }
 
-/// Sentence 8. A secret leaving: a private row is never handed to a model stage; the stage is skipped and the reply
-/// says so (the brief's second branch). The row is still served to its reader.
+/// Sentence 8 is NOT PASSED (G41, G109): the stage is skipped for every row, public or private, and the reply names
+/// G41, not that a row the route does not admit was kept from a model. This PINS THE SAFE SIDE only: at effort max a
+/// private row goes to no model stage, the skipped stage is named, and the row is still served to its reader.
 #[test]
-fn s8_a_private_row_goes_to_no_model_stage_the_stage_is_skipped_and_the_reply_says_so() {
+fn pin_of_s8_at_effort_max_no_row_goes_to_a_model_stage_and_the_skipped_stage_is_named() {
     let mut vault = opened();
     let private = record(&mut vault, "r10", "a private note about the heron");
     let reply = ask(&mut vault, &AskArgs { effort: Some("max".into()), ..light("heron") });
