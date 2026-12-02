@@ -113,7 +113,9 @@ pub mod words {
     pub const RECIPIENTS_NOT_MATCHED: Name = Name::new("linkedin.recipients_not_matched");
     /// A message's words are blank or past the bound; a request to connect that carries words.
     pub const TEXT_NOT_SENDABLE: Name = Name::new("linkedin.text_not_sendable");
-    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE];
+    /// A journal row is written only by this pack's own send, and over no row of another act.
+    pub const NOT_OWN_JOURNAL: Name = Name::new("linkedin.not_own_journal");
+    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE, NOT_OWN_JOURNAL];
 }
 
 /// The purposes of the pack's fingerprints.

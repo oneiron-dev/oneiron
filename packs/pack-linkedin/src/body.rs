@@ -156,8 +156,20 @@ fn seat_unset(cx: &ActContext, view: &dyn View, args: SeatUnsetArgs) -> Result<A
 }
 
 /// `linkedin.journal.put`: the journal row of one send, written from the turn (its readers read it, its erase
-/// takes it). Called by `encode` as an inner act, so that the row is COMMITTED before the press is asked.
+/// takes it). Called by `encode` as an inner act, so that the row is COMMITTED before the press is asked. ONLY THIS
+/// PACK'S OWN BODY calls it (`CoreCalls::calling_pack`), and never over the row of another act: a holder of the power
+/// who calls it from outside can neither pre-write a send's key (the send would answer from it and press nothing) nor
+/// write a `Pressed` row that a look-up takes.
 fn journal_put(body: &LinkedInBody, cx: &ActContext, view: &dyn View, args: JournalPut, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    let not_own = |why: &str| Refusal::new(words::NOT_OWN_JOURNAL, format!("a journal row is written only by this pack's own send: {why}"));
+    if core.calling_pack().as_ref() != Some(&PACK) {
+        return Err(not_own("no body of this pack called"));
+    }
+    if let Some(stored) = view.get(&send_key(&args.key))
+        && stored.read_in_form::<SendRow>().map_or(true, |row| row.act != args.row.act)
+    {
+        return Err(not_own("the key holds the row of another act"));
+    }
     let draft = Draft::in_form(send_key(&args.key), kinds::SEND, cx.place, &args.row).map_err(|_| unreadable("the journal row"))?;
     let batch = core.memory().put_table_row(view, body.kind(&kinds::SEND), &writer(cx, core), draft, std::slice::from_ref(&args.source))?;
     answer(&JournalKept { key: args.key }, batch)

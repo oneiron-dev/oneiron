@@ -90,6 +90,8 @@ struct TheBox {
     /// The frame of the held press until the Owner's yes; then each applied press's kept answer by its frame (GA-3).
     held_press: RefCell<Option<Vec<u8>>>,
     kept: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
+    /// A body of this pack made the call that runs now (the pack's own inner act).
+    in_inner: Cell<bool>,
 }
 
 impl TheBox {
@@ -115,6 +117,7 @@ impl TheBox {
             holds_press: Cell::new(false),
             held_press: RefCell::default(),
             kept: RefCell::default(),
+            in_inner: Cell::new(false),
         }
     }
 
@@ -199,7 +202,10 @@ impl CoreCalls for TheBox {
             // The pack's own inner act: judged, run and COMMITTED by itself, before the outer act goes on.
             let at = Moment(100 + self.commits.get());
             let cx = ActContext { actor: owner(), for_whom: owner(), place: home(), settings: SettingsInForce::default(), at, act: id(&format!("inner {}", self.commits.get())), scope: ScopeValue::nothing(owner().id, Moment(10)) };
-            return match body().call(verb, &cx, &self.store.snapshot(), input, self) {
+            self.in_inner.set(true);
+            let ran = body().call(verb, &cx, &self.store.snapshot(), input, self);
+            self.in_inner.set(false);
+            return match ran {
                 Ok(answer) => {
                     self.apply(answer.batch.clone(), at);
                     InnerCall::Done(answer.output)
@@ -321,6 +327,9 @@ impl CoreCalls for TheBox {
     }
     fn memory(&self) -> &dyn MemoryCalls {
         &BenchMemory
+    }
+    fn calling_pack(&self) -> Option<Name> {
+        self.in_inner.get().then_some(PACK)
     }
 }
 
@@ -700,6 +709,24 @@ fn after_the_yes_on_a_held_connect_the_run_again_answers_the_press_not_already_p
     assert_eq!((bench.again(&verbs::ENCODE, &request, one(ADA.1)).unwrap(), bench.pressed()), (Encoded::Leaving, 1));
     let ask = LookupRequest { identity: id("identity"), key: id("connect 1") };
     assert_eq!(bench.run::<_, LookedUp>(&verbs::LOOKUP, &ask, Vec::new()).unwrap(), LookedUp::Taken { service_id: format!("connect:{}", ADA.1) });
+}
+
+/// MED body.rs:160 (the second mend's reading): the journal is written only by this pack's own body (`encode`;
+/// `CoreCalls::calling_pack`) and never over the row of another act. A holder of the power who calls
+/// `linkedin.journal.put` from outside neither pre-writes a send's key nor writes a `Pressed` row a look-up takes.
+#[test]
+fn the_journal_is_written_only_by_the_packs_own_send_and_never_over_another_acts_row() {
+    let mut bench = Bench::new(Site::Shows);
+    let row = |state: SendState| SendRow { act: id("a forger's act"), word: SendWord::Message, identity: id("identity"), seat: id("seat"), from: id("x"), thread: id("x"), words: id("x"), before: Vec::new(), press: None, state };
+    let put = |row: SendRow, turn: &RowKey| JournalPut { key: id("send 1"), source: turn.clone(), row };
+    let turn = bench.turn.clone();
+    let from_outside = bench.act(&verbs::JOURNAL_PUT, &put(row(SendState::Pressed), &turn), Vec::new()).unwrap_err();
+    assert_eq!((from_outside.word, bench.journal().len()), (words::NOT_OWN_JOURNAL, 0), "a put from outside is refused");
+    assert_eq!((bench.send("send 1").unwrap(), bench.pressed()), (Encoded::Leaving, 1), "the send under the key goes");
+    bench.core.in_inner.set(true);
+    let over = bench.act(&verbs::JOURNAL_PUT, &put(row(SendState::NotPressed { reason: "forged".into() }), &turn), Vec::new());
+    bench.core.in_inner.set(false);
+    assert_eq!((over.unwrap_err().word, &bench.journal()[0].state), (words::NOT_OWN_JOURNAL, &SendState::Pressed), "no put over another act's row");
 }
 
 /// Sentence 7, the second loss: with `linkedin.sweeps` off, a send that names a list of people in one act is
