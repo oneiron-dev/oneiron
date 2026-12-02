@@ -4,7 +4,8 @@
 
 mod calendar_stand_in;
 
-use calendar_stand_in::ExamplePut;
+use calendar_stand_in::{EventPut, EventPutOutput};
+use pack_meetings::calendar_forms::{AttendeeSaid, OriginSaid, TimeKindSaid};
 use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::HolderKind;
@@ -32,18 +33,32 @@ fn vault() -> Vault {
     vault
 }
 
-/// An event starting `in_secs` from now, one hour long, with these attendees.
+/// An event starting `in_secs` from now, one hour long, with these attendees: `calendar.event.put`'s own form.
 fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> Id {
     let start = vault.now() / 1_000 + in_secs;
-    let put = ExamplePut {
-        uid: uid.into(),
+    let put = EventPut {
+        uid: Some(uid.into()),
+        origin: Some(OriginSaid::Native),
         summary: "Quarterly review of the orchard lease".into(),
         description: "Bring the pruning figures".into(),
-        start_utc: start,
-        end_utc: start + HOUR,
-        attendees: attendees.iter().map(|a| a.to_string()).collect(),
+        time_kind: TimeKindSaid::Absolute,
+        free: false,
+        start: calendar_stand_in::wall(start),
+        end: Some(calendar_stand_in::wall(start + HOUR)),
+        zone: None,
+        rrule: None,
+        exception_of: None,
+        attendees: attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "needs-action".into() }).collect(),
+        meeting_link: None,
+        evidence: Vec::new(),
     };
-    vault.owner(calendar_stand_in::PUT, &put, home())
+    let put: EventPutOutput = vault.owner(calendar_stand_in::PUT, &put, home());
+    put.event
+}
+
+/// The test pack's cancel or absence of the event.
+fn cancel(vault: &mut Vault, verb: core_pack_api::base::register::Name, event: Id) {
+    let _: EventPutOutput = vault.owner(verb, &EventRef { event }, home());
 }
 
 /// Every stored row, by the scan after a close; the vault is opened again after it.
@@ -142,8 +157,8 @@ fn at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing
     assert_eq!(rows_of_kind(&mut vault, &kinds::BRIEF).len(), 1, "a blank brief writes no row");
 }
 
-/// NOT PASSED (the stand-in moves the event by its own short put, not `calendar.event.put`'s form). Proved: a move
-/// read before the old moment arms the new one; the old moment delivers nothing, the new one once.
+/// The move is `calendar.event.put` of the same UID, in its own form, with no tick before the old moment: the old
+/// moment delivers nothing; the new start less the lead, asserted from the moved start, delivers once.
 #[test]
 fn move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_and_the_new_time_delivers_once() {
     let mut vault = vault();
@@ -172,7 +187,7 @@ fn a_firing_at_its_old_moment_after_a_move_or_a_cancel_writes_nothing_and_counts
     let mut vault = vault();
     let cancelled = meeting(&mut vault, "uid-c", 2 * HOUR, &["ada@example.com"]);
     let due = watch_of(&mut vault, cancelled).and_then(|w| w.brief_due_ms).expect("armed");
-    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event: cancelled }, home());
+    cancel(&mut vault, calendar_stand_in::CANCEL, cancelled);
     let mut receipts = vault.tick_after(due - vault.now() + 1_000).receipts;
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "no brief for a meeting cancelled at the old tick");
@@ -250,18 +265,18 @@ fn a_machines_outcome_is_earned_only_by_a_row_that_is_evidence_of_it_about_this_
     let entity = RowKey::by_id(TABLE_ENTITY, event);
     assert_eq!(refused(record(&mut vault, Evidence::CancelReceived, vec![entity.clone()])).word, words::NOT_EVIDENCE, "the event's own row is no evidence");
     assert_eq!(refused(record(&mut vault, Evidence::Transcript, vec![entity])).word, words::EVIDENCE_NOT_LANDED, "held waits for source-import");
-    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event: other }, home());
+    cancel(&mut vault, calendar_stand_in::CANCEL, other);
     let others = status_claim(&mut vault, other);
     assert_eq!(refused(record(&mut vault, Evidence::CancelReceived, vec![others])).word, words::NOT_EVIDENCE, "a cancel of another event");
     let absent = meeting(&mut vault, "uid-absent", 2 * HOUR, &[]);
-    let _: Id = vault.owner(calendar_stand_in::ABSENT, &EventRef { event: absent }, home());
+    cancel(&mut vault, calendar_stand_in::ABSENT, absent);
     let absence = status_claim(&mut vault, absent);
     let by_absence = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event: absent, evidence: Evidence::CancelReceived, sources: vec![absence] }, home());
     assert_eq!(refused(by_absence).word, words::NOT_EVIDENCE, "an absence after an import is no cancel");
     // A cancel said once the meeting began earns nothing, by its own moment, not the hearing's.
     let begun = meeting(&mut vault, "uid-begun", MINUTE, &[]);
     vault.tick_after(2 * MINUTE * 1_000);
-    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event: begun }, home());
+    cancel(&mut vault, calendar_stand_in::CANCEL, begun);
     let late = status_claim(&mut vault, begun);
     let by_late = vault.owner_answer(verbs::OUTCOME_RECORD, &OutcomeEvidence { event: begun, evidence: Evidence::CancelReceived, sources: vec![late] }, home());
     assert_eq!(refused(by_late).word, words::NO_EVIDENCE, "a cancel said after the start");
@@ -332,7 +347,7 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
 fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked() {
     let mut vault = vault();
     let event = meeting(&mut vault, "uid-cancel", 2 * HOUR, &["ada@example.com"]);
-    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event }, home());
+    cancel(&mut vault, calendar_stand_in::CANCEL, event);
     let mut receipts = vault.ticks(3);
     let stated: Vec<String> = scan(&mut vault)
         .into_iter()
@@ -368,7 +383,7 @@ fn an_outcome_that_lands_proposed_settles_nothing_and_says_proposed() {
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Unknown }, home());
     let agent = vault.let_in_agent("agent", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::DELEGATE), &[calendar_stand_in::READ], core_grant::Reach::At(home()));
-    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event }, home());
+    cancel(&mut vault, calendar_stand_in::CANCEL, event);
     let status = status_claim(&mut vault, event);
     let answer = vault.call_as(&agent.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
     // The agent's write is held for the Owner's yes (its class asks under the default policy); he says yes.

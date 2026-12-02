@@ -3,8 +3,9 @@
 //! summary; its id the entity id of the origin made from the place and the UID; its fields `uid`, `revision`,
 //! `start_utc`, `end_utc`), the claims `calendar.time_kind`, `calendar.attendee` and `calendar.status` on it (value
 //! forms as published), and the reads `calendar.read` (`EventRef` -> `EventSeen`) and `calendar.occurrences`
-//! (asked only in the zone `UTC` here). Its `calendar.example_put` and `calendar.example_cancel` are the example's
-//! own short ways to an event and to its cancel, in place of `calendar.event.put` and `calendar.event.cancel`.
+//! (asked only in the zone `UTC` here). `calendar.event.put` and `calendar.event.cancel` take and answer the
+//! published forms (`EventPut`, `EventRef` -> `EventPutOutput`; absolute time alone here); `calendar.example_absent`
+//! is the example's own short way to a status of an absence after an import.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -14,7 +15,7 @@ use core_pack_api::rows::scope::{Window, level};
 use core_pack_api::rows::store::{KindDecl, RowKey, Shape, View};
 use core_pack_api::rows::store::DocumentForm;
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
-use pack_meetings::calendar_forms::{EventSeen, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
+use pack_meetings::calendar_forms::{AttendeeSaid, EventSeen, InstantSeen, OccurrenceSeen, Occurrences, OccurrencesQuery, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
 use pack_meetings::forms::EventRef;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,24 +27,52 @@ pub const ATTENDEE: Name = Name::new("calendar.attendee");
 pub const STATUS: Name = Name::new("calendar.status");
 pub const READ: Name = Name::new("calendar.read");
 pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
-pub const PUT: Name = Name::new("calendar.example_put");
-pub const CANCEL: Name = Name::new("calendar.example_cancel");
+pub const PUT: Name = Name::new("calendar.event.put");
+pub const CANCEL: Name = Name::new("calendar.event.cancel");
 /// An absence after an import: `cancelled;imported_absence;<now>` (no explicit cancel).
 pub const ABSENT: Name = Name::new("calendar.example_absent");
 const NO_SUCH_EVENT: Name = Name::new("calendar.no_such_event");
 const BAD_VALUE: Name = Name::new("calendar.bad_value");
+const ORIGIN_REQUIRED: Name = Name::new("calendar.origin_required");
 const ROWS: Name = Name::new("calendar.rows");
 const UID: Purpose = Purpose::new("calendar.uid");
 
 /// The example's own input of a put: one absolute event, its attendees' addresses as said.
+/// `calendar.event.put`'s input, field for field as calendar's names publish it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ExamplePut {
-    pub uid: String,
+pub struct EventPut {
+    pub uid: Option<String>,
+    pub origin: Option<OriginSaid>,
     pub summary: String,
     pub description: String,
-    pub start_utc: u64,
-    pub end_utc: u64,
-    pub attendees: Vec<String>,
+    pub time_kind: TimeKindSaid,
+    pub free: bool,
+    pub start: WallClock,
+    pub end: Option<WallClock>,
+    pub zone: Option<String>,
+    pub rrule: Option<String>,
+    pub exception_of: Option<pack_meetings::calendar_forms::ExceptionOf>,
+    pub attendees: Vec<AttendeeSaid>,
+    pub meeting_link: Option<String>,
+    pub evidence: Vec<Id>,
+}
+
+/// The answer of `calendar.event.put` and `calendar.event.cancel`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EventPutOutput {
+    pub event: Id,
+    pub revision: u32,
+    pub created: bool,
+}
+
+/// The UNIX second of a time said on the UTC wall (this test pack takes absolute time alone).
+fn unix(w: &WallClock) -> u64 {
+    let y = i64::from(w.y) - i64::from(w.mo <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((i64::from(w.mo) + 9) % 12) + 2) / 5 + i64::from(w.d) - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    (days * 86_400 + i64::from(w.h) * 3_600 + i64::from(w.mi) * 60 + i64::from(w.s)) as u64
 }
 
 pub fn declaration() -> Declaration {
@@ -74,7 +103,7 @@ fn out<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
-fn wall(utc: u64) -> WallClock {
+pub fn wall(utc: u64) -> WallClock {
     let days = (utc / 86_400) as i64;
     let secs = utc % 86_400;
     // Days to a civil date (the proleptic Gregorian calendar), for the UTC wall.
@@ -123,40 +152,47 @@ impl CompiledBody for CalendarStandIn {
         let gone = || Refusal::new(NO_SUCH_EVENT, "no such event");
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
         if name == &PUT {
-            let put: ExamplePut = postcard::from_bytes(&args).map_err(|_| gone())?;
-            let origin = Id::of(UID, &[&postcard::to_allocvec(&cx.place).expect("a place encodes"), put.uid.as_bytes()]).to_stored().to_vec();
+            let put: EventPut = postcard::from_bytes(&args).map_err(|_| gone())?;
+            if put.origin.is_none() {
+                return Err(Refusal::new(ORIGIN_REQUIRED, "an event says its origin"));
+            }
+            let uid = put.uid.clone().unwrap_or_else(|| Id::of(UID, &[&cx.act.to_stored()]).to_hex());
+            let (start_utc, end_utc) = (unix(&put.start), put.end.as_ref().map_or(0, unix));
+            let origin = Id::of(UID, &[&postcard::to_allocvec(&cx.place).expect("a place encodes"), uid.as_bytes()]).to_stored().to_vec();
             let fields: BTreeMap<String, String> =
-                [("uid", put.uid.clone()), ("revision", "1".into()), ("start_utc", put.start_utc.to_string()), ("end_utc", put.end_utc.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+                [("uid", uid), ("revision", "1".into()), ("start_utc", start_utc.to_string()), ("end_utc", end_utc.to_string())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
             let new = NewEntity { origin, place: cx.place, label: put.summary, fields, level: level::PRIVATE, document: Some(put.description), source: Source::UserStated, written_from: Vec::new() };
             let EntityId(id) = core_memory::shapes::entity_id(&EVENT, &new.origin);
             let stands = core.memory().read_row(view, &RowKey::by_id(TABLE_ENTITY, id)).and_then(|row| row.read::<EntityBody>());
-            let (EntityId(event), batch) = match stands {
+            let created = stands.is_none();
+            let (EntityId(event), batch, revision) = match stands {
                 // A put again of the same UID at the same place (a move): the fields change, the claims stand.
                 Some(old) => {
                     let revision = old.fields.get("revision").and_then(|r| r.parse::<u32>().ok()).unwrap_or(1) + 1;
                     let fields = NewEntity { fields: new.fields.clone().into_iter().map(|(k, v)| if k == "revision" { (k, revision.to_string()) } else { (k, v) }).collect(), ..new };
-                    core.memory().put_entity(view, self.kind(&EVENT), &writer, fields)?
+                    let (event, batch) = core.memory().put_entity(view, self.kind(&EVENT), &writer, fields)?;
+                    (event, batch, revision)
                 }
                 None => {
                     let claims: Vec<(&KindDecl, NewClaim)> = std::iter::once((self.kind(&TIME_KIND), self.claim(cx, id, &TIME_KIND, "absolute;busy".into())))
-                        .chain(put.attendees.iter().enumerate().map(|(i, who)| {
-                            let mut claim = self.claim(cx, id, &ATTENDEE, format!("req-participant;needs-action;{who}"));
+                        .chain(put.attendees.iter().enumerate().map(|(i, a)| {
+                            let mut claim = self.claim(cx, id, &ATTENDEE, format!("{};{};{}", a.role, a.partstat, a.who));
                             claim.origin.extend_from_slice(&(i as u32).to_le_bytes());
                             (self.kind(&ATTENDEE), claim)
                         }))
                         .collect();
                     let (event, _, batch) = core.memory().put_entity_with_claims(view, self.kind(&EVENT), &writer, new, claims)?;
-                    (event, batch)
+                    (event, batch, 1)
                 }
             };
-            return Ok(Answer { output: out(&event), batch, ..Answer::default() });
+            return Ok(Answer { output: out(&EventPutOutput { event, revision, created }), batch, ..Answer::default() });
         }
         if name == &CANCEL || name == &ABSENT {
             let EventRef { event } = postcard::from_bytes(&args).map_err(|_| gone())?;
             let basis = if name == &CANCEL { "owner" } else { "imported_absence" };
             let value = format!("cancelled;{basis};{}", cx.at.0 / 1_000);
             let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, self.claim(cx, event, &STATUS, value))?;
-            return Ok(Answer { output: out(&event), batch, ..Answer::default() });
+            return Ok(Answer { output: out(&EventPutOutput { event, revision: 0, created: false }), batch, ..Answer::default() });
         }
         if name == &OCCURRENCES {
             let query: OccurrencesQuery = postcard::from_bytes(&args).map_err(|_| gone())?;
