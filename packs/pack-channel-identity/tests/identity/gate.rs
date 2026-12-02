@@ -428,12 +428,11 @@ fn a_make_the_provider_tells_made_nothing_is_not_made_for_good_on_both_machines_
 
 /// The make is a send with no way back, and `identity.request` says so: an agent's request for an address of its
 /// own waits for the Owner, nothing is reserved and nothing is asked of the provider before his yes, and ONE make
-/// is asked whatever he is asked. TODAY'S TRUTH of the core (need CHID-N6; this test turns round when it is
-/// mended): one yes covers only acts of the held act's own class, so an actor with no role is asked again for the
-/// reservation and for the opening of the make (reversible work, each an act of its own) and then, the cover
-/// being over, for the make.
+/// is asked whatever he is asked. Need CHID-N6, mended in the core (turned round): the Owner's one yes covers the
+/// acts of the request's own pack below it of a laxer class (the reservation and the opening of the make, reversible
+/// work) and the make: he is asked once.
 #[test]
-fn an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes_and_one_make_is_asked_and_today_he_is_asked_again_for_the_reservation_the_opening_and_the_make() {
+fn an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes_and_one_make_is_asked_under_his_one_yes() {
     let mut vault = open(Provides::AtOnce);
     let scout = vault.let_in_agent("Scout", Some(home()));
     vault.give(Holder::person(scout.person), None, &[verbs::REQUEST, verbs::RESERVE, verbs::OPEN_MAKE, verbs::MAKE], Reach::Vault);
@@ -449,8 +448,7 @@ fn an_agents_request_reserves_nothing_and_asks_no_provider_before_the_owners_yes
         vault.confirm_every_open_ask();
         assert!(asked_again.len() < 6, "{asked_again:?}");
     }
-    let work = Name::new("checkin.class.reversible_work");
-    assert_eq!(asked_again, [work.clone(), work, Name::new("checkin.class.outbound_send")], "today: the reservation, the opening of the make, then the make");
+    assert_eq!(asked_again, Vec::<Name>::new(), "one yes: no second ask for the reservation, the opening or the make");
     assert_eq!(provider_count(&mut vault, "provisions"), 1);
     let seen = addresses(&mut vault, None);
     assert!(matches!(seen.as_slice(), [seen] if (seen.state, seen.speaks_for, seen.address.as_str()) == (StateSeen::Bound, id_of(&scout), "scout@example.net")), "the agent's address: {seen:?}");

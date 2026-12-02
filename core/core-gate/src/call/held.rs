@@ -257,7 +257,7 @@ pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[cor
 
 /// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
 /// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
-/// the same class, reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
+/// the same class (or of the laxest class, reversible work, and of the held act's own pack: need CHID-N6), reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
 /// its unit) together with the held act's own hold and every act gone under this yes before it (everything that
 /// leaves under one yes is at most what the yes named), is a verb of the held act's own pack or the fill of an
 /// operation a verb on the chain lists, is bound only to rows the ask carried (a row the held act is bound to, at the
@@ -324,7 +324,10 @@ impl Cover {
         };
         let rows = bound.iter().all(|row| self.bound.contains(row) || self.named.contains(&row.0));
         let again = before.iter().any(|gone| gone.verb == judged.verb.name);
-        facts.act.class == self.class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
+        // Need CHID-N6: an act of the held act's own pack of the laxest class (reversible work) goes under a yes to
+        // any class; never one of another pack, never a stricter class.
+        let class = facts.act.class == self.class || (judged.owner == self.pack && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
+        class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
     }
 
     /// The act judged as `judged` goes on under this yes: written where it goes on, once for its call.
