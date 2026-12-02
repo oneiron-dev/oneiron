@@ -351,6 +351,8 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
         line_maxima: Default::default(),
         widens: None,
     };
+    // The vault's end for a person, as any give to a person gets it.
+    let give = core_grant::fold::Give { kind: super::grant::kind_at_give(cx, view, facts, &give)?, ..give };
     if f.rooted {
         let acts = moved.act.map(act).into_iter().chain([super::draft(core_grant::act_kinds::GIVE, &give)]).collect();
         return Ok(CoreAnswer { output: Vec::new(), batch: moved.batch, acts });

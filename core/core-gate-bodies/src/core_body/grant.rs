@@ -10,7 +10,8 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
 use core_grant::fold::{Give, OwnDataGive, PassMake, TakeBack};
-use core_decls::grant::Holder;
+use core_decls::grant::{EndChoice, Holder};
+use core_people::PersonId;
 use core_decls::grant::powers;
 use core_grant::{GrantKind, GrantState, PassId, Reach, act_kinds};
 use core_pack_api::{ActContext, Undo};
@@ -170,10 +171,10 @@ fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 /// S19, the end chosen at the give (Grant's `access::end_at_give`): a NEW Grant's end left to the vault is written
 /// here from the values in force of `grant.person_access_ends_after_ms` and `grant.delegate_ends_after_ms`, into the
 /// act's payload, so every machine folds the same end. A WIDENING keeps the end of the Grant it widens unless its giver
-/// wrote one (MED 9 of the second reading of c-grant-2): a Grant given before the key was set keeps no end. Not for
-/// `grant.make_owner`: an Owner holds the vault with no end.
-fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
-    use core_decls::grant::EndChoice;
+/// wrote one: a Grant given before the key was set keeps no end. A giver who is no Owner gives no end left to the
+/// vault later than the earliest end of the Grants they stand under: it is capped there, as Grant's fold bounds a
+/// give, and never refused for it. Not for `grant.make_owner`: an Owner holds the vault with no end.
+pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
     let left_to_the_vault = matches!(g.kind, GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default });
     if let Some(old) = g.widens {
         let kept = facts.folded.grant.grant(&old).map(|(grant, _)| grant.kind).filter(|_| left_to_the_vault);
@@ -182,7 +183,14 @@ fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Giv
     let at = crate::core_body::part_a::setting::read_at(view, cx, facts)?;
     let in_force = |key| core_setting::value_in_force(view, &facts.tables.keys, key, &at).map(|v| v.value).unwrap_or(Value::Absent);
     let (person, delegate) = (in_force(&core_decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS), in_force(&core_decls::grant::keys::DELEGATE_ENDS_AFTER_MS));
-    Ok(core_grant::access::end_at_give(g.kind, &g.holder, &person, &delegate, cx.at))
+    let kind = core_grant::access::end_at_give(g.kind, &g.holder, &person, &delegate, cx.at);
+    let giver = cx.actor.person_id().map(PersonId).filter(|p| !core_grant::is_owner(*p, &facts.folded.grant, &facts.folded.people));
+    let cap = giver.and_then(|p| facts.folded.grant.standing_of(&Holder::person(p)).iter().filter_map(|g| g.kind.ends()).filter(|end| *end > cx.at).min());
+    Ok(match (kind, cap) {
+        (GrantKind::OrdinaryEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
+        (GrantKind::DelegateEnding { end: EndChoice::At(end) }, Some(cap)) if left_to_the_vault && end > cap => GrantKind::DelegateEnding { end: EndChoice::At(cap) },
+        (kind, _) => kind,
+    })
 }
 
 /// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's
