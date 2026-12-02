@@ -263,9 +263,11 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
 /// ran after: the work never lands without the act (the act may land without the work, with a note, when the
 /// enqueue is not taken: `work::batch_of_hooks`); the core then runs the entry ONCE, as the
 /// pack's own act at the place of that act, under the pack's own Grant, held by Check-in as its class says.
-/// It can NOT: name a verb that is not a kind of work of the hook's own pack; be enqueued after a read or before
-/// a verb; hand the entry anything but the bytes the hook gave (`WorkTry::bytes`); refuse the act it ran after
-/// (a call that is not taken is a note on that act).
+/// After a READ it is made the same way, in the read's commit (the packs' needs RANK-N1, CE1-N1): the read stays a
+/// read, its answer is the body's, and the work is the pack's own act later.
+/// It can NOT: name a verb that is not a kind of work of the hook's own pack; be enqueued before a verb; hand the
+/// entry anything but the bytes the hook gave (`WorkTry::bytes`); refuse the act it ran after (a call that is not
+/// taken is a note on that act).
 pub(super) struct HookWork {
     pub pack: Name,
     pub hook: Name,

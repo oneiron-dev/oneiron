@@ -76,13 +76,10 @@ pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: 
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let mut out = Batch::new();
     for work in owed {
-        let made = if judged.verb.is_write() {
-            // No Grant is recorded as the start's: the act that started it ran under its CALLER's Grant, which is
-            // not the hook's pack's, and each try of the work is judged anew under the pack's own Grant at the tick.
-            enqueue_one(gate, read, &here, &work.pack, &work.piece, judged.input.place, StartedUnder { act: f.call.0, grant: None }, None)
-        } else {
-            Err(Refusal::new(words::ENQUEUE_REFUSED, format!("a hook after the read {} enqueues nothing", judged.verb.name)))
-        };
+        // No Grant is recorded as the start's: the act that started it ran under its CALLER's Grant, which is not
+        // the hook's pack's, and each try of the work is judged anew under the pack's own Grant at the tick. After a
+        // read too (the packs' needs RANK-N1, CE1-N1): the read stays a read, and the work is the pack's own later act.
+        let made = enqueue_one(gate, read, &here, &work.pack, &work.piece, judged.input.place, StartedUnder { act: f.call.0, grant: None }, None);
         match made {
             Ok(batch) => out = out.and(batch),
             Err(refusal) => notes.push(super::measurement::HookNote::of(&work.hook, format!("the hook's enqueued call was not taken: {}", refusal.why))),
