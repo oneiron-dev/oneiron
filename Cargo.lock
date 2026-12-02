@@ -2404,7 +2404,13 @@ dependencies = [
 name = "pack-search-visibility"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "serde",
 ]
 
 [[package]]
