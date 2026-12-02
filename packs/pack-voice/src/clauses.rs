@@ -24,6 +24,25 @@ impl Cadence {
     }
 }
 
+/// The byte length of the first SENTENCE of `text`: it ends after `.`, `!` or `?` where white space follows, or
+/// after `。`, `！` or `？`; a text with no such end is one sentence. A line break alone ends none, and the white
+/// space after a sentence starts the next, as it starts a clause. A sentence is what is judged before speech: its
+/// ends are a few of the cadence's marks, so every sentence end of the default cadence is a clause end too.
+#[must_use]
+pub fn first_sentence(text: &str) -> usize {
+    let mut previous = None;
+    for (at, ch) in text.char_indices() {
+        if ch.is_whitespace() && matches!(previous, Some('.' | '!' | '?')) {
+            return at;
+        }
+        if matches!(ch, '。' | '！' | '？') {
+            return at + ch.len_utf8();
+        }
+        previous = Some(ch);
+    }
+    text.len()
+}
+
 /// The text of one reply that has not been sent on yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClauseCutter {
@@ -86,7 +105,31 @@ mod tests {
         assert_eq!(Cadence::new(DEFAULT_PUNCTUATION, 0), None, "a cadence of no words is refused");
     }
 
+    fn sentences(mut text: &str) -> Vec<&str> {
+        let mut sentences = Vec::new();
+        while !text.is_empty() {
+            let (sentence, rest) = text.split_at(first_sentence(text));
+            sentences.push(sentence);
+            text = rest;
+        }
+        sentences
+    }
+
+    #[test]
+    fn a_sentence_ends_after_its_mark_where_white_space_follows_and_a_comma_a_number_or_a_line_break_ends_none() {
+        assert_eq!(sentences("Yes, it is 3.14 now. Is it?\nA line\nbreak! 一つ。二つ"), ["Yes, it is 3.14 now.", " Is it?", "\nA line\nbreak!", " 一つ。", "二つ"]);
+        assert_eq!(sentences("no end at all, none"), ["no end at all, none"]);
+    }
+
     proptest! {
+        // The sentences of a text are the text, in order, and none is empty: no byte is judged twice or never.
+        #[test]
+        fn the_sentences_are_the_text_in_order(text in "[a-c .,!?\n。]{0,60}") {
+            let cut = sentences(&text);
+            prop_assert_eq!(&cut.concat(), &text);
+            prop_assert!(cut.iter().all(|sentence| !sentence.is_empty()));
+        }
+
         // Nothing of the text is lost or said twice, however it arrives: the clauses of a text handed in whole
         // are the clauses of the same text handed in in two parts, and they are the text without the stretches
         // that are only white space.

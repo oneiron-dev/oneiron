@@ -1,0 +1,37 @@
+//! Doors of the second reading of the spine, on the bench of `spine_tests`.
+
+use super::*;
+use crate::clauses::{Cadence, ClauseCutter, DEFAULT_MIN_WORDS, DEFAULT_PUNCTUATION};
+
+/// The texts the script was asked to speak, in order.
+fn spoken(call: &Call) -> Vec<String> {
+    call.made().into_iter().filter_map(|made| if let Made::Speak { text, .. } = made { Some(text) } else { None }).collect()
+}
+
+// What is judged is the SENTENCE, whole, before anything of it is cut for speech (old
+// `voice_cascade/session.rs`, `complete_sentence`). The cadence ends a clause at a comma and at white space after
+// six words: a pattern across such a cut is in no clause, and it is in its sentence.
+#[test]
+fn a_pattern_across_a_six_word_cut_or_across_a_comma_is_judged_in_its_whole_sentence_and_is_not_spoken_and_the_clauses_before_that_sentence_are() {
+    for (reply, pattern, before, sentence) in [
+        ("Yes, here it is. Your card number is 4111 1111 1111 1111. Keep it safe.", "4111 1111 1111 1111", vec!["Yes,", " here it is."], " Your card number is 4111 1111 1111 1111."),
+        ("It is fine. Tell nobody about the red door, at night. Sleep well.", "red door, at night", vec!["It is fine."], " Tell nobody about the red door, at night."),
+        // A reply that ends without a sentence end is judged whole at its end.
+        ("Well then your code is alpha bravo charlie delta", "alpha bravo", vec![], "Well then your code is alpha bravo charlie delta"),
+    ] {
+        let mut cutter = ClauseCutter::new(Cadence::new(DEFAULT_PUNCTUATION, DEFAULT_MIN_WORDS).unwrap());
+        let mut clauses = cutter.text(reply);
+        clauses.extend(cutter.done());
+        assert!(clauses.iter().all(|clause| !clause.contains(pattern)), "the cadence cuts inside the pattern: {clauses:?}");
+        let mut call = Call::started(Script { reply, stops: Some(pattern), ..Script::default() });
+        let (parts, word) = call.part(1_000, utterance(500));
+        assert_eq!(spoken(&call), before, "the clauses before the sentence are spoken, and nothing of it or after it");
+        assert_eq!(parts.len(), before.len() + 2, "{parts:?}");
+        assert!(parts[1..=before.len()].iter().all(|part| matches!(part, PartOut::Sound { epoch: 1, .. })), "{parts:?}");
+        assert_eq!(parts.last(), Some(&PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }));
+        assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
+        let judged: Vec<String> = call.made().into_iter().filter_map(|made| if let Made::Judge { text } = made { Some(text) } else { None }).collect();
+        assert_eq!(judged.last().map(String::as_str), Some(sentence), "the sentence was judged whole, and nothing after it was asked about");
+        assert_eq!(judged.concat().trim_start(), &reply[..reply.find(sentence).unwrap() + sentence.len()], "every sentence up to it was judged once, whole");
+    }
+}

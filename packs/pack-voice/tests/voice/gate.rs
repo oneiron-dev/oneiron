@@ -8,7 +8,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::{ActInput, Audience};
 use pack_model_routing::forms::CallKind;
-use pack_voice::forms::{CallRow, CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, SessionsLive};
+use pack_voice::forms::{CallRow, CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, SessionsLive, SoundPart};
 use pack_voice::{keys, kinds, receipt_words, verbs, words};
 use proofs_host::{Vault, refused};
 use std::collections::BTreeMap;
@@ -208,9 +208,13 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
     let with = [Audience::Person(vault.let_in("guest-a", Some(home())).person.into())];
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &with);
     let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &with);
-    assert_eq!(answered.parts, [PartOut::Heard { text: HEARD_WORDS.to_string() }, PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped reply is handed out");
+    // The pattern is in the reply's second sentence. A sentence is judged whole before anything of it is spoken: the
+    // first was spoken, and the verdict on the second cuts the reply before any speech call of it.
+    let (first, _) = REPLY_WORDS.split_at(REPLY_WORDS.find(" The second").expect("two sentences"));
+    let spoken_first = PartOut::Sound { epoch: 1, sound: SoundPart { clause: 0, sample_rate: SAMPLE_RATE, pcm: handed_out(first) } };
+    assert_eq!(answered.parts, [PartOut::Heard { text: HEARD_WORDS.to_string() }, spoken_first, PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped sentence is handed out");
     assert_eq!(receipt.word, Some(receipt_words::CUT_BY_VERDICT), "the receipt ends in voice.cut_by_verdict");
-    assert_eq!(asked(&mut vault).iter().map(|asked| asked.kind).collect::<Vec<_>>(), [CallKind::Transcribe, CallKind::Generate], "the stopped reply reached no speech call");
+    assert_eq!(asked(&mut vault).iter().map(|asked| asked.kind).collect::<Vec<_>>(), [CallKind::Transcribe, CallKind::Generate, CallKind::Speak], "the stopped sentence reached no speech call");
     // The same vault with the pattern taken away: the same question is answered in sound.
     set(&mut vault, Name::new("egress.patterns"), Value::List(Vec::new()));
     let (spoken, receipt) = part(&mut vault, Some(answered.state), 2_000, utterance(), &with);

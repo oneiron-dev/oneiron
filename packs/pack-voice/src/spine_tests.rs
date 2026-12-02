@@ -533,14 +533,29 @@ fn someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster
 }
 
 #[test]
-fn a_verdict_that_does_not_deliver_cuts_the_reply_and_a_stopped_reply_reaches_no_speech_call() {
+fn a_verdict_that_does_not_deliver_cuts_the_reply_at_its_sentence_and_nothing_of_that_sentence_or_after_it_reaches_a_speech_call() {
+    // The second sentence is stopped: the first was judged, spoken and handed out before the second was judged.
     let mut call = Call::started(Script { stops: Some("second"), ..Script::default() });
     let (parts, word) = call.part(1_000, utterance(500));
-    assert_eq!(parts[1..], [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped reply is handed out");
+    assert!(matches!(parts[1], PartOut::Sound { epoch: 1, .. }) && parts.len() == 3, "{parts:?}");
+    assert_eq!(parts[2], PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }, "no sound of the stopped sentence is handed out");
     assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
     let made = call.made();
-    assert_eq!(made[2..], [Made::Judge { text: FIRST.into() }, Made::Judge { text: SECOND.into() }, turn("what is the plan", TurnEnd::Complete)], "every clause is judged before any is spoken; the person's turn is kept, the agent said nothing");
-    // The next reply's model is told that nothing of the stopped reply was spoken.
+    assert_eq!(
+        made[2..],
+        [Made::Judge { text: FIRST.into() }, Made::Speak { text: FIRST.into(), voice: None }, Made::Judge { text: SECOND.into() }, turn("what is the plan", TurnEnd::Complete)],
+        "a sentence is judged before anything of it is spoken; the person's turn is kept"
+    );
+    // What the person heard of it waits for the player's count, as after any stop of a reply that gave out sound.
+    call.script.made.borrow_mut().clear();
+    call.part(1_500, PartIn::Played { epoch: 1, samples: samples_of(FIRST) });
+    assert_eq!(call.made(), [turn(FIRST, TurnEnd::Incomplete)], "the agent's turn holds the sentence that was played, and no word of the stopped one");
+    // The first sentence is stopped: nothing is spoken, and the next reply's model is told so.
+    let mut call = Call::started(Script { stops: Some("first"), ..Script::default() });
+    let (parts, _) = call.part(1_000, utterance(500));
+    assert_eq!(parts[1..], [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped reply is handed out");
+    assert_eq!(call.made()[2..], [Made::Judge { text: FIRST.into() }, turn("what is the plan", TurnEnd::Complete)], "the agent said nothing");
+    call.script.stops = Some("no such word");
     call.script.made.borrow_mut().clear();
     call.part(2_000, PartIn::Sound { pcm: vec![0; 16_000], stopped: true });
     let made = call.made();
@@ -1128,3 +1143,5 @@ fn a_clause_whose_speech_is_refused_stays_next_and_a_final_that_meets_a_live_rep
     assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 2 })), "{parts:?}");
     assert!(call.made().contains(&Made::Reply { messages: vec![(Role::User, "and then what".into())] }), "the kept words are answered: {:?}", call.made());
 }
+
+mod second_reading;
