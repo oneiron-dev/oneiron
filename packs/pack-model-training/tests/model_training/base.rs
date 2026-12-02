@@ -56,7 +56,7 @@ fn a_start_on_a_base_with_no_kept_manifest_or_another_file_set_starts_nothing() 
     let mut vault = open_with_gpu();
     let rows = notes(&mut vault, 12, "rows to train on");
     let cut = prepare(&mut vault, rows);
-    let start = StartArgs { run: cut.run, base: base(), recipe: "lora-small".into(), request: request() };
+    let start = StartArgs { run: cut.run, base: base(), recipe: "lora-small".into(), request: request(), writes: crate::gpu::adapter_writes() };
     assert_eq!(refused(vault.owner_answer(verbs::START, &start, home())).word, words::BASE_NOT_KEPT, "no manifest: nothing starts");
     let kept = kept_base(&mut vault);
     // A pin that leaves out a kept file, or names one of other bytes, is not the kept base.

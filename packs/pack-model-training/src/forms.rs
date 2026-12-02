@@ -186,6 +186,9 @@ pub struct StartArgs {
     /// The recipe's name, one of the pack's files (`recipes/<name>.txt`).
     pub recipe: String,
     pub request: gpu::Request,
+    /// The files the recipe writes, each by its load file's kind and the name the trainer's scope lists at the end
+    /// (an adapter's files for a recipe that writes an adapter): gpu-jobs keeps exactly these.
+    pub writes: Vec<(FileKind, String)>,
 }
 
 /// `train.start.outside`: a run at a service on the owner's key; `filler` is the connector pack.

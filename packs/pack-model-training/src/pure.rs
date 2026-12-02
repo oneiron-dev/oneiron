@@ -194,6 +194,19 @@ pub fn kind_admits(kind: crate::forms::FileKind, name: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// The files a recipe writes (a run's outputs): load files admitted by their kinds, each named once, at least one
+/// weight shard, at most `OUTPUTS_MAX` (gpu-jobs' `gpu.workload.outputs_max`, default 32).
+pub fn writes_well_formed(writes: &[(crate::forms::FileKind, String)]) -> Result<(), String> {
+    let names: BTreeSet<&String> = writes.iter().map(|(_, name)| name).collect();
+    if writes.is_empty() || writes.len() > OUTPUTS_MAX || names.len() != writes.len() || !writes.iter().any(|(kind, _)| *kind == crate::forms::FileKind::Weights) {
+        return Err(format!("a recipe writes between 1 and {OUTPUTS_MAX} files, each named once, at least one weight shard"));
+    }
+    writes.iter().try_for_each(|(kind, name)| kind_admits(*kind, name))
+}
+
+/// The most outputs one workload names at gpu-jobs (its `gpu.workload.outputs_max`, default 32).
+pub const OUTPUTS_MAX: usize = 32;
+
 /// The longest file name a checkpoint pins, and the longest base pin.
 pub const FILE_NAME_BYTES_MAX: usize = 255;
 pub const MODEL_PIN_BYTES_MAX: usize = 200;

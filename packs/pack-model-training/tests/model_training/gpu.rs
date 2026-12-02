@@ -34,7 +34,7 @@ pub(crate) fn started_here(vault: &mut Vault) -> RunOutcome {
     let rows = notes(vault, 12, "rows to train on");
     let cut = prepare(vault, rows);
     let base = crate::base::kept_base(vault);
-    vault.owner(verbs::START, &StartArgs { run: cut.run, base, recipe: "lora-small".into(), request: request() }, home())
+    vault.owner(verbs::START, &StartArgs { run: cut.run, base, recipe: "lora-small".into(), request: request(), writes: crate::gpu::adapter_writes() }, home())
 }
 
 /// The orders `gpu-jobs` holds, as stored.
@@ -140,7 +140,7 @@ pub(crate) fn stopped_between_the_pin_and_the_place() -> Stopped {
     as_person(&mut vault, &person.key, verbs::PREPARE, &prepare);
     let runs: pack_model_training::forms::Runs = vault.owner(verbs::LIST, &(), home());
     let [prepared] = runs.runs.as_slice() else { panic!("one run: {:?}", runs.runs) };
-    let start = StartArgs { run: prepared.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), request: request() };
+    let start = StartArgs { run: prepared.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), request: request(), writes: crate::gpu::adapter_writes() };
     let (_, refused) = as_person(&mut vault, &person.key, verbs::START, &start);
     assert!(refused.iter().any(|r| r.why.contains(gpu_names::ORDER_PLACE.as_str())), "the place was refused: {refused:?}");
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
@@ -207,4 +207,22 @@ fn another_persons_start_of_a_run_still_dispatching_places_no_second_order_under
     let answer = vault.owner_answer(verbs::START, &start, home());
     assert_eq!(orders(&mut vault), 0, "the Owner's start placed no order of its own");
     assert_eq!(proofs_host::refused(answer).word, words::DISPATCH_NOT_SETTLED);
+}
+
+/// The files the tests' own adapter recipe writes, by the names the trainer's scope lists at the end.
+pub(crate) fn adapter_writes() -> Vec<(pack_model_training::forms::FileKind, String)> {
+    use pack_model_training::forms::FileKind;
+    vec![(FileKind::Weights, "adapter_model.safetensors".into()), (FileKind::AdapterConfig, "adapter_config.json".into())]
+}
+
+/// HIGH 3's half: the trainer's workload names, as the outputs gpu-jobs keeps, the files the RECIPE writes (an
+/// adapter's for an adapter recipe), never the base's; an output the pin does not name is dropped there.
+#[test]
+fn a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases() {
+    let mut vault = open_with_gpu();
+    let started = started_here(&mut vault);
+    let RunState::Ordered { order } = started.state else { panic!("ordered: {:?}", started.state) };
+    let seen: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    let workload: pack_gpu_jobs::forms::WorkloadSeen = vault.owner(pack_gpu_jobs::verbs::WORKLOAD_READ, &pack_gpu_jobs::forms::WorkloadRef { workload: seen.row.workload }, home());
+    assert_eq!(workload.row.pin.outputs, adapter_writes().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), "the adapter's files are the outputs kept");
 }
