@@ -83,6 +83,7 @@ mod erase_word_by_reader;
 mod import_admission;
 mod held_cover_limits;
 mod idle_reader_keeps_its_place;
+mod id_taken_by_a_row_not_given;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
