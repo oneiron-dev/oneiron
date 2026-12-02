@@ -491,7 +491,10 @@ pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_th
 /// judgement of each, and card T13's rule for a pack's Grant, as for every act.
 fn judge_on_the_way(read: &ReadState, actor: &ProvedActor, way: &crate::types::OnTheWay, role_table: &Value, chain: &ParentChain) -> Result<Allowed, Refusal> {
     let allowed = judge_all(&way.asked, &way.power, &way.reach, &read.folded.grant, role_table, &read.folded.people, chain, read.times.authority).into_result()?;
-    packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)
+    let allowed = packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)?;
+    // The pause (S19) is asked of the Grants on the way as of the act's own.
+    not_paused(read, &allowed, chain)?;
+    Ok(allowed)
 }
 
 /// The design's A16 at a fill, for the place: the port line stands for the entry's POWER, never for a place. A
