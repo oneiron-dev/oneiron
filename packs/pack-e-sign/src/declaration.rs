@@ -17,6 +17,11 @@ pub const RULES_SEED: &[u8] = include_bytes!("../rules_seed_v1.json");
 /// The wait before the seal work is tried again: the old seal queue's first retry, 15 seconds.
 pub const SEAL_RETRY_MS: i64 = 15_000;
 
+/// The window of a request in days: the old lifetime of a request, three months.
+pub const WINDOW_DAYS: i64 = 90;
+/// The old reminder steps in days: the first after 5, then every 2, none after 30.
+pub const REMIND_STEPS_DAYS: [i64; 3] = [5, 2, 30];
+
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
@@ -66,6 +71,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES),
         write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
         write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
+        write(verbs::RECIPIENTS_SET, form::RECIPIENTS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
         // A discarded draft is gone with its events: no verb brings it back.
         write(verbs::DRAFT_DISCARD, form::REQUEST_REF, form::REQUEST_STATE, Undo::Unstated),
         // CHOICE[SIGN-3]: a notice goes by the send verb of the pack that owns the address; this pack keeps no outbox.
@@ -86,12 +92,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
+    let steps = Value::List(REMIND_STEPS_DAYS.iter().map(|days| Value::Int(*days)).collect());
     vec![
         // The filler of the port, named by the caller: the core keeps no default filler.
         KeyDecl::new(keys::SEALER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable),
         // The level a seal is asked at: 0 (the baseline) to 3; the old seal task asked for the baseline.
         KeyDecl::new(keys::SEAL_PROFILE, Value::Int(0), Value::Int(3), CompareRule::LargerIsStricter),
         KeyDecl::new(keys::SEAL_RETRY_MS, Value::Int(SEAL_RETRY_MS), Value::Int(SEAL_RETRY_MS), CompareRule::NotComparable),
+        // The rules a request is drafted under, kept in the request from then on. A smaller window is stricter.
+        KeyDecl::new(keys::WINDOW, Value::Int(WINDOW_DAYS), Value::Int(1), CompareRule::SmallerIsStricter),
+        KeyDecl::new(keys::REMIND_STEPS, steps.clone(), steps, CompareRule::NotComparable),
         // Who may bind the owner: closed, an automated sign act goes to a human.
         KeyDecl::new(keys::AGENT_MAY_SIGN, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
     ]
@@ -100,5 +110,5 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A member reads, drafts and signs in their own name; `esign.send`, `esign.void` and `esign.extend` are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::LIST, verbs::READ, verbs::VERIFY, verbs::SEALED_READ];
-    vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::DRAFT_DISCARD, verbs::SIGN, verbs::SIGNATURE_PUT]).collect() }]
+    vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::RECIPIENTS_SET, verbs::DRAFT_DISCARD, verbs::SIGN, verbs::SIGNATURE_PUT]).collect() }]
 }

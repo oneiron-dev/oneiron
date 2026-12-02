@@ -85,6 +85,8 @@ pub mod verbs {
     pub const SEALED_READ: Name = Name::new("esign.sealed.read");
     pub const DRAFT: Name = Name::new("esign.draft");
     pub const FIELDS_PLACE: Name = Name::new("esign.fields.place");
+    /// The recipients of a draft, whole; they replace the recipients set before.
+    pub const RECIPIENTS_SET: Name = Name::new("esign.recipients.set");
     pub const DRAFT_DISCARD: Name = Name::new("esign.draft.discard");
     pub const SEND: Name = Name::new("esign.send");
     pub const EXTEND: Name = Name::new("esign.extend");
@@ -110,6 +112,10 @@ pub mod keys {
     pub const SEAL_PROFILE: Name = Name::new("esign.seal.profile");
     /// The wait before the seal work is tried again, in milliseconds.
     pub const SEAL_RETRY_MS: Name = Name::new("esign.seal.retry_ms");
+    /// The window of a request that names none, in days: a signature after it is refused.
+    pub const WINDOW: Name = Name::new("esign.window");
+    /// The reminder steps a request is drafted under, in days: the first after, then every, none after.
+    pub const REMIND_STEPS: Name = Name::new("esign.remind.steps");
     /// Whether an automated sign act may sign: closed sends it to a human. RISKY.
     pub const AGENT_MAY_SIGN: Name = Name::new("esign.agent_may_sign");
 }

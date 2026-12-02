@@ -1,6 +1,6 @@
 //! The forms of the pack's verbs and of its stored rows. Postcard, fields in the order written here. A write
 //! answers ids, counts and states; the words of a request are answered by the read alone.
-use crate::request_forms::{EsignDocument, EsignEventRow, EsignField, FieldValue, RecipientState, SignatureRow};
+use crate::request_forms::{EsignDocument, EsignEventRow, EsignField, EsignRecipient, FieldValue, RecipientState, SignatureRow};
 use crate::seal_port::SealProfile;
 use core_pack_api::base::fingerprint::Id;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ pub mod names {
     pub const REQUEST_REF: Name = Name::new("esign.form.request_ref");
     pub const REQUEST_STATE: Name = Name::new("esign.form.request_state");
     pub const FIELDS_ARGS: Name = Name::new("esign.form.fields_args");
+    pub const RECIPIENTS_ARGS: Name = Name::new("esign.form.recipients_args");
     pub const EXTEND_ARGS: Name = Name::new("esign.form.extend_args");
     pub const VOID_ARGS: Name = Name::new("esign.form.void_args");
     pub const SIGN_ARGS: Name = Name::new("esign.form.sign_args");
@@ -70,6 +71,13 @@ pub struct RequestState {
 pub struct FieldsArgs {
     pub request: Id,
     pub fields: Vec<EsignField>,
+}
+
+/// `esign.recipients.set`: the recipients of a draft, whole. A window of 0 is the vault's (`esign.window`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipientsArgs {
+    pub request: Id,
+    pub recipients: Vec<EsignRecipient>,
 }
 
 /// `esign.extend`: the pending request's window moves to this moment (seconds), and with it every recipient's

@@ -1,7 +1,7 @@
 //! The compiled body of the e-sign pack: the request's rows, the ceremony of a person of the vault and the seal
 //! work through the port. The state of a request is read from its events, every time: the request's own row holds
 //! ids, states and moments for a list and for those who hear it, and decides nothing.
-use crate::declaration::{SEAL_RETRY_MS, declaration};
+use crate::declaration::{REMIND_STEPS_DAYS, SEAL_RETRY_MS, WINDOW_DAYS, declaration};
 use crate::event_chain::{check_event_chain, fold_event_rows, next_event_row};
 use crate::forms::*;
 use crate::request_fold::EsignState;
@@ -194,6 +194,39 @@ impl EsignBody {
         EsignBody { declaration, pin }
     }
 
+    /// The rules a request is drafted under, from the Settings in force: the request carries them from then on
+    /// (the window, and the reminder steps the reminders will read).
+    fn lifecycle(&self, cx: &ActContext) -> EsignLifecycleRules {
+        let seconds_of = |days: Option<i64>, fallback: i64| u64::try_from(days.unwrap_or(fallback)).unwrap_or(0).saturating_mul(86_400);
+        let steps: Vec<i64> = cx.settings.get(&keys::REMIND_STEPS).and_then(|value| value.as_list()).map(|list| list.iter().filter_map(|step| step.as_int()).collect()).unwrap_or_default();
+        let step = |n: usize| seconds_of(steps.get(n).copied(), REMIND_STEPS_DAYS[n]);
+        EsignLifecycleRules {
+            expiry_after_seconds: seconds_of(cx.settings.get(&keys::WINDOW).and_then(|value| value.as_int()), WINDOW_DAYS),
+            first_reminder_after_seconds: step(0),
+            repeat_reminder_every_seconds: step(1),
+            reminder_cap_seconds: step(2),
+            notices: EsignNoticeSwitches::default(),
+            token_cap_seconds: None,
+        }
+    }
+
+    /// The draft with its rules stamped and every window of 0 set from them; rules that do not hold together are
+    /// refused with the Settings that make them.
+    fn stamped(&self, cx: &ActContext, document: &EsignDocument, rules: &EsignLifecycleRules) -> Result<EsignDocument, Refusal> {
+        with_lifecycle(document, seconds(cx), rules).map_err(|refused| refusal(words::REQUEST_INVALID, format!("{}: see the Settings {} and {}", refused.0, keys::WINDOW, keys::REMIND_STEPS)))
+    }
+
+    /// `esign.recipients.set`: the recipients of a draft, whole, checked as a draft under the rules it was drafted with.
+    fn set_recipients(&self, cx: &ActContext, view: &dyn View, args: RecipientsArgs) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        let mut document = request.state.document.clone();
+        document.recipients = args.recipients;
+        let rules = document.lifecycle.clone().unwrap_or_else(|| self.lifecycle(cx));
+        let document = self.stamped(cx, &document, &rules)?;
+        let batch = request.append(cx, EsignEvent::Drafted { document }, Batch::new())?;
+        request.done(batch)
+    }
+
     /// `esign.draft`: the request's row, its first event and one row for each frozen item, which uses the bytes.
     fn draft(&self, cx: &ActContext, core: &dyn CoreCalls, args: DraftArgs) -> Result<Answer, Refusal> {
         if args.originals.len() != args.document.items.len() {
@@ -202,12 +235,13 @@ impl EsignBody {
         if args.originals.iter().any(|bytes| bytes.len() > ORIGINAL_BYTES_AT_MOST) {
             return Err(refusal(words::CEILING, format!("a frozen item holds at most {ORIGINAL_BYTES_AT_MOST} bytes")));
         }
-        let state = EsignState::draft(args.document.clone(), seconds(cx)).map_err(invalid)?;
+        let document = self.stamped(cx, &args.document, &self.lifecycle(cx))?;
+        let state = EsignState::draft(document.clone(), seconds(cx)).map_err(invalid)?;
         // The id is made from the act: the same call, told again, drafts the same request.
         let id = Id::of(purposes::REQUEST_ID, &[cx.act.as_bytes()]);
         let row = RequestRow { status: Status::Draft, events: 0, head: [0; 32], drafted_by: cx.actor.id, frozen: Vec::new() };
         let mut loaded = Loaded { id, row, place: cx.place, events: Vec::new(), state };
-        let mut batch = loaded.put_event(cx, EsignEvent::Drafted { document: args.document }, Batch::new())?;
+        let mut batch = loaded.put_event(cx, EsignEvent::Drafted { document }, Batch::new())?;
         for (item, bytes) in args.originals.iter().enumerate() {
             let hash = core.stage_blob(bytes)?;
             let key = item_key(id, item as u32);
@@ -529,6 +563,7 @@ impl CompiledBody for EsignBody {
         match name {
             n if n == &verbs::DRAFT => self.draft(cx, core, decode(&args, "the draft")?),
             n if n == &verbs::FIELDS_PLACE => self.place_fields(cx, view, decode(&args, "the fields")?),
+            n if n == &verbs::RECIPIENTS_SET => self.set_recipients(cx, view, decode(&args, "the recipients")?),
             n if n == &verbs::DRAFT_DISCARD => self.discard(cx, view, decode(&args, "the request")?),
             n if n == &verbs::SEND => self.send(cx, view, decode(&args, "the request")?),
             n if n == &verbs::EXTEND => self.extend(cx, view, decode(&args, "the new window")?),

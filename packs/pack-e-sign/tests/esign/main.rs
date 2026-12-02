@@ -466,3 +466,52 @@ fn esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_writt
     assert!(newest.starts_with(ORIGINAL) && newest != first_bytes, "the newest copy is made from the frozen original");
     assert_eq!(words_of(&after)[6..], ["completed", "reseal_requested", "completed"]);
 }
+
+#[test]
+fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it_is_sent() {
+    let mut vault = vault();
+    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
+    const DAY: u64 = 86_400;
+    // A request that names no window is drafted under the vault's: 90 days, and the rules are kept in it.
+    let mut unwindowed = document(&vault, false, &[("mia", &mia)], 3_600);
+    unwindowed.expires_at = 0;
+    unwindowed.recipients[0].expires_at = 0;
+    let draft = |vault: &mut Vault, document: &EsignDocument| -> RequestShown {
+        let drafted: RequestState = vault.owner(verbs::DRAFT, &DraftArgs { document: document.clone(), originals: vec![ORIGINAL.to_vec()] }, home());
+        shown(vault, drafted.request)
+    };
+    let first = draft(&mut vault, &unwindowed);
+    let drafted_at = first.events[0].at;
+    assert_eq!((first.document.expires_at, first.document.recipients[0].expires_at), (drafted_at + 90 * DAY, drafted_at + 90 * DAY));
+    let rules = first.document.lifecycle.clone().expect("the rules are kept in the request");
+    assert_eq!((rules.expiry_after_seconds, rules.first_reminder_after_seconds, rules.repeat_reminder_every_seconds, rules.reminder_cap_seconds), (90 * DAY, 5 * DAY, 2 * DAY, 30 * DAY));
+    // The Owner's Setting moves the window of the next draft, and not of the first.
+    done(vault.set(None, keys::WINDOW, Value::Int(45)), &Name::new("setting.set"));
+    let second = draft(&mut vault, &unwindowed);
+    assert_eq!(second.document.expires_at, second.events[0].at + 45 * DAY);
+    assert_eq!(shown(&mut vault, first.state.request).document.expires_at, drafted_at + 90 * DAY);
+    // A window shorter than the reminder steps' end is refused, naming the Settings.
+    done(vault.set(None, keys::WINDOW, Value::Int(10)), &Name::new("setting.set"));
+    let args = DraftArgs { document: unwindowed.clone(), originals: vec![ORIGINAL.to_vec()] };
+    let unfit = refused(vault.owner_answer(verbs::DRAFT, &args, home()));
+    assert_eq!(unfit.word, words::REQUEST_INVALID);
+    assert!(unfit.why.contains("esign.window") && unfit.why.contains("esign.remind.steps"), "{}", unfit.why);
+    // The recipients of a draft are set whole, then its fields; a sent request is frozen.
+    let request = first.state.request;
+    let both = document(&vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
+    let _: RequestState = vault.owner(verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: both.recipients.clone() }, home());
+    let _: RequestState = vault.owner(verbs::FIELDS_PLACE, &FieldsArgs { request, fields: both.fields.clone() }, home());
+    let placed = shown(&mut vault, request);
+    assert_eq!((placed.document.recipients.len(), placed.document.fields.len(), placed.state.status), (2, 2, Status::Draft));
+    assert_eq!(placed.document.lifecycle, Some(rules), "the draft keeps the rules it was drafted under");
+    let _: RequestState = vault.owner(verbs::SEND, &RequestRef { request }, home());
+    for answer in [vault.owner_answer(verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: both.recipients }, home()), vault.owner_answer(verbs::FIELDS_PLACE, &FieldsArgs { request, fields: both.fields }, home())] {
+        let frozen = refused(answer);
+        assert_eq!((frozen.word, frozen.why.as_str()), (words::REQUEST_INVALID, "sent content is frozen"));
+    }
+    // A draft is discarded with everything under it; a sent request is not.
+    let gone: RequestState = vault.owner(verbs::DRAFT_DISCARD, &RequestRef { request: second.state.request }, home());
+    assert_eq!(gone.status, Status::Draft);
+    assert_eq!(refused(vault.owner_answer(verbs::READ, &RequestRef { request: second.state.request }, home())).word, words::NO_SUCH_REQUEST);
+    assert_eq!(refused(vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home())).word, words::REQUEST_ENDED);
+}
