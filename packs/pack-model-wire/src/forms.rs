@@ -445,17 +445,6 @@ impl ModelLimits {
     }
 }
 
-/// The effort a model is asked to reason with (old `oneiron-model/src/llm/catalog.rs` `ReasoningEffort`), read from
-/// the request's `reasoning_effort` parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReasoningEffort {
-    None,
-    Minimal,
-    Low,
-    Medium,
-    High,
-}
-
 /// The form a reply must have (old `oneiron-model/src/llm/call.rs` `ResponseFormat`), read from the request's
 /// `schema`.
 #[derive(Clone, Debug, PartialEq, Eq)]
