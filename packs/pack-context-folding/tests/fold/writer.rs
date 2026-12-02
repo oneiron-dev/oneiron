@@ -501,17 +501,38 @@ fn a_failed_turns_line_is_a_pin_the_writer_is_asked_to_keep_and_a_summary_that_d
 }
 
 /// The cut (old `engine_executor/compaction.rs` `step_pins`, `window_pins`, and `compaction_host/pending.rs`): a
-/// pin is never shortened, so a window whose pins do not fit the summary's budget ends before the step whose pin
-/// overflows it. A span with one long failure line no longer fails every try: the steps before it land.
+/// pin is never shortened, so a window whose pins do not fit the summary's budget (the share of the whole span read)
+/// ends before the step whose pin overflows it, and the steps before land. The cut is never zero steps (third
+/// reading, HIGH): the next fold begins with that step, whose pin alone passes its span's budget; it is folded alone
+/// with the summary's budget raised by its pins' lines, and a second epoch lands.
 #[test]
-fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_steps_before_land() {
+fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_next_fold_lands_it() {
     let mut vault = vault_with_a_writer(Replies::Summary);
-    let failed = format!("{}\nHost bridge call failed: {}", TEXTS[2], "the soil sensor of bed two answered nothing; ".repeat(14));
+    // A long failure line of distinct words (a line that repeats a phrase back to back fails the summary's own screen).
+    let silent: Vec<String> = (1..=60).map(|probe| format!("probe{probe}")).collect();
+    let failed = format!("{}\nHost bridge call failed: no answer from {}\nretried the reading by hand and wrote the moisture down", TEXTS[2], silent.join(" "));
     let texts: Vec<&str> = [TEXTS[0], TEXTS[1], TEXTS[2], MORE[0], MORE[1], failed.as_str(), MORE[2], MORE[3], MORE[4], TEXTS[4]].into_iter().collect();
+    let turns = log(&mut vault, &texts, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(10);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 4)], "the span ended before the step whose pin overflows the budget");
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    vault.ticks(10);
+    assert_eq!(epoch_spans(&mut vault).get(1), Some(&(2, 5, 5)), "the step whose pin passes its span's budget lands alone, never a cut of zero steps");
+}
+
+/// The third reading's case (HIGH): a log whose first turn is only a short failure line folds. Its pin is measured
+/// against the share of the whole span read, as the old driver held its pins to the request's budget, not against a
+/// share of the first step alone.
+#[test]
+fn a_run_whose_first_turn_is_only_a_short_failure_line_folds() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let texts: Vec<&str> = ["Host bridge call failed: timeout"].into_iter().chain(TEXTS).chain(MORE).collect();
     let turns = log(&mut vault, &texts, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
     vault.ticks(10);
-    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 4)], "the span ended before the step whose pin overflows the budget");
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 8)], "the span from the short failed turn to the hot tail folded");
+    assert!(holding(&mut vault, b"Host bridge call failed: timeout").contains(&"memory.document (memory.document_edit)".to_string()), "the epoch's words keep the pin");
 }
 
 #[test]

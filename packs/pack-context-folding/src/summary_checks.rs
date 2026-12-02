@@ -261,24 +261,24 @@ pub fn window_pins<'a>(steps: impl IntoIterator<Item = &'a str>) -> Vec<String> 
 
 /// How many steps of a window, from its first, the summary can pin (old `compaction_host/pending.rs` with
 /// `step_pins`, and old `failure_pin`: "a pin is never shortened; a window whose pins do not fit the summary is cut
-/// instead"). The steps are taken in order; each brings its failure line once (a line several steps fail with is
-/// one pin), counted as a line of the summary; when the pins' lines pass the summary's budget, a share of the
-/// window so far (`budget_of`), they are counted whole once more, and if they still pass it the window ends before
-/// that step. `0` when the first step's pin alone does not fit (old: "the next step's pinned lines do not fit a
-/// summary").
-pub fn steps_that_pin(first: u64, steps: &[&str], budget_of: impl Fn(u64) -> u64, count_tokens: impl Fn(&str) -> u64) -> usize {
-    let (mut pins, mut window_tokens, mut pin_lines) = (Vec::<String>::new(), 0_u64, 0_u64);
-    for (at, text) in (first..).zip(steps) {
-        window_tokens = window_tokens.saturating_add(step_input_tokens(at, text, &count_tokens));
+/// instead"). The pins are held to `budget`, the summary's budget the request carries (old: the driver's
+/// `summary_token_budget`, one figure for the whole read span, never a share of the window up to the step). The steps
+/// are taken in order; each brings its failure line once (a line several steps fail with is one pin), counted as a
+/// line of the summary; when the pins' lines pass the budget they are counted whole once more, and if they still pass
+/// it the window ends before that step. Never zero steps: a first step whose pin alone passes the budget is folded
+/// alone (old: the pass ended "the next step's pinned lines do not fit a summary", and the run folded no more), and the
+/// caller raises the summary's budget by its pins' lines.
+pub fn steps_that_pin(steps: &[&str], budget: u64, count_tokens: impl Fn(&str) -> u64) -> usize {
+    let (mut pins, mut pin_lines) = (Vec::<String>::new(), 0_u64);
+    for (at, text) in steps.iter().enumerate() {
         let Some(pin) = failure_pin(text).filter(|pin| !pins.contains(pin)) else { continue };
         pin_lines = pin_lines.saturating_add(count_tokens(&pin) + 1);
         pins.push(pin);
-        let budget = budget_of(window_tokens);
         if pin_lines > budget {
             pin_lines = count_tokens(&pins.join("\n"));
         }
         if pin_lines > budget {
-            return usize::try_from(at - first).unwrap_or(usize::MAX);
+            return at.max(1);
         }
     }
     steps.len()
@@ -474,5 +474,35 @@ mod tests {
         }
         assert_eq!(costliest, count(&request_input(3, &steps, &[], None, 10, Some(SummaryCheck::NaturalStop)).to_string()));
         assert_eq!(request_input(3, &steps, &[], None, 10, None)["through"], 4);
+    }
+
+    /// One byte a token, as the pack counts.
+    fn bytes(text: &str) -> u64 {
+        text.len() as u64
+    }
+
+    #[test]
+    fn steps_that_pin_ends_the_window_before_the_step_whose_pin_passes_the_budget_and_never_at_zero_steps() {
+        let long = "Host bridge call failed: the sensor answered nothing at all";
+        assert_eq!(steps_that_pin(&["sowed", long, "watered"], 20, bytes), 1, "the window ends before the step whose pin passes");
+        assert_eq!(steps_that_pin(&[long, "sowed", "watered"], 20, bytes), 1, "a first step whose pin alone passes is folded alone");
+        assert_eq!(steps_that_pin(&["sowed", "watered"], 0, bytes), 2, "steps without a pin are never cut");
+    }
+
+    #[test]
+    fn steps_that_pin_counts_a_line_several_steps_fail_with_once() {
+        let pin = "Host bridge call failed: timeout";
+        let budget = bytes(pin) + 1;
+        assert_eq!(steps_that_pin(&[pin, "sowed", pin, pin], budget, bytes), 4, "one pin, kept once, fits");
+        assert_eq!(steps_that_pin(&[pin, "Host bridge call failed: refused"], budget, bytes), 1, "a second line does not fit");
+    }
+
+    #[test]
+    fn steps_that_pin_counts_the_joined_pins_whole_before_it_cuts() {
+        let (one, two) = ("Host bridge call failed: one", "Host bridge call failed: two");
+        let joined = bytes(&[one, two].join("\n"));
+        // A line each counts one more than the joined whole: past the budget by the lines, inside it joined.
+        assert_eq!(steps_that_pin(&[one, two], joined, bytes), 2, "the joined pins fit, no cut");
+        assert_eq!(steps_that_pin(&[one, two], joined - 1, bytes), 1, "past the budget joined too, the window ends");
     }
 }

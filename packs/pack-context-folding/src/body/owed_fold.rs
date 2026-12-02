@@ -205,17 +205,16 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         return give_up(words::SOURCE_GONE);
     }
     let share = match call.cx.settings.get(&keys::SUMMARY_SHARE) { Some(Value::Int(percent)) => *percent, _ => crate::declaration::SUMMARY_SHARE_PERCENT };
-    // The cut: the span ends before the step whose pin does not fit the summary's budget (old
-    // `compaction_host/pending.rs`); the order that lands is the cut one.
-    let kept = summary_checks::steps_that_pin(order.from, &texts.iter().map(String::as_str).collect::<Vec<_>>(), |window| super::window::percent_of(window, share), tokens);
-    if kept == 0 {
-        return give_up(words::KEPT_RAW);
-    }
+    // The summary's budget the request carries: the share of the WHOLE span read (old `compaction_host/pending.rs`
+    // held the pins to the driver's one budget). The cut: the span ends before the step whose pin does not fit it,
+    // never at zero steps; the order that lands is the cut one.
+    let read_tokens: u64 = (order.from..).zip(&texts).map(|(step, text)| summary_checks::step_input_tokens(step, text, tokens)).sum();
+    let budget = super::window::percent_of(read_tokens, share);
+    let kept = summary_checks::steps_that_pin(&texts.iter().map(String::as_str).collect::<Vec<_>>(), budget, tokens);
     let (span, texts) = (&span[..kept], &texts[..kept]);
     let order = WriteOrder { through: order.from + kept as u64 - 1, versions: order.versions[..kept].to_vec(), ..order.clone() };
     let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();
     let span_tokens: u64 = steps.iter().map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens)).sum();
-    let budget = super::window::percent_of(span_tokens, share);
     let tries = match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 };
     // A retry names the check the try before failed (old `engine_executor/compaction_host.rs`) and its own number: a
     // try's inner call is named by the work and the request, so a retry with the same request would find the
@@ -225,6 +224,9 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // The pins: each failed turn's first console line, kept word for word (old `compaction_host/pending.rs`); the
     // request carries them and the check fails a summary that drops one (old `compaction/gate.rs`).
     let pins = summary_checks::window_pins(texts.iter().map(String::as_str));
+    // A first step whose pins alone pass the budget is folded alone, its summary's budget raised by its pins' lines.
+    let pinned = tokens(&pins.join("\n"));
+    let budget = if pinned > budget { budget.saturating_add(pinned) } else { budget };
     let mut request = summary_checks::request_input(order.from, &steps, &pins, order.note.as_deref(), budget, failed);
     if failed.is_some() {
         request["try"] = serde_json::Value::from(tried.number);
