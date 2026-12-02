@@ -88,11 +88,12 @@ impl ShareBody {
             let id = Id::from_stored(&key.0.key).ok_or_else(|| Refusal::new(words::NO_SUCH_BATCH, "a batch row's key is not an id"))?;
             return Ok(assembled(Some(id), words::IN_PREVIEW));
         }
-        // One batch a month: a batch of this month that stands in any state is not assembled again.
+        // One batch a month: a batch of this month that stands in any state is not assembled again (the daily look
+        // says no receipt word: nothing was assembled).
         let month = batch::month_of(cx.at);
         let this_month = batch::batch_id(&month);
         if read_batch(view, cx, &this_month).is_ok() {
-            return Ok(assembled(Some(this_month), words::ASSEMBLED));
+            return Ok(answer(&Assembled { batch: Some(this_month), sources: 0, removals: 0, pieces: 0, word: words::ASSEMBLED }));
         }
         match filter_is_there(core) {
             Ok(true) => {}

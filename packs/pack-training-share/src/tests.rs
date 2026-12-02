@@ -221,6 +221,16 @@ fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
     assert!(ReceiptState::Rejected.is_final() && ReceiptState::Conflict.is_final() && ReceiptState::InvalidSubmission.is_final() && !ReceiptState::Accepted.is_final());
 }
 
+/// The job's cadence misses no UTC month: from the last day of January, its looks reach February (a fixed
+/// thirty-day period went from 31 Jan to 2 Mar).
+#[test]
+fn the_jobs_looks_reach_every_utc_month() {
+    use crate::declaration::defaults::EVERY_MS;
+    let jan_31 = 1_769_817_600_000u64; // 2026-01-31T00:00:00Z
+    let months: BTreeSet<String> = (0..40).map(|n| batch::month_of(Moment(jan_31 + n * EVERY_MS))).collect();
+    assert_eq!(months.into_iter().collect::<Vec<_>>(), vec!["2026-01", "2026-02", "2026-03"]);
+}
+
 fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece {
     StagedPiece { piece: piece.to_vec(), source: source.to_vec(), messages: messages.iter().map(|(m, len)| StagedMessage { message: m.to_vec(), len: *len }).collect() }
 }

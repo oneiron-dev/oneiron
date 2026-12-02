@@ -18,8 +18,10 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The defaults of the keys. `// CHOICE[share-4]`: one batch a month with a preview, not an offer every 15 minutes.
 pub mod defaults {
-    /// One month, as thirty days: the cadence of the job (design, "Jobs").
-    pub const EVERY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+    /// One day: the job looks every day and assembles one batch per UTC calendar month (a batch's id is its month),
+    /// so no month is missed; a fixed thirty-day period skips one (31 Jan, then 2 Mar). A switch turned off retires
+    /// a batch in preview within a day.
+    pub const EVERY_MS: u64 = DAY_MS;
     /// The window of the preview, in days (ruled on OF-626, 3 Nov 2026: an Admin may change it).
     pub const PREVIEW_DAYS: i64 = 7;
     pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
