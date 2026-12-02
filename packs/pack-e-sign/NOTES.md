@@ -1,13 +1,13 @@
 # pack-e-sign: notes of the first build
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.50 to 0.60 s. `cargo test -p pack-e-sign`: 2.3 to 3.2 s
-(58 tests: 40 in the library, 18 through the base host). Lines of Rust: 6,386, of which 4,345 are code and 2,041
+(58 tests: 40 in the library, 18 through the base host). Lines of Rust: 6,396, of which 4,353 are code and 2,043
 tests. Measured with `tools/crate_seconds.sh pack-e-sign`, three times, on the builders' machine while other builds
 ran (load 9 to 15).
 
 The pure parts were ported before this build (`PORTED.md` lists each module and the old lines it stands for). This
-build added the declaration, the forms, the body and the tests through the base host: 1,365 lines of code
-(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 834 lines of tests.
+build added the declaration, the forms, the body and the tests through the base host: 1,373 lines of code
+(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 836 lines of tests.
 
 ## What is built
 
@@ -128,6 +128,11 @@ core's own rows keep the request's id. A row that `esign.draft.discard` deleted 
   chain then no longer checks.
 - `esign.expire` is declared `Undo::Unstated`; an expiry is in fact not taken back by any verb. Declared one-way,
   every firing waits for the Owner's yes. The lead decides.
+- Undos that differ from the brief's table, each for the truth of it: `esign.extend` names none (a window moves
+  only later, so no extend takes one back); `esign.draft.discard` names none (a new draft is another request).
+- `esign.list` reads every request's row of the vault and cuts to the call's place: no page yet.
+- A request's rows carry no band of their own: a request about a file kept at a narrower level is read by every
+  holder of `esign.read` at its place, until the request is written from the artifact's row.
 
 ## The names others lean on
 
