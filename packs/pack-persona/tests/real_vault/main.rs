@@ -459,6 +459,31 @@ fn a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before() {
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the pack's proposal acts");
 }
 
+/// Sentence 3, a PACK as the proposer, about a person who ALREADY has a value at the place: the pack's proposal is
+/// stored beside her value and waits, her value keeps acting until she accepts, then the proposal acts.
+#[test]
+fn a_style_a_pack_proposed_about_a_person_with_a_value_waits_beside_it_until_her_accept() {
+    let (proposer, proposer_body, subject) = proposing_pack::proposing("terse", home());
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(proposer.clone(), proposer_body));
+    vault.install(&declaration());
+    let ada = vault.let_in("Ada", Some(home()));
+    let her: Id = ada.person.into();
+    let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_SET, &style_of(her, "plain"));
+    vault.never_ask_for_reversible_work();
+    vault.install(&proposer);
+    subject.set(her).expect("told once");
+    let fired = vault.tick_after(proposing_pack::EVERY_MS + 1);
+    let (receipts, refusals) = vault.ticks_and_refusals(4);
+    assert_eq!(refusals, [], "the pack's proposal about a person with a value lands: {fired:?} {receipts:?}");
+    let claims = stored_claims(&mut vault, &kinds::EXPRESSION);
+    let (terse, stored) = claims.iter().find(|(_, claim)| claim.value == "terse").unwrap_or_else(|| panic!("the pack's proposal is stored: {fired:?} {receipts:?}")).clone();
+    assert_eq!(stored.approval, ApprovalState::Proposed, "a pack's proposal waits: {stored:?}");
+    let plain = [(ExpressionValue::Style("plain".into()), SaidBy::Stated)];
+    assert_eq!(values(&mut vault, Some(ada), her), plain, "before her accept her own value acts");
+    let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: terse });
+    assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the pack's proposal acts");
+}
+
 /// Sentence 4, against the REAL board. The section for a room with a guest: the board builds a frame for the guest and
 /// calls this pack's entry through the port `board.section`; a claim from a world the guest may not see is in
 /// neither the words nor the list of sources of the frame the guest is handed, and the claim of the room is in both.
