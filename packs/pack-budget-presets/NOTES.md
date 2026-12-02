@@ -71,6 +71,11 @@ a deleted mark would come back from another machine. The same rows give the same
   row as its source. The same for a mark that goes with its payer (the erase half of BUDGET-N1): the payer's id is
   not in the moment's args.
 
+- NOT USED, and no storage waits for it: a row with its source put in ONE batch (`put_table_row_in_batch`). No row
+  of this pack has a source put in its own batch: the one source a mark would name is its line's row, which stands
+  before the act (BUDGET-N5 asks for its key). A page of Memory's rows after a key (`read_rows_after`) is not used
+  either: the pack reads its own table through the view, by the prefix of one line, period and cap.
+
 ## Choices
 - CHOICE[cap-in-mark]: the brief says a mark holds "no amount"; its key names the cap it was told under, so that a hold
   given back tells nothing (sentence 2) and a raised cap tells again (sentence 3). Only the cap; no held, no spent.
