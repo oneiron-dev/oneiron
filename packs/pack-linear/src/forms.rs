@@ -128,6 +128,14 @@ pub struct LinkRow {
     /// default state or assignee): kept apart, never hashed as a vault value, never a reason to stay pending.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmapped: Vec<Field>,
+    /// How many changes `tasks` told of this task: the key of each owed change's own work (an assign or a cancel
+    /// changes no version of the task's row).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changes_told: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What a pending push was sent under: the team and the digest of the mapping in force (`Mapping::digest`).

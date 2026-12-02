@@ -192,6 +192,28 @@ fn an_assign_or_a_cancel_between_the_ask_and_the_yes_sends_nothing() {
     }
 }
 
+/// The second reading's MED 44: one kind and key is one piece of work for ever, and an assign changes no version of
+/// the task's row. Each owed change gets its own work (keyed by the link's count of told changes): after the push
+/// approved before an assign is refused, the assign's own work asks again and, after that yes, one create leaves.
+#[test]
+fn every_owed_change_gets_its_own_work_and_an_assigned_task_leaves_after_the_second_yes() {
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let service = linear(created.clone());
+    let mut vault = connected_as_the_tracker(&service);
+    let task = a_bound_task(&mut vault, "assigned before its create");
+    ticks_waiting_on_the_owner(&mut vault, 4);
+    let to = vault.owner_person().0;
+    proofs_host::done(vault.owner_answer(pack_tasks::verbs::ASSIGN, &pack_tasks::forms::AssignArgs { task, to }, home()), &pack_tasks::verbs::ASSIGN);
+    let _ = vault.confirm_every_open_ask();
+    let _ = vault.ticks_and_refusals(8);
+    assert_eq!(created.lock().expect("list").len(), 0, "the push approved before the assign does not leave");
+    assert!(!vault.open_asks().is_empty(), "the assign's own work asks again");
+    let _ = vault.confirm_every_open_ask();
+    let _ = vault.ticks_and_refusals(8);
+    let made = created.lock().expect("list").clone();
+    assert_eq!(made.len(), 1, "after the second yes one create left: {made:?}");
+}
+
 fn vault_push(vault: &mut Vault, args: &PushArgs) -> CallAnswer {
     vault.owner_answer(verbs::PUSH, args, home())
 }

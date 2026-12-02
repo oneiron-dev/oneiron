@@ -185,12 +185,13 @@ impl LinearBody {
         }
         // The link's generation only goes up (an unbind keeps the row): an old expected revision never reads as
         // current again, and a create of this generation is a new operation.
+        let changes_told = before.as_ref().map_or(0, |link| link.changes_told);
         let generation = before.map_or(1, |link| link.mapping_revision.saturating_add(1));
         let claim = match &args.issue {
             Some(issue) => self.claim_issue(cx, view, core, &issue.issue_id, &args.task, task_row.place)?,
             None => Batch::new(),
         };
-        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: generation, owed: true, ..LinkRow::default() };
+        let link = LinkRow { task: Some(args.task), issue: args.issue, mapping_revision: generation, owed: true, changes_told, ..LinkRow::default() };
         let batch = self.put_link(cx, view, core, &args.task, task_row.place, &link)?.and(claim);
         done(&Self::state(args.task, &link), batch)
     }
@@ -264,7 +265,7 @@ impl LinearBody {
     }
 
     fn unbound(task: Id, link: &LinkRow) -> LinkRow {
-        LinkRow { task: Some(task), opted_out: true, mapping_revision: link.mapping_revision.saturating_add(1), ..LinkRow::default() }
+        LinkRow { task: Some(task), opted_out: true, mapping_revision: link.mapping_revision.saturating_add(1), changes_told: link.changes_told, ..LinkRow::default() }
     }
 
     fn read_mapping(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TaskRef) -> Result<Answer, Refusal> {
@@ -313,17 +314,17 @@ impl LinearBody {
                 self.issue_free(cx, &issue)?;
                 issue_rows = self.claim_issue(cx, view, core, &issue.issue_id, &args.task, task_row.place)?;
                 // A link with no common base: every field that differs at the next change is a clash.
-                LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, ..LinkRow::default() }
+                LinkRow { task: Some(args.task), issue: Some(issue), mapping_revision: revision, changes_told: current.changes_told, ..LinkRow::default() }
             }
             MappingOp::Unlink => {
                 issue_rows = self.release_issue(cx, view, core, &args.task, &current, task_row.place)?;
-                LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, ..LinkRow::default() }
+                LinkRow { task: Some(args.task), opted_out: true, mapping_revision: revision, changes_told: current.changes_told, ..LinkRow::default() }
             }
             MappingOp::Mirror => {
                 if current.issue.is_some() && !current.opted_out {
                     return Err(Refusal::new(words::ALREADY_BOUND, "the task is linked already"));
                 }
-                LinkRow { task: Some(args.task), mapping_revision: revision, owed: true, ..LinkRow::default() }
+                LinkRow { task: Some(args.task), mapping_revision: revision, owed: true, changes_told: current.changes_told, ..LinkRow::default() }
             }
         };
         let mut batch = self.put_link(cx, view, core, &args.task, task_row.place, &next)?.and(issue_rows);
@@ -371,15 +372,17 @@ impl LinearBody {
         }
         match self.link(cx, view, &told.task)? {
             Some((row, link)) if !link.opted_out => {
-                let batch = if link.owed { Batch::new() } else { self.put_link(cx, view, core, &told.task, row.place, &LinkRow { owed: true, ..link.clone() })? };
+                let issued = link.issue.is_some();
+                let next = LinkRow { owed: true, changes_told: link.changes_told.saturating_add(1), ..link };
+                let batch = self.put_link(cx, view, core, &told.task, row.place, &next)?;
                 // While only a create leaves, a task whose issue exists has nothing that could leave
                 // (`linear.no_atomic_compare`): the change stays owed in the link's row and no send is asked.
-                if link.issue.is_some() {
+                if issued {
                     return done(&TrackerTold { mirrored: true }, batch);
                 }
-                // One push per owed revision: the work's key is the task and the version of its row as told.
-                let version = view.get(&task_key(&told.task)).map(|task| task.version().to_stored().to_vec()).unwrap_or_default();
-                let work = EnqueueWork { kind: verbs::PUSH_OWED, key: [&told.task.to_stored()[..], &version[..]].concat(), bytes: encode(&told.task) };
+                // One work per told change (one kind and key is one work for ever): the key is the task and the
+                // link's count of changes told, which an assign or a cancel raises as an edit does.
+                let work = EnqueueWork { kind: verbs::PUSH_OWED, key: [&told.task.to_stored()[..], &next.changes_told.to_le_bytes()[..]].concat(), bytes: encode(&told.task) };
                 Ok(Answer { work: vec![work], ..done(&TrackerTold { mirrored: true }, batch)? })
             }
             _ => done(&TrackerTold { mirrored: false }, Batch::new()),

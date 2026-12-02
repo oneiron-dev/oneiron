@@ -67,8 +67,10 @@ documentation as the builder knows it (not read from a page in this build: a sec
   on the link: the team and the mapping's digest; a mapping edited meanwhile reads the team sent and names no state or
   assignee). A state or an assignee the mapping does not name (Linear's default) is kept apart in `unmapped`, holds no
   hash, and never leaves the link pending.
-- THE OWED PUSH: the port's entry `linear.task_changed` (reversible work, never held) marks the link owed and enqueues
-  ONE piece of work per owed revision (kind `linear.push_owed`, key: the task and its row's version). The work's try
+- THE OWED PUSH: the port's entry `linear.task_changed` (reversible work, never held) marks the link owed, raises the
+  link's count of changes told (`changes_told`, carried across a bind, an unbind and a mapping edit) and enqueues ONE
+  piece of work per told change (kind `linear.push_owed`, key: the task and that count; an assign or a cancel
+  changes no version of the task's row, and one kind and key is one work for ever). The work's try
   calls `linear.push`, which asks as a send; a try cannot wait, so it ends `gate.work_entry_guarded` (declared taken
   again) and the next try finds the same held push (the core's page 19, point 3); after the yes one create leaves.
 - A tracker's status never authors a completion or a result (old `task_verb/linear_store.rs` 219 to 222): an inbound
