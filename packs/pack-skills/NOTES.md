@@ -1,8 +1,8 @@
 # pack-skills: notes after the first mend run
 
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, on the builders' machine shared with other builders,
-after the merge of the landed base): check after a one-line edit 0.36 s; tests, build and run, 2.50 s; lines of
-Rust 5,682 (code 3,672, tests 2,010, by `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built
+after the merge of the landed base): check after a one-line edit 0.36 to 0.40 s (two runs); tests, build and run, 2.35 to 2.50 s; lines of
+Rust 5,759 (code 3,672, tests 2,087, by `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built
 stands for about 6,140 old lines (table below). 88 tests: 63 in `src/` (named cases and properties of the pure
 rules, 18 of the skill file's reader, the declaration, the life, the stale rule, the board section's window, the
 hook and the settle rule on a bench) and 25 through the Gate in ONE binary (`tests/real_vault/`).
