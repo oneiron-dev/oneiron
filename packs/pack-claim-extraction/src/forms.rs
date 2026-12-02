@@ -22,6 +22,7 @@ pub mod names {
     pub const SPANS_CHANGED: Name = Name::new("extract.form.spans_changed");
     pub const HINTS_ASKED: Name = Name::new("extract.form.hints_asked");
     pub const HINTS_CHANGED: Name = Name::new("extract.form.hints_changed");
+    pub const HINT_NAMED: Name = Name::new("extract.form.hint_named");
     pub const HEARD: Name = Name::new("extract.form.heard");
     pub const SWEPT: Name = Name::new("extract.form.swept");
     pub const OWED_ROW: Name = Name::new("extract.form.owed_row");
@@ -256,17 +257,26 @@ pub struct SpansChanged {
     pub unchanged: u32,
 }
 
-/// `extract.hint.put` and `extract.hint.drop`: a landed claim's key and its questions (drop: empty is every one).
+/// `extract.hint.put`: a landed claim's key and its questions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HintsAsked {
     pub claim: RowKey,
     pub hints: Vec<String>,
 }
 
+/// `extract.hint.drop`: a landed claim's key and ONE of its hint records, by key (as `HintsChanged.made` gave it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HintNamed {
+    pub claim: RowKey,
+    pub hint: RowKey,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HintsChanged {
     pub changed: u32,
     pub unchanged: u32,
+    /// The hint records this very act wrote (`extract.hint.put`; empty for a drop).
+    pub made: Vec<RowKey>,
 }
 
 /// The sweep's answer: rows scored, and rows it left as they were.

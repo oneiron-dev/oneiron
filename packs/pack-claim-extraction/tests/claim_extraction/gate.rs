@@ -6,7 +6,7 @@ use core_pack_api::decls::setting::Value as SettingValue;
 use core_gate::core_body::part_a::memory as memory_verbs;
 use core_pack_api::rows::memory::{RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::Place;
-use pack_claim_extraction::forms::{HintsAsked, HintsChanged, OwedPage, OwedPageAsked, OwedState, PhraseAsked, PhraseRead, ScreenAsked, Screened, SourceAt, Speaker, SpansChanged, SpansNamed};
+use pack_claim_extraction::forms::{HintNamed, HintsAsked, HintsChanged, OwedPage, OwedPageAsked, OwedState, PhraseAsked, PhraseRead, ScreenAsked, Screened, SourceAt, Speaker, SpansChanged, SpansNamed};
 use pack_claim_extraction::{declaration, keys, kinds, verbs};
 use pack_notes::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, Vault, done, refused};
@@ -156,15 +156,33 @@ fn an_erase_of_the_claim_takes_its_hints_out_of_the_word_index_in_the_same_commi
     let claim = stated_claim(stated);
     let asked = HintsAsked { claim: claim.clone(), hints: vec!["when is the quillwort census".into(), "  when is the quillwort census ".into()] };
     let put: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
-    assert_eq!((put.changed, put.unchanged), (1, 0), "a hint asked twice in one call is one row");
+    assert_eq!((put.changed, put.unchanged, put.made.len()), (1, 0, 1), "a hint asked twice in one call is one row");
     let again: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
-    assert_eq!((again.changed, again.unchanged), (0, 1), "a hint put twice is one row");
+    assert_eq!((again.changed, again.unchanged, again.made), (0, 1, Vec::new()), "a hint put twice is one row; the repeat made none");
     assert_eq!(search(&mut vault, "quillwort").len(), 1, "the core's search finds the hint by its words first");
     let second = HintsAsked { claim: claim.clone(), hints: vec!["who moved the kingfisher count".into()] };
-    let _: HintsChanged = vault.owner(verbs::HINT_PUT, &second, home());
-    // The core's delete under it is held for the Owner's own confirm, as every delete of content is.
-    let answer = vault.owner_answer(verbs::HINT_DROP, &second, home());
-    vault.done_or_confirmed(answer, &verbs::HINT_DROP);
+    let made: HintsChanged = vault.owner(verbs::HINT_PUT, &second, home());
+    // A drop names ONE hint by its key; the claim itself is no hint of its own.
+    let not_a_hint = refused(vault.owner_answer(verbs::HINT_DROP, &HintNamed { claim: claim.clone(), hint: claim.clone() }, home()));
+    assert_eq!(not_a_hint.word, pack_claim_extraction::words::NOT_ELIGIBLE, "{not_a_hint:?}");
+    // The act that deletes counts the hint it dropped (its receipt ends in `extract.hint_dropped`), done at once or,
+    // held for the Owner's confirm, on its run again after his yes.
+    let answer = vault.owner_answer(verbs::HINT_DROP, &HintNamed { claim: claim.clone(), hint: made.made[0].clone() }, home());
+    let word = match answer {
+        core_gate::types::CallAnswer::Done { output, receipt } => {
+            let changed: HintsChanged = postcard::from_bytes(&output).expect("the count");
+            assert_eq!((changed.changed, changed.unchanged), (1, 0));
+            receipt.word
+        }
+        core_gate::types::CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            let receipts = vault.ticks(8);
+            let applied = receipts.iter().find(|r| r.verb == verbs::HINT_DROP && r.end == core_gate::types::ReceiptEnd::Applied).expect("applied after the yes");
+            applied.word.clone()
+        }
+        other => panic!("the drop is done or held: {other:?}"),
+    };
+    assert_eq!(word, Some(pack_claim_extraction::words::HINT_DROPPED));
     assert!(search(&mut vault, "kingfisher").is_empty(), "the dropped hint is out of the search");
     let claims = memory_verbs::SearchQuery { words: Some("Tuesday".into()), vector: None, tables: vec![core_pack_api::rows::memory::TABLE_CLAIM], limit: 0 };
     let found: Vec<memory_verbs::SearchHit> = vault.owner(memory_verbs::SEARCH, &claims, home());

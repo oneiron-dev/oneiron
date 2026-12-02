@@ -3,11 +3,11 @@
 //! search aid, never evidence. The silent stop at eight hints is not carried (brief, section 3).
 
 use super::{ExtractBody, encode, hint_kind, not_eligible, write_context};
-use crate::forms::{HintsAsked, HintsChanged};
+use crate::forms::{HintNamed, HintsAsked, HintsChanged};
 use crate::hint_text::{HintRefusal, normalize_hints};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM};
+use core_pack_api::rows::memory::{ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
@@ -15,10 +15,6 @@ use std::collections::BTreeMap;
 
 /// The field of a hint record that names its claim (the claim's key bytes in hex).
 pub const FIELD_CLAIM: &str = "claim";
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 impl ExtractBody {
     /// The claim a hint call names, as the caller's view shows it inside the call's place, and its place; anything
@@ -45,7 +41,7 @@ impl ExtractBody {
     }
 
     /// `extract.hint.put`: every hint asked that the claim does not hold yet becomes one record (a hint put twice is
-    /// one row). Its origin is the claim and this act, never the hint's words (Memory refuses an id made from content).
+    /// one row); the answer names the rows this act made. Its origin is the claim and this act, never the hint's words (Memory refuses an id made from content).
     pub(super) fn hint_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintsAsked) -> Result<Answer, Refusal> {
         let (claim, place) = self.claim_shown(cx, view, core, &asked.claim)?;
         let hints = normalize_hints(&asked.hints.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|r| match r {
@@ -55,7 +51,7 @@ impl ExtractBody {
         let held: Vec<String> = self.hints_of(view, core, &asked.claim).into_iter().map(|(_, text)| text).collect();
         let wcx = write_context(cx, core);
         let mut batch = Batch::new();
-        let (mut changed, mut unchanged) = (0u32, 0u32);
+        let (mut changed, mut unchanged, mut made) = (0u32, 0u32, Vec::new());
         for (n, hint) in hints.into_iter().enumerate() {
             if held.contains(&hint) {
                 unchanged += 1;
@@ -65,39 +61,42 @@ impl ExtractBody {
             let new = NewRecord {
                 place,
                 text: hint,
-                fields: BTreeMap::from([(FIELD_CLAIM.to_string(), hex(&asked.claim.key))]),
+                fields: BTreeMap::from([(FIELD_CLAIM.to_string(), core_pack_api::base::hex::encode(&asked.claim.key))]),
                 // Reasoned from evidence already in the vault: the claim. No person's statement is claimed.
                 source: Source::Inferred,
                 level: claim.level,
                 written_from: vec![asked.claim.clone()],
                 origin,
             };
-            let (_, put) = core.memory().put_record(view, hint_kind(self), &wcx, new)?;
+            let (id, put) = core.memory().put_record(view, hint_kind(self), &wcx, new)?;
             batch = batch.and(put);
+            made.push(record_key(id));
             changed += 1;
         }
-        Ok(Answer { output: encode(&HintsChanged { changed, unchanged }), batch, ..Answer::default() })
+        Ok(Answer { output: encode(&HintsChanged { changed, unchanged, made }), batch, ..Answer::default() })
     }
 
-    /// `extract.hint.drop`: the claim's hint records whose text is asked (empty: every one) are deleted, each by ONE
-    /// inner act of the core's `memory.delete` judged for the caller (a body may not delete a record of Memory's in
-    /// its own batch). A delete held for an ask is waited on; run again after it, a delete applied before answers
-    /// done. The pack deletes hint rows only (brief, sentence 9).
-    pub(super) fn hint_drop(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintsAsked) -> Result<Answer, Refusal> {
+    /// `extract.hint.drop`: ONE hint of the claim, named by its record's key (as `extract.hint.put` answered it), is
+    /// deleted by ONE inner act of the core's `memory.delete` judged for the caller (a body may not delete a record
+    /// of Memory's in its own batch; until the core gives one atomic delete of several rows, need CE1-N2, a call
+    /// takes one). A row shown that is no hint of that claim is refused: the pack deletes hint rows only (brief,
+    /// sentence 9). A delete held for an ask is waited on; on the run again after the yes the hint is gone from the
+    /// view and the same inner call answers as it did, so the count is the act's.
+    pub(super) fn hint_drop(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: HintNamed) -> Result<Answer, Refusal> {
         self.claim_shown(cx, view, core, &asked.claim)?;
-        let (mut changed, mut unchanged) = (0u32, 0u32);
-        for (key, text) in self.hints_of(view, core, &asked.claim) {
-            if !(asked.hints.is_empty() || asked.hints.iter().any(|h| h.trim() == text)) {
-                unchanged += 1;
-                continue;
-            }
-            let input = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&key).expect("a row's key encodes"), ..ActInput::default() }.encode();
-            match core.call_verb(&theirs::MEMORY_DELETE, &input) {
-                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => changed += 1,
-                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-                InnerCall::Refused(refusal) => return Err(refusal),
-            }
+        let shown = core.memory().read_row(view, &asked.hint);
+        if asked.hint.table != TABLE_RECORD || (shown.is_some() && !self.hints_of(view, core, &asked.claim).iter().any(|(key, _)| key == &asked.hint)) {
+            return Err(not_eligible("the row named is no hint of that claim shown to the caller"));
         }
-        Ok(Answer { output: encode(&HintsChanged { changed, unchanged }), ..Answer::default() })
+        let input = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&asked.hint).expect("a row's key encodes"), ..ActInput::default() }.encode();
+        let changed = match core.call_verb(&theirs::MEMORY_DELETE, &input) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => 1,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            // Not shown and not deleted by this act: nothing changed.
+            InnerCall::Refused(_) if shown.is_none() => 0,
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let answer = Answer { output: encode(&HintsChanged { changed, unchanged: 1 - changed, made: Vec::new() }), ..Answer::default() };
+        Ok(if changed == 1 { answer.ending_in(words::HINT_DROPPED) } else { answer })
     }
 }

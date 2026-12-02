@@ -79,10 +79,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::OWED_PAGE, form::OWED_PAGE_ASKED, form::OWED_PAGE),
         VerbDecl::write(verbs::OWED_DONE, form::SPANS_NAMED, form::SPANS_CHANGED, REVERSIBLE_WORK, by(verbs::OWED_REOPEN), &owed_fx),
         VerbDecl::write(verbs::OWED_REOPEN, form::SPANS_NAMED, form::SPANS_CHANGED, REVERSIBLE_WORK, by(verbs::OWED_DONE), &owed_fx),
-        VerbDecl::write(verbs::HINT_PUT, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, by(verbs::HINT_DROP), &hint_fx),
+        // No stated undo: the core's undo by verb carries no answer, so it could not name only the rows this very act
+        // made (a repeated put makes none, and a drop by the hint's words would take the first put's hint).
+        VerbDecl::write(verbs::HINT_PUT, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::Unstated, &hint_fx),
         // One way: a dropped hint's words stand in no row and no answer (an answer carries counts, never words), and
         // the core's undo by verb carries no answer; each hint goes by the core's `memory.delete`, itself one way.
-        VerbDecl::write(verbs::HINT_DROP, form::HINTS_ASKED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &hint_fx),
+        VerbDecl::write(verbs::HINT_DROP, form::HINT_NAMED, form::HINTS_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &hint_fx),
         // The entry that hears: only the core calls it, never held. CHOICE[CE2-SWEEP-CLASS]: the brief names
         // `checkin.class.reversible_work`; the core opens no vault whose entry that hears and writes has another class
         // than `checkin.class.standing_grant_work` (`pack.hearing_entry`).

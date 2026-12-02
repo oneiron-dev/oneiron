@@ -63,7 +63,7 @@ pub mod verbs {
     pub const OWED_REOPEN: Name = Name::new("extract.owed.reopen");
     /// Puts a landed claim's hints (a hint put twice is one row).
     pub const HINT_PUT: Name = Name::new("extract.hint.put");
-    /// Deletes a claim's hint rows.
+    /// Deletes ONE hint row of a claim, named by its key.
     pub const HINT_DROP: Name = Name::new("extract.hint.drop");
     /// The entry that hears source content land: scores it and writes `extract.owed` (no model).
     pub const SWEEP: Name = Name::new("extract.sweep");
@@ -143,6 +143,8 @@ pub mod words {
     pub const READ: Name = Name::new("extract.read");
     /// The sweep scored spans.
     pub const SCORED: Name = Name::new("extract.scored");
+    /// `extract.hint.drop` deleted the hint it named.
+    pub const HINT_DROPPED: Name = Name::new("extract.hint_dropped");
     /// A quote is not found in its passage.
     pub const QUOTE_NOT_FOUND: Name = Name::new("extract.quote_not_found");
     /// A quote is found more than once in its passage.
@@ -160,7 +162,7 @@ pub mod words {
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("extract.no_such_entry");
 
-    pub const RECEIPTS: &[Name] = &[READ, SCORED];
+    pub const RECEIPTS: &[Name] = &[READ, SCORED, HINT_DROPPED];
     pub const ERRORS: &[Name] =
         &[QUOTE_NOT_FOUND, QUOTE_TWICE, SOURCE_MOVED, NOT_ELIGIBLE, INPUT_UNREADABLE, OVER_CEILING, REFERENCE_OUT_OF_RANGE, NO_SUCH_ENTRY];
 }
