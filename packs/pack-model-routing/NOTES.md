@@ -725,7 +725,8 @@ answer holds the model's words.
   `model.slot.describe` (`()` in, `forms::SlotDescribed` out), both inside the vault, one filler a call, named by the
   `filler` of the offer's provider row. `tests/model_routing/fillers.rs` is the smallest filler that works.
 - The kinds of call `model.generate`, `model.embed`, `model.rerank`, `model.tag`, `model.score`,
-  `model.transcribe`, `model.speak`, `model.image` and `model.generate.unkept`: `forms::CallAsked` in,
+  `model.transcribe`, `model.speak`, `model.image` and the three off the record (`model.generate.unkept`,
+  `model.transcribe.unkept`, `model.speak.unkept`): `forms::CallAsked` in,
   `forms::CallAnswered` out. `model.offers`, `model.choose`, the four attempt verbs, the catalogue's puts.
 - Every form is postcard, fields in the order of `forms.rs`; JSON travels as text. A field added to a form is added
   at its END, and a filler or a caller must add it too: postcard has no default for a field that is not there.
@@ -735,6 +736,55 @@ answer holds the model's words.
 - Stand-ins: none of an outside service; the two test fillers ANSWER INSIDE THE VAULT, which is as a filler of a
   free offer answers (a read outside, inside the act) and NOT as a filler of a paid offer can answer today (MW-1). This pack makes no request outside the vault; the two test fillers answer
   the port's own forms.
+
+## The fourteenth run (a mend run after landing 70): what changed and why
+
+FIRST, the branch against the core as it landed. Runs 13 to 13c were made for a core branch that did not land.
+Everything outside this folder is the landed tree's again. Of this pack's own commits of those runs: the catalogue
+put that put a place's FIRST fill turn is taken out (it was written so that a named turn stood at the ask; the landed
+core asks a caller once without it); the door "asked a second time where no turn stands" now says "asked once"; the
+door at the depth a pack calls the hub at now says "two yeses, one request" (it said three); the needs MR-11 and
+MR13C-1 stay in the list as built by the core.
+
+1. WHAT A FILL IS BOUND TO (the second reading of run 12, MED: a regression on a vault with two machines). Run 12
+   bound every rung's fill to the place's fill turn, a row of one machine, so that a caller held first could name it.
+   An offer changed, removed or marked as an outside agent on ANOTHER machine then no longer ended a fill held here:
+   the yes sent the request under the old offer. Now the body reads the binds of its own call from the frame
+   (`ActInput::binds`): only an attempt whose call NAMED the turn binds its fill to it (the walk hands the name on to
+   its rungs); every other fill is bound to the offer's own row, which travels. WHAT IT COSTS, both said in the names
+   page and pinned by doors named as today's, both closed by the need MR-10 (rows that only END a held fill):
+   (a) a fill bound to the turn is not ended by a change from another machine; (b) a fill bound to the offer's row is
+   not ended by a change of the provider's or the model's row or by a filler's report that says something else (the
+   first reading's HIGH 3 is open again for a call that named no turn; it holds for a call that named one, on one
+   machine). The reader's first way (the kind `model.fill` travels) was not taken: the lead ruled the second way first,
+   and a body IS told its call's binds.
+   A marked rung whose fill the Gate dropped now reads the drop by its word (`model.offer_changed`: nothing left); it
+   said `model.not_confirmed` before, also where nothing had left.
+2. THE WALK'S WORD (the reading's LOW; the lead's word). A rung that ended `model.offer_changed` sent nothing. The
+   walk passes that offer over as `Failed(NotSent)` and tries the next, as for an offer that rests; with no offer left
+   and no failed request it ends `model.offer_changed`. NOT DONE, the need MR-12: after a REMOVE or an erase of a row
+   the binding read, the walk's kept binding is not at hand when it runs again, it cannot tell what its rungs did, and
+   it ends `model.not_confirmed` though nothing was sent. The door pins it as today's.
+3. TWO VERBS OFF THE RECORD for the voice pack: `model.transcribe.unkept` and `model.speak.unkept`, the forms of their
+   kept twins, the rule of `model.generate.unkept` (`verbs::UNKEPT_CALLS`).
+4. THE MARKED RUNG. A rung whose offer was marked while it waited and whose fill's outcome is known ends
+   `model.offer_outside_agent` (the word the forms have), not `model.not_confirmed`: its answer is still not taken,
+   and the walk passes the offer over and tries the next. Done and not at hand: still not confirmed.
+5. A NAMED VOICE STAYS AT ITS PROVIDER. The walk asks only offers of the voice's provider: the one the voice names
+   (`<provider>/<voice>`, read as a provider only when a provider's row of that name is in force; the filler is
+   handed `<voice>`), or, for a voice that names none, the provider of the first offer asked. New word
+   `model.voice_not_served`. CHOICE[voice-provider-in-the-name]: no field could be added to the call's form, and the
+   hub holds no row that says which provider a voice is of, so the provider is read from the voice's name. What it
+   costs: a voice whose own name holds a `/` and whose first part is the name of a provider's row is read as that
+   provider's; an offer of another provider that was not asked is not listed among those passed over (no variant
+   could be added). A voice that names no provider is safe against a failover inside the walk, but which provider is
+   first is the binding's to say: the caller that needs its own provider names it.
+
+The numbers of this run, on the builders' machine: 113 lines of Rust added and 37 taken out under `src/` (comments
+counted), 297 added and 74 taken out under `tests/`; no old code ported. 88 tests in the crate and 68 doors
+(`tests/model_routing`, one binary, about 5 s). Files opened outside this folder: 12 (the contract's `body.rs`; the
+set-up's `second_machine.rs`, `people.rs`, `vault.rs` and `lib.rs`; the page of landing 70; the names pages of
+`voice`, `agent-voices` and this pack; three hand-in pages of the voice pack's runs).
 
 ## Files opened outside this folder
 The seventh run opened 13: the contract's `body.rs`; the Gate's `call.rs`, `call/waiting.rs`, `call/nested.rs`,
