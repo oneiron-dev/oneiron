@@ -51,9 +51,10 @@ impl CompiledBody for VoiceBody {
         } else {
             // `voice.sessions`: the CALLER'S OWN calls AT THIS PLACE whose row is live. A live call is its person's:
             // the rows are read by the key of the proved actor alone, so nobody lists another person's call,
-            // whoever they are and wherever they were let in; and an act reads at the place it was judged at. (The kind declares no reader rule, so no read of another pack is given
-            // its rows; the rule that names the subject of a key is refused at the install today, VOICE-N4.) A
-            // call's row is put again by every part and deleted by the part that ends the call; one that no part
+            // whoever they are and wherever they were let in; and an act reads at the place it was judged at. (The
+            // kind declares no reader rule, so no read of another pack is given its rows; the rule that names the
+            // subject of a key is refused at the install today, VOICE-N4.) A call's row is put again by every part
+            // and deleted by the part that ends the call; one that no part
             // has touched for the ceiling is of a caller that is gone, and is not listed ([`call_is_live`]). An
             // act that stays open for the length of a call, which ends with its process, is the core's G75.
             if !frame.args.is_empty() {
