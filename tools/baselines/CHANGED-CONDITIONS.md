@@ -271,3 +271,15 @@ the row of the act that waits on it; that act's next run is handed it, and the c
   that waited is asserted to be handed the inner act's answer at its run after the yes, where it was asserted to be
   told "done, not at hand: NotKept". It still asserts that the inner act was applied once, and now also that the
   waiting row is gone and the inner call's own row keeps no answer.
+- core-memory (need SUM-ERASED-KEY, ENTRES-N6, ENTRES-N7; the lead's ruling of 2 Dec 2026 on a key closed by an erase):
+  a key closed by an erase of its own row, or by an erase of a row its key hangs on, now answers `memory.row_erased`
+  where these tests asserted the one word `memory.not_shown`; a deleted key, a row that stands unseen and a lineage
+  that names a row not shown still answer `memory.not_shown`, one answer among them:
+  `fifth_mend::a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erased_row`,
+  `fourth_reading::two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_or_a_deleted_one`,
+  `second_reading::a_body_whose_view_hides_a_plain_rows_side_rows_rewrites_it_and_never_makes_a_removed_one_again`,
+  `third_reading::a_body_puts_no_row_under_the_key_of_an_erased_row`,
+  `third_reading::a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_in_the_side_rows`.
+  `body_moves::a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them`: a row that only went
+  with an erased source may be made again at its key; the put that names the erased source is still refused, now
+  for the source (`memory.source_not_shown`) where it was refused for the key.

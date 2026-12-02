@@ -75,8 +75,12 @@ fn two_calls_with_two_views_do_not_tell_a_row_that_stands_unseen_from_an_erased_
 
     let asks = |view: &dyn View| -> Vec<Refusal> { cards[1..].iter().map(|key| refusal(door.put_table_row(view, &card_kind(), &human(30), card_draft(key), &[inside.clone()]))).collect() };
     let (first_call, second_call) = (asks(&made_up), asks(&true_view));
+    // The erased key (cards[2]) answers its own word in both calls (the lead's ruling of 2 Dec 2026); every other key
+    // answers the one word, whatever view is handed in.
     assert_eq!(first_call[0].word, w::NOT_SHOWN);
-    assert!(first_call.iter().chain(&second_call).all(|answer| *answer == first_call[0]), "one answer, whatever view is handed in: {first_call:?} {second_call:?}");
+    assert!(first_call[1].word == w::ROW_ERASED && second_call[1] == first_call[1], "{first_call:?} {second_call:?}");
+    let others = |call: &Vec<Refusal>| call.iter().enumerate().filter(|(n, _)| *n != 1).map(|(_, answer)| answer.clone()).collect::<Vec<_>>();
+    assert!(others(&first_call).iter().chain(&others(&second_call)).all(|answer| *answer == first_call[0]), "one answer, whatever view is handed in: {first_call:?} {second_call:?}");
     // The row its reader is given, through either view, is rewritten as before.
     assert!(door.put_table_row(&true_view, &card_kind(), &human(30), card_draft(&cards[0]), &[inside.clone()]).is_ok());
     assert!(door.put_table_row(&made_up, &card_kind(), &human(30), card_draft(&cards[0]), &[inside.clone()]).is_ok());

@@ -43,8 +43,10 @@ fn a_body_that_hands_the_very_row_that_stands_unseen_is_answered_as_for_an_erase
     let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(sees(room())), SideRows(&vault), Name::new("test"));
     let asks = |key: &RowKey| door.put_table_row(&hands_the_very_row, &card_kind(), &human(30), card_draft(key), &[inside.clone()]);
     let (for_the_unseen, for_the_erased) = (asks(&unseen).err(), asks(&erased).err());
-    assert_eq!(for_the_erased.as_ref().map(|refused| &refused.word), Some(&w::NOT_SHOWN));
-    assert_eq!(for_the_unseen, for_the_erased, "one answer for a row that stands unseen and an erased one");
+    // A key closed by an erase answers its own word (the lead's ruling of 2 Dec 2026); the row that stands unseen is
+    // answered as a deleted one is, the one word of a row that cannot be made.
+    assert_eq!(for_the_erased.as_ref().map(|refused| &refused.word), Some(&w::ROW_ERASED));
+    assert_eq!(for_the_unseen.as_ref().map(|refused| (&refused.word, refused.why.as_str())), Some((&w::NOT_SHOWN, "no row can be made at this key by this reader")));
     // The row its reader is shown is rewritten as before, and the core's own move (no reader) is not narrowed.
     assert!(asks(&seen).is_ok());
     assert!(put_table_row(&vault, SideRows(&vault), &all, &card_kind(), &human(30), card_draft(&unseen), &[inside.clone()]).is_ok());

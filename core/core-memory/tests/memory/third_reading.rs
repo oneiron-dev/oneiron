@@ -153,10 +153,12 @@ fn a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_
     let nothing_there = Draft::of(RowKey::new(VOICEPRINT, &b"no row"[..]), VOICEPRINT, room(), &"bytes".to_string());
     assert_eq!(refusal(puts(&their_kind, nothing_there)), not_its_own, "nothing of another pack's key is answered");
 
-    // Erased, deleted, standing unseen, and a lineage that names a row the reader is not shown: one answer.
+    // Deleted, standing unseen, and a lineage that names a row the reader is not shown: one answer. A key closed by an
+    // erase answers its own word (the lead's ruling of 2 Dec 2026).
     let answers: Vec<Refusal> = cards[1..].iter().map(|key| refusal(puts(&card_kind(), card_draft(key)))).collect();
-    assert_eq!(answers[0].word, w::NOT_SHOWN);
-    assert!(answers.iter().all(|answer| *answer == answers[0]), "a body does not learn which: {answers:?}");
+    assert_eq!(answers[0].word, w::ROW_ERASED);
+    assert_eq!(answers[1].word, w::NOT_SHOWN);
+    assert!(answers[1..].iter().all(|answer| *answer == answers[1]), "a body does not learn which: {answers:?}");
 
     // A row that stands, is given, and has a lineage of rows the reader is shown is rewritten, and its batch
     // names no row the reader is not shown.
@@ -172,7 +174,7 @@ fn a_door_made_for_one_pack_answers_a_body_one_word_and_no_byte_of_what_it_read_
     // row in another room, does not make that row shown: the answer is the same one.
     let made_up = MadeUpView(&vault, vec![(outside.clone(), vault.get(&inside).expect("the row of the room"))]);
     let through_a_made_up_view = door.put_table_row(&made_up, &card_kind(), &human(31), card_draft(&cards[4]), &[inside.clone()]);
-    assert_eq!(refusal(through_a_made_up_view), answers[0]);
+    assert_eq!(refusal(through_a_made_up_view), answers[1]);
 }
 
 /// The door: through the door that trusts the body's view (`NarrowedMemory`, the one the Gate hands today) the
@@ -317,7 +319,7 @@ fn a_body_puts_no_row_under_the_key_of_an_erased_row() {
     assert!(statement.keys().contains(&r.voiceprint));
     v.apply(&human(30), batch);
     let erased_itself = refusal(body_puts(&v, &r.voiceprint));
-    assert_eq!(erased_itself.word, w::NOT_SHOWN);
+    assert_eq!(erased_itself.word, w::ROW_ERASED);
     for key in &late {
         assert_eq!(refusal(body_puts(&v, key)), erased_itself, "one answer, for the erased row and for a row under it");
     }
