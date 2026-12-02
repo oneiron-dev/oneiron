@@ -208,9 +208,9 @@ fn the_offering_packs_drop_deletes_the_voice_at_the_provider_once_and_removes_no
     let frame = ActInput { args: postcard::to_allocvec(&drop).expect("plain data"), ..ActInput::default() };
     let (output, receipt) = done(vault.owner_frame(verbs::TARGET_DROP, frame, home()), &verbs::TARGET_DROP);
     let dropped: TargetDropped = decode(&output);
-    // NAMES[agent-voices]: the DELETE is journalled to leave at the commit, so its end is not known inside the
-    // drop: `deleted` false means NOT KNOWN YET (the offerer's `agentvoice.cloner.told` will carry it).
-    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(false) });
+    // The DELETE is journalled to leave at the commit, so its end is not known inside the drop: the offerer reads
+    // the entry's `deleted: false` as NOT KNOWN YET (`deleted: None`), never as "not deleted".
+    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: None, word: String::new() });
     let ticked = vault.ticks(4);
     assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
     // Under which verb and class: the drop's receipt names the offerer's drop; the entry the DELETE left by is the

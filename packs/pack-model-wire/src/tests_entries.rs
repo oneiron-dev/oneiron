@@ -101,7 +101,7 @@ fn cartesias_look_and_delete_name_its_version_and_the_look_follows_the_own_voice
     let look = CloneLook { act: id("the make"), provider: Name::new("cartesia"), route: cartesia_route() };
     let seen: CloneSeen = call(wire, wire.name("clone_look"), &look, &[], &core);
     assert_eq!(seen, CloneSeen::Made { provider_voice_id: "voice-b".into(), state: TargetState::Verified });
-    let delete = CloneDelete { provider: Name::new("cartesia"), route: cartesia_route(), provider_voice_id: "voice-b".into() };
+    let delete = CloneDelete { provider: Name::new("cartesia"), route: cartesia_route(), provider_voice_id: "voice-b".into(), act: id("the drop") };
     let deleted: CloneDeleted = call(wire, wire.name("clone_delete"), &delete, &[], &core);
     assert!(deleted.deleted);
     let sent = core.sent.borrow();
@@ -149,6 +149,46 @@ fn a_rerank_batch_that_does_not_leave_answers_what_the_batches_before_it_scored_
     let SlotAnswer::Served { parts, terminal } = answer else { panic!("a partial is served: {answer:?}") };
     assert_eq!(parts, vec![Part::Score { index: 0, score: 0.5 }]);
     assert_eq!(terminal.partial.map(|failure| failure.class), Some(FailureClass::NotSent));
+}
+
+/// A rerank call of two documents, one to a batch, whose first batch the provider scores and whose second is
+/// answered `second`.
+fn rerank_with_second_batch(second: PortAnswer) -> (core_pack_api::Answer, usize) {
+    let text = |text: &str| Message { role: Role::User, parts: vec![Part::Text { text: text.into(), signature: None }] };
+    let route = Route { provider: "cohere".into(), codec: "cohere.rerank".into(), host: Some(requests::hosts::COHERE.into()), base_path: String::new(), login: None };
+    let messages = vec![text("the query"), text("first"), text("second")];
+    let request = SlotRequest { kind: CallKind::Rerank, model: "stand-in-reranker".into(), route, messages, tools: Vec::new(), params: Default::default(), provider_options: Default::default(), schema: None, deadline: None, limits: ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() };
+    let core = Scripted::answering(vec![far(200, json!({ "results": [{ "index": 0, "relevance_score": 0.5 }] })), second]);
+    let owner = Holder { kind: HolderKind::Person, id: id("owner") };
+    let settings: SettingsInForce = [(keys::RERANK_BATCH_DOCUMENTS, Value::Int(1))].into_iter().collect();
+    let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id("home")), settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
+    let input = ActInput { args: postcard::to_allocvec(&request).unwrap(), ..ActInput::default() };
+    let answer = body(Wire::Rerank).call(&Wire::Rerank.serve(), &cx, &NoRows, &postcard::to_allocvec(&input).unwrap(), &core).expect("the entry answers");
+    let sent = core.sent.borrow().len();
+    (answer, sent)
+}
+
+/// The lead's ruling on FIX 11228 (old `models/rerank.rs`): a later batch journalled to leave at the commit DID
+/// leave, so the later part ends `CutAfterSend` ("not known: nothing is sent again", the hub's names), never
+/// `NotSent`, which a caller hands on and pays for twice; the earlier scores stand as the partial.
+#[test]
+fn a_later_rerank_batch_journalled_to_leave_ends_not_known_never_not_sent() {
+    let key = core_pack_api::RequestKey { act: id("act"), number: 1 };
+    let (answer, sent) = rerank_with_second_batch(PortAnswer::Journalled(key));
+    assert_eq!(sent, 2);
+    let served: SlotAnswer = postcard::from_bytes(&answer.output).expect("a slot answer");
+    let SlotAnswer::Served { parts, terminal } = served else { panic!("a partial is served: {served:?}") };
+    assert_eq!(parts, vec![Part::Score { index: 0, score: 0.5 }]);
+    assert_eq!(terminal.partial.map(|failure| failure.class), Some(FailureClass::CutAfterSend));
+}
+
+/// The lead's ruling: a later batch held for a yes is waited on, as every held fill of the pack, never answered
+/// as a batch that was not sent.
+#[test]
+fn a_later_rerank_batch_held_for_a_yes_is_waited_on() {
+    let held = core_pack_api::HeldAct(id("held"));
+    let (answer, _) = rerank_with_second_batch(PortAnswer::Held(held));
+    assert_eq!(answer.waits_on, Some(held), "the act waits on the held batch: {answer:?}");
 }
 
 /// Old `models/output_cap.rs` `apply`: with no ask the provider's ceiling is sent; the wire's fallback only where

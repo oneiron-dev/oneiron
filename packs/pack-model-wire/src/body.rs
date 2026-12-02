@@ -316,11 +316,16 @@ impl WireBody {
             let far = match self.send(request, host, WireRequest { path: format!("{base}{}", built.path), ..built }, core) {
                 Ok(far) => far,
                 // Old FIX 11228: a later batch that does not leave ends the call with what the batches before it
-                // scored; with none scored, the call's own answer (a refusal, a hold) stands.
+                // scored; with none scored, the call's own answer (a refusal, a hold) stands. A held batch is
+                // waited on. Only a refusal proves the batch did not and will not leave (`NotSent`); a batch
+                // journalled or done with its answer not at hand LEAVES, so its part ends `CutAfterSend`, the
+                // class a caller never sends again by itself.
                 Err(answer) if scores.iter().all(Option::is_none) => return answer,
-                Err(answer) => {
-                    let why = answer.err().map_or_else(|| "held".to_owned(), |refusal| refusal.word.to_string());
-                    stopped = Some(bounded(Failure { detail: format!("a later batch: {why}"), ..Failure::of(FailureClass::NotSent) }));
+                Err(Ok(held)) => return Ok(held),
+                Err(Err(refusal)) => {
+                    let left = refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND);
+                    let class = if left { FailureClass::CutAfterSend } else { FailureClass::NotSent };
+                    stopped = Some(bounded(Failure { detail: format!("a later batch: {}", refusal.word), ..Failure::of(class) }));
                     break;
                 }
             };

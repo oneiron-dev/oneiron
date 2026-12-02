@@ -368,11 +368,31 @@ pub struct CloneDelete {
     /// The make's own route, kept in the caller's pointer.
     pub route: Route,
     pub provider_voice_id: String,
+    /// The drop's act id: the delete's end is told under it (`agentvoice.cloner.told`).
+    pub act: Id,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneDeleted {
     pub deleted: bool,
+}
+
+/// Which request of this filler a told end is of (`agentvoice.cloner.told`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToldOf {
+    Made,
+    Deleted,
+}
+
+/// `agentvoice.cloner.told`: the end of a make or a delete that left after its act's commit. `act` is the make's
+/// (`CloneMake::act`) or the drop's (`CloneDelete::act`); `word`, when not done, a name; empty when done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneTold {
+    pub act: Id,
+    pub what: ToldOf,
+    pub done: bool,
+    pub provider_voice_id: Option<String>,
+    pub word: String,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
