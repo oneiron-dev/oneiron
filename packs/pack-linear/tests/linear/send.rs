@@ -241,11 +241,15 @@ fn a_real_task_edit_after_a_settled_push_marks_the_push_owed_at_the_tasks_place(
         links.into_iter().find(|link| link.task == Some(task)).map(|link| (link.owed, link.issue.is_some()))
     };
     assert_eq!(owed(&mut vault), Some((false, true)), "settled: nothing owed");
+    let asks = vault.open_asks().len();
     let revise = ReviseArgs { line: Some("an edit after the push".into()), ..ReviseArgs::of(task) };
     proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
     ticks_waiting_on_the_owner(&mut vault, 2);
     assert_eq!(owed(&mut vault), Some((true, true)), "the real edit marked the push owed");
     assert_eq!(created.lock().expect("list").len(), 1, "and sent nothing by itself");
+    // The second reading's MED 43: while only a create leaves, an edit of a task whose issue exists is owed in the
+    // link's row and asks the Owner for no send that could never leave (`linear.no_atomic_compare`).
+    assert_eq!(vault.open_asks().len(), asks, "no new ask for an update that cannot leave");
 }
 
 /// The reading's HIGH 8, its second half: an owed change is PUSHED as work of the pack's own. A real edit of a bound

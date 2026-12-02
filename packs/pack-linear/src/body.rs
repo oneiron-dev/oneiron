@@ -371,7 +371,12 @@ impl LinearBody {
         }
         match self.link(cx, view, &told.task)? {
             Some((row, link)) if !link.opted_out => {
-                let batch = if link.owed { Batch::new() } else { self.put_link(cx, view, core, &told.task, row.place, &LinkRow { owed: true, ..link })? };
+                let batch = if link.owed { Batch::new() } else { self.put_link(cx, view, core, &told.task, row.place, &LinkRow { owed: true, ..link.clone() })? };
+                // While only a create leaves, a task whose issue exists has nothing that could leave
+                // (`linear.no_atomic_compare`): the change stays owed in the link's row and no send is asked.
+                if link.issue.is_some() {
+                    return done(&TrackerTold { mirrored: true }, batch);
+                }
                 // One push per owed revision: the work's key is the task and the version of its row as told.
                 let version = view.get(&task_key(&told.task)).map(|task| task.version().to_stored().to_vec()).unwrap_or_default();
                 let work = EnqueueWork { kind: verbs::PUSH_OWED, key: [&told.task.to_stored()[..], &version[..]].concat(), bytes: encode(&told.task) };
@@ -387,6 +392,10 @@ impl LinearBody {
     fn push_owed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, work: WorkTry) -> Result<Answer, Refusal> {
         let task: Id = postcard::from_bytes(&work.bytes).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the work names no task"))?;
         let (Some((_, link)), Some(task_row)) = (self.link(cx, view, &task)?, view.get(&task_key(&task))) else { return Ok(Answer::default()) };
+        // A work enqueued before the create finds the issue made: nothing more could leave (create-only).
+        if link.issue.is_some() {
+            return Ok(Answer::default());
+        }
         let Some(args) = self.push_args(cx, view, core, &task, &task_row, &link) else { return Ok(Answer::default()) };
         let input = ActInput { args: encode(&args), place: Some(cx.place), ..ActInput::default() }.encode();
         match core.call_verb(&verbs::PUSH, &input) {

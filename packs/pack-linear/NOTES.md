@@ -92,6 +92,9 @@ documentation as the builder knows it (not read from a page in this build: a sec
   is read whole and in order across two pages, and the next sweep sees an issue updated since
   (`wire_shapes::two_backward_pages_read_every_issue_oldest_first_and_the_next_sweep_sees_a_newer_issue`). Each change
   is applied by a nested `linear.apply` AT THE PLACE OF ITS LINK.
+- OWED WITHOUT AN ASK: while the pack sends only a create, a change of a task whose link holds its issue is marked
+  owed in the link's row and enqueues no work; a work enqueued before the create ends when it finds the issue made.
+  No ask of the Owner for an update that could never leave (`linear.no_atomic_compare`).
 - THE SEND: only a CREATE leaves, under an issue id made from the link's create operation (one issue per link and
   generation). A linked issue is never written over (`linear.no_atomic_compare`, old `engine.rs` 379 to 386, `model.rs`
   472 to 503): the pack is create-only until Linear proves a conditional update. No look-up is declared (LOOKUP-BODY).
