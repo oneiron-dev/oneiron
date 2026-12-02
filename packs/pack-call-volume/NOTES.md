@@ -2,9 +2,9 @@
 
 ## The three numbers (on the builders' machine, a shared machine under load near 28)
 - Check after a one-line edit: 0.33 s (4 jobs).
-- Tests: 1.6 s for 21 tests (`tools/test_change.py`): 10 pure, 11 through the base host; ONE test binary
+- Tests: 1.3 s to run 21 tests (`tools/test_change.py`; 2.7 s with the build of the test binary): 10 pure, 11 through the base host; ONE test binary
   `tests/call_volume/main.rs`.
-- Lines of Rust: 1,630 (`check_budget.py`), of them 1,059 code and 571 tests by `wc -l`. The code stands for 1,149
+- Lines of Rust: 1,649 (`check_budget.py`), of them 1,059 code and 590 tests by `wc -l`. The code stands for 1,149
   old lines; 75 of the 1,059 are the forms of `tasks` spelt again (NAMES[tasks]), which a pack cannot name.
 
 ## The gate (the brief, section 6)
