@@ -391,3 +391,15 @@ mod the_owner_decided_the_call {
         assert!(!crate::body::of_a_live_owner(&cx, &Owners { owner: id(9), nested: false }), "a person who is no Owner");
     }
 }
+
+/// The pack's hex is the core's one hex (`core_pack_api::base::hex`): the text it writes is read back, and text the
+/// core's encoder never writes (a sign, capitals, an odd digit) is no key and no id.
+#[test]
+fn a_stored_key_reads_back_only_as_the_cores_hex_wrote_it() {
+    let bytes = [0x00, 0x0f, 0xa5, 0xff];
+    assert_eq!(crate::card::hex(&bytes), core_pack_api::base::hex::encode(&bytes));
+    assert_eq!(crate::card::unhex(&crate::card::hex(&bytes)), Some(bytes.to_vec()));
+    for text in ["+0", "AB", "abc", "0x00"] {
+        assert_eq!(crate::card::unhex(text), None, "{text} is not hex the core writes");
+    }
+}
