@@ -369,6 +369,10 @@ fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
     let risky = core_pack_api::decls::setting::SetBy::Risky;
     assert_eq!(d.keys.iter().map(|k| (k.name.clone(), k.set_by)).collect::<Vec<_>>(), vec![(crate::keys::SERVER, risky), (crate::keys::DOMAIN, risky)]);
     assert_eq!(d.keys[0].places, d.keys[1].places, "the domain is offered at the place the server is read");
+    // LOW of the third reading: the setup skill names the keys, the login's handle and a binding per sending entry.
+    assert!(d.files.iter().any(|f| f.path == "skills/setup/SKILL.md"), "the setup skill is declared");
+    let text = std::str::from_utf8(crate::declaration::SETUP_SKILL).unwrap();
+    assert!(["nativemail.server", "nativemail.domain", "server_login", "nativemail.provision", "nativemail.prove"].iter().all(|n| text.contains(n)));
     assert!(d.kinds.is_empty() && d.jobs.is_empty() && d.hooks.is_empty());
 }
 

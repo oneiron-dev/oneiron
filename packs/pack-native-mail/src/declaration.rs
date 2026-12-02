@@ -12,6 +12,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
+/// The setup skill (the brief's section 2): the two keys, the kept login and its binding for each entry that sends.
+pub const SETUP_SKILL: &[u8] = include_bytes!("../skills/setup/SKILL.md");
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -24,7 +27,7 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![server_api()];
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/setup/SKILL.md", SETUP_SKILL)];
     // G19: the table of outside requests names a host, and this pack's host is the value of `nativemail.server`,
     // known only while the vault runs. No row is written for a host the declaration cannot know (the brief, section
     // 5; the lead's line for this run): a request leaves only once the core takes a host from a declared key.

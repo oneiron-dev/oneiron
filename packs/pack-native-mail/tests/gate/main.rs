@@ -205,5 +205,7 @@ fn an_agents_provision_under_the_defaults_is_held_and_nothing_leaves() {
     vault.confirm_the_one_open_ask();
     let asks = vault.open_asks();
     assert_eq!(asks.len(), 1, "the agent's provision waits for a person's yes: {asks:?}");
+    // LOW of the third reading: the ask is the filler's make (one-way, `outbound_send`), not the caller's own.
+    assert_eq!(asks[0].class, core_pack_api::decls::checkin::classes::OUTBOUND_SEND, "the ask is the provision's: {asks:?}");
     assert!(service.seen().is_empty() && accounts.lock().unwrap().0.is_empty());
 }
