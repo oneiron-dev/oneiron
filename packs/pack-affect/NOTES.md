@@ -13,11 +13,12 @@
    rating at a claim's approval.
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: 1,400 of code (tests apart; 1,435 before the mend run), 944 of tests (`src/tests.rs` 226,
-  `tests/affect/` 718); the budget tool counts 2,344 for the crate. The old code it stands for: 3,316 lines (the brief), of which the state's 576 are not built.
-- `cargo check -p pack-affect` after a one-line edit: 0.43 to 0.45 s (three runs); its tests, built and run after
-  one more such edit: 3.2 s (a loaded machine).
-  34 tests: 14 in `src/tests.rs` (properties and the declaration), 20 through the base host in ONE binary.
+- Lines of Rust: 1,509 of code (tests apart; 1,400 before the run after landing 22, which added 177 and removed 68),
+  1,033 of tests (`src/tests.rs` and `tests/affect/`); the budget tool counts 2,542 for the crate. The old code it
+  stands for: 3,316 lines (the brief), of which the state's 576 are not built.
+- `tools/crate_seconds.sh pack-affect`, three runs: the check after a one-line edit 0.37 to 0.40 s; its tests 2.6 to
+  2.8 s (a loaded machine). 39 tests: 17 in `src/tests.rs` (properties, the declaration, the answers of `tag.read`),
+  22 through the base host in ONE binary.
 - Files opened outside the crate: see the hand-in.
 
 ## The gate, sentence by sentence (brief, section 6)
