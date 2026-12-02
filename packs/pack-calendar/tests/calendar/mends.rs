@@ -547,3 +547,23 @@ BEGIN:VEVENT\r\nUID:series-0002@example.com/1773046800\r\nDTSTAMP:20260301T00000
     assert_eq!((landed.landed, landed.refused), (3, 0), "{landed:?}");
     assert_eq!(stored_events(&mut vault), 3);
 }
+
+/// The reading's line 42, one of its doors: `calendar.passport.read` tells how each system knows one event (the
+/// admitted passport and the one that waits) and nothing else of it; an event of another place reads as none.
+#[test]
+fn calendar_passport_read_tells_the_admitted_and_the_waiting_passport_of_an_event_and_none_of_another_place() {
+    use pack_calendar::forms::PassportsSeen;
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let file = "file:other-0001.ics";
+    let _: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: file.to_owned(), text: resource(KEPT, "the event as the file says it", "20260312T110000Z", "20260312T120000Z"), whole_view: false });
+    let seen: PassportsSeen = owner(&mut vault, verbs::PASSPORT_READ, &EventRef { event: event_of(KEPT) });
+    let mut told: Vec<(&str, bool, bool, bool)> = seen.passports.iter().map(|passport| (passport.system.as_str(), passport.admitted, passport.present, passport.outbound)).collect();
+    told.sort_unstable();
+    assert_eq!(told, vec![(TEAM, true, true, false), (file, false, true, false)], "{seen:?}");
+    assert_eq!(seen.event, event_of(KEPT));
+    let elsewhere_asked = vault.owner_answer(verbs::PASSPORT_READ, &EventRef { event: event_of(KEPT) }, elsewhere());
+    assert_eq!(refused(elsewhere_asked).word, words::NO_SUCH_EVENT, "an event of another place reads as none");
+}

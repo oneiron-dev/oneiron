@@ -493,6 +493,19 @@ pub(crate) fn put(call: &Call, args: EventPut) -> Result<Answer, Refusal> {
     done(&EventPutOutput { event: written.id.0, revision: written.revision, created: written.created }, written.batch)
 }
 
+/// The passports that stand on the event, admitted or waiting, as a read tells them.
+fn passports_seen(event: &EventState) -> Vec<PassportSeen> {
+    let stands = event.claims.iter().filter(|claim| claim.stands());
+    stands.filter_map(|claim| if let Fact::Passport(value) = &claim.fact { Some(PassportSeen { system: value.system.clone(), uid: value.uid.clone(), revision: value.revision, content_hash: value.content_hash, outbound: value.outbound, seen_at: value.seen_at, present: value.present, admitted: claim.believed }) } else { None }).collect()
+}
+
+/// `calendar.passport.read`: how each system knows the event, and nothing else of it. An event the act's view does
+/// not give inside the call's place reads as none.
+pub(crate) fn passports(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
+    let event = load_one(call, EntityId(args.event)).ok_or_else(no_such_event)?;
+    done(&crate::forms::PassportsSeen { event: event.id.0, revision: event.revision(), passports: passports_seen(&event) }, Batch::new())
+}
+
 /// `calendar.event.cancel`: a status claim; the row and every other claim stay.
 pub(crate) fn cancel(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     let event = load_one(call, EntityId(args.event)).ok_or_else(no_such_event)?;
@@ -561,12 +574,7 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     let own_addresses: Vec<String> = accounts.filter(|account| account.attached).filter_map(|account| account.own_address).collect();
     let own = |who: &str| owners.iter().any(|owner| owner.to_hex().eq_ignore_ascii_case(who.trim())) || address_of(who).is_some_and(|address| own_addresses.iter().any(|own| own.eq_ignore_ascii_case(address)));
     let attendee_outside = attendees.iter().map(|attendee| !own(&attendee.who)).collect();
-    let passports = event
-        .claims
-        .iter()
-        .filter(|claim| claim.stands())
-        .filter_map(|claim| if let Fact::Passport(value) = &claim.fact { Some(PassportSeen { system: value.system.clone(), uid: value.uid.clone(), revision: value.revision, content_hash: value.content_hash, outbound: value.outbound, seen_at: value.seen_at, present: value.present, admitted: claim.believed }) } else { None })
-        .collect();
+    let passports = passports_seen(&event);
     let seen = EventSeen {
         event: event.id.0,
         version: event.version,

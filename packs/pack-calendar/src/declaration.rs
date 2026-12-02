@@ -80,6 +80,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::ROWS]);
     vec![
         VerbDecl::read(verbs::READ, form::EVENT_REF, form::EVENT_SEEN),
+        VerbDecl::read(verbs::PASSPORT_READ, form::EVENT_REF, form::PASSPORTS_SEEN),
         VerbDecl::read(verbs::OCCURRENCES, form::OCCURRENCES_QUERY, form::OCCURRENCES),
         VerbDecl::read(verbs::BUSY, form::BUSY_QUERY, form::BUSY),
         VerbDecl::read(verbs::TITLES, form::OCCURRENCES_QUERY, form::TITLES),
@@ -117,7 +118,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
-    let member = vec![READ, OCCURRENCES, BUSY, TITLES, EVENT_PUT, EVENT_CANCEL, IMPORT];
+    let member = vec![READ, PASSPORT_READ, OCCURRENCES, BUSY, TITLES, EVENT_PUT, EVENT_CANCEL, IMPORT];
     let admin: Vec<Name> = member.iter().cloned().chain([REVIEW_LIST, REVIEW_SETTLE, ACCOUNT_ATTACH, ACCOUNT_DETACH, ACCOUNT_PAUSE, PULL]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }

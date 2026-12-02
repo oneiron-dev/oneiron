@@ -86,6 +86,8 @@ impl CompiledBody for CalendarBody {
             event::put(&call, args(&frame.args)?)
         } else if name == &verbs::READ {
             event::read(&call, args(&frame.args)?)
+        } else if name == &verbs::PASSPORT_READ {
+            event::passports(&call, args(&frame.args)?)
         } else if name == &verbs::EVENT_CANCEL {
             event::cancel(&call, args(&frame.args)?)
         } else if name == &verbs::IMPORT {

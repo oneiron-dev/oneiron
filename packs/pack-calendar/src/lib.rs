@@ -76,6 +76,8 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const READ: Name = Name::new("calendar.read");
+    /// How each system knows one event: its passports, admitted or waiting.
+    pub const PASSPORT_READ: Name = Name::new("calendar.passport.read");
     pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
     pub const BUSY: Name = Name::new("calendar.busy");
     /// The occurrences of a window with their titles and times, and nothing else of an event.

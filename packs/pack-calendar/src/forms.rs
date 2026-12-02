@@ -11,6 +11,7 @@ pub mod names {
     pub const NOTHING: Name = Name::new("calendar.form.nothing");
     pub const EVENT_REF: Name = Name::new("calendar.form.event_ref");
     pub const EVENT_SEEN: Name = Name::new("calendar.form.event_seen");
+    pub const PASSPORTS_SEEN: Name = Name::new("calendar.form.passports_seen");
     pub const EVENT_PUT: Name = Name::new("calendar.form.event_put");
     pub const EVENT_PUT_OUTPUT: Name = Name::new("calendar.form.event_put_output");
     pub const OCCURRENCES_QUERY: Name = Name::new("calendar.form.occurrences_query");
@@ -260,6 +261,15 @@ pub struct Occurrences {
     pub items: Vec<OccurrenceSeen>,
     /// `Some`: the window is not walked to its end; ask again with it.
     pub next: Option<Vec<u8>>,
+}
+
+/// `calendar.passport.read`: input `EventRef`; the passports that stand on one event, admitted or waiting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassportsSeen {
+    pub event: Id,
+    /// The event's revision at the read.
+    pub revision: u32,
+    pub passports: Vec<PassportSeen>,
 }
 
 /// One occurrence as `calendar.titles` tells it: what `OccurrenceSeen` says, and its event's title.
