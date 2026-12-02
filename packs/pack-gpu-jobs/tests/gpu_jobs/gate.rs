@@ -169,6 +169,10 @@ fn placing_twice_under_one_act_id_is_one_order_and_a_workload_is_written_once() 
     };
     let (one, two) = (place_under_one_id(&mut vault), place_under_one_id(&mut vault));
     assert_eq!(one.order, two.order, "one act id, one order");
+    // The same act again after its workload was withdrawn: it is answered the order it placed, not a refusal.
+    let _: WorkloadRef = vault.owner(verbs::WORKLOAD_WITHDRAW, &first, home());
+    assert_eq!(place_under_one_id(&mut vault).order, one.order, "the same act again answers its order, whatever changed since");
+    let _: WorkloadRef = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
     assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 1, "one order row");
     assert_eq!(stored::<pack_gpu_jobs::forms::WorkloadRow>(&mut vault, &kinds::WORKLOAD).len(), 1, "the workload is written once");
 }

@@ -366,3 +366,30 @@ fn brought_home(call: &Call, filler: &Name, key: Id, output: &ScopeOutput) -> Re
     }
     call.core.stage_blob(&bytes).map(Fetched::Home)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+
+    fn asked_at(started_at: u64) -> AttemptRow {
+        let id = Id::of(Purpose::new("gpu.test_attempt"), &[b"one"]);
+        AttemptRow { phase: AttemptPhase::Asked, key: id, machine: id, try_number: 1, cutoff_at: None, started_at: Moment(started_at), end: None, unconfirmed_since: None }
+    }
+
+    /// The guide's mistake 8: "not known" once is no proof that a launch never started. Inside the start window the
+    /// attempt stays asked; after it the attempt is unconfirmed, never ended as never started (so a pin that is not
+    /// safe to retry is not tried again); and an unconfirmed attempt takes the state the scope tells later.
+    #[test]
+    fn a_launch_whose_answer_is_not_known_stays_asked_through_its_window_then_is_unconfirmed_and_takes_a_later_answer() {
+        let window = 60_000;
+        let inside = settled(&asked_at(1_000), &ScopeState::NotKnown, Moment(31_000), window);
+        assert_eq!((inside.phase, inside.end.clone()), (AttemptPhase::Asked, None));
+        let after = settled(&asked_at(1_000), &ScopeState::NotKnown, Moment(62_000), window);
+        assert_eq!((after.phase, after.end.clone(), after.unconfirmed_since), (AttemptPhase::Unconfirmed, None, Some(Moment(62_000))));
+        let still = settled(&after, &ScopeState::CannotTell, Moment(93_000), window);
+        assert_eq!(still, after, "the moment it was first found unconfirmed stays");
+        let told = settled(&after, &ScopeState::Running { cutoff_at: None }, Moment(124_000), window);
+        assert_eq!((told.phase, told.unconfirmed_since), (AttemptPhase::Running, None), "the scope can tell again");
+    }
+}

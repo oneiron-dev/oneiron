@@ -223,3 +223,20 @@ fn a_rent_is_refused_for_an_attempt_that_is_not_the_orders_next_for_a_line_the_o
     vault.done_or_confirmed(let_go, &verbs::BOX_LET_GO);
     assert_eq!(asked(&mut vault).iter().map(|one| one.downs).sum::<u32>(), 1, "the box of an attempt that never was is not kept for ever");
 }
+
+#[test]
+fn a_box_whose_request_the_provider_does_not_know_yet_is_not_lost_on_one_not_there_and_is_written_up_when_the_request_lands() {
+    let (mut vault, line, order) = vault_with(true);
+    name_the_account(&mut vault, line);
+    let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
+    assert_eq!(rented.state, BoxState::Asked, "the outcome of the request is not known");
+    // The provider's look-up finds nothing under the key: once is no proof that the request never arrived.
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: rented.box_id, state: RentState::NotThere }, home()), &rent_filler::BECOMES);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Asked], "the box is asked again, not written lost");
+    // The request lands later: the box is up, and the vault says so (it bills to its end either way).
+    let up = RentState::Up { resource: "box-0002".into(), rate: RATE, machine: None };
+    done(vault.owner_answer(rent_filler::BECOMES, &rent_filler::Becomes { key: rented.box_id, state: up }, home()), &rent_filler::BECOMES);
+    vault.tick_after(31_000);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Up]);
+}
