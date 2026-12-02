@@ -281,3 +281,21 @@ fn a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation() {
     let ended = done_by(&mut vault, &person, verbs::END, &RelationRef { relation: named.relation }, level);
     assert_eq!(ended.state, RelationState::Ended);
 }
+
+/// The heard kind against the REAL `egress-policy`: `egress.help` is a kind of its declaration that `trust` hears,
+/// and a row in its stored form reads as this pack's copy of the form and writes back to the same bytes, for
+/// either tier. (Whether the row reaches the entry that hears is C-2; a nested `egress.help.read` answers a
+/// second pack no row today: EGRESS-CR-4. Neither is asserted here.)
+#[test]
+fn the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte() {
+    use pack_egress_policy::forms::{HelpRow as TheirRow, Tier as TheirTier};
+    use pack_trusted_contact::forms::HelpRow;
+    let theirs = pack_egress_policy::declaration();
+    assert!(theirs.kinds.iter().any(|kind| declaration().hears.contains(&kind.name)), "trust hears a kind egress-policy declares");
+    for tier in [TheirTier::Concern, TheirTier::Imminent] {
+        let row = TheirRow { act: id("a judged act"), rule: "a rule of the Owner's".into(), tier, person: id("person-a") };
+        let bytes = postcard::to_allocvec(&row).expect("plain data");
+        let ours: HelpRow = postcard::from_bytes(&bytes).expect("the stored form reads as trust's copy");
+        assert_eq!(postcard::to_allocvec(&ours).expect("plain data"), bytes);
+    }
+}
