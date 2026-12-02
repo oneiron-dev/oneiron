@@ -45,6 +45,12 @@ pub mod kinds {
     pub const REPAIR: Name = Name::new("heal.repair");
     /// A person's word on one finding: a real fault, or not. Keyed under the finding.
     pub const LABEL: Name = Name::new("heal.label");
+    /// A finding about a person or an agent (and its close): a row under that one's id, so it goes with their erase,
+    /// read by the readers of the case it is kept under, else by anyone in its place (its place's anchor).
+    pub const DIAGNOSTIC_OF_ACTOR: Name = Name::new("heal.diagnostic_of_actor");
+    /// One anchor row per place a finding about an actor was filed at, holding nothing: read by anyone in the place,
+    /// it is the source that makes such a finding the place's.
+    pub const PLACE: Name = Name::new("heal.place");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name (a power is a verb's name).
@@ -209,8 +215,8 @@ pub fn case_of_try(try_id: core_pack_api::base::fingerprint::Id) -> core_pack_ap
     body::case_of_try(try_id)
 }
 
-/// The id of the record of a finding filed at `place` (its id, the case it is kept under, the actor it names): the
-/// record `heal.observe` writes. Memory's rule for a record's id, spelt again (NEED HEAL-ENTITY-ID).
+/// The id of the record of a finding about NO actor filed at `place` (its id, the case it is kept under; `actor`: None):
+/// the record `heal.observe` writes. A finding about an actor is a row of `heal.diagnostic_of_actor`. Memory's rule for a record's id, spelt again (NEED HEAL-ENTITY-ID).
 pub fn diagnostic_record_of(diagnostic: core_pack_api::base::fingerprint::Id, case: Option<core_pack_api::base::fingerprint::Id>, actor: Option<core_pack_api::base::fingerprint::Id>, place: &core_pack_api::rows::scope::Place) -> core_pack_api::base::fingerprint::Id {
     body::diagnostic_record_of(diagnostic, case, actor, place)
 }

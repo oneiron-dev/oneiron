@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
-use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape, Travel};
+use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape, Travel};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -73,7 +73,12 @@ fn declared_kinds() -> Vec<KindDecl> {
     diagnostic.travel = Travel::StaysOnOneMachine { reason: "a diagnostic is read on the machine that observed it (design choice 6)".into() };
     let repair = memory(kinds::REPAIR, TABLE_ENTITY, Shape::Entity { document: None });
     let label = memory(kinds::LABEL, TABLE_RECORD, Shape::Record);
-    vec![diagnostic, case, issue, repair, label]
+    // The lead's ruling on HEAL-RECORD-OF-ACTOR: a finding about a person or an agent stays a row under that one's id
+    // (it goes with their erase), read by the readers of the case it is kept under, else of its place's anchor.
+    let mut of_actor = KindDecl::new(kinds::DIAGNOSTIC_OF_ACTOR, kinds::DIAGNOSTIC_OF_ACTOR, Shape::Table).goes_with(&[Name::new("people.person")]).read_by(ReaderRule::ReadersOfSources);
+    of_actor.travel = Travel::StaysOnOneMachine { reason: "a diagnostic is read on the machine that observed it (design choice 6)".into() };
+    let place = KindDecl::new(kinds::PLACE, kinds::PLACE, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
+    vec![diagnostic, of_actor, place, case, issue, repair, label]
 }
 
 /// The verbs. Every one acts at the call's place and reaches the one effect `heal.rows`; none reaches a guarded

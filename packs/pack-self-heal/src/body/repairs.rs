@@ -8,7 +8,7 @@ use crate::{kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{RecordId, TABLE_ENTITY, record_key};
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey};
 
@@ -48,7 +48,7 @@ impl Act<'_> {
         match mends {
             Mended::Case(id) => self.case(*id).map(|(place, _)| (place, RowKey::by_id(TABLE_ENTITY, *id))).ok_or_else(|| refuse(words::NO_SUCH_CASE, "no case with that id at this place")),
             Mended::Issue(id) => self.issue(*id).map(|(place, _)| (place, RowKey::by_id(TABLE_ENTITY, *id))).ok_or_else(|| refuse(words::NO_SUCH_ISSUE, "no issue with that id at this place")),
-            Mended::Diagnostic { diagnostic, case } => self.find_diagnostic(*diagnostic, *case).map(|finding| (finding.row.place, record_key(RecordId(finding.record)))).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place")),
+            Mended::Diagnostic { diagnostic, case } => self.find_diagnostic(*diagnostic, *case).map(|finding| (finding.row.place, finding.key)).ok_or_else(|| refuse(words::NO_SUCH_DIAGNOSTIC, "no diagnostic with that id at this place")),
         }
     }
 
@@ -80,7 +80,10 @@ impl Act<'_> {
             return done(&RepairMoved { repair, state }, Batch::new());
         }
         let row = RepairRow { mends: args.mends, by: args.by, proposer: self.cx.actor.id, state: RepairState::Proposed, at: self.cx.at };
-        let (_, batch) = self.put_entity(&kinds::REPAIR, origin, place, LABEL, vec![(LINK, field_of(&row))], None, vec![mended])?;
+        // Written from what it mends; an entity names no plain row as its source, so a repair of a finding about an
+        // actor names none (NEED HEAL-RECORD-OF-ACTOR: it outlives that actor's erase, ids and states only).
+        let sources = if mended.table == kinds::DIAGNOSTIC_OF_ACTOR { Vec::new() } else { vec![mended] };
+        let (_, batch) = self.put_entity(&kinds::REPAIR, origin, place, LABEL, vec![(LINK, field_of(&row))], None, sources)?;
         done(&RepairMoved { repair, state: row.state }, batch)
     }
 

@@ -23,7 +23,7 @@ use crate::{PACK, declaration, jobs, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, read_entity, record_key};
+use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, read_entity};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
@@ -146,6 +146,11 @@ impl Act<'_> {
         (writer, source)
     }
 
+    /// The proved writer and this act's moment, as Memory's moves take them.
+    pub fn write_context(&self) -> WriteContext {
+        WriteContext { writer: self.writer(), at: self.cx.at }
+    }
+
     /// Puts an entity of this pack, or writes it again in place (the same origin). The writer is the act's PROVED
     /// writer; its words' label follows that writer's class.
     pub fn put_entity(&self, kind: &Name, origin: Vec<u8>, place: Place, label: &str, fields: Vec<(&str, String)>, document: Option<String>, written_from: Vec<RowKey>) -> Result<(Id, Batch), Refusal> {
@@ -162,13 +167,6 @@ impl Act<'_> {
         let new = NewRecord { place, text: String::new(), fields: fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect(), source, level: level::PRIVATE, written_from, origin };
         let (RecordId(id), batch) = self.core.memory().put_record(self.view, self.body.kind(kind), &WriteContext { writer, at: self.cx.at }, new)?;
         Ok((id, batch))
-    }
-
-    /// One record of a kind of this pack, shown to this act and within reach; else none (never "gone").
-    pub fn record(&self, kind: &Name, id: Id) -> Option<(Row, RecordBody)> {
-        let row = self.view.get(&record_key(RecordId(id))).filter(|row| &row.kind == kind && self.reaches(row))?;
-        let body = row.read::<RecordBody>()?;
-        Some((row, body))
     }
 
     /// Every record of a kind of this pack this act is shown, within reach.

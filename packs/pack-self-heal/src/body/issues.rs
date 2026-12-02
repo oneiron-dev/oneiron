@@ -114,9 +114,8 @@ impl Act<'_> {
         // A model's finding lands as proposed, as `heal.observe` writes it: the state follows the PROVED writer's class.
         let writer = self.writer();
         let stored = DiagnosticRow { draft: postcard::to_allocvec(&draft).expect("a draft encodes: plain data"), tier: 3, state: super::diagnostics::finding_state(writer.class), case: None, valid_to: None, writer: writer.id };
-        // Written from no row: the issue is put in this same batch, which a record cannot name as its source yet.
-        let origin = super::diagnostics::diagnostic_origin(diagnostic, None, draft.actor, &self.cx.place);
-        batch = batch.and(self.put_finding(origin, self.cx.place, &stored, super::diagnostics::finding_sources(None))?);
+        // About its reporter: a row under the reporter's id (it goes with their erase), the place's.
+        batch = batch.and(self.put_finding(diagnostic, None, draft.actor, &stored)?);
         done(&Reported { issue, state, already_stood, diagnostic: Some(diagnostic) }, batch)
     }
 

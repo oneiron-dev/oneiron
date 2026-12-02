@@ -94,10 +94,11 @@ fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
     assert_eq!(noted.state, CaseState::Diagnosed);
 }
 
-/// A diagnostic about a person or an agent (its actor) is a record at its place, listed for its readers. Its going
-/// with that one's erase is NEEDS THE CORE (HEAL-RECORD-OF-ACTOR); the test pins today's gap to turn round.
+/// A diagnostic about a person or an agent (its actor) is a row under that one's id, read by anyone in its place (its
+/// source is the place's anchor), and goes with their erase, its close and its label with it (the lead's ruling on
+/// HEAL-RECORD-OF-ACTOR, the first build's rule); a finding about nobody stands.
 #[test]
-fn a_diagnostic_about_an_agent_is_listed_and_stays_after_that_agents_erase_until_the_core_gives_a_record_that_goes_with_an_actor() {
+fn a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands() {
     use pack_self_heal::forms::{DiagnosticRef, LabelArgs, Labelled};
     let mut heal = Heal::open();
     let finder = heal.agent("Finder", project());
@@ -107,19 +108,19 @@ fn a_diagnostic_about_an_agent_is_listed_and_stays_after_that_agents_erase_until
     let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: DiagnosticRef { diagnostic: filed.diagnostic, case: None }, real: true });
     // A finding about the agent is a record at the place, listed for its readers; its label is written from it.
     let about_finder = |heal: &mut Heal| {
-        let findings = heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC).into_iter().filter(|(key, row)| super::harness::field::<pack_self_heal::forms::DiagnosticRow>(key, row, "diagnostic").and_then(|stored| postcard::from_bytes::<pack_self_heal::diagnostic::DiagnosticDraft>(&stored.draft).ok()).is_some_and(|draft| draft.actor == Some(finder.id))).count();
-        (findings, heal.memory_rows_of(&pack_self_heal::kinds::LABEL).len())
+        let under = heal.stored().into_iter().filter(|(key, _)| key.table == pack_self_heal::kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&finder.id.to_stored())).map(|(key, _)| key.key.len()).collect::<Vec<_>>();
+        (under.iter().filter(|len| **len == 115).count(), under.iter().filter(|len| **len > 161).count())
     };
-    assert_eq!(about_finder(&mut heal), (1, 1), "the finding and its label");
+    assert_eq!(about_finder(&mut heal), (1, 1), "the finding under the agent's id, and its label");
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.len(), 2, "a finding about an actor is listed at its place");
+    let gwen = heal.person("Gwen", Some(roles::GUEST), project());
+    let guests: Diagnostics = heal.done(Some(&gwen), verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
+    assert!(guests.diagnostics.iter().any(|seen| seen.actor == Some(finder.id)), "the place's: a guest at the place reads it");
     heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, finder.id), core_vault::log::log_place());
-    // NEED HEAL-RECORD-OF-ACTOR: a record goes with an erase only through its lineage, and its lineage also narrows
-    // its readers to those of the agent's row. Until the core gives a record that goes with the actor it names and
-    // stays readable at its place, the finding (ids, typed values, moments; no word) stays: this turns round then.
-    assert_eq!(about_finder(&mut heal), (1, 1), "HEAL-RECORD-OF-ACTOR: the finding about the agent stays");
+    assert_eq!(about_finder(&mut heal), (0, 0), "gone with the agent");
     let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
-    assert!(left.diagnostics.iter().any(|seen| seen.diagnostic == nobody.diagnostic), "the finding about nobody stands");
+    assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
 }
 
 /// An act stays where it was judged: the same finding filed at two places is two rows with the same id, each listed
