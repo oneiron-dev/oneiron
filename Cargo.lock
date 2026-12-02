@@ -3492,6 +3492,7 @@ dependencies = [
  "core-gate",
  "core-pack-api",
  "pack-model-routing",
+ "pack-standing-questions",
  "postcard",
  "proofs-host",
  "proptest",
