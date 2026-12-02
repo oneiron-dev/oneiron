@@ -28,6 +28,8 @@ const DRAINED: Name = Name::new("scope-stand-in.drained");
 pub const READS: Name = Name::new("scope-stand-in.reads");
 /// A test's verb: the machine serves no output from now on (its fetch is refused); called again, it serves them again.
 pub const OUTPUTS_DOWN: Name = Name::new("scope-stand-in.outputs_down");
+/// A test's verb: a workload of this key runs on the machine (it started there while the vault did not hear of it).
+pub const STARTS: Name = Name::new("scope-stand-in.starts");
 /// A test's verb: the machine refuses every stop from now on.
 pub const STOPS_REFUSED: Name = Name::new("scope-stand-in.stops_refused");
 const ROWS: Name = Name::new("scope-stand-in.rows");
@@ -90,6 +92,7 @@ pub fn filler() -> (Declaration, ScopeFiller) {
         VerbDecl::read(READS, form::NOTHING, form::NOTHING),
         write(OUTPUTS_DOWN, form::NOTHING),
         write(STOPS_REFUSED, form::NOTHING),
+        write(STARTS, form::SCOPE_KEY),
     ];
     d.ports_filled = vec![ports::SCOPE];
     d.grant_asked.powers = ["describe", "launch", "stop", "forget", "signal", "look_up", "output"].into_iter().map(entry).chain([pack_gpu_jobs::verbs::ORDER_READ, pack_gpu_jobs::verbs::OUTPUT_READ]).collect();
@@ -197,6 +200,9 @@ impl CompiledBody for ScopeFiller {
             return Ok(put(cx, view, done.key, &Run { state: ScopeState::Ended { end, outputs }, outputs: done.outputs, ..before }));
         }
         let ScopeKey { key } = read(input)?;
+        if name == &STARTS {
+            return Ok(put(cx, view, key, &Run { state: ScopeState::Running { cutoff_at: None }, asked: 1, outputs: Vec::new(), forgotten: false, signals: Vec::new(), cutoff_at: None }));
+        }
         let state = run(view, key);
         if name == &entry("look_up") {
             return Ok(Answer { output: encode(&state.map_or(ScopeState::NotKnown, |run| run.state)), ..Answer::default() });

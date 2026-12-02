@@ -536,3 +536,25 @@ fn a_stop_the_scope_refuses_leaves_that_attempt_as_it_is_and_the_pass_goes_on_to
     passes(&mut vault, 3);
     assert_eq!(seen(&mut vault, order).state.state, OrderState::Cancelled);
 }
+
+#[test]
+fn a_key_that_still_runs_under_an_attempt_the_placing_side_took_back_is_stopped_when_its_machine_is_back() {
+    let mut vault = vault();
+    serving(&mut vault);
+    passes(&mut vault, 1);
+    // The machine goes away from the vault (its loop writes nothing more) after it was offered, and the order is
+    // placed on its last offer. On the machine the workload did start: its scope is told so here, by its own entry.
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(String::new()));
+    let order = placed(&mut vault);
+    passes(&mut vault, 1);
+    let read = seen(&mut vault, order);
+    let started: ScopeState = vault.owner(scope_filler::STARTS, &ScopeKey { key: read.placements[0].1.key }, vault_place());
+    assert!(matches!(started, ScopeState::Running { .. }), "the workload runs on the machine that is away");
+    // The start window passes: the placing side takes the placement back. The machine comes back.
+    passes(&mut vault, 4);
+    assert_eq!(seen(&mut vault, order).attempts[0].1.end.as_ref().map(|end| end.cause.clone()), Some(words::START_WINDOW_PASSED));
+    set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
+    passes(&mut vault, 2);
+    let first = runs(&mut vault).into_iter().find(|run| matches!(&run.state, ScopeState::Ended { end, .. } if end.cause == words::STOPPED));
+    assert!(first.is_some(), "the key that ran under the attempt that was taken back is stopped at the scope: {:?}", runs(&mut vault));
+}

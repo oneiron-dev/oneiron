@@ -40,7 +40,8 @@ A second reader found four heavy, ten middle and eight light lines. What this ru
   attempt row stands, and by the serving side when it meets the placement late: the same stamp (`PlacementRow::at`,
   `OfferRow::seen_at`) against the act's moment on both sides, no count. Door: `gate::nothing_is_placed_on_a_machine_whose_offer_is_older_...`.
   A LIMIT: two machines whose clocks differ by more than the window can both write attempt n (one launches, one
-  takes back); the serving pass then stops a key that still runs under an attempt that has an end.
+  takes back); the serving pass then stops a key that still runs under an attempt that has an end (door:
+  `gate::a_key_that_still_runs_under_an_attempt_the_placing_side_took_back_...`).
 - SENTENCE 6: the door holds a third order's `gpu.open` row in the line before the erase.
 - `gpu.box.rent` reads from the rows that the order is open, that the frame's line is the order's `rent_from`, that
   the attempt is the order's next and its last one ended, and that no box stands for it (`gpu.not_the_orders_line`,
@@ -71,8 +72,12 @@ NOT DONE in this run, each with its reason:
 - The four keys no code reads (`gpu.rent.overflow_after_ms`, `gpu.machine.drain_clear_by`,
   `gpu.session.renew_lead_ms`, `gpu.decide.asks_per_hour`) and the dead code (`selection`, `billed_ms`,
   `overrun_ms`, `renew_due`) stand as they were. The loops' class (reversible work, `Undo::Unstated`) and what
-  `gpu.machine.list` shows outside the vault's place wait for the lead's word. `money.rs` still asserts
-  `held + spent`.
+  `gpu.machine.list` shows outside the vault's place wait for the lead's word.
+
+What the mend run measured (on the builders' machine, under load 35 to 46): `cargo test -p pack-gpu-jobs` 9.7 s by
+`tools/test_change.py` (61 unit tests and ONE binary of 29 doors; the doors alone 2.7 to 4.9 s). A done rent leaves
+no hold: the line counts the whole amount of the FRAME as spent, not the quote (`money.rs` asserts held and spent
+each); what a box cost is still G21.
 
 ## What the pack is
 

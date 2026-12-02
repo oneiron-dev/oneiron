@@ -108,7 +108,7 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
     let outcome: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
     assert_eq!(outcome.state, BoxState::Asked, "the provider took the request; the box is not up yet");
     let (held, spent) = counted(&mut vault, line);
-    assert_eq!(held + spent, AMOUNT, "the line counts the amount of the frame");
+    assert_eq!((held, spent), (0, AMOUNT), "the done rent leaves no hold: the line counts the whole amount of the FRAME as spent, not the quote (what a box cost is not settled by this pack)");
     let [one] = asked(&mut vault).try_into().expect("one box was asked of the provider");
     assert_eq!((one.ups, one.ends_at, one.class.as_str()), (1, outcome.ends_at.0, "one-card"), "once, with the end the provider must enforce, in the class its terms named");
     let [row] = boxes(&mut vault).try_into().expect("one box row");
@@ -214,8 +214,7 @@ fn a_rent_is_refused_for_an_attempt_that_is_not_the_orders_next_for_a_line_the_o
     let rented: BoxOutcome = decode(&done(rent(&mut vault, order, line), &verbs::BOX_RENT).0);
     assert_eq!(refused(rent(&mut vault, order, line)).word, words::BOX_STANDS, "one attempt, one box");
     assert_eq!(asked(&mut vault).iter().map(|one| one.ups).sum::<u32>(), 1, "the provider was asked for one box");
-    let (held, spent) = counted(&mut vault, line);
-    assert_eq!(held + spent, AMOUNT, "and the line counts one amount, not two");
+    assert_eq!(counted(&mut vault, line), (0, AMOUNT), "and the line counts one amount, not two");
     // The order closes with no attempt: no box is rented for it, and the box of the attempt that never was is let go.
     let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &pack_gpu_jobs::forms::CancelArgs { order, why: words::STOPPED }, home());
     assert_eq!(closed.state, pack_gpu_jobs::forms::OrderState::Cancelled);
