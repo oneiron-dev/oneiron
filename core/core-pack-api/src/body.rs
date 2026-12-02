@@ -528,6 +528,28 @@ pub trait CoreCalls {
     fn calling_pack(&self) -> Option<Name> {
         None
     }
+    /// Need CRIT-RUN-ACTOR of the fan-out: the run this act belongs to, when it is a try of a piece of work of the
+    /// pack's own kind ([`crate::WorkDecl`]), or a call a body made inside such a try: the work's kind and key, and
+    /// the proved actor of the act that enqueued it (a person, a machine, or the pack in an act of its own). `None`
+    /// for every other act, and for an act a body called that was held and runs later on its own.
+    /// It can NOT tell the work's bytes, its tries, another pack's work, or the act's own actor (that is
+    /// `ActContext::actor`: in a try, the pack itself); it gives no power: every act of the run is judged under the
+    /// pack's own Grant. The default body says `None`.
+    fn run_of_act(&self) -> Option<ActRun> {
+        None
+    }
+}
+
+/// The run an act belongs to ([`CoreCalls::run_of_act`]; need CRIT-RUN-ACTOR): one piece of work of the pack's own
+/// kind, and who started it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActRun {
+    /// The kind of work, which is the name of its entry.
+    pub kind: Name,
+    /// The key the work was enqueued under ([`EnqueueWork::key`]).
+    pub key: Vec<u8>,
+    /// The proved actor of the act that enqueued the work; `None` for work enqueued before the core kept it.
+    pub started_by: Option<Holder>,
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
