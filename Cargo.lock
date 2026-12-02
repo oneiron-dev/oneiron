@@ -2715,9 +2715,11 @@ dependencies = [
 name = "pack-build-cache"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-pack-api",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",

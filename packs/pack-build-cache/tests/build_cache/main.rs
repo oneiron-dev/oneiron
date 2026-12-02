@@ -535,3 +535,4 @@ fn a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_re
     assert_eq!(refusals.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![words::NO_SUCH_RESULT]);
     assert_eq!(hit(lookup(&mut vault, owners.key, "tree-1")).result, owners.result);
 }
+mod held_remove;
