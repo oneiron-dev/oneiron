@@ -158,3 +158,17 @@ fn an_issue_released_by_one_task_is_not_bound_to_another_until_the_key_is_freed(
     let again: LinkState = vault.owner(verbs::BIND, &BindArgs { task: first, issue: Some(issue("issue-9")) }, home());
     assert!(again.bound, "the task that released the issue binds it again");
 }
+
+/// The reading's MED line on body.rs:157, as far as the brief's presets carry it: an Admin of one world holds the
+/// binding verbs there but not `linear.connect`; the vault's one account is the Owner's to connect.
+#[test]
+fn an_admin_of_a_world_binds_there_but_does_not_connect_the_vaults_account() {
+    let mut vault = installed_with_tasks();
+    let admin = vault.let_in("admin-of-home", Some(home()));
+    vault.give(Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], core_grant::Reach::At(home()));
+    let mine = a_task(&mut vault, "the admin's", home());
+    let bound: LinkState = proofs_host::decode(&proofs_host::done(vault.call_as(&admin.key, verbs::BIND, &BindArgs { task: mine, issue: None }, home()), &verbs::BIND).0);
+    assert!(bound.bound, "the control: the admin binds at his world");
+    let connect = pack_linear::forms::ConnectArgs { login: Id::of(TEST, &[b"an admin's login"]) };
+    assert_eq!(refused(vault.call_as(&admin.key, verbs::CONNECT, &connect, home())).word, core_grant::words::MISSING_POWER);
+}

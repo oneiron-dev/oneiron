@@ -140,12 +140,13 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Who may do what by default: the Owner and an admin bind and edit the mapping; a member reads a link and its
-/// events at what they read. The send and the apply are asked for by the pack itself.
+/// Who may do what by default (the brief's presets): the Owner and an admin bind, unbind and edit the mapping; a
+/// member reads a link and its events at what they read. The send and the apply are asked for by the pack itself.
+/// `linear.connect` is in no preset: the vault's one account is connected by the Owner, who holds every power.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
     let member = vec![MAPPING, PROVENANCE];
-    let admin: Vec<Name> = member.iter().cloned().chain([BIND, UNBIND, MAPPING_EDIT, CONNECT]).collect();
+    let admin: Vec<Name> = member.iter().cloned().chain([BIND, UNBIND, MAPPING_EDIT]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }
