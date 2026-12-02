@@ -756,12 +756,12 @@ fn after_an_account_is_unbound_and_bound_by_another_person_the_old_passport_choo
     assert_eq!((chosen.identity, chosen.pinned), (account, true));
 }
 
-/// TODAY'S TRUTH of the core (need CHID-N3); this test turns round when the core mends it. An armed job whose
-/// firing arms it again for the very moment it was due at is not fired again; when the firing came late, the same
-/// arming fires. This is why `identity.settle` arms itself one millisecond after its firing's own moment.
+/// Need CHID-N3, mended in the core (turned round): an armed job whose firing arms it again for the very moment it
+/// was due at fires once more, as the same arming does when the firing came late. (`identity.settle` still arms
+/// itself one millisecond after its firing's own moment; it no longer needs to.)
 #[test]
-fn today_an_armed_job_that_arms_itself_again_for_the_very_moment_it_was_due_at_is_not_fired_again() {
-    for (late_by_ms, fired) in [(0, 1), (500, 2)] {
+fn an_armed_job_that_arms_itself_again_for_the_very_moment_it_was_due_at_fires_once_more() {
+    for (late_by_ms, fired) in [(0, 2), (500, 2)] {
         let mut vault = open_beside_rearm();
         done(vault.owner_answer(REARM_START, &(), home()), &REARM_START);
         vault.tick_after(REARM_DUE_AFTER_MS + late_by_ms);
