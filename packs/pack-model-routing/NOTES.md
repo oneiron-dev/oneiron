@@ -1,7 +1,7 @@
 # The model routing pack: notes of the first build and of its mend runs (the latest: the seventh run, after the landing)
 
 ## The three numbers at the seventh run's tip (measured on the builders' machine, after the merge of landing 44)
-- Lines of Rust: 6,383 (2,799 of them tests, by `tools/check_budget.py`). The seventh run added 152 lines and took
+- Lines of Rust: 6,384 (2,800 of them tests, by `tools/check_budget.py`). The seventh run added 152 lines and took
   out 65 in the source files (41 of the added lines are the exact readers and their unit test in `body/mod.rs`, 24
   the address rule), and added 364 lines of tests and took out 253 (214 of both are the eight cooldown doors moved to
   `tests/model_routing/gate/cooldown_doors.rs`), over 14 files. The bracket rule (`model_facts::is_ipv6`: a pack
