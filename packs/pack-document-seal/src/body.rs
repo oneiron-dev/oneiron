@@ -65,9 +65,13 @@ impl SealBody {
         postcard::from_bytes(&frame.args).map_err(|_| refusal(words::INPUT_REFUSED, format!("the input of {name} does not read as its form")))
     }
 
-    fn identity_set(&self, cx: &ActContext, view: &dyn View, set: IdentitySetArgs) -> Result<Answer, Refusal> {
+    fn identity_set(&self, cx: &ActContext, view: &dyn View, mut set: IdentitySetArgs) -> Result<Answer, Refusal> {
         if set.name.is_empty() || set.chain.is_empty() {
             return Err(refusal(words::INPUT_REFUSED, "an identity names itself and carries its signer's certificate"));
+        }
+        if set.anchors.is_empty() {
+            // Old seal_worker.rs: with no anchor set, the chain's last certificate, or the signer's own.
+            set.anchors = set.chain.last().cloned().into_iter().collect();
         }
         // NOT BUILT: the check that the chain's first certificate matches the key Secret holds asks Secret for the
         // key's public part (need G5); until then the set is refused by nothing here.

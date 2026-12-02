@@ -111,6 +111,21 @@ fn an_identity_set_under_a_name_that_stands_is_refused_and_replaces_nothing_a_ne
 }
 
 #[test]
+fn with_no_anchor_handed_in_the_anchor_is_the_chains_last_certificate() {
+    let mut vault = vault();
+    let chain = vec![b"stand-in signer certificate DER".to_vec(), b"stand-in issuing certificate DER".to_vec()];
+    let written: IdentityWritten = vault.owner(verbs::IDENTITY_SET, &IdentityRow { chain: chain.clone(), anchors: Vec::new(), ..identity() }, home());
+    assert_eq!(written.name, IDENTITY);
+    let read: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
+    assert_eq!(read.identities[0].anchors, vec![chain[1].clone()], "old seal_worker.rs: the chain's last, or the signer's own");
+    let mut alone = crate::vault();
+    let signer_only = IdentityRow { anchors: Vec::new(), ..identity() };
+    let _: IdentityWritten = alone.owner(verbs::IDENTITY_SET, &signer_only, home());
+    let read: Identities = alone.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
+    assert_eq!(read.identities[0].anchors, signer_only.chain, "a chain of the signer alone: the signer's own");
+}
+
+#[test]
 fn s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify() {
     let mut vault = vault();
     set_identity(&mut vault);
