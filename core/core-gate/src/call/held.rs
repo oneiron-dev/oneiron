@@ -103,7 +103,7 @@ pub enum FrozenOrigin {
     /// the last, written only when the call named a row.
     NamedRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Option<Id>)> },
     /// A held act a pack's body called: the act as one of the cases above keeps it, and that pack, which the resume
-    /// hands on as `CoreFacts::called_by` (c-gate-13c's reading, MED 10). A case of its own, the last, written only
+    /// hands on as `CoreFacts::called_by`. A case of its own, the last, written only
     /// when a body made the call.
     CalledBy { act: Box<FrozenOrigin>, pack: Name },
 }

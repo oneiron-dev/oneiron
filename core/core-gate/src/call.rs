@@ -1944,7 +1944,7 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
     }
-    // c-gate-13c's reading, MED 10: the pack whose body called the held act is still its caller at the resume.
+    // The pack whose body called the held act is still its caller at the resume.
     let from_outer = FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() };
     let flight = Flight {
         call: row.call,
