@@ -1,6 +1,7 @@
-//! The forms of `model.generate` (pack `model-routing`), spelt again exactly as its names file gives them: a pack's
-//! crate cannot name another pack's crate. Postcard, fields in the order written, variants numbered in the order
-//! written. Only what a call of `model.generate` carries in and out.
+//! The forms of `model.generate` (pack `model-routing`), spelt again exactly as its names file gives them (forms of
+//! 862e2857): a pack's crate cannot name another pack's crate. Postcard, fields in the order written, variants
+//! numbered in the order written. Only what a call of `model.generate` carries in and out. `Unable` takes all
+//! eleven variants, so an answer that passed over an offer marked `outside_agent` still reads.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
@@ -17,6 +18,7 @@ pub struct CallAsked {
     pub schema: Option<String>,
     pub deadline: Option<Moment>,
     pub nobody_waits: bool,
+    pub voice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,7 @@ pub enum Part {
     Audio { media_type: String, data: String },
     Vector { values: Vec<f32> },
     Score { index: u32, score: f32 },
+    ImageMask { media_type: String, image: ImageContent },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +82,23 @@ pub struct CallAnswered {
     pub finish: Finish,
     pub usage: Option<Usage>,
     pub served: ServedBy,
+    pub partial: Option<Failure>,
+}
+
+/// What failed, as the provider said it (`model.form.call_answered`'s `partial`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub class: FailureClass,
+    pub retry_after_secs: Option<u64>,
+    pub resets_at: Vec<u64>,
+    pub spent: Option<SpentKind>,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpentKind {
+    Window,
+    Credit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +140,7 @@ pub struct ServedBy {
     pub passed_over: Vec<PassedOver>,
     pub cost: Option<u64>,
     pub attempt: Id,
+    pub model_answered: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +166,10 @@ pub enum Unable {
     Retired,
     Unpaid,
     Failed(FailureClass),
+    PaidNotCarried,
+    AnswerKept,
+    /// The offer is marked `outside_agent`: byte 10 of the form.
+    OutsideAgent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +178,7 @@ pub enum CooldownWhy {
     SpentWindow,
     SpentCredit,
     Unhealthy,
+    Cleared,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
