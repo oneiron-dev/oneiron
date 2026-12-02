@@ -214,11 +214,14 @@ settled (above); the stored row is the core's to take.
     answer for that mention again. It would take the core (ENTRES-N7), or a link key with a part that changes, which
     is a published key.
   - NOT PROVED BY A TEST in this run: `ByName` (needs 256 hits of one name), the ceiling of the take-back (needs
-    more than 256 links), the guard `source_withheld`. That an ARCHIVE of a person keeps the stored link and the
-    person's answer over a replay IS proved
-    (`an_archive_of_the_person_keeps_the_stored_link_and_the_persons_answer_over_a_replay_of_the_observation`), but
-    not by which part: the test passes with the guard switched off, and with the pass-over of a closed key switched
-    off, so what keeps the link there was not established.
+    more than 256 links).
+  - AN ARCHIVE OF A PERSON KEEPS THE STORED LINK AND THE PERSON'S ANSWER OVER A REPLAY
+    (`an_archive_of_the_person_keeps_the_stored_link_and_the_persons_answer_over_a_replay_of_the_observation`), by
+    two parts of which each alone is enough (run with each switched off, and with both): the entry that hears leaves
+    a link as it is while a source of it stands and is withheld (`source_withheld`; the core counts the archived
+    person as withheld), and where it would write, Memory refuses the put at that key and the mention is passed
+    over. With both switched off the entry that hears is refused. Before the third mend run the lookup's own link
+    (not settled) of an archived person made the entry that hears refuse at every replay of its turn.
   - NOT TOLD APART: an entity a "someone new" answer put that is ARCHIVED and one that is erased (the links of that
     answer do not name it as a source, ENTRES-N3). If the entry that hears is not shown an archived one, a replay
     writes those links again without it, as after an erase; the doors serve them so already.
