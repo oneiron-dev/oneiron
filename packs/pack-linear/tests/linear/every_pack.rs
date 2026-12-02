@@ -38,11 +38,11 @@ fn after_a_close_a_reopen_and_a_tick_the_pull_runs_again_with_the_same_result() 
 fn a_person_with_no_role_is_refused_and_a_member_holds_only_the_reads() {
     let mut vault = installed();
     let task = TaskRef { task: core_pack_api::base::fingerprint::Id::of(crate::TEST, &[b"a task"]) };
-    let gus = vault.let_in("Gus", None);
-    assert_eq!(refused(vault.call_as(&gus.key, verbs::MAPPING, &task, home())).word, core_grant::words::MISSING_POWER);
-    let mia = vault.let_in("Mia", Some(home()));
-    assert_eq!(refused(vault.call_as(&mia.key, verbs::MAPPING, &task, home())).word, pack_linear::words::NO_SUCH_TASK, "she holds the read; the task is not there");
+    let no_role = vault.let_in("no-role", None);
+    assert_eq!(refused(vault.call_as(&no_role.key, verbs::MAPPING, &task, home())).word, core_grant::words::MISSING_POWER);
+    let member = vault.let_in("member", Some(home()));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::MAPPING, &task, home())).word, pack_linear::words::NO_SUCH_TASK, "the member holds the read; the task is not there");
     let bind = pack_linear::forms::BindArgs { task: task.task, issue: None };
-    assert_eq!(refused(vault.call_as(&mia.key, verbs::BIND, &bind, home())).word, core_grant::words::MISSING_POWER, "binding is the admin's");
-    assert_eq!(refused(vault.call_as(&mia.key, verbs::PUSH, &task, home())).word, core_grant::words::MISSING_POWER, "the send is the pack's own");
+    assert_eq!(refused(vault.call_as(&member.key, verbs::BIND, &bind, home())).word, core_grant::words::MISSING_POWER, "binding is the admin's");
+    assert_eq!(refused(vault.call_as(&member.key, verbs::PUSH, &task, home())).word, core_grant::words::MISSING_POWER, "the send is the pack's own");
 }

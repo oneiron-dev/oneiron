@@ -1,6 +1,7 @@
 //! The forms of the `tasks` pack this pack calls and fills, spelled again from its published names
 //! (shared names of `tasks`, commit eb6e9938, section 3), byte for byte: a pack's crate names no other pack's crate.
-//! `tests/linear/tasks_bytes.rs` compares one request and one answer with the bytes the names give.
+//! `tests/linear/with_tasks.rs` reads one request (`ReviseArgs`) in the real pack's form and one answer of the real
+//! `tasks.get` in this pack's `TaskSeen`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
