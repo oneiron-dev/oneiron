@@ -284,3 +284,18 @@ fn a_fetch_answering_short_before_the_files_end_fails_the_custody() {
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
     assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
 }
+
+/// Every run has an exit: a run whose service cannot tell (sent unconfirmed) is given up by the Owner, and discarded.
+#[test]
+fn a_run_sent_out_that_cannot_be_settled_is_given_up_by_the_owner_and_then_discarded() {
+    let (mut vault, _) = open_with_service(Faults { cannot_tell_on_train: true, ..Faults::default() });
+    let run = started(&mut vault);
+    assert_eq!(run.state, RunState::SentUnconfirmed { key: run.run });
+    let answer = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: run.run }, home());
+    vault.done_or_confirmed(answer, &verbs::GIVE_UP);
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
+    assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP });
+    let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run: run.run }, home());
+    vault.done_or_confirmed(answer, &verbs::DISCARD);
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::READ, &RunRef { run: run.run }, home())).word, words::NO_SUCH_RUN);
+}

@@ -360,7 +360,7 @@ impl TrainBody {
 
     /// Places (or finds) THE order of this run: `gpu.order.place` with the run's id as the caller's key, so a place
     /// whose order already stands answers that order as it is and places nothing (gpu-jobs' names page, "A caller's
-    /// key"). A retry after a stop and a cancel of a run still dispatching both go through here.
+    /// key"). A retry after a stop goes through here; a cancel never does (it reads by the key).
     fn order_of_run(core: &dyn CoreCalls, run: Id, body: &RunRow) -> Result<Result<gpu::OrderOutcome, Answer>, Refusal> {
         let RunState::Dispatching { workload: Some(workload), .. } = body.state else { return refuse(words::WRONG_STATE, "the run's workload is not pinned") };
         let place = gpu::PlaceArgs {
@@ -384,11 +384,34 @@ impl TrainBody {
         }
     }
 
+    /// gpu-jobs keeps an order under a caller's key FOR the one its act is for (its names page, "A caller's key"): the
+    /// same key for another is another order. So the order of a run is placed, placed again and read by its key in
+    /// acts for the run's starter alone; another's act would place a second order, or find none and end a run whose
+    /// order stands.
+    fn for_the_starter(cx: &ActContext, body: &RunRow) -> Result<(), Refusal> {
+        if cx.for_whom.id != body.started_by {
+            return refuse(words::DISPATCH_NOT_SETTLED, "a run's order at gpu-jobs is placed and read under the run's key for its starter alone: the starter starts or cancels it, and the Owner may give the run up (train.give_up)");
+        }
+        Ok(())
+    }
+
+    /// The order that stands under the run's key, read by `gpu.order.by_key`, which places nothing: `Ok(Ok(None))`
+    /// when none stands. A read that does not answer leaves the dispatch unsettled: nothing is placed to learn it.
+    // NAMES[gpu-jobs]: `gpu.order.by_key` stands on its names page (twelfth issue), not yet in the landed crate.
+    fn order_under_key(core: &dyn CoreCalls, run: Id) -> Result<Result<Option<Id>, Answer>, Refusal> {
+        match nested(core, &gpu_names::ORDER_BY_KEY, &run.to_stored().to_vec()) {
+            InnerCall::Done(bytes) => Ok(Ok(postcard::take_from_bytes::<Option<gpu::OrderSeenHead>>(&bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, "gpu.order.by_key's answer does not decode"))?.0.map(|seen| seen.order))),
+            InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
+            other => refuse(words::DISPATCH_NOT_SETTLED, format!("the run is dispatching and gpu.order.by_key did not tell whether its order stands ({other:?}): a cancel places nothing; the Owner may give the run up (train.give_up)")),
+        }
+    }
+
     /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The binding is committed first; the order
     /// is placed under the run's own key, and its id comes back from `gpu.order.place` as the only proof of
     /// "ordered". A run left dispatching by a stop is placed again under the same key: the standing order answers.
     fn start(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartArgs) -> Result<Answer, Refusal> {
         let (row, mut body) = self.run_row(cx, view, core, args.run)?;
+        Self::for_the_starter(cx, &body)?;
         match body.state {
             RunState::Prepared => {
                 self.startable(view, core, &body, &args.base, &args.recipe)?;
@@ -482,13 +505,18 @@ impl TrainBody {
                 return refuse(words::OUTSIDE_NOT_STOPPABLE, "the run may have reached the service, and the port train.compute has no stop");
             }
             RunState::Ordered { .. } | RunState::Dispatching { .. } => {
-                // A run still dispatching here first finds THE order of this run (its caller's key), then cancels it.
+                // A run still dispatching here READS the order under its key (a cancel never places one): none
+                // standing, the run ends cancelled at once; one standing is cancelled by its id.
                 let order = match body.state {
                     RunState::Ordered { order } => order,
-                    _ => match Self::order_of_run(core, run, &body)? {
-                        Ok(outcome) => outcome.order,
-                        Err(wait) => return Ok(wait),
-                    },
+                    _ => {
+                        Self::for_the_starter(cx, &body)?;
+                        match Self::order_under_key(core, run)? {
+                            Ok(Some(order)) => order,
+                            Ok(None) => return self.outcome(run, &row, RunRow { state: RunState::Cancelled, ..body }),
+                            Err(wait) => return Ok(wait),
+                        }
+                    }
                 };
                 let args = gpu::CancelArgs { order, why: Name::new("train.cancelled") };
                 // `gpu-jobs` may only record a stop and answer the order still open: the run stays ordered until
@@ -507,6 +535,17 @@ impl TrainBody {
         }
         body.state = RunState::Cancelled;
         self.outcome(run, &row, body)
+    }
+
+    /// `train.give_up`: ends a run that is dispatching or sent outside and cannot be settled (the connector gone, the
+    /// service forgot the key, gpu-jobs cannot tell): `GivenUp`, one-way; the copy at the service, or an order that
+    /// may stand at gpu-jobs, is the loss its declaration names. The discard may follow.
+    fn give_up(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
+        let (row, body) = self.run_row(cx, view, core, run)?;
+        if !matches!(body.state, RunState::Dispatching { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. }) {
+            return refuse(words::WRONG_STATE, "only a run dispatching or sent outside is given up");
+        }
+        self.outcome(run, &row, RunRow { state: RunState::GivenUp { why: words::GIVEN_UP }, ..body })
     }
 
     /// `train.mark_discarding`: commits `Discarding` in an act of its own before the discard's first delete, which
@@ -609,6 +648,8 @@ impl CompiledBody for TrainBody {
             self.take(cx, view, core, run_ref(self)?)
         } else if name == &verbs::CANCEL {
             self.cancel(cx, view, core, run_ref(self)?)
+        } else if name == &verbs::GIVE_UP {
+            self.give_up(cx, view, core, run_ref(self)?)
         } else if name == &verbs::DISCARD {
             self.discard(cx, view, core, run_ref(self)?)
         } else if name == &verbs::READ {

@@ -61,6 +61,9 @@ pub mod verbs {
     pub const PIN_DISPATCH: Name = Name::new("train.pin_dispatch");
     /// Reached from `train.discard` alone: commits the state `Discarding` before the discard's first delete.
     pub const MARK_DISCARDING: Name = Name::new("train.mark_discarding");
+    /// The Owner ends a run that is dispatching or sent outside and cannot be settled: one-way, the copy at the
+    /// service (or an order that may stand at gpu-jobs) is its declared loss. The discard may follow.
+    pub const GIVE_UP: Name = Name::new("train.give_up");
 }
 
 /// Its Setting keys.
@@ -114,6 +117,9 @@ pub mod gpu {
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
     pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
+    /// The order that stands under a caller's key, placing nothing (its names page, twelfth issue).
+    // NAMES[gpu-jobs]: on its page, not yet in the landed crate.
+    pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
     /// The kind of an order's state, heard to wake `train.take`.
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
 }
@@ -146,12 +152,18 @@ pub mod words {
     pub const PART_GONE: Name = Name::new("train.part_gone");
     /// The port `train.compute` has no stop: a run sent out is stopped at the service, not by `train.cancel`.
     pub const OUTSIDE_NOT_STOPPABLE: Name = Name::new("train.outside_not_stoppable");
+    /// A run still dispatching here has no order this act can find by the run's key: a cancel places nothing, and
+    /// the Owner may give the run up.
+    pub const DISPATCH_NOT_SETTLED: Name = Name::new("train.dispatch_not_settled");
+    /// The state's word of a run the Owner gave up by `train.give_up`.
+    pub const GIVEN_UP: Name = Name::new("train.given_up");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED, OVERLAP, NOT_BETTER, SOURCE_OFF, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, WRONG_STATE,
         SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
+        DISPATCH_NOT_SETTLED,
     ];
-    pub const RECEIPT_WORDS: &[Name] = &[RETURNED];
+    pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP];
 }
 
 /// The compiled body a host adds beside [`declaration`].

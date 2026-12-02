@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::{PACK, effects, gpu, keys, kinds, ports, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
@@ -49,6 +49,9 @@ pub fn declaration() -> Declaration {
     // `gpu-jobs` those reach, Memory's read, and Memory's delete (a discard deletes the set's records by it, and the
     // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
+    // NAMES[gpu-jobs]: `gpu.order.by_key` (a cancel's read by the run's key) joins these powers when the landed crate
+    // declares it: an install refuses a power nobody in the build declares. Until then a cancel of a run still
+    // dispatching is refused `train.dispatch_not_settled`, and places nothing.
     d.grant_asked = GrantAsked {
         powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, verbs::MARK_DISCARDING, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
     };
@@ -108,11 +111,21 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::CANCEL, form::RUN_REF, Undo::OneWay),
         // A start's binding (filler or order, spec, key), committed before the dispatch: never chosen again.
         work(verbs::PIN_DISPATCH, form::PIN_DISPATCH_ARGS, Undo::OneWay),
+        give_up(),
         // A discard's first commit: from it, only a discard goes on, until every part is gone.
         work(verbs::MARK_DISCARDING, form::RUN_REF, Undo::OneWay),
         // A discard removes the set's records: what was cut is cut again by a new prepare, not restored.
         work(verbs::DISCARD, form::RUN_REF, Undo::OneWay),
     ]
+}
+
+/// `train.give_up`: in no preset (an Owner holds every power). One-way, and it names its loss: the copy at the
+/// service (the training part sent, the result it may hold) or an order that may stand at gpu-jobs is left there,
+/// and the run's own record of it goes.
+fn give_up() -> VerbDecl {
+    let mut verb = VerbDecl::write(verbs::GIVE_UP, form::RUN_REF, form::RUN_OUTCOME, REVERSIBLE_WORK, Undo::OneWay, &[effects::RUN_ROWS]);
+    verb.losses = vec![Loss::DataWithNoCopy];
+    verb
 }
 
 /// The Setting keys, each with today's value and one mark.

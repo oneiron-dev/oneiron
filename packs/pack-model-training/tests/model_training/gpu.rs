@@ -116,11 +116,18 @@ fn as_person<T: Serialize>(vault: &mut Vault, key: &core_secret::KeyHandle, verb
     (answer, refused)
 }
 
-/// A stop between the pin and the place: a person who holds `train.start` but not `gpu.order.place` (no member's
-/// role) has the binding committed and the place refused. When the Owner has given the power, a later start places
-/// the order from the STORED workload, under the run's key: one order, of that workload.
-#[test]
-fn a_start_stopped_between_the_pin_and_the_place_is_placed_later_from_the_stored_workload_as_one_order() {
+/// A run stopped between its pin and its place: a person who holds `train.start` but not `gpu.order.place` (no
+/// member's role) has the binding committed and the place refused by gpu-jobs. The vault, the person, their holder,
+/// the start they sent, and the workload the pin stored.
+pub(crate) struct Stopped {
+    vault: Vault,
+    person: proofs_host::LetIn,
+    holder: core_pack_api::decls::grant::Holder,
+    start: StartArgs,
+    workload: Id,
+}
+
+pub(crate) fn stopped_between_the_pin_and_the_place() -> Stopped {
     let mut vault = open_with_gpu();
     let person = vault.let_in("a person", None);
     let holder = core_pack_api::decls::grant::Holder::person(person.person.0);
@@ -139,6 +146,15 @@ fn a_start_stopped_between_the_pin_and_the_place_is_placed_later_from_the_stored
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
     let RunState::Dispatching { key, workload: Some(workload) } = seen.row.state else { panic!("the binding was committed before the place: {:?}", seen.row.state) };
     assert_eq!((key, orders(&mut vault)), (prepared.run, 0), "and no order stands");
+    Stopped { vault, person, holder, start, workload }
+}
+
+/// When the Owner has given the power, a later start places the order from the STORED workload, under the run's
+/// key: one order, of that workload.
+#[test]
+fn a_start_stopped_between_the_pin_and_the_place_is_placed_later_from_the_stored_workload_as_one_order() {
+    let Stopped { mut vault, person, holder, start, workload } = stopped_between_the_pin_and_the_place();
+    let prepared = RunRef { run: start.run };
     vault.give(holder, None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
     // The later start names another base and another recipe: nothing new is chosen, the stored workload is placed.
     let again = StartArgs { recipe: "another-recipe".into(), ..start };
@@ -149,4 +165,46 @@ fn a_start_stopped_between_the_pin_and_the_place_is_placed_later_from_the_stored
     assert_eq!((seen.row.recipe.as_str(), orders(&mut vault)), ("lora-small", 1), "one order, of the pinned binding");
     let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
     assert_eq!(read.row.workload, workload, "placed from the stored workload");
+}
+
+/// A cancel never places (the reading's MED at the cancel): the Owner's cancel of a run still dispatching, whose
+/// order was never placed, places no order at gpu-jobs and ends nothing it cannot prove. The landed gpu-jobs has no
+/// read by the caller's key yet, so the cancel is refused by its own word and the run stays dispatching.
+#[test]
+fn a_cancel_of_a_run_still_dispatching_places_no_order_and_is_refused_until_the_dispatch_is_settled() {
+    let Stopped { mut vault, start, .. } = stopped_between_the_pin_and_the_place();
+    let answer = vault.owner_answer(verbs::CANCEL, &RunRef { run: start.run }, home());
+    assert_eq!(orders(&mut vault), 0, "the cancel placed no order");
+    assert_eq!(proofs_host::refused(answer).word, words::DISPATCH_NOT_SETTLED, "refused by its own word");
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert!(matches!(seen.row.state, RunState::Dispatching { .. }), "the run stays dispatching: {:?}", seen.row.state);
+}
+
+/// Every run has an exit (the reading's MED at `running`): the Owner gives up a run that is dispatching and cannot be
+/// settled, by a one-way verb that names the copy at the service as a loss; the discard then takes it whole.
+#[test]
+fn the_owner_gives_up_a_run_still_dispatching_by_a_one_way_verb_and_the_discard_follows() {
+    let decl = pack_model_training::declaration();
+    let give_up = decl.verbs.iter().find(|v| v.name == verbs::GIVE_UP).expect("the verb is declared");
+    assert!(matches!(&give_up.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::OneWay, .. }), "one-way: {:?}", give_up.access);
+    assert_eq!(give_up.losses, vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], "the copy at the service is named as a loss");
+    let Stopped { mut vault, start, .. } = stopped_between_the_pin_and_the_place();
+    let answer = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: start.run }, home());
+    vault.done_or_confirmed(answer, &verbs::GIVE_UP);
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up");
+    let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run: start.run }, home());
+    vault.done_or_confirmed(answer, &verbs::DISCARD);
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::READ, &RunRef { run: start.run }, home())).word, words::NO_SUCH_RUN, "and discarded");
+    assert_eq!(orders(&mut vault), 0, "nothing was placed on the way");
+}
+
+/// The twin of the cancel's fault: gpu-jobs keeps a key's order for the one the act is for, so the Owner's start of a
+/// run another person pinned would place a SECOND order under the same key. It is refused, and places nothing.
+#[test]
+fn another_persons_start_of_a_run_still_dispatching_places_no_second_order_under_the_runs_key() {
+    let Stopped { mut vault, start, .. } = stopped_between_the_pin_and_the_place();
+    let answer = vault.owner_answer(verbs::START, &start, home());
+    assert_eq!(orders(&mut vault), 0, "the Owner's start placed no order of its own");
+    assert_eq!(proofs_host::refused(answer).word, words::DISPATCH_NOT_SETTLED);
 }
