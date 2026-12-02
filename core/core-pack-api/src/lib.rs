@@ -18,6 +18,7 @@
 //! No crate that holds rules is below this one: a change of logic in a notion or in the Gate does not check a
 //! pack again. A body never writes, never checks a permission and never asks on its own.
 
+pub mod agents;
 pub mod body;
 pub mod declaration;
 pub mod outside;
@@ -32,6 +33,7 @@ pub use body::{
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
+pub use agents::{ADMIT_AGENT, AGENTS_BROUGHT, AdmitAgentArgs, AgentBrought, AgentOnScreen};
 pub use setting_read::{SettingOrigin, SigningAct};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{

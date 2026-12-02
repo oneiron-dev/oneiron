@@ -772,6 +772,11 @@ pub struct Declaration {
     /// which algorithms a class is sealed with (that is the vault's policy, the Owner's).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sealed_formats: Vec<SealedFormatDecl>,
+    /// The agents the pack brings (`crate::agents`), each with its definition and the Grant it declares: the act
+    /// that installs or upgrades this declaration names them all, and its one signature lets the pack's body admit
+    /// them. A declaration that brings none keeps the bytes and the pin it had before this item existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<crate::agents::AgentBrought>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -835,6 +840,7 @@ impl Declaration {
             risky_asked: Vec::new(),
             work: Vec::new(),
             sealed_formats: Vec::new(),
+            agents: Vec::new(),
         }
     }
 
@@ -893,6 +899,7 @@ impl Declaration {
             w.tried_again_on.sort();
         }
         d.sealed_formats.sort_by(|a, b| a.purpose.cmp(&b.purpose));
+        d.agents.sort_by(|a, b| a.name.cmp(&b.name));
         d
     }
 
