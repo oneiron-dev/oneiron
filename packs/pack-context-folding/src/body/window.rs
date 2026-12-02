@@ -1,14 +1,16 @@
 //! `fold.window`: what to put in the model's window before one model call, and the pressure. It writes nothing.
 
-use super::ledger_rows::run_rows;
+use super::ledger_rows::{StubRow, run_rows};
 use super::{Call, output};
-use crate::fold_ledger::{FoldKind, FoldRecord};
+use crate::fold_ledger::FoldKind;
 use crate::forms::{Mode, Pressure, StubLine, Window, WindowArgs};
 use crate::keys;
 use crate::pressure::MarginLaw;
 use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::EntityId;
 
 /// Who folds, as `fold.mode` says; a value the pack does not know folds nothing.
 fn mode(call: &Call<'_>) -> Mode {
@@ -47,7 +49,12 @@ pub(crate) fn pressure(call: &Call<'_>, used: u64, window: u64) -> Pressure {
 
 /// The text a fold shows in its span's place: a whole fold's stub; a fold by kind's head, then each folded step's
 /// own stub with its handles (a program's speech is read from the run's record, which this pack does not read yet).
-fn stub_text(record: &FoldRecord) -> String {
+fn stub_text(call: &Call<'_>, row: &StubRow) -> String {
+    let mut record = row.record.clone();
+    // A whole fold's words are its epoch's document, read through the caller's view.
+    if let Some(epoch) = &row.epoch {
+        record.summary = Id::from_stored(&epoch.key.key).and_then(|id| call.core.memory().read_document(call.view, EntityId(id)));
+    }
     let mut text = record.stub();
     for (index, folded) in record.outputs.iter().enumerate() {
         let step = match record.kind {
@@ -80,7 +87,7 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
         window.stubs = rows
             .stubs
             .iter()
-            .map(|(_, row)| StubLine { fold: row.record.fold, from: row.record.from, through: row.record.through, kind: row.record.kind, text: Some(stub_text(&row.record)) })
+            .map(|(_, row)| StubLine { fold: row.record.fold, from: row.record.from, through: row.record.through, kind: row.record.kind, text: Some(stub_text(call, row)) })
             .collect();
         window.unfolded = rows.stubs.iter().flat_map(|(_, row)| row.unfolds.iter().map(|at| (row.record.fold, *at))).collect();
         window.unfolded.sort_by_key(|(fold, at)| (*at, *fold));

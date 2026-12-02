@@ -127,7 +127,9 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
     let window: Window = vault.owner(verbs::WINDOW, &WindowArgs { run: run(), turns: turns.clone(), step: 5, used_tokens: 10, window_tokens: 1000 }, home());
     let epoch = window.epoch.clone().expect("the window names the standing epoch");
     assert_eq!((epoch.number, epoch.from, epoch.through, window.raw_from), (1, 0, 2, 3), "the span before the two hot steps; the raw tail starts after it: {window:?}");
-    assert!(holding(&mut vault, SUMMARY.as_bytes()).iter().any(|table| table.starts_with("memory.document")), "the summary is the epoch's document");
+    assert_eq!(holding(&mut vault, SUMMARY.as_bytes()), vec!["memory.document (memory.document_edit)".to_string()], "the summary's one copy is the epoch's document");
+    let [stub] = window.stubs.as_slice() else { panic!("one stub: {window:?}") };
+    assert!(stub.text.as_deref().is_some_and(|text| text.contains(SUMMARY)), "the stub renders the summary from it: {stub:?}");
     let listed: pack_context_folding::forms::FoldList = vault.owner(verbs::LIST, &pack_context_folding::forms::ListArgs { run: run() }, home());
     assert_eq!(listed.folds.iter().filter_map(|line| line.epoch.clone()).collect::<Vec<_>>(), vec![epoch.clone()], "the list names the same epoch, version and all");
     assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "the ask went with the landing");

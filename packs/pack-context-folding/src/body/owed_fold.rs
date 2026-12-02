@@ -176,13 +176,15 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
     };
     // An epoch is one of its own by its run and its span: never by its words.
     let origin = [b"fold.epoch/".as_slice(), &order.run.to_stored(), &order.from.to_be_bytes(), &order.through.to_be_bytes()].concat();
-    let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: level::PRIVATE, document: Some(summary.clone()), source, written_from: span.to_vec() };
+    let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: level::PRIVATE, document: Some(summary), source, written_from: span.to_vec() };
     let (EntityId(id), mut batch) = call.core.memory().put_entity(call.view, call.kind(&kinds::EPOCH), &writer, new)?;
     let key = RowKey::by_id(TABLE_ENTITY, id);
     let epoch = EpochRef { key: key.clone(), version: id, number, from: order.from, through: order.through };
     let mut ledger = rows.ledger();
     ledger.last = ledger.last.saturating_add(1);
-    let record = FoldRecord { fold: ledger.last, from: order.from, through: order.through, summary: Some(summary), ids: Vec::new(), handles: Vec::new(), kind: None, note: None, outputs: Vec::new(), marked_at: None };
+    // The summary's one copy is the epoch's document: the stub renders from it (old `folds.rs`: "its summary is the
+    // only copy of its words").
+    let record = FoldRecord { fold: ledger.last, from: order.from, through: order.through, summary: None, ids: Vec::new(), handles: Vec::new(), kind: None, note: None, outputs: Vec::new(), marked_at: None };
     let stub = StubRow { run: order.run, record, unfolds: Vec::new(), sources: span.to_vec(), epoch: Some(epoch) };
     let stub_key = new_key(kinds::STUB, order.run, call.cx.act);
     let draft = Draft::in_form(stub_key.clone(), kinds::STUB, call.cx.place, &stub).map_err(|_| unreadable("the stub's row"))?;

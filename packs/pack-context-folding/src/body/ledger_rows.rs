@@ -225,8 +225,12 @@ pub(crate) fn describe(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal
     let rows = run_rows(call, args.run);
     let description = if let Some((key, row)) = rows.stub(args.fold) {
         let record = &row.record;
+        let mut record = record.clone();
+        if let Some(epoch) = &row.epoch {
+            record.summary = Id::from_stored(&epoch.key.key).and_then(|id| call.core.memory().read_document(call.view, core_pack_api::rows::memory::EntityId(id)));
+        }
         let text = record.summary.as_ref().map(|_| record.stub()).or_else(|| record.kind.map(|_| record.stub()));
-        FoldDescription { line: line_of_stub(call, key, row), note: record.note.clone(), text, handles: record.handles.clone(), ids: record.ids.clone(), sources: row.sources.clone() }
+        FoldDescription { line: line_of_stub(call, key, row), note: record.note, text, handles: record.handles, ids: record.ids, sources: row.sources.clone() }
     } else if let Some((_, row)) = rows.mark(args.fold) {
         FoldDescription { line: line_of_mark(row), note: row.mark.note.clone(), text: None, handles: Vec::new(), ids: Vec::new(), sources: row.sources.clone() }
     } else {
