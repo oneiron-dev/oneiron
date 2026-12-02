@@ -1,10 +1,10 @@
 # pack-experiment-loop: notes of the first build
 
 **The three numbers** (on the builders' machine, three runs of `tools/crate_seconds.sh pack-experiment-loop` while
-other builds ran): `cargo check -p pack-experiment-loop` after a one-line edit 0.60 to 0.61 s (budget 10 s); its
-tests 3.35 to 4.33 s (70 unit tests, 20 doors through the base host in ONE binary); 8,882 lines of Rust in the crate
-(budget 40,000), of which this build added 2319 lines of code and 1128 of tests; the pure modules ported before it are
-the rest (`PORTED.md`).
+other builds ran): `cargo check -p pack-experiment-loop` after a one-line edit 0.60 to 0.76 s (budget 10 s); its
+tests 4.55 to 5.54 s (70 unit tests, 22 doors through the base host in ONE binary); 9,013 lines of Rust in the crate
+(budget 40,000), of which this build added 2,414 lines of code and 1,164 of tests; the pure modules ported before it
+are the rest (`PORTED.md`).
 
 The pack is the engine's one improver: a campaign tries a candidate of any target against the axes of a goal and
 writes a verdict for one candidate hash, one incumbent hash and one revision of the goal. It admits nothing.
@@ -59,13 +59,13 @@ proposed test of the brief's added designs, where the mechanism exists
 
 | Piece (the brief's section 3) | Old lines | New lines | What is kept, what is left |
 |---|---|---|---|
-| The declaration, the rows and the verbs (REWRITE) | 4,174 | 1,135 (`declaration.rs`, `forms.rs`, `lib.rs`, `body/rows.rs`) | eight kinds replace the side tables; the verbs are `experiment.*` |
-| One attempt end to end, and the size of a pass (REWRITE, PORT) | 1,488 | 121 (`body/advance.rs`) | the job exposes, then confirms; 16 steps over 32 roots, the rest owed; the dial of two accepted edits is not carried (CHOICE[exp-6]) |
-| Expose, then confirm (REWRITE) | 831 | 292 (`body/scoring.rs`, with measure, void, the read and the pick) | two acts, the exposure committed first; one verdict for a candidate and a cohort |
-| Case sets (PORT) | 6,939 | 99 (`body/cases.rs`) and the ported `paired_estimate`, `sufficiency_card` | kept: one purpose for a family, the serving recorded first, a retired cohort serves nothing, an erased source takes its case. Left: the authoring pass over receipts, the near-copy audit, the sufficiency card and the paired interval at a verdict, the label asks |
-| The tree of candidates (PORT) | 4,597 | 184 (`body/campaign.rs`) and the ported `parent_selection` | kept: fork, weave, measure and prune recorded; a lost candidate is a parent. Left: the estimator behind `experiment.select` (it lists, best measured first) |
+| The declaration, the rows and the verbs (REWRITE) | 4,174 | 1,222 (`declaration.rs`, `forms.rs`, `lib.rs`, `body/rows.rs`) | eight kinds replace the side tables; the verbs are `experiment.*` |
+| One attempt end to end, and the size of a pass (REWRITE, PORT) | 1,488 | 169 (`body/advance.rs`) | the job exposes, then confirms, and hears; a step that waits is asked once; 16 steps over 32 roots, the rest owed; the dial of two accepted edits is not carried (CHOICE[exp-6]) |
+| Expose, then confirm (REWRITE) | 831 | 438 (`body/scoring.rs`, with measure, void, the read, the pick and the trade-off) | two acts, the exposure committed first; one verdict for a candidate and a cohort |
+| Case sets (PORT) | 6,939 | 126 (`body/cases.rs`) and the ported `paired_estimate`, `sufficiency_card` | kept: one purpose for a family, the serving recorded first, a retired cohort serves nothing, an erased source takes its case. Left: the authoring pass over receipts, the near-copy audit, the sufficiency card and the paired interval at a verdict, the label asks |
+| The tree of candidates (PORT) | 4,597 | 211 (`body/campaign.rs`) and the ported `parent_selection` | kept: fork, weave, measure and prune recorded; a lost candidate is a parent. Left: the estimator behind `experiment.select` (it lists, best measured first) |
 | The goal's axes, dominance and the verdict (PORT) | 4,465 (the folder less its files named on other lines) | the ported `goal_vector`, `campaign_verdict`, `campaign_dominance` (1,097) | the spine rules a vector with `rule_on_vector`, in the old order |
-| The trade-off's three steps (PORT) | 2,470 (and 805 of the ask at a project, REWRITE) | the ported `tradeoff_steps` (555) and 110 lines of `body/scoring.rs`, `tasks_forms.rs` (86) | kept: a preference rule first, a person's pick becomes a preference, one ask for a verdict. Left: the typed judgment (G9), the role chain, the band of question classes |
+| The trade-off's three steps (PORT) | 2,470 (and 805 of the ask at a project, REWRITE) | the ported `tradeoff_steps` (555), about 110 lines of `body/scoring.rs` and `tasks_forms.rs` (82) | kept: a preference rule first, a person's pick becomes a preference, one ask for a verdict. Left: the typed judgment (G9), the role chain, the band of question classes |
 | The archive; labels and the judge's swap; live measurement; the writer's brief | 3,614; 3,028; 1,094; 1,275 | the ported modules only | no verb yet: see "not done" |
 
 ## What stays after an erase, and why
