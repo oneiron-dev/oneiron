@@ -823,5 +823,11 @@ pub struct SourceTextRow {
     /// these, and a newer revision of the same system replaces exactly these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<core_pack_api::rows::memory::ClaimId>,
+    /// On a text that came by a pull, and on the text a push's look-up found: the resource it came as at its service
+    /// and the service's revision of that resource (an ETag), as the fetch or the look-up named them. A later
+    /// listing that names the resource at the same revision is not fetched again; a listing that says the resource
+    /// is gone ends the event by absence. None for a file, an absence and a row written before these were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_as: Option<(String, String)>,
 }
 

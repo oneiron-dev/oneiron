@@ -214,3 +214,27 @@ pub fn admit(vault: &mut Vault, account: Id) {
     let set = vault.owner_answer(SET_AT_ROW, &admission, home());
     vault.done_or_confirmed(set, &SET_AT_ROW);
 }
+
+/// The system and the calendar of the tests' account at a collection that keeps sync tokens.
+pub const SYNCED: &str = "caldav:synced-0001";
+
+pub fn synced_account() -> pack_calendar::forms::AccountArgs {
+    pack_calendar::forms::AccountArgs { connector: crate::wire_filler::FILLER, system: SYNCED.to_owned(), calendar: "/sync/team-0001/".to_owned(), read_only: true, own_address: None }
+}
+
+/// A vault with the pack and the tests' filler installed, and one account attached at a collection with sync tokens.
+pub fn opened_with_a_synced_account() -> (Vault, Id) {
+    let (filler_declaration, filler) = crate::wire_filler::filler();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler_declaration.clone(), filler));
+    vault.install(&declaration());
+    vault.install(&filler_declaration);
+    let attached: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &synced_account());
+    (vault, attached.account)
+}
+
+/// What the collection with sync tokens holds from now on: each event with a mark that makes its revision and its
+/// text (the same mark: the same resource, unchanged).
+pub fn synced_holds(vault: &mut Vault, events: &[(&str, &str)]) {
+    let resources = events.iter().map(|(uid, mark)| (format!("/sync/team-0001/{uid}.ics"), format!("\"etag-{mark}-of-{uid}\""), resource(uid, &format!("event {uid} as of {mark}"), "20260312T090000Z", "20260312T100000Z"))).collect();
+    let _: crate::wire_filler::Far = owner(vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources });
+}

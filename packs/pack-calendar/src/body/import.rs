@@ -122,6 +122,8 @@ fn text_unreadable(why: impl std::fmt::Display) -> Refusal {
 pub(crate) struct Came {
     pub event: ParsedVEvent,
     pub raw: Vec<u8>,
+    /// The resource the text came as and the service's revision of it, for a text a pull fetched.
+    pub seen_as: Option<(String, String)>,
 }
 
 /// What is kept of `text` for each of its events ([`Came::raw`]), in the text's order. The opening lines are the
@@ -244,7 +246,7 @@ pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
     if kept.len() != feed.events.len() {
         return Err(text_unreadable("the lines of each event cannot be told apart in the text"));
     }
-    Ok(feed.events.into_iter().zip(kept).map(|(event, raw)| Came { event, raw }).collect())
+    Ok(feed.events.into_iter().zip(kept).map(|(event, raw)| Came { event, raw, seen_as: None }).collect())
 }
 
 /// Lands parsed events under `system`, at the call's place. `whole_view`: the events are every event the system
@@ -253,12 +255,49 @@ pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
 /// owner's ruling: a connected calendar syncs by default). With none, and for an event a person wrote (Memory
 /// settles no claim against a person's word), each revision waits for the review.
 pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_view: bool, admitted_account: Option<&RowKey>) -> Result<(ImportAnswer, Batch), Refusal> {
+    import_listed(call, system, events, whole_view, admitted_account, &Listed::default())
+}
+
+/// What a pull's listing says of the events it does not hand over: those of resources it names at the revision the
+/// vault holds (they are carried by the system, unchanged, and were not fetched), and those the vault holds under a
+/// resource that is gone since the listing's cursor, or under a resource whose new text no longer carries them
+/// (they are ended by absence, as an event a whole view omits is; one the import carries is passed over).
+#[derive(Default)]
+pub(crate) struct Listed {
+    pub unchanged: BTreeSet<EntityId>,
+    pub gone: Vec<EntityId>,
+}
+
+/// The resources of `system` that the vault holds a text of at the call's place, admitted or waiting: each with
+/// the service's revision it was fetched at, its events, and whether every text of it is the admitted one at that
+/// revision with nothing of the system waiting on its event (a revision or an absence that waits is settled by a
+/// look at the text again, so such a resource is fetched whatever its revision).
+pub(crate) fn resources_held(call: &Call, system: &str) -> std::collections::BTreeMap<String, (String, BTreeSet<EntityId>, bool)> {
+    let mut held: std::collections::BTreeMap<String, (String, BTreeSet<EntityId>, bool)> = std::collections::BTreeMap::new();
+    for (key, row) in call.view.scan(&kinds::SOURCE_TEXT, &[]) {
+        let (Some(event), Ok(text)) = (key.get(..33).and_then(Id::from_stored).map(EntityId), row.read_in_form::<SourceTextRow>()) else { continue };
+        if row.place != call.cx.place || text.system != system {
+            continue;
+        }
+        let Some((resource, revision)) = text.seen_as else { continue };
+        let settled = !key.ends_with(WAITING) && waiting_row(call, event, system).is_none();
+        let entry = held.entry(resource).or_insert_with(|| (revision.clone(), BTreeSet::new(), true));
+        entry.1.insert(event);
+        entry.2 &= settled && entry.0 == revision;
+    }
+    held
+}
+
+/// [`import_events`], with what the listing of a pull says of the events it does not hand over.
+pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_view: bool, admitted_account: Option<&RowKey>, listed: &Listed) -> Result<(ImportAnswer, Batch), Refusal> {
     check_uid(system)?;
     let place = call.cx.place;
     let now = call.now_secs();
     let mut claims = claims_by_subject(call);
     let (mut output, mut erased_here, mut batch) = (ImportOutput::default(), 0u32, Batch::new());
-    let (mut carried, mut written_here): (BTreeSet<EntityId>, BTreeSet<EntityId>) = (BTreeSet::new(), BTreeSet::new());
+    let (mut carried, mut written_here): (BTreeSet<EntityId>, BTreeSet<EntityId>) = (listed.unchanged.clone(), BTreeSet::new());
+    // A resource the listing names at the revision the vault holds was not fetched: its events moved nothing.
+    output.unchanged += u32::try_from(listed.unchanged.len()).unwrap_or(u32::MAX);
     // Every event's values are checked before anything is written: one value out of bounds refuses the text.
     for Came { event: parsed, .. } in events {
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
@@ -358,7 +397,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
         // names what stands of that system after it.
         let bytes = call.core.stage_blob(&came.raw)?;
         let stands: Vec<ClaimId> = own_claims.into_iter().filter(|claim| !replaced.contains(claim)).chain(written.stated).collect();
-        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, summary: said.summary.clone(), description: said.description.clone(), kept: Some((bytes, came.raw.len() as u64)), claims: stands };
+        let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, summary: said.summary.clone(), description: said.description.clone(), kept: Some((bytes, came.raw.len() as u64)), claims: stands, seen_as: came.seen_as.clone() };
         let at = if settles.is_some() { text_key(id, system) } else { waiting_key(id, system) };
         batch = put_text_row(call, at, id, existing.as_ref().map_or(place, |event| event.place), &kept, batch.and(written.batch))?;
         if settles.is_some() && waits.is_some() {
@@ -372,9 +411,12 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
         }
         output.proposed += u32::from(settles.is_none());
     }
-    if whole_view {
-        // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent".
-        for event in load_all_with(call, &mut claims) {
+    {
+        // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent"; and so is
+        // the event of a resource that a listing from a cursor says is gone (old `ingest/admission.rs`, a provider's
+        // tombstone: the system no longer holds it; it is no cancel said by the organiser).
+        let swept = if whole_view { load_all_with(call, &mut claims) } else { listed.gone.iter().filter_map(|id| load(call, *id, &mut claims)).collect() };
+        for event in swept {
             // Only an event whose row sits AT the call's place (the pulled account's own) is this view's to end: an
             // event of a place inside it is another account's there, also under the same system's name.
             if event.place != place || carried.contains(&event.id) {
@@ -415,8 +457,9 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
                 let written = write_event_from(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Settled, std::slice::from_ref(account))?;
                 let stands: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone()).into_iter().filter(|claim| !replaced.contains(claim)).chain(written.stated).collect();
                 let row = match own {
-                    Some(own) => SourceTextRow { kept: staged_again(call, &text_key(event.id, system), own.kept)?, claims: stands, ..own },
-                    None => SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: stands },
+                    // The system no longer holds the resource: the row forgets it, so the event seen again is fetched.
+                    Some(own) => SourceTextRow { kept: staged_again(call, &text_key(event.id, system), own.kept)?, claims: stands, seen_as: None, ..own },
+                    None => SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: stands, seen_as: None },
                 };
                 batch = put_text_row(call, text_key(event.id, system), event.id, event.place, &row, batch.and(written.batch))?;
                 if waits.is_some() {
@@ -432,7 +475,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
                 continue;
             }
             // The absence is this system's waiting revision now: no text, and the claims it stated.
-            let absence = SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: written.stated };
+            let absence = SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: written.stated, seen_as: None };
             batch = put_text_row(call, waiting_key(event.id, system), event.id, event.place, &absence, batch)?;
             output.cancelled += u32::from(ended);
             output.proposed += 1;
@@ -561,7 +604,8 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
                 None => SourceTextRow { summary: String::new(), description: String::new(), kept: None, ..row.clone() },
             }
         };
-        let admitted = SourceTextRow { claims: stands, ..admitted };
+        // An accepted absence forgets the resource the system no longer holds: the event seen again is fetched.
+        let admitted = SourceTextRow { claims: stands, seen_as: admitted.seen_as.filter(|_| text_waits), ..admitted };
         let (label, document, span) = if revision_waits { (row.summary.clone(), Some(row.description.clone()), (row.start_utc, row.end_utc)) } else { (event.body.label.clone(), None, event.span()) };
         let new = NewEntity { origin: event_id(&event.place, event.uid()).0, place: event.place, label, fields: fields_of(event.uid(), event.revision().saturating_add(1), span), level: level::PRIVATE, document, source: Source::Imported, written_from: Vec::new() };
         batch = batch.and(memory.put_entity(call.view, call.kind(&kinds::EVENT), &writer, new)?.1);

@@ -250,7 +250,9 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
         // the passport is settled at its birth, else its revision that waits, whose approval admits both.
         let kept = Some((call.core.stage_blob(&came.raw)?, came.raw.len() as u64));
         let stands = own.into_iter().filter(|claim| !replaced.contains(claim)).chain([claim]).collect();
-        let text = SourceTextRow { system: to.system.clone(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept, claims: stands };
+        // The resource and the revision the look-up named: a later listing that names them again fetches nothing.
+        let seen_as = held.found.as_ref().map(|found| (found.resource.clone(), found.revision.clone()));
+        let text = SourceTextRow { system: to.system.clone(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept, claims: stands, seen_as };
         let at = if admitted { text_key(event.id, &to.system) } else { waiting_key(event.id, &to.system) };
         batch = put_text_row(call, at, event.id, event.place, &text, batch)?;
         if admitted && !waited.is_empty() {

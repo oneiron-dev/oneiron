@@ -6,6 +6,11 @@
 //! resource. It speaks no HTTP: what the far calendar holds is a row of its own that a test sets. A connector
 //! pack declares its own requests and its login; this stand-in has neither.
 //!
+//! A collection under `/sync/` keeps sync tokens, as the old CalDAV wire read them (old `calendar_host/caldav.rs`,
+//! the `sync-collection` report): its listing names a token; asked with a token it lists what changed since and
+//! what is gone, and a token it does not know (here: one older than its last two states) ends `Changed`. Any other
+//! collection is listed whole, with no token.
+//!
 //! A put and a look-up answer as the old CalDAV wire read them (old `crates/oneiron-server/src/calendar_host/
 //! caldav.rs`, `put_vevent` and `receipt`): a put that names no resource is sent with "only if none is there" to a
 //! name the wire makes from the UID, and ends `Changed` (a 412) when the collection holds the UID already; a put
@@ -30,6 +35,10 @@ const PUT: Name = Name::new("caldavstandin.put");
 const LOOK_UP: Name = Name::new("caldavstandin.look_up");
 /// How many puts the far calendar took: one row, a count.
 pub const PUTS: Name = Name::new("caldavstandin.puts");
+/// What the far calendar held after each set: the state a sync token names.
+const HISTORY: Name = Name::new("caldavstandin.history");
+/// Collections under this path keep sync tokens.
+pub const SYNC: &str = "/sync/";
 const FETCH: Name = Name::new("caldavstandin.fetch");
 const ROWS: Name = Name::new("caldavstandin.rows");
 const UNREADABLE: Name = Name::new("caldavstandin.unreadable");
@@ -48,14 +57,14 @@ pub struct Far {
 
 impl Far {
     fn holds(&self, calendar: &str) -> bool {
-        calendar == CALENDAR || self.resources.iter().any(|(href, _, _)| href.starts_with(calendar))
+        calendar == CALENDAR || calendar.starts_with(SYNC) || self.resources.iter().any(|(href, _, _)| href.starts_with(calendar))
     }
 }
 
 pub fn filler() -> (Declaration, Filler) {
     let mut d = Declaration::new(FILLER, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(FAR, FAR, Shape::Table), KindDecl::new(PUTS, PUTS, Shape::Table)];
+    d.kinds = vec![KindDecl::new(FAR, FAR, Shape::Table), KindDecl::new(PUTS, PUTS, Shape::Table), KindDecl::new(HISTORY, HISTORY, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(SET, FORM_FAR, FORM_FAR, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
@@ -75,6 +84,10 @@ pub struct Filler(Declaration);
 
 fn far_key() -> RowKey {
     RowKey::new(FAR, b"far".to_vec())
+}
+
+fn history_key() -> RowKey {
+    RowKey::new(HISTORY, b"history".to_vec())
 }
 
 fn puts_key() -> RowKey {
@@ -97,7 +110,9 @@ impl CompiledBody for Filler {
         let answer = |output: Vec<u8>| Ok(Answer { output, ..Answer::default() });
         if name == &SET {
             let far: Far = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-            return Ok(Answer { output: request, batch: Batch::new().put(Draft::of(far_key(), FAR, cx.place, &far)), ..Answer::default() });
+            let mut history: Vec<Vec<(String, String)>> = view.get(&history_key()).and_then(|row| row.read()).unwrap_or_default();
+            history.push(far.resources.iter().map(|(href, etag, _)| (href.clone(), etag.clone())).collect());
+            return Ok(Answer { output: request, batch: Batch::new().put(Draft::of(far_key(), FAR, cx.place, &far)).put(Draft::of(history_key(), HISTORY, cx.place, &history)), ..Answer::default() });
         }
         let far = view.get(&far_key()).and_then(|row| row.read::<Far>()).unwrap_or_default();
         if name == &LIST {
@@ -109,8 +124,25 @@ impl CompiledBody for Filler {
             } else if far.login_refused {
                 WireListing { end: WireEnd::LoginRefused, whole_view: false, resources: Vec::new(), gone: Vec::new(), cursor: None }
             } else {
-                let resources = far.resources.iter().filter(|(href, _, _)| href.starts_with(&asked.calendar)).map(|(href, etag, _)| WireListed { resource: href.clone(), revision: etag.clone() }).collect();
-                WireListing { end: WireEnd::Done, whole_view: asked.cursor.is_none(), resources, gone: Vec::new(), cursor: Some("sync-token-0001".into()) }
+                let held: Vec<(String, String)> = far.resources.iter().filter(|(href, _, _)| href.starts_with(&asked.calendar)).map(|(href, etag, _)| (href.clone(), etag.clone())).collect();
+                let all = |held: &[(String, String)]| held.iter().map(|(href, etag)| WireListed { resource: href.clone(), revision: etag.clone() }).collect();
+                let history: Vec<Vec<(String, String)>> = view.get(&history_key()).and_then(|row| row.read()).unwrap_or_default();
+                let token = format!("sync-token-{}", history.len());
+                match (asked.calendar.starts_with(SYNC), &asked.cursor) {
+                    // A collection with no sync tokens is listed whole, and names no token.
+                    (false, _) => WireListing { end: WireEnd::Done, whole_view: true, resources: all(&held), gone: Vec::new(), cursor: None },
+                    (true, None) => WireListing { end: WireEnd::Done, whole_view: true, resources: all(&held), gone: Vec::new(), cursor: Some(token) },
+                    // A token names the state after one set; the service keeps the last two and knows no older one.
+                    (true, Some(cursor)) => match cursor.strip_prefix("sync-token-").and_then(|number| number.parse::<usize>().ok()).filter(|number| history.len().saturating_sub(*number) <= 2).and_then(|number| history.get(number.wrapping_sub(1))) {
+                        // A token the service does not know.
+                        None => WireListing { end: WireEnd::Changed, whole_view: false, resources: Vec::new(), gone: Vec::new(), cursor: None },
+                        Some(before) => {
+                            let changed: Vec<(String, String)> = held.iter().filter(|resource| !before.contains(resource)).cloned().collect();
+                            let gone = before.iter().filter(|(href, _)| href.starts_with(&asked.calendar) && !held.iter().any(|(still, _)| still == href)).map(|(href, _)| href.clone()).collect();
+                            WireListing { end: WireEnd::Done, whole_view: false, resources: all(&changed), gone, cursor: Some(token) }
+                        }
+                    },
+                }
             };
             return answer(postcard::to_allocvec(&listing).expect("plain data"));
         }

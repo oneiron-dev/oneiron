@@ -408,14 +408,13 @@ fn a_pull_that_a_refused_login_pauses_ends_in_a_declared_receipt_word_also_as_th
 /// state and its armed pull stay as they are.
 #[test]
 fn an_attach_of_a_live_account_as_it_is_attached_writes_nothing_and_keeps_its_cursor() {
-    let (mut vault, account) = opened_with_an_account();
-    far_holds(&mut vault, false, &[KEPT]);
+    let (mut vault, account) = opened_with_a_synced_account();
+    synced_holds(&mut vault, &[(KEPT, "a")]);
     pull(&mut vault, account);
     let row = |vault: &mut proofs_host::Vault| stored(vault).into_iter().find(|(key, _)| key.table == kinds::ACCOUNT).map(|(_, row)| (row.version(), row.read_in_form::<pack_calendar::forms::AccountRow>().expect("the account's row").cursor)).expect("the account's row is stored");
     let before = row(&mut vault);
     assert!(before.1.is_some(), "the pull kept the listing's cursor");
-    let same = AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: None };
-    let again: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &same);
+    let again: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &synced_account());
     assert!(again.attached && again.account == account);
     assert_eq!(row(&mut vault), before, "the same attach wrote no row");
 }
@@ -449,10 +448,10 @@ fn an_event_found_in_talk_with_no_uid_is_named_by_its_evidence_and_found_again_i
 /// and moves no cursor).
 #[test]
 fn a_pull_imports_only_what_its_listing_named_and_keeps_the_cursor_only_when_every_listed_resource_came() {
-    let (mut vault, account) = opened_with_an_account();
+    let (mut vault, account) = opened_with_a_synced_account();
     let cursor = |vault: &mut proofs_host::Vault| stored(vault).into_iter().find(|(key, _)| key.table == kinds::ACCOUNT).and_then(|(_, row)| row.read_in_form::<pack_calendar::forms::AccountRow>().ok()).expect("the account's row").cursor;
-    let listed = ("/calendars/team-0001/kept.ics".to_owned(), "\"etag-1\"".to_owned(), resource(KEPT, "the event the listing names", "20260312T090000Z", "20260312T100000Z"));
-    let short = ("/calendars/team-0001/lost.ics".to_owned(), "\"etag-1\"".to_owned(), Vec::new());
+    let listed = ("/sync/team-0001/kept.ics".to_owned(), "\"etag-1\"".to_owned(), resource(KEPT, "the event the listing names", "20260312T090000Z", "20260312T100000Z"));
+    let short = ("/sync/team-0001/lost.ics".to_owned(), "\"etag-1\"".to_owned(), Vec::new());
     let unlisted = (format!("{}other.ics", crate::wire_filler::UNLISTED), "\"etag-1\"".to_owned(), resource(LOST, "an event nobody listed", "20260313T090000Z", "20260313T100000Z"));
     let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources: vec![listed.clone(), short, unlisted.clone()] });
     let came_short = pull(&mut vault, account);
@@ -461,7 +460,7 @@ fn a_pull_imports_only_what_its_listing_named_and_keeps_the_cursor_only_when_eve
     assert_eq!(cursor(&mut vault), None, "a fetch that came short moves no cursor");
     let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources: vec![listed, unlisted] });
     pull(&mut vault, account);
-    assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-0001"), "every listed resource came: the cursor is kept");
+    assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-2"), "every listed resource came: the cursor is kept");
     assert_eq!(stored_events(&mut vault), 1);
 }
 

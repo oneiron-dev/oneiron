@@ -166,3 +166,68 @@ fn the_kept_text_of_an_imported_event_carries_the_calendars_opening_lines_and_th
     vault.reopen();
     assert!(large.iter().any(|tables| tables.contains("calendar.source_text")), "the kept text holds the opening lines, the zone and the event, exact: {large:?}");
 }
+
+/// The second reading's line 25: a pull goes on from the cursor the last whole batch left. From it the service
+/// lists what changed and what is gone: only a changed resource is fetched, and the event of a resource that is
+/// gone is ended on the basis "absent" (a tombstone is no cancel said by the organiser). A cursor the service no
+/// longer knows is dropped and nothing is read as changed or gone; the next pull lists the calendar whole, fetches
+/// only a resource whose revision the vault does not hold (the ETags are honoured), and the event seen again is live.
+#[test]
+fn a_pull_goes_on_from_its_stored_cursor_fetches_only_what_changed_ends_what_is_gone_and_lists_whole_again_when_the_service_no_longer_knows_the_cursor() {
+    use pack_calendar::forms::StatusBasis;
+    let (mut vault, account) = opened_with_a_synced_account();
+    admit(&mut vault, account);
+    let cursor = |vault: &mut Vault| stored(vault).into_iter().find(|(key, _)| key.table == pack_calendar::kinds::ACCOUNT).and_then(|(_, row)| row.read_in_form::<pack_calendar::forms::AccountRow>().ok()).expect("the account's row").cursor;
+    synced_holds(&mut vault, &[(KEPT, "a"), (LOST, "a")]);
+    let first = pull(&mut vault, account);
+    assert_eq!((first.listed, first.fetched, first.import.landed), (2, 2, 2), "{first:?}");
+    assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-1"));
+    // Nothing changed since the cursor: nothing is listed, fetched or written.
+    let idle = pull(&mut vault, account);
+    assert_eq!((idle.listed, idle.fetched, idle.import.clone()), (0, 0, Default::default()), "{idle:?}");
+    // One resource changes and the other is removed: the listing from the cursor names the one and says the other gone.
+    synced_holds(&mut vault, &[(KEPT, "b")]);
+    let delta = pull(&mut vault, account);
+    assert_eq!((delta.listed, delta.fetched, delta.import.updated, delta.import.cancelled, delta.import.unchanged), (1, 1, 1, 1, 0), "{delta:?}");
+    let gone = read(&mut vault, event_of(LOST));
+    assert_eq!((gone.status, gone.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedAbsence)), "a tombstone ends the event by absence: {gone:?}");
+    assert_eq!(read(&mut vault, event_of(KEPT)).summary, "event kept-0001@example.com as of b");
+    assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-2"));
+    // The service forgets the token (three states later; the lost event is back in the last): the cursor is dropped
+    // and nothing is read as changed or gone.
+    for _ in 0..2 {
+        synced_holds(&mut vault, &[(KEPT, "b")]);
+    }
+    synced_holds(&mut vault, &[(KEPT, "b"), (LOST, "a")]);
+    let unknown = pull(&mut vault, account);
+    assert_eq!((unknown.listed, unknown.fetched, unknown.import.clone()), (0, 0, Default::default()), "{unknown:?}");
+    assert_eq!(cursor(&mut vault), None, "a cursor the service no longer knows is dropped");
+    assert_eq!(read(&mut vault, event_of(LOST)).status, StatusSaid::Cancelled);
+    // The next pull lists the calendar whole: the resource at the revision the vault holds is not fetched again,
+    // and the event seen again is fetched and is live.
+    let whole = pull(&mut vault, account);
+    assert_eq!((whole.listed, whole.fetched, whole.import.unchanged, whole.import.updated, whole.import.cancelled), (2, 1, 1, 1, 0), "{whole:?}");
+    assert_eq!(read(&mut vault, event_of(LOST)).status, StatusSaid::Confirmed);
+    assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-5"));
+}
+
+/// Line 25's twin, found in the mend: a listing from a cursor names a resource that changed; an event the vault
+/// holds under that resource which its new text no longer carries (a detached occurrence taken out of its series'
+/// resource) is ended by absence, as a whole view would end it. The series itself is carried and stays.
+#[test]
+fn an_event_that_a_changed_resource_no_longer_carries_is_ended_also_when_the_listing_comes_from_a_cursor() {
+    let (mut vault, account) = opened_with_a_synced_account();
+    admit(&mut vault, account);
+    let series = "BEGIN:VEVENT\r\nUID:series-0002@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260302T090000Z\r\nDTEND:20260302T093000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:the stand-up\r\nEND:VEVENT\r\n";
+    let moved = "BEGIN:VEVENT\r\nUID:series-0002@example.com\r\nRECURRENCE-ID:20260309T090000Z\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260310T140000Z\r\nDTEND:20260310T143000Z\r\nSUMMARY:the stand-up, moved\r\nEND:VEVENT\r\n";
+    let holds = |vault: &mut Vault, etag: &str, events: &str| {
+        let text = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//caldav//EN\r\n{events}END:VCALENDAR\r\n").into_bytes();
+        let _: Far = owner(vault, SET, &Far { login_refused: false, resources: vec![("/sync/team-0001/series.ics".to_owned(), etag.to_owned(), text)] });
+    };
+    holds(&mut vault, "\"etag-1\"", &format!("{series}{moved}"));
+    let first = pull(&mut vault, account);
+    assert_eq!((first.import.landed, stored_events(&mut vault)), (2, 2), "the series and its moved occurrence: {first:?}");
+    holds(&mut vault, "\"etag-2\"", series);
+    let delta = pull(&mut vault, account);
+    assert_eq!((delta.listed, delta.fetched, delta.import.unchanged, delta.import.cancelled), (1, 1, 1, 1), "the series is as it was, its occurrence is ended: {delta:?}");
+}

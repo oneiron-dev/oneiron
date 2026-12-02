@@ -9,7 +9,7 @@
 //! Not carried here: the HTTP fetch (a connector's), the server's loops (the armed job), the cursor table (a field
 //! of the account's row).
 
-use super::import::{import_events, parsed};
+use super::import::{Listed, import_listed, parsed, resources_held};
 use super::{Call, args, done, refuse};
 use crate::forms::{AccountArgs, AccountRef, AccountRow, AccountSeen, PullOutput, WireEnd, WireFetch, WireFetched, WireList, WireListing};
 use crate::{PACK, keys, kinds, ports, purposes, verbs, words};
@@ -185,10 +185,18 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
         return Err(refuse(words::ACCOUNT_ELSEWHERE, "the account sits at another place inside this one: pull it at its own place"));
     }
     let again = core_pack_api::rows::scope::Moment(call.cx.at.0 + next_pull_secs(call, id) * 1000);
-    let listing: WireListing = match asked(call, &row.connector, ports::LIST, &WireList { account: id, calendar: row.calendar.clone(), cursor: None })? {
+    // The listing goes on from the cursor the last whole batch left (a sync token): the service then lists what
+    // changed since and what is gone. With no cursor it lists the calendar whole.
+    let from_cursor = row.cursor.is_some();
+    let listing: WireListing = match asked(call, &row.connector, ports::LIST, &WireList { account: id, calendar: row.calendar.clone(), cursor: row.cursor.clone() })? {
         Ok(listing) => listing,
         Err(waits) => return Ok(waits),
     };
+    // The service no longer knows the cursor (old wire: a sync token it refuses): the cursor is dropped, nothing
+    // is read as changed or gone, and the next pull lists the calendar whole.
+    if from_cursor && matches!(listing.end, WireEnd::NotThere | WireEnd::Changed) {
+        row.cursor = None;
+    }
     let ended = |row: &mut AccountRow, end: WireEnd| -> Option<Name> {
         match end {
             WireEnd::Done => None,
@@ -214,7 +222,18 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
         return stopped(&row, 0);
     }
     let listed = u32::try_from(listing.resources.len()).unwrap_or(u32::MAX);
-    let resources: Vec<String> = listing.resources.iter().map(|resource| resource.resource.clone()).collect();
+    // A resource the listing names at the revision the vault holds its text at (an ETag) is not fetched again: its
+    // events are carried, unchanged. One on which a revision or an absence of this system waits is fetched anyway.
+    let held = resources_held(call, &row.system);
+    let unchanged = |listed: &&crate::forms::WireListed| held.get(&listed.resource).is_some_and(|(revision, _, settled)| *settled && revision == &listed.revision);
+    // Gone: what the vault holds under a resource the listing says is gone, and under a resource that is fetched
+    // again (an event its new text no longer carries; the import passes over the ones it does carry).
+    let fetched_again = listing.resources.iter().filter(|listed| !unchanged(listed)).map(|listed| &listed.resource);
+    let said = Listed {
+        unchanged: listing.resources.iter().filter(unchanged).filter_map(|listed| held.get(&listed.resource)).flat_map(|(_, events, _)| events.iter().copied()).collect(),
+        gone: listing.gone.iter().chain(fetched_again).filter_map(|resource| held.get(resource)).flat_map(|(_, events, _)| events.iter().copied()).collect(),
+    };
+    let resources: Vec<String> = listing.resources.iter().filter(|listed| !unchanged(listed)).map(|resource| resource.resource.clone()).collect();
     let fetched: WireFetched = if resources.is_empty() {
         WireFetched { end: WireEnd::Done, resources: Vec::new() }
     } else {
@@ -235,7 +254,7 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     let mut events = Vec::new();
     for resource in &came {
         match parsed(&resource.text) {
-            Ok(of_resource) => events.extend(of_resource),
+            Ok(of_resource) => events.extend(of_resource.into_iter().map(|came| super::import::Came { seen_as: Some((resource.resource.clone(), resource.revision.clone())), ..came })),
             Err(refusal) => {
                 row.paused_by = Some(refusal.word);
                 return stopped(&row, listed);
@@ -249,7 +268,7 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     // with it the account's events land settled; without it each waits for the review. The value stays on the
     // machine it was set on: an account pulled on another machine waits there until the Owner sets it there.
     let admitted = call.core.setting_at_row(&keys::IMPORT_SETTLES, &kinds::ACCOUNT, &key, None).ok().and_then(|value| value.as_bool()).unwrap_or(false);
-    let (import, batch) = match import_events(call, &row.system, &events, whole, admitted.then_some(&key)) {
+    let (import, batch) = match import_listed(call, &row.system, &events, whole, admitted.then_some(&key), &said) {
         Ok(landed) => landed,
         Err(refusal) => {
             row.paused_by = Some(refusal.word);
