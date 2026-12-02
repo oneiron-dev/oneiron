@@ -16,6 +16,9 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # The URL reader the old seal fetcher used (`crates/oneiron-seal/Cargo.toml`: url 2), for the listed origins.
 url = "2"
+# The hash the old binding computed over a signature place (`crates/oneiron-organ-host`: sha2 =0.10.9): PAdES names
+# SHA-256, which is not the core's own hash.
+sha2 = "=0.10.9"
 
 # Only the tests see these: the pack in a real vault through the Gate, on the set-up of `proofs-host`.
 [dev-dependencies]

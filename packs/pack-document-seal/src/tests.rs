@@ -120,3 +120,82 @@ mod pure {
         assert_eq!(after_redirect(&origins, &from, Method::Get, 302, "//127.0.0.1/"), Hop::Refused);
     }
 }
+
+mod binding {
+    use crate::binding::{Binding, Revision, SignAsk, hole};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use proptest::prelude::*;
+    use sha2::{Digest, Sha256};
+
+    const TEST: Purpose = Purpose::new("seal.unit_test");
+
+    /// A place after `frozen`: `before`, then a hole of `digits` zeros, then `after`; its ByteRange as the old
+    /// preparation wrote it.
+    fn place(frozen: &[u8], before: &[u8], digits: usize, after: &[u8]) -> Revision {
+        let mut suffix = before.to_vec();
+        let open = frozen.len() + suffix.len();
+        suffix.push(b'<');
+        suffix.extend(std::iter::repeat_n(b'0', digits));
+        suffix.push(b'>');
+        let close = frozen.len() + suffix.len();
+        suffix.extend_from_slice(after);
+        Revision { suffix, byte_range: [0, open as u64, close as u64, after.len() as u64] }
+    }
+
+    fn operation() -> Id {
+        Id::of(TEST, &[b"one item of one request"])
+    }
+
+    proptest! {
+        #[test]
+        fn the_key_signs_only_the_hash_computed_here_over_the_place_once_for_each_place(frozen in proptest::collection::vec(any::<u8>(), 1..64), before in proptest::collection::vec(any::<u8>(), 0..16), half in 1usize..32, after in proptest::collection::vec(any::<u8>(), 0..16)) {
+            let revisions = vec![place(&frozen, &before, half * 2, &after), place(&frozen, &before, half * 4, &after)];
+            let mut binding = Binding::new(operation(), &frozen, &revisions).expect("holes of zeros after the frozen bytes");
+            let ask = SignAsk { operation: operation(), revision: 0, byte_range: revisions[0].byte_range };
+            let expected: [u8; 32] = Sha256::new().chain_update(&frozen).chain_update(&before).chain_update(&after).finalize().into();
+            prop_assert_eq!(binding.admit_sign_ask(&ask).expect("the first ask"), expected);
+            prop_assert!(binding.admit_sign_ask(&ask).is_err(), "once for each place");
+            // The second rung of the ladder is a place of its own (FIX 6270).
+            let second = SignAsk { revision: 1, byte_range: revisions[1].byte_range, ..ask.clone() };
+            prop_assert!(binding.admit_sign_ask(&second).is_ok());
+        }
+
+        #[test]
+        fn an_ask_for_another_range_another_operation_or_no_place_of_this_call_is_refused(shift in 1u64..8, which in 0usize..4) {
+            let frozen = b"%PDF-1.7 frozen".to_vec();
+            let revisions = vec![place(&frozen, b"\n1 0 obj /Contents ", 8, b" endobj")];
+            let mut binding = Binding::new(operation(), &frozen, &revisions).unwrap();
+            let good = SignAsk { operation: operation(), revision: 0, byte_range: revisions[0].byte_range };
+            let mut bad = good.clone();
+            match which {
+                0 => bad.byte_range[1] -= shift,
+                1 => bad.byte_range[3] += shift,
+                2 => bad.operation = Id::of(TEST, &[b"another item"]),
+                _ => bad.revision = 1 + shift as u32,
+            }
+            prop_assert!(binding.admit_sign_ask(&bad).is_err());
+            prop_assert!(binding.admit_sign_ask(&good).is_ok(), "a refused ask signs nothing and spends no place");
+        }
+    }
+
+    #[test]
+    fn a_place_is_a_hole_of_an_even_non_zero_count_of_zeros_after_the_frozen_bytes() {
+        let frozen = b"%PDF-1.7 frozen";
+        assert!(hole(frozen.len(), &place(frozen, b"x", 4, b"y")).is_some());
+        assert!(hole(frozen.len(), &place(frozen, b"x", 3, b"y")).is_none(), "an odd count of hex digits");
+        assert!(hole(frozen.len(), &place(frozen, b"x", 0, b"y")).is_none(), "no digit");
+        let mut not_zeros = place(frozen, b"x", 4, b"y");
+        not_zeros.suffix[2] = b'1';
+        assert!(hole(frozen.len(), &not_zeros).is_none(), "a hole that holds anything but zeros");
+        let mut inside_frozen = place(frozen, b"", 4, b"y");
+        inside_frozen.byte_range[1] -= 1;
+        assert!(hole(frozen.len(), &inside_frozen).is_none(), "a hole that starts inside the frozen bytes");
+        let mut short = place(frozen, b"x", 4, b"y");
+        short.byte_range[3] -= 1;
+        assert!(hole(frozen.len(), &short).is_none(), "a range that does not run to the end");
+        let mut not_from_start = place(frozen, b"x", 4, b"y");
+        not_from_start.byte_range[0] = 1;
+        assert!(hole(frozen.len(), &not_from_start).is_none());
+        assert!(Binding::new(Id::of(TEST, &[b"x"]), frozen, &[]).is_err(), "no place at all");
+    }
+}

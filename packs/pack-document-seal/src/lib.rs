@@ -3,6 +3,7 @@
 //! constant here.
 // CHOICE[SEAL-1]: a pack with no registry row, behind one port: `esign` names it by its Setting `esign.sealer`.
 
+pub mod binding;
 pub mod body;
 pub mod declaration;
 pub mod forms;
