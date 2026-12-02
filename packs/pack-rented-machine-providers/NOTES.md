@@ -1,7 +1,7 @@
 # pack-rented-machine-providers: notes of the GCE pack, `rented.gce` (the first build and its two mend runs)
 
-The three numbers, on the builders' machine, after the second mend run: lines of Rust 1,417 (tests apart; tests
-1,069); `cargo check -p pack-rented-machine-providers` after a one-line edit 0.24 s; its tests: 33 tests (15 pure,
+The three numbers, on the builders' machine, after the second mend run: lines of Rust 1,462 (tests apart; tests
+1,086); `cargo check -p pack-rented-machine-providers` after a one-line edit 0.24 s; its tests: 33 tests (15 pure,
 18 through the Gate), 1.0 s by `tools/test_change.py`.
 
 ## The second mend run, in short (the lead's lines of 3 Dec on the second reading)
