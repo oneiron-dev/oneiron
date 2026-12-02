@@ -11,7 +11,7 @@
 
 pub mod anchor_text;
 pub mod block_pairing;
-mod body;
+pub(crate) mod body;
 mod declaration;
 #[cfg(test)]
 mod tests;
@@ -79,6 +79,8 @@ pub mod verbs {
     pub const THREAD_REOPEN: Name = Name::new("artifacts.thread.reopen");
     pub const THREAD_ASSIGN: Name = Name::new("artifacts.thread.assign");
     pub const THREAD_CARRY: Name = Name::new("artifacts.thread.carry");
+    /// The briefing of the task a thread was assigned to.
+    pub const THREAD_BRIEF: Name = Name::new("artifacts.thread.brief");
     pub const PUBLISH: Name = Name::new("artifacts.publish");
     pub const REPOINT: Name = Name::new("artifacts.repoint");
     pub const UNPUBLISH: Name = Name::new("artifacts.unpublish");
@@ -123,6 +125,8 @@ pub mod keys {
     pub const PUBLIC_NEEDS_A_PERSON: Name = Name::new("artifacts.public.needs_a_person");
     /// How many places a detached comment is offered.
     pub const CARRY_OFFERS: Name = Name::new("artifacts.carry.offers");
+    /// The most bytes of a thread's briefing.
+    pub const BRIEFING_MAX_BYTES: Name = Name::new("artifacts.briefing.max_bytes");
     /// The most bytes of an export's name.
     pub const EXPORT_NAME_MAX_BYTES: Name = Name::new("artifacts.export.name_max_bytes");
     /// The most bytes of an export's media type.
@@ -191,8 +195,6 @@ pub mod words {
     pub const POINTER_MOVED: Name = Name::new("artifacts.pointer_moved");
     /// The pinned bytes are not on this machine yet.
     pub const BYTES_NOT_HERE: Name = Name::new("artifacts.bytes_not_here");
-    /// A link was offered that matches no pointer's kept digest.
-    pub const LINK_UNKNOWN: Name = Name::new("artifacts.link_unknown");
     /// The tier asked for needs an audience the core does not give yet (a link's holder, anyone).
     pub const TIER_NOT_BUILT: Name = Name::new("artifacts.tier_not_built");
     /// A thread that is not detached was handed a place to pick, or the place picked was not offered.
@@ -200,7 +202,7 @@ pub mod words {
     /// A count or a size the caller chose passed a ceiling in code; the refusal names the ceiling.
     pub const OVER_CEILING: Name = Name::new("artifacts.over_ceiling");
 
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ARTIFACT, NO_SUCH_VERSION, NO_SUCH_THREAD, NO_FILLER, FILLER_UNREADABLE, VERSION_REFUSED, FORM_REFUSED, NOT_PUBLISHED, POINTER_MOVED, BYTES_NOT_HERE, LINK_UNKNOWN, TIER_NOT_BUILT, CARRY_REFUSED, OVER_CEILING];
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ARTIFACT, NO_SUCH_VERSION, NO_SUCH_THREAD, NO_FILLER, FILLER_UNREADABLE, VERSION_REFUSED, FORM_REFUSED, NOT_PUBLISHED, POINTER_MOVED, BYTES_NOT_HERE, TIER_NOT_BUILT, CARRY_REFUSED, OVER_CEILING];
 }
 
 /// The compiled body a host adds beside [`declaration`].

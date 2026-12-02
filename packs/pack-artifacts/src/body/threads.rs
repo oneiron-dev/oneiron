@@ -7,7 +7,8 @@
 use super::{Act, done, refuse, under};
 use crate::forms::*;
 use crate::reattach_rules::{ReattachAsked, check_reattach, offers_listed, take_offers};
-use crate::thread_text::check_comment_text;
+use crate::restored_anchor::{PriorAnchor, RestoreRefused, RestoredAnchor, Standing, ThreadAnchor, anchor_after_restore, restore_carries_threads};
+use crate::thread_text::{BriefingHead, TranscriptRefused, check_comment_text, thread_briefing, thread_transcript};
 use crate::version_numbering::check_named_version;
 use crate::{keys, kinds, port, purposes, receipts, tables, words};
 use core_pack_api::Answer;
@@ -29,6 +30,28 @@ pub struct ThreadRow {
     pub task: Option<Id>,
     pub detached_text: Option<String>,
     pub offers: Vec<Vec<u8>>,
+    /// The address the thread held before each carry, kept at the version it was carried to (one per version): a
+    /// restore of an earlier version finds the exact address it held there.
+    pub priors: Vec<Prior>,
+}
+
+/// The address a thread held at `from_version`, kept when it was carried onto version `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prior {
+    pub at: u64,
+    pub from_version: u64,
+    pub locator: Vec<u8>,
+}
+
+impl ThreadRow {
+    /// The thread stands at `to`, attached at `locator`; the address it leaves is kept as its prior anchor there.
+    pub(crate) fn attached_at(self, to: u64, locator: Vec<u8>, keeps_prior: bool) -> ThreadRow {
+        let mut priors: Vec<Prior> = self.priors.into_iter().filter(|prior| prior.at != to).collect();
+        if keeps_prior && self.locator_version != to {
+            priors.push(Prior { at: to, from_version: self.locator_version, locator: self.locator });
+        }
+        ThreadRow { version: to, anchor: Anchor::Attached, locator, locator_version: to, detached_text: None, offers: Vec::new(), priors, status: self.status, task: self.task }
+    }
 }
 
 /// The body of an `artifacts.comment` row, at `<artifact key>/t/<thread id>/c/<moment, 8 bytes big-endian><comment id>`:
@@ -70,11 +93,42 @@ impl Act<'_> {
         Ok(batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version()))))
     }
 
-    /// Whether the kind's filler records `version` of the artifact as one that stands.
-    fn version_stands(&self, artifact: &RowKey, row: &Row, version: u64) -> Result<(), Refusal> {
+    /// The artifact's versions as the kind's filler answers them, once `version` is one of them that stands.
+    fn version_stands(&self, artifact: &RowKey, row: &Row, version: u64) -> Result<Vec<VersionSeen>, Refusal> {
         let versions: Vec<VersionSeen> = self.ask(row, port::VERSIONS, &ArtifactAsked { artifact: artifact.clone() })?;
         let recorded = versions.iter().any(|seen| seen.number == version && !seen.archived);
-        check_named_version(version, recorded).map_err(|why| refuse(words::NO_SUCH_VERSION, format!("no such version of the artifact stands ({why:?})")))
+        check_named_version(version, recorded).map_err(|why| refuse(words::NO_SUCH_VERSION, format!("no such version of the artifact stands ({why:?})")))?;
+        Ok(versions)
+    }
+
+    /// Where a restore puts the thread: when version `to` holds the bytes of an earlier version the thread stood
+    /// on, the exact address it held there (the newest such version first). None: no restore carries it.
+    fn restored(&self, body: &ThreadRow, versions: &[VersionSeen], to: u64) -> Result<Option<RestoredAnchor<Vec<u8>>>, Refusal> {
+        let Some(new) = versions.iter().find(|seen| seen.number == to) else { return Ok(None) };
+        let standing = if body.anchor == Anchor::Detached { Standing::Detached { pinned_version: body.locator_version } } else { Standing::Attached };
+        let anchor = ThreadAnchor { version: body.locator_version, locator: body.locator.clone(), standing };
+        let prior_at = |at: u64| body.priors.iter().find(|prior| prior.at == at).map(|prior| PriorAnchor { from_version: prior.from_version, locator: prior.locator.clone() });
+        for earlier in versions.iter().rev().filter(|seen| seen.number < to && restore_carries_threads(&seen.hash.0, &new.hash.0)) {
+            let landed = anchor_after_restore(&anchor, earlier.number, prior_at).map_err(|RestoreRefused::PriorStepsCeilingPassed { ceiling }| refuse(words::OVER_CEILING, format!("the thread was carried more than {ceiling} times (the ceiling PRIOR_STEPS_CEILING)")))?;
+            if landed.is_some() {
+                return Ok(landed);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `artifacts.thread.brief`: the briefing of the task a thread was assigned to: one line that names the thread,
+    /// then as much of its comments as fits in `artifacts.briefing.max_bytes`.
+    pub(super) fn brief(&self, named: ThreadNamed) -> Result<Answer, Refusal> {
+        self.artifact(&named.artifact)?;
+        let (body, _) = self.thread(&named.artifact, named.thread)?;
+        let task = body.task.ok_or_else(|| refuse(words::FORM_REFUSED, "the thread is assigned to no task: a briefing is a task's"))?;
+        let comments: Vec<String> = self.view.scan(&tables::COMMENT, &comments_prefix(&named.artifact, named.thread)).into_iter().filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok()).map(|comment| comment.text).collect();
+        let texts: Vec<&str> = comments.iter().map(String::as_str).collect();
+        let transcript = thread_transcript(&texts).map_err(|TranscriptRefused::BytesCeilingPassed { ceiling }| refuse(words::OVER_CEILING, format!("the thread's comments hold more than {ceiling} bytes (the ceiling TRANSCRIPT_BYTES_CEILING)")))?;
+        let (thread, artifact, task) = (named.thread.to_hex(), core_pack_api::base::hex::encode(&named.artifact.key), task.to_hex());
+        let head = BriefingHead { thread: &thread, artifact: &artifact, version: body.version, task: &task };
+        Ok(done(&thread_briefing(&head, &transcript, usize::try_from(self.int(&keys::BRIEFING_MAX_BYTES)).unwrap_or(0)), Batch::new()))
     }
 
     /// `artifacts.threads`: the threads of an artifact and their comments, as stored.
@@ -102,7 +156,7 @@ impl Act<'_> {
             CommentOn::NewThread { version, locator } => {
                 self.version_stands(&asked.artifact, &artifact, version)?;
                 let thread = Id::of(purposes::THREAD, &[&self.cx.act.to_stored()]);
-                let body = ThreadRow { version, anchor: Anchor::Attached, locator, locator_version: version, status: ThreadStatus::Open, task: None, detached_text: None, offers: Vec::new() };
+                let body = ThreadRow { version, anchor: Anchor::Attached, locator, locator_version: version, status: ThreadStatus::Open, task: None, detached_text: None, offers: Vec::new(), priors: Vec::new() };
                 (thread, self.put_thread(&asked.artifact, &artifact, thread, &body, None)?)
             }
             CommentOn::Thread(thread) => {
@@ -156,7 +210,7 @@ impl Act<'_> {
         let artifact = self.artifact(&asked.artifact)?;
         let (mut body, row) = self.thread(&asked.artifact, asked.thread)?;
         // The old order: the version named is checked first, then the pick.
-        self.version_stands(&asked.artifact, &artifact, asked.to)?;
+        let versions = self.version_stands(&asked.artifact, &artifact, asked.to)?;
         let was = body.clone();
         if let Some(pick) = asked.pick {
             // Only a detached thread that kept its words is put back, only at the version it was detached at, and
@@ -165,7 +219,10 @@ impl Act<'_> {
             let words_at_place = body.detached_text.as_deref().filter(|_| body.offers.contains(&pick));
             let judged = ReattachAsked { detached: at_its_version, kept_words: body.detached_text.as_deref(), words_at_place, shown_at_both: true };
             check_reattach(&judged).map_err(|why| refuse(words::CARRY_REFUSED, format!("the thread is not put back at that place ({why:?})")))?;
-            body = ThreadRow { anchor: Anchor::Attached, locator: pick, locator_version: asked.to, detached_text: None, offers: Vec::new(), ..body };
+            body = body.attached_at(asked.to, pick, true);
+        } else if let Some(landed) = self.restored(&body, &versions, asked.to)?.filter(|_| asked.to != body.locator_version) {
+            // A restore carries the thread back by its exact stored address: the kind's filler is not asked.
+            body = body.attached_at(asked.to, landed.locator, landed.keeps_prior);
         } else if asked.to != body.version || body.anchor == Anchor::Detached {
             let listed = offers_listed(Some(self.int(&keys::CARRY_OFFERS)));
             let carried = if asked.to == body.locator_version {
@@ -175,8 +232,11 @@ impl Act<'_> {
                 self.ask(&artifact, port::CARRY, &request)?
             };
             body = match carried {
-                Carried::Kept => ThreadRow { version: asked.to, anchor: Anchor::Attached, locator_version: asked.to, detached_text: None, offers: Vec::new(), ..body },
-                Carried::Moved { locator } => ThreadRow { version: asked.to, anchor: Anchor::Attached, locator, locator_version: asked.to, detached_text: None, offers: Vec::new(), ..body },
+                Carried::Kept => {
+                    let locator = body.locator.clone();
+                    body.attached_at(asked.to, locator, true)
+                }
+                Carried::Moved { locator } => body.attached_at(asked.to, locator, true),
                 Carried::Detached { text, offers } => ThreadRow { version: asked.to, anchor: Anchor::Detached, detached_text: text, offers: take_offers(offers, listed), ..body },
             };
         }

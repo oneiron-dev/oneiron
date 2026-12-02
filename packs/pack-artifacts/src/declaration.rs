@@ -90,6 +90,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::READ, form::READ_ASKED, form::BYTES_READ).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::FILE),
         VerbDecl::read(verbs::UNITS, form::VERSION_ASKED, form::UNITS).calling(port::KIND, port::UNITS),
         VerbDecl::read(verbs::THREADS, form::ARTIFACT_ASKED, form::THREADS),
+        VerbDecl::read(verbs::THREAD_BRIEF, form::THREAD_NAMED, form::BRIEFING),
         work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)),
         work(verbs::EXPORT, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::FILE),
         work(verbs::VERSION_ARCHIVE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_RESTORE)),
@@ -123,6 +124,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::PUBLISH_TIER, Value::Text(TIER_PRIVATE.into()), Value::Text(TIER_PRIVATE.into()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
         // A person's own: how many places a detached comment is offered.
         int(keys::CARRY_OFFERS, crate::reattach_rules::DEFAULT_MAX_OFFERS as usize).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // The old bound of a briefing (the old `CONTEXT_SPEC_MAX_TEXT_BYTES`), at today's number.
+        int(keys::BRIEFING_MAX_BYTES, crate::thread_text::BRIEFING_MAX_BYTES),
         // The old bounds of an export's presentation, at today's numbers.
         int(keys::EXPORT_NAME_MAX_BYTES, crate::serve_check::EXPORT_NAME_MAX_BYTES),
         int(keys::EXPORT_MEDIA_TYPE_MAX_BYTES, crate::serve_check::EXPORT_MEDIA_TYPE_MAX_BYTES),
@@ -131,7 +134,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::SERVE];
+    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::THREAD_BRIEF, verbs::SERVE];
     let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
     vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
 }

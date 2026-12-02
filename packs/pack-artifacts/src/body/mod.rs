@@ -1,9 +1,9 @@
 //! The compiled body: one module per group of verbs. Every verb finds the artifact first, as this act is shown it
 //! and inside the act's place; every row it writes hangs on that row and is written at that row's place.
 
-mod files;
+pub(crate) mod files;
 mod pointers;
-mod threads;
+pub(crate) mod threads;
 
 use crate::{PACK, fills, keys, kinds, port, tables, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -158,6 +158,8 @@ impl CompiledBody for ArtifactsBody {
             act.fill_pin(decode(args, "the port's request")?)
         } else if name == &verbs::THREADS {
             act.threads(decode(args, "the artifact asked")?)
+        } else if name == &verbs::THREAD_BRIEF {
+            act.brief(decode(args, "the thread named")?)
         } else if name == &verbs::COMMENT {
             act.comment(decode(args, "the comment")?)
         } else if name == &verbs::COMMENT_REMOVE {

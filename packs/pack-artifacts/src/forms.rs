@@ -39,6 +39,8 @@ pub mod names {
     pub const ASSIGNED: Name = Name::new("artifacts.form.assigned");
     pub const CARRY_THREAD: Name = Name::new("artifacts.form.carry_thread");
     pub const THREAD_CARRIED: Name = Name::new("artifacts.form.thread_carried");
+    /// The answer of `artifacts.thread.brief`: a `String`.
+    pub const BRIEFING: Name = Name::new("artifacts.form.briefing");
     pub const PUBLISH: Name = Name::new("artifacts.form.publish");
     pub const REPOINT: Name = Name::new("artifacts.form.repoint");
     pub const POINTER_NAMED: Name = Name::new("artifacts.form.pointer_named");

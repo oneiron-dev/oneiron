@@ -35,7 +35,7 @@ fn seen(version: VersionRow, row: &Row) -> VersionSeen {
 }
 
 /// The stretch `from..from + len` of bytes `total` long, cut at the end; a start past the end is refused.
-pub(super) fn stretch(total: u64, from: u64, len: Option<u64>) -> Result<ByteRange, Refusal> {
+pub(crate) fn stretch(total: u64, from: u64, len: Option<u64>) -> Result<ByteRange, Refusal> {
     if from > total {
         return Err(refuse(words::FORM_REFUSED, "the stretch asked for starts past the end of the bytes"));
     }

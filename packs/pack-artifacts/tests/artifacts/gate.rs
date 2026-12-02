@@ -250,3 +250,49 @@ fn a_reader_who_may_not_read_the_artifacts_place_gets_nothing_from_the_list_the_
     assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve_of(&file), home()).bytes, format!("{HERON}\n").into_bytes());
     assert_eq!(word(vault.call_as(&ned.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "a private pointer is served to its owner alone");
 }
+
+/// A restore carries a thread back by its exact stored address, never by a diff: the span shrank at version 2, and
+/// at version 3, which holds version 1's bytes again, the thread stands on the whole line as it did at version 1.
+#[test]
+fn a_restore_of_an_earlier_versions_bytes_puts_a_thread_back_at_the_exact_address_it_held_there() {
+    let mut vault = vault();
+    let original = format!("alpha\n{HERON}\nomega\n");
+    let (file, first) = uploaded(&mut vault, None, &original);
+    uploaded(&mut vault, Some(first.file), "alpha\nthe heron stands\nomega\n");
+    let (_, restored) = uploaded(&mut vault, Some(first.file), &original);
+    assert_eq!((restored.version, restored.hash), (3, first.hash), "version 3 holds version 1's bytes");
+    let at_1 = locator_of(&mut vault, &file, 1, HERON);
+    let commented: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at_1.clone() }, text: "the whole line".into() }, home());
+    let carry = |to| CarryThread { artifact: file.clone(), thread: commented.thread, to, pick: None };
+    let shrunk: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &carry(2), home());
+    assert_eq!((shrunk.anchor, shrunk.moved), (Anchor::Attached, true), "a partial delete shrinks the span");
+    let at_2 = threads(&mut vault, &file)[0].locator.clone();
+    assert_eq!(at_2, locator_of(&mut vault, &file, 2, "the heron stands"));
+    let back: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &carry(3), home());
+    assert_eq!((back.anchor, back.version, back.moved), (Anchor::Attached, 3, true));
+    assert_eq!(threads(&mut vault, &file)[0].locator, at_1, "the address it held at version 1, not the shrunk span carried by a diff");
+}
+
+/// The briefing of a task made for a thread: one line that names the thread, then its comments in order, cut at
+/// the Setting `artifacts.briefing.max_bytes`; a thread with no task has none.
+#[test]
+fn a_threads_briefing_names_the_thread_and_carries_its_comments_in_order_within_the_bound() {
+    let mut vault = vault();
+    let (file, _) = uploaded(&mut vault, None, &format!("{HERON}\n"));
+    let at = locator_of(&mut vault, &file, 1, HERON);
+    let first: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at }, text: "first: is it a heron?".into() }, home());
+    let named = ThreadNamed { artifact: file.clone(), thread: first.thread };
+    assert_eq!(word(vault.owner_answer(verbs::THREAD_BRIEF, &named, home())), words::FORM_REFUSED, "no task, no briefing");
+    let _: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::Thread(first.thread), text: "second: an egret, I think".into() }, home());
+    let task = Id::of(TEST, &[b"a task the caller made"]);
+    let _: Assigned = vault.owner(verbs::THREAD_ASSIGN, &Assign { artifact: file.clone(), thread: first.thread, task: Some(task) }, home());
+    let briefing: String = vault.owner(verbs::THREAD_BRIEF, &named, home());
+    let (head, comments) = briefing.split_once('\n').expect("a head line, then the thread");
+    assert!(head.contains(&first.thread.to_hex()) && head.contains(&task.to_hex()) && head.contains("@1 "), "{head}");
+    assert_eq!(comments, "first: is it a heron?\nsecond: an egret, I think");
+    proofs_host::done(vault.set(None, keys::BRIEFING_MAX_BYTES, Value::Int(head.len() as i64 + 1 + 5)), &Name::new("setting.set"));
+    let cut: String = vault.owner(verbs::THREAD_BRIEF, &named, home());
+    assert_eq!(cut, format!("{head}\nfirst"), "the briefing is cut at the bound");
+    let _: Commented = vault.owner(verbs::COMMENT_REMOVE, &Commented { artifact: file.clone(), thread: first.thread, comment: first.comment }, home());
+    assert_eq!(threads(&mut vault, &file)[0].comments.iter().map(|comment| comment.text.as_str()).collect::<Vec<_>>(), ["second: an egret, I think"], "a removed comment is gone");
+}
