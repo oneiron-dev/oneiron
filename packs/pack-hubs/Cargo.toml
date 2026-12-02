@@ -23,3 +23,11 @@ url = "2"
 sha2 = "0.10"
 flate2 = "1"
 zip = { version = "0.6.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+pack-agent-definitions = { path = "../pack-agent-definitions" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
