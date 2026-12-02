@@ -2,6 +2,7 @@
 //! stands can prove (the brief's section 6), named as the sentence; a stand-in for `skills` reads the skill files.
 
 mod gate;
+mod skill_words;
 mod skills_stand_in;
 
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueEntry, CatalogueListing};

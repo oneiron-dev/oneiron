@@ -6,8 +6,8 @@ description: Works out how long the cash lasts from the lines the Owner shows an
 
 Use this when the Owner asks how long the money lasts, or what to cut.
 
-A runway is advice. The money itself moves on lines, and a cap on a line is the line's own Setting, `line.cap`,
-set by the Owner.
+A runway is advice. The money itself moves on lines, and a cap on a line is the line's own risky Setting
+`line.cap`, set by the Owner.
 
 1. Read the lines you are shown with `line.read`: what is held, what is spent, at which pace.
 2. Ask the Owner for what no line shows: cash in hand, income expected, and when.
