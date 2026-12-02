@@ -324,3 +324,21 @@ fn a_step_the_driver_answered_with_a_failure_stays_unknown_and_is_never_sent_aga
     let sent = vault.service.seen().iter().filter(|seen| seen.method == "POST").count();
     assert_eq!((sent, vault.acts_seen()), (2, 0), "each act left once, and none was made or sent again");
 }
+
+/// The old rule of the held act: what was admitted is the exact act on the seat as it stood. A press that was
+/// admitted and has not left does not leave once a person took the guest, and nothing of the screen is kept.
+#[test]
+fn a_press_that_has_not_left_does_not_leave_once_a_person_took_the_guest_and_no_picture_is_kept() {
+    let mut vault = Vault::installed();
+    let mia = vault.let_in("Mia", Some(home())).key;
+    let seat = vault.open_seat(None).seat;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    vault.ticks(6);
+    assert_eq!(vault.presses_seen(), 0, "the press did not reach the driver");
+    seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_RELEASE, &ReleaseArgs { seat, signed_in: None }, home()), &verbs::TAKEOVER_RELEASE);
+    vault.ticks(4);
+    let steps = vault.steps(None, seat);
+    assert_eq!((vault.presses_seen(), steps.len(), steps[0].picture), (0, 1, None), "it is not made after the release either, and its step keeps no picture: {steps:?}");
+    assert!(vault.large_bytes_holding(PICTURE).is_empty());
+}
