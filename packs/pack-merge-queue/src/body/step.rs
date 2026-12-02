@@ -428,7 +428,9 @@ fn ask(act: &Act, batch: &BatchRow, missing: &[OwedCheck], green: Option<Id>) ->
     let mut rows = Batch::new();
     for owed in missing.iter().take(at_once) {
         match check(act, batch, owed, green)? {
-            Ok((row, log, outputs)) => rows = rows.and(put_with_log(act, &row, &log)?).and(put_outputs(act, &row, &outputs)?),
+            // Only a check that decided leaves named outputs: one that could not run or gave no verdict writes
+            // over nothing an earlier check of the tree observed.
+            Ok((row, log, outputs)) => rows = rows.and(put_with_log(act, &row, &log)?).and(put_outputs(act, &row, if matches!(row.outcome, CheckOutcome::Pass | CheckOutcome::Fail) { &outputs } else { &[] })?),
             Err(held) => return Ok(StepEnd::WaitsOn(held, rows)),
         }
     }
@@ -463,12 +465,15 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
             match act.core.call_port(&PortCall::new(port::CHECK, port::RUN).filled_by(pack), &encode(&request), None) {
                 PortAnswer::Answered(bytes) => match read::<CheckAnswer>(&bytes, "the filler's answer") {
                     // A verdict is bound to its tree and inputs, and its reasons and named outputs to their ceilings.
-                    Ok(answer) if answer.tree == owed.tree && answer.inputs == owed.inputs && answer.person_sees.len() <= PERSON_SEES_CEILING && answer.person_sees.iter().all(|reason| reason.len() <= PERSON_SEES_CEILING) && outputs_within_ceilings(&answer.outputs) => answer,
+                    // A review's count is bound too: no more accepting votes than votes, no more votes than asked for.
+                    Ok(answer) if answer.tree == owed.tree && answer.inputs == owed.inputs && answer.person_sees.len() <= PERSON_SEES_CEILING && answer.person_sees.iter().all(|reason| reason.len() <= PERSON_SEES_CEILING) && outputs_within_ceilings(&answer.outputs) && answer.accepts <= answer.votes && answer.votes <= request.votes => answer,
                     _ => could_not_run,
                 },
                 PortAnswer::Held(held) => return Ok(Err(held)),
-                // The filler's act was applied before and its answer is not at hand: the check gave no verdict.
-                PortAnswer::DoneNotAtHand(_) => CheckAnswer { outcome: CheckOutcome::NoVerdict, ..could_not_run },
+                // The filler's act was applied before and its answer is not at hand: that is no sign that the check
+                // still runs, and no leave to run it again at every step. It could not be read: the check waits for
+                // a person's `queue.recheck`, and the verdict's log says why.
+                PortAnswer::DoneNotAtHand(_) => CheckAnswer { log: b"the filler's act was applied before and its answer is not at hand".to_vec(), ..could_not_run },
                 // The filler is not installed, is switched off or refused: the verdict's log says why, in the
                 // Gate's own words.
                 PortAnswer::Refused(refusal) => CheckAnswer { log: format!("{}: {}", refusal.word, refusal.why).into_bytes(), ..could_not_run },
@@ -507,8 +512,10 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
     Ok(Ok((row, log, answer.outputs)))
 }
 
+/// Within the ceilings, and no name twice: of two outputs of one answer under one name, neither is the output.
 fn outputs_within_ceilings(outputs: &[NamedOutput]) -> bool {
-    outputs.len() <= OUTPUTS_CEILING && outputs.iter().all(|output| !output.name.is_empty() && output.name.len() <= ITEM_BYTES_CEILING && output.bytes.len() <= LOG_BYTES_CEILING)
+    let names: std::collections::BTreeSet<&str> = outputs.iter().map(|output| output.name.as_str()).collect();
+    outputs.len() <= OUTPUTS_CEILING && names.len() == outputs.len() && outputs.iter().all(|output| !output.name.is_empty() && output.name.len() <= ITEM_BYTES_CEILING && output.bytes.len() <= LOG_BYTES_CEILING)
 }
 
 /// A staged batch: its fast checks are asked for; when every path passed it lands or waits for a person; when a
