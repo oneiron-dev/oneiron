@@ -1,9 +1,9 @@
 // PORTED FROM crates/oneiron/src/dreamer_wake/sieve/words.rs @ fc850abbb26
 //! The prose under the sieve's rules: code, sentences, words, and runs of capitalized words and of katakana, each
 //! read from the state the text before leaves. Every function reads one window of the rules (at most
-//! [`crate::sieve_rules::SEGMENT_WINDOW`] bytes) in one pass over it.
+//! [`crate::sieve_rules::SieveBounds::window`] bytes) in one pass over it.
 
-use crate::sieve_rules::{Carry, INLINE_CODE_BYTES, RuleClass, RuleSpan};
+use crate::sieve_rules::{Carry, RuleClass, RuleSpan};
 
 /// A code range: a fenced block or an inline code span.
 #[derive(Debug, Clone, Copy)]
@@ -95,11 +95,12 @@ const fn opens_next(ch: char) -> bool {
 /// The fenced code blocks and inline code spans of `text`, in order, from the state `carry` leaves it, and the
 /// fence lines, each with whether it closes a block. Only a whole line opens or closes a fence: a text that starts
 /// mid-line (not `line_start`) does not on its first. An inline span carried open runs to the next backtick, or to
-/// its line's end.
+/// its line's end. A span longer than `inline_code_bytes` is plain text.
 pub(crate) fn code_ranges(
     text: &str,
     carry: Carry,
     line_start: bool,
+    inline_code_bytes: usize,
 ) -> (Vec<CodeRange>, Vec<(usize, usize, bool)>) {
     let mut ranges = Vec::new();
     let mut fences = Vec::new();
@@ -134,7 +135,7 @@ pub(crate) fn code_ranges(
                     match open {
                         // A span carried in closes at the first backtick: the window before saw it close within
                         // reach.
-                        Some(start) if carried || here + 1 - start <= INLINE_CODE_BYTES => {
+                        Some(start) if carried || here + 1 - start <= inline_code_bytes => {
                             ranges.push(CodeRange {
                                 start,
                                 end: here + 1,

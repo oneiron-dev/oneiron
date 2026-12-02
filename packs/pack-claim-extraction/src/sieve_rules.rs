@@ -5,13 +5,13 @@
 //!
 //! Rules flag; they do not judge. A span a rule is unsure of keeps its place with a lower confidence. Text inside
 //! code (a fenced block or an inline code span) is not prose and is never read for names or dates. An inline code
-//! span runs from a backtick to the next on its line within [`INLINE_CODE_BYTES`]; a backtick with none in reach is
+//! span runs from a backtick to the next on its line within `inline_code_bytes` ([`SieveBounds`]); a backtick with none in reach is
 //! plain text.
 //!
 //! A long text is read one segment at a time, so one pass's work stays within its bound. Every span a rule flags
 //! is short: a run of space inside a date holds at most 8 characters, a temporal phrase longer than
-//! [`PHRASE_BYTES`] is no date (the phrase reader reads at most that a step, and reads past a longer phrase whole,
-//! as the query reader reads it), and a run of capitalized words or of katakana longer than [`NAME_BYTES`] is no
+//! `phrase_bytes` is no date (the phrase reader reads at most that a step, and reads past a longer phrase whole,
+//! as the query reader reads it), and a run of capitalized words or of katakana longer than `name_bytes` is no
 //! name. So a segment's window sees whole every span that starts in the segment, and each rule reads on in the
 //! next segment from where it stood: a text reads the same, span for span, in one segment or many.
 
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::sieve_words::{
     CodeRange, Opening, capitalized_runs, code_ranges, in_sentence_at, katakana_runs, words,
 };
-use crate::temporal::{OpenPhrase, TEMPORAL_MAX_TEXT_BYTES, temporal_phrase_steps};
+use crate::temporal::{OpenPhrase, temporal_phrase_steps};
 
 /// Which rule flagged a span. Each class has its own confidence on the sieve's policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,20 +61,67 @@ pub struct RuleSpan {
 
 /// How many date patterns the rules hold.
 pub const DATE_PATTERNS: usize = 9;
-/// Where a segment of a longer text may end at the latest. Part of the rules: a later value is a later rules
-/// version.
-pub const SEGMENT_BYTES: usize = 4096;
-/// How far past [`SEGMENT_BYTES`] a segment's rules read, so its end falls outside every span they see across it.
-pub const SEGMENT_REACH: usize = 512;
-/// The most text one segment's rules read.
-pub const SEGMENT_WINDOW: usize = SEGMENT_BYTES + SEGMENT_REACH;
-/// The longest inline code span, backticks included: well inside [`SEGMENT_REACH`], so a window always sees
-/// whether a backtick before its cut opens one.
-pub const INLINE_CODE_BYTES: usize = 256;
-/// The longest temporal phrase, and the most text one step of the phrase reader reads, for the same reason.
-const PHRASE_BYTES: usize = 256;
-/// The longest name: a longer run of capitalized words or of katakana is running text, not a name.
-const NAME_BYTES: usize = 256;
+/// The longest text one date pattern matches, with every space and digit at its widest in UTF-8.
+const LONGEST_DATE_BYTES: usize = 128;
+
+/// The rules' byte bounds: Settings under `extract.screen.` (the pack brief, section 9, reconciler R1), handed in.
+/// Part of the rules: other values are another rules version, and a [`Carry`] left under one is read on under the
+/// same. The window, the most text one segment's rules read, is `segment_bytes + segment_reach`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SieveBounds {
+    /// Where a segment of a longer text may end at the latest.
+    pub segment_bytes: usize,
+    /// How far past `segment_bytes` a segment's rules read, so its end falls outside every span they see across it.
+    pub segment_reach: usize,
+    /// The longest inline code span, backticks included: inside the reach, so a window always sees whether a
+    /// backtick before its cut opens one.
+    pub inline_code_bytes: usize,
+    /// The longest temporal phrase, and the most text one step of the phrase reader reads, for the same reason.
+    pub phrase_bytes: usize,
+    /// The longest name: a longer run of capitalized words or of katakana is running text, not a name.
+    pub name_bytes: usize,
+}
+
+impl SieveBounds {
+    /// Today's values, the old file's constants.
+    pub const TODAY: Self = Self {
+        segment_bytes: 4096,
+        segment_reach: 512,
+        inline_code_bytes: 256,
+        phrase_bytes: 256,
+        name_bytes: 256,
+    };
+
+    /// The most text one segment's rules read.
+    #[must_use]
+    pub const fn window(self) -> usize {
+        self.segment_bytes + self.segment_reach
+    }
+
+    /// Refuses, by the bound's name, values under which a window would not see whole every span that starts in
+    /// its segment, or a carry's offsets would not fit.
+    pub fn check(self) -> Result<Self, SieveRefusal> {
+        let refuse = |bound| Err(SieveRefusal::BoundOutOfRange { bound });
+        if self.segment_bytes < 8 {
+            return refuse("segment_bytes");
+        }
+        if self.segment_reach < LONGEST_DATE_BYTES
+            || self.segment_bytes.saturating_add(self.segment_reach) > usize::from(u16::MAX)
+        {
+            return refuse("segment_reach");
+        }
+        for (bound, value) in [
+            ("inline_code_bytes", self.inline_code_bytes),
+            ("phrase_bytes", self.phrase_bytes),
+            ("name_bytes", self.name_bytes),
+        ] {
+            if value == 0 || value > self.segment_reach {
+                return refuse(bound);
+            }
+        }
+        Ok(self)
+    }
+}
 
 /// What the text before a segment leaves its reading, so the segment reads on as one reading of the whole text
 /// would: whether it starts inside a sentence, inside a fenced code block (and inside the line that closes it),
@@ -101,14 +148,13 @@ pub struct Carry {
     pub held: u16,
 }
 
-// Every window the rules hand the phrase reader is far under its ceiling.
-const _: () = assert!(SEGMENT_WINDOW + 8 <= TEMPORAL_MAX_TEXT_BYTES);
-
-/// Why a segment was refused.
+/// Why the rules refused, each by its own name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SieveRefusal {
     /// The segment's start is past the text or inside a character.
     SegmentStartOutOfText,
+    /// A byte bound of [`SieveBounds`] breaks the rules' reach: the field's name.
+    BoundOutOfRange { bound: &'static str },
 }
 
 /// One segment's reading.
@@ -156,18 +202,20 @@ const MONTHS: &str = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?
 /// The compiled date patterns. The caller builds them once and reads as many segments as it likes with them.
 pub struct Rules {
     dates: [(Regex, RuleClass); DATE_PATTERNS],
+    bounds: SieveBounds,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self::new()
+        Self::new(SieveBounds::TODAY).expect("today's bounds hold")
     }
 }
 
 impl Rules {
-    /// Compiles the nine fixed date patterns. `regex` matches in time linear in the text: no pattern runs long.
-    #[must_use]
-    pub fn new() -> Self {
+    /// Compiles the nine fixed date patterns under checked `bounds`. `regex` matches in time linear in the text: no
+    /// pattern runs long.
+    pub fn new(bounds: SieveBounds) -> Result<Self, SieveRefusal> {
+        let bounds = bounds.check()?;
         let digit = "[0-9０-９]";
         let patterns = [
             (r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b".to_owned(), RuleClass::AbsoluteDate),
@@ -197,21 +245,20 @@ impl Rules {
             (r"(?i)\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b".to_owned(), RuleClass::VagueDate),
             (r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b".to_owned(), RuleClass::VagueDate),
         ];
-        Self {
-            dates: patterns.map(|(pattern, class)| {
-                (
-                    Regex::new(&pattern).expect("a fixed pattern compiles"),
-                    class,
-                )
-            }),
-        }
+        let dates = patterns.map(|(pattern, class)| {
+            (
+                Regex::new(&pattern).expect("a fixed pattern compiles"),
+                class,
+            )
+        });
+        Ok(Self { dates, bounds })
     }
 
     /// The segment of `text` from `at` (a character boundary), read with what the text before it leaves. A rest
-    /// that fits in [`SEGMENT_WINDOW`] is one segment. A longer one is read to the window and ends in the second
-    /// half of [`SEGMENT_BYTES`], after a line break, else a sentence end, else a space, else any character: where
+    /// that fits in the bounds' window is one segment. A longer one is read to the window and ends in the second
+    /// half of `segment_bytes`, after a line break, else a sentence end, else a space, else any character: where
     /// no word, no extent its rules considered, no inline code span and no fence line runs across, else where none
-    /// shorter than half a segment does, else at [`SEGMENT_BYTES`]. The segment keeps every span that starts before
+    /// shorter than half a segment does, else at `segment_bytes`. The segment keeps every span that starts before
     /// its end, whole, since no span is longer than the window reads past it, and its carry tells the next segment
     /// where each rule stood. Its work is bounded by the window, whatever the text's length.
     pub fn segment(&self, text: &str, at: usize, carry: Carry) -> Result<Segment, SieveRefusal> {
@@ -219,10 +266,10 @@ impl Rules {
             return Err(SieveRefusal::SegmentStartOutOfText);
         }
         let rest = &text[at..];
-        let end = if rest.len() <= SEGMENT_WINDOW {
+        let end = if rest.len() <= self.bounds.window() {
             text.len()
         } else {
-            at + floor_boundary(rest, SEGMENT_WINDOW)
+            at + floor_boundary(rest, self.bounds.window())
         };
         let line_start = at == 0 || text.as_bytes().get(at - 1) == Some(&b'\n') || carry.blank_line;
         let seen = self.read(text, (at, end), carry, line_start);
@@ -250,11 +297,12 @@ impl Rules {
             .cover
             .iter()
             .copied()
-            .filter(|&(start, end)| end - start < SEGMENT_BYTES / 2)
+            .filter(|&(start, end)| end - start < self.bounds.segment_bytes / 2)
             .collect();
-        let cut = cut_in(window, &merged(seen.cover))
-            .or_else(|| cut_in(window, &merged(short)))
-            .unwrap_or_else(|| floor_boundary(window, SEGMENT_BYTES));
+        let segment_bytes = self.bounds.segment_bytes;
+        let cut = cut_in(window, &merged(seen.cover), segment_bytes)
+            .or_else(|| cut_in(window, &merged(short), segment_bytes))
+            .unwrap_or_else(|| floor_boundary(window, segment_bytes));
         let inside = |fenced: bool| {
             seen.code
                 .iter()
@@ -316,7 +364,7 @@ impl Rules {
     /// its square.
     fn read(&self, text: &str, (from, to): (usize, usize), carry: Carry, line_start: bool) -> Seen {
         let window = &text[from..to];
-        let (code, fences) = code_ranges(window, carry, line_start);
+        let (code, fences) = code_ranges(window, carry, line_start, self.bounds.inline_code_bytes);
         let Scan { matches, steps } = self.scan(text, (from, to), carry);
         let mut dates: Vec<RuleSpan> = matches
             .iter()
@@ -340,7 +388,7 @@ impl Rules {
             .iter()
             .skip(usize::from(carry.in_name))
             .chain(kana.iter().filter(|run| !carry.in_kana || run.start > 0))
-            .filter(|name| name.end - name.start <= NAME_BYTES)
+            .filter(|name| name.end - name.start <= self.bounds.name_bytes)
             .copied()
             .collect();
         names.sort_by_key(|span| (span.start, span.end));
@@ -434,7 +482,7 @@ impl Rules {
         let steps = temporal_phrase_steps(
             &text[from - context..to],
             context + usize::from(carry.phrase),
-            PHRASE_BYTES,
+            self.bounds.phrase_bytes,
             carry.open,
             to == text.len(),
         )
@@ -481,10 +529,10 @@ fn merged(mut extents: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     joined
 }
 
-/// Where a segment of `window` may end: the last point in the second half of [`SEGMENT_BYTES`] after a line break,
+/// Where a segment of `window` may end: the last point in the second half of `segment_bytes` after a line break,
 /// else a sentence end, else a space, else any character, inside none of `cover` (sorted, disjoint).
-fn cut_in(window: &str, cover: &[(usize, usize)]) -> Option<usize> {
-    let limit = floor_boundary(window, SEGMENT_BYTES);
+fn cut_in(window: &str, cover: &[(usize, usize)], segment_bytes: usize) -> Option<usize> {
+    let limit = floor_boundary(window, segment_bytes);
     let clear = |cut: usize| {
         let next = cover.partition_point(|&(_, end)| end <= cut);
         cover.get(next).is_none_or(|&(start, _)| cut <= start)
@@ -494,7 +542,7 @@ fn cut_in(window: &str, cover: &[(usize, usize)]) -> Option<usize> {
             .char_indices()
             .rev()
             .map(|(index, ch)| (index, ch, index + ch.len_utf8()))
-            .take_while(|&(_, _, cut)| cut > SEGMENT_BYTES / 2)
+            .take_while(|&(_, _, cut)| cut > segment_bytes / 2)
     };
     let ends: [&dyn Fn(usize, char) -> bool; 4] = [
         &|_, ch| ch == '\n',
@@ -559,7 +607,7 @@ mod tests {
     //! reading against one window, the phrases the query reader reads (Sol R13), the cuts of a long text, and a
     //! word with no space (Sol R10), read here through the rules alone.
 
-    use super::{Carry, RuleClass, RuleSpan, Rules, SEGMENT_WINDOW, SieveRefusal};
+    use super::{Carry, RuleClass, RuleSpan, Rules, SieveBounds, SieveRefusal};
     use crate::temporal::temporal_phrase_spans;
 
     /// The spans of `text` read in one window: what a segmented reading of it gives.
@@ -577,7 +625,7 @@ mod tests {
                 .segment(text, at, carry)
                 .expect("a segment starts on a character");
             assert!(
-                segment.read <= SEGMENT_WINDOW,
+                segment.read <= SieveBounds::TODAY.window(),
                 "a segment reads within the window"
             );
             spans.extend(segment.spans);
@@ -612,7 +660,7 @@ mod tests {
     /// run they end in, so each text below reads as a short one would.
     #[test]
     fn a_long_text_is_cut_where_no_span_runs_across() {
-        let rules = Rules::new();
+        let rules = Rules::default();
         let cases = [
             (
                 "x ".repeat(16_380) + "January 12, 2026.",
@@ -690,7 +738,7 @@ mod tests {
     /// follows the word.
     #[test]
     fn a_word_with_no_space_is_read_within_the_bound_sol_r10() {
-        let rules = Rules::new();
+        let rules = Rules::default();
         let text = "アリス".repeat(20_000) + " Alice arrives.";
         let (_, segments) = read_segmented(&rules, &text);
         assert!(segments > 2, "the word takes more than one segment");
@@ -703,7 +751,7 @@ mod tests {
     /// each text below reads span for span as one window reads it.
     #[test]
     fn a_long_text_reads_a_segment_at_a_time_as_in_one_window() {
-        let rules = Rules::new();
+        let rules = Rules::default();
         let fence = " ".repeat(5_000) + "```\nAlice 2026-10-12\n```\nBob arrives.";
         let phrase = "x".repeat(4_095) + "a few days ago " + &"x ".repeat(300);
         let texts = [
@@ -749,7 +797,7 @@ mod tests {
     /// from a fixed seed.
     #[test]
     fn the_sieve_reads_the_phrases_the_query_reader_reads_sol_r13() {
-        let rules = Rules::new();
+        let rules = Rules::default();
         let mut texts = vec![
             "x".repeat(4_095) + ".5 days ago " + &"x ".repeat(300),
             "one ".repeat(1_025) + "days ago " + &"x ".repeat(300),
@@ -809,9 +857,67 @@ mod tests {
         assert!(read_segmented(&rules, &texts[1]).0.is_empty());
     }
 
+    /// The bounds are Settings: values under which a window would miss a span that starts in its segment, or a
+    /// carry's offsets would not fit, are refused by the bound's name.
+    #[test]
+    fn bounds_that_break_the_rules_reach_are_refused_by_name() {
+        let today = SieveBounds::TODAY;
+        for (bounds, bound) in [
+            (
+                SieveBounds {
+                    segment_bytes: 4,
+                    ..today
+                },
+                "segment_bytes",
+            ),
+            (
+                SieveBounds {
+                    segment_reach: 64,
+                    ..today
+                },
+                "segment_reach",
+            ),
+            (
+                SieveBounds {
+                    segment_bytes: 65_100,
+                    ..today
+                },
+                "segment_reach",
+            ),
+            (
+                SieveBounds {
+                    inline_code_bytes: 513,
+                    ..today
+                },
+                "inline_code_bytes",
+            ),
+            (
+                SieveBounds {
+                    phrase_bytes: 0,
+                    ..today
+                },
+                "phrase_bytes",
+            ),
+            (
+                SieveBounds {
+                    name_bytes: 600,
+                    ..today
+                },
+                "name_bytes",
+            ),
+        ] {
+            assert_eq!(
+                Rules::new(bounds).err(),
+                Some(SieveRefusal::BoundOutOfRange { bound }),
+                "{bound}"
+            );
+        }
+        assert_eq!(today.check(), Ok(today));
+    }
+
     #[test]
     fn a_segment_that_starts_inside_a_character_or_past_the_text_is_refused() {
-        let rules = Rules::new();
+        let rules = Rules::default();
         for at in [1, 4] {
             assert_eq!(
                 rules.segment("ア", at, Carry::default()),
