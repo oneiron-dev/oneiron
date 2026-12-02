@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 const DIARY: Name = Name::new("diary");
 const ENTRY: Name = Name::new("diary.entry");
 pub(super) const WRITE: Name = Name::new("diary.write");
-const READ: Name = Name::new("diary.read");
+pub(super) const READ: Name = Name::new("diary.read");
 /// The diary's write that reads its place from the input's frame.
 const WRITE_AT: Name = Name::new("diary.write_at");
 const GUIDE: Name = Name::new("guide");

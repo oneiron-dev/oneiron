@@ -65,6 +65,10 @@ pub struct Fill {
     pub depth: u8,
     /// Who was asked, and for what, when the port was first called on this way.
     pub on_the_way: OnTheWay,
+    /// The row the fill is bound to and the version of it the fill was admitted at, when the body that called the
+    /// port handed an envelope (`core_pack_api::BoundEnvelope`): a held fill does not resume once that row is gone
+    /// or changed, and the row's erase takes what the Gate kept of the fill with it.
+    pub bound: Option<(core_rows::store::RowKey, core_base::fingerprint::Id)>,
 }
 
 /// The holders the act that called a port was judged under, with the power and the level it was judged at (for a

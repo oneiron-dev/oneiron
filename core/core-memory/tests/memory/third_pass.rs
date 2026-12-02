@@ -236,7 +236,7 @@ fn first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_come
         }
     }
     // A row derived from R on a third machine and arriving now is sealed (ME-7).
-    let carried = Lineage { written_from: BTreeSet::from([r.clone()]), sources: [(r.clone(), SourceMark::Unknown)].into(), sealed: None };
+    let carried = Lineage { written_from: BTreeSet::from([r.clone()]), sources: [(r.clone(), SourceMark::Unknown)].into(), ..Lineage::default() };
     assert_eq!(seal_arrival(&view, &carried).sealed, Some(SealCause::SourceErased));
 }
 
