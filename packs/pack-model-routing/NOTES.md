@@ -1,12 +1,12 @@
 # The model routing pack: notes of the first build and of its mend runs (the latest: the tenth run, a short run after landing 58)
 
 ## The three numbers at the tenth run's tip (measured on the builders' machine, after the merge of landing 58)
-- Lines of Rust: 6,542 (2,920 of them tests, by `tools/check_budget.py`). The tenth run added 94 lines and took out
+- Lines of Rust: 6,567 (2,945 of them tests, by `tools/check_budget.py`). The tenth run added 94 lines and took out
   81 in `src/body/attempt.rs` (the read of the standing fill in place of the nested bind and its guards), and added
-  one door of 28 lines. No old line is newly ported.
+  two doors (53 lines). No old line is newly ported.
 - `cargo check -p pack-model-routing` after a one-line edit: 0.8 s (load about 60 on 32 threads).
-- `cargo test -p pack-model-routing`: 141 tests (88 of the crate, 53 through the base host in one binary), all pass.
-  `tools/test_change.py`: 141 passed, 0 failed, in 8.1 s (build 4.7 s, run 3.4 s).
+- `cargo test -p pack-model-routing`: 142 tests (88 of the crate, 54 through the base host in one binary), all pass.
+  `tools/test_change.py`: 142 passed, 0 failed, in 4.5 s (build 1.0 s, run 3.5 s).
 
 ## What the tenth run changed (the core answers MR-8 since landing 58: `CoreCalls::fill_outcome`)
 - AN ATTEMPT MAKES NO NESTED CALL ANY MORE. The nested `model.bind` of the fifth mend run is out of
@@ -33,8 +33,9 @@
   (1) the fill stands at a filler no row here names any more (the Gate says `gate.fill_changed` and not where);
   (2) the kept answer of a fill WHOSE ENTRY READ A ROW is handed by `call_port` for the same request only, and the
   request is made from the provider's and the model's rows: when those changed during the hold the Gate refuses the
-  call (`gate.fill_changed`) and the answer is not at hand (need MR-9; read in the core's code, pinned by no door:
-  the new door's filler read no row at its first request); (3) the offer's row or its provider's is gone, so the
+  call (`gate.fill_changed`) and the answer is not at hand (need MR-9; pinned as today's behaviour by
+  `held_fill::today_an_attempt_whose_models_row_lost_an_ability_…_at_a_filler_whose_entry_read_a_row_…`, which MR-9
+  turns round; the door of the handed answer has a filler that read no row at its first request); (3) the offer's row or its provider's is gone, so the
   answer has no offer to be told as (when the fill was dropped with an erased offer, nothing was sent: the truer
   word would be `model.offer_changed`; the door of the erased offer still reads `model.not_confirmed`, not changed
   in this run); (4) the held fill has not run and the deadline has passed; (5) a RUNG OF A WALK whose offer was

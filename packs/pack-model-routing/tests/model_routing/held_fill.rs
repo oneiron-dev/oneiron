@@ -177,6 +177,31 @@ fn an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_is_handed
     assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request: the one the yes sent");
 }
 
+// TODAY (need MR-9), under the default asking policy, for a member who calls. The same loss of an ability during the
+// hold, at a filler whose entry READ A ROW (it was asked before, so it read its count): the core tells such a fill's
+// kept answer only to `call_port` with the request the fill was started with, and the request is made from the
+// model's row, which changed. The attempt that waited ends `model.not_confirmed` after its request left: nothing is
+// sent again, and no word a walk hands on for is given. MR-9 turns this round: the answer is handed.
+#[test]
+fn today_an_attempt_whose_models_row_lost_an_ability_while_its_fill_was_held_at_a_filler_whose_entry_read_a_row_ends_not_confirmed_and_nothing_is_sent_again() {
+    let mut vault = vault_with(&[asks_first("filler-b")]);
+    let member = vault.let_in("member-a", Some(home()));
+    let model = |abilities: Vec<ModelAbility>| Model { id: "family/filler-b".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities };
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(vec![ModelAbility::ToolCalling]), home());
+    let with_a_raw_control = CallAsked { params: BTreeMap::from([("tool_choice".to_string(), "\"auto\"".to_string())]), ..chat() };
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: with_a_raw_control, ends_when_held: false, rung_of_walk: false };
+    let first: AttemptAnswered = vault.owner(verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(first.answer, SlotAnswer::Served { .. }), "the Owner's own attempt is served at once, and the filler's count row stands: {first:?}");
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE, &asked, home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the attempt waits on its filler's held entry: {held:?}");
+    let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model(Vec::new()), home());
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.word == words::NOT_CONFIRMED), "the attempt that waited ends not confirmed: {refusals:?}");
+    assert!(vault.open_asks().is_empty(), "no ask stands");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 2, "the Owner's request and the one the yes sent: nothing is sent again");
+}
+
 // Under the default asking policy, for a member who calls. A rung of a WALK never fills at an offer that is marked as
 // an outside agent at the moment of that rung, whatever the walk's first binding listed. The mark is put while rung
 // one waits on its held fill; after the yes rung one is rate limited, the walk goes on with the binding it was bound
