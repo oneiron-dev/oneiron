@@ -8,7 +8,8 @@ use crate::question_definition::{validate_definition, validate_joins};
 use crate::refresh_plan::BackfillJoin;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, View};
+use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
+use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
 /// The most bytes a question's words may hold. A ceiling that keeps the process alive, set far above any question;
@@ -98,7 +99,12 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked
     if version == 0 || version > head.version {
         return Err(super::no_such_question(&asked.question));
     }
-    let row = version_of(cx, view, &asked.question, version)?;
+    let mut row = version_of(cx, view, &asked.question, version)?;
+    // A reader is shown no id of a unit (or of a join's source) that their view does not give them.
+    let readable = |unit: &EntityId| core.memory().read_row(view, &RowKey::by_id(TABLE_ENTITY, unit.0)).is_some();
+    row.authored.units.retain(readable);
+    row.authored.joins.retain(|join| readable(&join.unit));
+    row.authored.joins.iter_mut().for_each(|join| join.sources.retain(readable));
     let answers = super::asking::answers_of(cx, view, core, &asked.question, version);
     let (labels, windows) = super::labels::of_version(cx, view, core, &asked.question, version);
     let shown = QuestionShown { row, state: head.state, answers, labels, windows };

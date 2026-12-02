@@ -3,7 +3,7 @@
 
 use crate::{create, done_as, elsewhere, home, question, rows_of_table, unit, vault};
 use core_pack_api::decls::grant::pack_holder;
-use pack_standing_questions::forms::{AskAsked, AskDone, Keeping, LabelsAsked, LabelsShown, QuestionAsked, QuestionEdited, QuestionNamed, QuestionShown, QuestionState, QuestionWritten, QuestionsShown};
+use pack_standing_questions::forms::{AskAsked, AskDone, Keeping, LabelsAsked, QuestionAsked, QuestionEdited, QuestionNamed, QuestionShown, QuestionState, QuestionWritten, QuestionsShown};
 use pack_standing_questions::{PACK, kinds, verbs};
 use proofs_host::{done, refused};
 
@@ -25,8 +25,11 @@ fn installed_and_used_with_no_step_by_hand_a_question_is_created_listed_and_read
     assert_eq!(listed.questions.len(), 1);
     assert_eq!((listed.questions[0].question, listed.questions[0].words.as_str()), (written.question, WORDS_1));
     let shown: QuestionShown = vault.owner(verbs::READ, &QuestionAsked { question: written.question, version: None }, home());
-    assert_eq!((shown.row.version, shown.row.authored.units.len(), shown.row.asker), (1, 10, vault.owner_person().into()));
+    assert_eq!((shown.row.version, shown.row.asker), (1, vault.owner_person().into()));
     assert!(shown.answers.is_empty() && shown.labels.is_empty() && shown.windows.is_empty());
+    let stored = rows_of_table(&mut vault, "standq.question");
+    let version: pack_standing_questions::forms::QuestionRow = stored[0].1.read_in_form().expect("a version row");
+    assert_eq!(version.authored.units, ten_units(), "the version keeps its ten units");
 }
 
 /// Sentence 1, the half the core lets through: one question over ten units, asked. The core offers no typed decision
@@ -105,23 +108,27 @@ fn after_a_close_a_reopen_and_a_tick_the_question_is_as_it_was_and_one_row_stand
     assert_eq!(rows_of_table(&mut vault, "standq.head").len(), 1);
 }
 
-/// Owed 3, and sentence 6's second half as far as rows exist: a person in the same place without the power is
-/// refused; a member of another place is shown no question, no label and no window of this one.
+/// Owed 3, and of sentence 6's second half only what can fail today (answers, labels and windows: NOT PASSED, G9):
+/// a person in the same place without the power is refused; a member at the SAME place who may not read a unit is
+/// shown the question and no id of that unit (the test's units are ids no row stands for: no reader may read one);
+/// a member of another place is shown no question of this one.
 #[test]
-fn a_reader_without_the_power_or_at_another_place_is_shown_no_question_and_no_label() {
+fn a_reader_at_the_same_place_is_shown_no_unit_out_of_reach_and_one_elsewhere_no_question() {
     let mut vault = vault();
     let written = create(&mut vault, &question(WORDS_1, ten_units(), Keeping::Once), home());
     let no_power = vault.let_in("a person with no role", None);
     let asked = QuestionAsked { question: written.question, version: None };
     let refusal = refused(vault.call_as(&no_power.key, verbs::READ, &asked, home()));
     assert!(refusal.word.as_str().starts_with("grant."), "refused by the Gate for want of the power: {refusal:?}");
+    let here = vault.let_in("a member here", Some(home()));
+    let shown: QuestionShown = done_as(vault.call_as(&here.key, verbs::READ, &asked, home()));
+    assert_eq!(shown.row.version, 1, "the member of the place reads the question");
+    assert!(shown.row.authored.units.is_empty(), "no id of a unit the member may not read: {:?}", shown.row.authored.units);
     let member = vault.let_in("a member elsewhere", Some(elsewhere()));
     let refusal = refused(vault.call_as(&member.key, verbs::READ, &asked, elsewhere()));
     assert_eq!(refusal.word.as_str(), "standq.no_such_question", "a question out of reach answers as one that is not there");
     let listed: QuestionsShown = done_as(vault.call_as(&member.key, verbs::LIST, &(), elsewhere()));
     assert!(listed.questions.is_empty());
-    let labels: LabelsShown = done_as(vault.call_as(&member.key, verbs::LABELS, &LabelsAsked { question: None, version: None, after: None }, elsewhere()));
-    assert!(labels.labels.is_empty() && labels.next.is_none());
     let refusal = refused(vault.call_as(&member.key, verbs::READ, &asked, home()));
     assert!(refusal.word.as_str().starts_with("grant."), "the member holds no power at the question's place: {refusal:?}");
 }
