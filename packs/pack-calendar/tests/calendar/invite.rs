@@ -299,6 +299,27 @@ fn a_newer_revision_retires_the_older_held_send_before_the_next_is_opened_and_a_
     assert_ne!(draft_of(&mut invited.vault, second[0].outgoing).state, pack_mail::forms::OutgoingState::Discarded, "the newer invitation is the one in mail's hands");
 }
 
+/// The chief's rule of landing 61 (a call that may be held names in `ActInput::binds` every row its request is made
+/// from): the invitation's nested call of mail's send names the draft's row (the row mail's send binds) and the
+/// EVENT'S row (the calendar part is its text). Mail's send is held; the event changes before the yes; the yes then
+/// runs nothing (`gate.envelope_changed`), and the draft of the invitation as it was has not left.
+#[test]
+fn an_invitation_held_at_mail_whose_event_changed_before_the_yes_sends_nothing_because_its_send_named_the_events_row() {
+    let mut invited = opened_to_invite_whoever_is_named();
+    let asked = frame_to(&invited, false, vec![to(GUEST)]);
+    assert!(invite_as_member(&mut invited, asked).is_empty());
+    let rows = invite_rows(&mut invited.vault);
+    assert_eq!(invited.vault.open_asks().len(), 1, "mail's send of the draft is held: one ask");
+    // The event changes while mail's send waits for its yes; nobody invites again.
+    let _ = put(&mut invited.vault, &timed(PLANNED_UID, "planning of the quarter, in the large room", clock(2026, 3, 5, 14, 0), clock(2026, 3, 5, 15, 0)));
+    let (receipts, refused_at_the_yes) = invited.vault.confirm_every_open_ask();
+    // Mail's held send is dropped by the Gate with its own word; mail's body did not run.
+    let of_the_send: Vec<_> = receipts.iter().filter(|receipt| receipt.verb == pack_mail::verbs::MESSAGE_SEND).map(|receipt| (receipt.end, receipt.word.as_ref().map(|word| word.to_string()))).collect();
+    assert_eq!(of_the_send, vec![(core_gate::types::ReceiptEnd::Dropped, Some("gate.envelope_changed".to_owned()))], "the yes to a send whose named row changed runs nothing: {refused_at_the_yes:?}");
+    assert_eq!(draft_of(&mut invited.vault, rows[0].outgoing).state, pack_mail::forms::OutgoingState::Drafted, "the invitation of the event as it was has not left");
+    assert!(invited.vault.open_asks().is_empty(), "and no second ask is open");
+}
+
 /// The bytes a form writes, for the comparisons of this crate's copies of mail's forms with mail's own.
 mod erased {
     pub trait Bytes {

@@ -370,3 +370,36 @@ fn after_a_sequence_conflict_the_late_copy_of_the_packs_own_cancelled_write_is_k
     let seen = read(&mut vault, event);
     assert!(seen.status == StatusSaid::Confirmed && !seen.proposed, "the event is not cancelled by the pack's own late text: {seen:?}");
 }
+
+/// The chief's rule of landing 61 for the push itself: its caller names the EVENT'S row in the frame's `binds` (the
+/// push's work binds its hand-over to that row). The push is held; the event changes before the yes; the yes runs
+/// nothing (`gate.envelope_changed`): no intent, no request to put. With the event unchanged, the push named so is
+/// handed over once under its one yes.
+#[test]
+fn a_held_push_that_names_the_events_row_runs_nothing_at_the_yes_when_that_row_changed_and_is_handed_over_once_when_it_stood() {
+    use core_pack_api::ActInput;
+    let (mut vault, account, event) = opened_with_an_account_both_ways_and_an_event();
+    let member = vault.let_in("a member who pushes", Some(home()));
+    vault.give(Holder::person(member.person), None, &[verbs::PUSH], Reach::At(home()));
+    let naming = |named: &PushArgs| ActInput { args: postcard::to_allocvec(named).expect("plain data"), binds: vec![entity_key(named.event)], ..ActInput::default() };
+    let named = approval(&mut vault, event, account);
+    let answer = vault.call(Some(member.key.clone()), verbs::PUSH, naming(&named), home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("a member's push is a send and asks: {answer:?}") };
+    let _: EventPutOutput = put(&mut vault, &EventPut { summary: "planning of the quarter, moved to the large room".to_owned(), ..planned() });
+    vault.answer_the_ask_of(held);
+    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    // The held push is dropped by the Gate with its own word; the body did not run (its own check would have
+    // refused with `calendar.event_changed`).
+    let of_the_push: Vec<_> = receipts.iter().filter(|receipt| receipt.verb == verbs::PUSH).map(|receipt| (receipt.end, receipt.word.as_ref().map(|word| word.to_string()))).collect();
+    assert_eq!(of_the_push, vec![(ReceiptEnd::Dropped, Some("gate.envelope_changed".to_owned()))], "the named row changed between the ask and the yes: the yes runs nothing");
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(puts_sent(&mut vault).is_empty() && push_rows(&mut vault).is_empty(), "no request to put, no intent");
+
+    let named = approval(&mut vault, event, account);
+    let answer = vault.call(Some(member.key.clone()), verbs::PUSH, naming(&named), home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("a member's push is a send and asks: {answer:?}") };
+    vault.answer_the_ask_of(held);
+    vault.ticks(8);
+    assert_eq!(puts_sent(&mut vault), vec![1], "one yes, one request to put");
+    assert!(vault.open_asks().is_empty(), "and no second ask");
+}

@@ -4,7 +4,7 @@
 
 Numbers on the builders' machine at the last commit of code of this run (shared, load 27 to 38): `cargo check -p
 pack-calendar` after a warm one-line edit 0.73, 1.68 and 0.89 s; `cargo test -p pack-calendar` by the wall clock 8.6
-and 4.5 s for 126 tests: 42 in the crate, 84 through the base host (`tools/test_change.py` counts them at the tip). The
+and 4.5 s for 128 tests: 42 in the crate, 86 through the base host (`tools/test_change.py` counts them at the tip). The
 crate holds 9,523 lines of Rust under `src/` apart from its two test files (this run: 525 added, 127 taken away)
 and 3,624 lines of tests (736 added, 51 taken away).
 
@@ -30,11 +30,18 @@ What it mended, each with a door that was run red before its mend unless said ot
   the try's own: "a crash there" is held by the Gate's rule that a try's fill is found again by its request, which
   this pack's tests do not reach. The approval names the event's version and the destination's revision, not the
   account's configuration: an account detached and attached to another calendar under the same system between the
-  ask and the yes is caught only where that calendar holds another revision. The rule of the Gate's run c-gate-14
-  (a call that may be held names in `ActInput::binds` every row its request is made from) is not in this tree's
-  contract yet: the rows are the event's row (its version is in `PushArgs`; the try binds its fill to it), the
-  event's claims and document (read at that version) and the account's row; for the invitation the event's row
-  (its version is in `InviteArgs`) and mail's draft (mail's send names its versions).
+  ask and the yes is caught only where that calendar holds another revision. THE RULE OF LANDING 61 (a call that may be held names in `ActInput::binds` every row its
+  request is made from) IS BUILT where this pack writes the frame: the invitation's nested calls of mail. Mail's
+  send names the draft's record (the row mail's send binds its request to) and the EVENT'S row (the calendar part
+  is its text); `mail.draft.put_parts` names the event's row; `mail.draft.discard` names this pack's own row of the
+  invitation (the draft's id is read from it); `mail.draft.put` names none (its words are fixed and its recipients
+  the caller's). Door: `invite::an_invitation_held_at_mail_whose_event_changed_before_the_yes_sends_nothing_because_its_send_named_the_events_row`
+  (run red: without the name the yes ran the stale send). The push: its CALLER writes the frame and names the event's
+  row (`RowKey::by_id("memory.entity", event)`); the push's work binds its hand-over to that row
+  (`BoundEnvelope::of_row`). Door: `push::a_held_push_that_names_the_events_row_runs_nothing_at_the_yes_when_that_row_changed_and_is_handed_over_once_when_it_stood`.
+  NOT REACHED: the try's hand-over is a port call, which carries one bound row and no list of names, so the
+  intent's row is not named beside the event's; a caller cannot name the account's row (its table has no reader
+  rule: a caller's view does not give it, and a named row that is not seen refuses the ask).
 - THE ECHO'S EVIDENCE OUTLIVES A CONFLICT (the old pull request 10364). The push's row is the evidence of the write
   it handed over whatever its state since, and keeps the SEQUENCE and the hash of each earlier write that was handed
   over and did not settle. Door: the pack pushes the event as cancelled, another writer's text makes the look-up a
@@ -580,7 +587,10 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
   (a Bool at the vault, on by default).
 - Mail's names this pack calls, copied in `forms::mail` and compared byte for byte with mail's crate in the tests:
   `mail.account.list`, `mail.draft.put`, `mail.draft.put_parts`, `mail.draft.read`, `mail.message.send`, and since
-  mend run 6 `mail.draft.discard`.
+  mend run 6 `mail.draft.discard`: the pack's own Grant names SIX verbs of mail's (the lead's ruling of mend run 6:
+  a verb the landed mail pack declares binds as a published name).
+- A CALLER of `calendar.push` or `calendar.invite.send` names the event's row in its frame's `binds`
+  (`RowKey::by_id("memory.entity", event)`): held, the ask freezes the event, and a yes after it changed runs nothing.
 - The event: kind `calendar.event` in Memory's entity table. Its id: the entity id of the origin
   `Id::of("calendar.uid", [the place in postcard, the UID])`. A detached occurrence's own UID is
   `<series UID>`, the character U+001F, `<original start in UNIX seconds>` (since mend run 4; before it a `/`). An
