@@ -561,12 +561,27 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     let second = draft(&mut vault, &unwindowed);
     assert_eq!(second.document.expires_at, second.events[0].at + 45 * DAY);
     assert_eq!(shown(&mut vault, first.state.request).document.expires_at, drafted_at + 90 * DAY);
-    // A window shorter than the reminder steps' end is refused, naming the Settings.
+    // A window shorter than the reminder steps refuses no draft: the steps are trimmed to it.
     done(vault.set(None, keys::WINDOW, Value::Int(10)), &Name::new("setting.set"));
-    let args = DraftArgs { document: unwindowed.clone(), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
-    let unfit = refused(vault.owner_answer(verbs::DRAFT, &args, home()));
-    assert_eq!(unfit.word, words::REQUEST_INVALID);
-    assert!(unfit.why.contains("esign.window") && unfit.why.contains("esign.remind.steps"), "{}", unfit.why);
+    let short = draft(&mut vault, &unwindowed).document.lifecycle.expect("the rules are kept in the request");
+    assert_eq!((short.expiry_after_seconds, short.first_reminder_after_seconds, short.repeat_reminder_every_seconds, short.reminder_cap_seconds), (10 * DAY, 5 * DAY, 2 * DAY, 10 * DAY));
+    done(vault.set(None, keys::WINDOW, Value::Int(3)), &Name::new("setting.set"));
+    let shorter = draft(&mut vault, &unwindowed).document.lifecycle.expect("the rules are kept in the request");
+    assert_eq!((shorter.expiry_after_seconds, shorter.first_reminder_after_seconds, shorter.reminder_cap_seconds), (3 * DAY, 3 * DAY, 3 * DAY));
+    // A caller's own deadline never passes the Setting: a later one is cut to the window, at the draft and at an extend.
+    let mut far = unwindowed.clone();
+    far.expires_at = vault.now() / 1_000 + 400 * DAY;
+    far.recipients[0].expires_at = far.expires_at;
+    let cut = draft(&mut vault, &far);
+    let cut_at = cut.events[0].at;
+    assert_eq!((cut.document.expires_at, cut.document.recipients[0].expires_at), (cut_at + 3 * DAY, cut_at + 3 * DAY));
+    let _: RequestState = vault.owner(verbs::SEND, &RequestRef { request: cut.state.request }, home());
+    // A day later (a window moves only later, by the old rule): the extend asks for far more than the Setting gives.
+    vault.tick_after(86_400_000);
+    let _: RequestState = vault.owner(verbs::EXTEND, &ExtendArgs { request: cut.state.request, expires_at: vault.now() / 1_000 + 400 * DAY }, home());
+    let extended = shown(&mut vault, cut.state.request);
+    let moved = extended.events.last().expect("the extend's event").at;
+    assert_eq!(extended.document.expires_at.max(extended.recipients[0].1.expires_at), moved + 3 * DAY, "an extend moves the window no further than the Setting");
     // The recipients of a draft are set whole, then its fields; a sent request is frozen.
     let request = first.state.request;
     let both = document(&vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
@@ -581,8 +596,8 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
         assert_eq!((frozen.word, frozen.why.as_str()), (words::REQUEST_INVALID, "sent content is frozen"));
     }
     // A draft is discarded with everything under it; a sent request is not.
-    let gone: RequestState = vault.owner(verbs::DRAFT_DISCARD, &RequestRef { request: second.state.request }, home());
-    assert_eq!(gone.status, Status::Draft);
+    let discard = vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request: second.state.request }, home());
+    vault.done_or_confirmed(discard, &verbs::DRAFT_DISCARD);
     assert_eq!(refused(vault.owner_answer(verbs::READ, &RequestRef { request: second.state.request }, home())).word, words::NO_SUCH_REQUEST);
     assert_eq!(refused(vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home())).word, words::REQUEST_ENDED);
 }

@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 
@@ -48,7 +48,9 @@ pub fn declaration() -> Declaration {
     d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[])];
     d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: crate::receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant the pack asks for itself: the seal work and the expiry job, and not `esign.send`.
-    d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The two deletes are asked for the discard of a draft: the core judges each for the caller as well.
+    use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN, READ};
+    d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, READ, DELETE, DELETE_OWN].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("rules_seed_v1.json", RULES_SEED)];
     d
 }
@@ -71,9 +73,13 @@ fn declared_kinds() -> Vec<KindDecl> {
     // What goes with a request: its first event's record, which stands at the request's own id (and with that
     // record every event written from it), and the rows keyed under the request's stored id.
     request.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE];
-    // An event is content: a record of Memory's, in no index, erased with its lineage and archive mark.
+    // An event is content: a record of Memory's, in no index, erased with its lineage and archive mark. With the
+    // first event's record go the later ones, which are written from it, and the rows keyed under the request's
+    // id (the record stands at that id): by an erase, and by the delete a discard of a draft asks, which Memory
+    // marks so that no copy another machine holds comes back. The request's own row is not named here: after a
+    // discard it stays, as the fence.
     let mut event = KindDecl::new(kinds::EVENT, TABLE_RECORD, Shape::Record);
-    event.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    event.erased_with = vec![kinds::EVENT, kinds::EVENT_REF, kinds::ITEM, kinds::SEALED, kinds::SIGNATURE_IMAGE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let table = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
     vec![request, event, table(kinds::EVENT_REF), table(kinds::ITEM), table(kinds::SEALED), table(kinds::SIGNATURE_IMAGE)]
 }
@@ -94,12 +100,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
         under_read(VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES).calling(port::SEAL, port::VERIFY)),
         // A draft's fields are laid on pages the port's filler read: this pack decodes no PDF.
         write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
-        write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
-        write(verbs::RECIPIENTS_SET, form::RECIPIENTS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }),
-        // A discarded draft is gone with its events: no verb brings it back.
-        write(verbs::DRAFT_DISCARD, form::REQUEST_REF, form::REQUEST_STATE, Undo::Unstated),
+        // An edit of a draft replaces its fields or its recipients whole, and no verb puts back what stood before:
+        // the discard takes the whole draft away, not the edit. No undo is named.
+        write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::Unstated).calling(port::SEAL, port::INSPECT),
+        write(verbs::RECIPIENTS_SET, form::RECIPIENTS_ARGS, form::REQUEST_STATE, Undo::Unstated),
+        // A discard IS a delete of the draft's records (the core's `memory.delete_own`, or `memory.delete` for
+        // another person's draft, as an act inside this one): the same class, one-way, and the loss said. A draft
+        // is nobody's copy of anything: what is discarded is gone.
+        VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::DRAFT_DISCARD, form::REQUEST_REF, form::REQUEST_STATE, classes::DELETE_ITEMS, Undo::OneWay, &fx) },
         // CHOICE[SIGN-3]: a notice goes by the send verb of the pack that owns the address; this pack keeps no outbox.
-        VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::VOID }, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]).calling(port::SEAL, port::INSPECT),
+        // A send is one-way: a void ends the request, and takes back nothing that was shown outside.
+        VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::OneWay, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]).calling(port::SEAL, port::INSPECT),
         // A window moves only later (the old rule): no extend takes an extend back, so no undo is named.
         write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::Unstated),
         write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),

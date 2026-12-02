@@ -52,3 +52,46 @@ fn a_draft_claims_no_file_and_the_request_its_evidence_and_its_copies_are_bound_
     let copy: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, event: None, from: 0, len: bound.len }, home()), &verbs::SEALED_READ).0;
     assert_eq!(BlobHash::of(&copy).0, bound.sha256, "the sealed copy's first bytes are the frozen bytes");
 }
+
+#[test]
+fn a_discarded_draft_does_not_come_back_from_a_second_copy_of_the_vault() {
+    let mut vault = vault();
+    let member = vault.let_in("signer-a", Some(home()));
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &member)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
+    let request = drafted.request;
+    // A second edit of the draft: its events are more than the first one.
+    let _: RequestState = vault.owner(verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: args.document.recipients.clone() }, home());
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    second.reopen();
+    let read = |machine: &mut Vault| machine.call_as(&member.key, verbs::READ, &RequestRef { request }, home());
+    for machine in [&mut vault, &mut second] {
+        let seen: RequestShown = proofs_host::decode(&done(read(machine), &verbs::READ).0);
+        assert_eq!(seen.state.status, Status::Draft, "both copies hold the draft");
+    }
+    // The Owner discards it on the first machine: no word and no byte of it stays there.
+    let answer = vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home());
+    vault.done_or_confirmed(answer, &verbs::DRAFT_DISCARD);
+    assert_eq!(refused(read(&mut vault)).word, words::NO_SUCH_REQUEST);
+    assert!(vault.tables_holding(TITLE.as_bytes()).is_empty(), "no row of the first machine holds the draft's words");
+    assert!(vault.large_bytes_holding(b"orchard cottage lease").is_empty(), "nor its bytes");
+    vault.reopen();
+    // The machines meet, twice: the draft comes back on neither.
+    for _ in 0..2 {
+        vault.exchange_after_an_erase_with(&mut second);
+    }
+    for machine in [&mut vault, &mut second] {
+        assert_eq!(refused(read(machine)).word, words::NO_SUCH_REQUEST, "the discarded draft is read on neither machine");
+        let listed: Listed = machine.done_by(Some(member.key), verbs::LIST, &ListArgs {}, home());
+        assert!(listed.requests.is_empty(), "and is listed on neither: {listed:?}");
+    }
+    assert!(vault.tables_holding(TITLE.as_bytes()).is_empty(), "the words did not come back to the first machine");
+    vault.reopen();
+    let on_the_second = second.tables_holding(TITLE.as_bytes());
+    assert!(on_the_second.is_empty(), "the second machine keeps no word of the discarded draft: {on_the_second:?}");
+    assert!(second.large_bytes_holding(b"orchard cottage lease").is_empty(), "nor its bytes");
+    second.reopen();
+    let left: Vec<String> = second.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("esign.") || row.kind.as_str().starts_with("esign.")).map(|(key, _)| key.table.as_str().to_string()).collect();
+    assert_eq!(left, ["esign.request"], "what stays on each machine is the fence: one row that holds a state and no word");
+}

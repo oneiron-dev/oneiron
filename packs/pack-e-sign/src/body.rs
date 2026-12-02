@@ -15,7 +15,8 @@ use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, NextMove, Pin, PortAnswer, PortCall, WorkTry, armed_about, read_input};
+use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, NextMove, Pin, PortAnswer, PortCall, WorkTry, armed_about, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -185,6 +186,10 @@ impl Loaded {
         let gone = no_such_request;
         let stored = view.get(&RowKey::by_id(kinds::REQUEST, id)).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
         let row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
+        // A discarded draft's row is a fence: whatever copy of the draft this machine still holds is not read.
+        if row.status == Status::Discarded {
+            return Err(gone());
+        }
         let prefix = [id.to_stored().as_slice(), b"/event/"].concat();
         let mut events = Vec::new();
         for (key, named) in view.scan(&kinds::EVENT_REF, &prefix) {
@@ -333,20 +338,36 @@ impl EsignBody {
         let seconds_of = |days: Option<i64>, fallback: i64| u64::try_from(days.unwrap_or(fallback)).unwrap_or(0).saturating_mul(86_400);
         let steps: Vec<i64> = cx.settings.get(&keys::REMIND_STEPS).and_then(|value| value.as_list()).map(|list| list.iter().filter_map(|step| step.as_int()).collect()).unwrap_or_default();
         let step = |n: usize| seconds_of(steps.get(n).copied(), REMIND_STEPS_DAYS[n]);
+        // The window is the stricter bound: reminder steps that would fall after it are trimmed to it, and no
+        // draft is refused for them (the steps refuse nothing).
+        let window = self.window_seconds(cx);
+        let cap = step(2).min(window);
         EsignLifecycleRules {
-            expiry_after_seconds: seconds_of(cx.settings.get(&keys::WINDOW).and_then(|value| value.as_int()), WINDOW_DAYS),
-            first_reminder_after_seconds: step(0),
+            expiry_after_seconds: window,
+            first_reminder_after_seconds: step(0).min(cap),
             repeat_reminder_every_seconds: step(1),
-            reminder_cap_seconds: step(2),
+            reminder_cap_seconds: cap,
             notices: EsignNoticeSwitches::default(),
             token_cap_seconds: None,
         }
     }
 
+    /// The Setting `esign.window` in force for this act, in seconds.
+    fn window_seconds(&self, cx: &ActContext) -> u64 {
+        let days = cx.settings.get(&keys::WINDOW).and_then(|value| value.as_int()).unwrap_or(WINDOW_DAYS);
+        u64::try_from(days).unwrap_or(0).saturating_mul(86_400)
+    }
+
     /// The draft with its rules stamped and every window of 0 set from them; rules that do not hold together are
-    /// refused with the Settings that make them.
+    /// refused with the Settings that make them. A deadline the caller chose never passes the window: the
+    /// request's, and each recipient's, is cut to the window counted from now.
     fn stamped(&self, cx: &ActContext, document: &EsignDocument, rules: &EsignLifecycleRules) -> Result<EsignDocument, Refusal> {
-        with_lifecycle(document, seconds(cx), rules).map_err(|refused| refusal(words::REQUEST_INVALID, format!("{}: see the Settings {} and {}", refused.0, keys::WINDOW, keys::REMIND_STEPS)))
+        let mut stamped = with_lifecycle(document, seconds(cx), rules).map_err(|refused| refusal(words::REQUEST_INVALID, format!("{}: see the Settings {} and {}", refused.0, keys::WINDOW, keys::REMIND_STEPS)))?;
+        stamped.expires_at = stamped.expires_at.min(seconds(cx).saturating_add(rules.expiry_after_seconds));
+        for recipient in &mut stamped.recipients {
+            recipient.expires_at = recipient.expires_at.min(stamped.expires_at);
+        }
+        Ok(stamped)
     }
 
     /// `esign.recipients.set`: the recipients of a draft, whole, checked as a draft under the rules it was drafted with.
@@ -444,20 +465,54 @@ impl EsignBody {
         request.done(batch)
     }
 
-    /// `esign.draft.discard`: a draft and everything under it is deleted by the pack's own verb.
+    /// `esign.draft.discard`: the draft's words and bytes go, and its row stays as a fence that holds none of them.
+    /// The events are records of Memory's: they are deleted by the core's own verb, as an act inside this one
+    /// (the caller's own draft by `memory.delete_own`, another person's by `memory.delete`), which leaves Memory's
+    /// mark, so a copy that arrives later from another machine is refused. The rows of the pack's own tables under
+    /// the request are deleted here. The request's row is put as "discarded": a row that travels, so the draft is
+    /// read and listed on no machine again, whatever copy of it that machine still holds. The verb reads the
+    /// request's row alone (a state), so a discard that was cut short is asked again and ends.
     fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
-        let request = Loaded::read(cx, view, core, args.request)?;
-        if request.state.status != DocumentStatus::Draft {
-            return Err(refusal(words::REQUEST_ENDED, "only a draft is discarded: a sent request is voided"));
+        let key = RowKey::by_id(kinds::REQUEST, args.request);
+        let stored = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(no_such_request)?;
+        let mut row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
+        match row.status {
+            Status::Draft => {}
+            Status::Discarded => return Err(no_such_request()),
+            _ => return Err(refusal(words::REQUEST_ENDED, "only a draft is discarded: a sent request is voided")),
         }
-        let prefix = request.id.to_stored();
-        let mut batch = Batch::new().delete(request.request_key());
-        for table in [kinds::EVENT_REF, kinds::ITEM, kinds::SIGNATURE_IMAGE] {
-            for (key, _) in view.scan(&table, &prefix) {
-                batch = batch.delete(RowKey::new(table.clone(), key));
+        // The first event's record, and with it every later one (each is written from it) and every row keyed
+        // under the request: its places in the chain, its items and images with their bytes.
+        let root = record_key(RecordId(args.request));
+        let records_stand = core.memory().read_row(view, &root).is_some();
+        if records_stand {
+            let input = ActInput { place: Some(cx.place), args: encode(&root), ..ActInput::default() }.encode();
+            let deleted = match core.call_verb(&DELETE_OWN, &input) {
+                InnerCall::Refused(not_own) if not_own.word.as_str() == "gate.not_own_row" => core.call_verb(&DELETE, &input),
+                own => own,
+            };
+            match deleted {
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::Refused(gone) if ["memory.no_such_row", "memory.not_shown"].contains(&gone.word.as_str()) => {}
+                InnerCall::Refused(refused) => return Err(refused),
             }
         }
-        Ok(Answer { output: encode(&request.shown()), batch, ..Answer::default() })
+        let shown = RequestState { request: args.request, status: Status::Discarded, events: 0 };
+        row = RequestRow { status: Status::Discarded, events: 0, head: [0; 32], drafted_by: row.drafted_by, frozen: Vec::new() };
+        let fence = Draft::in_form(key.clone(), kinds::REQUEST, stored.place, &row).map_err(|_| unreadable("the request's row"))?;
+        let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(fence);
+        // Where the records were already gone (a discard cut short after its delete), what is left under the
+        // request on this machine is deleted here.
+        if !records_stand {
+            let prefix = args.request.to_stored();
+            for table in [kinds::EVENT_REF, kinds::ITEM, kinds::SIGNATURE_IMAGE] {
+                for (under, _) in view.scan(&table, &prefix) {
+                    batch = batch.delete(RowKey::new(table.clone(), under));
+                }
+            }
+        }
+        Ok(Answer { output: encode(&shown), batch, ..Answer::default() }.disarming(verbs::EXPIRE, key))
     }
 
     /// `esign.send`: the version is fixed (each item's hash in the request's row), "frozen" is written, and the
@@ -501,10 +556,12 @@ impl EsignBody {
         Ok(request.done(batch)?.enqueuing(verbs::SEAL_STEP, &seal_work(id, Some(event)), Vec::new()))
     }
 
-    /// `esign.extend`: the window moves, and the expiry is armed for its new end.
+    /// `esign.extend`: the window moves, and the expiry is armed for its new end. The new end never passes the
+    /// Setting `esign.window` in force now, counted from now: a later one is cut to it.
     fn extend(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExtendArgs) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, core, args.request)?;
-        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Extended { expires_at: args.expires_at }, Batch::new())?;
+        let expires_at = args.expires_at.min(seconds(cx).saturating_add(self.window_seconds(cx)));
+        let batch = request.append(cx, view, core, self.event_kind(), EsignEvent::Extended { expires_at }, Batch::new())?;
         request.done_armed(batch)
     }
 
@@ -738,7 +795,7 @@ impl EsignBody {
 
     fn list(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
         let requests = view.scan(&kinds::REQUEST, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(key, row)| {
-            let kept = row.read_in_form::<RequestRow>().ok()?;
+            let kept = row.read_in_form::<RequestRow>().ok().filter(|kept| kept.status != Status::Discarded)?;
             Some(RequestState { request: Id::from_stored(&key)?, status: kept.status, events: kept.events })
         });
         Ok(Answer { output: encode(&Listed { requests: requests.collect() }), ..Answer::default() })

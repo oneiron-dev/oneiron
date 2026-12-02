@@ -226,3 +226,21 @@ fn the_disclosure_version_is_the_shipped_rules_own_id_and_version() {
     assert_eq!(rules["pack_id"].as_str(), Some(crate::rule_pack::RULE_PACK_ID));
     assert_eq!(disclosure_version(), "esign.rules/1");
 }
+
+/// The undo of a verb is said truly: an edit of a draft names no verb that takes the edit back, a send is one-way,
+/// and a discard is the delete it asks.
+#[test]
+fn the_undo_each_verb_declares_is_true() {
+    use core_pack_api::{Access, Undo};
+    let d = declaration();
+    let undo = |verb: &core_pack_api::base::register::Name| d.verbs.iter().find(|declared| &declared.name == verb).and_then(|declared| match &declared.access {
+        Access::Write { undo, .. } => Some(undo.clone()),
+        Access::Read => None,
+    });
+    assert_eq!(undo(&verbs::DRAFT), Some(Undo::ByVerb { verb: verbs::DRAFT_DISCARD }));
+    assert_eq!(undo(&verbs::FIELDS_PLACE), Some(Undo::Unstated));
+    assert_eq!(undo(&verbs::RECIPIENTS_SET), Some(Undo::Unstated));
+    assert_eq!(undo(&verbs::SEND), Some(Undo::OneWay));
+    assert_eq!(undo(&verbs::DRAFT_DISCARD), Some(Undo::OneWay));
+    assert_eq!(undo(&verbs::EXPIRE), Some(Undo::Unstated));
+}

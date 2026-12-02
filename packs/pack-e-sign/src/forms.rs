@@ -46,6 +46,9 @@ pub enum Status {
     /// The seal is owed and the filler said it will not be made (the event `seal_failed` holds its code): the
     /// Owner's `esign.reseal` asks again. Added last: the states before it keep their bytes.
     SealFailed,
+    /// A draft that was discarded: its row stays as a fence that holds no word of it, so that no copy of the draft
+    /// another machine still holds is read or listed again. Added last.
+    Discarded,
 }
 
 /// The frozen bytes of one item: a PDF as it is (the floor: it needs no template), or a template with its values,
