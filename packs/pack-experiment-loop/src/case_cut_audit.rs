@@ -27,8 +27,10 @@ pub const THRESHOLD_PER_MILLE: u32 = 800;
 /// The largest shingle size the audit takes (new): each window is joined once, so the shingling costs at most this
 /// many tokens per token of text.
 pub const SHINGLE_SIZE_MAX: usize = 32;
-/// The most pairs one audit scores (new): one million pairs of a few hundred shingles each is about a second on
-/// one core of the builders' machine; a larger cut is audited in parts.
+/// The most pairs one audit scores (new). It lets the 256 members of one authoring pass (the default of
+/// `experiment.cases.authoring_max_candidates`) meet about 3,900 cases of other purposes, and holds one audit to a
+/// few seconds: a million pairs of about 300 shingles each took 4.3 s on one core of the builders' machine. A larger
+/// cut is audited in parts.
 pub const COMPARISONS_MAX: u64 = 1_000_000;
 
 /// The method a cut was audited by, pinned on its row.
