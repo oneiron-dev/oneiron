@@ -26,15 +26,18 @@ pub mod names {
 // The statement, as the adapters write it
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Where a statement is, and the digest of its text. Its identity is `(file, symbol)`: a line moves freely.
+/// Where a statement is, and the digest of its text. Its identity is `(file, symbol)`: a line moves freely. Two
+/// statements of one bare name in two modules or two files are two statements.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct StatementRef {
     /// The path of its file in the tree, relative to the repository's root.
     pub file: String,
     pub line: u32,
-    /// The function, harness, target or theorem that holds it.
+    /// Its whole path inside the file: the modules it stands in, then the function, harness or theorem
+    /// (`tests::roundtrip`); a fuzz target is named by its target.
     pub symbol: String,
-    /// The core's one hash (BLAKE3) of the statement's text as the tool reads it.
+    /// The core's one hash (BLAKE3) of the statement's text: everything that changes what it proves, the attributes
+    /// above it and the `cfg` of what it stands in with its body.
     pub text_digest: [u8; 32],
 }
 

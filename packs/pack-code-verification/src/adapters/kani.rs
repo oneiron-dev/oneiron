@@ -1,5 +1,5 @@
 //! Kani (rung 3, a bounded search): a `#[kani::proof]` harness is a specification; its bound is the
-//! `#[kani::unwind(N)]` in its header (none: Kani unwinds without a bound); its assumptions are its
+//! `#[kani::unwind(N)]` in its header (none: the command's or the package's own, outside the statement); its assumptions are its
 //! `kani::assume(..)` calls and its `#[kani::stub(..)]` stubs, as the harness's text holds them.
 
 /// The bound a header line states: `#[kani::unwind(N)]`.
