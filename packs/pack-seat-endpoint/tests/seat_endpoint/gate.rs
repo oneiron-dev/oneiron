@@ -132,3 +132,16 @@ fn the_seat_keeps_no_word_of_the_answer_and_the_kept_answer_of_model_attempt_fre
     assert!(tables.iter().all(|table| !table.starts_with("seatendpoint.")), "{tables:?}");
     assert_eq!(tables, vec!["gate.call (gate.call)".to_string()], "where the endpoint's words sit after a try");
 }
+
+// The second reader (the four every pack owes): the Owner reads the endpoints bound to the role; a member holds no
+// power of this pack's (it gives no role preset) and reads none.
+#[test]
+fn the_owner_reads_the_endpoints_here_and_a_member_with_no_power_reads_none() {
+    let mut vault = vault(setup(answers));
+    let seen: pack_seat_endpoint::forms::EndpointsSeen = vault.owner(pack_seat_endpoint::verbs::DESCRIBE, &(), home());
+    assert_eq!(seen.endpoints.iter().map(|e| (e.slug.as_str(), e.provider.as_deref(), e.ready)).collect::<Vec<_>>(), vec![(SLUG, Some(WIRE), true)]);
+    let member = vault.let_in("member-a", Some(home()));
+    let refused = vault.call_as(&member.key, pack_seat_endpoint::verbs::DESCRIBE, &(), home());
+    let core_gate::host::CallAnswer::Refused { refusal, .. } = refused else { panic!("a member without the power is refused: {refused:?}") };
+    assert!(refusal.word.as_str().starts_with("grant.") || refusal.word.as_str().starts_with("scope."), "{refusal:?}");
+}
