@@ -1094,12 +1094,13 @@ pub fn holder_went_out(part: &mut GrantPart, person: PersonId, by: Option<ActId>
     let ids: Vec<GrantId> = part.by_holder.get(&Holder::person(person)).into_iter().flatten().copied().collect();
     for id in ids {
         // Every id of the holder's list is in the part, and a Standing or Ended Grant takes an end.
-        let _ = end_grant(part, id, by, EndCause::HolderWentOut);
+        let ended = end_grant(part, id, by, EndCause::HolderWentOut);
+        debug_assert!(ended.is_ok(), "a Grant of the holder's list ends: {ended:?}");
     }
-    // A yes over someone's own data that the person held ends the same way.
+    // A yes over someone's own data that the person held ends the same way, by the same move of Grant's life.
     for (grant, state) in part.own_data.values_mut() {
-        if grant.holder == Holder::person(person) {
-            *state = GrantState::Ended;
+        if grant.holder == Holder::person(person) && *state != GrantState::Ended {
+            *state = GRANT_LIFE.go(*state, GrantMove::TakeBack, GrantState::Ended).unwrap_or(GrantState::Ended);
         }
     }
 }
@@ -1355,7 +1356,7 @@ fn lapse(part: &mut GrantPart, p: Lapse, d: &Decided) -> Result<(), Refusal> {
         .grant
         .kind
         .ends()
-        .ok_or_else(|| refuse(words::END_NOT_ALLOWED, "an ordinary Grant has no end date and never runs out"))?;
+        .ok_or_else(|| refuse(words::END_NOT_ALLOWED, "a Grant with no end date never runs out"))?;
     if d.at < ends {
         return Err(refuse(words::LAPSE_EARLY, "a lapse is written only after the Grant's end"));
     }
