@@ -11,7 +11,7 @@
 
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
-use crate::lineage::{Held, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
+use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
 use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
 use crate::life::PresenceState;
@@ -47,7 +47,7 @@ fn cannot_be_made() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "no row can be made at this key by this reader")
 }
 
-fn not_shown() -> Refusal {
+pub(crate) fn not_shown() -> Refusal {
     Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
 }
 
@@ -283,6 +283,14 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
 /// (kept from an earlier act) cannot tell that row from an erased or a deleted one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_read(view, side, shown, stands_shown, kind, cx, row, written_from, &|| lineage_for(view, written_from))
+}
+
+/// [`put_table_row_over`] with the reading of the sources handed in (`read`): the vault's as `view` gives it, or
+/// the reading of `crate::source_in_batch`, which takes a source the same batch puts. `shown` answers for every
+/// source named, whoever reads it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], read: &dyn Fn() -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
@@ -306,7 +314,7 @@ pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsS
     if stands_unseen || kept_out_by_a_mark(side, &key) {
         return Err(cannot_be_made());
     }
-    let mut lineage = lineage_for(view, written_from)?;
+    let mut lineage = read()?;
     let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     if let Some(old) = old {
         lineage.join(old);
