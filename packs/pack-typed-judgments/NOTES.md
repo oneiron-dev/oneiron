@@ -300,4 +300,4 @@ carries the single-seat path's rule is a line for the lead.
   each a rung's error). The landed crate's `Offer` has no `outside_agent` yet; this pack copies no `Offer`.
 - TWIN looked for: every inner call of the body is `model.offers` in `judge.rungs`; the job `judge.fit.run` calls no
   verb today (the read verb of `standing-questions` asks its power when it is wired, as above).
-- Lines: 10 of code (the Grant and two names), 151 of tests (net, with the renamed Grant test).
+- Lines of Rust (net): 13 of code (the Grant, two names, the copy's head comment), 143 of tests (the door, the renamed Grant test).
