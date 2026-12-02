@@ -23,7 +23,7 @@ fn the_declaration_validates_and_its_pin_is_the_fixtures() {
 #[test]
 fn no_verb_of_the_pack_is_declared_undone_by_another() {
     for verb in declaration().verbs {
-        assert!(!matches!(verb.undo, core_pack_api::Undo::ByVerb { .. }), "{} names an undo", verb.name);
+        assert!(!matches!(verb.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::ByVerb { .. }, .. }), "{} names an undo", verb.name);
     }
 }
 
