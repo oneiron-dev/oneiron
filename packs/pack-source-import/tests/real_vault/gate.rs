@@ -141,8 +141,10 @@ fn a_dry_run_says_what_a_run_would_land_supersede_and_retract_and_writes_nothing
 }
 
 /// Sentence 7, as far as this build goes: no claim is drawn from an import here, so nothing learnt is withdrawn.
+/// The item's row stays after the erase with ids alone; no hash of the erased words is kept (the core's rule on
+/// what may outlive an erase), so the erased item is passed over whatever words the source gives for it later.
 #[test]
-fn the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_an_erase_of_one_landed_row_keeps_its_items_hash_so_that_it_does_not_land_again() {
+fn the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_erase_of_one_landed_row_its_item_does_not_land_again() {
     let mut vault = installed();
     let source = folder(&mut vault, true);
     let archive = zip_of(&THREE_FILES, &[]);
@@ -161,13 +163,16 @@ fn the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_an_erase_
     assert_eq!(back.counts, Counts { seen: 3, landed: 3, ..Counts::default() });
     assert_eq!(stored_documents(&mut vault).len(), 3, "back from the archive, never a second row");
 
-    // The Owner erases one landed row. Its item keeps ids and the hash, no word; the same file does not land again.
+    // The Owner erases one landed row. Its item's row stays, with ids alone; the hash of its words went with the
+    // document. The same file does not land again, and neither does a later change of that file.
     let landed = documents_of(&mut vault, back.batch);
     let heron = landed.iter().copied().find(|id| document(&mut vault, *id).title == "The heron").expect("the heron");
     vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, heron), home());
     assert_eq!(stored_documents(&mut vault), ["The plover", "otter"], "the erased row is gone");
     let after = run(&mut vault, source, &archive, None);
-    assert_eq!(after.counts, Counts { seen: 3, known: 3, ..Counts::default() }, "the erased item is known by its hash and does not land again");
+    assert_eq!(after.counts, Counts { seen: 3, known: 3, ..Counts::default() }, "the erased item does not land again");
+    let changed = zip_of(&[("notes/heron.md", b"---\ntitle: The heron\n---\nA heron, again, with other words.\n"), THREE_FILES[1], THREE_FILES[2]], &[]);
+    assert_eq!(run(&mut vault, source, &changed, None).counts, Counts { seen: 3, known: 3, ..Counts::default() }, "nor with other words: its erase stands for this source");
     assert_eq!(stored_documents(&mut vault), ["The plover", "otter"]);
     let held = vault.tables_holding(b"heron");
     vault.reopen();
@@ -234,7 +239,7 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     assert!(d.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
     let of_the_pack: Vec<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_owned()).filter(|table| table.starts_with("import.")).collect();
     vault.reopen();
-    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch and an item: {of_the_pack:?}");
+    assert!(of_the_pack.iter().all(|table| [kinds::SOURCE.as_str(), kinds::BATCH.as_str(), kinds::ITEM.as_str(), kinds::LANDED.as_str()].contains(&table.as_str())), "the pack's own rows are a source, a batch, an item and the hash under its document: {of_the_pack:?}");
 }
 
 /// A dropped transcript is turns, or a plain document when no line holds a turn; a PDF is refused by its own word.

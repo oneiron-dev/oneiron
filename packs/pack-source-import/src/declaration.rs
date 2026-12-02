@@ -61,10 +61,12 @@ fn declared_kinds() -> Vec<KindDecl> {
     // archive mark; its original is the row's large bytes and goes with it.
     let mut document = KindDecl::new(kinds::DOCUMENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     document.indexed = Indexed { words: true, vector: false, graph: false };
-    document.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    // Tables of the pack's own: ids, hashes, counts, states and moments; no word of the material.
+    // The hash of its landed text is a row keyed under it (`<id>/landed`): an erase of the document takes it.
+    document.erased_with = vec![kinds::LANDED, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    // Tables of the pack's own: ids, counts, states and moments; no word of the material, and no hash of it
+    // outside the row that goes with its document.
     let plain = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table);
-    vec![document, plain(kinds::UPLOAD), plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
+    vec![document, plain(kinds::LANDED), plain(kinds::UPLOAD), plain(kinds::SOURCE), plain(kinds::BATCH), plain(kinds::ITEM)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

@@ -47,7 +47,7 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
             let Some(stated) = act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, batch)) else { return refuse(words::NO_SUCH_BATCH, "no batch with that id at this place") };
             let items = act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == batch);
             // The row an item became is named only while this reader's view gives it.
-            ReadAnswer::Items(items.map(|(item, row)| ItemSeen { item, document: row.document.filter(|id| act.view.get(&document_key(*id)).is_some()), state: row.state }).collect())
+            ReadAnswer::Items(items.map(|(item, row)| ItemSeen { item, document: Some(row.document).filter(|id| act.view.get(&document_key(*id)).is_some()), state: row.state }).collect())
         }
         Read::Document { document: id } => {
             let (row, body) = document(act, id)?;

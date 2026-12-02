@@ -42,10 +42,10 @@ fn a_reader_with_no_grant_is_refused_a_member_of_another_place_is_given_nothing_
     assert!(seen.text.contains("sandpiper"), "a member of the place reads it, by the role preset");
 }
 
-/// An erase reaches everything, with the body switched off: the text, the title, the original bytes and the index.
-/// What stays is the item's row: ids and the hash of the landed text, no word.
+/// An erase reaches everything, with the body switched off: the text, the title, the original bytes, the index and
+/// the hash of the landed words. What stays is the item's row: ids and a state, no word and nothing made of one.
 #[test]
-fn an_erase_of_a_landed_document_reaches_its_text_its_title_and_its_original_bytes_with_the_body_switched_off_and_its_item_keeps_ids_and_a_hash_alone() {
+fn an_erase_of_a_landed_document_reaches_its_text_its_title_its_original_bytes_and_the_hash_of_its_words_with_the_body_switched_off_and_its_item_keeps_ids_alone() {
     let mut vault = installed();
     let source = folder(&mut vault, true);
     let ran = run(&mut vault, source, &zip_of(&LEDGER, &[]), None);
@@ -68,6 +68,15 @@ fn an_erase_of_a_landed_document_reaches_its_text_its_title_and_its_original_byt
     let uploads = in_large_bytes(&mut vault, b"ledgers/curlew.md");
     assert!(uploads.is_empty(), "the run took the upload: the archive's bytes are gone: {uploads:?}");
 
+    // The hash of the landed words stands in one row, keyed under the document.
+    let hash = core_pack_api::ContentHash::of(LEDGER[0].1).0;
+    let holding_the_hash = |vault: &mut proofs_host::Vault| -> Vec<String> {
+        let rows = vault.stored_rows().into_iter().filter(|(_, row)| holds(&row.body, &hash)).map(|(key, _)| key.table.as_str().to_owned()).collect();
+        vault.reopen();
+        rows
+    };
+    assert_eq!(holding_the_hash(&mut vault), [kinds::LANDED.as_str()], "the hash of the landed words is in the row under its document and nowhere else");
+
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, ledger), home());
     for words in [b"sandpiper".as_slice(), b"Godwit ledger", b"forty"] {
@@ -81,8 +90,10 @@ fn an_erase_of_a_landed_document_reaches_its_text_its_title_and_its_original_byt
     vault.reopen();
     let naming: Vec<String> = rows.iter().filter(|(key, row)| key.table.as_str().starts_with("memory.") && row.kind.as_str() != "memory.erase_mark" && (holds(&key.key, &id) || holds(&row.body, &id))).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
     assert!(naming.is_empty(), "rows of Memory left of the erased document: {naming:?}");
-    let items = rows.iter().filter(|(key, _)| key.table == kinds::ITEM).count();
-    assert_eq!(items, 1, "the item's row stays: by its hash the erased file does not land again");
+    assert_eq!(holding_the_hash(&mut vault), Vec::<String>::new(), "the hash of the erased words went with the document");
+    let of_the_pack: Vec<&str> = rows.iter().map(|(key, _)| key.table.as_str()).filter(|table| table.starts_with("import.")).collect();
+    assert_eq!(of_the_pack.iter().filter(|table| **table == kinds::ITEM.as_str()).count(), 1, "the item's row stays: by it the erased file does not land again");
+    assert!(!of_the_pack.contains(&kinds::LANDED.as_str()) && !of_the_pack.contains(&kinds::UPLOAD.as_str()), "no row under the erased document and no upload is left: {of_the_pack:?}");
 }
 
 /// A person's edit stands: when the source's file changes after a person edited the landed document, the edited

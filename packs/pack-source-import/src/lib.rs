@@ -38,9 +38,12 @@ pub mod kinds {
     pub const SOURCE: Name = Name::new("import.source");
     /// One run of an import: its source, its counts, its state.
     pub const BATCH: Name = Name::new("import.batch");
-    /// One item of a source, by the source's own id for it: the hash of its content, the row it became, its state.
-    /// It stays after an erase of that row, with the hash and no content, so that an erased item does not land again.
+    /// One item of a source, by the source's own id for it: the row it became, its state, its batch. It stays
+    /// after an erase of that row, with ids alone, so that an erased item does not land again from that source.
     pub const ITEM: Name = Name::new("import.item");
+    /// The hash of a document's text as it landed, keyed under the document: by it a run knows the same words.
+    /// It goes with the document's erase, so nothing made from erased words stays.
+    pub const LANDED: Name = Name::new("import.landed");
     /// What an item became: an Entity with a text document, its original as large bytes. It is source content.
     pub const DOCUMENT: Name = Name::new("import.document");
 }

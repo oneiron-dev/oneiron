@@ -4,7 +4,7 @@
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
 use super::adapters::{self, Bounds, Gathered, Given};
-use super::{Act, BatchRow, Earlier, ItemRow, SourceRow, document_key, encode, hex, item_id, item_key, refuse};
+use super::{Act, BatchRow, Earlier, ItemRow, LandedRow, SourceRow, document_key, encode, hex, item_id, item_key, landed_key, refuse};
 use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -25,8 +25,8 @@ pub(crate) const FIELD_ORIGINAL_LEN: &str = "import.original_len";
 /// A ceiling in code on the pages of one filler's list (it keeps a run from never ending on a cursor that loops).
 pub const LIST_PAGES_CEILING: usize = 4096;
 
-/// Memory's words for a key an erase closed or a row the act is not shown: the item is passed over.
-const PASSED_OVER: [&str; 2] = ["memory.row_erased", "memory.not_shown"];
+/// Memory's words for a key an erase or a delete closed and for a row the act is not shown: the item is passed over.
+const PASSED_OVER: [&str; 3] = ["memory.row_erased", "memory.row_deleted", "memory.not_shown"];
 
 fn bounds(act: &Act) -> Bounds {
     Bounds { note_bytes: act.bound("note_bytes"), record_bytes: act.bound("record_bytes"), hook_log_bytes: act.bound("hook_log_bytes"), title_bytes: act.bound("title_bytes"), archive_entries: act.archive_entries() }
@@ -74,7 +74,10 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
             ordinal += 1;
             let hash = ContentHash(item.hash);
             let id = item_id(source, &item.id);
-            if ledger.get(&id).is_some_and(|row| row.state == ItemState::Landed && row.listed == Some(hash)) {
+            // Not read again: an item whose listed hash is the one it landed with, and an item whose document
+            // was erased here (nothing stands of its words: it does not land again from this source).
+            let stands = ledger.get(&id).map(|row| (row.state, act.landed(row.document)));
+            if stands.is_some_and(|(state, landed)| landed.is_none_or(|landed| state == ItemState::Landed && landed.listed == Some(hash))) {
                 unchanged.push(id);
                 continue;
             }
@@ -122,7 +125,8 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
         written_from: Vec::new(),
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
-    Ok((id, put.use_blob(document_key(id), original)))
+    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed };
+    Ok((id, put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?)))
 }
 
 /// What the source gives for one run or one dry run: the items, the items its list named whose hash the ledger
@@ -178,12 +182,14 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
             left_out.push(LeftOut { item, ordinal, why: LeftOutWhy::Twice });
             continue;
         }
-        match ledger.get(&item) {
+        match ledger.get(&item).map(|row| (row, act.landed(row.document))) {
             None => counts.landed += 1,
-            Some(row) if hash != Some(row.hash) => counts.superseded += 1,
-            Some(row) if row.state == ItemState::Landed => counts.known += 1,
-            // Archived by a retraction or an undo: it would come back, unless it was erased since.
-            Some(row) => match row.document.and_then(|document| act.memory().read_archived_row(act.view, &document_key(document))) {
+            // Its document was erased here: it does not land again.
+            Some((_, None)) => counts.known += 1,
+            Some((_, Some(landed))) if hash != Some(landed.hash) => counts.superseded += 1,
+            Some((row, _)) if row.state == ItemState::Landed => counts.known += 1,
+            // Archived by a retraction or an undo: it would come back.
+            Some((row, _)) => match act.memory().read_archived_row(act.view, &document_key(row.document)) {
                 Some(_) => counts.landed += 1,
                 None => counts.known += 1,
             },
@@ -241,21 +247,30 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             continue;
         }
         let hash = ContentHash::of(given.text.as_bytes());
-        let earlier = ledger.get(&item);
-        let mut row = match earlier {
-            // Known: the same words were landed before. An erased document stays erased: its row stands with the hash.
-            Some(row) if row.hash == hash && row.state == ItemState::Landed => {
+        let earlier = ledger.get(&item).map(|row| (row, act.landed(row.document)));
+        let row = match earlier {
+            // Its document was erased (or deleted) here: nothing stands of its words, and the item does not land
+            // again from this source, with the same words or with new ones.
+            Some((_, None)) => {
                 counts.known += 1;
                 continue;
             }
+            // Known: the same words stand. A filler's new listed hash for them is kept, so the next list knows it.
+            Some((row, Some(landed))) if landed.hash == hash && row.state == ItemState::Landed => {
+                counts.known += 1;
+                if given.listed.is_some() && given.listed != landed.listed {
+                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed: given.listed })?);
+                }
+                continue;
+            }
             // The same words, archived by a retraction or an undo: back from the archive, never a second row.
-            Some(row) if row.hash == hash => match row.document.map(|document| act.memory().restore(act.view, &writer, &document_key(document))) {
-                Some(Ok(restored)) => {
+            Some((row, Some(landed))) if landed.hash == hash => match act.memory().restore(act.view, &writer, &document_key(row.document)) {
+                Ok(restored) => {
                     batch = batch.and(restored);
                     counts.landed += 1;
                     ItemRow { state: ItemState::Landed, batch: batch_id, before: None, ..row.clone() }
                 }
-                _ => {
+                Err(_) => {
                     counts.known += 1;
                     continue;
                 }
@@ -274,30 +289,29 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let mut before = None;
                 match earlier {
                     None => counts.landed += 1,
-                    Some(row) => {
+                    Some((row, landed)) => {
                         counts.superseded += 1;
                         // Changed content supersedes: the old version is archived, unless a person edited it since it
                         // landed (its words are no longer the words landed): then the edit stands and the source's
                         // change is a version beside it.
-                        if let (ItemState::Landed, Some(old)) = (row.state, row.document) {
-                            let edited = act.memory().read_document(act.view, EntityId(old)).is_some_and(|text| ContentHash::of(text.as_bytes()) != row.hash);
-                            if !edited && let Ok(archived) = act.memory().archive(act.view, &writer, &document_key(old)) {
+                        if row.state == ItemState::Landed {
+                            let edited = act.memory().read_document(act.view, EntityId(row.document)).is_some_and(|text| Some(ContentHash::of(text.as_bytes())) != landed.map(|landed| landed.hash));
+                            if !edited && let Ok(archived) = act.memory().archive(act.view, &writer, &document_key(row.document)) {
                                 batch = batch.and(archived);
-                                before = Some(Earlier { document: old, hash: row.hash, batch: row.batch });
+                                before = Some(Earlier { document: row.document, batch: row.batch });
                             }
                         }
                     }
                 }
-                ItemRow { hash, listed: given.listed, document: Some(document), state: ItemState::Landed, batch: batch_id, before }
+                ItemRow { document, state: ItemState::Landed, batch: batch_id, before }
             }
         };
-        row.listed = given.listed.or(row.listed);
         batch = batch.put(act.row(item_key(args.source, item), kinds::ITEM, &row)?);
     }
     // Missing retracts, and only after a complete read of a source that stays attached: archived, never erased.
     {
         for (item, row) in missing(&source, gathered.complete, &ledger, &seen) {
-            if let Some(Ok(archived)) = row.document.map(|document| act.memory().archive(act.view, &writer, &document_key(document))) {
+            if let Ok(archived) = act.memory().archive(act.view, &writer, &document_key(row.document)) {
                 batch = batch.and(archived);
             }
             counts.retracted += 1;
@@ -352,28 +366,30 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     let mut batch = Batch::new();
     let mut archived = 0u32;
     for (item, row) in act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == args.batch) {
-        let document = row.document.map(document_key);
+        let document = document_key(row.document);
         let next = match row.state {
             ItemState::Landed => {
-                if let Some(Ok(moved)) = document.map(|key| act.memory().archive(act.view, &writer, &key)) {
+                if let Ok(moved) = act.memory().archive(act.view, &writer, &document) {
                     batch = batch.and(moved);
                     archived += 1;
                 }
-                match row.before.as_ref().map(|before| (before, act.memory().restore(act.view, &writer, &document_key(before.document)))) {
+                // The version it superseded comes back, unless the batch that landed that one was undone too.
+                let earlier = row.before.as_ref().filter(|before| act.own::<BatchRow>(&RowKey::by_id(kinds::BATCH, before.batch)).is_some_and(|earlier| earlier.state == BatchState::Landed));
+                match earlier.map(|before| (before, act.memory().restore(act.view, &writer, &document_key(before.document)))) {
                     Some((before, Ok(restored))) => {
                         batch = batch.and(restored);
-                        ItemRow { hash: before.hash, listed: None, document: Some(before.document), state: ItemState::Landed, batch: before.batch, before: None }
+                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: None }
                     }
                     _ => ItemRow { state: ItemState::Retracted, before: None, ..row },
                 }
             }
             // The batch retracted it: it comes back.
-            ItemState::Retracted => match document.map(|key| act.memory().restore(act.view, &writer, &key)) {
-                Some(Ok(restored)) => {
+            ItemState::Retracted => match act.memory().restore(act.view, &writer, &document) {
+                Ok(restored) => {
                     batch = batch.and(restored);
                     ItemRow { state: ItemState::Landed, ..row }
                 }
-                _ => continue,
+                Err(_) => continue,
             },
         };
         batch = batch.put(act.row(item_key(stated.source, item), kinds::ITEM, &next)?);

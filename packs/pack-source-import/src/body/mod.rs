@@ -53,24 +53,32 @@ pub(crate) struct BatchRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Earlier {
     pub document: Id,
-    pub hash: ContentHash,
     pub batch: Id,
 }
 
 /// One item of a source, keyed by the source and the source's own id of it (as a fingerprint: the id itself, a
-/// path or a title, is content and is not kept here). The row stays after an erase of the document, with the hash
-/// of the text that was landed, so that an erased item does not land again.
+/// path or a title, is content and is not kept here). Ids and a state alone: the row stays after an erase of the
+/// document, and by it the erased item does not land again from this source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ItemRow {
-    /// The hash of the document's text as it was landed.
-    pub hash: ContentHash,
-    /// The hash a filler listed for it, by which a later list knows it without a read.
-    pub listed: Option<ContentHash>,
-    pub document: Option<Id>,
+    /// The document the item's newest version became.
+    pub document: Id,
     pub state: ItemState,
     /// The batch that wrote this row last.
     pub batch: Id,
     pub before: Option<Earlier>,
+}
+
+/// What a run compares an item's words with, keyed under the document it became (`<id>/landed`), so that the
+/// document's erase takes it: the hash of the document's text as it landed, and the hash a filler listed for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LandedRow {
+    pub hash: ContentHash,
+    pub listed: Option<ContentHash>,
+}
+
+pub(crate) fn landed_key(document: Id) -> RowKey {
+    RowKey::new(kinds::LANDED, [document.to_stored().as_slice(), b"/landed"].concat())
 }
 
 pub(crate) fn document_key(id: Id) -> RowKey {
@@ -147,6 +155,12 @@ impl Act<'_> {
     pub fn own_under<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
         let rows = self.view.scan(table, prefix).into_iter();
         rows.filter(|(_, row)| row.place.is_inside(&self.place)).filter_map(|(key, row)| Some((key[prefix.len()..].to_vec(), row.read_in_form().ok()?))).collect()
+    }
+
+    /// What stands of a landed document's words. `None` once the document was erased or deleted: the row went
+    /// with it.
+    pub fn landed(&self, document: Id) -> Option<LandedRow> {
+        self.own(&landed_key(document))
     }
 
     /// The items of one source, by their id.
