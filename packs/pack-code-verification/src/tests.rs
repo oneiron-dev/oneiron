@@ -593,6 +593,20 @@ mod bench {
         }
     }
 
+    /// A finding's task is taken again ONCE (the brief's section 6, sentence 6): when the task under the finding's key
+    /// and the one under the next attempt's key both stood and ENDED, the act is refused with its own word, after two
+    /// asks of `tasks.create` under two different keys, and nothing starts.
+    #[test]
+    fn a_finding_whose_two_attempts_ended_is_refused_as_taken_again_once() {
+        let ended = TaskCreated { task: id(3), state: TaskState::Failed, already_stood: true };
+        let mut core = Scripted { answers: reads(), ..Scripted::default() };
+        core.answers.push((leaned::TASKS_CREATE, InnerCall::Done(encode(&ended))));
+        assert_eq!(act(&verbs::RAISE, &raise_args(Rung::Test), &core).map_err(|r| r.word).err(), Some(words::TAKEN_AGAIN_ONCE));
+        let keys: Vec<_> = core.args_of(&leaned::TASKS_CREATE).iter().map(|a| postcard::from_bytes::<TaskCreateArgs>(a).expect("the create's args").caller_key).collect();
+        assert_eq!(keys.len(), 2, "the first attempt and the one taking it again");
+        assert_ne!(keys[0], keys[1], "the second attempt has a key of its own");
+    }
+
     /// A read of the repository that is HELD is waited on: the verb answers that it waits on that act and starts
     /// nothing. It never ends refused, which would end the held read with nobody waiting for it.
     #[test]
