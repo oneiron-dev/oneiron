@@ -50,6 +50,18 @@ pub struct Platform {
     service: Service,
 }
 
+thread_local! {
+    /// EVERY call of an entry of a test platform made on this test's thread, in order: the pack and the entry's
+    /// last name (`describe`, `encode`, `lookup`). A read entry writes no row, and a refusing service takes no
+    /// send: this is where "it was not called" and "it was asked once" are counted, refused calls included.
+    static CALLS: std::cell::RefCell<Vec<(String, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How often the entry `entry` of the platform `pack` was called in this test so far.
+pub fn calls(pack: &str, entry: &str) -> usize {
+    CALLS.with(|calls| calls.borrow().iter().filter(|(called, at)| called == pack && *at == entry).count())
+}
+
 pub fn name_under(pack: &str, last: &str) -> Name {
     Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own")
 }
@@ -108,6 +120,8 @@ impl CompiledBody for Platform {
         let unreadable = || Refusal::new(name_under(&pack, "unreadable"), format!("the request of {name} does not read as the port's form"));
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
+        let entry = ["describe", "lookup", "encode"].into_iter().find(|entry| name == &name_under(&pack, entry)).unwrap_or("encode");
+        CALLS.with(|calls| calls.borrow_mut().push((pack.clone(), entry)));
         if name == &name_under(&pack, "describe") {
             return answer(postcard::to_allocvec(&carried(&pack)).expect("plain data"), Batch::new());
         }

@@ -4,8 +4,6 @@
 use super::platform::{Service, Taken, table_taken};
 use super::*;
 use core_gate::types::{CallAnswer, CallId, ReceiptEnd};
-use core_grant::Reach;
-use core_pack_api::decls::grant::Holder;
 use pack_channels::forms::{DeliveryState, Sent};
 use pack_channels::words;
 use proofs_host::{decode, done, refused};
@@ -44,6 +42,7 @@ fn a_send_makes_one_request_at_the_platform_its_delivery_is_delivered_with_the_s
     assert_eq!(send_under(&mut vault, "one send", &args), sent);
     vault.ticks(3);
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "nothing was sent twice");
+    assert_eq!(super::platform::calls("test-platform", "encode"), 1, "the platform's send entry ran once for three calls of the same act, before the close and after the reopen");
     let rows = deliveries(&mut vault);
     assert_eq!(rows.len(), 1, "one delivery row for one send: {rows:?}");
     assert_eq!((rows[0].state, &rows[0].service_id, &rows[0].turn, rows[0].platform.as_str()), (DeliveryState::Delivered, &sent.service_id, &turn, "test-platform"));
@@ -84,6 +83,7 @@ fn a_send_whose_outcome_the_platform_cannot_tell_rests_unknown_and_is_never_sent
     vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
     vault.ticks(3);
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "one request reached the platform and no look-up sent another");
+    assert_eq!((super::platform::calls("test-platform", "encode"), super::platform::calls("test-platform", "lookup")), (1, 1), "the platform was asked once what became of the send, and a send that rests unknown is not asked about again");
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].state, &rows[0].service_id), (1, DeliveryState::Unknown, &None), "unknown is not delivered: {rows:?}");
     // A person finds the send that rests unknown by its state, to decide on it; no delivered send is among them.
@@ -106,7 +106,12 @@ fn with_two_platforms_the_threads_row_picks_the_filler_and_the_other_is_not_call
     let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
     assert_eq!(sent.state, DeliveryState::Delivered);
     assert_eq!(taken(&mut vault, "platform-b").len(), 1, "the platform the thread names took the one send");
-    assert!(taken(&mut vault, "platform-a").is_empty(), "the other platform was not called");
+    // At the OTHER filler: no entry of it was called at all, not for a send and not to describe itself; and its
+    // rows show no send.
+    use super::platform::calls;
+    assert_eq!((calls("platform-a", "describe"), calls("platform-a", "encode"), calls("platform-a", "lookup")), (0, 0, 0), "the other platform was not called");
+    assert!(taken(&mut vault, "platform-a").is_empty(), "the other platform took nothing");
+    assert_eq!(calls("platform-b", "encode"), 1, "the thread's platform was handed one send; the refused word reached no send entry");
 }
 
 /// A platform that refuses: the delivery is failed with the platform's reason, and nothing is looked up or sent again.
@@ -120,6 +125,8 @@ fn a_send_the_service_refuses_is_failed_with_its_reason_and_is_not_sent_again() 
     let rows = deliveries(&mut vault);
     assert_eq!((rows[0].state, rows[0].reason.as_deref()), (DeliveryState::Failed, Some("chat_not_found")));
     assert!(taken(&mut vault, "test-platform").is_empty());
+    // Counted where a refused attempt is seen too: the send entry ran once, and a failed send is not looked up.
+    assert_eq!((super::platform::calls("test-platform", "encode"), super::platform::calls("test-platform", "lookup")), (1, 0), "one attempt, no second one and no look-up");
 }
 
 /// A thread that names a platform whose pack is not installed: the send is refused with `channels.no_platform`.
@@ -133,39 +140,35 @@ fn a_send_in_a_thread_whose_platform_is_not_installed_is_refused_with_no_platfor
     assert!(deliveries(&mut vault).is_empty(), "a refused send leaves no delivery");
 }
 
-/// A member's send asks every time: it is held for the Owner, nothing reaches the platform before his yes, and
-/// after it the send leaves once.
+/// A member's send asks every time. She holds what the install gave her role and nothing given by hand; her send
+/// is held for the Owner, nothing reaches the platform before his yes, and after it the send leaves once. As the
+/// core stands the Owner is asked EXACTLY TWICE for one send: for `channels.send`, and again for the platform
+/// pack's own send entry (request CHAN-R1). When that is mended this test asserts one.
 #[test]
-fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes() {
+fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_two_yeses_with_no_power_given_by_hand() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    let bea = vault.let_in("Bea", Some(home()));
-    vault.give(Holder::person(bea.person), None, &[verbs::THREAD_BIND], Reach::At(home()));
-    let put: pack_notes::forms::PutOutput = vault.done_by(Some(bea.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, home());
+    let member = vault.let_in("a member", Some(home()));
+    let thread = a_thread(&mut vault, "test-platform", "chat-42", home());
+    let put: pack_notes::forms::PutOutput = vault.done_by(Some(member.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, home());
     let turn = record_key(RecordId(put.note));
-    // A member's binding names no undo, so it is asked too: the Owner says yes, and the thread stands.
-    let bind = vault.call_as(&bea.key, verbs::THREAD_BIND, &BindArgs { platform: name("test-platform"), outside: "chat-42".to_string(), contacts: vec![CONTACT.to_string()] }, home());
-    vault.done_or_confirmed(bind, &verbs::THREAD_BIND);
-    let pack_channels::forms::ReadAnswer::Threads(threads) = vault.done_by(Some(bea.key), verbs::READ, &pack_channels::forms::ReadArgs::Threads, home()) else { panic!("threads") };
-    let bound = Bound { thread: threads[0].0.clone() };
-    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &bound.thread, &turn), home()), home());
+    let held = vault.call(Some(member.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
     assert!(matches!(held, CallAnswer::Held { .. }), "a member's send is held: {held:?}");
-    assert!(taken(&mut vault, "test-platform").is_empty(), "nothing leaves before the Owner's yes");
-    vault.reopen();
-    // As the core stands the Owner is asked for the member's send and again for the platform pack's own send
-    // entry (request CHAN-R1): every ask is answered with yes, and one request leaves.
     let mut asks = 0;
-    while !vault.open_asks().is_empty() && asks < 4 {
+    while vault.open_asks().len() == 1 && asks < 8 {
+        assert!(taken(&mut vault, "test-platform").is_empty(), "nothing leaves before the Owner's yes number {}", asks + 1);
+        vault.reopen();
         vault.answer_the_one_open_ask();
         vault.ticks(4);
         asks += 1;
     }
-    assert!(asks >= 1, "the Owner was asked");
-    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the send left once after the yes ({asks} asks answered)");
+    assert_eq!((asks, vault.open_asks().len()), (2, 0), "the Owner was asked exactly twice for one send (request CHAN-R1), and no ask is left open");
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the send left once after the yeses");
+    assert_eq!(super::platform::calls("test-platform", "encode"), 1, "the platform's send entry ran once");
     let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].sender), (1, DeliveryState::Delivered, bea.person.0), "{rows:?}");
+    assert_eq!((rows.len(), rows[0].state, rows[0].sender), (1, DeliveryState::Delivered, member.person.0), "{rows:?}");
     // She is in the thread's place and reads her turn: the delivery of it is hers to read.
     vault.reopen();
-    let pack_channels::forms::ReadAnswer::Deliveries(seen) = vault.done_by(Some(bea.key), verbs::READ, &pack_channels::forms::ReadArgs::Deliveries { turn: turn.clone() }, home()) else { panic!("deliveries") };
+    let pack_channels::forms::ReadAnswer::Deliveries(seen) = vault.done_by(Some(member.key), verbs::READ, &pack_channels::forms::ReadArgs::Deliveries { turn: turn.clone() }, home()) else { panic!("deliveries") };
     assert_eq!((seen.len(), seen[0].1.state), (1, DeliveryState::Delivered), "a member in the thread reads the delivery of a turn she reads");
 }
 

@@ -27,16 +27,16 @@ fn a_member_who_is_not_in_the_threads_place_reads_no_thread_and_no_delivery_of_i
     let far_turn = a_turn(&mut vault, elsewhere());
     let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &far_turn), home()), home()));
     assert_eq!(refusal.word, pack_channels::words::NO_SUCH_TURN, "{refusal}");
-    // Bea is a member elsewhere: with the power there she reads nothing of this place.
-    let bea = vault.let_in("Bea", Some(elsewhere()));
-    assert_eq!(read(&mut vault, Some(bea.key), &ReadArgs::Threads, elsewhere()), ReadAnswer::Threads(Vec::new()));
-    assert_eq!(read(&mut vault, Some(bea.key), &ReadArgs::Deliveries { turn: turn.clone() }, elsewhere()), ReadAnswer::Deliveries(Vec::new()));
+    // She is a member elsewhere: with the power there she reads nothing of this place.
+    let member = vault.let_in("a member", Some(elsewhere()));
+    assert_eq!(read(&mut vault, Some(member.key), &ReadArgs::Threads, elsewhere()), ReadAnswer::Threads(Vec::new()));
+    assert_eq!(read(&mut vault, Some(member.key), &ReadArgs::Deliveries { turn: turn.clone() }, elsewhere()), ReadAnswer::Deliveries(Vec::new()));
     // In the thread's own place she holds no power: the call is refused.
-    let refusal = refused(vault.call_as(&bea.key, verbs::READ, &ReadArgs::Deliveries { turn: turn.clone() }, home()));
+    let refusal = refused(vault.call_as(&member.key, verbs::READ, &ReadArgs::Deliveries { turn: turn.clone() }, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
     // And she sends nothing into it from elsewhere: her send is held like every member's, and after the Owner's
     // yes it ends refused (the thread is not bound for her there) and nothing more reached the platform.
-    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), elsewhere()), elsewhere());
+    let held = vault.call(Some(member.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), elsewhere()), elsewhere());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
     vault.answer_the_one_open_ask();
     let (_, refusals) = vault.ticks_and_refusals(4);
@@ -62,7 +62,7 @@ fn an_erase_of_the_turn_removes_its_delivery_row_with_the_body_switched_off_and_
     assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
 }
 
-/// An erase of a thread takes the conversation's id and the identity's address with it: after it they stand in
+/// An erase of a thread takes the conversation's id and its contacts' addresses with it: after it they stand in
 /// no row of this pack and in no row of Memory's. (The far side keeps its own rows: the test platform's table.)
 #[test]
 fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of_the_pack_or_of_memory() {
@@ -72,11 +72,13 @@ fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of
     let far_side = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("test-platform.")).collect::<Vec<_>>();
     let before = far_side(vault.tables_holding(b"chat-42-of-the-heron"));
     assert!(before.iter().any(|table| table.starts_with("memory.record")), "the conversation's id sits in the thread's record: {before:?}");
+    let contact_before = far_side(vault.tables_holding(CONTACT.as_bytes()));
+    assert!(contact_before.iter().any(|table| table.starts_with("memory.record")), "the contact's address sits in the thread's record: {contact_before:?}");
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&thread, home());
     assert_eq!(far_side(vault.tables_holding(b"chat-42-of-the-heron")), Vec::<String>::new(), "before the erase: {before:?}");
-    assert_eq!(far_side(vault.tables_holding(b"agent@platform.example")), Vec::<String>::new());
+    assert_eq!(far_side(vault.tables_holding(CONTACT.as_bytes())), Vec::<String>::new(), "before the erase: {contact_before:?}");
 }
 
 /// A turn erased while its send waits for the Owner's answer is not sent: after his yes the send ends refused,
@@ -86,9 +88,9 @@ fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of
 #[test]
 fn a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_row_holds_its_words() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    let bea = vault.let_in("Bea", Some(home()));
+    let member = vault.let_in("a member", Some(home()));
     let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
-    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
+    let held = vault.call(Some(member.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
     assert_eq!(vault.tables_holding(WORDS.as_bytes()), vec!["memory.record (notes.note)".to_string()], "while the send waits, only the turn holds its words");
     vault.reopen();
@@ -110,9 +112,9 @@ fn a_turn_erased_while_its_send_waits_for_the_owners_answer_is_not_sent_and_no_r
 #[test]
 fn an_erase_of_a_turn_whose_send_is_held_at_the_platforms_own_ask_leaves_no_word_and_nothing_is_sent() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    let bea = vault.let_in("a member", Some(home()));
+    let member = vault.let_in("a member", Some(home()));
     let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
-    let held = vault.call(Some(bea.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
+    let held = vault.call(Some(member.key), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home());
     assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "{held:?}");
     // The Owner's first yes: the send's own ask. The platform pack's entry is then held with its request.
     vault.answer_the_one_open_ask();
