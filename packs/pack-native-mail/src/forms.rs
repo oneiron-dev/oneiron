@@ -36,6 +36,8 @@ pub mod port {
     /// The operation the offerer fills itself: a provider's own act tells what became of a make (its item 6).
     pub const MAKE_TOLD: Name = Name::new("identity.provider.make_told");
     pub const MAKE_TOLD_FORM: Name = Name::new("identity.form.make_told");
+    /// The offerer's word when no address stands under the key any more: its settle proved the address (it knows).
+    pub const NO_SUCH_ADDRESS: Name = Name::new("identity.no_such_address");
     /// The pack that offers the port and fills `make_told`.
     pub const OFFERER: Name = Name::new("identity");
 }

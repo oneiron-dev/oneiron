@@ -253,6 +253,9 @@ fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: 
     let tell = MakeTold { key, made, reason };
     let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(port::OFFERER);
     match core.call_port(&to, &postcard::to_allocvec(&tell).expect("a port form is plain data"), None) {
+        // No address stands under the key at the offerer any more: its own settle proved it (or it is gone), so the
+        // offerer already knows; the outcome ends done. Any other word stays this entry's refusal.
+        PortAnswer::Refused(refusal) if refusal.word == port::NO_SUCH_ADDRESS => {}
         PortAnswer::Refused(refusal) => return Err(refusal),
         PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
         _ => {}

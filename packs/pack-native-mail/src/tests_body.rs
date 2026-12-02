@@ -38,10 +38,12 @@ struct Scripted {
     sent: RefCell<Vec<(Name, RequestFrame)>>,
     /// Every call of the offerer's `make_told`: the filler named and the request's bytes.
     told: RefCell<Vec<(Option<Name>, Vec<u8>)>>,
+    /// The offerer refuses `make_told` with this word.
+    told_refused: Option<Name>,
 }
 
 fn scripted(account: Option<&str>) -> Scripted {
-    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, page_at_most: None, sent: RefCell::default(), told: RefCell::default() }
+    Scripted { account: account.map(str::to_string), account_id: "a1", second_domain: false, member: true, page_at_most: None, sent: RefCell::default(), told: RefCell::default(), told_refused: None }
 }
 
 fn reply(method: &str, result: Json) -> FarAnswer {
@@ -118,7 +120,7 @@ impl CoreCalls for Scripted {
     fn call_port(&self, call: &PortCall, request: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> PortAnswer {
         if call.port == port::PROVIDER {
             self.told.borrow_mut().push((call.filler.clone(), request.to_vec()));
-            return PortAnswer::Answered(Vec::new());
+            return self.told_refused.clone().map_or(PortAnswer::Answered(Vec::new()), |word| PortAnswer::Refused(Refusal::new(word, "the offerer refuses")));
         }
         let frame = RequestFrame::read(request).expect("the body hands the core a request frame");
         self.sent.borrow_mut().push((call.operation.clone(), frame.clone()));
@@ -395,13 +397,18 @@ impl View for Kept {
 
 /// The entry with rows kept between calls.
 fn call_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, request: &T) -> core_pack_api::Answer {
+    try_kept(core, view, entry, request).expect("the entry answers")
+}
+
+/// The entry with rows kept between calls: its answer (its batch applied) or its refusal.
+fn try_kept<T: serde::Serialize>(core: &Scripted, view: &Kept, entry: Name, request: &T) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
     let settings: SettingsInForce = [(keys::SERVER, Value::Text(SERVER.into()))].into_iter().collect();
     let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id("home")), settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
-    let answer = body().call(&entry, &cx, view, &postcard::to_allocvec(&input).unwrap(), core).expect("the entry answers");
+    let answer = body().call(&entry, &cx, view, &postcard::to_allocvec(&input).unwrap(), core)?;
     view.apply(&answer.batch);
-    answer
+    Ok(answer)
 }
 
 /// The core's telling of the make's outcome: the request the scripted core journalled (act `act`, number 0).
@@ -504,10 +511,30 @@ fn a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_n
     assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
 }
 
+/// Line 3 of mend run 8: the offerer refuses `make_told` with `identity.no_such_address` once its own settle has
+/// proved the address held (it no longer asks under the key: it already knows). The entry keeps the read as its
+/// answer, deletes the row and ends done; another word of the offerer's stays the entry's refusal, the row kept.
+#[test]
+fn an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_the_row_goes() {
+    let creation = crate::wire::creation_id(id("request-1"));
+    let made = outcome(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a9" } } }));
+    let row_key = crate::make_row_key(id("request-1"));
+    let (other, view) = (Scripted { told_refused: Some(port::NOT_OFFERED), ..scripted(None) }, Kept::default());
+    call_kept(&other, &view, entries::PROVISION, &provision(&derived()));
+    assert_eq!(try_kept(&other, &view, entries::MAKE_OUTCOME, &made).unwrap_err().word, port::NOT_OFFERED);
+    assert!(view.get(&row_key).is_some(), "another word of the offerer's keeps the row");
+    let (settled, view) = (Scripted { told_refused: Some(port::NO_SUCH_ADDRESS), ..scripted(None) }, Kept::default());
+    call_kept(&settled, &view, entries::PROVISION, &provision(&derived()));
+    let read: MakeRead = postcard::from_bytes(&try_kept(&settled, &view, entries::MAKE_OUTCOME, &made).expect("done: the offerer already knows").output).unwrap();
+    assert_eq!(read, MakeRead::Created { account: "a9".into() }, "the read is kept as the entry's answer");
+    assert!(view.get(&row_key).is_none(), "the row is deleted");
+}
+
 /// The names and the form of `make_told` are the REAL offerer's, byte for byte.
 #[test]
 fn make_told_is_the_offerers_operation_and_form_byte_for_byte() {
     assert_eq!((port::PROVIDER, port::MAKE_TOLD, port::OFFERER), (pack_channel_identity::port::PROVIDER, pack_channel_identity::port::MAKE_TOLD, pack_channel_identity::PACK));
+    assert_eq!(port::NO_SUCH_ADDRESS, pack_channel_identity::words::NO_SUCH_ADDRESS);
     let ours = MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() };
     let theirs = pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() };
     assert_eq!(postcard::to_allocvec(&ours).unwrap(), postcard::to_allocvec(&theirs).unwrap());
