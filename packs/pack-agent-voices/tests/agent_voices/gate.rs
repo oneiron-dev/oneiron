@@ -121,7 +121,7 @@ fn s4_drop_the_pointer_and_make_it_again_the_same_clips_a_new_pointer_and_the_va
     let first_at_provider = vault.rows_of::<ProviderVoice>(&TABLE_VOICES);
     vault.reopen();
     let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &TargetDrop { voice: "narrator".into(), provider: name("example-provider") }, home());
-    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(true) });
+    assert_eq!(dropped, TargetDropped { asked_provider: true, deleted: Some(true), word: String::new() });
     assert!(vault.rows_of::<ProviderVoice>(&TABLE_VOICES).is_empty(), "the provider was asked to delete its copy");
     vault.reopen();
     let _: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, priced(&make("narrator"), 500), home()), &verbs::TARGET_MAKE).0);
