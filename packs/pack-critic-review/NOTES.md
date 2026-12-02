@@ -1,6 +1,6 @@
 # pack-critic-review: notes of the first build and of its mend run
 
-- Lines of Rust: 1,706 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 718 of tests.
+- Lines of Rust: 1,698 of code (src, tests apart) for 5,036 old lines carried (5,437 with the 401 dropped); 718 of tests.
 - `cargo check -p pack-critic-review` after a one-line edit: 0.38 s (median of 3, on the builders' machine under
   load); its tests: 1.8 s (28 tests: 17 on a bench, 11 through the base host).
 - Untangled: the crate names `core-pack-api` and nothing else of the core; dev-dependencies `core-gate`, `core-grant`,
