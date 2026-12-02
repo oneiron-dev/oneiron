@@ -1,6 +1,6 @@
 # pack-task-types: notes (the first build and the four mend runs after its readings)
 
-**The three numbers** (on the builders' machine, shared with other builders): `tools/crate_seconds.sh pack-task-types`, one run of the tool at a load near 28: `cargo check -p pack-task-types` after a one-line edit 0.38 s (the workspace's check after it 0.67 s); its tests 8.27 s (build and run; the 33 tests alone run in 1.9 s);
+**The three numbers** (on the builders' machine, shared with other builders): `tools/crate_seconds.sh pack-task-types`, one run of the tool at a load near 27 (fourth mend run): `cargo check -p pack-task-types` after a one-line edit 0.36 s (the workspace's check after it 0.95 s); its tests 5.09 s (build and run; `test_change.py` ran the 36 tests in 2.6 s);
 1,658 lines of Rust, tests apart (963 lines of tests), against 3,024 old lines.
 
 The pack `tasktype` answers one question once: what kind of task is this? It keeps one tree of types for each world,
