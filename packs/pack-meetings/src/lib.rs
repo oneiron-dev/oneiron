@@ -93,7 +93,7 @@ pub mod calendar {
     pub const READ: Name = Name::new("calendar.read");
     /// `calendar.occurrences`: in `OccurrencesQuery`, out `Occurrences`; asked for the zone's offset (BOOK-N1).
     pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
-    /// A claim per attendee: `<role>;<partstat>;<address as said>`.
+    /// A claim per attendee, counted: `<n>:<role><m>:<partstat><address as said>` (`AttendeeSaid::claim_value`).
     pub const ATTENDEE: Name = Name::new("calendar.attendee");
     /// `<confirmed|cancelled>;<basis>;<UNIX seconds>`.
     pub const STATUS: Name = Name::new("calendar.status");

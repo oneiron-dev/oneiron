@@ -18,6 +18,14 @@ against them: `calendars_published_answer_with_attendees_reads_field_for_field_i
 copy had a fourth field). The test with `calendar` as a dev-dependency is owed after its landing.
 
 ## What the pack reads of other packs
+- Calendar's forms as published at calendar's tip e8630d1e (`shared/names/calendar.md`): an attendee's claim value is
+  the COUNTED form `<n>:<role><m>:<partstat><address as said>` (`AttendeeSaid::claim_value`; the brief cites each line
+  against it: `the_brief_cites_each_attendees_claim_in_calendars_counted_form`, blank before the mend); `EventSeen` ends
+  with `attendee_outside: Vec<bool>` and `status_said_at: Option<u64>`, nothing added inside `AttendeeSaid`; "external
+  only" and the attendee reason read `attendee_outside`. The stand-in of calendar answers in exactly these forms and
+  marks an attendee outside by calendar's rule as far as it knows it (an Owner's hex id is the vault's own; it holds no
+  attached account's own address, so every other attendee is outside). Every sentence is proved against that
+  stand-in; the door against the real pack calendar is owed to the run after calendar lands.
 - An import from a calendar account (CAL-N1 with MEET-N1, landing 58): the stand-in of calendar states an imported
   cancel `Source::Imported` with the account as its only source, as calendar's sync does. When the Owner HIMSELF has
   admitted the account (`setting.set_at_row`, `calendar.import.settles`, the account's row) it lands settled and the

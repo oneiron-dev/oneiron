@@ -72,6 +72,11 @@ fn account(vault: &mut Vault, label: &str, admitted: bool) -> Id {
     account
 }
 
+/// The Owner's hex id: an attendee calendar counts as the vault's own.
+fn owner_hex(vault: &mut Vault) -> String {
+    vault.owner_person().0.to_hex()
+}
+
 fn cancel(vault: &mut Vault, verb: core_pack_api::base::register::Name, event: Id) {
     let _: EventPutOutput = vault.owner(verb, &EventRef { event }, home());
 }
@@ -115,30 +120,31 @@ fn watch_of(vault: &mut Vault, event: Id) -> Option<WatchRow> {
     scan(vault).into_iter().find(|(k, _)| k == &key).and_then(|(_, row)| row.read_in_form().ok())
 }
 
-/// NOT PASSED (MEET-N4) for "an event with an attendee outside the vault is a meeting": `calendar.read` shows no
-/// attendee to be outside the vault, so the test fails closed. Proved: the Owner alone, people of the vault and an
-/// outside address are all no meeting, with nothing armed or written; the Owner's opt-in arms it in its own commit.
+/// Sentence 1, against the stand-in of calendar answering `attendee_outside` by calendar's published rule (an Owner's
+/// hex id is the vault's own; everyone else is outside): an event whose only attendee is the Owner is no meeting and
+/// arms nothing, nothing of this pack is about it, until the Owner opts it in (the watch in the opt-in's own commit);
+/// an event with an attendee outside the vault is a meeting by that attendee and is watched with its brief armed.
 #[test]
-fn an_event_none_of_whose_attendees_is_shown_outside_the_vault_is_no_meeting_and_arms_nothing_until_the_owner_opts_it_in() {
+fn an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_the_owner_alone_is_none_until_he_opts_it_in() {
     let mut vault = vault();
-    let lists: [&[&str]; 3] = [&["owner@example.com"], &["owner@example.com", "partner@example.com"], &["ada@example.org"]];
-    let events: Vec<Id> = lists.iter().enumerate().map(|(n, who)| put_event(&mut vault, &format!("uid-{n}"), 3 * HOUR, who)).collect();
+    let owner = owner_hex(&mut vault);
+    let alone = put_event(&mut vault, "uid-alone", 3 * HOUR, &[owner.as_str()]);
+    let outside = put_event(&mut vault, "uid-outside", 3 * HOUR, &[owner.as_str(), "attendee-a@example.org"]);
     let mut receipts = vault.ticks(3);
-    for event in &events {
-        let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: *event }, home());
-        assert_eq!((seen.meeting, seen.reasons), (false, vec![]), "no attendee is shown outside the vault");
-        assert!(watch_of(&mut vault, *event).is_none(), "no watch is written");
-    }
+    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: alone }, home());
+    assert_eq!((seen.meeting, seen.reasons), (false, vec![]), "the Owner alone is no meeting");
+    assert!(watch_of(&mut vault, alone).is_none(), "no watch is written");
+    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: outside }, home());
+    assert_eq!((seen.meeting, seen.reasons), (true, vec![MeetingReason::Attendee]), "an attendee outside the vault makes a meeting");
+    assert!(watch_of(&mut vault, outside).is_some_and(|w| w.brief_due_ms.is_some()), "it is watched, its brief armed");
     receipts.extend(vault.tick_after(26 * HOUR * 1_000).receipts);
-    assert!(receipts.iter().all(|r| r.verb != jobs::BRIEF_DELIVER && r.verb != jobs::OUTCOME_ASK), "no job fired");
-    let markers: Vec<_> = events.iter().map(|e| e.to_stored()).collect();
-    let about: Vec<_> = scan(&mut vault).into_iter().filter(|(key, row)| row.kind.as_str().starts_with("meetings.") && markers.iter().any(|m| key.key.starts_with(m) || row.body.windows(m.len()).any(|w| w == m))).collect();
-    assert!(about.is_empty(), "no row of this pack is about them: {about:?}");
-    let event = put_event(&mut vault, "uid-opted", 3 * HOUR, &["ada@example.org"]);
-    opt_in(&mut vault, event);
-    let watch = watch_of(&mut vault, event).expect("the opt-in's own commit wrote the watch");
-    assert!(watch.brief_due_ms.is_some(), "and armed the brief");
-    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event }, home());
+    assert!(receipts.iter().filter(|r| r.verb == jobs::BRIEF_DELIVER || r.verb == jobs::OUTCOME_ASK).count() > 0, "the meeting's jobs fired");
+    let marker = alone.to_stored();
+    let about: Vec<_> = scan(&mut vault).into_iter().filter(|(key, row)| row.kind.as_str().starts_with("meetings.") && (key.key.starts_with(&marker) || row.body.windows(marker.len()).any(|w| w == marker))).collect();
+    assert!(about.is_empty(), "no row of this pack is about the Owner's own event: {about:?}");
+    opt_in(&mut vault, alone);
+    assert!(watch_of(&mut vault, alone).is_some_and(|w| w.brief_due_ms.is_none()), "the opt-in's own commit wrote the watch");
+    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: alone }, home());
     assert_eq!(seen.reasons, vec![MeetingReason::OptedIn]);
 }
 
@@ -452,7 +458,8 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     use core_pack_api::rows::memory::{EntityId, Source, Stake};
     use core_pack_api::rows::scope::{Window, level};
     let mut vault = vault();
-    let lone = put_event(&mut vault, "uid-forged-opt-in", 2 * HOUR, &["ada@example.com"]);
+    let owner = owner_hex(&mut vault);
+    let lone = put_event(&mut vault, "uid-forged-opt-in", 2 * HOUR, &[owner.as_str()]);
     let event = meeting(&mut vault, "uid-forged-answer", MINUTE, &["ada@example.com"]);
     let member = vault.let_in("member", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[core_pack_api::decls::grant::powers::WORK], core_grant::Reach::At(home()));
@@ -612,13 +619,27 @@ fn the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words() {
 #[test]
 fn an_opt_out_right_after_an_opt_in_withdraws_it_and_leaves_no_watch() {
     let mut vault = vault();
-    let event = meeting(&mut vault, "uid-opt-out", 2 * HOUR, &["ada@example.com"]);
+    let owner = owner_hex(&mut vault);
+    let event = meeting(&mut vault, "uid-opt-out", 2 * HOUR, &[owner.as_str()]);
     let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &OptIn { event, wanted: false }, home());
     let now = core_pack_api::rows::scope::Moment(vault.now());
     let believed: Vec<String> = rows_of_kind(&mut vault, &kinds::OPT_IN).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event && c.believed_at(now)).map(|c| c.value).collect();
     assert_eq!(believed, vec!["off".to_string()], "the opt-out alone is believed");
     let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event }, home());
     assert!(!seen.meeting && watch_of(&mut vault, event).is_none(), "no meeting, no watch");
+}
+
+/// Calendar's counted attendee value (the second reading of meetings-5, MED at reads.rs 53; `calendar.attendee`,
+/// `<n>:<role><m>:<partstat><address as said>`): the brief cites each attendee's own claim, read in that form.
+#[test]
+fn the_brief_cites_each_attendees_claim_in_calendars_counted_form() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-counted", 2 * HOUR, &["attendee-a@example.org", "attendee-b@example.org"]);
+    let values: Vec<String> = rows_of_kind(&mut vault, &calendar_stand_in::ATTENDEE).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event).map(|c| c.value).collect();
+    assert!(values.contains(&"15:req-participant12:needs-actionattendee-a@example.org".to_string()), "the stand-in states the counted form: {values:?}");
+    let brief: BriefSeen = vault.owner(verbs::BRIEF_RENDER, &EventRef { event }, home());
+    assert_eq!(brief.cites, 3, "the event and each attendee's claim are cited: {brief:?}");
+    assert!(brief.text.contains("attendee-a@example.org") && brief.text.contains("attendee-b@example.org"), "and says the address: {brief:?}");
 }
 
 /// The first HIGH of the third reading: `calendar.read`'s answer in calendar's published form (three fields an
@@ -650,12 +671,15 @@ fn calendars_published_answer_with_attendees_reads_field_for_field_in_the_packs_
         status_basis: Some(StatusBasis::ImportedCancel),
         proposed: true,
         passports: Vec::new(),
+        attendee_outside: vec![true, false],
+        status_said_at: Some(1_799_999_000),
     };
     let read: EventSeen = postcard::from_bytes(&postcard::to_allocvec(&said).expect("plain data")).expect("calendar's answer reads in the pack's form");
     let triples: Vec<(String, String, String)> = read.attendees.iter().map(|a| (a.who.clone(), a.role.clone(), a.partstat.clone())).collect();
     let said_triples: Vec<(String, String, String)> = said.attendees.iter().map(|a| (a.who.clone(), a.role.clone(), a.partstat.clone())).collect();
     assert_eq!(triples, said_triples, "every attendee, field for field");
     assert_eq!((read.meeting_link, read.status, read.status_basis, read.proposed), (said.meeting_link, said.status, said.status_basis, said.proposed), "the fields after the list");
+    assert_eq!((read.attendee_outside, read.status_said_at), (said.attendee_outside, said.status_said_at), "the two fields calendar added at the end");
 }
 
 /// The third reading's MED on jobs.rs 178: a question whose read of calendar gets no answer tries again on the core's

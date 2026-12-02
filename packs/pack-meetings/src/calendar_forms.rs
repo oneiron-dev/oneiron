@@ -59,6 +59,14 @@ pub struct AttendeeSaid {
     pub partstat: String,
 }
 
+impl AttendeeSaid {
+    /// The value of the attendee's `calendar.attendee` claim in calendar's COUNTED form,
+    /// `<n>:<role><m>:<partstat><address as said>` (`n`, `m`: the lengths in bytes; no character ends a field).
+    pub fn claim_value(&self) -> String {
+        format!("{}:{}{}:{}{}", self.role.len(), self.role, self.partstat.len(), self.partstat, self.who)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassportSeen {
     pub system: String,
@@ -95,6 +103,10 @@ pub struct EventSeen {
     pub status_basis: Option<StatusBasis>,
     pub proposed: bool,
     pub passports: Vec<PassportSeen>,
+    /// One for each of `attendees`, in their order: `true` when calendar shows the attendee OUTSIDE the vault.
+    pub attendee_outside: Vec<bool>,
+    /// The moment the status was said, UNIX seconds; `None` when no status was ever said.
+    pub status_said_at: Option<u64>,
 }
 
 /// The input of `calendar.occurrences`.

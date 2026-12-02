@@ -14,7 +14,7 @@
 //! - the brief: an external attendee arms it alone; else only the opt-in, or the key `meetings.brief.external_only`
 //!   off (then every event that can be a meeting, as the old policy had it).
 
-use crate::calendar_forms::{AttendeeSaid, EventSeen, StatusSaid, TimeKindSaid};
+use crate::calendar_forms::{EventSeen, StatusSaid, TimeKindSaid};
 use crate::forms::MeetingReason;
 
 /// What `calendar.read` and the owner's opt-in say of an event, read once.
@@ -30,10 +30,10 @@ pub struct EventFacts {
     pub proposed: bool,
 }
 
-/// MEET-N4: an attendee is external only when `calendar.read` shows it is not the vault's own (its account's own
-/// address, a person of the vault). Calendar's names give no such fact: no attendee is shown external.
-pub fn shown_external(_attendee: &AttendeeSaid) -> bool {
-    false
+/// The attendees `calendar.read` shows OUTSIDE the vault (`attendee_outside`, one for each attendee in their order;
+/// an attendee with no mark counts as not shown outside).
+pub fn shown_external(seen: &EventSeen) -> usize {
+    seen.attendees.iter().zip(&seen.attendee_outside).filter(|(_, outside)| **outside).count()
 }
 
 /// The facts of the event as `calendar.read` answered it, with the opt-in in force.
@@ -41,7 +41,7 @@ pub fn facts(seen: &EventSeen, opted_in: bool) -> EventFacts {
     EventFacts {
         cancelled: seen.status == StatusSaid::Cancelled,
         timed: matches!(seen.time_kind, TimeKindSaid::Absolute | TimeKindSaid::Zoned),
-        external: u32::try_from(seen.attendees.iter().filter(|a| shown_external(a)).count()).unwrap_or(u32::MAX),
+        external: u32::try_from(shown_external(seen)).unwrap_or(u32::MAX),
         opted_in,
         proposed: seen.proposed,
     }

@@ -89,6 +89,8 @@ pub struct EventSeen {
     pub status_basis: Option<StatusBasis>,
     pub proposed: bool,
     pub passports: Vec<PassportSeen>,
+    pub attendee_outside: Vec<bool>,
+    pub status_said_at: Option<u64>,
 }
 
 /// `calendar.event.put`'s input, field for field as calendar's names publish it.
@@ -155,6 +157,24 @@ pub fn body() -> CalendarStandIn {
 }
 
 pub struct CalendarStandIn(Declaration);
+
+/// Calendar's counted attendee value: `<n>:<role><m>:<partstat><address as said>`.
+fn counted(a: &AttendeeSaid) -> String {
+    format!("{}:{}{}:{}{}", a.role.len(), a.role, a.partstat.len(), a.partstat, a.who)
+}
+
+/// The attendee of a counted value: read the digits to the first `:`, take that many bytes, once more; the rest is the
+/// address. `None` for a value not in that form.
+fn uncounted(value: &str) -> Option<AttendeeSaid> {
+    fn field(rest: &str) -> Option<(&str, &str)> {
+        let (len, rest) = rest.split_once(':')?;
+        let len: usize = len.parse().ok()?;
+        Some((rest.get(..len)?, rest.get(len..)?))
+    }
+    let (role, rest) = field(value)?;
+    let (partstat, who) = field(rest)?;
+    Some(AttendeeSaid { who: who.into(), role: role.into(), partstat: partstat.into() })
+}
 
 fn out<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
@@ -233,7 +253,7 @@ impl CompiledBody for CalendarStandIn {
                 None => {
                     let claims: Vec<(&KindDecl, NewClaim)> = std::iter::once((self.kind(&TIME_KIND), self.claim(cx, id, &TIME_KIND, "absolute;busy".into())))
                         .chain(put.attendees.iter().enumerate().map(|(i, a)| {
-                            let mut claim = self.claim(cx, id, &ATTENDEE, format!("{};{};{}", a.role, a.partstat, a.who));
+                            let mut claim = self.claim(cx, id, &ATTENDEE, counted(a));
                             claim.origin.extend_from_slice(&(i as u32).to_le_bytes());
                             (self.kind(&ATTENDEE), claim)
                         }))
@@ -298,18 +318,16 @@ impl CalendarStandIn {
             .filter_map(|seen| Some((seen.key, seen.row.read::<ClaimBody>()?)))
             .filter(|(_, c)| c.subject == EntityId(event) && c.believed_at(cx.at))
             .collect();
+        let said_at = |c: &ClaimBody| c.value.rsplit(';').next().and_then(|at| at.parse::<u64>().ok());
         let cancelled = claims.iter().any(|(_, c)| c.predicate == STATUS && c.value.starts_with("cancelled;"));
-        // Each attendee as calendar says it: three fields, no key (calendar's branch, `body/event.rs`, from the claims
-        // that stand).
-        let attendees = claims
-            .iter()
-            .filter(|(_, c)| c.predicate == ATTENDEE)
-            .map(|(_, c)| {
-                let mut parts = c.value.splitn(3, ';');
-                let (role, partstat, who) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-                AttendeeSaid { who: who.into(), role: role.into(), partstat: partstat.into() }
-            })
-            .collect();
+        let status_said_at = claims.iter().filter(|(_, c)| c.predicate == STATUS).filter_map(|(_, c)| said_at(c)).max();
+        // Each attendee as calendar says it: three fields, no key, from the counted value of the claims that stand.
+        let attendees: Vec<AttendeeSaid> = claims.iter().filter(|(_, c)| c.predicate == ATTENDEE).filter_map(|(_, c)| uncounted(&c.value)).collect();
+        // Calendar's rule (old `calendar/prep/home_node.rs`): the vault's own is an Owner's hex id or an attached
+        // account's own address; everyone else is outside, also when nothing is known. No account of this stand-in
+        // holds an own address, so only an Owner's id is the vault's own here.
+        let owners: Vec<String> = core.owners()?.iter().map(Id::to_hex).collect();
+        let attendee_outside = attendees.iter().map(|a| !owners.contains(&a.who)).collect();
         Ok(EventSeen {
             event,
             version: row.version(),
@@ -332,6 +350,8 @@ impl CalendarStandIn {
             status_basis: None,
             proposed: false,
             passports: Vec::new(),
+            attendee_outside,
+            status_said_at,
         })
     }
 }

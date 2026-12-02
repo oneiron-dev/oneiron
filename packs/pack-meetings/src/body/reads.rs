@@ -50,7 +50,7 @@ impl MeetingsBody {
             .attendees
             .iter()
             .filter_map(|a| {
-                let said = format!("{};{};{}", a.role, a.partstat, a.who);
+                let said = a.claim_value();
                 let at = shown.iter().position(|(_, value)| value == &said)?;
                 Some((a.who.as_str(), shown.swap_remove(at).0))
             })
