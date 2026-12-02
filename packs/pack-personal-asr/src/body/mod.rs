@@ -2,8 +2,8 @@
 //! and answers output bytes and a batch. Every verb a person calls acts on the rows of the person the act is for
 //! (`cx.for_whom`) alone, inside the act's place: no row of another person is read, written or answered.
 
-mod adapters;
-mod clips;
+pub(crate) mod adapters;
+pub(crate) mod clips;
 mod slot;
 mod tuning;
 
