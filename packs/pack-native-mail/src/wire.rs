@@ -100,6 +100,8 @@ pub fn api_path(server: &str, answer: &FarAnswer) -> Result<String, Fault> {
     if path.is_empty() || path.contains(['?', '#']) {
         return Err(Fault::OtherOrigin);
     }
+    // The old `connect` refused a session with no download address, though only the fetch (`mail`'s) uses it.
+    text(&session, "downloadUrl")?;
     Ok(path.to_string())
 }
 
@@ -185,36 +187,29 @@ pub fn account_fits(result: &Value, name: &str, domain_id: &str) -> Result<(), F
     if list.len() == 1 && fits(&list[0]) { Ok(()) } else { Err(Fault::AccountUnfit) }
 }
 
-/// The make answered the account it made (old: `/created/mailbox/id`, else "refused").
-pub fn made_id(result: &Value) -> Result<String, Fault> {
-    result.pointer("/created/mailbox/id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= ID_AT_MOST).map(str::to_string).ok_or(Fault::Refused)
-}
-
-/// The close was taken: the account id is among `updated`.
-pub fn closed(result: &Value, account_id: &str) -> Result<(), Fault> {
-    result.get("updated").and_then(Value::as_object).filter(|u| u.contains_key(account_id)).map(|_| ()).ok_or(Fault::Refused)
-}
-
-/// The local part and the domain of a mailbox address (old `mailbox_local_part`, `split_email_address`): the
-/// domain in lower case; a local part of the derived `mail-<id>` form must name `identity` itself, so no identity
-/// takes another's derived mailbox.
+/// The local part and the domain of a mailbox address, as the old `split_email_address`, `normalize_domain` and
+/// `mailbox_local_part` read it: one `@` and at most 254 bytes; a local part of at most 64 bytes of `a-z0-9-._+`,
+/// in lower case (so `Agent@` and `agent@` name ONE account); a domain trimmed of its final dots, in lower case, at
+/// most 253 bytes of `a-z0-9-.`, no empty label and none that starts or ends with `-`. A local part of the derived
+/// `mail-<id>` form must name `identity` itself, so no identity takes another's derived mailbox.
 pub fn mailbox_parts(address: &str, identity: Id) -> Result<(String, String), Fault> {
-    let (local, domain) = address.trim().rsplit_once('@').ok_or(Fault::AddressUnfit)?;
-    let domain = domain.to_ascii_lowercase();
-    let local_fits = !local.is_empty() && local.len() <= 64 && !local.starts_with('.') && !local.ends_with('.') && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
-    let domain_fits = !domain.is_empty() && domain.len() <= 253 && domain.split('.').all(|label| !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    if !local_fits || !domain_fits {
+    let address = address.trim();
+    let (local, domain) = address.split_once('@').ok_or(Fault::AddressUnfit)?;
+    let (local, domain) = (local.to_ascii_lowercase(), domain.trim().trim_end_matches('.').to_ascii_lowercase());
+    let local_fits = !local.is_empty() && local.len() <= 64 && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b));
+    let label_fits = |label: &str| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if address.len() > 254 || !local_fits || domain.is_empty() || domain.len() > 253 || !domain.split('.').all(label_fits) {
         return Err(Fault::AddressUnfit);
     }
     let own = identity.to_hex();
     if let Some(hex) = local.strip_prefix("mail-")
         && hex.len() == own.len()
         && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        && !hex.eq_ignore_ascii_case(&own)
+        && hex != own.to_ascii_lowercase()
     {
         return Err(Fault::AddressUnfit);
     }
-    Ok((local.to_string(), domain))
+    Ok((local, domain))
 }
 
 fn read_json(answer: &FarAnswer) -> Result<Value, Fault> {

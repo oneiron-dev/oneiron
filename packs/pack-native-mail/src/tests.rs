@@ -84,7 +84,7 @@ proptest! {
     #[test]
     fn the_api_address_is_kept_only_on_the_same_origin(other in "[a-z]{1,12}\\.(test|example)", path in "/[a-z]{1,8}/") {
         let caps = json!({"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {}, "urn:stalwart:jmap": {}});
-        let session = |api: String| ok(json!({"capabilities": caps, "apiUrl": api}));
+        let session = |api: String| ok(json!({"capabilities": caps, "apiUrl": api, "downloadUrl": "/d"}));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://mail.example.test{path}"))), Ok(path.clone()));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(path.clone())), Ok(path.clone()));
         prop_assume!(other != "mail.example.test");
@@ -92,6 +92,8 @@ proptest! {
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("https://u@mail.example.test{path}"))), Err(Fault::OtherOrigin));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("http://mail.example.test{path}"))), Err(Fault::OtherOrigin));
         prop_assert_eq!(wire::api_path("mail.example.test", &session(format!("//{other}{path}"))), Err(Fault::OtherOrigin));
+        // Old `connect`: a session with no download address is refused.
+        prop_assert_eq!(wire::api_path("mail.example.test", &ok(json!({"capabilities": caps, "apiUrl": path}))), Err(Fault::Unreadable));
     }
 
     /// Old `mailbox_local_part`: a derived `mail-<id>` local part must name the identity itself.
@@ -166,4 +168,18 @@ fn the_declaration_fills_one_port_and_declares_one_risky_key() {
     assert_eq!(d.pin(), crate::declaration().pin());
     let _: &NativeMail = &crate::body();
     let _ = Name::new("x");
+}
+
+/// Old `split_email_address` and `normalize_domain`: the address reads as the old driver read it, so one mailbox
+/// address in two spellings names one account (a second spelling never makes a second mailbox).
+#[test]
+fn the_address_reads_as_the_old_driver_read_it() {
+    let me = id("identity-1");
+    let parts = |address: &str| wire::mailbox_parts(address, me);
+    let one = Ok(("agent".to_string(), "example.test".to_string()));
+    assert_eq!((parts("Agent@Example.Test"), parts(" agent@example.test. ")), (one.clone(), one));
+    let long = format!("{}@{}.test", "a".repeat(64), "b".repeat(185));
+    for unfit in ["agent", "@example.test", "agent@", "a*b@example.test", "agent@-x.test", "agent@x-.test", "agent@x..test", "a@b@example.test", &long] {
+        assert_eq!(parts(unfit), Err(Fault::AddressUnfit), "{unfit}");
+    }
 }
