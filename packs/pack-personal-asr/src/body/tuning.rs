@@ -38,10 +38,9 @@ fn args_of<T: serde::Serialize>(value: &T) -> ActInput {
     ActInput { args: postcard::to_allocvec(value).expect("plain data"), ..ActInput::default() }
 }
 
-/// The workload's id from the text of `asr.tune.workload`: the hex of its stored form.
+/// The workload's id from the text of `asr.tune.workload`: the hex of its stored form, in either case.
 fn workload_of(text: &str) -> Option<Id> {
-    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(|i| text.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
-    Id::from_stored(&bytes?)
+    Id::from_stored(&core_pack_api::base::hex::decode_vec_any_case(text)?)
 }
 
 /// A run's end from its order's state.

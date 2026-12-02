@@ -135,13 +135,8 @@ impl AsrBody {
         let () = self.args(&verbs::VOCABULARY_READ, cx, input)?;
         let person = person(cx)?;
         let tuned = in_force(&adapters_of(view, person, cx)).is_some();
-        let hotwords = hotwords(view).into_iter().map(|(text, key)| Hotword { text, from_row: hex(&key) }).collect();
+        let hotwords = hotwords(view).into_iter().map(|(text, key)| Hotword { text, from_row: core_pack_api::base::hex::encode(&key) }).collect();
         let score = hotword_score(&self.setting(cx, &keys::HOTWORDS_SCORE), tuned);
         Ok(answer(&Vocabulary { hotwords, score }, Batch::new()))
     }
-}
-
-/// Lower-case hex of `bytes`.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
