@@ -1,10 +1,14 @@
 //! The forms of `model-routing` this pack calls (`model.score`, `model.generate`, `model.offers`), spelt again as its
-//! published names give them (its names at its commit b28203ca: `Unable` holds eleven variants and ends in
-//! `PaidNotCarried`, `AnswerKept`, `OutsideAgent`; `CallAnswered` ends in `partial`, `ServedBy` in `model_answered`):
-//! a pack's crate cannot name another pack's crate. Postcard, fields and variants in the published order. Only the
-//! forms the calls need (`Offer`, a row of the catalogue, is not one: `outside_agent` reaches a caller only as
-//! `Unable::OutsideAgent`). `tests::the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them`
-//! compares the requests and answers of each verb with that pack's own crate, a dev-dependency.
+//! published names give them (its names with the forms at its commit 8fe32ced: `Unable` holds eleven variants and ends
+//! in `PaidNotCarried`, `AnswerKept`, `OutsideAgent`; `CallAnswered` ends in `partial`, `ServedBy` in
+//! `model_answered`): a pack's crate cannot name another pack's crate. Postcard, fields and variants in the published
+//! order. Only the forms the calls need. Not copied, because this pack neither sends nor reads them: `Offer` (a row
+//! of the catalogue: `outside_agent` reaches a caller only as `Unable::OutsideAgent`), `AttemptAsked` (with
+//! `rung_of_walk` at its end) and `Bound` (the answer of `model.bind`): the walk inside a call sends them, never this
+//! pack. Every refusal of a call is a rung's error to this pack, whatever its word (`model.failure.timeout` at a
+//! first run past the deadline, `model.not_confirmed` on a run again, `model.offer_outside_agent`): no word is matched.
+//! `tests::the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them` compares the requests and
+//! answers of each verb with that pack's own crate, a dev-dependency; the test `real_hub` calls the real hub.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
@@ -17,6 +21,9 @@ pub mod names {
     pub const SCORE: Name = Name::new("model.score");
     pub const GENERATE: Name = Name::new("model.generate");
     pub const OFFERS: Name = Name::new("model.offers");
+    /// The hub's own verbs its walk calls inside a call of this pack (its names, part 2): the pack's Grant names them.
+    pub const BIND: Name = Name::new("model.bind");
+    pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

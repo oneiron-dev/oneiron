@@ -10,7 +10,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::decls::grant::roles::DELEGATE;
-use core_pack_api::rows::memory::{ApprovalState, ClaimBody, Source, WriterClass};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, Source, WriterClass};
 use pack_persona::forms::{Card, CardArgs, CardExportArgs, CardGetArgs, CardPreview, ClaimState, ExpressionChange, ExpressionGetArgs, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, Register, SaidBy, StandingBlock, StandingClaimArgs, StandingCompileArgs, StandingRef, StandingWritten};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
@@ -353,9 +353,21 @@ fn a_stated_value_stands_over_an_observed_one_and_after_its_retract_the_observed
     let _: pack_persona::forms::ExpressionRetracted = did(&mut vault, Some(ada), verbs::EXPRESSION_RETRACT, &ExpressionRef { claim: casual.claim });
     let _: pack_persona::forms::ExpressionRetracted = did(&mut vault, Some(ada), verbs::EXPRESSION_RETRACT, &ExpressionRef { claim: stated.claim });
     assert_eq!(values(&mut vault, Some(ada), her), [formal.clone()], "after her retracts the observed register stands again; the observed language still waits for her");
-    let accepted: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: english });
+    let accepted: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: english.clone() });
     assert_eq!(accepted.state, ClaimState::Live);
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Language("en".into()), SaidBy::Observed), formal], "from her accept on the observed language stands");
+
+    // What the body's "accepted" rests on (body/mod.rs, `standing_values`): after every move of this pack, the one
+    // believed claim whose row another than its writer stamped is the claim she accepted. A move that stamps a
+    // believed claim again, for any other reason, turns this red.
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let stamped_by_another: Vec<RowKey> = rows
+        .iter()
+        .filter(|(_, row)| row.kind == kinds::EXPRESSION)
+        .filter_map(|(key, row)| row.read::<ClaimBody>().filter(|claim| claim.belief == BeliefState::Believed && row.stamp.who != claim.writer.id).map(|_| key.clone()))
+        .collect();
+    assert_eq!(stamped_by_another, [english], "only a person's accept stamps a believed claim of another writer");
 }
 
 /// Sentence 2. An agent proposes a standing claim about itself: it waits, `persona.standing.compile` does not show it,
@@ -457,6 +469,29 @@ fn a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before() {
     assert_eq!(values(&mut vault, Some(ada), her), [], "before her accept it does not act");
     let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: terse });
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the pack's proposal acts");
+}
+
+/// Sentence 3 on a PACK's path, about a person who ALREADY has a value at the place: NOT PASSED, need
+/// P2-ENTITY-WITHHELD. The door as it stands today: the pack's job is not shown her entity (her own act wrote it at the
+/// private band), its write of the entity again is refused `gate.stale` on `memory.entity`, nothing of the proposal is
+/// stored and her own value keeps acting. When the core gives the need this turns red: make it the sentence again
+/// (the proposal stored beside her value, waiting, acting from her accept on).
+#[test]
+fn a_packs_proposal_about_a_person_with_a_value_is_refused_before_it_is_drafted_and_stores_nothing() {
+    let (proposer, proposer_body, subject) = proposing_pack::proposing("terse", home());
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(proposer.clone(), proposer_body));
+    vault.install(&declaration());
+    let ada = vault.let_in("Ada", Some(home()));
+    let her: Id = ada.person.into();
+    let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_SET, &style_of(her, "plain"));
+    vault.never_ask_for_reversible_work();
+    vault.install(&proposer);
+    subject.set(her).expect("told once");
+    vault.machine.later(proposing_pack::EVERY_MS);
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(!refusals.is_empty() && refusals.iter().all(|r| r.word == Name::new("memory.not_shown") || r.word == Name::new("memory.id_taken")), "refused at Memory's edge before anything is drafted, naming nothing of her entity: {refusals:?}");
+    assert!(stored_claims(&mut vault, &kinds::EXPRESSION).iter().all(|(_, claim)| claim.value != "terse"), "nothing of the proposal is stored");
+    assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("plain".into()), SaidBy::Stated)], "her own value keeps acting");
 }
 
 /// Sentence 4, against the REAL board. The section for a room with a guest: the board builds a frame for the guest and

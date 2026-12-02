@@ -245,7 +245,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
     let view = judged.view(read);
     let cx = judged.context();
     let signer = super::sign::acting_key(gate, read, &judged.actor);
-    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+    let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
     let out = (|| match route.step {
@@ -328,7 +328,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // Nothing irreversible before the commit: the rows now, the keys retired after it lands.
         Step::Erase => {
             let (answer, pending) = secret::erase_rows(&view, input)?;
-            let mut out = plain(answer.output, answer.batch, &view);
+            let mut out = plain(answer.output, answer.batch.and(secret::erase_entry(&cx, input)?), &view);
             out.after = After::RetireKeys(pending);
             Ok(out)
         }

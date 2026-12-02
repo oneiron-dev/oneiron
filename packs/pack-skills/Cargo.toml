@@ -1,0 +1,36 @@
+[package]
+name = "pack-skills"
+description = "The skills pack: skills kept as rows of Memory, their versions' life, their load by exact hash and the callable resolved for its runner. This first part holds the pure rules ported ahead of the declaration."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# A callable's argument and return contracts are JSON, read as the old code read them (serde_json 1). Already in
+# the workspace.
+serde_json = { workspace = true }
+# A site skill's origins are read as the old code read them (the `url` crate, "2" in the old manifest; the old tree
+# keeps no lock file, so the version is the one already in this workspace's lock).
+url = "=2.5.9"
+
+# The pack's tests: its declaration beside the core (`src/tests.rs`) and the pack in a real, rooted vault through the
+# Gate (`tests/real_vault/`, one binary), with the set-up of `proofs-host`. Only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-people = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+# The real context board: the entry that fills its port `board.section` is proved against it.
+pack-context-board = { path = "../pack-context-board" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

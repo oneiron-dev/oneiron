@@ -1,7 +1,7 @@
 //! The compiled body: one module per group of entries (the writes, the jobs, the reads) and the parts they share
 //! (the keys of the pack's rows, reading a promise back, the Settings in force).
 
-mod jobs;
+pub(crate) mod jobs;
 mod reads;
 mod writes;
 
