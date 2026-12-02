@@ -14,6 +14,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The URL reader the old seal fetcher used (`crates/oneiron-seal/Cargo.toml`: url 2), for the listed origins.
+url = "2"
 
 # Only the tests see these: the pack in a real vault through the Gate, on the set-up of `proofs-host`.
 [dev-dependencies]
