@@ -26,7 +26,7 @@ fn a_campaign_through_the_target_port_forks_measures_readies_exposes_and_confirm
     assert_eq!(confirmed.word, VerdictWord::Better);
     let [verdict] = bed.verdicts(candidate).try_into().expect("one verdict");
     assert_eq!((verdict.candidate, verdict.incumbent, verdict.goal_revision, verdict.word, verdict.voided), (candidate.hash, INCUMBENT, GOAL_REVISION, VerdictWord::Better, false));
-    assert_eq!((verdict.cases, verdict.families, verdict.cohort, verdict.axes), (2, 2, held_out, vec![AxisMeasured { name: QUALITY.into(), kind: AxisKind::Primary, before: MILLION / 2, after: MILLION }]));
+    assert_eq!((verdict.cases, verdict.scored, verdict.families, verdict.cohort, verdict.axes), (2, 2, 2, held_out, vec![AxisMeasured { name: QUALITY.into(), kind: AxisKind::Primary, before: MILLION / 2, after: MILLION }]));
     assert_eq!(bed.rows_in(&kinds::VERDICT), 1, "one verdict row");
 }
 
@@ -154,7 +154,7 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     assert_eq!((bed.rows_in(&kinds::CASE), bed.rows_in(&kinds::VERDICT)), (3, 1), "the case went with its source; the verdict stays");
     switch_the_loop(&mut bed.vault, true);
     let [verdict] = bed.verdicts(made.candidate).try_into().expect("the verdict stays");
-    assert_eq!((verdict.cases, verdict.word), (1, VerdictWord::Better), "the verdict names one case fewer");
+    assert_eq!((verdict.cases, verdict.scored, verdict.word), (1, 2, VerdictWord::Better), "the verdict names one case fewer than it was scored on");
     // The candidate's hash sits in the candidate's row, the verdict's and the exposure's before the campaign goes.
     let before = tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash);
     assert_eq!(before, vec!["experiment.candidate", "experiment.exposure", "experiment.verdict"]);

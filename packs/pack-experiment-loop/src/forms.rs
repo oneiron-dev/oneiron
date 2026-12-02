@@ -410,6 +410,9 @@ pub struct VerdictShown {
     pub at: Moment,
     /// A later act voided it; the row stays.
     pub voided: bool,
+    /// The cases the scoring act was shown and ran. The act of a person scores the cases that person's view gives:
+    /// fewer than the cohort's count, less what `cases` lost since, says the verdict rests on a part of the cohort.
+    pub scored: u32,
 }
 
 /// The output of `experiment.verdict.get`.

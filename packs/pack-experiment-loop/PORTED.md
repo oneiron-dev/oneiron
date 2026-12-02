@@ -142,3 +142,34 @@ Every PORT row of the brief's section 3 not taken, or taken in part:
   rows); `selection.rs` (312; the candidates read rows); `tier.rs` (169; the tier is the filler's to refuse, brief
   section 3); `dials.rs` (79; the min-outcomes dial is `coach.improve.min_outcomes`, a key of `coach`); `input.rs`
   (28; reads a verb's input form: the spine's declaration).
+
+## What the first build calls, and what it does not call yet
+
+Called by the spine (`src/body/`): `goal_vector::{validate_goal_axes, rule_on_vector, AxisKind, AxisSpec, AxisScore,
+GoalVector, VectorContext, Disposition, GOAL_AXES_MAX, HONESTY_AXIS}` (compared with old
+`skill_optimize/gate/decision/commit.rs` 88-165 and `gate/verdict.rs`: the order of the ruling and the three
+predicates are the old ones) and `parent_selection::TREE_NODES_MAX`. Every other module of the list above waits for
+its verb: the trade-off's three steps, the archive, the judge's swap, the sufficiency card, the paired estimate, the
+online axis, the speech scorer, the blind pairs, the writer's brief, the lineage walks, the parent-selection estimator.
+
+## Pure rows still to port (no verb and no row needed): their signatures
+
+- `case_cut_audit` | old `skill_optimize/eval_set/cut_audit.rs` 38-43 (the method's pin: `token-5gram-jaccard`,
+  revision 1, normaliser `nfkc-casefold-whitespace`, shingle size 5, threshold 0.8), 565-621 and its private
+  `shingles` | `shingles(texts: &[String], shingle_size: usize, hash: impl Fn(&[u8]) -> u64) -> BTreeSet<u64>`,
+  `near_copies<K: Copy>(members: &[(K, Vec<String>)], compared: &[(K, Vec<String>)], shingle_size: usize,
+  threshold_per_mille: u32, hash: impl Fn(&[u8]) -> u64) -> Result<(u64, Vec<NearCopyFlag<K>>), CutAuditRefusal>`,
+  `AuditMethodPin::current(shingle_size, threshold_per_mille)` | the normaliser is the old code's
+  unicode-normalization crate at the old lock file's version (brought, never written by hand); every member is
+  compared with every other case, so the product of the two lengths gets a ceiling named in its refusal; FIX 10144
+  as a property (a case without text compares nothing). The keys `experiment.cases.near_copy_threshold` (800 per
+  mille) and `experiment.cases.shingle_size` (5) are declared with it.
+- `audit_rate` | old `skill_optimize/audit_rate.rs` 14-78 | `audit_rate_target(hidden: bool, min_per_mille: u32,
+  max_per_mille: u32) -> u32`, `audit_fit(is_random_audit: bool, undisclosed_flaw: Option<bool>) -> Option<bool>` |
+  the receipt and the Setting's fit are rows (the axis filler's and the core's).
+- `campaign_taste` | old `autoreason_campaign/judge.rs` 120-143 | `validate_taste(score: f64, external_anchor_digest:
+  &str) -> Result<(), CampaignVerdictRefusal>` | the blind judge's call is a nested model verb: the spine's.
+- Not pure, the spine's: old `skill_optimize/policy.rs` (19) and `ask_band.rs` (26) read rows; `labels/rubric.rs`
+  (552) and `labels/anchor.rs` (107) read the judge's rubric and labels; `tier.rs` (169) is the filler's to refuse.
+- A choice for the lead before any port: old `autoreason_campaign/config.rs` (489) is pure and is built on the claim
+  tournament's and the extraction evaluation's types, whose owners are other packs.

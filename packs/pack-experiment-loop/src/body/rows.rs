@@ -99,6 +99,8 @@ pub struct VerdictRow {
     pub goal_revision: u64,
     pub word: VerdictWord,
     pub axes: Vec<AxisMeasured>,
+    /// The cases and the families of sources the scoring act was shown and ran.
+    pub scored: u32,
     pub families: u32,
     pub cohort: Id,
     pub exposure: Id,

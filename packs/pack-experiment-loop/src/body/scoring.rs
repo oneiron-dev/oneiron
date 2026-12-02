@@ -215,7 +215,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     };
     let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
-    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: stored_campaign.scorer, at: call.cx.at, voided: false };
+    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: stored_campaign.scorer, at: call.cx.at, voided: false };
     let batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
     Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
 }
@@ -252,7 +252,7 @@ pub(crate) fn void(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
 fn shown(call: &Call, id: Id, campaign: &CampaignRow, verdict: VerdictRow) -> Result<VerdictShown, Refusal> {
     // The cases the verdict names are those still there: a case whose source was erased is one fewer.
     let cases = cases::cases_of(call, verdict.cohort)?.len() as u32;
-    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes: verdict.axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided })
+    Ok(VerdictShown { verdict: verdict.verdict, campaign: id, target: campaign.target.clone(), candidate: verdict.candidate, incumbent: verdict.incumbent, goal: campaign.goal.clone(), goal_revision: verdict.goal_revision, word: verdict.word, axes: verdict.axes, cases, families: verdict.families, cohort: verdict.cohort, exposure: verdict.exposure, scorer: verdict.scorer, at: verdict.at, voided: verdict.voided, scored: verdict.scored })
 }
 
 /// What a target's admit reads: the verdicts of one candidate hash, or the one at a key a hearer was told. Only a
