@@ -1,6 +1,6 @@
 # pack-search-visibility: notes of the builder
 
-- Lines of Rust: 51 of code (`src/lib.rs`), 335 of tests (`src/tests.rs` 18, `tests/search_visibility/` 317, of
+- Lines of Rust: 51 of code (`src/lib.rs`), 333 of tests (`src/tests.rs` 16, `tests/search_visibility/` 317, of
   which 169 are the stand-in of `skills`). Old code it stands for: none (the brief, section 3).
 - Seconds on the builders' machine: the check 0.19 s after a one-line edit, the tests 1.73 s (part "The numbers").
 - Files: `PACK.md` and four skills, declared with `FileDecl::of` and pinned by hash with the declaration.

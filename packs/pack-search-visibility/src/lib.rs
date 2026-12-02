@@ -1,4 +1,4 @@
-//! The **search-visibility** pack: words and skills that help an owner make his product found in web search, in
+//! The **search-visibility** pack: words and skills that help an owner's product be found in web search, in
 //! the answers of AI assistants and in app-store listings. It has NO body: no verb, no kind, no Setting, no job,
 //! no hook (the pack brief `search-visibility`, section 2). What an agent finds with its skills is kept by other
 //! packs: a page by `web.keep` of `web-access`, a finding by `notes.note.put` of `notes` (CHOICE[SV-1]).
