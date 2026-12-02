@@ -1,4 +1,4 @@
-# The pack `browser` (crate `pack-browser-automation`): notes of the first build and of the first mend run
+# The pack `browser` (crate `pack-browser-automation`): notes of the first build and of the two mend runs
 
 This crate is the COMPILED CLIENT of browser and screen automation (the brief's CHOICE[two-crates], confirmed by the
 lead): the seat, the class of a click, the trail of steps, the takeover, the mask over what an agent is shown. The
@@ -11,7 +11,10 @@ stand-in of the driver's contract.
 1. Lines: 3,697 lines of Rust, tests apart, and 2,430 lines of tests (a file's own test module counted as tests).
    The first mend run added 308 lines of code and 830 lines of tests to the 3,389 and 1,600 it found. The old lines
    they stand for are in the table below.
-2. Seconds, `tools/crate_seconds.sh` three times on a loaded machine: the check after a one-line edit 0.37 to
+   The second mend run added about 150 lines of code and 140 lines of tests (net): 3,848 and 2,570 now.
+2. After the second mend run: the check after a one-line edit 2.1 s and the tests 14 s on a machine under a load
+   of 35 (78 tests: 44 unit tests in under 1 s, 34 in a vault in 11 to 13 s). Before it:
+   Seconds, `tools/crate_seconds.sh` three times on a loaded machine: the check after a one-line edit 0.37 to
    0.47 s; the tests 12.7 to 13.0 s (measured with 70 tests; the crate has 75 now: 44 unit tests in 0.4 s and 31 tests in a
    vault in about 11 s, six of which wait about 5 s each for an answer that is never heard).
 3. `check_order.py`: 0 faults. `lint_boundaries.py`: no line names a file of this pack. `check_budget.py`: ok.
@@ -22,7 +25,9 @@ stand-in of the driver's contract.
 ## The gate, sentence by sentence (the brief's section 6)
 Every sentence says "with a real guest": that half is NOT PASSED with G32 for all nine, so NO sentence is passed. The
 column says what the client's side proves today, through the base host and the real Gate against the stand-in, and
-what else stops the sentence. The table is written from the tests as they stand after the first mend run.
+what else stops the sentence. The table is written from the tests as they stand after the first mend run, and was
+read again against the tests at the second mend run's last commit (44 unit tests and 34 in a vault, all passing): no
+row changes its verdict, and the second run's four doors are named under "Also proved".
 
 | # | Sentence (short) | Client's side | Test (`tests/browser/gate.rs`) | Not passed with |
 |---|---|---|---|---|
@@ -36,6 +41,12 @@ what else stops the sentence. The table is written from the tests as they stand 
 | 8 | an erase of the run removes its seat, its steps and their pictures | proved with the body switched off, by a scan of every stored row and of the large bytes; the run's record and the step's record are counted by their keys, there before and gone after | `an_erase_of_the_run_removes_its_seat_its_steps_and_their_pictures` | G32 |
 | 9 | on a signed-in origin a click that cannot be classed asks; the Owner's change of the key leaves a row; a member cannot change it | the key's half proved (a member with the power to set is refused for the risky mark). The click does NOT ask: it is refused under `browser.act` and belongs under `browser.press.pay`, which no role holds and which needs a quote, so the way on is a person (a takeover) or the Owner's value `act`; a click let through so is recorded as `browser.unknown` | `on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_owner_changes_that_rule` | G32, G65 |
 
+Also proved, by the second mend run (each door was red before its mend, the trail's apart: its fields are new):
+`an_act_carries_what_was_seen_and_when_the_page_changes_before_the_dispatch_so_that_the_ref_names_a_send_control_nothing_is_clicked`
+(sentences 1 and 2: an act of no class is made only on the row that was seen);
+`the_owner_lists_a_control_as_pay_and_a_members_later_listing_of_no_class_does_not_lower_it` (sentence 2's class);
+`a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_sent_again` (sentence 5: such a step is
+kept and flagged, not closed); `the_recorded_trail_carries_each_acts_operands_and_never_the_text_of_a_typed_secret`.
 Also proved: `a_listed_site_action_raises_a_controls_class_and_never_lowers_the_class_its_name_gives`;
 `a_site_action_listed_above_the_calls_place_sets_the_controls_class_there`;
 `rows_read_in_pages_are_of_one_capture_or_nothing_is_classed_from_them`;
@@ -87,6 +98,9 @@ one press (sentences 2 and 5); a second reader (sentence 7's two tests); an eras
   state are keyed under that record's stored id, and every later step names it as its source.
 
 ## The stand-in of the driver, and where each shape comes from
+Since the second mend run the stand-in compares what was seen for EVERY request that names a row, not for a press
+alone, refuses a request that names a row and carries no identity, and keeps a recorder's trail apart from the
+receipts: the receipt with the control's role and locator, the option chosen and the text typed beside it.
 The old driver is a trait called in its own process (`crates/oneiron-browser/src/contract.rs` in the old
 repository); it has no wire. Until the organ host calls a body that is a process (G32), the client reaches the
 driver as a declared outside service at the host name `browser-driver.localhost`: five operations of the port
@@ -206,6 +220,37 @@ The ten HIGH lines are mended, each with a door (the hand-in names the commits).
   the interim wire until G32, said in the section on the stand-in.
 - LOW, not done: the second target resolver
   (page.rs:197 against `observation::match_target`); modules with no caller in the client; the hard ceilings of `page_origin.rs` as Settings; the display grammar read twice.
+
+## The second reading, and what the second mend run did with its three lines
+1. HIGH, the act of no class (a click classed at the look left with a loose ref, no identity and no class). MENDED.
+   EVERY act that names a row (a click, a type, a select, a scroll to a row) names that ONE row by its live handle,
+   never by a locator, and carries what was seen of it (the press's frozen identity) and the class it was judged at
+   (`none`). The driver's contract (`forms.rs`, `DriverAct`): the driver compares at dispatch and sends no input on any
+   change, on a request that names a row with no identity or another row's, and on a click of the class `none` on a
+   control it sees as classed. The stand-in does exactly that. Twins found and mended with it: the type (a loose
+   ref), the select and the scroll to a row (no look at all before). A CHOICE of this run for the lead: the driver's
+   refusal by class is for a CLICK; a type, a select and a scroll are held to the identity alone, because the
+   classes are classes of clicks and a field named like a send ("Send a message") must still take typed text.
+   What rests on a driver that does not exist yet (G32): the compare at dispatch itself.
+2. MED, the listing (the newest won across writers). MENDED. Of the listings that apply at a place the strictest
+   stands; an Owner's own listing stands in place of what was listed before it; anybody else's raises and never
+   lowers, and their listing "of no class" says nothing. "An Owner's": the put recorded that the Owner decided it
+   (his own call, not a body's with an input it chose) AND the core's stamp of the row names an Owner as its writer;
+   where the core tells of no Owners, nothing lowers. A twin looked for: the other rows a member writes that weaken
+   what an Owner set. None found: a member's word "signed in" only makes a click stricter.
+3. MED, the settling (another act's receipt cleared the request the step left under). MENDED. The step keeps
+   `sent_under`, has no `settled_at`, and is flagged `browser.receipt_of_another_act` in its state, in
+   `browser.step.list` and as the word the outcome's entry ends in. A receipt that names no act reads the same.
+   NOT DONE: the flag is not shown to the Owners as an item of the activity (the takeover's ask is); it is read in the
+   list of the seat's steps. Looked at and left: a failed or unconfirmed request still closes the step as unknown,
+   because the Gate tells those ends once and offers its own second send (BROWSER-N6). The Gate still counts the
+   send on another act's receipt (BROWSER-N5).
+4. From the pack `workflow-replay`: (a) a step of the recorded trail carries its act's operands, bounded, and never
+   the text of a typed secret (`driver::RecordedStep`); DONE on the client's side, the recorder is the driver's.
+   (b) the type of every field of a step is on the names page. (c) `browser.open` starts no guest, so a fresh guest
+   is NOT promised, and every answer of a verb on a seat says so (`SeatSeen::guest_fresh`, false today).
+The reading's LOW line (the stored id's length read by a constant in `settle`) and every NOT MENDED and HALF line of
+the list above stand as they were: the second run had the three lines and nothing else.
 
 ## The names other packs lean on
 `linkedin` and `workflow-replay` call the verbs; the pack `web` calls the entry `browser.web_render` through its port
