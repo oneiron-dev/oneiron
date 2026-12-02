@@ -381,3 +381,21 @@ fn s7_an_erase_of_the_person_takes_their_runs_and_adapters_with_the_adapters_byt
     assert!(after.len() == 1 && after[0].starts_with("gpu.output "), "today only gpu-jobs' output row holds them: {after:?}");
     vault.reopen();
 }
+
+#[test]
+fn a_label_the_job_makes_stands_where_its_clip_stands_and_its_person_reads_it_there() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::scope::{Axis, Place};
+    let mut vault = serving();
+    let facet = Place { facet: Axis::One(Id::of(Purpose::new("asr.test_facet"), &[b"member's"])), ..place() };
+    let member = vault.let_in("member-a", Some(facet));
+    super::set_own(&mut vault, Some((&member.key, member.person.id())), keys::RETAIN_AUDIO, Value::Bool(true));
+    let _ = super::kept(vault.call_as(&member.key, verbs::CLIP_KEEP, &super::clip("at-a-facet"), facet));
+    let here = a_teacher(&mut vault, true);
+    bind_teachers(&mut vault, &[&here]);
+    vault.tick_after(3_600_000);
+    yes_to_every_ask(&mut vault);
+    let listed: pack_personal_asr::forms::ClipsListed = proofs_host::decode(&done(vault.call_as(&member.key, verbs::CLIPS_LIST, &(), facet), &verbs::CLIPS_LIST).0);
+    assert_eq!(listed.clips.len(), 1);
+    assert_eq!(listed.clips[0].label.as_ref().map(|(by, _)| *by), Some(pack_personal_asr::rows::LabelBy::TeacherOnDevice), "the member reads the label at the clip's place");
+}
