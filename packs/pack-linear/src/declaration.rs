@@ -90,6 +90,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::LINK_ROWS]);
     let mut push = VerbDecl::write(verbs::PUSH, form::PUSH_ARGS, form::PUSHED, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::LINK_ROWS]).calling(ports::API, ports::MUTATE);
     push.on_outcome = Some(verbs::PUSH_OUTCOME);
+    // The brief's loss: the task's text goes to an outside host. The send's class and the core's scan stay as they are.
+    push.losses = vec![core_pack_api::decls::setting::Loss::SecretLeaving];
     // The entry that hears the push's outcome: only the core calls it. It settles the link once, on the issue's id
     // in Linear's answer; no verb takes a settlement back.
     // The entry of the owed push's work: only the core calls it, under the class of such an entry; it writes

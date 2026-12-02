@@ -54,6 +54,8 @@ fn no_verb_spends_deletes_a_task_or_touches_a_grant() {
         _ => None,
     }).collect();
     assert_eq!(sends, vec![(verbs::PUSH, Undo::OneWay)]);
+    let push = decl.verbs.iter().find(|v| v.name == verbs::PUSH).expect("the push");
+    assert_eq!(push.losses, vec![core_pack_api::decls::setting::Loss::SecretLeaving], "the brief's loss: the task's text leaves to an outside host");
 }
 
 /// Ruling 1(c) of the mend run: no operation of the port declares a look-up or a safe repeat until Linear's own
