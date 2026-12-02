@@ -61,7 +61,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Before each sending verb, by its exact name until need G33. A stop or a hold is a skip with the entry's name, so it
+/// Before each sending verb, by its exact name until need G33. An entry that keeps the send back is a skip with its name, so it
 /// is a blocking hook: it stops the act when it fails. A send of a pack that is not installed waits: the hook runs
 /// from the act after that pack declares the verb (shared/core page 13, line 4).
 fn before_send() -> HookDecl {

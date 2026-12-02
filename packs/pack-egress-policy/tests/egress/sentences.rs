@@ -58,13 +58,15 @@ fn with_no_rule_in_force_a_send_of_mail_is_counted_once_at_the_service_and_no_re
     assert!(vault.tables_holding(b"the hook was not run").is_empty());
 }
 
-/// The four doors of the hook through the real `mail.message.send`, each counted at the stand-in mail service (the
-/// lead's ruling on G33): nothing in force, the send leaves once with no note; a rule that delivers when not judged, the
-/// send leaves once AND the note that names the rule stands on the act (the proof that the hook was asked); a `decide`
-/// pattern that stops, no send and the refusal names the pattern and its key; a rule that holds when not judged, no
-/// send and the refusal names the rule and its key (never `gate.not_built`).
+/// The doors of the hook through the real `mail.message.send`, each counted at the stand-in mail service (the lead's
+/// ruling on G33, the chief's ruling A): nothing in force, the send leaves once with no note; a rule that delivers when
+/// not judged, the send leaves once AND the note that names the rule stands on the act (the proof that the hook was
+/// asked); a `decide` pattern that stops, writes again or routes to help, no send and the refusal names the pattern and
+/// its key; a rule that holds when not judged, no send and the refusal names the rule and its key (never
+/// `gate.not_built`); a `decide` warning, one send and its note; a warning beside a rule that holds, no send; a send
+/// outside `egress.reach`, one send though an entry does not read.
 #[test]
-fn the_hook_lets_a_send_go_with_nothing_in_force_notes_a_rule_that_delivers_and_refuses_on_a_stop_pattern_or_a_rule_that_holds() {
+fn the_hook_lets_a_send_go_with_nothing_in_force_notes_a_warning_or_a_delivering_rule_and_refuses_on_any_other_decide_pattern_or_a_holding_rule() {
     let mut vault = with_egress_beside_mail();
     let send = |vault: &mut Vault, subject: &str| {
         let draft = vault.draft(None, None, "bob@example.org", subject, "Until Sunday at the weir.");
@@ -93,11 +95,40 @@ fn the_hook_lets_a_send_go_with_nothing_in_force_notes_a_rule_that_delivers_and_
     assert!(refusal.why.contains("card-number") && refusal.why.contains(keys::PATTERNS.as_str()) && refusal.why.contains("not handed to the pack"), "{refusal:?}");
     done(vault.set(None, keys::PATTERNS, Value::List(Vec::new())), &SET);
     let hold = entry(&[("name", "no-weir-plans"), ("rule", "Nothing about the weir leaves."), ("action", "stop"), ("when_not_judged", "hold")]);
-    done(vault.set(None, keys::RULES, Value::List(vec![hold])), &SET);
+    done(vault.set(None, keys::RULES, Value::List(vec![hold.clone()])), &SET);
     let refusal = refused(send(&mut vault, "four"));
     assert_eq!(vault.sends_seen(), 2, "a rule that holds when not judged: no send");
     assert_eq!(refusal.word.as_str(), "gate.skipped_by_hook", "never gate.not_built: {refusal:?}");
     assert!(refusal.why.contains("no-weir-plans") && refusal.why.contains(keys::RULES.as_str()), "{refusal:?}");
+    // The chief's ruling A: a `decide` pattern that writes again or routes to help keeps every send back as a stop does
+    // (the send is not judged, and the old code never delivered on either); a warning adds its note and the send goes.
+    done(vault.set(None, keys::RULES, Value::List(Vec::new())), &SET);
+    for (name, action) in [("rewrite-weir", "write_again"), ("concern-words", "route_to_help")] {
+        let pattern = entry(&[("name", name), ("expression", "weir"), ("action", action), ("role", "decide")]);
+        done(vault.set(None, keys::PATTERNS, Value::List(vec![pattern])), &SET);
+        let refusal = refused(send(&mut vault, name));
+        assert_eq!(vault.sends_seen(), 2, "a decide pattern of {action} is in force: no send");
+        assert_eq!(refusal.word.as_str(), "gate.skipped_by_hook", "{refusal:?}");
+        assert!(refusal.why.contains(name) && refusal.why.contains(keys::PATTERNS.as_str()) && refusal.why.contains("not handed to the pack"), "{refusal:?}");
+    }
+    let warn = entry(&[("name", "weir-mention"), ("expression", "weir"), ("action", "warn"), ("role", "decide")]);
+    done(vault.set(None, keys::PATTERNS, Value::List(vec![warn])), &SET);
+    assert!(matches!(send(&mut vault, "five"), CallAnswer::Done { .. }));
+    assert_eq!(vault.sends_seen(), 3, "a decide pattern that warns: the send left once");
+    assert!(!vault.tables_holding(b"egress.not_judged; not judged: weir-mention").is_empty(), "and its note names the pattern");
+    vault.reopen();
+    // On a send no pattern is a hit: a warning beside a rule that holds leaves the rule's hold standing.
+    done(vault.set(None, keys::RULES, Value::List(vec![hold])), &SET);
+    let refusal = refused(send(&mut vault, "six"));
+    assert_eq!(vault.sends_seen(), 3, "a warning beside a rule that holds: no send");
+    assert!(refusal.why.contains("no-weir-plans") && refusal.why.contains(keys::RULES.as_str()), "the rule is named: {refusal:?}");
+    // `egress.on` and `egress.reach` are read first: a send outside the reach compiles no pattern and is not refused for
+    // an entry that does not read.
+    done(vault.set(None, keys::REACH, Value::List(vec![Value::Name(core_pack_api::decls::checkin::classes::LEGAL_SEND)])), &SET);
+    let unreadable = entry(&[("name", "broken"), ("expression", "("), ("action", "stop"), ("role", "decide")]);
+    done(vault.set(None, keys::PATTERNS, Value::List(vec![unreadable])), &SET);
+    assert!(matches!(send(&mut vault, "seven"), CallAnswer::Done { .. }), "outside the reach the send is not refused");
+    assert_eq!(vault.sends_seen(), 4, "outside the reach: the send left once");
 }
 
 /// The hook names `channels.send` exactly while no pack declares it: the install is taken and its answer names what
@@ -197,6 +228,17 @@ fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_
         done(vault.set(None, key.clone(), value), &SET);
         assert!(changed(&mut vault, &key), "the Owner's change of {key} is a row in the list of changes");
     }
+    // The Owner empties the rules: done, the value in force is empty, and one more row of the rules is in the list.
+    let rows_of_rules = |vault: &mut Vault| {
+        let n = vault.stored_rows().iter().filter(|(key, row)| key.table.as_str() == "setting.change" && row.body.windows(keys::RULES.as_str().len()).any(|w| w == keys::RULES.as_str().as_bytes())).count();
+        vault.reopen();
+        n
+    };
+    let before = rows_of_rules(&mut vault);
+    done(vault.set(None, keys::RULES, Value::List(Vec::new())), &SET);
+    let emptied: ValueInForce = vault.owner(setting_verbs::READ, &keys::RULES, home());
+    assert_eq!(emptied.value, Value::List(Vec::new()), "the Owner emptied the rules");
+    assert_eq!(rows_of_rules(&mut vault), before + 1, "the Owner's emptying of the rules is a row in the list of changes");
 }
 
 /// What every pack owes: installed and used with no step by hand. Sentence 3's second half, by the verb: no text of

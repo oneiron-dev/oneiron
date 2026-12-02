@@ -129,11 +129,11 @@ fn a_log_pattern_is_recorded_and_gates_nothing_and_an_escalated_hit_is_not_judge
 }
 
 #[test]
-fn a_text_not_handed_matches_no_pattern_and_a_decided_stop_or_hold_it_cannot_read_does_not_deliver() {
-    // TURNED ROUND by the lead's ruling on G33: a `decide` pattern that stops or holds, put in force by the Owner, fails
-    // closed where the words are not handed; a decided warning, an escalated pattern and a rule that delivers when not
-    // judged go with a note; a `log` pattern does nothing.
-    for a in [Action::Stop, Action::Hold] {
+fn a_text_not_handed_matches_no_pattern_and_a_decided_pattern_it_cannot_read_delivers_only_when_it_warns() {
+    // TURNED ROUND by the lead's ruling on G33 and the chief's ruling A: a `decide` pattern that writes again, routes to
+    // help, stops or holds, put in force by the Owner, fails closed where the words are not handed; a decided warning, an
+    // escalated pattern and a rule that delivers when not judged go with a note; a `log` pattern does nothing.
+    for a in [Action::WriteAgain, Action::RouteToHelp(Tier::Concern), Action::Stop, Action::Hold] {
         let p = [pattern("p", ".*", a, Role::Decide), pattern("l", ".*", Action::Stop, Role::Log)];
         let j = judge(true, &[], &p, None);
         assert!(j.matched.is_empty());
@@ -201,6 +201,10 @@ proptest! {
             r2.push(rule("extra", if extra.2 { WhenNotJudged::Hold } else { WhenNotJudged::Deliver }));
         }
         let after = judge(true, &r2, &p2, Some("x"));
+        // On a send nothing is a hit and nothing is spared: no entry added loosens it, with no exemption (eg3-3).
+        let (sent_before, sent_after) = (judge(true, &r, &p, None), judge(true, &r2, &p2, None));
+        prop_assert!(strictness(&sent_after) >= strictness(&sent_before), "{:?} then {:?}", sent_before, sent_after);
+        prop_assert!(sent_before.delivers() || !sent_after.delivers());
         // The one case the old order gives: a first `decide` hit is the verdict and spares the rules (old classify.rs);
         // then the decision stands, whatever the rules would have held.
         let decided = |p: &[Pattern]| p.iter().any(|p| p.role == Role::Decide && p.expression.is_match("x"));
@@ -276,7 +280,7 @@ fn an_entry_that_does_not_read_is_refused_and_the_refusal_names_its_key() {
 }
 
 #[test]
-fn the_hook_answers_a_stop_or_a_hold_with_a_skip_that_names_the_entry_and_its_key_and_a_warning_with_a_note() {
+fn the_hook_answers_every_action_but_a_warning_with_a_skip_that_names_the_entry_and_its_key_and_a_warning_with_a_note() {
     let d = declaration();
     let hook = &d.hooks[0];
     let on = |a: Action| (judge(true, &[], &[pattern("the-rule", "x", a, Role::Decide)], Some("x")), vec![pattern("the-rule", "x", a, Role::Decide)]);

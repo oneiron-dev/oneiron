@@ -3,11 +3,12 @@
 The owner's own rules where content leaves the vault. It ships no rule: with no rule in force nothing runs.
 
 - Before a send (`mail.message.send`, `channels.send`) the hook `egress.before_send` reads the rules in force at the
-  act's place. It is not handed the words of the send, so it does not judge a send by its content. A `decide` pattern
-  that stops or holds refuses EVERY send at that place, and the refusal names the pattern and `egress.patterns`. A rule
-  in words is not judged (no scorer) and goes by its own `when_not_judged`: `deliver`, the send goes with a note that
-  names the rule; `hold`, the send is refused and the refusal names the rule and `egress.rules`. Nothing in force: the
-  send goes.
+  act's place. It is not handed the words of the send, so it judges no send by its content and no pattern is a hit.
+  Until it is, a `decide` pattern that stops, holds, writes again or routes to help, and a rule that holds when not
+  judged, refuse EVERY send at that place: the refusal names the entry and its key (`egress.patterns` or
+  `egress.rules`) and says the send was not judged. A `decide` pattern that warns and a rule that delivers when not
+  judged let the send go with a note that names them. No row of `egress.help` is written for a send. Nothing in force,
+  the guard off or the send out of `egress.reach`: the send goes.
 - A pack that shows a text and does not send it through a verb calls `egress.judge` with the text and shows it only
   when the verdict says `deliver`: patterns are judged against the text. A verdict that routes to help needs the row
   the text comes from (`about`) and writes a row of `egress.help` (no text) that the trusted-contact pack hears.

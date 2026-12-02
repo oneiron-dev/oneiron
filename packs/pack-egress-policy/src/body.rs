@@ -160,18 +160,22 @@ impl EgressBody {
     }
 
     fn before_send(&self, cx: &ActContext, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        // The selector is by prefix: a verb under a send's name is judged as that send.
+        // The declaration names each send exactly (`Exact`), so the core asks this hook for those verbs alone.
         let Some((_, class)) = SENDS_JUDGED.iter().find(|(verb, _)| point.verb.is_under(verb)) else { return Err(no_such_entry(&point.verb)) };
         if point.phase != Phase::Before {
             return Err(no_such_entry(format!("{} after {}", hooks::BEFORE_SEND, point.verb)));
         }
-        // A blocking hook's refusal stops the act: handed no key of its own, it refuses as the verb does.
-        let (on, rules, patterns) = in_force(&cx.settings, &hooks::BEFORE_SEND)?;
-        if !on || !matches!(cx.settings.get(&keys::REACH), Some(Value::List(reach)) if reach.contains(&Value::Name(class.clone()))) {
+        // `egress.on` and `egress.reach` first: a send the guard is off for or does not reach compiles no pattern and is
+        // refused for no entry. Handed no `egress.on`, the act read no rule: `in_force` refuses it, and a blocking
+        // hook's refusal stops the act.
+        let on = cx.settings.get(&keys::ON);
+        let reached = matches!(cx.settings.get(&keys::REACH), Some(Value::List(reach)) if reach.contains(&Value::Name(class.clone())));
+        if on.is_some() && (matches!(on, Some(Value::Bool(false))) || !reached) {
             return Ok(vec![HookOutcome::Continue]);
         }
+        let (on, rules, patterns) = in_force(&cx.settings, &hooks::BEFORE_SEND)?;
         // NEED G33: the hook is not handed the content the verb will show (`mail.message.send` carries ids): a `decide`
-        // pattern that stops or holds refuses the send, every rule goes by its own `when_not_judged`.
+        // pattern that does not deliver refuses the send, every rule goes by its own `when_not_judged`.
         Ok(outcome_of(&verdict::judge(on, &rules, &patterns, None), &patterns))
     }
 }

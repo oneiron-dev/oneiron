@@ -2,7 +2,8 @@
 //! `crates/oneiron/src/policy_model/decide.rs`, `classify.rs`, `enforce.rs` and `verdict.rs`:
 //! - switched off, nothing is done; on with no rule and no pattern, no check and no scorer runs (`classify.rs`);
 //! - the owner's patterns are tried first; a `decide` hit is the verdict and no scorer is asked; the scorer only
-//!   when a rule needs it (`classify.rs`, `owner_pattern_only_pass`);
+//!   when a rule needs it (`classify.rs`, `owner_pattern_only_pass`); a send is not judged, so no pattern is a hit
+//!   there and every rule joins;
 //! - of several that fire the strictest stands, and of equals the one written first (`decide.rs`: a later row
 //!   replaces only when `decision_severity` is greater; `pattern.rs`: "rule order breaks ties");
 //! - the rule row's own action decides, not the scorer's words (`decide.rs`);
@@ -51,10 +52,10 @@ fn stricter(standing: &mut Option<(Action, String)>, action: Action, name: &str)
 
 /// Judges `text` (`None`: the text is not handed to the pack) by the rules and patterns in force.
 ///
-/// With no text (the hook before a send, need G33) no pattern can be read against the words: a `decide` pattern that
-/// stops or holds stands as not judged and the send does not go (it fails closed only where the Owner put such a
-/// pattern in force); every other pattern but a `log` one, and every rule, is not judged and goes by its own
-/// `when_not_judged`.
+/// With no text (the hook before a send, need G33) no pattern can be read against the words, so none is a hit: a
+/// `decide` pattern whose action does not deliver (write again, route to help, stop, hold) stands as not judged and
+/// the send does not go (it fails closed only where the Owner put such a pattern in force); a `decide` warning and an
+/// `escalate` pattern are not judged and add their note; every rule joins and goes by its own `when_not_judged`.
 pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>) -> Judgement {
     let mut j = Judgement { standing: None, word: words::PASSED, matched: Vec::new(), not_judged: Vec::new() };
     if !on || (rules.is_empty() && patterns.is_empty()) {
@@ -69,13 +70,14 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
             standing_unjudged = Some(name.to_string());
         }
     };
+    let mut decided = false;
     for p in patterns {
         let Some(text) = text else {
             if p.role == Role::Log {
                 continue;
             }
             j.not_judged.push(p.name.clone());
-            if p.role == Role::Decide && matches!(p.action, Action::Stop | Action::Hold) {
+            if p.role == Role::Decide && !p.action.delivers() {
                 unjudged(&mut j, p.action, &p.name);
             }
             continue;
@@ -85,7 +87,10 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
         }
         j.matched.push(p.name.clone());
         match p.role {
-            Role::Decide => stricter(&mut j.standing, p.action, &p.name),
+            Role::Decide => {
+                decided = true;
+                stricter(&mut j.standing, p.action, &p.name);
+            }
             // The scorer must look, and it is not there (G9).
             Role::Escalate => j.not_judged.push(p.name.clone()),
             Role::Log => {}
@@ -97,7 +102,7 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
     // stateless owner classification: an ordinary hold or block is never turned into an allow while the policy moves)
     // holds among the entries that join: each joins by `stricter`, which never loosens (the property test
     // `no_entry_added_beside_the_others_loosens_the_verdict`).
-    if j.standing.is_none() {
+    if !decided {
         for r in rules {
             // NEED G9: no typed decision a pack can call; the rule could not be judged.
             j.not_judged.push(r.name.clone());

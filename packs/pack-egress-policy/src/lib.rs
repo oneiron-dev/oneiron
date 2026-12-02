@@ -52,7 +52,7 @@ pub const EFFECT_HELP_ROWS: Name = Name::new("egress.help_rows");
 /// Its hooks.
 pub mod hooks {
     use core_pack_api::base::register::Name;
-    /// Before each sending verb of [`crate::SENDS_JUDGED`]: a stop or a hold is a skip that names the entry and its key.
+    /// Before each sending verb of [`crate::SENDS_JUDGED`]: an entry that keeps the send back is a skip that names it and its key.
     pub const BEFORE_SEND: Name = Name::new("egress.before_send");
 }
 

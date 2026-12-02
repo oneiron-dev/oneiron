@@ -1,4 +1,4 @@
-# pack-egress-policy: notes of the first build and of mend runs 2 and 3
+# pack-egress-policy: notes of the first build and of mend runs 2, 3 and 4
 
 `cargo check -p pack-egress-policy` after a one-line edit: 0.22 s; `cargo test -p pack-egress-policy`: 3.46 s (23
 tests: 16 of the pure parts, 7 through the base host in one binary). Lines of Rust: 1,476, of which tests 684 and code
@@ -13,14 +13,16 @@ egress policy; old paths below are of the old engine repository.
 
 - Until G33 a send is NOT judged for its content by the hook: `mail.message.send` carries three ids, and a hook is
   handed no text and can make no call to read the draft.
-- So, before a send, the hook answers by what the Owner put in force at the act's place: nothing in force, or
-  `egress.on` off, or the send's class out of `egress.reach`: the send goes, no note. A `decide` pattern whose action
-  is stop or hold: EVERY send at that place is refused, and the refusal names the pattern, the key `egress.patterns`,
-  and says that the words of the send are not handed to the pack (it fails closed only where the Owner put such a
-  pattern in force). A rule (the scorer, G9) and an `escalate` pattern are not judged and go by the entry's own
-  `when_not_judged`: `deliver`, the send goes with a note on the act that names the entry; `hold`, the send is refused
-  and the refusal names the rule and `egress.rules` (a skip, not an ask, until G68). A `log` pattern: nothing. A
-  `decide` pattern that warns, writes again or routes to help is not judged and goes with a note.
+- So, before a send, the hook answers by what the Owner put in force at the act's place. Nothing in force, `egress.on`
+  off, or the send's class out of `egress.reach`: the send goes, no note, and no pattern is compiled (on and reach are
+  read first). Otherwise no pattern is a hit on a send (no words), and until G33 FOUR actions of a `decide` pattern
+  (stop, hold, write_again, route_to_help) and a rule whose `when_not_judged` is `hold` keep EVERY send at their place
+  back: the send is refused (the hook's skip, `gate.skipped_by_hook`), and the refusal names the entry that stands (of
+  several the strictest), its key (`egress.patterns` or `egress.rules`), and says that the send was not judged (it
+  fails closed only where the Owner put such an entry in force; a hold is a skip, not an ask, until G68). A `decide`
+  pattern that warns, an `escalate` pattern and a rule whose `when_not_judged` is `deliver` add a note on the act that
+  names them, and the send goes; a `log` pattern does nothing. No row of `egress.help` is written for a send: there are
+  no words and nobody judged it.
 - `egress.judge`, called by a pack that hands the text (a `voice` before it speaks), judges patterns fully; rules are
   not judged (G9) and go by their `when_not_judged`.
 - Handed no key of the pack (or `egress.on` without both lists), the verb and the hook refuse
@@ -30,7 +32,7 @@ egress policy; old paths below are of the old engine repository.
 
 | # | Sentence | State | Test or need |
 | --- | --- | --- | --- |
-| 1 | With no rule in force a send of `mail` goes out and no receipt shows a call of the typed decision | PASSED as far as it goes: one send counted at the service, no receipt of the typed decision; that the hook was asked is proved by the doors' test (a delivering rule's note). That a send which matches no rule leaves is NOT PASSED with G33 | `with_no_rule_in_force_a_send_of_mail_is_counted_once_at_the_service_and_no_receipt_shows_a_call_of_the_typed_decision`, `the_hook_lets_a_send_go_with_nothing_in_force_notes_a_rule_that_delivers_and_refuses_on_a_stop_pattern_or_a_rule_that_holds` |
+| 1 | With no rule in force a send of `mail` goes out and no receipt shows a call of the typed decision | PASSED as far as it goes: one send counted at the service, no receipt of the typed decision; that the hook was asked is proved by the doors' test (a delivering rule's note). That a send which matches no rule leaves is NOT PASSED with G33 | `with_no_rule_in_force_a_send_of_mail_is_counted_once_at_the_service_and_no_receipt_shows_a_call_of_the_typed_decision`, `the_hook_lets_a_send_go_with_nothing_in_force_notes_a_warning_or_a_delivering_rule_and_refuses_on_any_other_decide_pattern_or_a_holding_rule` |
 | 2 | With one rule that holds, a send appears once on the owner's list of asks; a yes sends it once; the receipt carries `egress.held` | NOT PASSED | G68 (a hook's ask is `gate.not_built`: the hook refuses with a skip that names the rule, 0 sends, proved by the doors' test), G9 |
 | 3 | A send the rule stops leaves a refusal whose reason names the rule; no text of the send in any row or kept answer | PART | A `decide` stop pattern in force: 0 sends, the refusal names the pattern and its key (the doors' test); that a send which does NOT match leaves is NOT PASSED with G33 (every send at that place is refused). The second half for the verb: `installed_with_no_step_by_hand_an_owners_pattern_stops_a_text_and_no_text_judged_is_in_any_stored_row` (a scan of every stored row) |
 | 4 | A send held before a close is still held after a reopen and goes out once on the owner's yes | NOT PASSED | G68 |
@@ -84,8 +86,9 @@ Every rule of the old files kept, and where: the ladder allow 0, warn 1, reword 
 (property `the_strictest_stands_and_the_first_written_of_equals`); a `decide` hit is the verdict and spares the scorer,
 `escalate` (the default) asks it, `log` records only; FIX 10033's kin (the old fix, `classify.rs`'s stateless owner
 classification: an ordinary hold or block is never turned into an allow while the policy moves; here, as the rules
-move by an added entry, property `no_entry_added_beside_the_others_loosens_the_verdict`: a decide hit spares the scorer only when it is a hold, so a
-weaker hit never hides a rule that holds); FIX 8774, a set never refused for how many it carries (property
+move by an added entry, property `no_entry_added_beside_the_others_loosens_the_verdict`: its one exemption is a first decide hit on a judged text,
+which spares the scorer as old `owner_pattern_only_pass` does; on a send nothing is a hit and the property holds with no
+exemption); FIX 8774, a set never refused for how many it carries (property
 `every_entry_is_read_however_many`); the name's checks (not blank, at most 64 bytes, ASCII letters, digits, `_`, `-`,
 `.`, unique) and the expression's (not blank, at most 512 bytes, compiles), now the keys `egress.name_max_bytes` and
 `egress.pattern_max_bytes`; an unknown role or action fails closed (`egress.rule_unreadable` naming the key); off,
@@ -132,7 +135,7 @@ they are his, not the judged content.
 
 ## What is NOT done, each with its reason
 
-- The hook judges no send for its content: G33 (not handed the content). A stop pattern refuses every send at its place.
+- The hook judges no send for its content: G33 (not handed the content). What it refuses meanwhile: "What is guarded", above.
 - A hold through a hook: G68 (`gate.not_built`; the hook refuses with a skip that names the rule); a route to help from
   the hook: G177; a hold that asks a named person first: G168; a warning as a notice to a person: G84.
 - The scorer: G9 (`checkin.decide`); the question's form waits for it (the published `TypedQuestion` carries no text).
@@ -157,6 +160,6 @@ undo is one-way, so a call that is not the Owner's may be held.
 
 ## Points (`id | kind | weight | one line`)
 
-eg-1 | CONTRACT-GAP | heavy | G33: a hook is handed no text of a send; a stop pattern refuses every send at its place.
+eg-1 | CONTRACT-GAP | heavy | G33: a hook is handed no text of a send; a decide pattern that does not warn, or a rule that holds, refuses every send at its place.
 eg-3 | SILENT | light | The tests use the mail pack's own harness by path (`tests/egress/main.rs`), not a copy: a change there reaches these tests (need of the test set-up filed with the lead).
 eg-4 | SILENT | light | Two rules of one name at a parent and a child place meet as two entries and the set is refused (`egress.rule_unreadable`): fails closed.
