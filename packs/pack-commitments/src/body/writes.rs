@@ -75,7 +75,7 @@ impl CommitmentsBody {
     /// The old link door's first refusal ("fulfillment source is not a task brief"): a task a promise names is one
     /// that `tasks.get` shows this act's caller.
     fn a_stored_task(&self, core: &dyn CoreCalls, task: Option<Id>) -> Result<(), Refusal> {
-        match task.map(|task| task_seen(core, task)) {
+        match task.map(|task| task_seen(core, task, None)) {
             Some(None) => Err(Refusal::new(words::NOT_A_TASK, "the task named is no task that `tasks.get` shows the caller")),
             _ => Ok(()),
         }

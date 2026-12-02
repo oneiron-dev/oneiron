@@ -11,7 +11,7 @@ use crate::{PACK, jobs, kinds, receipts, schedule, tasks};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewRecord, RecordId, TABLE_ENTITY, TABLE_RECORD};
-use core_pack_api::rows::scope::{Moment, level};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,10 @@ impl CommitmentsBody {
             // or that this act is not shown, can be no source and settles nothing. (Skipped, not refused: one
             // refusal would stop the whole stretch.)
             let rests_on = RowKey::by_id(TABLE_ENTITY, task);
-            let Some(done_by) = task_seen(core, task).filter(|_| view.get(&rests_on).is_some()).and_then(|seen| seen.done_by_its_holder()) else { continue };
+            // The entry runs at the vault's level and `tasks.get` shows a task only inside the call's place: the
+            // inner call names the place of the heard row, which is the task's (C-9, landed).
+            let Some(heard_row) = view.get(&change.key) else { continue };
+            let Some(done_by) = task_seen(core, task, Some(heard_row.place)).filter(|_| view.get(&rests_on).is_some()).and_then(|seen| seen.done_by_its_holder()) else { continue };
             // The moment the result was WRITTEN: the Gate's stamp on the heard row. Which occurrence it keeps is
             // judged at that moment, never at the moment this entry happens to run (a late tick, a vault that was
             // closed, a result from another machine): the same rows give the same state.
@@ -169,10 +172,11 @@ impl CommitmentsBody {
     }
 }
 
-/// The task `task` as `tasks.get` shows it to this act's caller; `None` when it answers no task.
+/// The task `task` as `tasks.get` shows it to this act's caller, at `place` (none: the call's own place); `None`
+/// when it answers no task.
 // NAMES[tasks]: `tasks.get` with `TaskRef { task }` answers `TaskSeen`; the forms below are its published ones.
-pub(crate) fn task_seen(core: &dyn CoreCalls, task: Id) -> Option<TaskSeen> {
-    match core.call_verb(&tasks::GET, &ActInput { args: encode(&TaskRef { task }), ..ActInput::default() }.encode()) {
+pub(crate) fn task_seen(core: &dyn CoreCalls, task: Id, place: Option<Place>) -> Option<TaskSeen> {
+    match core.call_verb(&tasks::GET, &ActInput { place, args: encode(&TaskRef { task }), ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes(&bytes).ok(),
         _ => None,
     }

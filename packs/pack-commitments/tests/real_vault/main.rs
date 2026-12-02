@@ -6,6 +6,7 @@ mod hearer_example;
 mod tasks_example;
 mod who_ends_a_promise;
 mod whose_result_keeps;
+mod with_the_real_tasks;
 
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
 use core_gate::types::{CallAnswer, ReceiptEnd};
