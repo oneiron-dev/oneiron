@@ -295,6 +295,37 @@ mod file {
         }
     }
 
+    /// More forms the guard was found to let through: a host of four numbers with a path or a port, `localhost`
+    /// with a path, a named host with a port, and a mark behind a character below U+0020 that is no white space.
+    #[test]
+    fn the_guard_refuses_a_numbered_host_with_a_path_or_a_port_localhost_with_a_path_and_a_mark_behind_a_control_character() {
+        for address in ["169.254.169.254/latest/meta-data", "ask 10.0.0.1:8080/x", "10.0.0.1:8080", "see localhost/x", "9gag.example:80", "\u{1}javascript:alert(1)", "x \u{1f}file:/etc/hosts", "\u{2}//host.example/x", "<scr\u{3}ipt>"] {
+            let refusal = check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, true).err();
+            assert_eq!(refusal.map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "{address:?}");
+            assert!(check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, false).is_ok(), "the Owner switched the guard off: {address:?}");
+        }
+        // Numbers, a time and a file's name before a colon are plain words.
+        for plain in ["version 1.2.3.4 of it", "the gateway is 10.0.0.1", "at 12:30", "see note.txt: it says so", "localhost is this machine"] {
+            assert!(check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true).is_ok(), "{plain}");
+        }
+    }
+
+    /// The guard stays strict for a word `letters:rest`, whatever the scheme; a double colon names no address and
+    /// passes; and the refusal names the word it refused, cut to 40 bytes on a character's boundary, beside the key.
+    #[test]
+    fn a_double_colon_is_no_address_and_a_refusal_names_the_word_it_refused_beside_the_key() {
+        for plain in ["std::fmt", "a::b::c", "Q3: revenue", "use core::mem::take here"] {
+            assert!(check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true).is_ok(), "{plain}");
+        }
+        let long = format!("ab:{}", "\u{e9}".repeat(30));
+        for (text, word) in [("the Q3:revenue row", "q3:revenue".to_string()), ("see HTTP://Host.example/x now", "http://host.example/x".to_string()), (long.as_str(), format!("ab:{}", "\u{e9}".repeat(18)))] {
+            let refusal = check(&file(vec![leaf("a", text, None)], &[]), &WireBounds::TODAY, true).err().expect("a word shaped as an address");
+            assert_eq!(refusal.word, words::ADDRESS_IN_LEAF);
+            assert!(refusal.why.contains(&format!("in the word `{word}`:")), "{}", refusal.why);
+            assert!(refusal.why.contains("lens.refuse_addresses_in_leaves"), "{}", refusal.why);
+        }
+    }
+
     /// What a control resolves to is part of the fingerprint: another verb or another input for the same command
     /// gives another value, and the order a file names its actions in gives the same.
     #[test]

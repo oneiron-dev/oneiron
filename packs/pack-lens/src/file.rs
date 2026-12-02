@@ -53,15 +53,29 @@ const MARKS_AT_A_WORD: &[&str] = &["javascript:", "vbscript:", "data:", "mailto:
 const WORD_ENDS: &str = "\"'(<[{=,;>)]";
 /// A word shaped as any scheme with what it names behind it (`file:/path`, `tel:5550100`, `http:/host`).
 const MARK_SCHEME: &str = "a scheme and what it names";
-/// A word shaped as a host and a path with no scheme (`host.example/path`).
-const MARK_HOST_AND_PATH: &str = "a host and a path";
+/// A word shaped as a host with a path or a port and no scheme (`host.example/path`, `10.0.0.1:8080`).
+const MARK_HOST_AND_PATH: &str = "a host and a path or a port";
+/// The most bytes of a refused word that a refusal repeats.
+const WORD_SHOWN_BYTES: usize = 40;
 
-/// The mark of an address, a script or a network call that a text holds, if it holds one.
-fn address_mark(text: &str) -> Option<&'static str> {
-    // A backslash is read as a slash, as a host reads it: `http:\\host\x` is `http://host/x`.
-    let lower = text.to_ascii_lowercase().replace('\\', "/");
-    let anywhere = MARKS_ANYWHERE.iter().find(|mark| lower.contains(*mark)).copied();
-    anywhere.or_else(|| lower.split(|c: char| c.is_whitespace() || WORD_ENDS.contains(c)).find_map(word_mark))
+/// The start of a text, cut at `bytes` on a character's boundary.
+fn cut(text: &str, bytes: usize) -> &str {
+    let mut end = text.len().min(bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The mark of an address, a script or a network call that a text holds, if it holds one, and the word that holds
+/// it, as the guard read it.
+fn address_mark(text: &str) -> Option<(&'static str, String)> {
+    // As a host reads it: a backslash is a slash (`http:\\host\x` is `http://host/x`), and a character below
+    // U+0020 that is no white space is not there (a parser of addresses drops it; white space still ends a word).
+    let lower: String = text.to_ascii_lowercase().chars().filter(|c| *c >= ' ' || c.is_whitespace()).map(|c| if c == '\\' { '/' } else { c }).collect();
+    let anywhere = lower.split(char::is_whitespace).find_map(|word| MARKS_ANYWHERE.iter().find(|mark| word.contains(**mark)).map(|mark| (*mark, word)));
+    let at_a_word = || lower.split(|c: char| c.is_whitespace() || WORD_ENDS.contains(c)).find_map(|word| word_mark(word).map(|mark| (mark, word)));
+    anywhere.or_else(at_a_word).map(|(mark, word)| (mark, cut(word, WORD_SHOWN_BYTES).to_string()))
 }
 
 /// The mark a word starts with, or the form it is shaped as.
@@ -69,18 +83,22 @@ fn word_mark(word: &str) -> Option<&'static str> {
     if let Some(mark) = MARKS_AT_A_WORD.iter().find(|mark| word.starts_with(*mark)) {
         return Some(mark);
     }
+    let bytes = word.as_bytes();
     let of_a_name = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     // Any scheme, `[a-z][a-z0-9+.-]*:`, with one character or more behind it. ("to: ann" ends its word at the colon.)
-    let scheme = |at: &usize| *at + 1 < word.len() && word.as_bytes()[0].is_ascii_lowercase() && word[..*at].bytes().all(|byte| of_a_name(byte) || b"+.-".contains(&byte));
+    // A double colon names no address (`std::fmt`, `a::b::c`): it passes.
+    let scheme = |at: &usize| bytes.get(*at + 1).is_some_and(|next| *next != b':') && bytes[0].is_ascii_lowercase() && bytes[..*at].iter().all(|byte| of_a_name(*byte) || b"+.-".contains(byte));
     if word.find(':').filter(scheme).is_some() {
         return Some(MARK_SCHEME);
     }
-    // Labels of letters, digits and `-` joined by dots, the last of two letters or more, then a slash.
-    let host = word.split('/').next().filter(|host| host.len() < word.len())?;
+    // A host, then a slash or a port (a colon and a digit): labels of letters, digits and `-` joined by dots, the
+    // last of two letters or more; or four labels of digits; or `localhost`.
+    let host = &word[..(0..bytes.len()).find(|at| bytes[*at] == b'/' || (bytes[*at] == b':' && bytes.get(*at + 1).is_some_and(u8::is_ascii_digit)))?];
     let labels: Vec<&str> = host.split('.').collect();
-    let named = labels.len() >= 2 && labels.iter().all(|label| !label.is_empty() && label.bytes().all(|byte| of_a_name(byte) || byte == b'-'));
-    let ends_as_a_host = labels.last().is_some_and(|last| last.len() >= 2 && last.bytes().all(|byte| byte.is_ascii_lowercase()));
-    (named && ends_as_a_host).then_some(MARK_HOST_AND_PATH)
+    let all = |of: fn(u8) -> bool| labels.iter().all(|label| !label.is_empty() && label.bytes().all(of));
+    let named = labels.len() >= 2 && all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') && labels.last().is_some_and(|last| last.len() >= 2 && last.bytes().all(|byte| byte.is_ascii_lowercase()));
+    let numbered = labels.len() == 4 && all(|byte| byte.is_ascii_digit());
+    (named || numbered || host == "localhost").then_some(MARK_HOST_AND_PATH)
 }
 
 /// The ceilings of a file, in code: they keep the process alive and are no policy. A refusal names the one passed.
@@ -134,13 +152,7 @@ fn each_node(tree: &Value, mut visit: impl FnMut(&Value) -> Result<(), Refusal>)
 fn unknown_atom(tree: &Value) -> Result<(), Refusal> {
     each_node(tree, |node| match node.get("atom").and_then(|atom| atom.get("kind")).and_then(Value::as_str) {
         Some(kind) if !GENERATED_LENS_ATOM_KINDS.contains(&kind) => {
-            let shown: String = kind.chars().take_while({
-                let mut bytes = 0;
-                move |c| {
-                    bytes += c.len_utf8();
-                    bytes <= NAME_SHOWN_BYTES
-                }
-            }).collect();
+            let shown = cut(kind, NAME_SHOWN_BYTES);
             Err(Refusal::new(words::UNKNOWN_ATOM, format!("the atom `{shown}` is not of the closed set of atoms")))
         }
         _ => Ok(()),
@@ -153,8 +165,8 @@ pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
     while let Some(value) = stack.pop() {
         match value {
             Value::String(text) => {
-                if let Some(mark) = address_mark(text) {
-                    return Err(Refusal::new(words::ADDRESS_IN_LEAF, format!("a leaf of the tree holds `{mark}`: an address, a script or a network call is refused while the Setting {} is on", keys::REFUSE_ADDRESSES_IN_LEAVES)));
+                if let Some((mark, word)) = address_mark(text) {
+                    return Err(Refusal::new(words::ADDRESS_IN_LEAF, format!("a leaf of the tree holds `{mark}` in the word `{word}`: an address, a script or a network call is refused while the Setting {} is on", keys::REFUSE_ADDRESSES_IN_LEAVES)));
                 }
             }
             Value::Array(items) => stack.extend(items),
