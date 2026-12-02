@@ -2523,6 +2523,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-voices"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
@@ -3027,6 +3043,22 @@ dependencies = [
  "core-secret",
  "core-vault",
  "pack-context-board",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-trusted-contact"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-vault",
+ "pack-egress-policy",
  "postcard",
  "proofs-host",
  "proptest",
