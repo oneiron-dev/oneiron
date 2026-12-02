@@ -140,10 +140,21 @@ fn only_a_ready_batch_whose_every_path_passed_lands_expecting_the_head_with_a_cl
 
     // A recheck was asked for: the verdict stands for nothing, and nobody's yes lands the batch.
     let of_it = ProposalRef { repository, proposal: entered.proposal };
+    let logs = |vault: &mut Vault| {
+        let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str() == "memory.record").count();
+        vault.reopen();
+        stored
+    };
+    let logs_before = logs(&mut vault);
     let _: Rechecked = owner(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: ready.verdicts[0].verdict });
     assert_eq!(refused(owner_answer(&mut vault, verbs::LAND_REVIEWED, &of_it)).word.as_str(), "queue.not_ready");
     run(&mut vault, 4);
-    assert!(status(&mut vault, repository).verdicts[0].stands, "the check was asked for again and stands");
+    let again = status(&mut vault, repository).verdicts.remove(0);
+    assert!(again.stands, "the check was asked for again and stands");
+    // The second answer's log is a record of its own, put with the earlier log as a source beside the repository
+    // (Memory took the put), and the verdict's row names the later one.
+    assert_eq!(logs(&mut vault), logs_before + 1, "one more log, for the one answer");
+    assert!(again.log_record.is_some() && again.log_record != ready.verdicts[0].log_record, "the row names the later log");
 
     // The head moved under the batch: nothing lands and nothing is rebased. The batch ends, and its change says
     // that it needs a new base (the old driver's hold of that name).
