@@ -140,7 +140,7 @@ pub const POINT_RULES: [KindRule; 6] = [
     },
     // An explicit refusal of an ask by a person, not a guess whether it was justified (the old refusal detector).
     KindRule {
-        detector: "ask.refused.v1",
+        detector: "ask.denied.v1",
         kind: KIND_ASK_REFUSED,
         class: DiagnosticClass::AskRefused,
         source: SourceKind::Receipt,
