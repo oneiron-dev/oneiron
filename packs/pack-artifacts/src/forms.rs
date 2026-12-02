@@ -439,37 +439,3 @@ pub struct NumberingRow {
     /// The greatest number ever given to a version of the file.
     pub high_water: u64,
 }
-
-/// The body of an `artifacts.thread` row, at `<artifact key>/t/<thread id>`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadRow {
-    pub version: u64,
-    pub anchor: Anchor,
-    pub locator: Vec<u8>,
-    pub status: ThreadStatus,
-    pub task: Option<Id>,
-    pub detached_text: Option<String>,
-    pub offers: Vec<Vec<u8>>,
-}
-
-/// The body of an `artifacts.comment` row, at `<artifact key>/t/<thread id>/c/<moment, 8 bytes big-endian><comment id>`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommentRow {
-    pub comment: Id,
-    pub text: String,
-}
-
-/// The body of an `artifacts.pointer` row, at `<artifact key>/p/<pointer's name>`. It uses the pinned bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PointerRow {
-    pub version: u64,
-    pub hash: BlobHash,
-    pub bytes: u64,
-    pub name: String,
-    pub media_type: String,
-    pub tier: Tier,
-    /// Who published it: the one reader of the private tier.
-    pub publisher: Id,
-    /// The people of the tier `Named`.
-    pub named: Vec<Id>,
-}

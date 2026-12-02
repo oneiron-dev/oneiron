@@ -34,8 +34,9 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The entries that fill the port for plain files are reached through the port alone: their powers are asked for
-    // the pack itself and given to no role.
-    d.grant_asked.powers = fill_entries().into_iter().map(|(entry, ..)| entry).collect();
+    // the pack itself and given to no role. An entry's view is narrowed by the filler's own Grant too, so the pack
+    // asks the core's read power: without it its entries are shown no file.
+    d.grant_asked.powers = fill_entries().into_iter().map(|(entry, ..)| entry).chain([core_pack_api::decls::grant::powers::READ]).collect();
     d
 }
 

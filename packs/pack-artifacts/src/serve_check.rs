@@ -73,7 +73,7 @@ pub struct ReaderProof<'a> {
 
 /// The purpose of a link token's digest (the core's one fingerprint; the old code's domain was
 /// "oneiron artifact link token v1").
-pub const LINK_TOKEN_PURPOSE: Purpose = Purpose::new("artifacts.link_token");
+pub const LINK_TOKEN_PURPOSE: Purpose = crate::purposes::LINK_TOKEN;
 
 /// The digest kept of a link's token.
 pub fn link_token_digest(secret: &[u8; 32]) -> [u8; 32] {
@@ -223,11 +223,8 @@ pub const EXPORT_NAME_MAX_BYTES: usize = 512;
 pub const EXPORT_MEDIA_TYPE_MAX_BYTES: usize = 256;
 
 /// Whether a pinned export's name and media type read as a version's must: each not empty and within its bound.
-pub fn export_presentation_well_formed(name: &str, media_type: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= EXPORT_NAME_MAX_BYTES
-        && !media_type.is_empty()
-        && media_type.len() <= EXPORT_MEDIA_TYPE_MAX_BYTES
+pub fn export_presentation_well_formed(name: &str, media_type: &str, name_max_bytes: usize, media_type_max_bytes: usize) -> bool {
+    !name.is_empty() && name.len() <= name_max_bytes && !media_type.is_empty() && media_type.len() <= media_type_max_bytes
 }
 
 #[cfg(test)]
@@ -349,10 +346,10 @@ mod tests {
 
     #[test]
     fn an_export_name_and_media_type_are_not_empty_and_within_their_bounds() {
-        assert!(export_presentation_well_formed("report.pdf", "application/pdf"));
-        assert!(!export_presentation_well_formed("", "application/pdf"));
-        assert!(!export_presentation_well_formed("report.pdf", ""));
-        assert!(!export_presentation_well_formed(&"n".repeat(EXPORT_NAME_MAX_BYTES + 1), "text/plain"));
-        assert!(!export_presentation_well_formed("n", &"t".repeat(EXPORT_MEDIA_TYPE_MAX_BYTES + 1)));
+        assert!(export_presentation_well_formed("report.pdf", "application/pdf", EXPORT_NAME_MAX_BYTES, EXPORT_MEDIA_TYPE_MAX_BYTES));
+        assert!(!export_presentation_well_formed("", "application/pdf", EXPORT_NAME_MAX_BYTES, EXPORT_MEDIA_TYPE_MAX_BYTES));
+        assert!(!export_presentation_well_formed("report.pdf", "", EXPORT_NAME_MAX_BYTES, EXPORT_MEDIA_TYPE_MAX_BYTES));
+        assert!(!export_presentation_well_formed(&"n".repeat(EXPORT_NAME_MAX_BYTES + 1), "text/plain", EXPORT_NAME_MAX_BYTES, EXPORT_MEDIA_TYPE_MAX_BYTES));
+        assert!(!export_presentation_well_formed("n", &"t".repeat(EXPORT_MEDIA_TYPE_MAX_BYTES + 1), EXPORT_NAME_MAX_BYTES, EXPORT_MEDIA_TYPE_MAX_BYTES));
     }
 }

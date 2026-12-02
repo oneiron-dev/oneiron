@@ -1,0 +1,187 @@
+//! Threads of review on a unit of a version, their comments, and the carry of a thread to another version.
+//!
+//! A thread and its comments are rows keyed under the artifact they stand on and written from it: they are read by
+//! the artifact's readers and go with it. The kind's filler alone says where a locator stands at another version;
+//! this pack moves nothing by a guess.
+
+use super::{Act, done, refuse, under};
+use crate::forms::*;
+use crate::reattach_rules::{ReattachAsked, check_reattach, offers_listed, take_offers};
+use crate::thread_text::check_comment_text;
+use crate::version_numbering::check_named_version;
+use crate::{keys, kinds, port, purposes, receipts, tables, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
+use serde::{Deserialize, Serialize};
+
+/// The body of an `artifacts.thread` row, at `<artifact key>/t/<thread id>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadRow {
+    /// The version the thread stands on (attached) or was detached at.
+    pub version: u64,
+    pub anchor: Anchor,
+    /// The locator, and the version at which it names its unit (the thread's version while it is attached).
+    pub locator: Vec<u8>,
+    pub locator_version: u64,
+    pub status: ThreadStatus,
+    pub task: Option<Id>,
+    pub detached_text: Option<String>,
+    pub offers: Vec<Vec<u8>>,
+}
+
+/// The body of an `artifacts.comment` row, at `<artifact key>/t/<thread id>/c/<moment, 8 bytes big-endian><comment id>`:
+/// the key's order is the order of writing, then the id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentRow {
+    pub comment: Id,
+    pub text: String,
+}
+
+fn thread_key(artifact: &RowKey, thread: Id) -> RowKey {
+    under(tables::THREAD, artifact, &[b"/t/", &thread.to_stored()])
+}
+
+fn comments_prefix(artifact: &RowKey, thread: Id) -> Vec<u8> {
+    under(tables::COMMENT, artifact, &[b"/t/", &thread.to_stored(), b"/c/"]).key
+}
+
+fn no_thread() -> Refusal {
+    refuse(words::NO_SUCH_THREAD, "no such thread or comment on the artifact")
+}
+
+fn unreadable<E>(_: E) -> Refusal {
+    refuse(words::UNREADABLE, "a row of this pack does not take its form")
+}
+
+impl Act<'_> {
+    /// A thread of an artifact this act is shown, with its row.
+    fn thread(&self, artifact: &RowKey, thread: Id) -> Result<(ThreadRow, Row), Refusal> {
+        let row = self.view.get(&thread_key(artifact, thread)).filter(|row| row.kind == kinds::THREAD).ok_or_else(no_thread)?;
+        Ok((row.read_in_form().map_err(|_| no_thread())?, row))
+    }
+
+    /// Writes a thread's row again from its artifact, expecting it as it was read (none: a new thread).
+    fn put_thread(&self, artifact: &RowKey, at: &Row, thread: Id, body: &ThreadRow, read: Option<&Row>) -> Result<Batch, Refusal> {
+        let key = thread_key(artifact, thread);
+        let draft = Draft::in_form(key.clone(), kinds::THREAD, at.place, body).map_err(unreadable)?;
+        let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::THREAD), &self.writer().0, draft, std::slice::from_ref(artifact))?;
+        Ok(batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version()))))
+    }
+
+    /// Whether the kind's filler records `version` of the artifact as one that stands.
+    fn version_stands(&self, artifact: &RowKey, row: &Row, version: u64) -> Result<(), Refusal> {
+        let versions: Vec<VersionSeen> = self.ask(row, port::VERSIONS, &ArtifactAsked { artifact: artifact.clone() })?;
+        let recorded = versions.iter().any(|seen| seen.number == version && !seen.archived);
+        check_named_version(version, recorded).map_err(|why| refuse(words::NO_SUCH_VERSION, format!("no such version of the artifact stands ({why:?})")))
+    }
+
+    /// `artifacts.threads`: the threads of an artifact and their comments, as stored.
+    pub(super) fn threads(&self, asked: ArtifactAsked) -> Result<Answer, Refusal> {
+        self.artifact(&asked.artifact)?;
+        let prefix = under(tables::THREAD, &asked.artifact, &[b"/t/"]).key;
+        let threads = self.view.scan(&tables::THREAD, &prefix).into_iter().filter(|(_, row)| row.kind == kinds::THREAD);
+        let seen: Vec<ThreadSeen> = threads
+            .filter_map(|(key, row)| {
+                let thread = Id::from_stored(key.get(prefix.len()..)?)?;
+                let body: ThreadRow = row.read_in_form().ok()?;
+                let comments = self.view.scan(&tables::COMMENT, &comments_prefix(&asked.artifact, thread)).into_iter();
+                let comments = comments.filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok().map(|comment| CommentSeen { comment: comment.comment, text: comment.text, writer: row.stamp.who, written: row.stamp.when }));
+                Some(ThreadSeen { thread, version: body.version, anchor: body.anchor, locator: body.locator, status: body.status, task: body.task, detached_text: body.detached_text, offers: body.offers, comments: comments.collect() })
+            })
+            .collect();
+        Ok(done(&seen, Batch::new()))
+    }
+
+    /// `artifacts.comment`: a comment on a new thread at a unit of a version that stands, or one more of a thread.
+    pub(super) fn comment(&self, asked: CommentAsked) -> Result<Answer, Refusal> {
+        check_comment_text(&asked.text).map_err(|why| refuse(words::FORM_REFUSED, format!("a comment's text is not empty ({why:?})")))?;
+        let artifact = self.artifact(&asked.artifact)?;
+        let (thread, batch) = match asked.on {
+            CommentOn::NewThread { version, locator } => {
+                self.version_stands(&asked.artifact, &artifact, version)?;
+                let thread = Id::of(purposes::THREAD, &[&self.cx.act.to_stored()]);
+                let body = ThreadRow { version, anchor: Anchor::Attached, locator, locator_version: version, status: ThreadStatus::Open, task: None, detached_text: None, offers: Vec::new() };
+                (thread, self.put_thread(&asked.artifact, &artifact, thread, &body, None)?)
+            }
+            CommentOn::Thread(thread) => {
+                self.thread(&asked.artifact, thread)?;
+                (thread, Batch::new())
+            }
+        };
+        let comment = Id::of(purposes::COMMENT, &[&self.cx.act.to_stored()]);
+        let key = RowKey::new(tables::COMMENT, [comments_prefix(&asked.artifact, thread).as_slice(), &self.cx.at.0.to_be_bytes(), &comment.to_stored()].concat());
+        let draft = Draft::in_form(key, kinds::COMMENT, artifact.place, &CommentRow { comment, text: asked.text }).map_err(unreadable)?;
+        let written = self.core.memory().put_table_row(self.view, self.kind(&kinds::COMMENT), &self.writer().0, draft, std::slice::from_ref(&asked.artifact))?;
+        Ok(done(&Commented { artifact: asked.artifact, thread, comment }, batch.and(written)).ending_in(receipts::COMMENTED))
+    }
+
+    /// `artifacts.comment.remove`: the comment's row goes.
+    pub(super) fn remove_comment(&self, named: Commented) -> Result<Answer, Refusal> {
+        self.artifact(&named.artifact)?;
+        let prefix = comments_prefix(&named.artifact, named.thread);
+        let mut rows = self.view.scan(&tables::COMMENT, &prefix).into_iter();
+        let (key, _) = rows.find(|(_, row)| row.read_in_form::<CommentRow>().is_ok_and(|comment| comment.comment == named.comment)).ok_or_else(no_thread)?;
+        Ok(done(&named, Batch::new().delete(RowKey::new(tables::COMMENT, key))))
+    }
+
+    /// `artifacts.thread.resolve` and `artifacts.thread.reopen`.
+    pub(super) fn set_status(&self, named: ThreadNamed, resolved: bool) -> Result<Answer, Refusal> {
+        let artifact = self.artifact(&named.artifact)?;
+        let (mut body, row) = self.thread(&named.artifact, named.thread)?;
+        let status = if resolved { ThreadStatus::Resolved } else { ThreadStatus::Open };
+        let answer = ThreadState { thread: named.thread, status };
+        if body.status == status {
+            return Ok(done(&answer, Batch::new()));
+        }
+        body.status = status;
+        let answer = done(&answer, self.put_thread(&named.artifact, &artifact, named.thread, &body, Some(&row))?);
+        Ok(if resolved { answer.ending_in(receipts::RESOLVED) } else { answer })
+    }
+
+    /// `artifacts.thread.assign`: the thread records the task its caller made.
+    pub(super) fn assign(&self, asked: Assign) -> Result<Answer, Refusal> {
+        let artifact = self.artifact(&asked.artifact)?;
+        let (mut body, row) = self.thread(&asked.artifact, asked.thread)?;
+        let before = std::mem::replace(&mut body.task, asked.task);
+        let batch = if before == asked.task { Batch::new() } else { self.put_thread(&asked.artifact, &artifact, asked.thread, &body, Some(&row))? };
+        Ok(done(&Assigned { thread: asked.thread, task: asked.task, before }, batch).ending_in(receipts::ASSIGNED))
+    }
+
+    /// `artifacts.thread.carry`: the kind's filler says where the thread's locator stands at `to`: kept, moved, or
+    /// detached with its words and the places where exactly those words stand. A detached thread keeps its task
+    /// and its last locator; a person may pick one of the places it was offered.
+    pub(super) fn carry(&self, asked: CarryThread) -> Result<Answer, Refusal> {
+        let artifact = self.artifact(&asked.artifact)?;
+        let (mut body, row) = self.thread(&asked.artifact, asked.thread)?;
+        // The old order: the version named is checked first, then the pick.
+        self.version_stands(&asked.artifact, &artifact, asked.to)?;
+        let was = body.clone();
+        if let Some(pick) = asked.pick {
+            // Only a detached thread that kept its words is put back, only at the version it was detached at, and
+            // only at a place the filler offered: there the words read exactly as kept.
+            let at_its_version = body.anchor == Anchor::Detached && asked.to == body.version;
+            let words_at_place = body.detached_text.as_deref().filter(|_| body.offers.contains(&pick));
+            let judged = ReattachAsked { detached: at_its_version, kept_words: body.detached_text.as_deref(), words_at_place, shown_at_both: true };
+            check_reattach(&judged).map_err(|why| refuse(words::CARRY_REFUSED, format!("the thread is not put back at that place ({why:?})")))?;
+            body = ThreadRow { anchor: Anchor::Attached, locator: pick, locator_version: asked.to, detached_text: None, offers: Vec::new(), ..body };
+        } else if asked.to != body.version || body.anchor == Anchor::Detached {
+            let listed = offers_listed(Some(self.int(&keys::CARRY_OFFERS)));
+            let carried = if asked.to == body.locator_version {
+                Carried::Kept
+            } else {
+                let request = CarryAsked { artifact: asked.artifact.clone(), from: body.locator_version, to: asked.to, locator: body.locator.clone(), max_offers: u32::try_from(listed).unwrap_or(u32::MAX) };
+                self.ask(&artifact, port::CARRY, &request)?
+            };
+            body = match carried {
+                Carried::Kept => ThreadRow { version: asked.to, anchor: Anchor::Attached, locator_version: asked.to, detached_text: None, offers: Vec::new(), ..body },
+                Carried::Moved { locator } => ThreadRow { version: asked.to, anchor: Anchor::Attached, locator, locator_version: asked.to, detached_text: None, offers: Vec::new(), ..body },
+                Carried::Detached { text, offers } => ThreadRow { version: asked.to, anchor: Anchor::Detached, detached_text: text, offers: take_offers(offers, listed), ..body },
+            };
+        }
+        let answer = ThreadCarried { thread: asked.thread, version: body.version, anchor: body.anchor, moved: body.locator != was.locator, offers: u32::try_from(body.offers.len()).unwrap_or(u32::MAX) };
+        let batch = if body == was { Batch::new() } else { self.put_thread(&asked.artifact, &artifact, asked.thread, &body, Some(&row))? };
+        Ok(done(&answer, batch).ending_in(if body.anchor == Anchor::Detached { receipts::DETACHED } else { receipts::CARRIED }))
+    }
+}

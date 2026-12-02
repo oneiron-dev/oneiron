@@ -22,7 +22,7 @@ pub mod serve_check;
 pub mod thread_text;
 pub mod version_numbering;
 
-pub use body::ArtifactsBody;
+pub use body::{ArtifactsBody, file_key, version_key};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;
