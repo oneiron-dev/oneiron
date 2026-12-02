@@ -1,6 +1,6 @@
 # pack-egress-policy: notes of the first build and of mend runs 2 and 3
 
-`cargo check -p pack-egress-policy` after a one-line edit: 0.25 s; `cargo test -p pack-egress-policy`: 2.75 s (23
+`cargo check -p pack-egress-policy` after a one-line edit: 0.22 s; `cargo test -p pack-egress-policy`: 3.46 s (23
 tests: 16 of the pure parts, 7 through the base host in one binary). Lines of Rust: 1,476, of which tests 684 and code
 792 (`tools/check_budget.py`). Measured with `tools/crate_seconds.sh pack-egress-policy` on the builders' machine while
 other builds ran (mend run 3).
