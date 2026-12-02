@@ -2,7 +2,8 @@
 //!
 //! Beside it: the channels pack (landed; its port is filled here), the notes pack (a turn is a note: the pack that owns
 //! turns of talk is not built), a stand-in of `identity.select` (which address speaks: `selector`) and a stand-in of
-//! the box (`the_box`, as the browser-automation pack's published names say; that pack has not landed).
+//! the box (`the_box`, as the browser-automation pack's published names say). The box itself landed at landing 70:
+//! `vault_with_the_real_box` puts it in place of the stand-in (`gate.rs` pins what it answers today).
 
 mod gate;
 mod the_box;
