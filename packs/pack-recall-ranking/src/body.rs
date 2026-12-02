@@ -51,7 +51,8 @@ fn answer(reply: Reply) -> Result<Answer, Refusal> {
     let word = match reply.mark {
         Mark::Full => None,
         Mark::Degraded => Some(words::DEGRADED),
-        Mark::Partial => Some(words::PARTIAL),
+        // No reply is cut at its deadline before RANK-N2, so none is partial and the word is not declared.
+        Mark::Partial => None,
         Mark::Abstained => Some(words::ABSTAINED),
         Mark::Skipped => Some(words::SKIPPED),
     };

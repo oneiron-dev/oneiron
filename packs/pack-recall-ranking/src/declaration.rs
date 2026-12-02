@@ -7,7 +7,7 @@ use crate::{PACK, keys, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::{BodyForm, Declaration, PlaceFrom, RolePreset, ShownTo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, ShownTo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -25,6 +25,9 @@ pub const DEFAULT_ENTRY: &str = "default";
 /// The value of `recall.reader_budget` that skips ranked search.
 pub const NO_SEARCH: &str = "none";
 
+/// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -40,6 +43,7 @@ pub fn declaration() -> Declaration {
             RolePreset { role: STEWARD, powers: vec![verbs::ASK, verbs::STEP] },
         ],
     };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 

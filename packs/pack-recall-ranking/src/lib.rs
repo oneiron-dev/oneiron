@@ -84,11 +84,12 @@ pub mod keys {
 /// The words a receipt or a refusal of this pack ends in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    pub const PARTIAL: Name = Name::new("recall.partial");
     pub const ABSTAINED: Name = Name::new("recall.abstained");
     pub const DEGRADED: Name = Name::new("recall.degraded");
     pub const SKIPPED: Name = Name::new("recall.skipped");
-    pub const RECEIPT: [Name; 4] = [PARTIAL, ABSTAINED, DEGRADED, SKIPPED];
+    /// `recall.partial` (a reply cut at its deadline) is declared once a body can read its act's deadline (RANK-N2):
+    /// until then no reply is partial and the word would be one no code ends in.
+    pub const RECEIPT: [Name; 3] = [ABSTAINED, DEGRADED, SKIPPED];
 
     /// An effort no level and not `call`.
     pub const UNKNOWN_EFFORT: Name = Name::new("recall.unknown_effort");

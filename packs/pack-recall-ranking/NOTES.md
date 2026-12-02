@@ -85,7 +85,8 @@ holds the caller's question and a count); it is never stored by the pack.
 - Run rows, `recall.explain`, `recall.run.record`, `recall.run.drop`, `recall.outcome.put` and `.retract`,
   `recall.prune` and its keys (`recall.capture.runs`, `recall.runs.keep_for`, `recall.prune.every`), the hook
   `recall.keep_run`, the kinds `recall.run` and `recall.outcome`: RANK-N1. Not declared, so nothing is untrue.
-- The deadline cut and the mark `partial`: RANK-N2.
+- The deadline cut and the mark `partial`: RANK-N2. The receipt word `recall.partial` is not declared until then
+  (no code could end in it); the keys `recall.deadline_ms.*` are read and a zero refused, but cut nothing yet.
 - The graph walk (medium and up), the anchor of now, a window on a claim's occurred clock, sounds, the widening of a
   time window by rounds: NEW and G11.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
