@@ -2446,6 +2446,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-budget-presets"
+version = "0.0.1"
+dependencies = [
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-store",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-clipboard"
 version = "0.0.1"
 dependencies = [
@@ -2521,6 +2535,23 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-critic-review"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-tasks",
  "postcard",
  "proofs-host",
  "proptest",
@@ -2814,11 +2845,14 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-context-board",
+ "pack-lens",
  "pack-notes",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
