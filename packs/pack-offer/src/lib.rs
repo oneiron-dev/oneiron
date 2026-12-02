@@ -1,7 +1,7 @@
 //! The **offer** pack: words and skills that help the owner set the price, the tiers, the guarantees, the trials
-//! and the paywalls of his product, with its positioning, and write the offer section of the brief that the `ads`
-//! and `crm` packs read. It has no body: no verb, no job, no hook, no row, no Setting. The brief itself is a note
-//! of the `notes` pack, written by an agent with the skills (brief section 2; `// CHOICE[OFFER-1]`).
+//! and the paywalls of his product, with its positioning, and gather them in one note. It has no body: no verb, no
+//! job, no hook, no row, no Setting. What an agent writes with the skills today is an ordinary note of the `notes`
+//! pack (`notes.note.put`): a temporary way until `notes` has a kind for a brief (NOTES.md, need OFFER-N1).
 //!
 //! A host adds it with [`declaration`] alone: a pack with no body brings no code.
 
@@ -21,7 +21,7 @@ pub const PACK: Name = Name::new("offer");
 pub const PACK_FILE: &str = "PACK.md";
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The skills it ships, by name (`// CHOICE[OFFER-2]`: the five of brief section 2). Each sits at
+/// The skills it ships, by name (`// CHOICE[OFFER-2]`: these five). Each sits at
 /// `skills/<name>/SKILL.md`, the place the pack `skills` publishes for a shipped skill.
 pub mod skills {
     /// Set the price and the tiers of one product.
@@ -32,6 +32,6 @@ pub mod skills {
     pub const PAYWALL: &str = "offer-paywall";
     /// Say who the product is for, against what, and why it wins there.
     pub const POSITIONING: &str = "offer-positioning";
-    /// Write the offer section of a brief as a note of the `notes` pack.
+    /// Gather the offer of one product in one ordinary note of the `notes` pack.
     pub const BRIEF_SECTION: &str = "offer-brief-section";
 }

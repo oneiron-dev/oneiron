@@ -1,4 +1,4 @@
-//! The declaration of the offer pack: a name, no body, and its files. Brief section 2: no kinds, no verbs, no
+//! The declaration of the offer pack: a name, no body, and its files. No kinds, no verbs, no
 //! Settings, no jobs, no hooks, nothing heard, no port offered or filled, no Grant asked for itself, no role
 //! presets, no words of its own, no outside requests.
 
@@ -8,7 +8,7 @@ use core_pack_api::{BodyForm, Declaration, FileDecl, Version};
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Every skill the pack ships: its name and the bytes of its `SKILL.md`, in the order of brief section 2.
+/// Every skill the pack ships: its name and the bytes of its `SKILL.md`, in the order `PACK.md` lists them.
 pub const SKILLS: [(&str, &[u8]); 5] = [
     (skills::PRICE_AND_TIERS, include_bytes!("../skills/offer-price-and-tiers/SKILL.md")),
     (skills::GUARANTEES_AND_TRIALS, include_bytes!("../skills/offer-guarantees-and-trials/SKILL.md")),
