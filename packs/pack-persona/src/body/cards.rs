@@ -34,13 +34,15 @@ fn key_of(text: &str) -> Option<RowKey> {
 }
 
 /// A kept card's fields, in plain text so that a scan and an erase meet its words: one field for each row, the
-/// value last (`struck`, claim, predicate, sources, value; split by a tab).
+/// value last (`struck`, claim, predicate, sources, value; split by a tab). A struck row keeps its key and predicate
+/// only (`card::kept`); a struck identity line is kept as `card::STRUCK_IDENTITY`.
 fn stored(args: &CardArgs, compiled: &Compiled) -> BTreeMap<String, String> {
     let mut fields: BTreeMap<String, String> = [("subject".to_string(), subject_field(&args.subject)), ("stamp".to_string(), subject_field(&compiled.stamp)), ("identity".to_string(), compiled.identity.clone())].into();
     if let Some(contact) = &args.for_contact {
         fields.insert("for_contact".into(), subject_field(contact));
     }
     for (n, (row, _)) in compiled.rows.iter().enumerate() {
+        let row = card::kept(row);
         let sources: Vec<String> = row.sources.iter().map(key_text).collect();
         fields.insert(format!("row/{n:05}"), format!("{}\t{}\t{}\t{}\t{}", u8::from(row.struck), key_text(&row.claim), row.predicate, sources.join(","), row.value));
     }
@@ -86,8 +88,9 @@ impl Claims<'_> {
         let clamp = Clamp { of_a_live_owner: false, restricted: on(&keys::SNAPSHOT_RESTRICTED), top_band: on(&keys::SNAPSHOT_TOP_BAND) };
         let caps = Caps { claims: cap(&keys::SNAPSHOT_CLAIMS, declaration::SNAPSHOT_CLAIMS), per_relation: cap(&keys::SNAPSHOT_PER_RELATION, declaration::SNAPSHOT_PER_RELATION) };
         let rows: Vec<(CardRow, Id)> = card::rows(&candidates, clamp, caps, &args.add, &args.strike).into_iter().filter_map(|row| Some((candidates.iter().find(|c| c.claim == row.claim)?.version, row))).map(|(version, row)| (row, version)).collect();
-        // NEED[CARD-1]: a pack is not told a person's name either: the identity line names the person by id.
-        let identity = format!("person {}", args.subject.short());
+        // NEED[CARD-1]: a pack is not told a person's name either: the identity line names the person by id. Struck,
+        // it is the placeholder in the stamp, the record and both renderings (old `export.rs` lines 176 to 183).
+        let identity = if args.strike.contains(&card::identity_key(args.subject)) { card::STRUCK_IDENTITY.to_string() } else { format!("person {}", args.subject.short()) };
         let bound = Bound { subject: args.subject, identity: &identity, for_contact: args.for_contact, stale_after_secs: self.int(&keys::SNAPSHOT_STALE_AFTER, declaration::SNAPSHOT_STALE_AFTER) };
         let stamp = card::stamp(&bound, &rows);
         Ok(Compiled { rows, identity, stamp })

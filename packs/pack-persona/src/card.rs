@@ -21,6 +21,24 @@ pub const STAMP: Purpose = Purpose::new("persona.card.stamp");
 /// The line every card carries: a copy handed on is a copy.
 pub const COPY_LINE: &str = "This card is a copy made at the moment stamped; it does not change when the vault does.";
 
+/// The identity line kept when the person struck it (old `types.rs` lines 47 to 50): the kept card is a row a reader
+/// can query, so struck name or role text must not survive in it.
+pub const STRUCK_IDENTITY: &str = "(identity struck)";
+
+/// The table of the key that names a card's identity line in `CardArgs::strike`.
+pub const IDENTITY_TABLE: Name = Name::new("persona.card.identity");
+
+/// The key that strikes the identity line of `subject`'s card when `CardArgs::strike` names it.
+pub fn identity_key(subject: Id) -> RowKey {
+    RowKey::new(IDENTITY_TABLE, subject.to_stored().to_vec())
+}
+
+/// A row as a kept card holds it: a struck row keeps its claim's key and its predicate only, no value and no
+/// sources (old `types.rs` lines 143 to 144: struck row ids only).
+pub fn kept(row: &CardRow) -> CardRow {
+    if row.struck { CardRow { value: String::new(), sources: Vec::new(), ..row.clone() } } else { row.clone() }
+}
+
 /// One claim the view gave, as the card needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {

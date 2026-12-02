@@ -502,6 +502,40 @@ fn an_export_after_a_source_changed_is_refused_as_stale_and_a_struck_row_is_in_n
     assert!(got.with_refs.contains("memory.claim/") && !got.without_refs.contains("memory.claim/"), "the copy with the refs left out has the same rows and no ref");
 }
 
+/// Sentence 5, the struck words. A card exported with one row and its identity line struck: no stored row holds the
+/// struck value or the identity line as rendered, and `persona.snapshot.get` answers neither, to the Owner or to a
+/// Member, in `rows[].value` or in a rendering; the struck row keeps its key and predicate, the identity line its
+/// placeholder (old `types.rs` lines 47 to 50 and 143 to 144).
+#[test]
+fn a_struck_row_and_a_struck_identity_line_leave_no_word_in_the_kept_record_or_its_reads() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let bo = vault.let_in("Bo", Some(home()));
+    let _: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &language_of(me, "ja"));
+    let style: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &style_of(me, STYLE));
+    let identity = format!("person {}", me.short());
+    let card = CardArgs { subject: me, for_contact: None, add: Vec::new(), strike: vec![style.claim.clone(), pack_persona::card::identity_key(me)] };
+    let preview: CardPreview = did(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &card);
+    let export = vault.call(None, verbs::SNAPSHOT_EXPORT, framed(&CardExportArgs { card, stamp: preview.stamp }, home()), home());
+    vault.done_or_confirmed(export, &verbs::SNAPSHOT_EXPORT);
+    let cards = kept_cards(&mut vault);
+    let [kept] = cards.as_slice() else { panic!("one card is kept: {cards:?}") };
+    let snapshots: Vec<String> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::SNAPSHOT).map(|(_, row)| String::from_utf8_lossy(&row.body).into_owned()).collect();
+    vault.reopen();
+    for bytes in &snapshots {
+        assert!(!bytes.contains(STYLE) && !bytes.contains(&identity), "the stored record holds no struck word: {bytes}");
+    }
+    for reader in [None, Some(bo)] {
+        let got: Card = did(&mut vault, reader, verbs::SNAPSHOT_GET, &CardGetArgs { card: kept.clone() });
+        let struck = got.rows.iter().find(|row| row.claim == style.claim).expect("the struck row keeps its key");
+        assert!(struck.struck && struck.value.is_empty() && struck.sources.is_empty() && struck.predicate == pack_persona::forms::predicates::STYLE, "a struck row keeps its key and predicate only: {struck:?}");
+        assert!(got.rows.iter().all(|row| !row.value.contains(STYLE)), "no row's value holds the struck word");
+        for rendering in [&got.with_refs, &got.without_refs] {
+            assert!(rendering.contains(": ja") && !rendering.contains(STYLE) && !rendering.contains(&identity) && rendering.contains(pack_persona::card::STRUCK_IDENTITY), "neither rendering holds a struck word: {rendering}");
+        }
+    }
+}
+
 /// Sentence 8, its first part: an erase of a source seals the kept card. A member of the place reads the kept card;
 /// after the Owner's erase of the claim it was compiled from, the same member is shown no card.
 #[test]
