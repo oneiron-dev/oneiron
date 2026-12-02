@@ -1,0 +1,25 @@
+[package]
+name = "pack-build-cache"
+description = "The build cache: when a build step's output may be used again. It runs nothing; a caller hands in what a step made."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The key of a step is the SHA-256 digest of a REAPI Action, an outside format (not a fingerprint of the core). The
+# old build cache hashed with this crate at this version; it is already in the workspace's lock.
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+core-gate = { workspace = true }
+core-grant = { workspace = true }
