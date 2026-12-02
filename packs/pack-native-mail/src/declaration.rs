@@ -1,0 +1,97 @@
+//! The declaration of `nativemail`: everything the core carries it by. Data only.
+
+use crate::forms::{port, wire_forms};
+use crate::{PACK, effects, entries, keys, purposes, server_port};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
+
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The setup skill (the brief's section 2): the two keys, the kept login and its binding for each entry that sends.
+pub const SETUP_SKILL: &[u8] = include_bytes!("../skills/setup/SKILL.md");
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl { name: effects::MAILBOX_MADE, guarded: false }];
+    d.verbs = declared_entries();
+    d.keys = server_keys().to_vec();
+    // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
+    d.ports_filled = vec![port::PROVIDER];
+    d.ports_offered = vec![server_api()];
+    d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
+    d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/setup/SKILL.md", SETUP_SKILL)];
+    // G19: the table of outside requests names a host, and this pack's host is the value of `nativemail.server`,
+    // known only while the vault runs. No row is written for a host the declaration cannot know (the brief, section
+    // 5; the lead's line for this run): a request leaves only once the core takes a host from a declared key.
+    // G27: every request, the reads included, is a POST to one path (the JMAP interface's `apiUrl`) whose method is a
+    // field of its JSON body; a row of requests sorts by host, method and path, so no row can class the gets and
+    // queries as reads and the make as a write: G27 stops the reads of this wire too, not only its make.
+    d
+}
+
+/// Two keys, risky (ruling (a)), at the same places: the broker places the server's key into requests to the host
+/// `nativemail.server` names; `nativemail.domain` binds the mail domain a mailbox is made on.
+fn server_keys() -> [KeyDecl; 2] {
+    let text = |key: Name| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Machine]).risky();
+    [text(keys::SERVER), text(keys::DOMAIN)]
+}
+
+/// One entry per operation of `identity.provider`. The make changes the server: a write with its effect; the
+/// session, the domain and the read-back are reads. `release` sends nothing: no close that keeps the mailbox is known
+/// (old `stalwart.rs` has none), so it answers `identity.not_offered` (a read entry, where the port names a write).
+fn declared_entries() -> Vec<VerbDecl> {
+    let reads = |verb: VerbDecl| verb.calling(server_port::PORT, server_port::READ);
+    // A mailbox made at the server has no way back today (no close, no delete is sent): one-way. Its class is the
+    // core's for a request that leaves under a kept login and cannot be called back (the core's own `secret.use` is
+    // `outbound_send`, one-way): never on the no-ask path of a standing Grant, and an agent's make waits for a person.
+    let mut provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, OUTBOUND_SEND, Undo::OneWay, &[effects::MAILBOX_MADE]);
+    // MED 7 of the third reading: the far side's answer to the make is read at an entry only the core calls. It keeps
+    // no row and calls nothing (no guarded effect, never held): a read.
+    provision.on_outcome = Some(entries::MAKE_OUTCOME);
+    let make_outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::read(entries::MAKE_OUTCOME, wire_forms::OUTCOME_TOLD, wire_forms::MAKE_READ) };
+    vec![
+        VerbDecl::read(entries::DESCRIBE, port::NOTHING, port::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
+        reads(provision).calling(server_port::PORT, server_port::MAKE).filling(port::PROVIDER, port::PROVISION),
+        reads(VerbDecl::read(entries::PROVE, port::PROVE_REQUEST, port::PROVED)).filling(port::PROVIDER, port::PROVE),
+        // A write with no effect is refused at install (`pack.write_without_effect`): it sends nothing, so it is a read.
+        VerbDecl::read(entries::RELEASE, port::RELEASE_REQUEST, port::RELEASED).filling(port::PROVIDER, port::RELEASE),
+        reads(VerbDecl::read(entries::SIGNALS, port::SIGNALS_REQUEST, port::SIGNALS_SEEN)).filling(port::PROVIDER, port::SIGNALS),
+        make_outcome,
+    ]
+}
+
+/// The server's interface: reads sent inside the act; the make, an effect. The make declares NO look-up: the Gate's
+/// look-up would read a far answer by its status, and no answer of this server proves a make by status alone
+/// (NMAIL-LOOKUP-BODY). A lost make is settled by `prove` and by a `provision` asked again that finds the account.
+fn server_api() -> PortDecl {
+    let (frame, answer) = (wire_forms::REQUEST_FRAME, wire_forms::FAR_ANSWER);
+    PortDecl::new(server_port::PORT, frame.clone(), answer.clone())
+        .with(PortOperation::new(server_port::READ, Reach::ReadOutside, frame.clone(), answer.clone()))
+        .with(PortOperation::new(server_port::MAKE, Reach::EffectOutside, frame, answer))
+}
+
+// CHOICE[nmail-2]: the four daily caps of the old engine (crates/oneiron-store/src/write_envelope/identity_reputation.rs, lines 36 to 55) are kept as one table and NOT brought as values: `values` names no place, so a row brought for `delivery.pace` would pace every mail address of the vault (the brief's NEW need, NEED-NOW in LEAD.md). Ruling (b): defaults with their reason; this pack refuses nothing for them.
+// NAMES[delivery-policy]: the row form of `delivery.pace`.
+/// The sends a day of an address of this provider by its standing: a new address, one that warms, one constrained,
+/// one degraded.
+pub const PACE_BY_STANDING: [(&str, i64); 4] = [("new", 25), ("warming", 100), ("constrained", 50), ("degraded", 10)];
+
+/// The rows of `delivery.pace` this pack would bring, one per standing, in the row form of `delivery-policy`.
+pub fn pace_rows() -> Vec<Value> {
+    let reason = "other mail services block a new sending address that sends at volume; the owner may edit this row";
+    PACE_BY_STANDING
+        .iter()
+        .map(|(standing, sends)| {
+            let text = |t: &str| Value::Text(t.to_string());
+            Value::Map([("platform", text("mail")), ("standing", text(standing)), ("sends", Value::Int(*sends)), ("period", Value::Int(86_400)), ("gap", Value::Int(0)), ("reason", text(reason))].into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        })
+        .collect()
+}

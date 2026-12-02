@@ -6,7 +6,7 @@ sentences they block are NOT PASSED in `NOTES.md`.
 id | the signature or behaviour you need | why, in ten words | which sentence it blocks
 ---|---|---|---
 SLATE-CR-1 | BUILT by the core (`MemoryCalls::read_document`), used since the mend run: the stamp is read against the document as it reads now | - | none any more
-SLATE-CR-2 | a pack's entity may name as its source the row of a person of kind agent (or: an erase of an agent reaches the rows a pack keyed under that agent's id) | a charter must go with its agent's erase | 7 (an erase of an agent removes its charter)
+SLATE-CR-2 | BUILT by the core (`KindDecl::goes_with`, a row naming the person's row as its source), used since the fourth mend run: a charter and a slate about an agent go with its erase (`with_the_pack_switched_off_an_erase_of_an_agent_takes_its_charter_and_its_slate_and_a_tool_servers_slate_stands`) | - | none any more
 SLATE-CR-3 | BUILT by the core (`Answer::ending_in`), used since the second mend run: seven receipt words are declared and each done write ends in one (`each_done_write_ends_its_receipt_in_the_word_of_what_it_did`) | - | none any more
 SLATE-CR-4 | the act's context says whether the proved actor is an agent of the vault and not a human (a `Holder` of kind person is both today) | a body cannot refuse every agent that proposed a slate | 4 (the proposer's half: an agent let in as a person, drafting in its own name under another actor's id, is not told from the Owner who drafts and says yes)
 SLATE-CR-5 | a body's read "is this id an agent that the act's view gives" (the contract shows a body no row of a person) | a compile takes any agent id the caller writes | 5 (a proposal can be staged for an agent that is not there; it changes no enforcement and waits for the yes)

@@ -15,7 +15,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -174,7 +174,7 @@ impl SlateBody {
             fields: BTreeMap::new(),
             source: Source::ToolOutput,
             level: level::PRIVATE,
-            written_from: Vec::new(),
+            written_from: about_a_person(view, stored.actor),
             origin: cx.act.to_stored().to_vec(),
         };
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
@@ -297,8 +297,8 @@ impl SlateBody {
         if !charter::in_force(Some((yes.text_hash, yes.rows_hash)), &text, &staged.block.rows) {
             return Err(hash_differs("the charter's text and rows"));
         }
-        let by_agent = staged.by_agent || as_agent(cx);
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &proved_writer(cx), charter_entity(staged.agent, row.place, Some(text), by_agent))?;
+        let writer = proved_writer(cx, core);
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, charter_entity(view, staged.agent, row.place, Some(text), &writer))?;
         if entity != yes.charter {
             return Err(none());
         }
@@ -350,8 +350,9 @@ impl SlateBody {
             return Err(Refusal::new(words::TOO_LARGE, format!("a charter has at most {} bytes and {} lines", bounds::CHARTER_BYTES, bounds::CHARTER_LINES)));
         }
         let compiled = charter::compile(&args.text).map_err(|i| Refusal::new(words::CHARTER_UNREADABLE, format!("line {}: {}", i.line, i.why)))?;
-        let by_agent = as_agent(cx);
-        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &proved_writer(cx), charter_entity(args.agent, cx.place, None, by_agent))?;
+        let by_agent = as_agent(cx) || core.memory().writer().is_some_and(|w| w.class != WriterClass::Human);
+        let writer = proved_writer(cx, core);
+        let (EntityId(entity), batch) = core.memory().put_entity(view, self.kind(&kinds::CHARTER), &writer, charter_entity(view, args.agent, cx.place, None, &writer))?;
         let key = charter_key(entity, STAGED);
         let expected = view.get(&key).map_or(Expected::Absent, |r| Expected::Version(r.version()));
         let out = CharterAnswer { charter: entity, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash, rows: compiled.rows.len() as u32 };
@@ -497,7 +498,7 @@ fn charter_block(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(Row,
 /// of a slate nobody will accept; an erase of the record still takes both).
 fn discarded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id, row: &Row, mut s: StoredSlate) -> Result<(StoredSlate, Batch), Refusal> {
     s.state = SlateState::Discarded;
-    let archived = core.memory().archive(view, &proved_writer(cx), &record_key(RecordId(id)))?;
+    let archived = core.memory().archive(view, &proved_writer(cx, core), &record_key(RecordId(id)))?;
     Ok((s.clone(), put_slate(archived, id, row.place, Expected::Version(row.version()), &s)?))
 }
 
@@ -506,15 +507,23 @@ fn as_agent(cx: &ActContext) -> bool {
     cx.actor.kind != HolderKind::Person || cx.for_whom != cx.actor
 }
 
-/// The proved caller as a writer of Memory's: a person for themself, or an agent.
-fn proved_writer(cx: &ActContext) -> WriteContext {
-    let class = if as_agent(cx) { WriterClass::Agent } else { WriterClass::Human };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+/// The proved caller as a writer of Memory's: the Gate's proved writer (a human, an agent, or outside). Where the
+/// door gives none (a stand-in), an agent: a body never says `Human` for an act no human made.
+fn proved_writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent }), at: cx.at }
+}
+
+/// The row of a person of the vault (a human or an agent) with the id `id`, when the act's view gives it: a
+/// charter or a slate about that person names it as its source, so the person's erase takes them (`goes_with`,
+/// SLATE-CR-2). An id that is no person's (a tool server, a pack, a foreign agent) names none: it goes with nothing.
+fn about_a_person(view: &dyn View, id: Id) -> Vec<RowKey> {
+    let key = RowKey::by_id(TABLE_ENTITY, id);
+    view.get(&key).filter(|row| row.kind == kinds::PERSON).map(|_| vec![key]).unwrap_or_default()
 }
 
 /// One charter for an agent at a place: the entity's origin is a fingerprint of the two. `document`: `None` leaves
 /// the text as it stands; the yes hands in the text it stamps, stated by a person or written by an agent.
-fn charter_entity(agent: Id, place: Place, document: Option<String>, by_agent: bool) -> NewEntity {
+fn charter_entity(view: &dyn View, agent: Id, place: Place, document: Option<String>, writer: &WriteContext) -> NewEntity {
     let (of, at) = (agent.to_stored(), postcard::to_allocvec(&place).expect("a place encodes: plain data"));
     NewEntity {
         origin: Id::of(CHARTER_OF, &[&of[..], &at[..]]).to_stored().to_vec(),
@@ -523,8 +532,14 @@ fn charter_entity(agent: Id, place: Place, document: Option<String>, by_agent: b
         fields: Default::default(),
         level: level::PRIVATE,
         document,
-        source: if by_agent { Source::Generated } else { Source::UserStated },
-        written_from: Vec::new(),
+        // The label of the writer who writes the text (Memory refuses another): the Owner's yes states the text he
+        // reviewed by its hashes, also one an agent drafted (the staged block keeps `by_agent`).
+        source: match writer.writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        },
+        written_from: about_a_person(view, agent),
     }
 }
 
