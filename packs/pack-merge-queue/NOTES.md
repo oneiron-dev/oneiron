@@ -64,8 +64,12 @@ What changed in the rules:
   and never reached its filler (four tests went red: an undecided check was kept as could-not-run for good).
   A step that owes another one now enqueues new work and ends. The same fault would have taken a move of a
   pointer asked again after a roll-back as done. THE KEY `queue.drive.every` IS READ BY NO CODE NOW (it was the
-  wait between two tries): the next step is taken at the next tick, as the old driver asked on each tick; it
-  stays declared for the lead's ruling.
+  wait between two tries): the next step is taken at the next tick. THE PACE IS NOT PASSED (the lead's ruling:
+  the key stays, and the next step of a repository is taken not before its value has passed; need MQ-N8). Work
+  that an answer enqueues names no moment it is not taken before. The way inside the pack, NOT BUILT: the step
+  ends its try with the wait, and the next try does nothing but enqueue the new work (one more act for each
+  step; the tests' tick counts are counted again, and one test counts the filler's calls inside and after one
+  wait).
 - THE DOORS. Every write, enqueue and nested call first checks that the repository is a `code.repository` row AT
   the act's place (`Act::repository_here`), else `queue.no_such_row`; the queue's own work for a repository it is
   not shown ends idle. `tasks.create` and `tasks.get` are framed with no place. A review threshold that does not
