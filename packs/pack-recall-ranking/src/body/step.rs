@@ -4,7 +4,7 @@
 
 use super::ask::{Skip, ask, status_cut};
 use super::{Keys, refused};
-use crate::forms::{AskArgs, Cut, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::forms::{AskArgs, Cut, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::words;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::View;
@@ -52,7 +52,9 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         }
     };
     let mut reply = ask(cx, view, core, &asked, Some(Skip(skip as usize)))?;
-    let served = skip.saturating_add(reply.rows.len() as u32);
+    // The places passed over: the rows served and those the reader's budget cut, so a later step serves neither.
+    let budget_cut = reply.cut.iter().filter(|cut| cut.why == CutWhy::ReaderBudget).count();
+    let served = skip.saturating_add((reply.rows.len() + budget_cut) as u32);
     reply.handle = Some(encode(&Handle { ask: asked, served })?);
     Ok(reply)
 }

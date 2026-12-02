@@ -93,8 +93,13 @@ pub fn rows_holding_distinct_results<I: Copy + Eq + Hash>(
 /// The kinds a search returns when the caller names none: every kind but the containers.
 // NAMES[memory]: the kind names are the old engine's until Memory's are published.
 pub const CONTAINER_KINDS: [&str; 4] = ["conversation", "session", "facet", "world"];
-const MESSAGE: &str = "message";
-const TURN: &str = "turn";
+// NAMES[talk]: a message is an entity of the kind `talk.message` whose field `turn` holds its turn's key bytes in
+// lowercase hex; a turn is an entity of the kind `talk.turn` (as the published names of `tagging` read them; `talk`
+// has published none).
+/// The kind of a message.
+pub const MESSAGE: &str = "talk.message";
+/// The kind of a turn.
+pub const TURN: &str = "talk.turn";
 
 /// How a message hit is treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,11 +161,11 @@ mod tests {
         let every = AskedKinds::new(None);
         assert!(every.admits("claim") && every.admits(MESSAGE) && !every.admits("session"));
         assert_eq!(every.fold_mode(), FoldMode::Fold);
-        let turns = AskedKinds::new(Some(vec!["turn".into(), "claim".into(), "turn".into()]));
+        let turns = AskedKinds::new(Some(vec![TURN.into(), "claim".into(), TURN.into()]));
         assert_eq!(turns.listed().map(<[String]>::len), Some(2));
         assert_eq!(turns.fold_mode(), FoldMode::TurnsOnly);
         assert!(turns.admits(MESSAGE) && turns.admits("claim") && !turns.admits("event"));
-        let both = AskedKinds::new(Some(vec!["turn".into(), "message".into()]));
+        let both = AskedKinds::new(Some(vec![TURN.into(), MESSAGE.into()]));
         assert_eq!(both.fold_mode(), FoldMode::Fold);
         assert!(AskedKinds::new(Some(vec!["session".into()])).admits("session"));
     }

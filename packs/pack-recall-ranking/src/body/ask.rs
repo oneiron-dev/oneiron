@@ -11,6 +11,8 @@ use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, R
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
 use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, scoped_word_read_limit, score_by_time, sort_time_scores};
+use crate::budget_cut::select_critical_first;
+use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns};
 use crate::{purposes, words};
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
@@ -21,7 +23,7 @@ use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityB
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
 pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
@@ -62,12 +64,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     // act has spent and may read no clock (RANK-N2). The plan is short enough today that it runs whole.
     let (effort, _deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, keys.deadline_call, keys.deadline_default)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for recall.deadline_ms.default"))?;
-    let reader_tokens = match args.reader_tokens {
-        Some(tokens) => Some(tokens),
-        None => keys.reader_tokens(args.reader.as_deref()),
-    };
-    let Some(_tokens) = reader_tokens else {
-        // `recall.reader_budget` is `none`: no ranked search, no run.
+    // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
+    // Setting says skip). Else the caller's number wins over the Setting's.
+    let Some(tokens) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
         return Ok(Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader)), ..Reply::default() });
     };
     // The caller's rows under the ceiling of the code (old `MAX_SEARCH_LIMIT`, or the list depth where deeper): 0 (no
@@ -84,7 +83,14 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let mut found: BTreeMap<RowKey, Candidate> = BTreeMap::new();
     // The claims the status gate kept out of every read, each with its reason (`status_cut`).
     let mut gated: BTreeMap<RowKey, CutWhy> = BTreeMap::new();
-    let wants = |row: &Row| args.kinds.is_empty() || args.kinds.contains(&row.kind);
+    // The kinds asked (old `memory/recall/selection.rs`): a list that names turns and not messages also reads
+    // messages, to come back as their turns.
+    let asked_kinds = AskedKinds::new((!args.kinds.is_empty()).then(|| args.kinds.iter().map(|kind| kind.as_str().to_owned()).collect()));
+    let wants = |row: &Row| asked_kinds.admits(row.kind.as_str());
+    let mut filter_kinds = args.kinds.clone();
+    if asked_kinds.fold_mode() == FoldMode::TurnsOnly {
+        filter_kinds.push(core_pack_api::base::register::Name::new(MESSAGE));
+    }
     // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
     let limit = fusion_fetch_limit(scoped_word_read_limit(rows_wanted.saturating_add(skip.as_ref().map_or(0, |s| s.0)), keys.list_depth), keys.list_depth);
 
@@ -111,7 +117,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     match (&args.window, plan.now_anchor) {
         (Some(window), _) if window.clock == Clock::Learned => {
             time_is_question = true;
-            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &args.kinds, &wants, limit, &mut gated, &mut why);
+            let hits = read_by_learned_time(core, view, window.from_ms, window.until_ms, cx.at.0, &filter_kinds, &wants, limit, &mut gated, &mut why);
             reads.push(ReadMade { read: Read::Time, hits: hits.len() as u32 });
             for (key, row, score) in hits {
                 found.entry(key).or_insert(Candidate { row, words: 0.0, vector: 0.0, time: 0.0 }).time = score;
@@ -129,6 +135,9 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     if plan.rerank_block.is_some() {
         why.push(Why::StageNotStarted { stage: ModelStage::Rerank, why: "a call that would not wait for an ask is not in the core (G41)".into() });
     }
+
+    // A message hit folds into its turn before the floors and the blend, so one reply never holds both.
+    fold_into_turns(core, view, &mut found, &asked_kinds, &mut gated);
 
     // (6, first) The floors, before any blend: a malformed question, or vector scores all under their floors with
     // no word hit, abstain. A row found only by the vector under its weak floor is withheld and counted.
@@ -210,6 +219,10 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
             continue;
         }
         served.push(served_row(core, view, key, c, *signals, m));
+    }
+    // The reader's budget in o200k_base tokens (0: no cut), critical rows offered first.
+    if tokens != 0 {
+        cut.extend(cut_to_reader_budget(&mut served, tokens, &is_critical));
     }
     if rows_lowered && considered >= pass_over.saturating_add(rows_wanted) {
         why.push(Why::RowsCeiling { at_most: rows_wanted as u32 });
@@ -312,6 +325,106 @@ fn passes_status_gate(key: &RowKey, row: &Row, gated: &mut BTreeMap<RowKey, CutW
     let Some(why) = status_cut(key, row) else { return true };
     gated.insert(key.clone(), why);
     false
+}
+
+/// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
+/// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
+/// message whose turn the reader is not given, or the kinds asked do not admit, stands as itself; when the kinds asked
+/// name turns and not messages, it comes back as its turn or not at all.
+fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut BTreeMap<RowKey, Candidate>, asked: &AskedKinds, gated: &mut BTreeMap<RowKey, CutWhy>) {
+    let mut keys: Vec<RowKey> = found.keys().cloned().collect();
+    let mut place: HashMap<RowKey, usize> = keys.iter().cloned().enumerate().map(|(index, key)| (key, index)).collect();
+    let mut turns: HashMap<usize, Row> = HashMap::new();
+    let mut folds: HashMap<usize, Folded<usize>> = HashMap::new();
+    for index in 0..found.len() {
+        let message = &found[&keys[index]].row;
+        if message.kind.as_str() != MESSAGE {
+            continue;
+        }
+        let turn = turn_of(&keys[index], message)
+            .and_then(|key| core.memory().read_row(view, &key).map(|turn| (key, turn)))
+            .filter(|(key, turn)| turn.kind.as_str() == TURN && asked.admits(TURN) && passes_status_gate(key, turn, gated));
+        let fold = match turn {
+            Some((key, turn)) => {
+                let at = *place.entry(key.clone()).or_insert_with(|| {
+                    keys.push(key);
+                    keys.len() - 1
+                });
+                turns.entry(at).or_insert(turn);
+                Folded::Turn(at)
+            }
+            None if asked.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
+            None => Folded::Itself,
+        };
+        folds.insert(index, fold);
+    }
+    if folds.is_empty() {
+        return;
+    }
+    let mut evidence: HashMap<usize, Vec<(ScorePart, f32)>> = HashMap::new();
+    let mut rows = Vec::with_capacity(found.len());
+    for (index, c) in found.values().enumerate() {
+        let parts = [(ScorePart::Words, c.words), (ScorePart::Vector, c.vector), (ScorePart::Time, c.time)];
+        evidence.insert(index, parts.into_iter().filter(|(_, score)| *score > 0.0).collect());
+        rows.push((index, 0.0));
+    }
+    fold_messages_into_turns(&mut rows, &mut evidence, |index| folds.get(index).copied().unwrap_or(Folded::Itself));
+    let mut before = std::mem::take(found);
+    for (index, _) in rows {
+        let key = keys[index].clone();
+        let mut candidate = match (before.remove(&key), turns.remove(&index)) {
+            (Some(candidate), _) => candidate,
+            (None, Some(row)) => Candidate { row, words: 0.0, vector: 0.0, time: 0.0 },
+            (None, None) => continue,
+        };
+        for (part, score) in evidence.remove(&index).unwrap_or_default() {
+            match part {
+                ScorePart::Words => candidate.words = score,
+                ScorePart::Vector => candidate.vector = score,
+                ScorePart::Time => candidate.time = score,
+                _ => {}
+            }
+        }
+        found.insert(key, candidate);
+    }
+}
+
+/// The turn of a message: its field `turn`, the turn's key bytes in lowercase hex (NAMES[talk]).
+fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
+    let fields = if key.table == TABLE_ENTITY { row.read::<EntityBody>()?.fields } else { row.read::<RecordBody>()?.fields };
+    let hex = fields.get("turn")?;
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = (0..hex.len()).step_by(2).map(|at| hex.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect::<Option<Vec<u8>>>()?;
+    Some(RowKey::new(TABLE_ENTITY, bytes))
+}
+
+/// Whether a served row is critical, offered first to the reader's budget (old `pipeline/criticality.rs`, FIX 9760:
+/// a claim whose predicate the vault's policy names critical). No read of the core answers it today (a claim's stake
+/// is not stored on it, RANK-N3): every row is ordinary until then.
+fn is_critical(_row: &Served) -> bool {
+    false
+}
+
+/// Cuts the served rows to the reader's budget in o200k_base tokens of their words (the old count,
+/// `oneiron-base/src/tokenizer.rs`): critical rows are offered first, then the rest, each in order; a row past what
+/// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
+/// rows keep their order.
+pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> Vec<Cut> {
+    let before: Vec<RowKey> = served.iter().map(|row| row.key.clone()).collect();
+    let tokenizer = tiktoken_rs::o200k_base_singleton();
+    let mut left = tokens;
+    select_critical_first(served, critical, |row| {
+        let cost = tokenizer.count_ordinary(&row.text) as u64;
+        let fits = cost <= left;
+        if fits {
+            left -= cost;
+        }
+        fits
+    });
+    let kept: HashSet<&RowKey> = served.iter().map(|row| &row.key).collect();
+    before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect()
 }
 
 /// A served row: its key, version, kind, place, sources and words as the reader is given them.

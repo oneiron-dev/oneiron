@@ -55,3 +55,35 @@ fn a_drill_serves_no_withdrawn_source_claim() {
     assert!(drilled.rows.is_empty(), "the withdrawn source is not served: {:?}", drilled.rows);
     assert_eq!(drilled.cut, vec![Cut { key: gone, why: CutWhy::Withdrawn }]);
 }
+
+/// A reply is cut to its reader's budget in o200k_base tokens: the long row that does not fit goes to `cut` with its
+/// reason, the short rows that do are served.
+#[test]
+fn a_reply_is_cut_to_its_readers_budget() {
+    let mut vault = opened();
+    let long = record(&mut vault, "b1", "a heron heron stood for a long while in the shallows of the river where the reeds bend over the old stones and the water runs slow and brown under the bridge");
+    let short = [record(&mut vault, "b2", "a heron by the river"), record(&mut vault, "b3", "a heron at dawn")];
+    let count = |text: &str| tiktoken_rs::o200k_base_singleton().count_ordinary(text) as u64;
+    let budget = count("a heron by the river") + count("a heron at dawn");
+    let reply = ask(&mut vault, &AskArgs { reader_tokens: Some(budget), ..light("heron") });
+    let mut kept: Vec<&RowKey> = served(&reply);
+    kept.sort();
+    let mut expected: Vec<&RowKey> = short.iter().collect();
+    expected.sort();
+    assert_eq!(kept, expected, "the rows that fit: {:?}", reply.rows);
+    assert!(reply.rows.iter().map(|row| count(&row.text)).sum::<u64>() <= budget);
+    assert_eq!(reply.cut, vec![Cut { key: long, why: CutWhy::ReaderBudget }]);
+}
+
+/// The vault's `recall.reader_budget = none` wins over a caller's own number of tokens: the reply is skipped.
+#[test]
+fn reader_budget_none_wins_over_a_callers_number() {
+    use core_pack_api::decls::setting::Value;
+    use pack_recall_ranking::forms::Mark;
+    let mut vault = opened();
+    record(&mut vault, "n1", "a heron by the river");
+    let none = [("default".to_owned(), Value::Text("none".into()))].into_iter().collect();
+    proofs_host::done(vault.set(None, pack_recall_ranking::keys::READER_BUDGET, Value::Map(none)), &core_gate::core_body::part_a::setting::SET);
+    let reply = ask(&mut vault, &AskArgs { reader_tokens: Some(100_000), ..light("heron") });
+    assert_eq!((reply.mark, reply.rows.len(), reply.run), (Mark::Skipped, 0, None), "the Owner's Setting says skip");
+}
