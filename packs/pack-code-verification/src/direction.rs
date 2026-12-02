@@ -154,19 +154,20 @@ fn compare(g: &ListedEntry, c: &ListedEntry, out: &mut Vec<Difference>) {
     match c.rung.cmp(&g.rung) {
         std::cmp::Ordering::Less => out.push(Difference::RungLowered { from: g.rung, to: c.rung }),
         std::cmp::Ordering::Greater => out.push(Difference::RungRaised { from: g.rung, to: c.rung }),
-        // A bound and a sample count are compared on one rung only: a rung raised drops the count and states a
-        // bound, and that is no weakening; a rung lowered is held as such.
+        // A bound, a sample count and the checker's pin are compared on one rung only: a rung raised drops the
+        // count, states a bound and is checked by the next rung's tool (whose pin is another tool's, not a moved
+        // one), and that is no weakening; a rung lowered is held as such.
         std::cmp::Ordering::Equal => {
             out.extend(bound_moved(g.bound, c.bound));
             out.extend(samples_moved(g.samples, c.samples));
+            if g.checker_pin != c.checker_pin {
+                out.push(Difference::PinMoved);
+            }
         }
     }
     let (ga, ca): (BTreeSet<&String>, BTreeSet<&String>) = (g.assumptions.iter().collect(), c.assumptions.iter().collect());
     out.extend(ca.difference(&ga).map(|a| Difference::AssumptionAdded((*a).clone())));
     out.extend(ga.difference(&ca).map(|a| Difference::AssumptionRemoved((*a).clone())));
-    if g.checker_pin != c.checker_pin {
-        out.push(Difference::PinMoved);
-    }
 }
 
 /// Every difference from green's list to the candidate's, sorted; the order of either list does not matter.

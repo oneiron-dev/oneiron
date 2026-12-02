@@ -1,12 +1,12 @@
-# pack-agent-definitions: notes (fourth run: the second and last mend run)
+# pack-agent-definitions: notes (fifth run: a short run on the landed pack)
 
-- Lines of Rust, as `tools/check_budget.py` counts them: 1,232 of code, 569 of tests (1,801 in all). The pieces
+- Lines of Rust, as `tools/check_budget.py` counts them: 1,232 of code, 620 of tests (1,852 in all). The pieces
   marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
   lines for the whole brief.
-- `cargo check -p pack-agent-definitions` after a one-line edit: 0.36, 0.31 s; `cargo test -p
-  pack-agent-definitions` after a one-line edit (build and run): 2.5, 2.3 s. On the builders' machine, shared with other
-  builders (load about 15 to 24).
-- Tests: 19 (5 of the pure rules, 3 of them properties; 14 through the base host in a rooted vault).
+- `cargo check -p pack-agent-definitions` after a one-line edit: 0.24, 0.25 s; `cargo test -p
+  pack-agent-definitions` after a one-line edit (build and run): 1.98, 1.75 s. On the builders' machine, shared with
+  other builders (load about 12 to 23).
+- Tests: 20 (5 of the pure rules, 3 of them properties; 15 through the base host in a rooted vault).
 
 ## What the pack is
 A definition is a saved recipe for an agent (the pack brief, section 1). Each version is an entity of Memory's
@@ -15,7 +15,9 @@ voice and persona hole are the entity's fields, its instructions are the entity'
 (`get` reads them back with `MemoryCalls::read_document`). A new save makes a new version that names the version
 before as its source, so an erase of earlier words reaches the later ones (the chief's rule 1); no version is changed
 in place (ADEF-I4). Beside each version, a row `agentdef.form` (keyed `<the version's stored id>/form`, in the version
-kind's `erased_with`) holds its references only: skills, connectors, models, seat, bound, dials. One row per
+kind's `erased_with`) holds its references only: skills, connectors, models, seat, bound, dials. It is written from
+the version's entity, put in the same batch (`MemoryCalls::put_table_row_in_batch`, the core's page 14): its readers
+are the version's, and an erase of the version takes it by that lineage. One row per
 definition in `agentdef.state` holds ids, numbers and states only: the newest version's number, on or off, retired,
 the origin of a fork.
 
@@ -30,15 +32,20 @@ narrowing at a spawn. Neither is built yet (see the gate below).
 ## The gate (the pack brief, section 6)
 | # | sentence | state | test or need |
 |---|----------|-------|--------------|
-| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | G6-15 (a body's nested `people.invite`, `people.accept`, `grant.give`; the forms of ADEF-NEW-2 landed in `core_pack_api::decls`); G140 |
-| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | G6-15 (no resident can be admitted) |
+| 1 | save and admit a resident; its Grant is the bound cut to the giver's; one `made` row | NOT PASSED | PACK-TAP (ADEF-NEW-2, the owner's ruling: one Owner act at the pack's admission admits its agents); G6-15 (a body's nested `people.invite`, `people.accept`, `grant.give`; the forms of ADEF-NEW-2 landed in `core_pack_api::decls`); G140 |
+| 2 | with the hold not lifted, the Gate judges the resident as before | NOT PASSED | PACK-TAP (ADEF-NEW-2); G6-15 (no resident can be admitted) |
 | 3 | a child spawned from a definition is refused a verb its bound leaves out | NOT PASSED | G31 |
 | 4 | a tightening save narrows the resident's Grant in the same act, once | NOT PASSED | ADEF-NEW-1 (a Grant's narrow), G31 |
 | 5 | spawn from an off definition refused `agentdef.off`; Member cannot switch on, Owner can; an arriving copy leaves it off | PART | PROVED: a Member cannot switch on and the Owner can (`a_member_cannot_switch_a_definition_on_and_an_owner_can`); the arriving copy as far as the set-up carries it: a second machine given save and not set_on is refused set_on for that power, and after the exchange the definition is off on the first machine and not on at the second (`a_second_machine_without_the_set_on_power_is_refused_and_nothing_is_on_after_the_exchange`, kept out of the proved part: the second machine is not shown the row after the exchange, so it proves no arriving copy). NOT PASSED: a forged arriving row that says on (no test door writes one), the spawn's `agentdef.off` (G31, `agent-dispatch`'s) |
 | 6 | a second reader with no Grant at the place gets nothing from get, list, made_from | PART | PROVED for get and list (`a_second_reader_with_no_grant_at_the_definitions_place_gets_nothing_from_get_list_or_made_from`). NOT PASSED for `made_from`: no verb writes a `made` row (G6-15), so the test has none in the vault and its refusals come from the Gate and the state row; not counted as proved |
-| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: G6-15 |
-| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | G6-15 |
+| 7 | erasing a version erases its document; agents made from it keep their rows; removing a resident erases its `made` row | PART | PROVED, the first half: `erasing_a_version_erases_its_instructions_document_with_the_pack_switched_off` (a scan of every stored row for the instructions, the name and the persona hole, and before the erase: no copy in a table of the pack's own). NOT PASSED, the second half: PACK-TAP (ADEF-NEW-2); G6-15 |
+| 8 | an admit over the caller's reach is cut or asked once; the last Owner stays | NOT PASSED | PACK-TAP (ADEF-NEW-2); G6-15 |
 | 9 | no verb leaves the Store, no money, no secret, no Grant asked for itself | PASSED | `the_installed_declaration_asks_nothing_but_the_entry_power_of_the_port_it_fills`, on the declaration the vault holds installed (its pin is the shipped one). RULING (the chief, 04:29, LEAD-RULING-FILLER-GRANT): a filler's entry power, which the port mechanism makes every filler declare, is not "a Grant for itself"; the test asserts the pack asks nothing but the entry power of the port it fills |
+
+ADEF-NEW-2 (the nested signed acts of an admit) is answered by THE OWNER'S RULING, the PACK TAP: one Owner act at a
+pack's admission names every agent the pack brings, and its one signature admits them; the Gate builds it (the need's
+id PACK-TAP). Until it lands, the sentences ADEF-NEW-2 blocks (1, 2, 7's second half, 8) stay NOT PASSED with
+PACK-TAP, and no code is changed for it.
 
 The four every pack owes: installed and used with no step by hand
 (`installed_and_used_with_no_step_by_hand_a_saved_definition_reads_back_whole`); close, reopen and tick
@@ -49,7 +56,8 @@ The mends of the second reading, each proved through the base host: a write from
 project (`a_write_called_from_the_world_on_a_definition_saved_in_a_project_changes_no_row`); the state after the
 newest version is erased (`after_the_newest_version_is_erased_get_list_and_save_go_on_from_the_one_before`); an
 agent's save (`an_agents_new_definition_that_names_a_model_list_is_saved_off_until_the_owner_switches_it_on`); the Owner's widening
-(`a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not`).
+(`a_save_makes_a_new_version_and_a_members_widened_model_list_switches_it_off_the_owners_does_not`). The form row
+beside its version (ADEF-NEW-4): `a_versions_form_row_is_written_from_the_version_and_goes_with_its_erase_and_the_next_lands_at_a_new_key`.
 
 ## The old code, piece by piece
 | piece (brief, section 3) | mark | old lines | new | state |
@@ -125,8 +133,8 @@ agent's save (`an_agents_new_definition_that_names_a_model_list_is_saved_off_unt
   of the caller's Grant; under A an off definition's residents are narrowed (ADEF-NEW-1, not built).
 - "only the vault owner brings back a proposed change it answered", the charter revision: DROPPED with
   `proposed_change.rs` and the acting revisions of another pack.
-- A version's references are read only when the view gives the version itself (its place and its level), since the
-  form row has no reader rule of its own yet.
+- A version's references are read only when the view gives the version itself: the form row is written from the
+  version (ADEF-NEW-4, landed and used), so its readers are the version's, and the body reads the version first.
 
 ## The writer and the source
 Every row is written with Memory's writer of the act (`MemoryCalls::writer()`: a human, an agent, or outside the
@@ -141,12 +149,17 @@ output, an import), and a fetched definition is `Source::Imported`.
   version still shown; a definition whose every version is erased reads `agentdef.no_such_definition` and is not listed.
 - `agentdef.made` rows stay (agents keep their rows, the brief's sentence 7); they hold ids and a moment only.
 
-## For the next run: the rows to be written with the core's page 14
-When the Gate opens the door of `put_table_row_in_batch` (the core's page 14 says it answers `memory.move_not_made`
-through the Gate today; nothing is changed to it in this run): the row `agentdef.form` at `form_key(made)` names as
-its SOURCE the version's entity at `version_key(made)` (put in the same batch), and is looked up by `form_key(made)`.
-Its readers are then the version's, and the body's own sight check of the version (in `version_of`) goes. This answers
-ADEF-NEW-4 ("answered by the core's page 14, waits for the Gate's door").
+## The form row and its version (ADEF-NEW-4, landed with the core's landing 41 and used)
+The row `agentdef.form` at `form_key(made)` names as its SOURCE the version's entity at `version_key(made)`, put in
+the same batch (`MemoryCalls::put_table_row_in_batch`), and is looked up by `form_key(made)`. Proved through the base
+host (`a_versions_form_row_is_written_from_the_version_and_goes_with_its_erase_and_the_next_lands_at_a_new_key`): the
+stored lineage of the form row names the version's entity; the erase of the version, with the pack switched off,
+leaves no form row and no lineage of it and no row that holds its references (a scan of every stored row), and the
+erase's mark keeps its key shut (the core's page 18); the next save puts its form row at a new key and reads back.
+LIMIT of the proof: "a reader not shown the version is not given the form row" holds by the Gate's door (the row's
+readers are its source's, the core's page 14) and the stored lineage above; no door through the base host shows a row
+of a pack's plain table apart from the pack's own reads, which take the version first (`memory.read_row` gives no row
+of a plain table of a pack's; an entity is not redactable, `memory.not_redactable`), so no test calls it as a reader.
 
 ## What is NOT done
 - The admit (G6-15), the narrowing of the living at `set_off` and a tightening save (ADEF-NEW-1, G31), the spawn's

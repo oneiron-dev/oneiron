@@ -144,6 +144,21 @@ pub fn part_key(table: Name, review: &Id, own: &Id) -> RowKey {
     RowKey::new(table, [review.to_stored().as_slice(), b"/", own.to_stored().as_slice()].concat())
 }
 
+/// The rows a triage is written from: the reviewed row, then every finding it read (rows of the pack's own table,
+/// each written from the reviewed row and its served rows). Memory gives the triage only to the readers of all of
+/// them and of their own sources, so a reader barred from one served row of one finding is not given that
+/// finding's id, verdict and severity in the triage; and an erase of one finding takes the triage (the core's page 14).
+pub(crate) fn triage_sources(subject: &RowKey, review: &Id, findings: &[Id]) -> Vec<RowKey> {
+    std::iter::once(subject.clone()).chain(findings.iter().map(|finding| part_key(crate::kinds::FINDING, review, finding))).collect()
+}
+
+/// How many findings were written for a review: its rows of `critic.finding_id`, one for each finding, written once
+/// and so kept apart by their keys when two machines exchange (a count in one field of the review's row merges by
+/// the later stamp: two findings written on two machines left 1).
+pub(crate) fn findings_written(view: &dyn View, review: &Id) -> u32 {
+    view.scan(&crate::kinds::FINDING_ID, &review_prefix(review)).len() as u32
+}
+
 fn review_prefix(review: &Id) -> Vec<u8> {
     [review.to_stored().as_slice(), b"/"].concat()
 }

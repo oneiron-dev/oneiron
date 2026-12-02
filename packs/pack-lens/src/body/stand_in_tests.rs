@@ -87,6 +87,9 @@ impl CoreCalls for StandIn {
     fn read_blob(&self, _view: &dyn View, _row: &RowKey, _hash: &BlobHash, _range: ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(not_made())
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
     fn call_port(&self, _call: &PortCall, _request: &[u8], _bound: Option<&BoundEnvelope>) -> PortAnswer {
         PortAnswer::Answered(postcard::to_allocvec(&LiveAnswer { version: self.live }).expect("an answer encodes"))
     }

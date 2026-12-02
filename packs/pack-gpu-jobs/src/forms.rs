@@ -21,6 +21,8 @@ pub mod names {
     pub const PLACE_ARGS: Name = Name::new("gpu.form.place_args");
     pub const ORDER_REF: Name = Name::new("gpu.form.order_ref");
     pub const ORDER_SEEN: Name = Name::new("gpu.form.order_seen");
+    pub const CALLER_KEY: Name = Name::new("gpu.form.caller_key");
+    pub const ORDER_FOUND: Name = Name::new("gpu.form.order_found");
     pub const CANCEL_ARGS: Name = Name::new("gpu.form.cancel_args");
     pub const ORDER_OUTCOME: Name = Name::new("gpu.form.order_outcome");
     pub const ORDERS_SEEN: Name = Name::new("gpu.form.orders_seen");
@@ -46,6 +48,10 @@ pub mod names {
     pub const RENT_UP: Name = Name::new("gpu.form.rent_up");
     pub const RENT_DOWN: Name = Name::new("gpu.form.rent_down");
     pub const RENT_LOOK_UP: Name = Name::new("gpu.form.rent_look_up");
+    pub const UP_TOLD: Name = Name::new("gpu.form.up_told");
+    pub const RENT_REPORT: Name = Name::new("gpu.form.rent_report");
+    pub const UNKNOWN_BOX: Name = Name::new("gpu.form.unknown_box");
+    pub const UNKNOWN_BOXES: Name = Name::new("gpu.form.unknown_boxes");
     pub const RENT_STATE: Name = Name::new("gpu.form.rent_state");
     pub const SLOT_ASK: Name = Name::new("gpu.form.slot_ask");
     pub const SLOT_ANSWER: Name = Name::new("gpu.form.slot_answer");
@@ -428,6 +434,12 @@ pub enum BoxState {
     Gone,
     /// The provider refused or took it away.
     Lost,
+    /// The word on the box's create (`gpu.rent.up_told`) did not come within the offer's stale time: nothing is
+    /// known of the box, nothing is asked of its provider, and silence settles nothing.
+    UpNotTold,
+    /// The word on the box's create came as "not confirmed": the create may have made a box. The box is not gone:
+    /// its provider is asked at each pass what it shows under the key, and only a box it shows settles the doubt.
+    CreateNotKnown,
 }
 
 /// A `gpu.box` row.
@@ -448,6 +460,18 @@ pub struct BoxRow {
     pub rate: u64,
     pub quote: u64,
     pub hold: Option<Id>,
+    /// The core's word on the box's create, as its provider's pack handed it on (`gpu.rent.up_told`): `None` until
+    /// it came, `Some(true)` the create was sent, `Some(false)` it was not and no box was made. Until it came no
+    /// let-go is sent and no look-up settles the box as gone. A word "not confirmed" is no such word: it leaves
+    /// `None` here, and the state says `CreateNotKnown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_told: Option<bool>,
+    /// A let-go was asked before the create's word came: it is owed, and is sent in the pass after the word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub let_go_owed: bool,
+    /// The moment of the rent: the wait for the create's word counts from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rented_at: Option<Moment>,
 }
 
 // ---- Inputs and outputs of the verbs ----
@@ -471,8 +495,14 @@ pub struct OrderRef {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelArgs {
+    /// The order's id. Not read when `key` is present.
     pub order: Id,
     pub why: Name,
+    /// The caller's key, in the place of the order's id: the order that stands under it is cancelled, and when none
+    /// stands nothing is placed. The same bytes as on `gpu.order.place`. At the end of the form and left out of the
+    /// bytes when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
+    pub key: Option<Vec<u8>>,
 }
 
 /// What `place`, `place_open` and `cancel` answer: the order and its state. Ids and states, no word of content.
@@ -496,6 +526,12 @@ pub struct OrderSeen {
     pub outputs: Vec<(u16, String, OutputRow)>,
 }
 
+/// The input of `gpu.order.by_key`: the caller's key, the same bytes as after the form of `gpu.order.place`.
+pub type CallerKey = Vec<u8>;
+
+/// The answer of `gpu.order.by_key`: the order that stands under the key, or nothing.
+pub type OrderFound = Option<OrderSeen>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderListed {
     pub order: Id,
@@ -509,7 +545,8 @@ pub struct MachineSeen {
     pub offer: OfferRow,
 }
 
-/// The input of `gpu.output.read`: one output's stretch of bytes, or (`name: None`) the list of an order's outputs.
+/// The input of `gpu.output.read`: one output's stretch of bytes, read by its key, or (`name: None`) the list of an
+/// order's outputs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputAsk {
     pub order: Id,
@@ -521,6 +558,7 @@ pub struct OutputAsk {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputsSeen {
+    /// With no name asked: every output of the order that has a row. With a name: that one output's row alone.
     pub outputs: Vec<(u16, String, OutputRow)>,
     /// The stretch asked for, when one output was named.
     pub bytes: Vec<u8>,
@@ -666,99 +704,11 @@ pub struct ScopeOutputAsk {
     pub len: u64,
 }
 
-// ---- The forms of the port `gpu.rent` ----
+// ---- The forms of the port `gpu.rent`: `forms/rent.rs` ----
 
-/// The request of `gpu.rent.quote`: what the attempt needs of a box. The provider knows its own classes and
-/// regions: with `class` or `region` empty it picks, among those the vault rents, the cheapest that meets the
-/// request, and says in its terms which it quoted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RentQuoteAsk {
-    pub account: Id,
-    pub request: Request,
-    pub class: String,
-    pub region: String,
-}
-
-/// What a provider asks for a box of one class at one region: the answer of `gpu.rent.quote`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RentTerms {
-    /// The class and the region these terms are for: a start is asked with them.
-    pub class: String,
-    pub region: String,
-    /// Per second, in the unit of the payer's line.
-    pub rate: u64,
-    pub startup_ms: u64,
-    pub teardown_ms: u64,
-    /// The provider bills in steps of this length; 0: by the millisecond.
-    pub rounding_ms: u64,
-    /// The provider ends a box by itself at an asked end. A provider that cannot is not asked for a box.
-    pub provider_ends_box: bool,
-    /// The moment the provider's price list was read.
-    pub quoted_at: Moment,
-    /// Per second, in the unit of the payer's line: what the disk costs that a stop keeps, for as long as it is
-    /// kept. A kept disk bills at the provider until the vault lets the box go. A provider that keeps none leaves
-    /// it out. At the end of the form and left out of the bytes when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
-    pub kept_disk_rate: Option<u64>,
-}
-
-/// Reads a field that stands at the END of a port's form and is left out of the bytes when absent: bytes that end
-/// before it read as `None`, so a form written before the field was added still reads. Port forms are postcard,
-/// which has no word for "no more fields": a last field that does not read is read as absent.
-fn absent_at_the_end<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
-    Ok(Option::<T>::deserialize(from).unwrap_or(None))
-}
-
-/// The request of `gpu.rent.up`. It has no field for a secret: the account's login is the provider pack's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RentUp {
-    /// One key makes at most one box: a repeat under the same key finds the box and answers its state.
-    pub key: Id,
-    pub account: Id,
-    pub class: String,
-    pub region: String,
-    /// The provider must end the box by itself no later than this.
-    pub ends_at: Moment,
-    /// The pairing link the box redeems to join the vault as a temporary machine; empty until the core gives one.
-    pub link: Vec<u8>,
-    /// The terms the box is rented by, exactly as `gpu.rent.quote` answered them: the provider rents by the terms it
-    /// is handed, and refuses with `gpu.rent_terms_changed` when it no longer gives them. At the end of the form and
-    /// left out of the bytes when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
-    pub terms: Option<RentTerms>,
-}
-
-/// The request of `gpu.rent.down`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RentDown {
-    pub key: Id,
-    pub account: Id,
-    pub resource: Option<String>,
-}
-
-/// The request of `gpu.rent.look_up`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RentLookUp {
-    pub key: Id,
-    pub account: Id,
-}
-
-/// What a provider answers about one key (`up`, `down`, `look_up`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RentState {
-    /// The provider has no box under the key, and says so as proof.
-    NotThere,
-    /// The request was taken; the box is not up yet.
-    Asked,
-    Up { resource: String, rate: u64, machine: Option<Id> },
-    /// The box is down and its disk is gone; `billed_ms` is the provider's own measure, when it gives one.
-    Gone { billed_ms: Option<u64> },
-    /// The provider refused, with a word of this pack (`gpu.box_has_no_end`) or of its own.
-    Refused { word: Name },
-    /// The provider took the box away.
-    TakenAway,
-    CannotTell,
-}
+mod rent;
+use rent::absent_at_the_end;
+pub use rent::*;
 
 // ---- The forms of the port `gpu.decide` ----
 

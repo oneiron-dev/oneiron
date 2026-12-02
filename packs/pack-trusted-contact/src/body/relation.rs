@@ -9,6 +9,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass, read_entity};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, Declaration};
 
@@ -32,11 +33,50 @@ pub struct Act<'a> {
 /// of the actor's reach) refuses the write with Memory's word: no relation is made that the contact's erase would
 /// not take, nor with someone who is not there (old lines 78 to 88 and 205 to 210).
 fn put(act: &Act, human: Writer, key: &RowKey, relation: &Relation) -> Result<Answer, Refusal> {
-    let draft = Draft::in_form(key.clone(), kinds::RELATION, act.cx.place, relation).map_err(|_| unreadable("the relation"))?;
+    let batch = put_at(act, human, key, act.cx.place, relation)?;
+    Ok(done(&RelationAnswer { relation: key.clone(), version: relation.version, state: relation.state }, batch))
+}
+
+/// The batch that writes `relation` at `place`, from its contact's row (its source).
+fn put_at(act: &Act, writer: Writer, key: &RowKey, place: Place, relation: &Relation) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key.clone(), kinds::RELATION, place, relation).map_err(|_| unreadable("the relation"))?;
     let kind = act.d.kinds.iter().find(|kind| kind.name == kinds::RELATION).expect("a kind of the pack");
     let contact = [RowKey::by_id(TABLE_ENTITY, relation.contact)];
-    let batch = act.core.memory().put_table_row(act.view, kind, &WriteContext { writer: human, at: act.cx.at }, draft, &contact)?;
-    Ok(done(&RelationAnswer { relation: key.clone(), version: relation.version, state: relation.state }, batch))
+    act.core.memory().put_table_row(act.view, kind, &WriteContext { writer, at: act.cx.at }, draft, &contact)
+}
+
+/// `party`'s row is shown and is a person who is not in the vault (put out, or gone). A party whose row is not
+/// shown, and a contact of Memory, are taken as they stand: what the pack is not shown it cannot judge (TRUST-N3).
+fn out_of_the_vault(view: &dyn View, party: Id) -> bool {
+    read_entity(view, &EntityId(party)).is_some_and(|(_, entity)| entity.kind == others::PERSON && entity.fields.get(others::PERSON_STANDING).map(String::as_str) != Some("in"))
+}
+
+/// A relation is live only when it is `Live` AND no party of it whose row is shown stands out of the vault (the
+/// chief's ruling of 3 Dec 2026: no relation stands live through a put-out). Every read of the state uses this.
+pub fn is_live(view: &dyn View, relation: &Relation) -> bool {
+    relation.state == RelationState::Live && !out_of_the_vault(view, relation.person) && !out_of_the_vault(view, relation.contact)
+}
+
+/// The entry that hears was told that `person`'s row changed: when it shows them out of the vault, every relation
+/// they are the person or the contact of that has not ended ends, `ended_by: PutOut`, at the place it stood. Let
+/// back in later, nothing comes back: a new naming and a new acceptance make it live again.
+pub fn end_for_a_party_put_out(act: &Act, person: Id) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    if !out_of_the_vault(act.view, person) {
+        return Ok(batch);
+    }
+    let writer = act.core.memory().writer().ok_or_else(|| Refusal::new(words::NOT_A_HUMAN, "the entry that hears has no proved writer"))?;
+    for (key, row) in act.view.scan(&kinds::RELATION, &[]) {
+        let mut relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
+        if relation.state == RelationState::Ended || (relation.person != person && relation.contact != person) {
+            continue;
+        }
+        relation.state = RelationState::Ended;
+        relation.ended_by = Some(Party::PutOut);
+        relation.changed_at = act.cx.at;
+        batch = batch.and(put_at(act, writer, &RowKey::new(kinds::RELATION, key), row.place, &relation)?);
+    }
+    Ok(batch)
 }
 
 /// Naming, accepting and ending are a HUMAN party's own acts, made by their own call: an act another pack's body
@@ -105,7 +145,8 @@ pub fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     let Some((_, mut relation)) = own_row::<Relation>(cx, view, &key)?.filter(|(_, r)| party_of(cx, r) == Some(Party::Contact)) else {
         return Err(Refusal::new(words::NO_SUCH_RELATION, "no one named this caller a trusted contact here"));
     };
-    if relation.version != args.version || relation.state == RelationState::Ended {
+    // A party out of the vault (its row shown): this naming is not one a contact can accept (the ruling of 3 Dec).
+    if relation.version != args.version || relation.state == RelationState::Ended || out_of_the_vault(view, relation.person) {
         return Err(Refusal::new(words::NOT_THE_NAMING_SHOWN, "this is not the naming the contact was shown"));
     }
     relation.state = RelationState::Live;
@@ -146,14 +187,18 @@ pub fn end(act: &Act, args: RelationRef) -> Result<Answer, Refusal> {
     put(act, human, &key, &relation)
 }
 
-/// The proved actor's own relations at the call's place: those they are the person or the contact of.
+/// The proved actor's own relations at the call's place: those they are the person or the contact of. A `Live`
+/// relation with a party out of the vault is listed `Named`: not live, and not ended by anyone yet.
 pub fn list(cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
     let mut relations = Vec::new();
     for (key, row) in view.scan(&kinds::RELATION, &[]) {
         if !row.place.is_inside(&cx.place) {
             continue;
         }
-        let relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
+        let mut relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
+        if relation.state == RelationState::Live && !is_live(view, &relation) {
+            relation.state = RelationState::Named;
+        }
         if party_of(cx, &relation).is_some() {
             relations.push((RowKey::new(kinds::RELATION, key), relation));
         }

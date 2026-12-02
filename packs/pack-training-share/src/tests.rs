@@ -569,6 +569,9 @@ mod with_the_core {
             self.1.borrow_mut().push((verb.clone(), input.to_vec()));
             (self.0)(input)
         }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
         fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
             PortAnswer::Refused(Refusal::new(NOT_HERE, "no port in this test"))
         }

@@ -35,7 +35,9 @@ fn subject(s: Subject) -> &'static str {
     }
 }
 
-/// The row as one sentence. A row is judged first ([`crate::verdict::judged`]).
+/// The row as one sentence. A row is judged first ([`crate::verdict::judged`]). The ban on the words "verified"
+/// and "bug-free" covers what THIS PACK writes: the sentence's own words. The repository's own names it quotes (a
+/// symbol, a path, a tool's name and version) are printed as the repository and the plan spell them.
 pub fn sentence(row: &VerdictRow) -> String {
     let who = format!("{} in {}", row.statement.symbol, row.statement.file);
     let by = format!("{}, {}: {} {}", row.rung.word(), class(row.referee.class), row.referee.tool, row.referee.version);

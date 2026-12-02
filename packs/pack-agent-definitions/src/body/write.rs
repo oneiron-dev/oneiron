@@ -163,11 +163,12 @@ impl AgentDefinitionsBody {
             written_from: source.iter().map(version_key).collect(),
         };
         let (version_id, batch) = memory.put_entity(view, self.kind(&kinds::DEFINITION), &who, new)?;
-        // NEXT (the core's page 14, when the Gate opens the door): this row is written with `put_table_row_in_batch`,
-        // its source the version's entity above, looked up by `form_key(made)`.
+        // The form row names the version's entity, put in this batch, as its source (the core's page 14, ADEF-NEW-4):
+        // its readers are the version's, and an erase of the version takes it. Looked up by `form_key(made)`.
         let form = FormRow { made, saved_by: cx.actor.id, saved_at: cx.at, references: References { skills, connectors, models, seat, bound, dials } };
         let draft = Draft::in_form(form_key(&made), kinds::FORM, cx.place, &form).map_err(stored_form)?;
-        let batch = batch.put(draft);
+        let beside = memory.put_table_row_in_batch(view, self.kind(&kinds::FORM), &who, draft, &[version_key(&made)], &batch)?;
+        let batch = batch.and(beside);
         let row = Draft::in_form(state_key(&definition), kinds::STATE, cx.place, &state).map_err(stored_form)?;
         let batch = batch.expect(state_key(&definition), expected).put(row);
         let still_to_narrow = if change.tightened { self.made_ids(view, cx, &definition) } else { Vec::new() };

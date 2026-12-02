@@ -71,7 +71,10 @@ pub mod kinds {
     pub const BOX: Name = Name::new("gpu.box");
     /// The moment the Owner last cleared a machine's drain, keyed by the machine's id; written by the clear alone.
     pub const DRAIN_CLEAR: Name = Name::new("gpu.drain_clear");
-    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR];
+    /// A box a provider's sweep showed under the vault's label that no `gpu.box` row knows, keyed by an id made of
+    /// its provider, its account and the provider's name of it. Ids, that name and a status: no content.
+    pub const UNKNOWN_BOX: Name = Name::new("gpu.unknown_box");
+    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR, UNKNOWN_BOX];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] = &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT];
 }
@@ -82,6 +85,8 @@ pub mod verbs {
     pub const WORKLOAD_READ: Name = Name::new("gpu.workload.read");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
     pub const ORDER_LIST: Name = Name::new("gpu.order.list");
+    /// The order that stands under a caller's key, or nothing: it places nothing.
+    pub const ORDER_BY_KEY: Name = Name::new("gpu.order.by_key");
     pub const MACHINE_LIST: Name = Name::new("gpu.machine.list");
     pub const OUTPUT_READ: Name = Name::new("gpu.output.read");
     pub const WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
@@ -96,6 +101,16 @@ pub mod verbs {
     pub const BOX_QUOTE: Name = Name::new("gpu.box.quote");
     pub const BOX_RENT: Name = Name::new("gpu.box.rent");
     pub const BOX_LET_GO: Name = Name::new("gpu.box.let_go");
+    /// The Owner ends a box whose create's word never came, after the wait of `gpu.write_off.wait_ms`.
+    pub const BOX_WRITE_OFF: Name = Name::new("gpu.box.write_off");
+    /// The entry that fills `gpu.rent.up_told`: only the core calls it, for a provider's own act.
+    pub const BOX_UP_TOLD: Name = Name::new("gpu.box.up_told");
+    /// The entry that fills `gpu.rent.report`: what a provider's sweep shows is recorded, and nothing is sent.
+    pub const BOX_REPORT: Name = Name::new("gpu.box.report");
+    /// The boxes a sweep showed that no row knows. The Owner's.
+    pub const UNKNOWN_BOX_LIST: Name = Name::new("gpu.unknown_box.list");
+    /// The Owner lets an unknown box go: one request to its provider. Final.
+    pub const UNKNOWN_BOX_LET_GO: Name = Name::new("gpu.unknown_box.let_go");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
 }
 
@@ -191,6 +206,12 @@ pub mod ports {
     pub const RENT_DOWN: Name = Name::new("gpu.rent.down");
     /// What became of a key at the provider: request `forms::RentLookUp`, answer `forms::RentState`. A read.
     pub const RENT_LOOK_UP: Name = Name::new("gpu.rent.look_up");
+    /// The core's word on a create, handed on by the provider's pack from its outcome entry: request
+    /// `forms::UpTold`, no answer bytes. THIS pack fills it (entry `gpu.box.up_told`); a provider calls it.
+    pub const RENT_UP_TOLD: Name = Name::new("gpu.rent.up_told");
+    /// What a provider's sweep shows under the vault's label at one account: request `forms::RentReport`, no answer
+    /// bytes. THIS pack fills it (entry `gpu.box.report`); a provider calls it.
+    pub const RENT_REPORT: Name = Name::new("gpu.rent.report");
 
     /// A model that may choose among the lawful options of a slot. Filled by the pack `gpu.decide.filled_by` names.
     pub const DECIDE: Name = Name::new("gpu.decide");
@@ -211,7 +232,9 @@ pub mod purposes {
     pub const ATTEMPT_KEY: Purpose = Purpose::new("gpu.attempt_key");
     /// An order's id when its caller gave a key: from the place of the call, the one the act is for, and the key.
     pub const ORDER_BY_KEY: Purpose = Purpose::new("gpu.order_by_key");
-    pub const ALL: &[Purpose] = &[ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY];
+    /// An unknown box's id: from its provider, its account and the provider's name of it.
+    pub const UNKNOWN_BOX: Purpose = Purpose::new("gpu.unknown_box");
+    pub const ALL: &[Purpose] = &[ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY, UNKNOWN_BOX];
 }
 
 /// The ONE list of words: what a refusal ends in, why an order waits (a blocker's word) and how an attempt ended
@@ -277,9 +300,14 @@ pub mod words {
     pub const QUOTE_STALE: Name = Name::new("gpu.quote_stale");
     /// A caller's key of `gpu.order.place` names an order that stands with another workload, request or limits.
     pub const KEY_OF_ANOTHER_ORDER: Name = Name::new("gpu.key_of_another_order");
+    /// A cancel by a caller's key found no order standing under it: nothing was cancelled and nothing was placed.
+    pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
     /// The port's word for a filler of `gpu.rent`: it no longer gives the terms a rent was handed (its price list
     /// changed since the quote). Nothing was rented; the quote is read again.
     pub const RENT_TERMS_CHANGED: Name = Name::new("gpu.rent_terms_changed");
+    /// A word of the port `gpu.rent`: a report holds a label that has not the form of a key's label. Nothing of
+    /// such a report is recorded.
+    pub const RENT_LABEL_MALFORMED: Name = Name::new("gpu.rent_label_malformed");
     /// A box is not let go before its outputs are held elsewhere or `gpu.rent.keep_output_ms` has passed.
     pub const OUTPUTS_NOT_HELD: Name = Name::new("gpu.outputs_not_held");
     pub const WRITE_OFF_TOO_EARLY: Name = Name::new("gpu.write_off_too_early");
@@ -310,7 +338,7 @@ pub mod words {
         NO_MACHINE, NOT_THIS_MACHINE, MACHINE_NOT_READY, MACHINE_DRAINING, EXECUTION_OFF, NETWORK_CLOSED, NO_SCOPE, BOUND_MISSING,
         NO_TOOL, NO_DEVICE, ABOVE_CEILING, DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE,
         RESUMABLE_ONLY, WARM_INPUT_ABSENT, AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WAIT_OVER,
-        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, KEY_OF_ANOTHER_ORDER, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
+        NO_ACCOUNT, BOX_HAS_NO_END, NOT_THE_ORDERS_LINE, BOX_STANDS, QUOTE_SHORT, AMOUNT_NOT_THE_QUOTE, QUOTE_STALE, RENT_TERMS_CHANGED, RENT_LABEL_MALFORMED, KEY_OF_ANOTHER_ORDER, NO_ORDER_UNDER_KEY, OUTPUTS_NOT_HELD, WRITE_OFF_TOO_EARLY, NEVER_STARTED,
         START_WINDOW_PASSED, LOST, EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT, STOPPED, REVOKED, OUTPUT_MISMATCH, OUTPUT_GONE, WRITTEN_OFF,
         DRAIN_NOT_CLEARABLE, PORT_ANSWER_UNREADABLE,
     ];
