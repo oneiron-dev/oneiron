@@ -189,7 +189,8 @@ pub mod words {
     pub const SCHEMA_NOT_MET: Name = Name::new("model.schema_not_met");
     /// The row an attempt's fill was bound to is gone or was changed (the offer's row, or the place's fill turn,
     /// which every change of a row a request is made from puts again): the fill is not done under the request made
-    /// before the change. Nothing was sent; the call may be made again.
+    /// before the change. Nothing was sent; the call may be made again. A walk hands on to its next offer after a
+    /// rung that ended so, and ends with this word itself when no offer is left and no request of it failed.
     pub const OFFER_CHANGED: Name = Name::new("model.offer_changed");
     /// An attempt off the record names an offer whose filler has not said that its entry keeps no answer.
     pub const ANSWER_KEPT: Name = Name::new("model.answer_kept");

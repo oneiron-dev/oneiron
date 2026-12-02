@@ -107,6 +107,13 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     pass(&mut passed, Unable::OutsideAgent);
                     break;
                 }
+                // The rung's fill was dropped before its entry ran (the row it was bound to changed while it was
+                // held): nothing was sent to this offer, and the walk hands on as for an offer that rests.
+                InnerCall::Refused(refusal) if refusal.word == words::OFFER_CHANGED => {
+                    met.changed = true;
+                    pass(&mut passed, Unable::Failed(FailureClass::NotSent));
+                    break;
+                }
                 // A call off the record is not handed to a filler that keeps its answer: the next offer is tried.
                 InnerCall::Refused(refusal) if refusal.word == words::ANSWER_KEPT => {
                     pass(&mut passed, Unable::AnswerKept);
@@ -158,14 +165,21 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
 struct Met {
     rests: BTreeMap<String, (Moment, CooldownWhy)>,
     last: Option<FailureClass>,
+    /// A rung of this walk ended `model.offer_changed`: its fill was dropped, and nothing was sent to its offer.
+    changed: bool,
 }
 
 /// The end of a call no offer served (old `models/walk.rs`: `route_refused_only`, `parked`, `outage`, `limited`;
 /// `ladder/call_deadline.rs`: `ended`). In this order: every offer met was refused for its route, which a client may
 /// try again; every offer that could serve rests, by an outage (the provider's own failure)
 /// or by a limit (when the first is back, or a timeout when the caller's deadline is sooner); else the last failure.
+/// Before all of these: a rung's fill was dropped (`model.offer_changed`) and no request of this walk failed.
 fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], met: &Met) -> Refusal {
     let tried: Vec<String> = passed.iter().take(8).map(|passed| format!("{}: {:?}", passed.offer, passed.why)).collect();
+    // A rung's fill was dropped and no offer left was asked: nothing was sent under the rows as they were.
+    if met.changed && met.last.is_none() {
+        return Refusal::new(words::OFFER_CHANGED, "an offer was changed while its filler's entry was held and no other offer of the role served: nothing was sent, and the call may be made again");
+    }
     let route_refused = |why: &Unable| why == &Unable::Failed(FailureClass::RouteRefused);
     if !passed.is_empty() && passed.iter().all(|passed| route_refused(&passed.why)) {
         return Refusal::new(FailureClass::RouteRefused.word(), "no route of the role's offers is admitted here: the call was not sent, and may be tried again");

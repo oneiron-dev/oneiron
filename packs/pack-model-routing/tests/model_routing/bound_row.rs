@@ -5,7 +5,7 @@
 use super::fillers::*;
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::decls::grant::{Holder, Reach};
-use pack_model_routing::forms::{CallKind, OfferRow, PaidBy, Provider, RowsChanged};
+use pack_model_routing::forms::{CallAnswered, CallKind, FailureClass, OfferRow, PaidBy, PassedOver, Provider, RowsChanged, Unable};
 use pack_model_routing::{kinds, verbs, words};
 
 fn asks_first(pack: &'static str) -> Offered {
@@ -100,4 +100,24 @@ fn a_call_that_named_no_row_is_ended_by_a_change_of_its_offers_row_while_its_fil
         assert_eq!(requests_at(&mut vault, "filler-a"), requests, "{change}: {refusals:?}");
         assert_eq!(refusals.iter().any(|refusal| refusal.word == words::OFFER_CHANGED), requests == 0, "{change}: {refusals:?}");
     }
+}
+
+// THE WALK'S WORD after a rung whose fill was dropped. Under the default asking policy, for a member who calls: the
+// first offer's filler asks first, and the offer's row is changed while its fill is held. The yes sends nothing
+// there: the rung ends `model.offer_changed`, and the walk HANDS ON as for an offer that rests: the next offer
+// serves the call with one request, and the answer names the first offer as passed over with nothing sent.
+#[test]
+fn a_walk_whose_rung_ended_offer_changed_hands_on_and_the_next_offer_serves_with_no_request_at_the_changed_offer() {
+    let mut vault = vault_with(&[asks_first("filler-a"), offered("filler-b", serves)]);
+    let member = vault.let_in("member-a", Some(home()));
+    let held = vault.call_as(&member.key, verbs::GENERATE, &chat(), home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the call waits on rung one's held fill: {held:?}") };
+    let changed: RowsChanged = vault.owner(verbs::OFFER_PUT, &offer_row("filler-a", "another-wire-model", false), home());
+    assert_eq!(changed.put, 1, "the first offer's row is changed while its fill is held");
+    let (_, mut refusals) = vault.ticks_and_refusals(8);
+    refusals.extend(vault.confirm_every_open_ask().1);
+    assert!(refusals.iter().all(|refusal| refusal.word == words::OFFER_CHANGED), "only the rung that waited ends refused, with the word of a fill that was not done: {refusals:?}");
+    let answer: CallAnswered = kept_answer_of(&mut vault, waiting.call).expect("the call that waited is served");
+    assert_eq!((answer.served.offer.clone(), answer.served.passed_over), (offer_of("filler-b"), vec![PassedOver { offer: offer_of("filler-a"), why: Unable::Failed(FailureClass::NotSent) }]));
+    assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "nothing under the old offer, one request at the next");
 }
