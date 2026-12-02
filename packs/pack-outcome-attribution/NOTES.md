@@ -1,5 +1,32 @@
 # pack-outcome-attribution: notes of the first build and its mends (the spine, on the pure modules of the pre-port)
 
+## The fourth mend (after the fourth reading: its HIGH and MED at retire.rs 86-91, and the LOW at retire.rs 63)
+
+- The question's key holds the call's PLACE (skill, executor, type, place, the answered ask it follows). Its row and
+  its ask stand at that place, so a question is found, read with `tasks.get` and asked for ITS place: one question for
+  each place, each asked once. Why one per place and not one for all: the question's evidence is the judgments
+  inside the call's place, and `tasks.get` gives an ask only at a place that holds the ask's; a facet's question
+  counts the facet's tries and is read at the facet. Before, an Owner's propose at a facet inside home read home's
+  standing ask (the view shows it to an Owner), was refused it by `tasks.get` at the facet, counted it as gone, and
+  sent its question on a key that followed home's ask; home's next question was then held back by the facet's.
+- A stored ask is GONE only when `tasks.get` refuses it with tasks' own word `tasks.no_such_task`, the call's place
+  holds the place the row (and its ask) stands at, and the caller is an Owner through the door. Every other answer
+  that is not settled or withdrawn reads as STANDING: a refusal with another word (tasks' `tasks.row_unreadable`, a
+  word of the core), a held read, an answer not at hand, a form that does not decode. No new question on a guess.
+- What a person sees while an ask stands unreadable: `attribution.retire.propose` answers `asked: false`, as it does
+  while an ask waits, and no new question goes out for that version, executor, type and place. The stored ask itself
+  is in `tasks` and is answered, withdrawn or archived there; once `tasks.get` reads it as settled or withdrawn (or
+  refuses it `tasks.no_such_task` to an Owner at its place) the next propose asks again. If `tasks`' answer stops
+  decoding as `TaskSeenHead`, no new question goes out until this pack reads that form again: one question at most,
+  never one more at each propose.
+- Tests, run red on the old rule and key first: `skills::the_owners_question_at_home_and_at_a_facet_inside_it_is_asked_once_for_each_place_and_follows_its_own_ask`
+  (through the host: home's next question after its ask is withdrawn was not asked) and
+  `body::retire::tests::a_stored_ask_is_gone_only_when_tasks_refuses_it_as_no_such_task_and_every_other_answer_stands`
+  (the rule on each answer of `tasks.get`; a form that does not decode read as gone). No door of the base host makes
+  the real `tasks.get` hold or answer an undecodable form, and a stand-in `tasks` would take the real pack's place in
+  the tries, so that half is proved on the rule, not through the host. The archived and erased asks' tests pass
+  unchanged at the ask's own place.
+
 ## The third mend (after the third reading: 1 HIGH, 1 MED, 3 LOW)
 
 - An ask that is GONE is not one that stands. `tasks.get` gives an archived or erased ask to nobody; before, the
@@ -19,9 +46,8 @@
   `ActInput::binds`. Until then a judgment changed between the ask and the yes still runs the question.
 - NOT DONE (the minutes): a propose that runs again after its `tasks.ask` was applied (`DoneNotAtHand`) writes
   `ask: None`, and that row stands for good. Since the key chain it is never written over a row that names an ask
-  (the key written is absent in the run's view), but no new question goes out at that key after it. The place: the
-  key has no place while the row stands at `cx.place`; a propose at a sibling place whose own judgments cross the
-  floor is not shown it. Neither has a test through the host yet (the test helpers place every try at home).
+  (the key written is absent in the run's view), but no new question goes out at that key after it. (The place of
+  the key, named here before, is mended in the fourth mend, above: an Owner IS shown a row of another place.)
 
 ## The second mend (after the second reading of the first mend: 1 HIGH, 3 MED, 3 LOW)
 
@@ -148,7 +174,7 @@
 | 6 | an erase of a judged source seals the judgment and the estimate is rebuilt without it; a delete of the skill takes its estimate | PART: the erase of the task takes the judgment with the body switched off and the estimate is read again without it; the judgment is TAKEN, not SEALED for the Owner to open: NOT PASSED on "seals", ATTR-SEAL-ON-ERASE. An erase of a result alone, body off: ATTR-PLAIN-SOURCE. The erase of a version's load takes its use (body off; against the fixture). A delete of the skill: G85. An archive of the task keeps the judgment and a person's label outlives the restore | `gate::an_erase_of_the_judged_outcome_takes_its_judgment_with_the_body_switched_off_and_the_estimate_is_read_again_without_it`; `gate::an_archive_of_a_judged_try_keeps_its_judgment_and_a_persons_label_outlives_the_restore`; `skills::an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_version_after` |
 | 7 | a lesson waits; the agent cannot accept it; after an Owner accepts it loads for that agent only | NOT PASSED: G99 and ATTR-LESSON-SUBJECT (the lesson's verbs are not declared until then) | none |
 | 8 | three like corrections make a pattern: a candidate in `skills`, a proposed style in `persona` | NOT PASSED: waits for correction-record's settlements and for the pack skills; the miner is not built (`patterns`, `substitutions` are ported, pure) | none |
-| 9 | money: the judge's question holds below the typed path; owner locked out: a high estimate widens no Grant, under the floor one question to the holders of `skills.archive`, nothing archived | PART: money NOT PASSED, G9 and MW-1. Under the floor ONE question through `tasks.ask` (one while it stands, even as the evidence grows; a new one once it is settled or withdrawn, for the Owner and for an agent's held re-ask; a new one for the Owner once the answered ask is archived or erased; still askable after the erase of a judged try; of two held proposes one question), and the REAL version of the landed pack skills stays in use; the pack asks no archive power: PASSED. "To the holders of `skills.archive`": NOT PASSED, the question goes to the Owners (`core.owners()`): a body is told no holder of a power (G64). A judgment or use changed between a held ask and its yes: NOT PASSED, BIND-CALLER-VIEW | `skills_real::under_the_floor_one_question_goes_out_and_the_real_version_stays_in_use`; `skills::under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived`; `skills::an_erase_of_one_judged_try_leaves_the_question_of_that_version_askable`; `skills::after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question`; `skills::of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question_stands`; `skills::an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row`; `skills::after_the_stored_ask_is_withdrawn_and_archived_the_owners_propose_asks_again`; `skills::after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again` |
+| 9 | money: the judge's question holds below the typed path; owner locked out: a high estimate widens no Grant, under the floor one question to the holders of `skills.archive`, nothing archived | PART: money NOT PASSED, G9 and MW-1. Under the floor ONE question through `tasks.ask` (one while it stands, even as the evidence grows; a new one once it is settled or withdrawn, for the Owner and for an agent's held re-ask; a new one for the Owner once the answered ask is archived or erased, and only on tasks' `tasks.no_such_task` at a place that holds the ask's: any other answer stands; one question for each place, each asked once; still askable after the erase of a judged try; of two held proposes one question), and the REAL version of the landed pack skills stays in use; the pack asks no archive power: PASSED. "To the holders of `skills.archive`": NOT PASSED, the question goes to the Owners (`core.owners()`): a body is told no holder of a power (G64). A judgment or use changed between a held ask and its yes: NOT PASSED, BIND-CALLER-VIEW | `skills_real::under_the_floor_one_question_goes_out_and_the_real_version_stays_in_use`; `skills::under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived`; `skills::an_erase_of_one_judged_try_leaves_the_question_of_that_version_askable`; `skills::after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question`; `skills::of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question_stands`; `skills::an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row`; `skills::after_the_stored_ask_is_withdrawn_and_archived_the_owners_propose_asks_again`; `skills::after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again`; `skills::the_owners_question_at_home_and_at_a_facet_inside_it_is_asked_once_for_each_place_and_follows_its_own_ask`; `body::retire::tests::a_stored_ask_is_gone_only_when_tasks_refuses_it_as_no_such_task_and_every_other_answer_stands` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test); close, reopen, tick, once
 (sentence 4's); a second reader who must not see (sentence 5's); an erase with the body switched off (sentence 6's).
@@ -184,8 +210,9 @@ answered ask it follows, and nothing else of a person. The result rows themselve
   reads the holder now); the witness's scan of `tasks.result` bound to the load's place (witness.rs). Also its LOW:
   a use witnessed while the try runs is refused `attribution.doer_unknown` until the try ends (fails closed).
 - The binds of the judgments and uses of a held question: need BIND-CALLER-VIEW.
-- The third reading's three LOWs: `DoneNotAtHand` writes `ask: None` (a row that stands for good); the question's key
-  has no place; and the second reading's LOWs at judge.rs 203 and witness.rs 50-56 (above).
+- The third reading's LOWs: `DoneNotAtHand` writes `ask: None` (a row that stands for good); the second reading's LOWs
+  at judge.rs 203 and witness.rs 50-56 (above). (The key's place is mended in the fourth mend.) The fourth reading's
+  LOW at retire.rs 91 (no test that a caller who is not an Owner still sees an archived ask stand) was not in this run.
 
 - The correction lane (the amendment's split, `amendment`, `edit_cost_charges`, `persistent_failure`): waits for
   correction-record's settlements; when they land it is a job calling `correction.list` (the read verb) or a hearing

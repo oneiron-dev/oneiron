@@ -97,6 +97,8 @@ pub mod others {
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
     pub const TASKTYPE_OF: Name = Name::new("tasktype.of");
     pub const TASKS_GET: Name = Name::new("tasks.get");
+    /// `tasks`' refusal word for a task that does not stand, or not inside the call's place (shared/names/tasks.md).
+    pub const TASKS_NO_SUCH_TASK: Name = Name::new("tasks.no_such_task");
 }
 
 /// The one effect its writes reach: its own rows change. Unguarded.

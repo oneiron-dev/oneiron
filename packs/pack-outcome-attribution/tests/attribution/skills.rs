@@ -32,8 +32,13 @@ fn hash_of(skill: &Id) -> String {
 
 /// The run of `task` is shown `skill` (a `skills.load` record) and the Owner witnesses the use; the load's key.
 pub fn ride(vault: &mut Vault, task: Id, skill: Id) -> RowKey {
-    let shown: RowKey = vault.owner(SHOW, &LoadSeen { run: task, skill, hash: hash_of(&skill), whole: true, at: Moment(0) }, home());
-    let _: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown.clone(), how: UseHow::StepTaken }, home());
+    ride_at(vault, task, skill, home())
+}
+
+/// As [`ride`], at `place`.
+fn ride_at(vault: &mut Vault, task: Id, skill: Id, place: Place) -> RowKey {
+    let shown: RowKey = vault.owner(SHOW, &LoadSeen { run: task, skill, hash: hash_of(&skill), whole: true, at: Moment(0) }, place);
+    let _: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown.clone(), how: UseHow::StepTaken }, place);
     shown
 }
 
@@ -185,10 +190,15 @@ fn an_erase_of_a_versions_load_takes_its_use_and_no_row_of_this_pack_names_the_v
 
 /// Two failed tries on `weak` by `doer`, each labelled a skill defect by the Owner; the tasks, in order.
 pub fn two_judged_defects(vault: &mut Vault, doer: &KeyHandle, weak: Id) -> Vec<Id> {
+    two_judged_defects_at(vault, doer, weak, home())
+}
+
+/// As [`two_judged_defects`], with both tries at `place`.
+fn two_judged_defects_at(vault: &mut Vault, doer: &KeyHandle, weak: Id, place: Place) -> Vec<Id> {
     let mut tasks = Vec::new();
     for line in ["a first try on the weak version", "a second try on the weak version"] {
-        tasks.push(a_try_riding(vault, Some(doer.clone()), line, true, |vault, task| {
-            ride(vault, task, weak);
+        tasks.push(a_try_riding_at(vault, Some(doer.clone()), line, true, place, |vault, task| {
+            ride_at(vault, task, weak, place);
         }));
         vault.ticks(2);
         let unclear = outcomes(vault).into_iter().find(|outcome| outcome.state == pack_outcome_attribution::forms::OutcomeState::Unclear).expect("the failure is held unclear");
@@ -363,6 +373,40 @@ fn after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again() 
     after_the_stored_ask_is_withdrawn_and_gone_the_owner_asks_again(|vault, ask| {
         vault.erase(&key_of_task(ask), home());
     });
+}
+
+/// The fourth reading's HIGH (retire.rs 91) and the LOW that caused it (retire.rs 63): the question's key holds the
+/// call's place, where its row and its ask stand, so a question is found and asked for ITS place: one for home and one
+/// for a facet inside home whose own judged tries cross the floor, each asked once. The facet's propose never reads
+/// home's standing ask as gone, and home's next question follows home's own ask, not the facet's.
+#[test]
+fn the_owners_question_at_home_and_at_a_facet_inside_it_is_asked_once_for_each_place_and_follows_its_own_ask() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    two_judged_defects_at(&mut vault, &doer.key, weak, home());
+    two_judged_defects_at(&mut vault, &doer.key, weak, facet());
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let asks_before = asks(&mut vault);
+    let at_home: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(at_home.asked, "home's question");
+    let home_ask = stored_question(&mut vault).ask.expect("the question's row names its ask");
+    let at_facet: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, facet());
+    assert!(at_facet.asked, "the facet's own question");
+    for place in [facet(), home(), facet()] {
+        let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, place);
+        assert!(!again.asked, "each place's question stands: no second one");
+    }
+    assert_eq!(asks(&mut vault), asks_before + 2, "one question for each place");
+    let withdrawn = vault.owner_answer(pack_tasks::verbs::ASK_WITHDRAW, &pack_tasks::forms::TaskRef { task: home_ask }, home());
+    vault.done_or_confirmed(withdrawn, &pack_tasks::verbs::ASK_WITHDRAW);
+    let next: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(next.asked, "home's next question follows home's withdrawn ask, not the facet's standing one");
+    let facet_again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, facet());
+    assert!(!facet_again.asked, "the facet's question still stands");
+    assert_eq!(asks(&mut vault), asks_before + 3, "tasks stored home's next question only");
 }
 
 /// The one question's row.

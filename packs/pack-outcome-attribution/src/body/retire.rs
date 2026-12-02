@@ -3,7 +3,7 @@
 //! widens nothing.
 
 use super::read::{Seen, judgments, outcome_charging, prior};
-use super::{AttributionBody, counts, done, read_of_neighbour, setting_int, writer};
+use super::{AttributionBody, counts, done, setting_int, writer};
 use crate::declaration::{RETIRE_AFTER, RETIRE_UNDER};
 use crate::forms::{RetireArgs, RetireAsked, RetireRow, TaskRef, TaskSeenHead};
 use crate::labels::Charged;
@@ -11,7 +11,7 @@ use crate::reliability_estimate::{FloorDecision, floor_decision};
 use crate::{keys, kinds, others, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use serde::{Deserialize, Serialize};
@@ -56,14 +56,17 @@ struct Asked {
     ask: Id,
 }
 
-/// The key of a question about one version for one executor at one type of work (old `skill_reliability/floor.rs`:
-/// "Returns the EXISTING proposal while one is open: a second crossing is the same unanswered question"). `after`
-/// is the answered ask the question follows (`None`: the first one), so every question's row is absent at its own
-/// ask and a held `tasks.ask` can name it (the Gate refuses a named row its view does not give).
-fn retire_key(args: &RetireArgs, after: Option<Id>) -> RowKey {
+/// The key of a question about one version for one executor at one type of work, at one place (old
+/// `skill_reliability/floor.rs`: "Returns the EXISTING proposal while one is open: a second crossing is the same
+/// unanswered question"). The place is the call's: the question's row and its ask stand there, so a question is found,
+/// read and asked for ITS place (one question for each place, each asked once). `after` is the answered ask the
+/// question follows (`None`: the first one), so every question's row is absent at its own ask and a held `tasks.ask`
+/// can name it (the Gate refuses a named row its view does not give).
+fn retire_key(args: &RetireArgs, place: &Place, after: Option<Id>) -> RowKey {
     let work = args.work_type.map(|work| work.to_stored().to_vec()).unwrap_or_default();
     let after = after.map(|ask| ask.to_stored().to_vec()).unwrap_or_default();
-    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work, &after]);
+    let place = super::output(place);
+    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work, &place, &after]);
     RowKey::by_id(kinds::RETIRE, id)
 }
 
@@ -75,10 +78,13 @@ const ASK_WITHDRAWN: u32 = 11;
 enum Question {
     /// No row: a question may go out at this key.
     Open,
-    /// An ask that is not settled, one this caller cannot read, or a row with no ask's id: one question.
+    /// An ask that is not settled, a row with no ask's id, or an ask whose answer is anything but settled, withdrawn
+    /// or gone (a refusal with another word, a held read, an answer not at hand, a form that does not decode): one
+    /// question, never a new one on a guess.
     Stands,
-    /// An ask `tasks.get` reads as settled or withdrawn, or one it does not give to an Owner who called through the
-    /// door (an answerer of every such ask: archived or erased, gone): the next question follows it.
+    /// An ask `tasks.get` reads as settled or withdrawn, or one GONE: refused `tasks.no_such_task` to an Owner who
+    /// called through the door at a place that holds the ask's (an answerer of every such ask: archived or erased).
+    /// The next question follows it.
     Answered(Id),
 }
 
@@ -86,11 +92,23 @@ fn question_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &Row
     let Some(row) = view.get(key) else { return Question::Open };
     let Some(ask) = row.read_in_form::<RetireRow>().ok().and_then(|stored| stored.ask) else { return Question::Stands };
     let frame = ActInput { args: super::output(&TaskRef { task: ask }), ..ActInput::default() };
-    let answered = match read_of_neighbour::<TaskSeenHead>(core, &others::TASKS_GET, frame) {
-        Some(seen) => matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN),
-        None => core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body(),
-    };
+    // GONE only where tasks would have shown a standing ask: the call's place holds the ask's, and the caller is an
+    // Owner through the door (an answerer of every such ask).
+    let gone_is_readable =
+        || row.place.is_inside(&cx.place) && core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body();
+    let answered = ask_answered(core.call_verb(&others::TASKS_GET, &frame.encode()), gone_is_readable);
     if answered { Question::Answered(ask) } else { Question::Stands }
+}
+
+/// Whether `tasks.get`'s answer reads the stored ask as answered: settled or withdrawn, or GONE (refused with tasks'
+/// own word `tasks.no_such_task`) where `gone_is_readable`. Every other answer (another refusal word, a held read, an
+/// answer not at hand, a form that does not decode) reads as standing: no new question goes out on a guess.
+fn ask_answered(answer: InnerCall, gone_is_readable: impl FnOnce() -> bool) -> bool {
+    match answer {
+        InnerCall::Done(bytes) => postcard::from_bytes::<TaskSeenHead>(&bytes).is_ok_and(|seen| matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN)),
+        InnerCall::Refused(refusal) => refusal.word == others::TASKS_NO_SUCH_TASK && gone_is_readable(),
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => false,
+    }
 }
 
 /// The key a new question goes to, or `None` while one stands: from the first question's key, each answered ask
@@ -98,7 +116,7 @@ fn question_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &Row
 fn next_question(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &RetireArgs) -> Option<RowKey> {
     let mut after = None;
     loop {
-        let key = retire_key(args, after);
+        let key = retire_key(args, &cx.place, after);
         match question_at(cx, view, core, &key) {
             Question::Open => return Some(key),
             Question::Stands => return None,
@@ -122,10 +140,10 @@ impl AttributionBody {
         let runs = u32::try_from(evidence.len()).unwrap_or(u32::MAX);
         let under = setting_int(cx, &keys::RETIRE_UNDER, RETIRE_UNDER);
         let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
-        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor, the type and the
-        // answered ask it follows, that holds the ask's id only and is written from NO judgment, so an erase of a
-        // judged try never closes its key (the evidence goes into the request alone). Once that ask is settled,
-        // withdrawn or gone a new question goes out at the next key.
+        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor, the type, the
+        // call's place and the answered ask it follows, that holds the ask's id only and is written from NO judgment,
+        // so an erase of a judged try never closes its key (the evidence goes into the request alone). Once that ask
+        // is settled, withdrawn or gone a new question goes out at the next key.
         if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear {
             return done(&RetireAsked { asked: false }, Batch::new());
         }
@@ -166,5 +184,35 @@ impl AttributionBody {
             .map_err(|_| Refusal::new(crate::words::ROW_UNREADABLE, "a row of the pack does not encode"))?;
         let batch = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RETIRE), &writer(cx, core), draft, &[], &Batch::new())?;
         done(&RetireAsked { asked: true }, batch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ASK_SETTLED, ASK_WITHDRAWN, ask_answered};
+    use crate::forms::TaskSeenHead;
+    use crate::others;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::{AnswerNotAtHand, InnerCall};
+
+    fn seen(state: u32) -> InnerCall {
+        let task = Id::of(Purpose::new("attribution.tests.ask"), &[b"ask"]);
+        let head = TaskSeenHead { task, line: "an ask".into(), role: 0, state, ready: true, parent: None, waits_on: Vec::new(), due: None, type_ref: None, owner: None, assignee: None, holder: None, attempt: None };
+        InnerCall::Done(super::super::output(&head))
+    }
+
+    /// The fourth reading's MED (retire.rs 89-91): only a refusal with tasks' word `tasks.no_such_task`, where the
+    /// caller may read it so, makes a stored ask gone; an answer that does not decode, a refusal with another word or
+    /// an answer not at hand leaves it standing, so an Owner's propose sends no new question on a guess.
+    #[test]
+    fn a_stored_ask_is_gone_only_when_tasks_refuses_it_as_no_such_task_and_every_other_answer_stands() {
+        assert!(ask_answered(seen(ASK_SETTLED), || false) && ask_answered(seen(ASK_WITHDRAWN), || false), "settled or withdrawn");
+        assert!(!ask_answered(seen(0), || true), "an ask that waits stands");
+        assert!(!ask_answered(InnerCall::Done(vec![0xff]), || true), "a form that does not decode stands");
+        assert!(!ask_answered(InnerCall::Refused(Refusal::new(Name::new("tasks.row_unreadable"), "unreadable")), || true), "another refusal word stands");
+        assert!(!ask_answered(InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept), || true), "an answer not at hand stands");
+        assert!(!ask_answered(InnerCall::Refused(Refusal::new(others::TASKS_NO_SUCH_TASK, "gone")), || false), "not readable as gone here");
+        assert!(ask_answered(InnerCall::Refused(Refusal::new(others::TASKS_NO_SUCH_TASK, "gone")), || true), "gone");
     }
 }
