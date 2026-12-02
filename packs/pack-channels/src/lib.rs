@@ -154,9 +154,12 @@ pub mod keys {
     pub const LOOKUP_AFTER_MS: Name = Name::new("channels.lookup.after_ms");
 }
 
-/// The words its refusals end in.
+/// The words its refusals end in, and the one word a done act's receipt ends in.
 pub mod words {
     use core_pack_api::base::register::Name;
+    /// The receipt of the act that wrote a delivery `delivered` ends in this word: the platform's answer named
+    /// the service's id of the message. The act of a send, or of the look-up that learned it later.
+    pub const DELIVERED_TO_CHANNEL: Name = Name::new("channels.delivered_to_channel");
     /// The thread's platform is not installed or is switched off.
     pub const NO_PLATFORM: Name = Name::new("channels.no_platform");
     /// The platform does not carry the word; the refusal lists the words it carries.

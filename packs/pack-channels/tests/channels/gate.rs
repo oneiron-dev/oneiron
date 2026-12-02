@@ -18,7 +18,10 @@ fn send_under(vault: &mut Vault, call: &str, args: &SendArgs) -> Sent {
     let answer = vault.host().call_with_this_machines_key(CallId::of(&[call.as_bytes()]), verbs::SEND, frame_at(args, home()).encode(), home()).expect("this machine keeps the Owner's key");
     let (output, receipt) = done(answer, &verbs::SEND);
     assert_eq!(receipt.end, ReceiptEnd::Applied, "the send's receipt says it was applied");
-    decode(&output)
+    let sent: Sent = decode(&output);
+    // Sentence 1: the receipt of a send that was delivered ends in `delivered_to_channel`, and no other does.
+    assert_eq!(receipt.word, (sent.state == DeliveryState::Delivered).then_some(words::DELIVERED_TO_CHANNEL), "the receipt's word follows the delivery's state: {:?}", sent.state);
+    sent
 }
 
 /// Sentence 1, as far as the core carries it: with one test platform installed as a filler, a send in a thread

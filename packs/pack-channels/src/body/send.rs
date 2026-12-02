@@ -149,7 +149,9 @@ fn settled(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
     };
     let delivery = Delivery { state, service_id, reason, changed_at: cx.at, ..delivery };
     let batch = put_delivery(body, cx, view, core, place, key, &delivery, was)?;
-    Ok(done(&Sent { delivery: key.clone(), state, service_id: delivery.service_id }, batch))
+    let answer = done(&Sent { delivery: key.clone(), state, service_id: delivery.service_id }, batch);
+    // The receipt of the act that proves a delivery says so in its word.
+    Ok(if state == DeliveryState::Delivered { answer.ending_in(words::DELIVERED_TO_CHANNEL) } else { answer })
 }
 
 /// The same answer, with the look-up of the delivery armed after `channels.lookup.after_ms`.
