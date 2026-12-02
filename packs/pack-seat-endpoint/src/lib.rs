@@ -54,7 +54,8 @@ pub mod outside {
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const ANSWERED: Name = Name::new("seatendpoint.answered");
-    /// The request left and the endpoint answered a refusal of its own (a limit, a login, a server error).
+    /// The request left and the endpoint answered with nothing to hand on: a refusal of its own (a limit, a login, a
+    /// server error) or an empty answer.
     pub const REFUSED_BY_ENDPOINT: Name = Name::new("seatendpoint.refused_by_endpoint");
     /// The request left and its end is not known (a timeout, an answer cut after the send): the seat does not send
     /// it again.
@@ -71,6 +72,9 @@ pub mod words {
     pub const SLUG_NOT_BOUND: Name = Name::new("seatendpoint.slug_not_bound");
     /// The attempt was done before and its answer is not at hand (it is not kept): nothing is sent again.
     pub const ANSWER_NOT_AT_HAND: Name = Name::new("seatendpoint.answer_not_at_hand");
+    /// A call of the try was held for an ask: the entry ends refused, so the held call and its ask are dropped and
+    /// nothing is sent.
+    pub const CALL_HELD_FOR_AN_ASK: Name = Name::new("seatendpoint.call_held_for_an_ask");
 }
 
 pub mod effects {

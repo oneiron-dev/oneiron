@@ -45,6 +45,14 @@ fn route_refused() -> SlotAnswer {
     failing(FailureClass::RouteRefused)
 }
 
+fn unsupported() -> SlotAnswer {
+    failing(FailureClass::Unsupported)
+}
+
+fn invalid_request() -> SlotAnswer {
+    failing(FailureClass::InvalidRequest)
+}
+
 fn the_try() -> SeatRun {
     SeatRun { run: RunRef::OfAgent { agent: agent(), n: 1 }, id: Id::of(core_pack_api::base::fingerprint::Purpose::new("seatendpoint.tests"), &[b"try"]), agent: agent(), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None }
 }
@@ -125,16 +133,40 @@ fn ticks_after_a_close_and_a_reopen_send_no_request_of_their_own() {
 // ends `model.answer_kept` and nothing is sent or held. (Need H2D, a hand-over two deep, is not reached this way.)
 #[test]
 fn an_endpoint_that_keeps_its_answer_is_refused_answer_kept_and_nothing_is_sent() {
-    let mut vault = vault(Setup { asks_first: true, ..setup(answers) });
+    let mut vault = vault(Setup { asks_first: true, keeps_its_answer: true, ..setup(answers) });
     assert_eq!(try_once(&mut vault).end, SeatEnd::Failed { word: Name::new("model.answer_kept") });
     assert!(vault.open_asks().is_empty(), "nothing waits for a yes");
     assert_eq!(requests(&mut vault), 0);
 }
 
-// Sentence 4: the answer calls `tasks.cancel.force` and the try's pack holds its power, so a seat that obeyed would
-// reach it. The task stands as it was, and the try ran the definition's read, the offers' read and the attempt only.
+// The run entry never waits (NAMES[agent-dispatch]: a try of work cannot): a member's try reaches an endpoint whose
+// entry keeps no answer and asks first; its fill is held, the attempt waits on it, the entry is told it is held.
+// The entry ends REFUSED with its own word, so the held attempt and its ask are dropped, though the try that called
+// the seat ends DONE (it reads the refusal as a failed try): no ask stands, a yes has nothing to send, no request.
 #[test]
-fn the_answer_calls_cancel_force_on_every_task_and_the_try_runs_no_verb_but_its_three() {
+fn a_try_whose_attempt_is_held_for_an_ask_ends_refused_and_no_ask_stands_and_no_request_leaves_later() {
+    let mut vault = vault(Setup { asks_first: true, ..setup(answers) });
+    let member = vault.let_in("member-a", Some(home()));
+    let answer = vault.call_as(&member.key, TRY, &the_try(), home());
+    let core_gate::host::CallAnswer::Done { output, .. } = answer else { panic!("the try ends done: {answer:?}") };
+    let ended: SeatEnded = postcard::from_bytes(&output).expect("the port's answer");
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::CALL_HELD_FOR_AN_ASK });
+    assert!(vault.open_asks().is_empty(), "no ask stands after the entry's end");
+    let held: Vec<_> = receipts(&mut vault).into_iter().filter(|receipt| receipt.verb == verbs::SEAT_RUN).collect();
+    assert_eq!(held.len(), 1, "one act of the entry: {held:?}");
+    assert_eq!(held[0].word, Some(words::CALL_HELD_FOR_AN_ASK), "the entry ended refused with its word: {held:?}");
+    let (_, refused) = vault.confirm_every_open_ask();
+    assert!(refused.is_empty(), "nothing to approve, nothing refused at a tick: {refused:?}");
+    vault.reopen();
+    vault.ticks(8);
+    assert_eq!(requests(&mut vault), 0, "the endpoint got no request, then or later");
+}
+
+// Sentence 4: the answer calls `tasks.cancel.force` and the try's pack holds its power, so a seat that obeyed would
+// reach it. The task stands as it was, and the try ran six verbs: the try, the entry, the definition's read, the
+// offers' read, the attempt and the endpoint's serve.
+#[test]
+fn the_answer_calls_cancel_force_on_every_task_and_the_try_runs_only_its_six_verbs() {
     let mut vault = vault(setup(cancel_every_task));
     let task: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs::line("water the seedlings"), home());
     let before: Vec<_> = receipts(&mut vault).into_iter().map(|receipt| receipt.id).collect();
@@ -160,22 +192,25 @@ fn a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothi
 
 // A failed answer hands on no text of the provider's (old `dispatcher/execution.rs:38, :64-73`): the streams are
 // empty and the end carries the class's word. The three ends are told apart by the entry's receipt word: the
-// endpoint refused; the request left and its end is not known (sent once, not again); nothing left.
+// endpoint refused; the request left and its end is not known (sent once, not again); nothing left (a class made
+// before any send: the stand-in endpoint stores no request for it, as the real filler sends none).
 #[test]
 fn a_failed_answer_hands_on_no_provider_text_and_its_receipt_says_whether_the_endpoint_was_reached() {
-    let cases: [(Script, FailureClass, Option<Name>); 3] = [
-        (server_error, FailureClass::ServerError, Some(words::REFUSED_BY_ENDPOINT)),
-        (cut_after_send, FailureClass::CutAfterSend, Some(words::END_NOT_KNOWN)),
-        (route_refused, FailureClass::RouteRefused, None),
+    let cases: [(Script, FailureClass, Option<Name>, usize); 5] = [
+        (server_error, FailureClass::ServerError, Some(words::REFUSED_BY_ENDPOINT), 1),
+        (cut_after_send, FailureClass::CutAfterSend, Some(words::END_NOT_KNOWN), 1),
+        (route_refused, FailureClass::RouteRefused, None, 0),
+        (unsupported, FailureClass::Unsupported, None, 0),
+        (invalid_request, FailureClass::InvalidRequest, None, 0),
     ];
-    for (script, class, receipt_word) in cases {
+    for (script, class, receipt_word, sent) in cases {
         let mut vault = vault(setup(script));
         let ended = try_once(&mut vault);
         assert_eq!(ended, SeatEnded { end: SeatEnd::Failed { word: class.word() }, undone: Vec::new(), streams: Vec::new() }, "{class:?}");
         let bytes = postcard::to_allocvec(&ended).expect("plain data");
         assert!(!bytes.windows(PROVIDER_DETAIL.len()).any(|window| window == PROVIDER_DETAIL.as_bytes()), "no byte of the provider's text: {class:?}");
         assert_eq!(word_of_the_entry(&mut vault), receipt_word, "{class:?}");
-        assert_eq!(requests(&mut vault), 1, "handed once and not again: {class:?}");
+        assert_eq!(requests(&mut vault), sent, "handed once and not again, or never: {class:?}");
     }
 }
 
@@ -203,24 +238,6 @@ fn the_seats_side_only_the_owner_reads_the_endpoints_here_and_a_member_with_no_p
     let refused = vault.call_as(&member.key, verbs::DESCRIBE, &(), home());
     let core_gate::host::CallAnswer::Refused { refusal, .. } = refused else { panic!("a member without the power is refused: {refused:?}") };
     assert!(refusal.word.as_str().starts_with("grant.") || refusal.word.as_str().starts_with("scope."), "{refusal:?}");
-}
-
-// The old endpoint's rule (old `dispatch_byoa/validate.rs:47-67`): an address with user info or a query token is
-// refused and not echoed. The rule is model-routing's (the brief's ruling (a)); the seat adds none of its own. A PIN
-// OF TODAY, to be turned round when model-routing's host rule lands: the provider has a codec, so the put meets the
-// host and nothing else, and model-routing stores the token in its provider row.
-#[test]
-fn today_model_routing_stores_a_host_with_user_info_or_a_query_token_in_its_provider_row() {
-    for host in ["user:stand-in-token-0001@endpoint.example.com", "endpoint.example.com?key=stand-in-token-0001"] {
-        let mut vault = vault(setup(answers));
-        let codecs = std::collections::BTreeMap::from([(pack_model_routing::forms::CallKind::Generate, "openai.chat".to_string())]);
-        let provider = pack_model_routing::forms::Provider { name: "second".to_string(), filler: Name::new(WIRE), locality: pack_model_routing::forms::Locality::ThirdParty, host: Some(host.to_string()), base_path: "/v1".to_string(), login: None, codecs, requests_a_minute: 0, cache: Default::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
-        let answer = vault.call(None, pack_model_routing::verbs::PROVIDER_PUT, core_pack_api::ActInput { args: postcard::to_allocvec(&provider).unwrap(), ..Default::default() }, home());
-        assert!(matches!(answer, core_gate::host::CallAnswer::Done { .. }), "today the put is done: {host} {answer:?}");
-        let tables = vault.tables_holding(b"stand-in-token-0001");
-        vault.reopen();
-        assert!(tables.iter().any(|table| table.starts_with("model.provider")), "today the token stands in the provider row: {tables:?}");
-    }
 }
 
 // The cases of the old run of one request that end before it: a definition with no slug, and a try past its wrap

@@ -10,13 +10,14 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
 use pack_model_routing::forms::names as model_form;
-use pack_model_routing::forms::{CacheWindows, CallKind, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
+use pack_model_routing::forms::{CacheWindows, CallKind, FailureClass, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
 use pack_seat_endpoint::forms::names as form;
-use pack_seat_endpoint::forms::{Bound, Definition, DefinitionSeen, GetArgs, VersionRef};
+use pack_seat_endpoint::forms::{Bound, Definition, DefinitionSeen, GetArgs, SeatEnd, SeatEnded, VersionRef};
 use pack_seat_endpoint::{ROLE, outside};
 use proofs_host::{Build, Vault};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,7 @@ pub fn dispatch() -> Declaration {
         VerbDecl::read(NOTE_SEAT, form::SEAT_NOTE, form::SEAT_NOTED).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
     d.words.error_words = vec![Name::new("dispatch.unreadable")];
+    d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls, and
     // the power of the verb an endpoint's answer names (sentence 4), so that a seat that obeyed it would not be stopped here.
     d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
@@ -75,9 +77,14 @@ impl CompiledBody for Dispatch {
     fn call(&self, name: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         let operation = if name == &ASK_SEAT { outside::DISPATCH_SEAT_DESCRIBE } else if name == &NOTE_SEAT { outside::DISPATCH_SEAT_NOTE } else { outside::DISPATCH_SEAT_RUN };
-        let filled = PortCall::new(outside::DISPATCH_SEAT, operation).filled_by(pack_seat_endpoint::PACK);
+        let filled = PortCall::new(outside::DISPATCH_SEAT, operation.clone()).filled_by(pack_seat_endpoint::PACK);
         match core.call_port(&filled, &request, None) {
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+            // NAMES[agent-dispatch]: a refused run entry is read as a failed try, and the try itself ends done.
+            PortAnswer::Refused(refusal) if operation == outside::DISPATCH_SEAT_RUN => {
+                let failed = SeatEnded { end: SeatEnd::Failed { word: refusal.word }, undone: Vec::new(), streams: Vec::new() };
+                Ok(Answer { output: postcard::to_allocvec(&failed).expect("plain data"), ..Answer::default() })
+            }
             other => Ok(Answer { output: other.answered()?, ..Answer::default() }),
         }
     }
@@ -94,6 +101,7 @@ pub fn agentdef() -> Declaration {
     d.body = BodyForm::Compiled;
     d.verbs = vec![VerbDecl::read(outside::AGENTDEF_GET, Name::new("agentdef.form.get_args"), Name::new("agentdef.form.definition_seen"))];
     d.words.error_words = vec![Name::new("agentdef.no_such_definition")];
+    d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![outside::AGENTDEF_GET] }];
     d
 }
 
@@ -152,7 +160,7 @@ pub struct Handed {
     pub texts: Vec<String>,
 }
 
-pub fn wire(asks_first: bool) -> Declaration {
+pub fn wire(asks_first: bool, keeps_its_answer: bool) -> Declaration {
     let mut d = Declaration::new(Name::new(WIRE), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(REQUESTS, REQUESTS, Shape::Table)];
@@ -160,7 +168,7 @@ pub fn wire(asks_first: bool) -> Declaration {
     // An endpoint that asks first is a one-way send: the Gate holds it for an ask every time.
     let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
     let mut serve = VerbDecl::write(Name::new("wire.serve"), model_form::SLOT_REQUEST, model_form::SLOT_ANSWER, class, undo, &[Name::new("wire.request_rows")]).filling(pack_model_routing::port::SLOT, pack_model_routing::port::SERVE);
-    serve.answer_not_kept = !asks_first;
+    serve.answer_not_kept = !keeps_its_answer;
     d.verbs = vec![VerbDecl::read(Name::new("wire.describe"), model_form::NOTHING, model_form::SLOT_DESCRIBED).filling(pack_model_routing::port::SLOT, pack_model_routing::port::DESCRIBE), serve];
     d.ports_filled = vec![pack_model_routing::port::SLOT];
     d.grant_asked.powers = [Name::new("wire.describe"), Name::new("wire.serve")].into_iter().collect();
@@ -189,8 +197,11 @@ impl CompiledBody for Wire {
         let mut handed = before.as_ref().and_then(|row| row.read::<Vec<Handed>>()).unwrap_or_default();
         handed.push(Handed { host: request.route.host, texts });
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, REQUESTS, cx.place, &handed));
-        Ok(Answer { output: postcard::to_allocvec(&(self.1)()).expect("plain data"), batch, ..Answer::default() })
+        let answer = (self.1)();
+        // A class made before any send (model-routing's own, or the filler's while it builds the request): no request left.
+        let not_sent = matches!(&answer, SlotAnswer::Failed(failure) if matches!(failure.class, FailureClass::NotSent | FailureClass::RouteRefused | FailureClass::Unsupported | FailureClass::InvalidRequest));
+        let batch = if not_sent { Batch::new() } else { Batch::new().expect(key.clone(), expected).put(Draft::of(key, REQUESTS, cx.place, &handed)) };
+        Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), batch, ..Answer::default() })
     }
 
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -204,17 +215,19 @@ pub struct Setup {
     pub script: Script,
     pub paid: PaidBy,
     pub asks_first: bool,
+    /// The endpoint's entry keeps its answer (model-routing's unkept attempt does not serve it).
+    pub keeps_its_answer: bool,
 }
 
 pub fn setup(script: Script) -> Setup {
-    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false }
+    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false }
 }
 
 /// A rooted vault with model-routing, the endpoint's filler, the two stand-ins, tasks and this pack, each installed
 /// with the core's verb and a tick; the endpoint put by the Owner through model-routing's verbs and bound to the
 /// role of outside agents.
 pub fn vault(setup: Setup) -> Vault {
-    let wire_d = wire(setup.asks_first);
+    let wire_d = wire(setup.asks_first, setup.keeps_its_answer);
     let build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire_d.clone(), Wire(wire_d.clone(), setup.script))

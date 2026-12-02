@@ -41,20 +41,17 @@ fn failed(word: Name) -> Answer {
     Answer { output: encode(&SeatEnded { end: SeatEnd::Failed { word }, undone: Vec::new(), streams: Vec::new() }), ..Answer::default() }
 }
 
-/// What a nested call ended in, when it did not end done.
-enum NotDone {
-    Waits(Answer),
-    Ends(Name),
-}
-
-fn done_bytes(answer: InnerCall) -> Result<Vec<u8>, NotDone> {
+/// The bytes of a nested call that ended done, or the word a try ends `Failed` with. A HELD call ends the entry
+/// REFUSED: the core keeps a held inner act of an act that ends done and drops it, with its ask, when the act ends
+/// refused, so no yes is left to send a request no run waits for. The entry never waits: a try of work cannot
+/// (NAMES[agent-dispatch]).
+fn done_bytes(answer: InnerCall) -> Result<Result<Vec<u8>, Name>, Refusal> {
     match answer {
-        InnerCall::Done(bytes) => Ok(bytes),
-        // Page 13, line 7: the act waits on the held inner act and is handed its answer once.
-        InnerCall::Held(held) => Err(NotDone::Waits(Answer::waiting_on(held))),
+        InnerCall::Done(bytes) => Ok(Ok(bytes)),
+        InnerCall::Held(_) => Err(Refusal::new(words::CALL_HELD_FOR_AN_ASK, "a call of this try was held for an ask: the try ends and nothing is sent")),
         // The inner act ran before and its answer is not kept, or not handed over (two deep): nothing is sent again.
-        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => Err(NotDone::Ends(words::ANSWER_NOT_AT_HAND)),
-        InnerCall::Refused(refusal) => Err(NotDone::Ends(refusal.word)),
+        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => Ok(Err(words::ANSWER_NOT_AT_HAND)),
+        InnerCall::Refused(refusal) => Ok(Err(refusal.word)),
     }
 }
 
@@ -103,13 +100,14 @@ fn class_word(class: MessageClass) -> &'static str {
 
 /// How a failed answer ends, told apart by whether the request left (old `dispatcher/execution.rs:38, :64-73`: no
 /// text of the provider's is handed on, only the class's word). `None`: nothing left, no receipt word says the
-/// endpoint was reached.
+/// endpoint was reached: `Unsupported` and `InvalidRequest` are made before any send (by model-routing before its
+/// filler is called, by the filler while it builds the request).
 pub fn receipt_of_a_failure(class: FailureClass) -> Option<Name> {
     use FailureClass::*;
     match class {
-        NotSent | RouteRefused => None,
+        NotSent | RouteRefused | Unsupported | InvalidRequest => None,
         Timeout | CutAfterSend => Some(words::END_NOT_KNOWN),
-        RateLimited | QuotaSpent | ServerError | Auth | SeatSignedOut | Empty | InvalidRequest | ContextExceeded | ContentFiltered | Unsupported => Some(words::REFUSED_BY_ENDPOINT),
+        RateLimited | QuotaSpent | ServerError | Auth | SeatSignedOut | Empty | ContextExceeded | ContentFiltered => Some(words::REFUSED_BY_ENDPOINT),
     }
 }
 
@@ -138,10 +136,9 @@ impl SeatEndpoint {
             Some(child) => GetArgs { definition: child.definition, version: Some(child.version) },
             None => GetArgs { definition: run.agent, version: None },
         };
-        let seen: DefinitionSeen = match done_bytes(core.call_verb(&outside::AGENTDEF_GET, &frame(&asked))) {
+        let seen: DefinitionSeen = match done_bytes(core.call_verb(&outside::AGENTDEF_GET, &frame(&asked)))? {
             Ok(bytes) => decode(&bytes, "the answer of agentdef.get")?,
-            Err(NotDone::Waits(answer)) => return Ok(answer),
-            Err(NotDone::Ends(word)) => return Ok(failed(word)),
+            Err(word) => return Ok(failed(word)),
         };
         if seen.fields.seat.as_ref() != Some(&PACK) {
             return Ok(failed(words::NOT_THIS_SEAT));
@@ -156,10 +153,9 @@ impl SeatEndpoint {
         }
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
-        let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked))) {
+        let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked)))? {
             Ok(bytes) => bytes,
-            Err(NotDone::Waits(answer)) => return Ok(answer),
-            Err(NotDone::Ends(word)) => return Ok(failed(word)),
+            Err(word) => return Ok(failed(word)),
         };
         let answered: AttemptAnswered = decode(&bytes, "the answer of the attempt")?;
         if let SlotAnswer::Failed(failure) = &answered.answer {

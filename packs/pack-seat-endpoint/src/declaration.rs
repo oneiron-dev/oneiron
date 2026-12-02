@@ -27,7 +27,7 @@ pub fn declaration() -> Declaration {
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: vec![words::ANSWERED, words::REFUSED_BY_ENDPOINT, words::END_NOT_KNOWN],
-        error_words: vec![words::UNREADABLE, words::NOT_THIS_SEAT, words::AGENT_OFF, words::NO_ENDPOINT_NAMED, words::SLUG_NOT_BOUND, words::ANSWER_NOT_AT_HAND],
+        error_words: vec![words::UNREADABLE, words::NOT_THIS_SEAT, words::AGENT_OFF, words::NO_ENDPOINT_NAMED, words::SLUG_NOT_BOUND, words::ANSWER_NOT_AT_HAND, words::CALL_HELD_FOR_AN_ASK],
         role_presets: Vec::new(),
     };
     // The entries run inside `agent-dispatch`'s try; what they call is called under these powers. The brief names
