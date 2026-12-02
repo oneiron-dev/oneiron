@@ -3119,6 +3119,7 @@ dependencies = [
  "chrono",
  "core-gate",
  "core-grant",
+ "core-line",
  "core-pack",
  "core-pack-api",
  "core-secret",

@@ -1,0 +1,67 @@
+//! The sentences that need the REAL offerer of `gpu.rent` (pack-gpu-jobs, landed) in the vault, with a real order
+//! waiting on the Owner's cash line: install, call and tick only.
+
+use crate::stand_in::*;
+use core_line::{LineId, LineSpec, Unit, UnitClass};
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
+use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
+use pack_gpu_jobs::forms::{BoxOutcome, BoxQuote, BoxRow, Limits, NETWORK_NONE, OrderClass, OrderOutcome, PlaceArgs, RentArgs, Request, Wait, Wishes, WorkloadPin, WorkloadRef};
+use pack_gpu_jobs::{keys as gpu_keys, verbs as gpu_verbs};
+use pack_rented_machine_providers::gce::{PACK, words};
+use std::collections::BTreeMap;
+
+/// The Owner's cash line, a pinned workload and one order of it that may rent from the line; the account named
+/// for the line in `gpu.rent.accounts`. The order and the line.
+fn an_order_waiting(vault: &mut Vault) -> (Id, LineId) {
+    let payer = vault.owner_person();
+    let spec = LineSpec { payer: payer.0, unit: Unit::new(UnitClass::Cash, UNIT_OF_PAYER), place: home(), issuer: None };
+    let line: LineId = vault.owner(Name::new("line.open"), &spec, core_vault::log::log_place());
+    let request = Request { threads: 4, memory_mib: 8_000, disk_mib: 1_000, ..Request::default() };
+    let pin = WorkloadPin { spec: b"the workload's own text".to_vec(), scope_form: Name::new("rented.gce.test_scope_form"), args: Vec::new(), request, network: NETWORK_NONE, require: Vec::new(), outputs: vec!["model.bin".into()], retry_safe: true, resumable: false };
+    let WorkloadRef { workload } = vault.owner(gpu_verbs::WORKLOAD_PIN, &pin, home());
+    let args = PlaceArgs { workload, request: None, cutoff_ms: Some(600_000), limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: Some(line.0), after: None, output_to: None };
+    let order: OrderOutcome = vault.owner(gpu_verbs::ORDER_PLACE, &args, home());
+    let entry = format!("{PACK}/{}", Vault::account().to_hex());
+    let answer = vault.set(None, gpu_keys::RENT_ACCOUNTS, Value::Map(BTreeMap::from([(entry, Value::List(vec![Value::Text(line.0.to_hex())]))])));
+    vault.done_or_confirmed(answer, &Name::new("setting.set"));
+    (order.order, line)
+}
+
+/// Sentence 1 with a real order waiting: with the classes empty, the offerer's rent of a box for it is refused and
+/// no request leaves for the provider.
+#[test]
+fn with_the_classes_empty_and_a_real_order_waiting_no_request_leaves_for_the_provider() {
+    let mut vault = Vault::with_the_real_offerer();
+    vault.connect();
+    let (order, line) = an_order_waiting(&mut vault);
+    let rent = RentArgs { order, n: 1, provider: PACK, account: Vault::account(), class: String::new(), region: String::new() };
+    let frame = ActInput { payer: Some(line.0), amount: Some(1), args: postcard::to_allocvec(&rent).expect("plain data"), ..ActInput::default() };
+    let refusal = proofs_host::refused(vault.owner_frame(gpu_verbs::BOX_RENT, frame, home()));
+    assert_eq!(refusal.word, words::NO_SUCH_CLASS, "the offerer's rent is refused with this pack's word: {}", refusal.why);
+    vault.ticks(3);
+    assert_eq!(vault.compute_requests(), Vec::<String>::new(), "no request left for the provider");
+}
+
+/// The word on a create, told to the REAL offerer: the rent of a box for a real order reaches this pack's Up, which
+/// journals the create; the core holds the paid create without a hold (G103/MW-1) and tells it refused before it
+/// left, and the offerer hears `gpu.rent.up_told` and writes its box gone. No request left for the provider.
+#[test]
+fn the_real_offerer_hears_the_word_on_a_create_and_no_request_leaves_without_a_hold() {
+    let mut vault = Vault::with_the_real_offerer();
+    vault.connect();
+    vault.offer(true);
+    let (order, line) = an_order_waiting(&mut vault);
+    let rent = RentArgs { order, n: 1, provider: PACK, account: Vault::account(), class: String::new(), region: String::new() };
+    let quoted: BoxQuote = vault.owner(gpu_verbs::BOX_QUOTE, &rent, home());
+    let frame = ActInput { payer: Some(line.0), amount: Some(quoted.amount), args: postcard::to_allocvec(&rent).expect("plain data"), ..ActInput::default() };
+    let rented: BoxOutcome = proofs_host::decode(&proofs_host::done(vault.owner_frame(gpu_verbs::BOX_RENT, frame, home()), &gpu_verbs::BOX_RENT).0);
+    vault.ticks(3);
+    let boxes: Vec<BoxRow> = vault.stored_rows().iter().filter(|(key, _)| key.table == pack_gpu_jobs::kinds::BOX).filter_map(|(_, row)| row.read_in_form::<BoxRow>().ok()).collect();
+    vault.reopen();
+    assert_eq!(boxes.len(), 1, "one box row at the offerer: {boxes:?}");
+    assert_eq!((boxes[0].provider.clone(), boxes[0].up_told), (PACK, Some(false)), "the offerer heard this pack's word on the create of box {:?}", rented.box_id);
+    assert_eq!(vault.compute_requests().iter().filter(|r| r.starts_with("POST")).count(), 0, "no create left without a hold");
+}

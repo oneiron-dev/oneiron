@@ -274,16 +274,25 @@ impl DerefMut for Vault {
 impl Vault {
     /// Both packs installed by the Owner's `pack.install` and a tick each; nothing by hand.
     pub fn installed() -> Vault {
+        Vault::installed_beside(crate::calling_pack::declaration(), crate::calling_pack::body())
+    }
+
+    /// This pack and the REAL offerer of `gpu.rent` (pack-gpu-jobs, landed), each installed by `pack.install`.
+    pub fn with_the_real_offerer() -> Vault {
+        Vault::installed_beside(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
+    }
+
+    fn installed_beside(offerer: core_pack_api::Declaration, offerer_body: impl core_pack_api::CompiledBody + Send + Sync + 'static) -> Vault {
         let far = Arc::new(Mutex::new(Gce::default()));
         let (service, issuer) = (Service::start(routes(&far)), Service::start(issuer_routes(&far)));
         let build = Build::default()
             .with_pack(pack_rented_machine_providers::declaration(), pack_rented_machine_providers::body())
-            .with_pack(crate::calling_pack::declaration(), crate::calling_pack::body())
+            .with_pack(offerer.clone(), offerer_body)
             .reaching(HOST, &service)
             .reaching(ISSUER, &issuer);
         let mut vault = Vault { vault: proofs_host::Vault::open(build), service, issuer, far };
         vault.vault.install(&pack_rented_machine_providers::declaration());
-        vault.vault.install(&crate::calling_pack::declaration());
+        vault.vault.install(&offerer);
         vault
     }
 
