@@ -188,6 +188,8 @@ fn task(line: String, objective: String, repository: Id, at: &Standing, mut limi
         open_to_take: None,
         watch: false,
         origin: None,
+        written_from: Vec::new(),
+        caller_key: None,
     }
 }
 
