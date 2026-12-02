@@ -243,6 +243,15 @@ pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, of_its_k
     Some(Link { binding, rung: Rung::Settled, confidence: 1.0, state: LinkState::Settled, before, at, ..link.clone() })
 }
 
+/// Whether a link, by its own fields, could be one the lookup made THROUGH a provisional row that named an entity:
+/// not a person's answer, and made by the key or taken from an antecedent (the only rungs that bind through a row).
+/// A link this says no to is not the row's, and its turn need not be read; one it says yes to is read to find out.
+/// The link's moment is NOT asked: a row may have named the entity before the answer that is taken back (an earlier
+/// confirm whose first turn went), and a link made then must go back with it.
+pub fn could_be_through_the_row(link: &Link) -> bool {
+    link.state != LinkState::Settled && matches!(link.rung, Rung::ExactKey | Rung::Context)
+}
+
 /// The entities a person may choose for a link: those it names and those the link before its last answer named.
 pub fn candidates_of(link: &Link) -> Vec<EntityId> {
     let mut named = entities(&link.binding);

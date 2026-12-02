@@ -271,3 +271,12 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn only_a_link_the_key_or_an_antecedent_made_and_no_person_answered_could_be_through_a_provisional_row() {
+    let made = |rung, state| link(Binding::Known(entity(1)), rung, state);
+    assert!(rungs::could_be_through_the_row(&made(Rung::ExactKey, LinkState::Suggested)), "the key's link");
+    assert!(rungs::could_be_through_the_row(&made(Rung::Context, LinkState::Unsure)), "a link taken from an antecedent, marked unsure since");
+    assert!(!rungs::could_be_through_the_row(&made(Rung::ExactKey, LinkState::Settled)), "a person's answer is not the lookup's");
+    assert!(!rungs::could_be_through_the_row(&made(Rung::Role, LinkState::Suggested)), "another rung did not go through the row");
+}

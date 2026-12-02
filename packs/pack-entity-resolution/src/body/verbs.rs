@@ -17,6 +17,10 @@ use core_pack_api::{ActContext, Answer, CoreCalls};
 /// of the talk). By it the entity is chosen for another mention of that kind (a nickname, the name at another place).
 pub const KIND_FIELD: &str = "kind";
 
+/// The most turns one take-back of a confirm reads to find the links made through its row (each is one `tag.read`
+/// and the reads of the turn's messages).
+pub const TAKE_BACK_TURNS_CEILING: usize = 256;
+
 /// Whether an entity is of a mention's kind: an entity of that kind, or one put for a provisional row of that kind.
 fn of_kind(chosen: &Row, kind: &str) -> bool {
     chosen.kind.as_str() == kind || (chosen.kind == kinds::SOMEONE && chosen.read::<EntityBody>().is_some_and(|body| body.fields.get(KIND_FIELD).is_some_and(|its| its == kind)))
@@ -235,16 +239,24 @@ impl ResolveBody {
                 // under another label) is found through the row alone.
                 let by_its_own_label = core.memory().read_row(view, &entity_key(entity)).is_some_and(|found| found.kind.as_str() == provisional.kind && found.read::<EntityBody>().is_some_and(|body| same_name(&body.label, &provisional.name)));
                 let back_to = Binding::Provisional(provisional.id);
+                let mut turns_read = 0;
                 for (other_row, other) in links_where(view, &cx.place, |other| other.mention != link.mention && other.binding == link.binding) {
                     // A link the settle wrote goes back to what it was. A link the lookup made since through the row
                     // (its own mention gives this row's id; an observation not shown counts as this row's, so that
-                    // no send stays open) names the row again.
+                    // no send stays open) names the row again. The link's own fields are asked first: only one that
+                    // could be the row's has its turn read, and at most `TAKE_BACK_TURNS_CEILING` turns are read in
+                    // one act. Past that the link is left UNSURE with its binding: no sender acts on it unasked, it
+                    // is bound to no row it may not be of, and its observation heard again decides it.
                     let back = if other.before.as_ref().is_some_and(|before| before.binding == back_to) {
                         rungs::unsettled(&other, cx.at)
-                    } else if other.state != LinkState::Settled && !by_its_own_label && self.row_anew(cx, view, core, &other, other_row.place)?.is_none_or(|anew| anew.id == provisional.id) {
-                        Some(Link { binding: back_to.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other })
-                    } else {
+                    } else if by_its_own_label || !rungs::could_be_through_the_row(&other) {
                         None
+                    } else if turns_read == TAKE_BACK_TURNS_CEILING {
+                        Some(Link { state: LinkState::Unsure, at: cx.at, ..other })
+                    } else {
+                        turns_read += 1;
+                        let the_rows = self.row_anew(cx, view, core, &other, other_row.place)?.is_none_or(|anew| anew.id == provisional.id);
+                        the_rows.then(|| Link { binding: back_to.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other })
                     };
                     if let Some(back) = back {
                         batch = batch.and(self.put_link(cx, view, core, &back, other_row.place)?);
