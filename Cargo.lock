@@ -3052,6 +3052,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-people",
+ "core-project",
  "core-replica",
  "core-secret",
  "core-setting",
