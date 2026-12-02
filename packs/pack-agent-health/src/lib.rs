@@ -115,6 +115,8 @@ pub mod words {
     /// No card (or check) with that reference at the call's place, or none the caller is shown.
     pub const NO_SUCH_CARD: Name = Name::new("health.no_such_card");
     pub const NO_SUCH_CHECK: Name = Name::new("health.no_such_check");
+    /// Cards of one reference stand at several places inside the call's place: call at the card's own place.
+    pub const CARD_AT_SEVERAL_PLACES: Name = Name::new("health.card_at_several_places");
     /// The agent sealed this try already: a seal is written once.
     pub const ALREADY_SEALED: Name = Name::new("health.already_sealed");
     /// The caller did not end this try: the result of the try's task names another writer, or another try.
@@ -138,6 +140,7 @@ pub mod words {
         INPUT_TOO_LARGE,
         NO_SUCH_CARD,
         NO_SUCH_CHECK,
+        CARD_AT_SEVERAL_PLACES,
         ALREADY_SEALED,
         NOT_THE_DOER,
         TRY_NOT_ENDED,

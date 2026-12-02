@@ -5,7 +5,7 @@
 
 use crate::forms::{CardRef, CardSeen, CardState, Sign, Tone};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -135,8 +135,8 @@ pub fn settle(card: &mut CardRow, state: CardState, by: Id, at: Moment) {
     card.updated_at = at;
 }
 
-/// The card as a reader sees it.
-pub fn seen(card: &CardRow) -> CardSeen {
+/// The card as a reader sees it, at the place it sits at.
+pub fn seen(card: &CardRow, place: Place) -> CardSeen {
     CardSeen {
         card: card.card,
         tone: card.tone,
@@ -148,6 +148,7 @@ pub fn seen(card: &CardRow) -> CardSeen {
         told: card.told.clone(),
         opened_at: card.opened_at,
         updated_at: card.updated_at,
+        place,
     }
 }
 

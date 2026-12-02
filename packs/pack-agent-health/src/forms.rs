@@ -3,7 +3,7 @@
 //! never words.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 /// The declared names of the forms.
@@ -124,6 +124,9 @@ pub struct CardSeen {
     pub told: Vec<Id>,
     pub opened_at: Moment,
     pub updated_at: Moment,
+    /// The place the card sits at, the place of the seals it is made from (added at the end). A card is found by
+    /// `health.card.get`, `.settle` and `.ask` called at that place or any place it is inside.
+    pub place: Place,
 }
 
 /// What `health.cards` answers.

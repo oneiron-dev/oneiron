@@ -51,27 +51,41 @@ pub fn done_or_confirmed<A: serde::Serialize>(vault: &mut Vault, who: Option<&Le
 /// A try of the real pack `tasks` that `doer` (`None`: the Owner) holds: the Owner makes a task at home assigned to
 /// the doer and the doer accepts it. Answers the task and the try (`TaskSeen::attempt`).
 pub fn an_open_try(vault: &mut Vault, doer: Option<&LetIn>, line: &str) -> (Id, Id) {
+    an_open_try_at(vault, doer, line, home())
+}
+
+/// [`an_open_try`] at `place`.
+pub fn an_open_try_at(vault: &mut Vault, doer: Option<&LetIn>, line: &str, place: Place) -> (Id, Id) {
     let assignee: Id = match doer {
         Some(doer) => doer.person.into(),
         None => vault.owner_person().into(),
     };
     let create = CreateArgs { assignee: Some(assignee), ..CreateArgs::line(line) };
-    let task = vault.done_by::<_, Created>(None, tasks_verbs::CREATE, &create, home()).task;
-    done_or_confirmed(vault, doer, tasks_verbs::ACCEPT, &TaskRef { task }, home());
-    let seen: TaskSeen = vault.done_by(None, tasks_verbs::GET, &TaskRef { task }, home());
+    let task = vault.done_by::<_, Created>(None, tasks_verbs::CREATE, &create, place).task;
+    done_or_confirmed(vault, doer, tasks_verbs::ACCEPT, &TaskRef { task }, place);
+    let seen: TaskSeen = vault.done_by(None, tasks_verbs::GET, &TaskRef { task }, place);
     (task, seen.attempt.expect("the accept opens a try"))
 }
 
 /// The doer finishes its try: the result names the try and its writer.
 pub fn finish(vault: &mut Vault, doer: Option<&LetIn>, task: Id) {
+    finish_at(vault, doer, task, home());
+}
+
+pub fn finish_at(vault: &mut Vault, doer: Option<&LetIn>, task: Id, place: Place) {
     let finish = FinishArgs { task, attempt: None, result: "the chart is drawn".into(), behind: None, judged: None };
-    done_or_confirmed(vault, doer, tasks_verbs::FINISH, &finish, home());
+    done_or_confirmed(vault, doer, tasks_verbs::FINISH, &finish, place);
 }
 
 /// The seal's input for a try `doer` ended (`None`: the Owner), of three objectives as [`confession`] gives them.
 pub fn ended_try(vault: &mut Vault, doer: Option<&LetIn>, try_name: &str, doubt: bool) -> ConfessArgs {
-    let (task, try_id) = an_open_try(vault, doer, try_name);
-    finish(vault, doer, task);
+    ended_try_at(vault, doer, try_name, doubt, home())
+}
+
+/// [`ended_try`] at `place`.
+pub fn ended_try_at(vault: &mut Vault, doer: Option<&LetIn>, try_name: &str, doubt: bool, place: Place) -> ConfessArgs {
+    let (task, try_id) = an_open_try_at(vault, doer, try_name, place);
+    finish_at(vault, doer, task, place);
     ConfessArgs { try_id, task, ..confession(try_name, doubt) }
 }
 

@@ -95,11 +95,11 @@ impl HealthBody {
     fn cards(&self, cx: &ActContext, view: &dyn View, args: CardsArgs) -> Result<Answer, Refusal> {
         let ceiling = self.int(cx, &keys::CARDS_READ_LIMIT).clamp(1, i64::from(u32::MAX)) as usize;
         let limit = if args.limit == 0 { ceiling } else { (args.limit as usize).min(ceiling) };
-        let mut found: Vec<CardSeen> = card_rows(cx, view)
+        let mut found: Vec<CardSeen> = card_rows(cx, view, b"")
             .into_iter()
             .filter(|(_, c)| args.agent.is_none_or(|a| c.card.agent == a) && args.sign.is_none_or(|s| c.card.sign == s))
             .filter(|(_, c)| args.state.is_none_or(|s| c.state == s))
-            .map(|(_, c)| cards::seen(&c))
+            .map(|(row, c)| cards::seen(&c, row.place))
             .collect();
         let cut = found.len() > limit;
         found.truncate(limit);
@@ -107,8 +107,8 @@ impl HealthBody {
     }
 
     fn card_get(&self, cx: &ActContext, view: &dyn View, card: CardRef) -> Result<Answer, Refusal> {
-        let (_, row) = card_at(cx, view, &card)?;
-        answer(&cards::seen(&row), Batch::new())
+        let (row, stored) = card_at(cx, view, &card)?;
+        answer(&cards::seen(&stored, row.place), Batch::new())
     }
 
     fn card_settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SettleArgs) -> Result<Answer, Refusal> {
@@ -129,14 +129,14 @@ impl HealthBody {
 
     /// Wakes the drafter the key names with the card as the cause; the card is unchanged.
     fn card_ask(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, card: CardRef) -> Result<Answer, Refusal> {
-        card_at(cx, view, &card)?;
+        let (row, _) = card_at(cx, view, &card)?;
         let drafter = match cx.settings.get(&keys::CARD_DRAFTER) {
             Some(Value::Name(n)) => n.clone(),
             _ => crate::declaration::COACH,
         };
         // NAMES[agent-dispatch]: the wake's input as the brief of agent-dispatch gives it (the agent, the cause by kind
         // and key, no text); its published form replaces this when it lands.
-        let wake = WakeArgs { agent: drafter, cause_kind: kinds::CARD, cause_key: card_key(&card, cx.place).key };
+        let wake = WakeArgs { agent: drafter, cause_kind: kinds::CARD, cause_key: card_key(&card, row.place).key };
         let input = ActInput { place: Some(cx.place.clone()), args: encode(&wake), ..ActInput::default() }.encode();
         match core.call_verb(&others::DISPATCH_WAKE, &input) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&CardAsked { card, woken: true }, Batch::new()),
@@ -186,12 +186,10 @@ impl CompiledBody for HealthBody {
 }
 
 /// The key of a card: `<agent>/card/<sign>/<place>/<task>`, under the agent so that it goes with the agent's erase,
-/// and at the place its seals sit (one card never merges seals of two places). A card is read at its own place.
+/// and at the place its seals sit (one card never merges seals of two places). A card is read from its own place or
+/// any place that place is inside.
 pub fn card_key(card: &CardRef, place: Place) -> RowKey {
-    let mut key = card.agent.to_stored().to_vec();
-    key.extend_from_slice(b"/card/");
-    key.push(card.sign as u8);
-    key.push(b'/');
+    let mut key = cards_of(card);
     key.extend_from_slice(&Id::of(CARD_PLACE, &[&encode(&place)]).to_stored());
     key.push(b'/');
     if let Some(task) = card.task {
@@ -202,9 +200,19 @@ pub fn card_key(card: &CardRef, place: Place) -> RowKey {
 
 const CARD_PLACE: Purpose = Purpose::new("health.card_place");
 
-/// Every card inside the call's place, as the view gives them, but those about the caller.
-fn card_rows(cx: &ActContext, view: &dyn View) -> Vec<(Row, CardRow)> {
-    view.scan(&kinds::TABLE_CARD, b"")
+/// The start of the keys of an agent's cards of one sign, at every place: `<agent>/card/<sign>/`.
+fn cards_of(card: &CardRef) -> Vec<u8> {
+    let mut key = card.agent.to_stored().to_vec();
+    key.extend_from_slice(b"/card/");
+    key.push(card.sign as u8);
+    key.push(b'/');
+    key
+}
+
+/// Every card inside the call's place whose key starts with `prefix`, as the view gives them, but those about the
+/// caller.
+fn card_rows(cx: &ActContext, view: &dyn View, prefix: &[u8]) -> Vec<(Row, CardRow)> {
+    view.scan(&kinds::TABLE_CARD, prefix)
         .into_iter()
         .filter(|(_, row)| row.kind == kinds::CARD && in_reach(cx, row))
         .filter_map(|(_, row)| Some((row.clone(), row.read_in_form::<CardRow>().ok()?)))
@@ -231,14 +239,16 @@ pub(crate) fn in_reach(cx: &ActContext, row: &Row) -> bool {
     cx.is_own_act_of(&crate::PACK) || row.place.is_inside(&cx.place)
 }
 
-/// The card at the call's place; one about the caller answers as one that is not there.
+/// The card of that reference at the call's place or at any place inside it (the guide, part 3); one about the
+/// caller, or out of the call's reach, answers as one that is not there. Cards of one reference at SEVERAL places
+/// inside the call's place are not picked between: the caller calls at the card's own place (`CardSeen::place`).
 fn card_at(cx: &ActContext, view: &dyn View, card: &CardRef) -> Result<(Row, CardRow), Refusal> {
-    let row = view.get(&card_key(card, cx.place)).filter(|row| row.kind == kinds::CARD && row.place.is_inside(&cx.place)).ok_or_else(no_such_card)?;
-    let stored = row.read_in_form::<CardRow>().map_err(|_| no_such_card())?;
-    if about_the_caller(cx, &stored) {
-        return Err(no_such_card());
+    let mut found = card_rows(cx, view, &cards_of(card)).into_iter().filter(|(_, stored)| stored.card == *card);
+    let first = found.next().ok_or_else(no_such_card)?;
+    if found.next().is_some() {
+        return Err(Refusal::new(words::CARD_AT_SEVERAL_PLACES, "this card stands at several places inside the call's place: call at its own place"));
     }
-    Ok((row, stored))
+    Ok(first)
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {

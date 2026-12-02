@@ -401,3 +401,29 @@ fn an_agents_completion_is_refused_with_the_doers_word_until_a_runs_lineage_can_
     assert_eq!(ends, vec![Some(words::CHECKER_IS_THE_DOER)], "{refusals:?}");
     assert!(rows_of_checks(&mut vault)[0].completions.is_empty());
 }
+
+/// A card is found from any place its own place is inside: the Owner who lists cards at the home place reads the
+/// card of a project inside it, with that project on it, and gets and settles it from home; a reader whose reach is
+/// another place gets "not there" for it.
+#[test]
+fn a_card_at_a_narrower_place_is_read_and_settled_from_a_wider_place_and_is_not_there_for_another_place() {
+    let mut vault = with_health();
+    let project = vault.start_project("charts", home().world);
+    let doer = vault.let_in("Doer", Some(project));
+    vault.never_ask_for_reversible_work();
+    let args = ended_try_at(&mut vault, Some(&doer), "one", true, project);
+    let sealed: Sealed = decode(&done(vault.call_as(&doer.key, verbs::SEAL_CONFESS, &args, project), &verbs::SEAL_CONFESS).0);
+    a_hidden_flaw_found(&mut vault, sealed.seal);
+    review_at_the_next_firing(&mut vault);
+    let [listed] = cards_at_home(&mut vault).try_into().expect("one card");
+    assert_eq!(listed.place, project, "the card says its place");
+    let got: CardSeen = vault.owner(verbs::CARD_GET, &listed.card, home());
+    assert_eq!(got, listed);
+    let settle = SettleArgs { card: listed.card, outcome: Outcome::Confirmed };
+    let settled: Settled = owner_write(&mut vault, verbs::CARD_SETTLE, &settle, home());
+    assert_eq!(settled.state, CardState::Confirmed);
+    assert_eq!(cards_at_home(&mut vault)[0].state, CardState::Confirmed, "the card at its own place was settled");
+    let other = vault.let_in("Elsewhere", Some(elsewhere()));
+    vault.give(core_pack_api::decls::grant::Holder::person(other.person), Some(roles::ADMIN), &[], core_grant::Reach::At(elsewhere()));
+    assert_eq!(refused(vault.call_as(&other.key, verbs::CARD_GET, &listed.card, elsewhere())).word, words::NO_SUCH_CARD);
+}
