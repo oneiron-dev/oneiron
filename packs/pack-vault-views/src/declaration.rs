@@ -96,11 +96,10 @@ fn int_key(key: Name, default: i64) -> KeyDecl {
     KeyDecl::new(key, Value::Int(default), Value::Int(default), CompareRule::NotComparable).at(&[PlaceKind::Vault])
 }
 
-/// Every member and guest reads their own views and marks their own. `views.agent_inbox` is in no preset: it
-/// answers ANOTHER reader's marks, so the Owner holds it, and whoever a Grant of his names (an agent, for its own
-/// inbox). `views.activity.add` is in no preset either (a pack's or an agent's Grant asks for it).
+/// Every member and guest reads their own views, their own inbox, and marks their own (the body answers another
+/// reader's inbox to the Owner alone). `views.activity.add` is in no preset (a pack's or an agent's Grant asks for it).
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
-    let powers = [verbs::NEEDS_YOU, verbs::ACTIVITY, verbs::MARK];
+    let powers = [verbs::NEEDS_YOU, verbs::ACTIVITY, verbs::AGENT_INBOX, verbs::MARK];
     vec![RolePreset { role: MEMBER, powers: powers.to_vec() }, RolePreset { role: GUEST, powers: powers.to_vec() }]
 }
