@@ -4,8 +4,8 @@
 
 | what | figure |
 |---|---|
-| lines of Rust, tests apart | 4,028 (the 14 modules ported before this run: 2,378; this run: 1,650) |
-| lines of tests | 2,064 (1,536 beside the code, 528 under `tests/voice/`) |
+| lines of Rust, tests apart | 4,131 (the 14 modules ported before this run: 2,378; this run: 1,753) |
+| lines of tests | 1,961 (1,433 beside the code, 528 under `tests/voice/`) |
 | `cargo check -p pack-voice` after a one-line edit | 0.95 s, 0.98 s, 1.28 s |
 | `cargo test -p pack-voice` after a one-line edit, build and run | 4.2 s, 4.5 s, 4.8 s (87 tests: 79 beside the code in 0.6 s, 8 doors in 0.7 s) |
 | old lines the pack stands for | 21,190 (3,328 of them tests read as cases, 6,956 dropped) |
@@ -154,7 +154,7 @@ words are in no stored row (proved by a scan in the test of the whole path).
 | recall on unfinished speech | `voice_cascade/retrieval.rs` (278), `preparation.rs` (216), `voice_host/extraction.rs` (223) | `early_recall.rs` 276, `extraction_answer.rs` 113 |
 | speech in and out | `voice_host/media_bridge.rs` (968), `voice_cascade/media/` (1,362) | `pcm.rs` 232, `live_words.rs` 132, `render_buffer.rs` 182, `speech_answer.rs` 132, `body/say.rs` 84 |
 | a long text as several calls (COPY) | `voice_cascade/speakable.rs` (51) | `speakable.rs` 53 |
-| the declaration and the forms | `voice_host/mod.rs` (560), `voice_cascade/protocol.rs` (297) | `lib.rs` 35, `declaration.rs` 104, `forms.rs` 153, `settings.rs` 82 |
+| the declaration and the forms | `voice_host/mod.rs` (560), `voice_cascade/protocol.rs` (297) | `lib.rs` 138, `declaration.rs` 104, `forms.rs` 153, `settings.rs` 82 |
 | the live act | `voice_host/connection.rs` (878), `wire.rs` (215), `public_loop.rs` (448) | `body/mod.rs` 147, `body/session.rs` 498 |
 | the forms of the packs called | none (each was a call inside one process) | `called.rs` 478 |
 
