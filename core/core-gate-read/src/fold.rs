@@ -768,7 +768,7 @@ fn signer_stood(f: &Folded, act: &SignedAct) -> bool {
     let (parents, ancestry) = (&act.body.parents, &f.values.ancestry);
     let id = act.id();
     f.vault.root().is_some_and(|r| r.key == *key && (r.since == id || ancestry.is_ancestor(&r.since, &id)))
-        || (f.people.stood_for(key, &id, parents, ancestry) && !f.values.ends.of_key(&f.people, key).any(|end| ancestry.reaches(&end, &id)))
+        || (f.people.stood_for(key, &id, parents, ancestry) && !f.values.ends.of_key(&f.people, key).any(|end| ancestry.reaches(&end, &id) && !f.people.end_lifted(key, &end, parents, ancestry)))
         || f.machine.machine_of_key(key).is_some_and(|m| f.machine.stood_for(&m, &id, parents, ancestry))
 }
 
