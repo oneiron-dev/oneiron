@@ -8,7 +8,7 @@ use crate::{declaration, keys, kinds, values, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN};
+use core_pack_api::decls::grant::powers::DELETE_OWN;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::form;
 use core_pack_api::rows::memory::{MemoryCalls, NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
@@ -143,8 +143,8 @@ fn ids_prefix(place: &Place, key: &ReapiDigest) -> [u8; 33] {
 }
 
 /// The key of the row that lists one result under `key` at `place`: the prefix, then the result's id as a part.
-/// The row holds nothing else: no content, and no body that could fail to read.
-// NEED[BCACHE-N6]: a read of one kind's records by a field's exact value; until then one small row for a result.
+/// The row holds nothing else: no content, and no body that could fail to read. Each key is one record's alone,
+/// never written again: a store after an erase lists its NEW record at a new key, outside the key the erase shut.
 fn ids_row(place: &Place, key: &ReapiDigest, result: &Id) -> RowKey {
     RowKey::new(kinds::RESULT_IDS, [&ids_prefix(place, key)[..], b"/", hex::encode(&result.to_stored()).as_bytes()].concat())
 }
@@ -267,10 +267,12 @@ impl BuildCacheBody {
         for hash in row.outputs.iter().map(|o| o.blob).chain(row.log.map(|(h, _)| h)) {
             batch = batch.use_blob(at.clone(), hash);
         }
-        // The result's row of ids, by Memory's move for a plain table's row: its key is this record's alone, so
-        // two stores of one key at once, on one machine or on two, each add a row and neither loses the other's.
+        // The result's row of ids, written from the record this batch puts: its readers are the record's (and those
+        // of the commits the record was written from), and a delete or an erase of the record takes it in the same
+        // commit. Its key is this record's alone, so two stores of one key at once, on one machine or on two, each
+        // add a row and neither loses the other's.
         let listing = Draft::new(ids_row(&cx.place, &key, &result), kinds::RESULT_IDS, cx.place, Vec::new());
-        let listing = core.memory().put_table_row(view, self.kind(&kinds::RESULT_IDS), &writer(cx, core), listing, &[])?;
+        let listing = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RESULT_IDS), &writer(cx, core), listing, &[at], &batch)?;
         answer(&StoreOutput { key, result, outputs: count, written: true }, batch.and(listing), words::STORED)
     }
 
@@ -329,25 +331,29 @@ fn lookup(cx: &ActContext, view: &dyn View, args: LookupArgs, core: &dyn CoreCal
     answer(&LookupOutput::Hit(seen), Batch::new(), words::HIT)
 }
 
-/// Takes one result away by the core's own delete, an act inside this one, judged for the caller: the caller's own
-/// result (the record's stamp) by `memory.delete_own`, another's by `memory.delete`, which this pack does not ask
-/// for itself (the Owner gives it, or deletes the record by its id with the core's verb). The record goes with its
-/// lineage and its large bytes, and its row of ids with it. A result that is not listed under the key at the act's
-/// place, or is out of the act's reach (a commit of its inputs the act is not shown: the view does not give it), is
-/// answered as one that is not there. A record that does not read is taken all the same: this is how a corrupt one
-/// is cleared.
+/// Takes the caller's OWN result away in ONE inner act, the core's `memory.delete_own` judged for the caller: the
+/// record goes with its lineage, its large bytes and its row of ids (written from it) in that act's one commit, and
+/// this act's own batch is empty. Another storer's result is refused by that delete, `gate.not_own_row`; the Owner
+/// deletes it with the core's `memory.delete`, which takes its row of ids too. A record shown at the act's place that
+/// is not listed under the key asked is answered as one that is not there. A record that is not shown (gone, or out
+/// of the act's reach) is asked of the delete all the same: the act run again after its delete was applied (a hold
+/// confirmed) is handed that delete's answer and answers `removed` as it did; any other is refused there as no row.
+/// A record that does not read as a result is taken all the same: this is how a corrupt one is cleared.
 fn remove(cx: &ActContext, view: &dyn View, args: RemoveArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let at = record_key(RecordId(args.result));
     let no_such = || Refusal::new(words::NO_SUCH_RESULT, "no such result under this key at this place");
-    if !listed(view, &cx.place, &args.key).contains(&args.result) {
+    if core.memory().read_row(view, &at).is_some() && !listed(view, &cx.place, &args.key).contains(&args.result) {
         return Err(no_such());
     }
-    let (_, row) = records_of(core.memory(), view, &cx.place, &[args.result]).pop().ok_or_else(no_such)?;
-    let verb = if row.stamp.who == cx.actor.id { DELETE_OWN } else { DELETE };
-    let input = ActInput { place: Some(row.place), args: postcard::to_allocvec(&at).expect("a row's key encodes"), ..ActInput::default() }.encode();
-    match core.call_verb(&verb, &input) {
-        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&RemoveOutput { removed: 1 }, Batch::new().delete(ids_row(&cx.place, &args.key, &args.result)), words::REMOVED),
+    let input = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&at).expect("a row's key encodes"), ..ActInput::default() }.encode();
+    match core.call_verb(&DELETE_OWN, &input) {
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&RemoveOutput { removed: 1 }, Batch::new(), words::REMOVED),
         InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+        InnerCall::Refused(refusal) if [NO_SUCH_ROW, NOT_SHOWN].contains(&refusal.word) => Err(no_such()),
         InnerCall::Refused(refusal) => Err(refusal),
     }
 }
+
+/// The words of the core's delete for a row that is not there, or not shown to the act.
+const NO_SUCH_ROW: Name = Name::new("memory.no_such_row");
+const NOT_SHOWN: Name = Name::new("memory.not_shown");

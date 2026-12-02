@@ -2464,6 +2464,7 @@ name = "pack-build-cache"
 version = "0.0.1"
 dependencies = [
  "core-gate",
+ "core-grant",
  "core-pack-api",
  "postcard",
  "proofs-host",

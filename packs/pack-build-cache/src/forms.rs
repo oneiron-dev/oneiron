@@ -164,7 +164,7 @@ pub enum LookupOutput {
     Hit(ResultSeen),
     Missed,
     /// Two results under this key whose outputs differ: neither is used again by another caller. `results` are
-    /// the ids of the results the caller is shown under the key: what `buildcache.remove` needs to clear it.
+    /// the ids of the results the caller is shown under the key: each storer clears its own with `buildcache.remove`.
     Differs { results: Vec<Id> },
 }
 

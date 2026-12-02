@@ -44,7 +44,7 @@ pub mod verbs {
     pub const LOOKUP: Name = Name::new("buildcache.lookup");
     /// Write: keep what one run of a step made.
     pub const STORE: Name = Name::new("buildcache.store");
-    /// Write: take one result away (its undo is to run the step again and store it).
+    /// Write: take one of the caller's own results away, one-way (a store after it makes a new result).
     pub const REMOVE: Name = Name::new("buildcache.remove");
 }
 

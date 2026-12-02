@@ -3,7 +3,8 @@
 //! written through a verb; nothing is given by hand but the install (the core's verb and one tick).
 
 use core_gate::CallAnswer;
-use core_gate::types::Receipt;
+use core_gate::types::{Receipt, ReceiptEnd};
+use core_grant::{Holder, Reach};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -235,7 +236,7 @@ fn close_reopen_and_tick_the_result_still_hits_nothing_is_recovered_and_no_row_o
 }
 
 /// Sentence 7, first half (CHOICE[BCACHE-4]): both kept, the key differs for its storer and for another caller, and
-/// the ids `Differs` gives are what `buildcache.remove` needs to clear the key.
+/// the ids `Differs` gives are what each storer's `buildcache.remove` takes to clear its own result from the key.
 #[test]
 fn two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller() {
     let mut vault = installed();
@@ -292,23 +293,22 @@ fn with_reuse_at_any_another_caller_gets_a_hit_and_under_the_default_a_miss() {
 }
 
 /// Sentence 8: every row is derived; after `buildcache.remove`, running the step again makes the same result: the
-/// same paths and hashes under the same key, stored by the SAME run again and by a NEW run. The remove is the
-/// caller's own delete (`memory.delete_own`, the one power the pack asks for itself), and the key's row of ids
-/// lists what stands.
+/// same paths, hashes and bytes under the same key, stored by the SAME run again and by a NEW run. That is the proof
+/// that the remove reaches no data with no copy: its road, the core's `memory.delete_own` (the one power the pack
+/// asks for itself), DECLARES `Loss::DataWithNoCopy`, and the pack's own empty list of losses proves nothing beside
+/// it; what that delete takes here is made again by the step. The key's row of ids lists what stands.
 #[test]
 fn every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result() {
     let d = declaration();
-    // Data with no copy, money leaving and the owner locked out are not reached: no verb declares a loss, a guarded
-    // effect or money.
-    assert!(d.verbs.iter().all(|v| v.losses.is_empty() && v.money.is_none()));
+    // Money leaving and the owner locked out are not reached: no verb declares money or a guarded effect.
+    assert!(d.verbs.iter().all(|v| v.money.is_none()));
     assert!(d.effects.iter().all(|e| !e.guarded));
     let mut vault = installed();
     let first: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
     let before = hit(lookup(&mut vault, first.key, "tree-1"));
     let removed: RemoveOutput = owner(&mut vault, verbs::REMOVE, &RemoveArgs { key: first.key, result: first.result }, project());
     assert_eq!(removed.removed, 1);
-    // The record is gone with its large bytes (the output and the log), by the core's own delete, and its row of
-    // ids with it.
+    // The record is gone with its large bytes (the output and the log) and its row of ids, by the core's own delete.
     assert_eq!(result_rows(&mut vault), 0);
     assert_eq!(ids_listed(&mut vault), Vec::new());
     vault.close();
@@ -437,14 +437,16 @@ fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
         let left = vault.tables_holding(distinctive);
         assert!(left.is_empty(), "{} stays in {left:?}", String::from_utf8_lossy(distinctive));
     }
-    // The erased record's id is all that stays of the result; with the body on again it is a miss, and a store lands.
-    assert_eq!(ids_listed(&mut vault), vec![stored.result]);
+    // No row of the pack stays; with the body on again it is a miss, and a store lands.
+    assert!(vault.stored_rows().iter().all(|(at, row)| !at.table.as_str().starts_with("buildcache") && row.kind != kinds::RESULT_IDS));
+    assert_eq!(ids_listed(&mut vault), Vec::new());
     vault.build = Build::default().with_pack(declaration(), body());
     vault.reopen();
     assert_eq!(lookup(&mut vault, stored.key, "tree-1"), LookupOutput::Missed);
     let again: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
     assert!(again.written);
     assert_eq!(hit(lookup(&mut vault, stored.key, "tree-1")).result, again.result);
+    assert_eq!(ids_listed(&mut vault), vec![again.result]);
 }
 
 /// An input named as a commit must be a `code.commit` row the act is shown: a row of another kind is refused.
@@ -494,4 +496,42 @@ fn two_runs_of_one_key_with_equal_outputs_do_not_differ_and_a_repeat_of_one_run_
     let repeat: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-2", "tree-2", true), project());
     assert_eq!((repeat.result, repeat.written), (second.result, false));
     assert_eq!(result_rows(&mut vault), 2);
+}
+
+/// The second storer's call, held for the Owner's confirm (a member's store and remove are asked about), confirmed:
+/// the receipts of the ticks that took it on and what they refused.
+fn confirmed_as(vault: &mut Vault, who: &LetIn, verb: Name, args: &impl Serialize) -> (Vec<Receipt>, Vec<core_pack_api::base::register::Refusal>) {
+    let CallAnswer::Held { receipt, .. } = vault.call(Some(who.key), verb.clone(), frame(args, project()), project()) else { panic!("a member's {verb} is held for the Owner's confirm") };
+    assert_eq!(receipt.verb, verb);
+    vault.confirm_every_open_ask()
+}
+
+/// `buildcache.remove` removes the caller's OWN result alone, in ONE act: a second storer (given store and remove by
+/// the Owner, through the core's verb) is refused the remove of the Owner's result, `gate.not_own_row`, and takes
+/// nothing; the remove of its own result is the one inner `memory.delete_own`, whose one commit takes the record AND
+/// its row of ids, while the remove's own act writes no row; a remove asked again finds nothing.
+#[test]
+fn a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers() {
+    let mut vault = installed();
+    let owners: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
+    let storer = vault.let_in("a second storer", Some(project()));
+    vault.give(Holder::person(storer.person), None, &[verbs::STORE, verbs::REMOVE], Reach::At(project()));
+    let (_, none) = confirmed_as(&mut vault, &storer, verbs::STORE, &store_args(step(b"int main;"), b"other bytes", "run-2", "tree-2", true));
+    assert!(none.is_empty(), "{none:?}");
+    let theirs = ids_listed(&mut vault).into_iter().find(|r| *r != owners.result).expect("the second storer's result is listed");
+    let (_, refusals) = confirmed_as(&mut vault, &storer, verbs::REMOVE, &RemoveArgs { key: owners.key, result: owners.result });
+    assert_eq!(refusals.iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), vec!["gate.not_own_row"], "only the storer removes its result");
+    assert_eq!(ids_listed(&mut vault).len(), 2);
+    let (receipts, refusals) = confirmed_as(&mut vault, &storer, verbs::REMOVE, &RemoveArgs { key: owners.key, result: theirs });
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let removed = receipts.iter().find(|r| r.verb == verbs::REMOVE && r.end == ReceiptEnd::Applied).expect("the remove is applied");
+    assert_eq!(removed.word, Some(words::REMOVED));
+    assert!(removed.changed.iter().all(|k| !k.table.as_str().starts_with("buildcache") && !k.table.as_str().starts_with("memory.")), "the remove's own act writes no row: {:?}", removed.changed);
+    // The remove's own act wrote no row of the pack's and no record: so the row of ids that is gone went in the one
+    // batch of the inner delete, with the record (`KindDecl::erased_with` names the kind of the rows of ids).
+    assert_eq!((ids_listed(&mut vault), result_rows(&mut vault)), (vec![owners.result], 1));
+    // Asked again, the remove finds nothing and takes nothing.
+    let (_, refusals) = confirmed_as(&mut vault, &storer, verbs::REMOVE, &RemoveArgs { key: owners.key, result: theirs });
+    assert_eq!(refusals.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![words::NO_SUCH_RESULT]);
+    assert_eq!(hit(lookup(&mut vault, owners.key, "tree-1")).result, owners.result);
 }

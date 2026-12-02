@@ -7,7 +7,7 @@ use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::decls::grant::powers::DELETE_OWN;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -22,13 +22,14 @@ pub fn declaration() -> Declaration {
     // Memory's, written from the commits that name its inputs. The view narrows it as every record, and an erase of
     // one of those commits or of the record itself takes it with its lineage and its large bytes, with no body of this
     // pack present. Indexed: none (brief section 2): it is read by its key's field, not found by its words.
+    // Its row of ids goes with it: a delete and an erase of the record take the row written from it (need G85).
     let mut result = KindDecl::new(kinds::RESULT, TABLE_RECORD, Shape::Record);
-    result.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    result.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK, kinds::RESULT_IDS];
     // The ids of the results under one key at one place, one small row for a result (its key alone: the content
-    // is the record's), read by whoever reads the place; each record listed is then narrowed by Memory as every record.
-    let ids = KindDecl::new(kinds::RESULT_IDS, kinds::RESULT_IDS, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
+    // is the record's), written from that record in the record's own batch: its readers are the record's.
+    let ids = KindDecl::new(kinds::RESULT_IDS, kinds::RESULT_IDS, Shape::Table);
     d.kinds = vec![result, ids];
-    // `buildcache.remove` takes a caller's OWN result out by the core's `memory.delete_own`, an act inside the
+    // `buildcache.remove` takes the caller's OWN result out by the core's `memory.delete_own`, an act inside the
     // caller's: every holder on the way needs that power, so the pack asks for it, and for no wider delete.
     d.grant_asked = GrantAsked { powers: [DELETE_OWN].into_iter().collect() };
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
@@ -56,9 +57,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_input(VerbDecl::read(verbs::KEY, form::STEP, form::KEY_OUTPUT)),
         at_input(VerbDecl::read(verbs::LOOKUP, form::LOOKUP_ARGS, form::LOOKUP_OUTPUT)),
         at_input(VerbDecl::write(verbs::STORE, form::STORE_ARGS, form::STORE_OUTPUT, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::REMOVE }, &fx)),
-        // A remove IS the core's delete of a record (`memory.delete_own`, `memory.delete`): the same class, and
-        // one-way as that delete is: no verb brings the removed record back (a store after it makes a NEW record).
-        // It declares no loss: a result is derived, and running the step again makes the same one.
+        // A remove IS the core's delete of one's own record (`memory.delete_own`): the same class, and one-way as
+        // that delete is: no verb brings the removed record back (a store after it makes a NEW record). It removes
+        // the caller's OWN result alone; another storer's is refused with the core's `gate.not_own_row`. The
+        // delete it rides on declares `Loss::DataWithNoCopy`; this verb declares none, because what it takes is
+        // derived: running the step again makes the same result (sentence 8's test proves that, not this list).
         at_input(VerbDecl::write(verbs::REMOVE, form::REMOVE_ARGS, form::REMOVE_OUTPUT, DELETE_ITEMS, Undo::OneWay, &fx)),
     ]
 }
