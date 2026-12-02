@@ -51,6 +51,11 @@ fn a_person_binds_an_account_they_have_select_gives_it_by_a_rule_row_a_pin_write
     assert_eq!(gone.word, words::NONE_FITS, "{gone:?}");
 }
 
+/// A row that stands for a thread, written by the Owner at home (where a local of the same name shadows `thread`).
+fn harness_thread(vault: &mut proofs_host::Vault, words: &str) -> RowKey {
+    thread(vault, None, words)
+}
+
 /// The rule rows as the Owner sets them: the row for a work deal names the agent's own address.
 fn work_deals_go_to_the_agents_address() -> Value {
     let row = [("id", "builtin.work_deal"), ("relationship", "work_deal"), ("face", "agent_named_address")];
@@ -489,6 +494,14 @@ fn a_new_address_for_the_same_agent_is_a_separate_address_old_threads_keep_the_o
     vault.tick_after(60_000);
     vault.tick_after(1_000);
     assert_eq!(provider_count(&mut vault, "provisions"), 2, "one make each");
+    // A rule row that names ONE address names it by its text, in any spelling: of the agent's two live addresses
+    // of one face, the named one speaks on a new thread (its id is not made from its text: the row is found).
+    let named = [("id", "builtin.work_deal"), ("relationship", "work_deal"), ("face", "agent_named_address"), ("platform", "email"), ("address", "Scout-2@Example.NET")];
+    let rule = Value::List(vec![Value::Map(named.into_iter().map(|(name, word)| (name.to_owned(), Value::Text(word.to_owned()))).collect::<BTreeMap<_, _>>())]);
+    done(vault.set(None, keys::SELECT_RULES, rule), &setting_verbs::SET);
+    let deal = harness_thread(&mut vault, "a deal");
+    let by_the_named_row: Selected = call(&mut vault, Some(&scout), verbs::SELECT, &select(&deal, Some(Relationship::WorkDeal)));
+    assert_eq!((by_the_named_row.identity, by_the_named_row.address.as_str()), (new.identity, "scout-2@example.net"));
     let on_the_old: Selected = call(&mut vault, Some(&scout), verbs::SELECT, &select(&thread, Some(Relationship::SchedulingLogistics)));
     assert_eq!((on_the_old.identity, on_the_old.pinned), (old.identity, true), "the old thread keeps the old address");
     let released: Changed = call(&mut vault, None, verbs::RELEASE, &AddressRef { identity: old.identity });

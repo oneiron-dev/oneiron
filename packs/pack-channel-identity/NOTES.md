@@ -97,6 +97,9 @@ elsewhere, and a second member of the same place); an erase with the body switch
 - THE REAL FILLER: `real_filler.rs` asks the mailbox provider's pack once through the base host: a request that
   names the domain alone reserves `mail-` and 32 hex digits of the id at that domain, byte for byte the filler's
   own derivation, and the filler refuses a named address. The make is not reached there (the filler's need G19).
+- A RULE ROW THAT NAMES ONE ADDRESS names it by its text; `identity.select` finds the caller's address that holds
+  that text (a live one first), since an address of the vault's own has no id made from its text. Door: the
+  named row in the new-address test (seen red once with the old resolution: `identity.none_fits`).
 - Smaller: a select with no passport and no relationship named answers `identity.none_fits` (no "one live face");
   an answer of the port is read in its exact form; the job's verb is refused a call by hand; an address that is
   not made yet is routed nothing; the hex of a thread's key is the core's.
@@ -150,6 +153,9 @@ binding is an agent's, by the shown row of the person or the act's proved writer
   asks its provider once; after they meet both rows stand. NOT PASSED with CHID-N7.
 - An agent's `identity.request` is asked three times today for one make (CHID-N6). An agent that calls
   `identity.reserve` and then `identity.make` itself is asked twice.
+- Two acts of `identity.make` for one reserved row in one moment each ask `provision` under the row's one make
+  key before either writes that it was asked (the second act's batch is then refused by the Store): the port's
+  rule "provision once under a key" is what keeps that to one make, as before this run.
 - A reserved row whose make a provider REFUSED outright (the real filler's "name not derived", a filler switched
   off) stays reserved until someone withdraws it (`identity.withdraw`): nothing withdraws it by itself.
 - Hearing the deliveries of `channels` and `mail` (sentence 6), and the signals of a bound account: above.

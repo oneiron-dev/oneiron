@@ -1,6 +1,7 @@
 //! Which address speaks on a thread, the thread's passport, and the reads.
 
 use super::{Run, address_id, done, normal, passport_key, refuse, secs};
+use crate::address_form::AddressKey;
 use crate::address_life::Inbound;
 use crate::assignment::{KeyHolder, route_inbound};
 use crate::forms::{AddressRow, AddressSeen, PassportRow, PassportSeen, PinArgs, PinState, Pinned, ReadAnswer, ReadArgs, SelectArgs, Selected, SignalSeen, StateSeen};
@@ -69,8 +70,16 @@ impl Run<'_> {
         let chosen = match (&pin, args.relationship) {
             (Some(pin), _) => select_address::<Id>(&[], crate::selection::Relationship::WorkDeal, &[], &candidates, Some(pin)).map_err(selection_refusal)?,
             (None, Some(relationship)) => {
+                // A rule row that names one address names it by its text: it is the caller's address that holds
+                // that text now (an address of the vault's own has no id made from its text), a live one first.
+                let named = |platform: &str, address: &str| {
+                    let text = AddressKey::of(platform, address);
+                    let holds = |row: &AddressRow| row.platform.as_str() == text.platform() && row.address == text.address() && !row.no_make;
+                    let mut named = rows.iter().filter(|(_, row)| holds(row));
+                    named.clone().find(|(_, row)| Self::may_speak(row)).or_else(|| named.next()).map_or_else(|| address_id(platform, address), |(id, _)| *id)
+                };
                 let set = match self.cx.settings.get(&keys::SELECT_RULES) {
-                    Some(value) => rules_from_value(value, address_id).map_err(selection_refusal)?,
+                    Some(value) => rules_from_value(value, named).map_err(selection_refusal)?,
                     None => Vec::new(),
                 };
                 let rules = compile_rules(&set).map_err(selection_refusal)?;
