@@ -1,9 +1,9 @@
-# pack-persona: notes after the second mend run
+# pack-persona: notes after the third mend run
 
-`cargo check -p pack-persona` after a one-line edit: 0.32 s (0.45 to 0.58 s the run before). `cargo test -p pack-persona`:
-2.42 s (44 tests: 19 of the pure parts and the declaration, 25 in a real vault). Lines of Rust: 1,602 of code and 1,046
-of tests (2,648 in all). Measured with `tools/crate_seconds.sh pack-persona` on the builders' machine while other
-builds ran.
+`cargo check -p pack-persona` after a one-line edit: 0.29 s (0.32 s the run before). `cargo test -p pack-persona`:
+1.63 s (47 tests: 21 of the pure parts and the declaration, 26 in a real vault).
+Lines of Rust: 2,745 in the crate by `tools/check_budget.py`. Measured with `tools/crate_seconds.sh pack-persona` on the
+builders' machine while other builds ran.
 
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
 person's card. Every write goes through one move of Memory's; every read decodes the claims the act's view gives, at
@@ -15,15 +15,16 @@ the place of the act.
 | --- | --- | --- | --- |
 | 1 | stated over observed; after a retract the observed stands | PART | `a_stated_value_stands_over_an_observed_one_and_after_its_retract_the_observed_one_stands_once_it_is_live`. PASSED: the stated value stands over the observed one, whatever their moments; when the agent observed FIRST (it went ahead), the observed value stands again after the person's retract. NOT PASSED as written, in the sentence's own order: an agent's value that differs from the person's word is HELD by Memory beside it, and the person's retract does not release it; it stands from the person's accept on. Releasing it at the retract is a ruling, not a mend (LEAD.md) |
 | 2 | an agent's own standing claim waits; its own accept refused; the Owner's accept shows it; the Owner's set shows at once | PASSED | `an_agents_own_standing_claim_waits_its_own_accept_is_refused_and_an_owners_accept_shows_it`: the agent is given `persona.standing.accept` by hand and its accept is refused by Memory, `memory.model_over_person` |
-| 3 | a proposed style leaves the acting value until the person accepts | PASSED | `a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_it` (an agent proposes), `a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before` (a pack's job under its own Grant proposes) |
-| 4 | a guest's room: a claim of a world the guest may not see is in neither the words nor the sources | PASSED, against the real board | `the_section_for_a_room_with_a_guest_holds_no_claim_of_a_world_the_guest_may_not_see` |
+| 3 | a proposed style leaves the acting value until the person accepts | PART | PASSED: `a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_it` (an agent proposes about a person with a value), `a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before` (a pack's job under its own Grant proposes about a person with no value yet). NOT PASSED: a pack's proposal about a person who HAS a value (P2-ENTITY-WITHHELD); the door as it stands today: `a_packs_proposal_about_a_person_with_a_value_is_refused_stale_and_stores_nothing` (`gate.stale` on `memory.entity`) |
+| 4 | a guest's room: a claim of a world the guest may not see is in neither the words nor the sources | PASSED, against the real board | `the_section_for_a_room_with_a_guest_holds_no_claim_of_a_world_the_guest_may_not_see`. VIEWS-N8 (the board is not given a filler's row of a table with a reader rule) does not reach it: the section's rows are Memory's claims, judged by the reader's scope, and the test reads them in the real board's frame |
 | 5 | preview, a source changes, export refused as stale; a struck row in neither rendering | PASSED | `an_export_after_a_source_changed_is_refused_as_stale_and_a_struck_row_is_in_neither_rendering`, `a_struck_row_and_a_struck_identity_line_leave_no_word_in_the_kept_record_or_its_reads` (the stored bytes and the get as the Owner and as a Member). A changed NAME as the change: on the rule only, `a_name_changed_between_preview_and_export_is_another_stamp` (CARD-1) |
 | 6 | a Member's export of another Member's card waits for that Member's own yes | NOT PASSED | G116. Today such an export is refused `persona.not_the_subject`; it does not wait |
 | 7 | close, reopen, a tick owes nothing; a replay of an export writes no second record | PASSED | `after_a_close_and_a_reopen_the_claim_stands_and_a_tick_owes_nothing`, `a_replay_of_an_export_answers_the_first_result_and_writes_no_second_record` |
 | 8 | an erase of a source seals the card; an erase of the person reaches their preferences and cards | PART | first part PASSED for other readers: `an_erase_of_a_source_seals_the_kept_card`. The Owner does not open the sealed card through `persona.snapshot.get` (SEALED-OPEN). Second part NOT PASSED: P1-CLAIM (three rows: the Claim, its Entity, the card's Record) |
 | 9 | the losses | PART | (a) a secret leaving, both keys off: PASSED on the rule (`with_both_risky_keys_off_no_claim_of_the_restricted_band_or_above_enters`, `the_top_band_key_alone_admits_no_restricted_claim_and_an_unclear_band_never_enters`); NOT PROVED in a vault: no verb of this pack states a claim above the private band. The live Owner is now read from the core (landing 31). An unstamped claim reads band 2 (BAND-UNSTAMPED). (b) a Member cannot set either key, the Owner can: PASSED, `a_member_cannot_set_either_risky_key_and_the_owner_can`. (c) money: the pack declares no port out and no request and calls no model. (d) the owner locked out: PASSED, `a_reserve_larger_than_a_session_is_cut_and_refuses_no_turn` |
 
-Through the base host: 2, 3, 4, 5, 7, 9 (b) and (d), and the first part of 8 for other readers. Waiting: 6 (G116), 8's
+Through the base host: 2, 3 (but a pack's proposal about a person with a value), 4, 5, 7, 9 (b) and (d), and the first
+part of 8 for other readers. Waiting: 3 for a pack and a person with a value (P2-ENTITY-WITHHELD), 6 (G116), 8's
 second part (P1-CLAIM) and the Owner's side of its first (SEALED-OPEN), 9 (a) in a vault (no claim above the private
 band is written by any verb of the pack), 1 in its own order (a ruling).
 
@@ -60,6 +61,9 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
 - CONTACT-SCOPE: no declared read answers a contact's Scope to a body (not Memory's contact row; `trusted-contact`'s
   `trust.list` answers relations only). Until one does, a card for a contact is refused.
 - SEALED-OPEN: `persona.snapshot.get` run for the Owner is not shown a card sealed by the erase of its source.
+- P2-ENTITY-WITHHELD: a pack's job proposing about a person who has a value is refused `gate.stale` on `memory.entity`.
+  The job's view does not give her entity (her own act wrote it at the private band), so Memory's move puts it again
+  expecting its key absent; `state_claim` refuses a subject not shown. The pack cannot state the claim beside it.
 - G116 (the brief's): an act that names the person it is about and waits for that person's own yes.
 - Token counting for a pack: filed by the lead for this pack and the board. Until then the rule below.
 - C1, A1, R1, W1 are answered and built on; P1 is answered for a row a pack keys itself.
@@ -84,7 +88,8 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
   CHOICE[persona-standing-order] (lead 2's ruling): a person's own statement before an accepted proposal, then the newer
   `believed.from`, then the key; the cut drops from the end.
 - THE CLAMP, the old rule exactly: an unclear band never enters (`None`); the restricted band and every band above enter
-  only a card of a live Owner (told by the core) with `persona.snapshot.restricted` on. CHOICE[persona-top-band]: the
+  only a card whose Owner decided the call (`cx.actor_is_owner(&core.owners()?)` and no other body called the verb)
+  with `persona.snapshot.restricted` on. CHOICE[persona-top-band]: the
   new key only narrows: a band above the restricted one needs it on as well.
 - A STRUCK ROW in the kept card keeps its claim's key and predicate only, no value and no sources (old `types.rs` 143 to
   144); a struck identity line (named by `card::identity_key(subject)` in `strike`) is kept and rendered as
@@ -146,11 +151,11 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
    vault proof of 9 (a), and sentence 1 in its own order (a ruling).
 3. A card for a contact: refused until CONTACT-SCOPE.
 4. The standing block "narrowed to the audience named": left to the view the Gate gives the read; no test.
-5. Found, not mended: a pack's proposal about a person who already has a value at that place is refused `gate.stale`
-   on the row `memory.entity` (the pack's write of the subject's entity again; the cause is not read further). The
-   vault test of sentence 3 by a pack proposes about a person with no value yet.
-6. The card's record is written at the private band whatever the highest band of its rows (moot while every claim is
-   written private); `card::hex` is the pack's own, not compared with the core's hex.
+5. A pack's proposal about a person who already has a value at that place: refused `gate.stale` on `memory.entity`,
+   the core's (P2-ENTITY-WITHHELD); a vault test proves the refusal as it stands today.
+6. The card's record is written at the private band whatever the highest band of its rows: no test can be red before
+   it through the base host while every claim is written private, and Memory reads a row written from sources at the
+   higher band.
 
 ## The names other packs lean on
 
