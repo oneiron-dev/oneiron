@@ -50,7 +50,7 @@ fn the_declaration_names_no_money_no_outside_request_and_no_secret() {
 }
 
 /// It declares nothing no code ends in: no entry that hears while it can arm nothing (a heard stretch acknowledged
-/// without its work is lost), no kind, verb or key of the state, and the one receipt word a done act ends in.
+/// without its work is lost), no kind, verb or key of the state, and the three receipt words a done act ends in.
 #[test]
 fn it_declares_no_entry_that_hears_and_nothing_of_the_state_until_code_ends_in_them() {
     let d = declaration();
@@ -58,7 +58,7 @@ fn it_declares_no_entry_that_hears_and_nothing_of_the_state_until_code_ends_in_t
     assert!(d.jobs.iter().all(|j| j.name == crate::verbs::RATE_PAY), "the one job is the rating of one claim");
     let named = |name: &str| name.starts_with("affect.state") || name == "affect.mark";
     assert!(!d.kinds.iter().any(|k| named(k.name.as_str())) && !d.verbs.iter().any(|v| named(v.name.as_str())) && !d.keys.iter().any(|k| named(k.name.as_str())));
-    assert_eq!(d.words.receipt_words, vec![receipts::CLEARED]);
+    assert_eq!(d.words.receipt_words, vec![receipts::CLEARED, receipts::RATED, receipts::NO_EVIDENCE]);
 }
 
 /// Old `claim_consolidatable`: only an APPROVED claim that is still believed is rated, offered, counted and updated.
@@ -97,7 +97,7 @@ fn a_coping_claims_text_is_plain_numbers_a_person_can_read() {
     let delta = Vad { valence: 0.75, arousal: -0.5, dominance: 0.25 };
     let text = coping_text(&CopingValue { way: Way::CogChg, delta, confidence: 700, helped: true, seen: 1, baseline: turn(1) });
     assert!(text.starts_with("way=CogChg valence=0.75 arousal=-0.5 dominance=0.25 confidence=700 helped=true seen=1 baseline="), "{text}");
-    assert_eq!(coping_of_text(&format!("{text}{}", "0".repeat(MAX_COPING_TEXT))), None, "a text over the ceiling is not parsed");
+    assert_eq!(coping_of_text(&format!("{text}{}", "0".repeat(MAX_COPING_TEXT))), Err(crate::words::COPING_TEXT_OUT_OF_RANGE), "a text over the ceiling is not parsed");
 }
 
 proptest! {
@@ -162,7 +162,7 @@ proptest! {
         let delta = crate::sums::delta(&before, &after);
         let baseline = RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, key);
         let value = CopingValue { way: Way::ALL[w], delta, confidence, helped: coping_helped(&delta), seen, baseline };
-        prop_assert_eq!(coping_of_text(&coping_text(&value)), Some(value));
+        prop_assert_eq!(coping_of_text(&coping_text(&value)), Ok(value));
     }
 
     /// Old `affect/coping.rs`, "ordered, non-future turns": two different turns, the baseline's reading no newer
@@ -223,4 +223,44 @@ proptest! {
         prop_assert_eq!(composite([1001, goal, engaged], [1, 1, 1]), None);
         prop_assert_eq!(composite([affect, goal, engaged], [0, 0, 0]), None);
     }
+}
+
+/// Page 13, line 7: the three answers of `tag.read` are told apart. A HELD read stops the act, which waits on it; a
+/// read done and NOT AT HAND is refused with the pack's word, nothing read; a REFUSED read shows no reading.
+#[test]
+fn a_held_tag_read_waits_one_not_at_hand_is_refused_and_a_refused_one_reads_as_none() {
+    use crate::body::{Stop, tag_answer};
+    use core_pack_api::{AnswerNotAtHand, HeldAct, InnerCall};
+    let held = HeldAct(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("affect.test"), &[b"held"]));
+    assert!(matches!(tag_answer(InnerCall::Held(held), &turn(1)), Err(Stop::Waits(h)) if h == held), "a held read: the act waits on it");
+    for why in [AnswerNotAtHand::NotKept, AnswerNotAtHand::Withheld] {
+        let Err(Stop::Refused(refusal)) = tag_answer(InnerCall::DoneNotAtHand(why), &turn(1)) else { panic!("not at hand is no reading") };
+        assert_eq!(refusal.word, crate::words::READING_NOT_AT_HAND);
+    }
+    let refused = core_pack_api::base::register::Refusal::new(core_pack_api::base::register::Name::new("tag.input_unreadable"), "no");
+    assert!(matches!(tag_answer(InnerCall::Refused(refused), &turn(1)), Ok(None)), "a refused read shows no reading");
+}
+
+/// The coping text's parser bounds what it reads: NaN, an infinite change and a confidence over 1000 are refused
+/// with the pack's word, as is a text over the ceiling; a text of another shape is not coping.
+#[test]
+fn a_coping_text_with_a_number_off_its_bounds_is_refused_by_its_own_word() {
+    let value = CopingValue { way: Way::CogChg, delta: Vad { valence: 0.5, arousal: 0.0, dominance: 0.0 }, confidence: 700, helped: true, seen: 1, baseline: turn(1) };
+    let text = coping_text(&value);
+    for bad in ["valence=NaN", "valence=inf", "valence=-inf"] {
+        assert_eq!(coping_of_text(&text.replacen("valence=0.5", bad, 1)), Err(crate::words::COPING_TEXT_OUT_OF_RANGE), "{bad}");
+    }
+    assert_eq!(coping_of_text(&text.replacen("confidence=700", "confidence=1001", 1)), Err(crate::words::COPING_TEXT_OUT_OF_RANGE));
+    assert_eq!(coping_of_text(&text.replacen("way=", "path=", 1)), Err(crate::words::NOT_COPING));
+    assert_eq!(coping_of_text(&text), Ok(value));
+}
+
+/// The twin in the tagger's mood: a window's mood off the scale gives no reading (the mean clamps an infinite part
+/// into the scale), where the whole turn's mood is absent.
+#[test]
+fn a_mood_with_a_window_off_the_scale_gives_no_reading() {
+    use crate::tagging_forms::{Mood, MoodPart};
+    let part = |valence: f32| MoodPart { message: 0, start: 0, end_message: 0, end: 1, vad: Vad { valence, arousal: 0.5, dominance: 0.5 } };
+    assert_eq!(Mood { whole: None, carried: false, parts: vec![part(0.5), part(f32::INFINITY)] }.reading(), None);
+    assert_eq!(Mood { whole: None, carried: false, parts: vec![part(0.5), part(-0.5)] }.reading(), Some((Vad { valence: 0.0, arousal: 0.5, dominance: 0.5 }, false)));
 }
