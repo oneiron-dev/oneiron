@@ -1,11 +1,11 @@
 # pack-outcome-attribution: notes of the first build (the spine, on the pure modules of the pre-port)
 
-- Lines of Rust in the crate: 4,764, of them 1,224 tests (`tools/check_budget.py`). This run added about 1,340 lines of
-  code (`lib.rs`, `forms.rs`, `declaration.rs`, `body/`) and about 490 lines of tests (`src/tests.rs`, `tests/attribution/`)
-  on the 2,204 lines of code of the pre-port (`PORTED.md`).
-- `cargo check -p pack-outcome-attribution` after a one-line edit: 0.92 s, 0.81 s, 0.67 s; its tests: 7.9 s, 3.9 s, 2.8 s
-  (`tools/crate_seconds.sh`, three runs on the builders' machine under a load near 30). 56 tests: 48 unit, 8 through the
-  base host (`tools/test_change.py` before the last door: 55 passed, 0 failed, 0 ignored).
+- Lines of Rust in the crate: 4,881, of them 1,310 tests (`tools/check_budget.py`). This run added about 1,370 lines of
+  code (`lib.rs`, `forms.rs`, `declaration.rs`, `body/`) and about 580 lines of tests (`src/tests.rs`, two property
+  tests in `body/`, `tests/attribution/`) on the 2,204 lines of code of the pre-port (`PORTED.md`).
+- `cargo check -p pack-outcome-attribution` after a one-line edit: 0.45 s, 0.44 s, 0.46 s; its tests: 3.8 s, 4.8 s, 3.1 s
+  (`tools/crate_seconds.sh`, three runs on the builders' machine under a load near 26). 58 tests: 50 unit, 8 through the
+  base host (`tools/test_change.py`: 58 passed, 0 failed, 0 ignored; the name check: 58 new, none missing).
 - Outside crates: `serde_json` (the old code's JSON reader; the `load` field of a `skills.load` record is JSON by the
   names page of `skills`), already in the workspace's lock. Dev-dependencies: `proofs-host`, the landed packs `tasks`
   (whose results it hears), `critic-review` and `task-types` (their forms compared byte for byte).
