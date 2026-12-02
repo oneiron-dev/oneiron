@@ -113,15 +113,43 @@ fn a_second_start_by_another_holder_of_the_verb_is_refused_and_writes_no_row_and
     emit(&mut vault, &turn, &lines[..2]);
     // His second `card_start` for the same card is what the stored parts refuse: refused, nothing stored.
     let part = |line: &String| CardEmitArgs { turn: turn.clone(), segment: line.clone(), last: false };
-    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&lines[0]))).word, pack_lens::words::TREE_REFUSED);
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&lines[0]))).word, pack_lens::words::NOT_THE_EMITTER);
     // A part out of order is refused the same way: the element that already arrived, sent again.
     assert_eq!(refused(card_write(&mut vault, verbs::CARD_EMIT, &part(&lines[1]))).word, pack_lens::words::TREE_REFUSED);
     let states = emit(&mut vault, &turn, &lines[2..]);
     assert_eq!(states.last().map(|state| (state.phase, state.rows as usize)), Some((CardPhase::Active, lines.len())), "the two refused parts wrote no row");
     // An element after the card is whole is refused too, and the card draws as its own parts made it.
-    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&lines[1]))).word, pack_lens::words::TREE_REFUSED);
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&lines[1]))).word, pack_lens::words::NOT_THE_EMITTER);
     let whole = read(&mut vault, &turn, String::new());
     assert_eq!((whole.phase, atom_at(&whole.render, "ledger").0.as_str()), (CardPhase::Active, "ledger_row"));
+}
+
+#[test]
+fn an_element_of_an_unused_id_by_another_holder_of_the_verb_takes_no_slot_and_the_card_is_made_whole_and_takes_a_patch_and_a_response() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "how fast shall we walk?");
+    let lines = planner_lines();
+    let part = |line: &String| CardEmitArgs { turn: turn.clone(), segment: line.clone(), last: false };
+    // Ben holds the pack's verbs in the turn's room (a Member, by the preset) and is shown the turn.
+    let ben = vault.let_in("Ben", Some(home()));
+    // The Owner's card is being made: its start and its first element stand, one element is still to come.
+    emit(&mut vault, &turn, &lines[..2]);
+    // Ben sends an element of this card with an id the card has not used: it would take the last slot.
+    let stray = card_lines("his own words").into_iter().find(|line| line.contains("\"ledger\"") && line.contains("card_element")).expect("an element of an id the planner card does not use");
+    assert_eq!(refused(card_write_by(&mut vault, &ben.key, verbs::CARD_EMIT, &part(&stray))).word, pack_lens::words::NOT_THE_EMITTER);
+    // The emitter's own parts make the card whole, with no row of Ben's.
+    let states = emit(&mut vault, &turn, &lines[2..]);
+    assert_eq!(states.last().map(|state| (state.phase, state.rows as usize)), Some((CardPhase::Active, lines.len())));
+    // It takes a patch, and a response to the tree its reader saw. (Ben may respond and patch: only parts are the emitter's.)
+    let patch = CardPatchArgs { turn: turn.clone(), card: CARD.into(), patch: serde_json::json!([{ "op": "replace", "path": "/$state/pace", "value": { "type": "token", "value": "brisk" } }]).to_string() };
+    let patched: CardState = decode(&done(card_write(&mut vault, verbs::CARD_PATCH, &patch), &verbs::CARD_PATCH).0);
+    assert_eq!((patched.phase, patched.rows as usize), (CardPhase::Active, lines.len() + 1));
+    let drawn = read(&mut vault, &turn, String::new());
+    assert!(!drawn.render.contains("ledger"), "nothing of the stray element is drawn: {}", drawn.render);
+    let receipt = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"the act of a verb call"]);
+    let respond = CardRespondArgs { turn: turn.clone(), card: CARD.into(), receipt, saw: drawn.fingerprint.expect("a whole card has its fingerprint") };
+    let responded: CardState = decode(&done(card_write_by(&mut vault, &ben.key, verbs::CARD_RESPOND, &respond), &verbs::CARD_RESPOND).0);
+    assert_eq!((responded.phase, responded.rows as usize), (CardPhase::Responded, lines.len() + 2));
 }
 
 #[test]
@@ -140,6 +168,12 @@ fn a_response_on_a_made_up_receipt_does_not_shut_out_a_later_response() {
     let real = core_pack_api::base::fingerprint::Id::of(pack_lens::PURPOSE_REF, &[b"the act of a verb call"]);
     let second: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &respond(real)), &verbs::CARD_RESPOND).0);
     assert_eq!((second.phase, second.rows), (CardPhase::Responded, first.rows + 1));
+    // A writer holds ONE response row of a card: a later response of the same writer replaces it, so responses
+    // alone never fill the card's ceiling of rows.
+    for again in [made_up, real] {
+        let later: CardState = decode(&done(card_write(&mut vault, verbs::CARD_RESPOND, &respond(again)), &verbs::CARD_RESPOND).0);
+        assert_eq!((later.phase, later.rows), (CardPhase::Responded, second.rows));
+    }
     // The card's own checks still stand: a response that saw another tree is refused.
     let stale = CardRespondArgs { saw: made_up, ..respond(real) };
     assert_eq!(refused(card_write(&mut vault, verbs::CARD_RESPOND, &stale)).word, pack_lens::words::STALE_REF);

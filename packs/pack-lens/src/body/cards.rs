@@ -34,6 +34,33 @@ enum CardChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct CardRow {
     change: CardChange,
+    /// The count of the card's other rows that the act read before it wrote this one: the order its write was
+    /// accepted in. Two machines' rows of one count are read by their moment, then by their key.
+    #[serde(default, skip_serializing_if = "is_nought")]
+    read: u32,
+}
+
+fn is_nought(count: &u32) -> bool {
+    *count == 0
+}
+
+/// One change of a card as its row gives it: who wrote the row (the writer the Gate proved for its act), and where
+/// the row stands in the card's order.
+#[derive(Clone, Debug)]
+struct Stored {
+    change: CardChange,
+    who: Id,
+    read: u32,
+    when: u64,
+    key: Vec<u8>,
+}
+
+/// A card's rows in the order their writes were accepted: by the count each write read, then by the moment, then by
+/// the key. Two parts of one millisecond, and a part written after the clock stepped back, are read as they were
+/// emitted; the same rows give the same order on every machine.
+fn in_order(mut rows: Vec<Stored>) -> Vec<Stored> {
+    rows.sort_by(|a, b| (a.read, a.when, &a.key).cmp(&(b.read, b.when, &b.key)));
+    rows
 }
 
 /// The keys of a card's rows begin with their turn's key, then `/card/<the turn's table>/<card>/`: they go with
@@ -59,8 +86,8 @@ const CARD_CEILING_ROWS: usize = 4 * 1024;
 const CARD_CEILING_BYTES: usize = 64 * 1024 * 1024;
 
 /// One more part, patch or response keeps the card under its ceilings, or the refusal names the ceiling passed.
-fn under_the_card_ceiling(changes: &[CardChange], more: &CardChange) -> Result<(), Refusal> {
-    let bytes = changes.iter().map(CardChange::bytes).sum::<usize>() + more.bytes();
+fn under_the_card_ceiling(changes: &[Stored], more: &CardChange) -> Result<(), Refusal> {
+    let bytes = changes.iter().map(|stored| stored.change.bytes()).sum::<usize>() + more.bytes();
     if changes.len() >= CARD_CEILING_ROWS {
         return Err(Refusal::new(words::OVER_BOUND, format!("a card holds at most {CARD_CEILING_ROWS} rows (the ceiling in code CARD_CEILING_ROWS)")));
     }
@@ -70,16 +97,16 @@ fn under_the_card_ceiling(changes: &[CardChange], more: &CardChange) -> Result<(
     }
 }
 
-fn archived(changes: &[CardChange]) -> bool {
-    changes.iter().any(|change| matches!(change, CardChange::Archive))
+fn archived(changes: &[Stored]) -> bool {
+    changes.iter().any(|stored| stored.change == CardChange::Archive)
 }
 
 /// The state the rows that stand give: an archive wins, then a response, then a whole card. Whether the card is
 /// WHOLE is the stream's to say (its parts, read in order), never a caller's flag.
-fn phase_of(changes: &[CardChange], whole: bool) -> CardPhase {
+fn phase_of(changes: &[Stored], whole: bool) -> CardPhase {
     if archived(changes) {
         CardPhase::Archived
-    } else if changes.iter().any(|change| matches!(change, CardChange::Response { .. })) {
+    } else if changes.iter().any(|stored| matches!(stored.change, CardChange::Response { .. })) {
         CardPhase::Responded
     } else if whole {
         CardPhase::Active
@@ -88,13 +115,24 @@ fn phase_of(changes: &[CardChange], whole: bool) -> CardPhase {
     }
 }
 
-/// The stream of a card's stored parts, in their order. A stored part the stream refuses is left out, as a patch
-/// that no longer fits is: two machines' rows meet as a set, and no row makes a card unreadable. A refused push
-/// leaves the stream as it was.
-fn stream_of(changes: &[CardChange]) -> GeneratedUiStream {
+/// Who a card's parts are taken from: the writer of its first `card_start`, as the Gate proved them for that row.
+/// None while no `card_start` stands.
+fn emitter(changes: &[Stored]) -> Option<Id> {
+    let is_start = |segment: &str| matches!(serde_json::from_str(segment), Ok(GeneratedUiSegment::CardStart(_)));
+    changes.iter().find(|stored| matches!(&stored.change, CardChange::Part { segment, .. } if is_start(segment))).map(|stored| stored.who)
+}
+
+/// The stream of a card's stored parts, in their order. A part by anyone but the card's emitter is left out: no
+/// other holder of the verb takes a slot of the card, replaces it or patches its tree. A part the stream refuses
+/// is left out too, as a patch that no longer fits is: two machines' rows meet as a set, and no row makes a card
+/// unreadable. A refused push leaves the stream as it was.
+fn stream_of(changes: &[Stored]) -> GeneratedUiStream {
     let mut stream = GeneratedUiStream::new();
-    for change in changes {
-        if let CardChange::Part { segment, .. } = change {
+    let emitter = emitter(changes);
+    for stored in changes {
+        if let CardChange::Part { segment, .. } = &stored.change
+            && Some(stored.who) == emitter
+        {
             let _ = stream.push_json(segment);
         }
     }
@@ -102,17 +140,29 @@ fn stream_of(changes: &[CardChange]) -> GeneratedUiStream {
 }
 
 impl LensBody {
-    /// The changes of one card that this act's view gives, at the place of the call, oldest first; two of one
-    /// moment by their key, so the same rows give the same state.
-    fn card_changes(&self, cx: &ActContext, view: &dyn View, turn: &RowKey, card: &str) -> Vec<CardChange> {
-        let mut rows: Vec<(Vec<u8>, Row)> = view.scan(&kinds::TABLE_CARD, &card_prefix(turn, card)).into_iter().filter(|(_, row)| row.kind == kinds::CARD && row.place.is_inside(&cx.place)).collect();
-        rows.sort_by(|a, b| a.1.stamp.when.cmp(&b.1.stamp.when).then_with(|| a.0.cmp(&b.0)));
-        rows.into_iter().filter_map(|(_, row)| row.read_in_form::<CardRow>().ok()).map(|row| row.change).collect()
+    /// The changes of one card that this act's view gives, at the place of the call, in the card's order
+    /// ([`in_order`]), so the same rows give the same state.
+    fn card_changes(&self, cx: &ActContext, view: &dyn View, turn: &RowKey, card: &str) -> Vec<Stored> {
+        let rows = view.scan(&kinds::TABLE_CARD, &card_prefix(turn, card)).into_iter().filter(|(_, row): &(Vec<u8>, Row)| row.kind == kinds::CARD && row.place.is_inside(&cx.place));
+        in_order(rows.filter_map(|(key, row)| row.read_in_form::<CardRow>().ok().map(|form| Stored { change: form.change, who: row.stamp.who, read: form.read, when: row.stamp.when.0, key })).collect())
+    }
+
+    /// The key of the row an act writes for a card. A part, a patch and an archive are rows of their own by the
+    /// act that wrote them: a repeat of the call writes the same row. A RESPONSE is one row for each writer of a
+    /// card (a later response of the same writer replaces it), so responses alone never fill the card's ceiling.
+    fn card_row_key(&self, cx: &ActContext, core: &dyn CoreCalls, turn: &RowKey, card: &str, response: bool) -> Vec<u8> {
+        match response {
+            true => [card_prefix(turn, card).as_slice(), b"response/", &writer(cx, core).writer.id.to_stored()].concat(),
+            false => [card_prefix(turn, card), cx.act.to_stored().to_vec()].concat(),
+        }
     }
 
     /// One more row of a card, from this act, beside the `changes` its caller read: the batch, and the state the
     /// card has with it. `whole`: whether the card's stream is whole with this row.
-    fn card_change(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, card: &str, mut changes: Vec<CardChange>, whole: bool, change: CardChange) -> Result<Answer, Refusal> {
+    fn card_change(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, card: &str, mut changes: Vec<Stored>, whole: bool, change: CardChange) -> Result<Answer, Refusal> {
+        // The row this write replaces, if one stands at its key, is not counted and gives no state.
+        let key = self.card_row_key(cx, core, turn, card, matches!(change, CardChange::Response { .. }));
+        changes.retain(|stored| stored.key != key);
         // An archived card takes no part, patch or response more. (Two machines' rows still meet as a set: a row
         // that arrives beside an archive leaves the card archived.)
         if change != CardChange::Archive {
@@ -121,11 +171,11 @@ impl LensBody {
             }
             under_the_card_ceiling(&changes, &change)?;
         }
-        // The row is one of its own by the act that wrote it: a repeat of the call writes the same row.
-        let key = RowKey::new(kinds::TABLE_CARD, [card_prefix(turn, card), cx.act.to_stored().to_vec()].concat());
-        let draft = Draft::in_form(key, kinds::CARD, cx.place, &CardRow { change: change.clone() }).map_err(|_| tree_refused("the card's row does not encode"))?;
+        let stored = Stored { change, who: writer(cx, core).writer.id, read: changes.len() as u32, when: cx.at.0, key };
+        let form = CardRow { change: stored.change.clone(), read: stored.read };
+        let draft = Draft::in_form(RowKey::new(kinds::TABLE_CARD, stored.key.clone()), kinds::CARD, cx.place, &form).map_err(|_| tree_refused("the card's row does not encode"))?;
         let batch = core.memory().put_table_row(view, self.kind(&kinds::CARD), &writer(cx, core), draft, std::slice::from_ref(turn))?;
-        changes.push(change);
+        changes.push(stored);
         done(&CardState { phase: phase_of(&changes, whole), rows: changes.len() as u32 }, batch)
     }
 
@@ -146,13 +196,23 @@ impl LensBody {
         self.within_bounds(cx, &segment)?;
         let card = segment.card_id().as_str().to_string();
         validate_lens_token("the id of a card", &card).map_err(tree_refused)?;
-        // The STREAM is asked before a row is written: the stored parts in their order, then this one. A part the
-        // stream refuses (a second `card_start`, a part out of order, a part of another card) is refused here and
-        // nothing is stored: one more row never makes a card unreadable.
         let changes = self.card_changes(cx, view, &args.turn, &card);
         if archived(&changes) {
             return Err(no_such("open card"));
         }
+        // A card's parts are its emitter's alone: a part by another holder of the verb is refused before a row is
+        // written, so nobody else takes a slot of a card that is being made, or replaces a card that is whole.
+        if emitter(&changes).is_some_and(|emitter| emitter != writer(cx, core).writer.id) {
+            return Err(Refusal::new(words::NOT_THE_EMITTER, "a part of a card is taken only from the writer of the card's first card_start"));
+        }
+        // One act writes one part: a second part under the same act would replace the row the first one wrote.
+        let key = self.card_row_key(cx, core, &args.turn, &card, false);
+        if changes.iter().any(|stored| stored.key == key) {
+            return Err(tree_refused("this act already wrote a part of the card"));
+        }
+        // The STREAM is asked before a row is written: the emitter's stored parts in their order, then this one. A
+        // part the stream refuses (a second `card_start`, a part out of order, a part of another card) is refused
+        // here and nothing is stored: one more row never makes a card unreadable, and none keeps it from being whole.
         let mut stream = stream_of(&changes);
         stream.push_json(&framed).map_err(tree_refused)?;
         let whole = stream.into_render().is_ok();
@@ -241,11 +301,11 @@ enum Drawn {
 }
 
 /// Puts a card together from its changes: the parts through the wire's stream reader, then the patches.
-fn drawn(changes: &[CardChange]) -> Result<Drawn, Refusal> {
+fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
     Ok(match stream_of(changes).outcome() {
         GeneratedUiStreamOutcome::Render(mut render) => {
-            for change in changes {
-                if let CardChange::Patch { patch } = change {
+            for stored in changes {
+                if let CardChange::Patch { patch } = &stored.change {
                     let patch: Vec<GeneratedUiStatePatch> = serde_json::from_str(patch).map_err(tree_refused)?;
                     // A patch that no longer fits the state (two machines patched apart) is left out.
                     if let Ok(state) = apply_generated_ui_state_patch(&render.state, &render.state, &patch) {
@@ -263,10 +323,67 @@ fn drawn(changes: &[CardChange]) -> Result<Drawn, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, drawn, phase_of, under_the_card_ceiling};
+    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
     use crate::forms::CardPhase;
     use core_pack_api::base::fingerprint::Id;
     use proptest::prelude::*;
+
+    fn person(name: &[u8]) -> Id {
+        Id::of(crate::PURPOSE_REF, &[name])
+    }
+
+    /// Rows of one writer, each written after it read the ones before it.
+    fn stored(changes: impl IntoIterator<Item = CardChange>) -> Vec<Stored> {
+        changes.into_iter().enumerate().map(|(at, change)| Stored { change, who: person(b"ann"), read: at as u32, when: 0, key: vec![at as u8] }).collect()
+    }
+
+    /// The parts of a card of one section, and an element of an id that card does not use, for the same card.
+    fn parts_and_a_stray() -> (Vec<CardChange>, CardChange) {
+        use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
+        use crate::wire::generated_ui::GeneratedUiCard;
+        use crate::wire::wire_ids::{LensAtomId, LensRenderId};
+        let title = || LensText::new("This week").expect("a text");
+        let lines = |root: &str| {
+            let root = LensNode::with_fallback_text(LensAtomId::new(root).expect("an id"), LensAtom::DossierSection(SectionAtom { title: title(), lines: Vec::new() }), title());
+            GeneratedUiCard::card(LensRenderId::new("card-1").expect("an id"), root).expect("a card").json_lines().expect("segments")
+        };
+        let part = |line: &String| CardChange::Part { segment: line.clone(), last: false };
+        (lines("root").iter().map(part).collect(), part(&lines("stray")[1]))
+    }
+
+    #[test]
+    fn two_parts_of_one_moment_are_read_in_the_order_the_emit_accepted_whatever_their_keys() {
+        // One moment for every row, and keys that sort the other way round: the count each write read decides.
+        let (parts, _) = parts_and_a_stray();
+        let count = parts.len();
+        let rows: Vec<Stored> = stored(parts).into_iter().map(|row| Stored { key: vec![(count as u32 - row.read) as u8], ..row }).rev().collect();
+        assert!(matches!(drawn(&in_order(rows)), Ok(Drawn::Whole(_))));
+    }
+
+    #[test]
+    fn a_part_written_after_the_clock_stepped_back_is_read_after_the_parts_its_emit_read() {
+        let (parts, _) = parts_and_a_stray();
+        let rows: Vec<Stored> = stored(parts).into_iter().map(|row| Stored { when: 1_000 - u64::from(row.read), ..row }).rev().collect();
+        assert!(matches!(drawn(&in_order(rows.clone())), Ok(Drawn::Whole(_))));
+        // Rows of two machines that read the same count are read by their moment, then by their key.
+        let tied = |when: u64, key: u8| Stored { read: 7, when, key: vec![key], ..rows[0].clone() };
+        let order: Vec<(u64, Vec<u8>)> = in_order(vec![tied(2, 1), tied(1, 9), tied(1, 3)]).into_iter().map(|row| (row.when, row.key)).collect();
+        assert_eq!(order, [(1, vec![3]), (1, vec![9]), (2, vec![1])]);
+    }
+
+    #[test]
+    fn a_stored_part_by_another_writer_than_the_cards_emitter_is_left_out_and_the_card_is_whole() {
+        // Rows of two machines met: between the emitter's start and its one element stands an element of an
+        // unused id by another holder of the verb. It takes no slot of the card.
+        let (parts, stray) = parts_and_a_stray();
+        let mut rows = stored(parts);
+        rows.insert(1, Stored { change: stray, who: person(b"ben"), read: 1, when: 0, key: vec![0, 1] });
+        let Ok(Drawn::Whole(render)) = drawn(&rows) else { panic!("the card is whole with its emitter's parts") };
+        assert!(render.nodes.iter().all(|node| node.id.as_str() != "stray"));
+        // A card whose first start is another writer's is that writer's: the same rows give one emitter everywhere.
+        let theirs: Vec<Stored> = rows.iter().cloned().map(|row| Stored { who: if row.who == person(b"ben") { person(b"ann") } else { person(b"ben") }, ..row }).collect();
+        assert!(matches!(drawn(&theirs), Ok(Drawn::Whole(_))));
+    }
 
     fn change() -> impl Strategy<Value = CardChange> {
         let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
@@ -288,12 +405,12 @@ mod tests {
             for at in 0..shuffled.len() {
                 shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
             }
-            prop_assert_eq!(phase_of(&shuffled, whole), phase_of(&changes, whole));
+            prop_assert_eq!(phase_of(&stored(shuffled), whole), phase_of(&stored(changes.clone()), whole));
             let mut longer = changes.clone();
             longer.push(more);
             // One more row never makes a whole card less than whole: the stream leaves out a part it refuses.
-            prop_assert!(phase_of(&longer, whole) >= phase_of(&changes, whole));
-            prop_assert!(phase_of(&changes, true) >= phase_of(&changes, false));
+            prop_assert!(phase_of(&stored(longer), whole) >= phase_of(&stored(changes.clone()), whole));
+            prop_assert!(phase_of(&stored(changes.clone()), true) >= phase_of(&stored(changes), false));
         }
     }
 
@@ -303,10 +420,10 @@ mod tests {
         let part = |last| CardChange::Part { segment: String::new(), last };
         assert_eq!(phase_of(&[], false), CardPhase::Generating);
         // The caller's flag `last` does not make a card whole: the stream says so.
-        assert_eq!(phase_of(&[part(false), part(true)], false), CardPhase::Generating);
-        assert_eq!(phase_of(&[part(false), part(false)], true), CardPhase::Active);
-        assert_eq!(phase_of(&[part(true), CardChange::Response { receipt: id, saw: id }], true), CardPhase::Responded);
-        assert_eq!(phase_of(&[CardChange::Archive, part(true), CardChange::Response { receipt: id, saw: id }], true), CardPhase::Archived);
+        assert_eq!(phase_of(&stored([part(false), part(true)]), false), CardPhase::Generating);
+        assert_eq!(phase_of(&stored([part(false), part(false)]), true), CardPhase::Active);
+        assert_eq!(phase_of(&stored([part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Responded);
+        assert_eq!(phase_of(&stored([CardChange::Archive, part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Archived);
     }
 
     #[test]
@@ -322,18 +439,18 @@ mod tests {
         let mut changes: Vec<CardChange> = lines.iter().map(part).collect();
         changes.insert(1, part(&lines[0]));
         changes.push(part(&lines[1]));
-        assert!(matches!(drawn(&changes), Ok(Drawn::Whole(_))), "the rows the stream refuses are left out");
+        assert!(matches!(drawn(&stored(changes)), Ok(Drawn::Whole(_))), "the rows the stream refuses are left out");
     }
 
     #[test]
     fn a_card_at_its_ceiling_of_rows_or_bytes_takes_no_row_more_and_the_refusal_names_the_ceiling() {
         let part = |bytes: usize| CardChange::Part { segment: "x".repeat(bytes), last: false };
-        let full: Vec<CardChange> = (0..CARD_CEILING_ROWS).map(|_| part(0)).collect();
+        let full = stored((0..CARD_CEILING_ROWS).map(|_| part(0)));
         assert!(under_the_card_ceiling(&full[1..], &part(1)).is_ok());
         let refusal = under_the_card_ceiling(&full, &part(1)).expect_err("a card at its ceiling of rows");
         assert_eq!(refusal.word, crate::words::OVER_BOUND);
         assert!(refusal.why.contains("CARD_CEILING_ROWS"), "{}", refusal.why);
-        let heavy = vec![part(CARD_CEILING_BYTES)];
+        let heavy = stored([part(CARD_CEILING_BYTES)]);
         assert!(under_the_card_ceiling(&heavy, &CardChange::Patch { patch: String::new() }).is_ok());
         let refusal = under_the_card_ceiling(&heavy, &part(1)).expect_err("a card at its ceiling of bytes");
         assert!(refusal.why.contains("CARD_CEILING_BYTES"), "{}", refusal.why);

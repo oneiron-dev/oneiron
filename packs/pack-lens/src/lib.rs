@@ -117,6 +117,8 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("lens.no_such_entry");
     /// The version is live for its slot and is not withdrawn.
     pub const VERSION_LIVE: Name = Name::new("lens.version_live");
+    /// A part of a card by anyone but the writer of the card's first `card_start`.
+    pub const NOT_THE_EMITTER: Name = Name::new("lens.not_the_emitter");
 
     /// The words a done act's receipt can end in.
     /// `lens.propose` froze a version.
@@ -127,7 +129,7 @@ pub mod words {
     pub const LOWERED: Name = Name::new("lens.lowered");
     pub const RECEIPTS: &[Name] = &[PROPOSED, WITHDRAWN, LOWERED];
 
-    pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, VERSION_LIVE];
+    pub const ERRORS: &[Name] = &[UNKNOWN_ATOM, STALE_REF, NOT_VISIBLE, TREE_REFUSED, ADDRESS_IN_LEAF, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH, NO_SUCH_ENTRY, VERSION_LIVE, NOT_THE_EMITTER];
 }
 
 /// The compiled body a host adds beside [`declaration`].
