@@ -593,7 +593,7 @@ mod bench {
     fn a_verb_waits_on_a_held_read_of_the_repository_and_starts_nothing() {
         use core_pack_api::HeldAct;
         let held = HeldAct(id(50));
-        let created = TaskCreated { task: id(3), state: TaskState::Open };
+        let created = TaskCreated { task: id(3), state: TaskState::Open, already_stood: false };
         for held_verb in [leaned::QUEUE_STATUS, leaned::QUEUE_CONTRACT_OUTPUT] {
             let mut core = Scripted { answers: vec![(held_verb.clone(), InnerCall::Held(held))], ..Scripted::default() };
             core.answers.extend(reads());
@@ -610,7 +610,7 @@ mod bench {
     /// list's, never the caller's word; the task names the repository and the tree.
     #[test]
     fn a_task_verb_reads_the_repository_and_takes_the_rung_from_the_list() {
-        let created = TaskCreated { task: id(3), state: TaskState::Open };
+        let created = TaskCreated { task: id(3), state: TaskState::Open, already_stood: false };
         let core = || {
             let mut core = Scripted { answers: reads(), ..Scripted::default() };
             core.answers.push((leaned::TASKS_CREATE, InnerCall::Done(encode(&created))));
@@ -628,7 +628,8 @@ mod bench {
         let faults = FaultArgs { repository: id(1), statement: raise_args(Rung::Test).statement, rung: Rung::Proof, fixing_commits: vec![id(11)] };
         assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULTS_TRIED));
         assert_eq!(right.args_of(&leaned::QUEUE_STATUS), vec![encode(&id(1))], "the repository the caller named is the one read");
-        let task: TaskCreateArgs = postcard::from_bytes(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form");
+        // Sent with no caller's key, the request ends at `written_from`: the tasks pack reads it as its second form.
+        let task: pack_tasks::forms::CreateArgs = postcard::from_bytes::<pack_tasks::forms::CreateArgsSecond>(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form").into();
         let limits = task.brief.limits.join("\n");
         assert!(limits.contains("tried at rung 1 (test)"), "the list's rung, not the caller's: {limits}");
         assert!(limits.contains(&id(1).to_hex()) && limits.contains(&id(9).to_hex()) && limits.contains(&id(11).to_hex()), "{limits}");

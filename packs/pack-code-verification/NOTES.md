@@ -247,6 +247,8 @@ brief: the Owner's erase of the task removes them (the fourth owed test). `keep_
   swap the form when it publishes); the Kani sample is written by hand.
 - The reader does not follow a manifest's `path =` for a library or a test target: a target moved by `path` is a
   changed Cargo file (held), and a file it names is read with the crate-root layouts only.
+- One task per finding, made once by a caller's key (`tasks`' `CreateArgs::caller_key`): OWED. The copy of the form
+  carries the field (left out when none) and every request sends none, so two acts on one finding still make two tasks.
 
 ## Names other packs lean on
 None lean on it. Its names: `NAMES.md` in the job folder, and `src/lib.rs`, `src/forms.rs`.

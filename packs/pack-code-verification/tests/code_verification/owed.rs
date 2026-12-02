@@ -159,6 +159,8 @@ fn the_forms_of_tasks_create_are_the_landed_packs_byte_for_byte() {
         open_to_take: Some(true),
         watch: false,
         origin: None,
+        written_from: Vec::new(),
+        caller_key: None,
     };
     let theirs = CreateArgs {
         brief: Brief { objective, intent, limits, read_first, done_means, ask_when },
@@ -168,9 +170,16 @@ fn the_forms_of_tasks_create_are_the_landed_packs_byte_for_byte() {
         open_to_take: Some(true),
         ..CreateArgs::line("raise a law")
     };
-    assert_eq!(encode(&mine), postcard::to_allocvec(&theirs).expect("plain data"));
-    let answered = Created { task: green(), state: pack_tasks::forms::TaskState::Open };
-    assert_eq!(encode(&TaskCreated { task: green(), state: TaskState::Open }), postcard::to_allocvec(&answered).expect("plain data"));
+    assert_eq!(encode(&mine), postcard::to_allocvec(&theirs).expect("plain data"), "written_from is written, an absent caller_key is not");
+    for already_stood in [false, true] {
+        let answered = Created { task: green(), state: pack_tasks::forms::TaskState::Open, already_stood };
+        let bytes = postcard::to_allocvec(&answered).expect("plain data");
+        assert_eq!(encode(&TaskCreated { task: green(), state: TaskState::Open, already_stood }), bytes);
+        assert_eq!(postcard::from_bytes::<TaskCreated>(&bytes).expect("the answer reads").already_stood, already_stood);
+    }
+    let sent = encode(&mine);
+    let read: CreateArgs = postcard::from_bytes::<pack_tasks::forms::CreateArgsSecond>(&sent).expect("the tasks pack reads the request with no key as its second form").into();
+    assert_eq!(read, theirs);
 }
 
 /// Closed, reopened and ticked: the same answers, once, and no row of the pack's own. Nothing of the pack runs by
