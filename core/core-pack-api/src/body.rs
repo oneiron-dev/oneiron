@@ -497,15 +497,20 @@ pub trait CoreCalls {
     /// asked for is the one the NEXT `call_port` of that operation in this run would find (before any call of it:
     /// the first). `None`: this act started none that stands; a refused fill, and a fill whose entry only reads,
     /// leave none. It STARTS NOTHING and takes no number: the next `call_port` finds the same fill.
+    /// Need MR-9: a kept answer of a fill whose entry read rows is judged as `call_port` judges it on a run again (the
+    /// caller judged again, every row the fill read given by today's view, every source proved), for the request the
+    /// fill was STARTED with, so a body whose request would read otherwise now (a row it was made from changed in a
+    /// hold) is handed the answer of its own fill.
     /// It can NOT tell of a fill another act started, the request a fill was started with, or the answer of a fill
     /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
     /// core that answered `None` without looking would hand a pack a fill it may start a second time.
     fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
     /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
-    /// draw of a sample). The Gate draws them for the act and keeps them with it: every run of the same act (after a
-    /// hold, a refusal of an inner act, a close and reopen) is handed the same bytes in the same order, so a request
-    /// made from them reads the same each time; another act, and another pack's body inside this act, draws others.
-    /// No caller can choose or foresee them.
+    /// draw of a sample). The Gate draws them for the act and keeps them with it: a run again of the same act after
+    /// an inner act it waited on was decided (also across a close and reopen) is handed the same bytes in the same
+    /// order, so a request made from them reads the same each time; another act, and another pack's body inside this
+    /// act, draws others; a call made again after the act ended refused draws anew. No caller can choose or foresee
+    /// them.
     /// It can NOT reach: a clock, a host's own source of random numbers, or the bytes another act or pack drew.
     /// The default body refuses (`pack.no_act_random`): a stand-in of a test hands its own.
     fn act_random(&self) -> Result<[u8; 32], Refusal> {
