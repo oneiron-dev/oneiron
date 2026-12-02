@@ -222,21 +222,22 @@ impl CalendarStandIn {
         let body = row.read::<EntityBody>().ok_or_else(gone)?;
         let field = |name: &str| body.fields.get(name).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let (start, end) = (field("start_utc"), field("end_utc"));
-        let claims: Vec<ClaimBody> = core
+        let claims: Vec<(RowKey, ClaimBody)> = core
             .memory()
             .read_rows(view, &TABLE_CLAIM, &Filter { kinds: vec![ATTENDEE, STATUS], ..Filter::default() }, 0)
             .into_iter()
-            .filter_map(|seen| seen.row.read::<ClaimBody>())
-            .filter(|c| c.subject == EntityId(event) && c.believed_at(cx.at))
+            .filter_map(|seen| Some((seen.key, seen.row.read::<ClaimBody>()?)))
+            .filter(|(_, c)| c.subject == EntityId(event) && c.believed_at(cx.at))
             .collect();
-        let cancelled = claims.iter().any(|c| c.predicate == STATUS && c.value.starts_with("cancelled;"));
+        let cancelled = claims.iter().any(|(_, c)| c.predicate == STATUS && c.value.starts_with("cancelled;"));
+        // NAMES[calendar]: each attendee with the key of its own claim at the form's end (ordered from calendar).
         let attendees = claims
             .iter()
-            .filter(|c| c.predicate == ATTENDEE)
-            .map(|c| {
+            .filter(|(_, c)| c.predicate == ATTENDEE)
+            .map(|(key, c)| {
                 let mut parts = c.value.splitn(3, ';');
                 let (role, partstat, who) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-                pack_meetings::calendar_forms::AttendeeSaid { who: who.into(), role: role.into(), partstat: partstat.into() }
+                pack_meetings::calendar_forms::AttendeeSaid { who: who.into(), role: role.into(), partstat: partstat.into(), claim: Some(key.clone()) }
             })
             .collect();
         Ok(EventSeen {

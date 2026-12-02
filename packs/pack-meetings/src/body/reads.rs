@@ -34,24 +34,26 @@ impl MeetingsBody {
         Ok(done(&out, Batch::new()))
     }
 
-    /// The brief for the act's reader from what `calendar.read` answered it, and the keys of the rows it cites (the
-    /// event). `None`: nothing to say. The attendees as said are its lines (a promise tied to the event is no name of
-    /// `commitments`; the threads wait for `// NAMES[recall-ranking]`).
+    /// The brief for the act's reader from what `calendar.read` answered it, and the keys of the rows it cites: the
+    /// event, and the attendee claim of EACH line (a line whose words cannot be cited by their own row is left out,
+    /// so the brief goes with that claim's erase and is withheld from whoever is not shown it). `None`: nothing to
+    /// say. A promise tied to the event is no name of `commitments`; the threads wait for `// NAMES[recall-ranking]`.
     pub(super) fn rendered(&self, cx: &ActContext, seen: &EventSeen) -> Option<(brief::Assembled, Vec<RowKey>)> {
         if seen.proposed {
             // An import not yet approved: its attendees are the review's projection, not a word to brief from.
             return None;
         }
+        let cited: Vec<(&str, RowKey)> = seen.attendees.iter().filter_map(|a| Some((a.who.as_str(), a.claim.clone()?))).collect();
         let line = |who: &str| Item {
             section: Section::AttendeeThread,
             observed_at: 0,
             id: Id::of(BRIEF_LINE, &[seen.event.to_stored().as_slice(), who.as_bytes()]),
             text: who.to_string(),
         };
-        let items = seen.attendees.iter().map(|a| line(&a.who)).collect();
+        let items = cited.iter().map(|(who, _)| line(who)).collect();
         let max_words = usize::try_from(self.int(cx, &keys::BRIEF_MAX_WORDS)).unwrap_or(usize::MAX);
         let assembled = brief::assemble(items, max_words)?;
-        Some((assembled, vec![event_key(seen.event)]))
+        Some((assembled, [event_key(seen.event)].into_iter().chain(cited.into_iter().map(|(_, key)| key)).collect()))
     }
 
     pub(super) fn outcome_read(&self, cx: &ActContext, view: &dyn View, args: EventRef, core: &dyn CoreCalls) -> Result<Answer, Refusal> {

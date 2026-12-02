@@ -48,7 +48,7 @@ fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> 
         zone: None,
         rrule: None,
         exception_of: None,
-        attendees: attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "needs-action".into() }).collect(),
+        attendees: attendees.iter().map(|who| AttendeeSaid { who: who.to_string(), role: "req-participant".into(), partstat: "needs-action".into(), claim: None }).collect(),
         meeting_link: None,
         evidence: Vec::new(),
     };
@@ -559,4 +559,29 @@ fn a_question_whose_read_of_calendar_gives_no_answer_is_asked_once_calendar_answ
     receipts.extend(vault.tick_after(2 * MINUTE * 1_000).receipts);
     receipts.extend(vault.ticks(2));
     assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "asked once calendar answers");
+}
+
+/// HIGH 2 of the second reading: the stored brief names, beside the event, the attendee claim whose words each of its
+/// lines copies, so the erase of that claim itself takes the brief, and no row keeps the copied address.
+#[test]
+fn the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-brief-erase", 2 * HOUR, &["ada@example.com"]);
+    let due_ms = watch_of(&mut vault, event).and_then(|w| w.brief_due_ms).expect("the brief is armed");
+    vault.tick_after(due_ms - vault.now() + 1_000);
+    vault.ticks(2);
+    let briefs = rows_of_kind(&mut vault, &kinds::BRIEF);
+    assert_eq!(briefs.len(), 1, "the brief is delivered");
+    let attendee = scan(&mut vault)
+        .into_iter()
+        .find(|(_, row)| row.kind.as_str() == "calendar.attendee" && row.read::<ClaimBody>().is_some_and(|c| c.subject.0 == event))
+        .map(|(key, _)| key)
+        .expect("the attendee's claim");
+    vault.erase_confirmed(&attendee, home());
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "no other refusal: {refusals:?}");
+    assert!(rows_of_kind(&mut vault, &kinds::BRIEF).is_empty(), "the erase of the attendee's claim took the brief");
+    let left: Vec<String> = vault.tables_holding(b"ada@example.com").into_iter().filter(|t| t.contains("(meetings.")).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "no row of this pack keeps the copied address: {left:?}");
 }

@@ -2,6 +2,7 @@
 //! postcard). `calendar` has not landed: a test pack in its place answers these forms.
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,11 +50,15 @@ pub struct ExceptionOf {
     pub original_start_utc: u64,
 }
 
+/// One attendee as `calendar.read` says it. `claim`: the key of the attendee's own claim, the source a line of a
+/// brief that copies its words cites (`// NAMES[calendar]`: ordered from calendar's next run, at the form's end;
+/// `None` in a put's input and wherever calendar gives no key).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttendeeSaid {
     pub who: String,
     pub role: String,
     pub partstat: String,
+    pub claim: Option<RowKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
