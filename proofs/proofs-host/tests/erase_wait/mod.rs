@@ -15,8 +15,10 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
+use core_gate::CallAnswer;
+use core_gate::core_body::part_b::vault as vault_verbs;
 use pack_notes::forms::{PutArgs, PutOutput};
-use proofs_host::{Build, Vault};
+use proofs_host::{Build, LetIn, Vault};
 
 const TEXT: &str = "a note both Owners hold";
 
@@ -25,15 +27,27 @@ fn home() -> Place {
 }
 
 /// A rooted vault with the notes pack, a second Owner made with the core's own verb, and one note of the first
-/// Owner's: the key of its row.
-fn two_owners_and_a_note() -> (Vault, RowKey) {
+/// Owner's: the key of its row, and the second Owner.
+fn two_owners_and_a_note() -> (Vault, RowKey, LetIn) {
     let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
     vault.install(&pack_notes::declaration());
     let second = vault.let_in("Bea", None);
     let made = vault.owner_answer(Name::new("grant.make_owner"), &Holder::person(second.person), vault_place());
     vault.done_or_confirmed(made, &Name::new("grant.make_owner"));
     let put: PutOutput = vault.done_by(None, pack_notes::verbs::PUT, &PutArgs { text: TEXT.to_string() }, home());
-    (vault, record_key(RecordId(put.note)))
+    (vault, record_key(RecordId(put.note)), second)
+}
+
+/// The Gate's read of the erase entries (the ruling ERASE-WAIT; GATE-LINES.patch of builder c-checkin-4).
+const ERASE_ENTRIES: Name = Name::new("checkin.erase_entries");
+
+/// The erase entries as a person of the vault reads them through the Gate's door.
+fn erase_entries_as(vault: &mut Vault, who: &LetIn) -> Result<Vec<core_checkin::EraseEntry>, Name> {
+    match vault.call_as(&who.key, ERASE_ENTRIES, &(), core_vault::log::log_place()) {
+        CallAnswer::Done { output, .. } => Ok(proofs_host::decode(&output)),
+        CallAnswer::Refused { refusal, .. } => Err(refusal.word),
+        held => panic!("a read is never held: {held:?}"),
+    }
 }
 
 /// The receipts stored on this machine, each read as its form, and whether a stored row still holds the note's
@@ -51,7 +65,7 @@ fn stored_receipts(vault: &mut Vault) -> (Vec<Receipt>, bool) {
 /// What it does NOT prove: that a surface shows the receipt; the activity page is a view of the receipts.
 #[test]
 fn with_two_owners_an_erase_goes_at_once_after_its_confirm_and_its_receipt_says_who_what_when() {
-    let (mut vault, note) = two_owners_and_a_note();
+    let (mut vault, note, _) = two_owners_and_a_note();
     let owner = vault.owner_person();
     let receipts = vault.erase(&note, home());
     let applied: Vec<&Receipt> = receipts.iter().filter(|r| r.verb == memory_verbs::ERASE && r.end == ReceiptEnd::Applied).collect();
@@ -70,11 +84,46 @@ fn with_two_owners_an_erase_goes_at_once_after_its_confirm_and_its_receipt_says_
 /// vault with two Owners after the confirm, until the window ends. The note is still stored after the ticks.
 #[test]
 fn with_two_owners_and_the_wait_switched_on_an_erase_waits_out_the_window_after_its_confirm() {
-    let (mut vault, note) = two_owners_and_a_note();
+    let (mut vault, note, _) = two_owners_and_a_note();
     let seven_days = 7 * core_checkin::DAY_MS;
     let set = vault.set(None, core_checkin::keys::VETO_WINDOW_MS, Value::Int(seven_days));
     vault.done_or_confirmed(set, &setting_verbs::SET);
     let receipts = vault.erase(&note, home());
     assert!(!receipts.iter().any(|r| r.verb == memory_verbs::ERASE && r.end == ReceiptEnd::Applied), "the erase waits out the window: {receipts:?}");
     assert!(stored_receipts(&mut vault).1, "the note is still stored while the window runs");
+}
+
+/// The door of the ruling's "where any owner sees it": after the first Owner's erase, the OTHER Owner reads its
+/// entry through the Gate's read, and the stored entry (not the tick's report) names who, the verb, when and the
+/// erased row's key; a member of the whole vault who is no Owner is refused by the read itself.
+#[test]
+fn the_other_owner_reads_the_erases_entry_through_the_door_and_a_member_is_refused() {
+    let (mut vault, note, second) = two_owners_and_a_note();
+    let owner = vault.owner_person();
+    let member = vault.let_in("Cai", Some(vault_place()));
+    let receipts = vault.erase(&note, home());
+    let at = receipts.iter().find(|r| r.verb == memory_verbs::ERASE && r.end == ReceiptEnd::Applied).expect("the erase lands").at;
+    let entries = erase_entries_as(&mut vault, &second).expect("an Owner reads the entries");
+    let seen: Vec<_> = entries.iter().map(|e| (e.by.person_id(), e.verb.clone(), e.at, e.what.clone())).collect();
+    assert_eq!(seen, vec![(Some(owner.0), memory_verbs::ERASE, at, core_checkin::Erased::Row(note.clone()))], "who, verb, when, what");
+    assert_eq!(erase_entries_as(&mut vault, &member), Err(core_checkin::words::OWNER_ONLY), "a member is no Owner");
+    let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_checkin::TABLE_ACTIVITY).filter_map(|(_, row)| row.read::<core_checkin::EraseEntry>()).collect::<Vec<_>>();
+    assert_eq!(stored, entries, "the stored entry is what the Owner reads, after the erased row is gone");
+}
+
+/// The whole vault's erase with two Owners: on the erasing Owner's confirm the act writes its entry in its own
+/// commit, and the other Owner reads it while the vault stands. The entry ends with the vault.
+#[test]
+fn the_whole_vaults_erase_writes_its_entry_that_the_other_owner_reads_while_the_vault_stands() {
+    let (mut vault, _, second) = two_owners_and_a_note();
+    let owner = vault.owner_person();
+    let asked = vault.owner_answer(vault_verbs::ERASE, &(), vault_place());
+    assert!(matches!(asked, CallAnswer::Held { .. }), "the vault's erase is held for the Owner's own confirm: {asked:?}");
+    vault.answer_the_one_open_ask();
+    let receipts = vault.ticks(1);
+    assert!(receipts.iter().any(|r| r.verb == vault_verbs::ERASE && r.end == ReceiptEnd::Applied), "{receipts:?}");
+    assert!(vault.open_asks().is_empty(), "no ask waits on the other Owner");
+    let entries = erase_entries_as(&mut vault, &second).expect("the other Owner reads the entries");
+    let seen: Vec<_> = entries.iter().map(|e| (e.by.person_id(), e.verb.clone(), e.what.clone())).collect();
+    assert_eq!(seen, vec![(Some(owner.0), vault_verbs::ERASE, core_checkin::Erased::WholeVault)]);
 }

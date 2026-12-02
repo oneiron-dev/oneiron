@@ -573,6 +573,10 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
         erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters);
         erased.acts = acts;
     }
+    // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
+    let what = if person.is_some() { core_checkin::Erased::Person } else { core_checkin::Erased::Row(key.clone()) };
+    let entry = core_checkin::EraseEntry { by: cx.actor, verb: ERASE, at: cx.at, what };
+    erased.batch = erased.batch.and(core_checkin::record_erase(&entry, cx.place));
     Ok(erased)
 }
 

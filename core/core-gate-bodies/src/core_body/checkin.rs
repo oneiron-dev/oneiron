@@ -27,6 +27,8 @@ pub const LET_GO: Name = Name::new("checkin.let_go");
 pub const WITHDRAW: Name = Name::new("checkin.withdraw");
 pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
+/// The ruling ERASE-WAIT: the erase entries of the vault's activity, oldest first; an Owner of the vault reads them.
+pub const ERASE_ENTRIES: Name = Name::new("checkin.erase_entries");
 
 /// `checkin.answer`: the reply, the proof it carries, and the exact effect it is for (CK-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +77,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: write(LET_GO, "checkin.ask_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], LET_GO), run: let_go },
         CoreVerb { decl: write(WITHDRAW, "checkin.withdraw_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], WITHDRAW), run: withdraw },
         CoreVerb { decl: read(OPEN_ASKS, "checkin.nothing", "checkin.open_asks_seen", powers::READ), run: open_asks },
+        CoreVerb { decl: read(ERASE_ENTRIES, "checkin.nothing", "checkin.erase_entries", powers::READ), run: erase_entries },
         // Card T15: the guarded effect is bound to the change, and `mode_change_reaches` says it for each call.
         // TRIAL[join-T15-reaches]: the verb ALSO declares "a security control switched off" for every call, so that the door that reads only declarations holds an Owner's loosening too; the declaration goes when the Gate's door asks `core_body::reaches` once per act (then a tightening row and a clear meet no guard).
         CoreVerb {
@@ -159,6 +162,15 @@ fn open_asks(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts
         .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object })
         .collect();
     Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// The erase entries (the ruling ERASE-WAIT: "written to the vault's activity log, where any owner sees it"): any
+/// Owner of the vault reads every entry; anyone else is refused. It reads Check-in's table of entries and nothing else.
+fn erase_entries(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    if !actor(person_of(cx)?, facts).is_owner {
+        return Err(Refusal::new(core_checkin::words::OWNER_ONLY, "the vault's erase entries are read by its Owners"));
+    }
+    Ok(CoreAnswer { output: output(&core_checkin::read_erase_entries(view)), batch: Batch::new(), acts: Vec::new() })
 }
 
 /// A mode row, judged by Check-in's rule (ARCH-0082 `#changing-title`): an Owner's explicit row

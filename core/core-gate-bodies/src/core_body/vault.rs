@@ -69,7 +69,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
 /// `tick` (`core_vault::end::land`).
 // TRIAL[verbs-b-27]: the veto window and the Owners' objections are carried twice: by Check-in (the class's delay window, `object`, `end_objection`) and by Vault's own end row (`wait_ends`, `object`, `objections_end`, END_LIFE's Held). Built: Check-in carries them, and Vault's wait is zero; one of the two must go.
 fn end(cx: &ActContext, view: &dyn View, act: EndAct) -> Result<CoreAnswer, Refusal> {
-    let batch = core_vault::end::ask(view, act, cx.at)?;
+    // The ruling ERASE-WAIT: the entry of the vault's activity, in the act's own commit; it ends with the vault.
+    let verb = match act { EndAct::Delete => DELETE, EndAct::Erase => ERASE };
+    let entry = core_checkin::EraseEntry { by: cx.actor, verb, at: cx.at, what: core_checkin::Erased::WholeVault };
+    let batch = core_vault::end::ask(view, act, cx.at)?.and(core_checkin::record_erase(&entry, cx.place));
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
