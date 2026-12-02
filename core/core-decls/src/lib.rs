@@ -10,8 +10,9 @@
 //!   `setting.read`.
 //!
 //! THE INPUT FORMS OF THE CORE'S OWN VERBS that a pack's body calls nested are named here, once, and their
-//! notion's crate uses them from here (the packs' needs ADEF-NEW-2 and TRAIN-N1). A form is a wire form: a field
-//! is never reordered, and a new one is added last.
+//! notion's crate uses them from here (the packs' needs ADEF-NEW-2 and TRAIN-N1). Such a form is written
+//! positionally (`postcard`), so reordering a field or adding one changes its bytes: `core-pack-api` holds the
+//! bytes of each in a test.
 //!
 //! A pack's declaration (`core-pack-api`) is made of these. Each form is defined once, here; its owner names it
 //! again for the crates that hold rules. Checking a declaration against the rules, building a table in force and
