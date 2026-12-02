@@ -107,7 +107,11 @@ impl<'a> PageKnown<'a> {
         let signed_in = origin.as_deref().is_some_and(|origin| seat.signed_in.contains(&origin_mark(origin)));
         // A value this body does not know is read as `ask`: the stricter one.
         let unlisted_asks = body.setting(cx, &keys::SIGNED_IN_UNLISTED_EFFECT).as_name().is_none_or(|word| word.as_str() != crate::declaration::defaults::ACT);
-        let listed = origin.as_deref().map(|origin| listed_at(cx, view, core, origin)).unwrap_or_default();
+        // The listing sets a control's class: a list that cannot be read whole refuses the act (fail closed).
+        let listed = match origin.as_deref() {
+            Some(origin) => listed_at(cx, view, core, origin)?,
+            None => BTreeMap::new(),
+        };
         Ok(PageKnown { address, origin, signed_in, unlisted_asks, listed })
     }
 

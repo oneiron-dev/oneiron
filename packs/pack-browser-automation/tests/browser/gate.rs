@@ -308,6 +308,22 @@ fn a_look_up_answered_with_another_acts_receipt_settles_no_step_and_nothing_is_s
     assert!(vault.open_asks().is_empty(), "the press is offered to nobody for a second send");
 }
 
+/// The first reading's HIGH line on the listing that sets a control's class: it is read at the call's place AND at
+/// every place above it. A control the Owner listed for the whole world keeps that class in a project inside it;
+/// a click of it there is no act of no class.
+#[test]
+fn a_site_action_listed_above_the_calls_place_sets_the_controls_class_there() {
+    let mut vault = Vault::installed();
+    let project = vault.start_project("a project of the home world", home().world);
+    done(vault.call_with(None, verbs::SITE_ACTION_PUT, &SiteAction { origin: SITE.into(), control: "Help".into(), class: Some(Name::new("browser.destructive")) }, home()), &verbs::SITE_ACTION_PUT);
+    let seat: SeatSeen = vault.done_by(None, verbs::OPEN, &pack_browser_automation::forms::OpenArgs::default(), project);
+    let page: pack_browser_automation::forms::Observed = vault.done_by(None, verbs::OBSERVE, &pack_browser_automation::forms::ObserveArgs { seat: seat.seat, full: true, cursor: None }, project);
+    assert_eq!(row(&page, "Help").press, Some(verbs::PRESS_DESTRUCTIVE), "the listing made above applies in the project");
+    let click = refused(vault.call_with(None, verbs::ACT, &pack_browser_automation::forms::ActArgs { seat: seat.seat, act: Act::Click { target: "e1".into() } }, project));
+    assert!(click.word == words::USE_PRESS_VERB && click.why.contains(verbs::PRESS_DESTRUCTIVE.as_str()), "{}", click.why);
+    assert_eq!(vault.acts_seen(), 0, "nothing reached the driver");
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the

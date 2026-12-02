@@ -225,10 +225,12 @@ pub mod words {
     pub const QUOTE_NOT_READ: Name = Name::new("browser.quote_not_read");
     /// The page asks for more than the amount the call names, or in another currency than the step froze.
     pub const QUOTE_DIFFERS: Name = Name::new("browser.quote_differs");
+    /// The site actions listed for the page's origin could not be read whole: no control is classed from a part.
+    pub const LISTING_NOT_WHOLE: Name = Name::new("browser.listing_not_whole");
 
     pub const ERROR_WORDS: &[Name] = &[
         USE_PRESS_VERB, USE_FILL_SECRET, HELD_BY_PERSON, ORIGIN_DIFFERS, FILL_NOT_BUILT, INPUT_UNREADABLE, NO_SUCH_SEAT, SEAT_ENDED, NO_SUCH_TARGET,
-        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED, QUOTE_NOT_READ, QUOTE_DIFFERS,
+        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED, QUOTE_NOT_READ, QUOTE_DIFFERS, LISTING_NOT_WHOLE,
     ];
 }
 

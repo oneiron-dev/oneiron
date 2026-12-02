@@ -16,14 +16,15 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall, WorkTry};
 use std::collections::BTreeMap;
 
 /// The longest line of a takeover's reason: the bound of an activity item's line.
 pub const REASON_BYTES_AT_MOST: usize = 16_384;
-/// The most site actions one click reads.
+/// The ceiling of the site actions one classing reads, of every origin. It is set high: it keeps the process
+/// alive and is no policy. A read that meets it REFUSES; it never classes from a part of the list.
 pub const SITE_ACTIONS_READ_AT_MOST: usize = 4_096;
 
 fn seen(view: &dyn View, seat: Id, row: &SeatRow) -> SeatSeen {
@@ -201,17 +202,43 @@ pub(super) fn site_action_put(body: &BrowserBody, cx: &ActContext, view: &dyn Vi
     done(&SiteActionPut { action }, batch)
 }
 
-/// The listed site actions of an origin, the newest for each control: the control's words, then its class
-/// (`None`: of no class).
-pub(super) fn listed_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, origin: &str) -> BTreeMap<String, Option<String>> {
-    let filter = Filter { kinds: vec![kinds::SITE_ACTION], inside: Some(cx.place), ..Filter::default() };
-    let mut rows: Vec<_> = core.memory().read_rows(view, &TABLE_RECORD, &filter, SITE_ACTIONS_READ_AT_MOST).into_iter().filter_map(|seen| {
-        let record = seen.row.read::<RecordBody>()?;
-        let field = |name: &str| record.fields.get(name).cloned().unwrap_or_default();
-        (field("origin") == origin).then(|| (seen.row.stamp.when, field("control"), field("class")))
-    }).collect();
+/// One site action as it was read: where and when it was listed, its origin, its control's words and its class.
+/// `None`: a row that does not read as a site action.
+type Listed = Option<(Place, Moment, String, String, String)>;
+
+/// The site actions of `origin` that apply at `place`, the newest for each control: the control's words, then its
+/// class (`None`: of no class). A listing applies where it was made and inside that place: it is read AT the
+/// call's place and at EVERY PLACE ABOVE it, and one made deeper does not reach up (it could say "of no class"
+/// for a place its writer has no say over). FAIL CLOSED: the listing sets a control's class, so a list that is not
+/// whole refuses (`browser.listing_not_whole`): more rows than the ceiling, or a row that does not read. It never
+/// ends in the weaker class.
+fn listing(read: Vec<Listed>, place: &Place, origin: &str) -> Result<BTreeMap<String, Option<String>>, Refusal> {
+    let not_whole = |why: String| Refusal::new(words::LISTING_NOT_WHOLE, format!("the site actions listed here cannot be read whole ({why}): the class of a control is not known, and nothing is clicked or pressed"));
+    if read.len() > SITE_ACTIONS_READ_AT_MOST {
+        return Err(not_whole(format!("more than the ceiling of {SITE_ACTIONS_READ_AT_MOST} rows")));
+    }
+    let mut rows = Vec::new();
+    for listed in read {
+        let (at, when, of, control, class) = listed.ok_or_else(|| not_whole("a row does not read as a site action".into()))?;
+        if of == origin && place.is_inside(&at) {
+            rows.push((when, control, class));
+        }
+    }
     rows.sort_by_key(|(when, _, _)| *when);
-    rows.into_iter().map(|(_, control, class)| (control, (!class.is_empty()).then_some(class))).collect()
+    Ok(rows.into_iter().map(|(_, control, class)| (control, (!class.is_empty()).then_some(class))).collect())
+}
+
+/// The listed site actions of an origin that apply at the call's place ([`listing`]), of the rows the act's view
+/// gives: every site action is read, with no cut to a place and one row past the ceiling, so a list that met the
+/// ceiling is seen as such.
+pub(super) fn listed_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, origin: &str) -> Result<BTreeMap<String, Option<String>>, Refusal> {
+    let filter = Filter { kinds: vec![kinds::SITE_ACTION], ..Filter::default() };
+    let read = core.memory().read_rows(view, &TABLE_RECORD, &filter, SITE_ACTIONS_READ_AT_MOST + 1).into_iter().map(|seen| {
+        let record = seen.row.read::<RecordBody>()?;
+        let field = |name: &str| record.fields.get(name).cloned();
+        Some((seen.row.place, seen.row.stamp.when, field("origin")?, field("control")?, field("class")?))
+    });
+    listing(read.collect(), &cx.place, origin)
 }
 
 /// `browser.step.list`: the steps of a seat, oldest first, each with its state and what set its press, for a
@@ -229,4 +256,40 @@ pub(super) fn step_list(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, 
         Some(StepSeen { step: state.step, sequence, verb: name("verb")?, class: name("class"), origin: field("origin"), control: field("control"), state: state.state, picture: state.picture, at: state.at, quote: super::page::frozen_quote(&record.fields) })
     });
     done(&Steps { steps: steps.collect() }, Batch::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Axis;
+
+    const ORIGIN: &str = "https://shop.example";
+
+    /// The listing that sets a control's class: read at the place and every place above it, the newest first, and
+    /// refused whenever it is not whole.
+    #[test]
+    fn a_listing_applies_at_its_place_and_inside_it_never_above_and_a_list_that_is_not_whole_refuses() {
+        let id = |name: &str| Id::of(Purpose::new("browser.listing_test"), &[name.as_bytes()]);
+        let world = Place::whole_world(id("a world"));
+        let project = Place { project: Axis::One(id("a project")), ..world };
+        let listed = |at: Place, when: u64, control: &str, class: &str| Some((at, Moment(when), ORIGIN.to_string(), control.to_string(), class.to_string()));
+        let read = vec![listed(world, 1, "help", "browser.destructive"), listed(project, 2, "save", ""), listed(world, 3, "next", "browser.send"), listed(world, 4, "next", "browser.pay")];
+        // In the project: what was listed above it and in it, the newest for each control.
+        let in_project = listing(read.clone(), &project, ORIGIN).expect("whole");
+        assert_eq!(in_project.get("help"), Some(&Some("browser.destructive".to_string())), "a listing made above applies");
+        assert_eq!((in_project.get("save"), in_project.get("next")), (Some(&None), Some(&Some("browser.pay".to_string()))));
+        // At the world: the project's own listing does not reach up.
+        assert_eq!(listing(read.clone(), &world, ORIGIN).expect("whole").get("save"), None);
+        // Another origin's listings say nothing here.
+        assert!(listing(read.clone(), &world, "https://other.example").expect("whole").is_empty());
+        // Not whole: a row that does not read, and a list past the ceiling. Both refuse; neither classes.
+        let mut with_a_bad_row = read.clone();
+        with_a_bad_row.push(None);
+        assert_eq!(listing(with_a_bad_row, &world, ORIGIN).unwrap_err().word, words::LISTING_NOT_WHOLE);
+        let past_the_ceiling = vec![listed(world, 1, "help", ""); SITE_ACTIONS_READ_AT_MOST + 1];
+        let refusal = listing(past_the_ceiling, &world, "https://other.example").unwrap_err();
+        assert!(refusal.word == words::LISTING_NOT_WHOLE && refusal.why.contains("4096"), "the refusal names the ceiling: {}", refusal.why);
+        assert!(listing(vec![listed(world, 1, "help", ""); SITE_ACTIONS_READ_AT_MOST], &world, ORIGIN).is_ok(), "a list at the ceiling is whole");
+    }
 }
