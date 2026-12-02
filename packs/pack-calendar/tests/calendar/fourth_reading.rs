@@ -246,3 +246,59 @@ fn the_review_names_an_event_whose_claims_memory_holds_as_proposed_also_when_the
     let after: ReviewList = owner(&mut vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() });
     assert!(after.events.is_empty());
 }
+
+/// A cadence too large to name a moment (the second reading's line on the pull's arithmetic): the seconds between
+/// two pulls are a Setting, and any whole number may stand there. The arming neither panics nor wraps to an earlier
+/// time: the attach is refused in the pack's word, and the why names the keys.
+#[test]
+fn a_cadence_too_large_to_name_a_moment_is_refused_with_the_names_of_its_keys_and_neither_panics_nor_wraps() {
+    use core_pack_api::decls::setting::Value;
+    use pack_calendar::{keys, verbs, words};
+    let (filler_declaration, filler) = crate::wire_filler::filler();
+    let mut vault = Vault::open(proofs_host::Build::default().with_pack(pack_calendar::declaration(), pack_calendar::body()).with_pack(filler_declaration.clone(), filler));
+    vault.install(&pack_calendar::declaration());
+    vault.install(&filler_declaration);
+    for key in [keys::PULL_EVERY_SECS_MAX, keys::PULL_EVERY_SECS_MIN] {
+        let set = vault.set(None, key, Value::Int(i64::MAX));
+        vault.done_or_confirmed(set, &core_pack_api::base::register::Name::new("setting.set"));
+    }
+    let refusal = proofs_host::refused(vault.owner_answer(verbs::ACCOUNT_ATTACH, &synced_account(), home()));
+    assert_eq!(refusal.word, words::BAD_VALUE, "{refusal:?}");
+    assert!(refusal.why.contains("calendar.pull.every_secs_min"), "the refusal names the key that lets the attach through: {}", refusal.why);
+}
+
+/// An event with no SUMMARY, or an empty one, is named by its UID (old `crates/oneiron/src/calendar/ingest/
+/// admission.rs`, `event_name`: "SUMMARY, with a UID fallback"): an import writes no event with an empty name.
+#[test]
+fn an_imported_event_with_no_summary_or_an_empty_one_is_named_by_its_uid() {
+    let mut vault = opened();
+    let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//team//EN\r\nBEGIN:VEVENT\r\nUID:unnamed-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T100000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:unnamed-0002@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260313T090000Z\r\nDTEND:20260313T100000Z\r\nSUMMARY:\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    assert_eq!(import(&mut vault, text.as_bytes().to_vec(), false).landed, 2);
+    settle(&mut vault, true);
+    for uid in ["unnamed-0001@example.com", "unnamed-0002@example.com"] {
+        assert_eq!(read(&mut vault, event_of(uid)).summary, uid, "the event is named by its UID");
+    }
+}
+
+/// One resource holds one UID (a CalDAV resource is one event with its detached instances). A fetched resource
+/// that holds two, or a UID that two resources of one fetch both hold, is a view the pull cannot take as settled:
+/// what reads is imported, but the cursor does not move, so the next pull lists from where this one did.
+#[test]
+fn a_fetched_resource_that_holds_more_than_its_one_uid_does_not_move_the_accounts_cursor() {
+    let (mut vault, account) = opened_with_a_synced_account();
+    let account_row = |vault: &mut Vault| -> pack_calendar::forms::AccountRow { stored(vault).into_iter().find(|(key, _)| key.table == pack_calendar::kinds::ACCOUNT).and_then(|(_, row)| row.read_in_form().ok()).expect("the account's row") };
+    let two_in_one = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//caldav//EN\r\nBEGIN:VEVENT\r\nUID:first-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T100000Z\r\nSUMMARY:the first\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:second-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260313T090000Z\r\nDTEND:20260313T100000Z\r\nSUMMARY:the second\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    synced_holds_as(&mut vault, &[("two", "1", two_in_one.as_bytes().to_vec())]);
+    let pulled = pull(&mut vault, account);
+    assert_eq!(pulled.fetched, 1, "{pulled:?}");
+    assert_eq!(account_row(&mut vault).cursor, None, "a resource with two UIDs is no settled view: the cursor stays where it was");
+    // The same UID in two resources of one fetch: the cursor stays as well.
+    let one = resource("twice-0001@example.com", "held twice", "20260312T090000Z", "20260312T100000Z");
+    synced_holds_as(&mut vault, &[("a", "1", one.clone()), ("b", "1", one)]);
+    pull(&mut vault, account);
+    assert_eq!(account_row(&mut vault).cursor, None, "a UID that two resources hold is no settled view either");
+    // A view that keeps the rule moves it.
+    synced_holds(&mut vault, &[("kept-0001@example.com", "v1")]);
+    pull(&mut vault, account);
+    assert!(account_row(&mut vault).cursor.is_some(), "one resource, one UID: the cursor moves");
+}

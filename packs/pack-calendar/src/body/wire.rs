@@ -129,7 +129,7 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
         }
     }
     let batch = Batch::new().put(draft(key.clone(), call.cx.place, &row)?);
-    let due = core_pack_api::rows::scope::Moment(call.cx.at.0 + next_pull_secs(call, id) * 1000);
+    let due = after_secs(call, next_pull_secs(call, id))?;
     done(&AccountSeen { account: id, attached: true, paused: false }, batch).map(|answer| answer.arming(verbs::PULL, key, due))
 }
 
@@ -199,7 +199,7 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     if stored.place != call.cx.place {
         return Err(refuse(words::ACCOUNT_ELSEWHERE, "the account sits at another place inside this one: pull it at its own place"));
     }
-    let again = core_pack_api::rows::scope::Moment(call.cx.at.0 + next_pull_secs(call, id) * 1000);
+    let again = after_secs(call, next_pull_secs(call, id))?;
     // The listing goes on from the cursor the last whole batch left (a sync token): the service then lists what
     // changed since and what is gone. With no cursor it lists the calendar whole.
     let from_cursor = row.cursor.is_some();
@@ -281,7 +281,15 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     };
     // Absence means something only when the listing was whole AND every listed resource came.
     let every_listed_came = came.iter().map(|resource| resource.resource.as_str()).collect::<std::collections::BTreeSet<_>>().len() == named.len();
-    let whole = listing.whole_view && every_listed_came;
+    // One resource is one UID (an event with its detached instances), and one UID is in one resource. A fetch that
+    // breaks either is no settled view of the calendar: what reads is imported, nothing is read as absent, and
+    // the cursor does not move, so the next pull lists from where this one did.
+    let (mut uid_of, mut resource_of) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+    let one_uid_each = events.iter().all(|came| {
+        let (resource, uid) = (came.seen_as.as_ref().map_or("", |(resource, _)| resource.as_str()), came.event.uid.as_str());
+        *uid_of.entry(resource).or_insert(uid) == uid && *resource_of.entry(uid).or_insert(resource) == resource
+    });
+    let whole = listing.whole_view && every_listed_came && one_uid_each;
     // The standing admission the Owner gave this account himself (the import Setting at its row, off by default):
     // with it the account's events land settled; without it each waits for the review. The value stays on the
     // machine it was set on: an account pulled on another machine waits there until the Owner sets it there.
@@ -296,9 +304,9 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     // The pull came through: the row keeps no word of a refusal. Whether it is paused does not change here: only
     // the attach takes a paused account up again, so a pull by hand of one arms nothing.
     row.paused_by = None;
-    // The cursor moves only with a batch that covered what was listed: after a fetch that came short the next
-    // pull lists from where this one did.
-    if every_listed_came {
+    // The cursor moves only with a batch that covered what was listed, each resource with its one UID: after a
+    // fetch that came short, or one that broke that rule, the next pull lists from where this one did.
+    if every_listed_came && one_uid_each {
         row.cursor = listing.cursor.clone();
     }
     let batch = batch.put(draft(key.clone(), stored.place, &row)?);

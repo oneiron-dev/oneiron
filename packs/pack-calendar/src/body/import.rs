@@ -388,7 +388,8 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         let mut said_once = BTreeSet::new();
         let facts: Vec<Fact> = values.into_iter().filter_map(fact_of).chain(exception.map(Fact::SeriesException)).filter(|fact| said_once.insert((fact.predicate(), fact.text()))).collect();
         let span = parsed.starts_at_utc.map_or((0, 0), |start| anchored_span(start, parsed.ends_at_utc));
-        let said = Said { summary: parsed.summary.clone().unwrap_or_default(), description: parsed.description.clone().unwrap_or_default(), facts, span };
+        // The event's name: its SUMMARY, and its UID where the text gives none or an empty one (old `event_name`).
+        let said = Said { summary: parsed.summary.clone().filter(|summary| !summary.is_empty()).unwrap_or_else(|| parsed.uid.clone()), description: parsed.description.clone().unwrap_or_default(), facts, span };
         let mut state = vec![Fact::Passport(PassportValue { system: system.to_owned(), uid: parsed.uid.clone(), revision: parsed.sequence, content_hash: parsed.content_hash, outbound: false, seen_at: now, present: true })];
         // An explicit cancel in the text, unless a believed claim already says exactly that. Never "confirmed".
         let said_already = existing.as_ref().is_some_and(|event| event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(value) if value.status == CalendarStatus::Cancelled && value.basis == CalendarStatusBasis::ImportedCancel)));
