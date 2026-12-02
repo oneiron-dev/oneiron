@@ -35,6 +35,7 @@
 //! Each test is named as the sentence it proves.
 
 pub mod label_maker;
+pub mod model_hub;
 pub mod library;
 pub mod labels;
 pub mod platform_filler;
@@ -75,6 +76,9 @@ mod owners_and_the_cores_verbs_from_a_body;
 pub mod shelf_reader;
 mod heard_row_asked_for_at_its_place;
 mod erase_of_a_row_never_told;
+mod held_acts_in_depth;
+mod held_cover_limits;
+mod idle_reader_keeps_its_place;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

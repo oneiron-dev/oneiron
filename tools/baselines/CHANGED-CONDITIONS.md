@@ -291,3 +291,23 @@ the row of the act that waits on it; that act's next run is handed it, and the c
 The commit check answers the erase's word for a draft at the key of an erased row or under it (`core_memory::closed_by_a_mark`).
 - proofs-host `example_packs::memory_from_a_body::a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused`: both
   drafts are still refused, now with `memory.row_erased` where the test asserted `memory.not_shown`.
+
+## Held acts in depth: an act above waits at any depth (ruling R2 of the Gate's chain, the fan-out, Dec 2026)
+
+An act that was itself held, resumed, and that a further act waits on is now kept waiting on a held act below it,
+where it ended refused `gate.nested_act_held`; a waiting act has a "held" receipt and no held row.
+
+- core-gate `call::fill_tests::g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls` and
+  `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the next go is
+  said to an unanswered "held" receipt that has a held row (a waiting act has none), where any unanswered "held"
+  receipt was taken and the loop stopped at one without a row. The three assertions stand as they were: at most
+  the bound answered, no held fill left, nothing applied.
+
+## One yes covers what it showed (ruling R1 of the Gate's chain, the reading of c-gate-10, Dec 2026)
+
+Everything that leaves under one yes, the held act's own hold with every act below it, is at most what the yes named.
+
+- proofs-host `example_packs::held_cover_limits::a_second_verb_that_holds_the_amount_of_the_ask_again_asks_again`,
+  now `a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again` (c-gate-11, the reading of
+  c-gate-10, its money line): the held act's own hold is in the sum of what leaves under one yes, so the FIRST paid
+  verb below it asks again where it went under the yes, and the second asks too (three asks where there were two).
