@@ -7,23 +7,26 @@ no job. The mail itself (fetch and send) is the `mail` pack's.
 
 - `describe`: with `nativemail.server` empty it offers no address (no shape). With a server named: a mailbox
   (`own_address`) on the platform `email`, no rotate, no price in the vault.
-- `provision`: the server's session is read (the interface's address is taken from it, only on the same origin),
-  the domain of the address is found and checked (enabled, the exact name, no catch-all, not a tenant's), the
-  account is looked for by its name, and made only when there is none. Its answer is `unknown` until `prove`
-  reads it back: a lost answer to the make is settled by `prove`, and no second mailbox is made. A standing
-  account is taken only when its name is the one this pack derives for the identity (`mail-` and 32 hex digits);
-  any other standing account of the name is `address_taken`. A taken account's answer carries a reference: the
-  server and the server's id of the account.
-- `prove`: the account is read back by its name on the domain, and held only when it is a user account of that
-  domain and of no tenant, and, with a reference, the same server and the same account (else
-  `nativemail.other_mailbox`, and for another server nothing is sent). With no reference only the derived
-  mailbox is held; another name cannot tell.
+- `provision`: only the mailbox this pack derives for the identity (`mail-` and 32 hex digits) is made; another
+  name is refused before anything is sent (`nativemail.name_not_derived`). The server's session is read at its own
+  session path (the interface's address is taken from it, only on the same origin), the server's domains are read
+  and the address's domain is taken only when it is the server's ONE eligible domain (enabled, no catch-all, not a
+  tenant's), the account is looked for by its name, and made only when there is none. Its answer is `unknown`
+  until `prove` reads it back, and carries a reference that names the server it went to. A standing account of
+  the derived name is taken, with a reference: the server and the server's id of the account. The make has no way
+  back today (one-way, of the class `outbound_send`): an agent's make waits for a person's yes.
+- `prove`: a reference of another server than the one named now is refused before anything is sent
+  (`nativemail.other_mailbox`); with no reference nothing is read and it cannot tell. The account is read back by
+  its name on the domain, and held only when it is a user account of that domain and of no tenant, and the
+  reference's account (another one: `nativemail.other_mailbox`); a reference from `unknown` holds the derived
+  mailbox only.
 - `release`: not offered (`identity.not_offered`), and nothing is sent: the old engine had no close, and no close
   that keeps the mailbox is known for this server. No request that deletes is ever built.
 - `signals`: not read yet; it answers `identity.not_offered`. The old engine took delivery reports from a report
   the server's host handed in, never from a request to the server, so there is no request to port (NOTES.md).
 
-The interface spoken: the JMAP session resource (`/.well-known/jmap`) and the server's management methods over
+The interface spoken: the server's JMAP session resource (`/jmap/session`, asked directly: no redirect is followed)
+and the server's management methods over
 JMAP (`x:Domain/query`, `x:Domain/get`, `x:Account/query`, `x:Account/get`, `x:Account/set`), as the old engine's
 driver for the server's 0.16 interface spoke them. The server's key is a kept login placed by the broker; it is in
 no body, no answer and no row of this pack.
@@ -36,6 +39,8 @@ only while the vault runs (need G19), so no row is written and the Gate sends no
 interface path carries reads and the make alike, all POSTs, so no row can class them (need G27): it stops the reads
 of this wire as well as the make. No method that deletes or updates is built.
 
-The stand-in server of the tests speaks: the session resource, `x:Domain/query`, `x:Domain/get`, `x:Account/query`,
-`x:Account/get`, `x:Account/set` with `create`; it checks the path, the method in the body and the bearer, answers in
-the envelopes of RFC 8620, `notCreated` for a second create of a name and `notUpdated` for an unknown property.
+The stand-in server of the tests answers as the server's release 0.16.0 does: `/.well-known/jmap` redirects, the
+session names the signed-in account, `x:Domain/query`, `x:Domain/get`, `x:Account/query`, `x:Account/get`,
+`x:Account/set` with `create` (queries in the initial state `n` and within `limit`, gets with the asked properties
+only, a create checked for its type and domain, a second account of one name and domain `primaryKeyViolation`); it
+checks the bearer, the `using` list and the account id. An update or a destroy is not one of its routes.
