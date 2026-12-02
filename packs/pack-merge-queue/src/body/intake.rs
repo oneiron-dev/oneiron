@@ -68,7 +68,7 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     };
     let expected = act.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
     let batch = act.put_proposal(&row)?.expect(key, expected);
-    Ok(step::owing_a_step(act, a.repository, done(&Moved { proposal, state: row.state }, batch)).ending_in(words::ENTERED))
+    Ok(step::owing_a_step(act, a.repository, done(&Moved { proposal, state: row.state }, batch))?.ending_in(words::ENTERED))
 }
 
 /// `queue.withdraw`: by its writer, before it is staged or landed.
@@ -130,7 +130,7 @@ pub fn hold_declare(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let answer = done(&HoldMoved { symbols: row.symbols.len() as u32 }, act.put(kinds::HOLD, a.repository, key.clone(), &row)?).arming(jobs::HOLD_ENDS, key, ends_at);
     // A declaration that replaces one, or that holds again after its end, changes who waits behind whom: the
     // order is worked out again.
-    Ok(if stands.is_some_and(|before| before.symbols != row.symbols || !before.held) { step::owing_a_step(act, a.repository, answer) } else { answer })
+    if stands.is_some_and(|before| before.symbols != row.symbols || !before.held) { step::owing_a_step(act, a.repository, answer) } else { Ok(answer) }
 }
 
 /// The firing of the armed job `queue.hold.ends`, about one hold's row: a hold whose moment has come holds no
@@ -146,7 +146,7 @@ pub fn hold_ends(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
     let ended = HoldRow { held: false, ..row };
     let batch = act.put(kinds::HOLD, ended.repository, key.clone(), &ended)?.expect(key, expected);
-    Ok(step::owing_a_step(act, ended.repository, done(&HoldMoved { symbols: ended.symbols.len() as u32 }, batch)))
+    step::owing_a_step(act, ended.repository, done(&HoldMoved { symbols: ended.symbols.len() as u32 }, batch))
 }
 
 /// The entry that hears a result of the pack `tasks` (sentence 3, its second half: a try that ended holds nothing).
@@ -194,7 +194,7 @@ pub fn hold_release(act: &Act, args: &[u8], whoever_declared_it: bool) -> Result
     if !whoever_declared_it {
         declared_by_the_caller(act, &key)?;
     }
-    Ok(step::owing_a_step(act, a.repository, done(&HoldMoved { symbols: 0 }, Batch::new().delete(key))))
+    step::owing_a_step(act, a.repository, done(&HoldMoved { symbols: 0 }, Batch::new().delete(key)))
 }
 
 /// `queue.status`: the rows of the repository the caller's view gives. A reader who may not read the repository

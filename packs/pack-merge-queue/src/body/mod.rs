@@ -89,6 +89,9 @@ impl CompiledBody for QueueBody {
         if name == &crate::jobs::HOLD_ENDS {
             return intake::hold_ends(&act, input);
         }
+        if name == &crate::jobs::STEP_DUE {
+            return step::step_due(&act, input);
+        }
         if name == &crate::jobs::TRY_ENDS {
             return intake::try_ends(&act, input);
         }

@@ -55,6 +55,8 @@ pub mod kinds {
     /// At one tree: the outputs of the declared commands, as the checks of that tree named them. (The public
     /// names and the schemas at a tree wait for `code-history`: nothing reads a tree's files yet.)
     pub const CONTRACT: Name = Name::new("queue.contract");
+    /// The queue's own row of one repository: the moment its next step is due (`queue.drive.every`).
+    pub const PACE: Name = Name::new("queue.pace");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -91,6 +93,9 @@ pub mod jobs {
     /// The entry that hears a result of the pack `tasks`: the hold of a try that is no longer its task's open try
     /// ends now.
     pub const TRY_ENDS: Name = Name::new("queue.try.ends");
+    /// Armed for the queue's own row of one repository, at the moment its next step is due: its firing enqueues
+    /// that step.
+    pub const STEP_DUE: Name = Name::new("queue.step.due");
 }
 
 /// The port other packs fill, its one operation and its two forms.

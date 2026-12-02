@@ -218,5 +218,5 @@ pub fn recheck(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     }
     let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
     let batch = act.put_verdict(&VerdictRow { stands: false, ..row })?.expect(key, expected);
-    Ok(step::owing_a_step(act, a.repository, done(&Rechecked { verdict: a.verdict }, batch)))
+    step::owing_a_step(act, a.repository, done(&Rechecked { verdict: a.verdict }, batch))
 }

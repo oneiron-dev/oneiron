@@ -332,7 +332,7 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     let risky: Vec<_> = d.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::CHECK_NETWORK], "the network of a repository's own command is the one risky key");
     assert_eq!(d.keys.len(), 14, "the key `queue.hold.lasts` is gone: a hold's caller hands its time");
-    let jobs = [crate::jobs::HOLD_ENDS, crate::jobs::TRY_ENDS];
+    let jobs = [crate::jobs::HOLD_ENDS, crate::jobs::TRY_ENDS, crate::jobs::STEP_DUE];
     assert!(d.verbs.iter().filter(|verb| !jobs.contains(&verb.name)).all(|verb| verb.place == PlaceFrom::Input), "every verb a caller calls is called at the repository's project");
     assert!(d.jobs.iter().map(|job| &job.name).eq(jobs.iter()) && jobs.iter().all(|job| d.grant_asked.powers.contains(job)), "two jobs under the pack's Grant: a hold's end, fired at the hold's own place, and the one entry that hears");
     // The Grant the pack asks for itself names the read a filler makes inside the queue's own check, and the read

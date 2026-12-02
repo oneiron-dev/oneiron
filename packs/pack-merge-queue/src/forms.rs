@@ -509,6 +509,14 @@ pub struct VerdictRow {
     pub at: Moment,
 }
 
+/// The row of `queue.pace`, one for each repository: the moment its next step is due. While that moment is still
+/// to come, the job `queue.step.due` is armed for this row and no second step is asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaceRow {
+    pub repository: Id,
+    pub due_at: Moment,
+}
+
 /// A row of `queue.hold`, keyed by the repository and the try.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldRow {

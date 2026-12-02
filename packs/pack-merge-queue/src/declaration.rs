@@ -62,21 +62,21 @@ pub fn declaration() -> Declaration {
     // `tasks.get` proves who holds a try; `code.pointer.read` says where a pointer stands. `queue.contract.output`
     // is asked for the pack itself: a filler of the port reads a named output by a nested call inside the queue's
     // own scheduled check, and that call is judged under every holder on the way, the queue's Grant too.
-    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::CODE_POINTER_READ, leaned::TASKS_CREATE, leaned::TASKS_GET, verbs::CONTRACT_OUTPUT, jobs::HOLD_ENDS, jobs::TRY_ENDS].into_iter().collect();
+    d.grant_asked.powers = [verbs::STEP, powers::READ, leaned::CODE_COMMIT_RECORD, leaned::CODE_POINTER_ADVANCE, leaned::CODE_POINTER_READ, leaned::TASKS_CREATE, leaned::TASKS_GET, verbs::CONTRACT_OUTPUT, jobs::HOLD_ENDS, jobs::TRY_ENDS, jobs::STEP_DUE].into_iter().collect();
     // A hold ends by the guide's job armed for one row and time: the hold's own row, at the moment it names. The
     // one job that hears is told of the results of the pack `tasks`: a try that ended holds nothing.
     d.hears = vec![leaned::TASKS_RESULT];
-    d.jobs = vec![JobDecl::new(jobs::HOLD_ENDS, When::PerArming).at_its_subject().under_power(jobs::HOLD_ENDS), JobDecl::hearing(jobs::TRY_ENDS).under_power(jobs::TRY_ENDS)];
+    d.jobs = vec![JobDecl::new(jobs::HOLD_ENDS, When::PerArming).at_its_subject().under_power(jobs::HOLD_ENDS), JobDecl::hearing(jobs::TRY_ENDS).under_power(jobs::TRY_ENDS), JobDecl::new(jobs::STEP_DUE, When::PerArming).at_its_subject().under_power(jobs::STEP_DUE)];
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
-/// The kinds. Five are tables of the pack's own with a reader rule: ids, states and moments, each row written from
+/// The kinds. Six are tables of the pack's own with a reader rule: ids, states and moments, each row written from
 /// the repository's row, so the view gives it only to the readers of that repository, and an erase of the
 /// repository takes it. A check's LOG is content: it is a record of Memory's, in Memory's own table, written from
 /// the repository's row too, so an erase reaches its words with this pack's body switched off.
 fn declared_kinds() -> Vec<KindDecl> {
-    let mut declared: Vec<KindDecl> = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
+    let mut declared: Vec<KindDecl> = [kinds::PROPOSAL, kinds::BATCH, kinds::VERDICT, kinds::HOLD, kinds::CONTRACT, kinds::PACE].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
     let mut log = KindDecl::new(kinds::VERDICT_LOG, TABLE_RECORD, Shape::Record);
     log.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     declared.push(log);
@@ -121,6 +121,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // A job is also a verb of its name: the core fires it at the hold's own place, and the body refuses a call
     // of it by hand. What it writes is set aside by declaring the hold again.
     declared.push(write(jobs::HOLD_ENDS, form::ARMED, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)));
+    // The pace: the job armed for the queue's own row of a repository. Its firing writes no row and enqueues the
+    // repository's next step; a step by hand (`queue.drive`) stands for it.
+    declared.push(write(jobs::STEP_DUE, form::ARMED, form::DRIVEN, by(verbs::DRIVE)));
     // The entry that hears: only the core calls it, at the vault's level, under the pack's own Grant.
     declared.push(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::TRY_ENDS, form::HEARD, form::HOLD_MOVED, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) });
     declared
@@ -156,8 +159,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::REUSE_WORLD_CHECKS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&project),
         KeyDecl::new(keys::REUSE_PEER_CHECKS, text(PEER_CHECKS_PROJECT), text(PEER_CHECKS_OFF), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::BLAME_AFTER, Value::Int(BLAME_AFTER), Value::Int(BLAME_AFTER), CompareRule::NotComparable).at(&project),
-        // Declared, and read by no code today: it was the wait between two tries of one piece of work, and one
-        // step is one piece of work now (`body/step.rs`, `work_try`), so the next step is taken at the next tick.
+        // The wait between two steps of one repository, in milliseconds: an act that owes a step arms the job
+        // `queue.step.due` for the repository's row of `queue.pace` at its own moment plus this value, and that
+        // job's firing enqueues the step (`body/step.rs`, `owing_a_step`).
         KeyDecl::new(keys::DRIVE_EVERY, Value::Int(DRIVE_EVERY_MS), Value::Int(DRIVE_EVERY_MS), CompareRule::NotComparable).at(&project),
     ]
 }

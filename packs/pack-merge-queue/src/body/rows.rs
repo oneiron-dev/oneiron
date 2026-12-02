@@ -38,6 +38,11 @@ pub fn contract_output_key(repository: Id, tree: Id, name: &str) -> RowKey {
     key(kinds::CONTRACT, repository, &Id::of(crate::purposes::CONTRACT, &[&tree.to_stored(), name.as_bytes()]).to_stored())
 }
 
+/// The queue's own row of the repository.
+pub fn pace_key(repository: Id) -> RowKey {
+    key(kinds::PACE, repository, b"pace")
+}
+
 pub fn hold_key(repository: Id, held_by_try: Id) -> RowKey {
     key(kinds::HOLD, repository, &held_by_try.to_stored())
 }

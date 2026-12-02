@@ -4,17 +4,18 @@
 //! filler the repository's Setting names.
 
 use super::leaned::{self, Called, CommitRecordArgs, CommitRecorded, POINTER_GREEN, POINTER_HEAD, PointerAdvanceArgs, PointerAdvanced};
-use super::rows::{batch_key, proposal_key, verdict_key};
+use super::rows::{batch_key, pace_key, proposal_key, verdict_key};
 use super::verdicts::{ITEM_BYTES_CEILING, LOG_BYTES_CEILING, OUTPUTS_CEILING, inputs_of, put_outputs, put_with_log, verdict_id};
 use super::{Act, done, encode, order, read};
 use crate::batch_split::{self, FollowedBase, FollowedBatch};
 use crate::checks::{self, BoundVerdict, OwedCheck, PathsAgree};
-use crate::declaration::{CHECKS_AT_ONCE, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
+use crate::declaration::{CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
 use crate::diagnosis::{self, Diagnosis, PathVerdict};
-use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, NamedOutput, Owes, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
+use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, NamedOutput, Owes, PaceRow, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
 use crate::staging::{self, MASK_WIDTH, WINDOW_CEILING};
 use crate::survivors::{self, QuarantinedSource, SurvivorCaller, SurvivorFormation, SurvivorLink, SurvivorRefusal};
-use crate::{WORK_STEP, check_inputs, keys, leaned as names, overlap, port, purposes, words};
+use crate::{WORK_STEP, check_inputs, jobs, keys, kinds, leaned as names, overlap, port, purposes, words};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Expected};
@@ -79,9 +80,34 @@ fn ending(answer: Answer, word: Option<Name>) -> Answer {
     }
 }
 
-/// The answer of a write after which a step of the repository is owed: one piece of work for each such act.
-pub fn owing_a_step(act: &Act, repository: Id, answer: Answer) -> Answer {
-    answer.enqueuing(WORK_STEP, &act.cx.act.to_stored(), encode(&StepWork { repository }))
+/// The answer of a write after which a step of the repository is owed. THE PACE: that step is taken not before
+/// `queue.drive.every` has passed. The job `queue.step.due` is armed for the queue's own row of the repository
+/// (`queue.pace`) at this act's moment plus the key's value, and its firing enqueues the step. While the row names
+/// a moment still to come the job is armed already, and this act arms nothing: several acts inside one wait make
+/// ONE step of the repository, and an act that follows another closely does not push the step further away.
+pub fn owing_a_step(act: &Act, repository: Id, mut answer: Answer) -> Result<Answer, Refusal> {
+    let key = pace_key(repository);
+    if act.row::<PaceRow>(&key).is_some_and(|row| row.due_at > act.cx.at) {
+        return Ok(answer);
+    }
+    let due_at = Moment(act.cx.at.0.saturating_add(act.int(&keys::DRIVE_EVERY, DRIVE_EVERY_MS).max(0) as u64));
+    answer.batch = answer.batch.and(act.put(kinds::PACE, repository, key.clone(), &PaceRow { repository, due_at })?);
+    Ok(answer.arming(jobs::STEP_DUE, key, due_at))
+}
+
+/// The firing of the armed job `queue.step.due`, about the queue's own row of one repository: the wait has
+/// passed, and ONE step of that repository is enqueued as a piece of work of its own. A row that is gone, or that
+/// was armed again for a later moment, enqueues nothing. Only the pack's own act is trusted with the key.
+pub fn step_due(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
+    if !act.cx.is_own_act_of(&crate::PACK) {
+        return Err(Refusal::new(words::NO_SUCH_ENTRY, "queue.step.due is run by the pack's own armed job alone"));
+    }
+    let key = core_pack_api::armed_about(input)?;
+    let idle = done(&Driven { step: Step::Idle, batch: None }, Batch::new());
+    Ok(match act.row::<PaceRow>(&key).filter(|row| row.due_at <= act.cx.at) {
+        Some(row) => idle.enqueuing(WORK_STEP, &act.cx.act.to_stored(), encode(&StepWork { repository: row.repository })),
+        None => idle,
+    })
 }
 
 /// The entry of the pack's own work: ONE STEP IS ONE PIECE OF WORK. The Gate names the inner calls and the fills of
@@ -100,7 +126,7 @@ pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     match one_step(act, work.repository, false)? {
         StepEnd::Did(driven, rows, more, word) => {
             let answer = ending(done(&driven, rows), word);
-            Ok(if more { owing_a_step(act, work.repository, answer) } else { answer })
+            if more { owing_a_step(act, work.repository, answer) } else { Ok(answer) }
         }
         // A try cannot wait on a held act: the step waits, and the act that decides it owes the next step. What
         // the step did before the held act (a prefix that landed) is written, so the rows say where the head stands.
@@ -112,7 +138,7 @@ pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
 pub fn drive(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: DriveArgs = read(args, "the repository to drive")?;
     match one_step(act, a.repository, a.roll_back_to_green)? {
-        StepEnd::Did(driven, rows, more, word) => Ok(ending(if more { owing_a_step(act, a.repository, done(&driven, rows)) } else { done(&driven, rows) }, word)),
+        StepEnd::Did(driven, rows, more, word) => Ok(ending(if more { owing_a_step(act, a.repository, done(&driven, rows))? } else { done(&driven, rows) }, word)),
         // The same act runs again when the person answered: its nested acts that were applied are not applied twice.
         StepEnd::WaitsOn(held, rows) if rows == Batch::new() => Ok(Answer::waiting_on(held)),
         // What the step did before the held act (a prefix that landed, a verdict) is written first, as the work's
@@ -887,7 +913,7 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         // Checks were named since the change began to wait: it is queued again and checked like any other.
         None if fast_named && row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
             let rows = move_proposals(act, a.repository, &[row.proposal], in_state(ProposalState::Queued))?;
-            return Ok(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state: ProposalState::Queued }, rows)));
+            return owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state: ProposalState::Queued }, rows));
         }
         // No check is named and no batch lists it: one batch of this change alone, staged on the head.
         None if row.held_for.iter().any(|reason| reason == HELD_NO_CHECK) => {
@@ -921,6 +947,6 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         StepEnd::WaitsOn(held, rows) if rows == Batch::new() => Ok(Answer::waiting_on(held)),
         // What landed before the held move is written first, as the work's entry writes it.
         StepEnd::WaitsOn(_, rows) => Ok(done(&Moved { proposal: row.proposal, state }, rows)),
-        StepEnd::Did(_, rows, _, word) => Ok(ending(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows)), if carried { word } else { None })),
+        StepEnd::Did(_, rows, _, word) => Ok(ending(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows))?, if carried { word } else { None })),
     }
 }

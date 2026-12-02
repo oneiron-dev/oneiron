@@ -956,3 +956,34 @@ fn a_removed_public_name_on_a_red_verdict_goes_back_with_the_returned_change_for
     assert_eq!(seen.verdicts.iter().map(|row| row.outcome).collect::<Vec<_>>(), vec![CheckOutcome::Fail], "the verdict stays red");
     assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
 }
+
+/// The pace (`queue.drive.every`): the next step of a repository is taken not before the key's value has passed.
+/// Two changes entered inside one wait make ONE step, not two; a check whose filler answers "no verdict" is asked
+/// once inside one wait, whatever the number of ticks, and a second time after it.
+#[test]
+fn inside_one_wait_of_queue_drive_every_a_repository_takes_one_step_and_an_undecided_check_is_asked_once_and_after_it_twice() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::DRIVE_EVERY, Value::Int(60_000)), &keys::DRIVE_EVERY);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_UNDECIDED, &(tree, true));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change two", &[], None));
+    run(&mut vault, 4);
+    assert!(status(&mut vault, repository).batches.is_empty(), "no step is taken before the wait has passed");
+    vault.tick_after(61_000);
+    run(&mut vault, 4);
+    assert_eq!(status(&mut vault, repository).batches.iter().map(|batch| batch.state).collect::<Vec<_>>(), vec![BatchState::Queued], "two acts of intake, one step: the batch is formed and not staged yet");
+    // The second step stages the batch, the third asks for the check of its first path.
+    vault.tick_after(61_000);
+    vault.tick_after(61_000);
+    run(&mut vault, 6);
+    assert_eq!(runs(&mut vault).iter().sum::<u32>(), 1, "inside one wait the filler is called once, at whatever number of ticks");
+    vault.tick_after(61_000);
+    run(&mut vault, 6);
+    assert_eq!(runs(&mut vault).iter().sum::<u32>(), 2, "and a second time after the wait");
+    // The undecided check itself is asked again at that pace too, once the other paths were asked for.
+    vault.tick_after(61_000);
+    vault.tick_after(61_000);
+    run(&mut vault, 6);
+    assert_eq!(runs(&mut vault).iter().sum::<u32>(), 4, "one call for each wait that passed, the undecided check's second among them");
+}
