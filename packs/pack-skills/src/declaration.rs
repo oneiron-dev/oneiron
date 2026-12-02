@@ -47,8 +47,10 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut skill = KindDecl::new(kinds::SKILL, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     skill.indexed.words = true;
     skill.erased_with = vec![kinds::STATE, kinds::LOAD, kinds::FILE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
-    let derived = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    vec![skill, derived(kinds::STATE), derived(kinds::LOAD), derived(kinds::FILE)]
+    // A state and a load hold ids, a state and moments: anyone in the place reads them, so another pack can hear
+    // them. A file's row holds a path and its bytes: only the readers of its version read it.
+    let derived = |kind: Name, rule: ReaderRule| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(rule);
+    vec![skill, derived(kinds::STATE, ReaderRule::AnyoneInThePlace), derived(kinds::LOAD, ReaderRule::AnyoneInThePlace), derived(kinds::FILE, ReaderRule::ReadersOfSources)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
