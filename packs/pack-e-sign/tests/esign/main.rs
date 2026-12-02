@@ -198,14 +198,19 @@ fn two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_
     let as_noa = SignArgs { request, recipient: reference("noa"), action: SignAction::Load };
     assert_eq!(refused(vault.call_as(&mia.key, verbs::SIGN, &as_noa, home())).word, words::NOT_THIS_RECIPIENT);
     assert_eq!(signs(&mut vault, &mia, request, "mia").state.status, Status::Pending, "the second signer's turn came");
-    // Noa's window ends before she acts.
+    // Noa's window ends before she acts: the deadline armed for her window writes "expired" once, with her id.
     vault.tick_after(601_000);
+    vault.ticks(3);
     let late = SignArgs { request, recipient: reference("noa"), action: SignAction::Review };
     assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
     // The old rule, kept: a request past a window is the expiry's, and an extend does not open it again.
     let extend = refused(vault.owner_answer(verbs::EXTEND, &ExtendArgs { request, expires_at: vault.now() / 1_000 + 200_000 }, home()));
     assert_eq!((extend.word, extend.why.as_str()), (words::REQUEST_INVALID, "signing window cannot be extended"));
-    assert_eq!(shown(&mut vault, request).state.status, Status::Pending);
+    let after = shown(&mut vault, request);
+    assert_eq!(after.state.status, Status::Expired);
+    let expiries: Vec<&EsignEvent> = after.events.iter().map(|row| &row.event).filter(|event| matches!(event, EsignEvent::Expired { .. })).collect();
+    assert_eq!(expiries, [&EsignEvent::Expired { recipient: Some(reference("noa")) }]);
+    assert!(after.sealed.is_empty() && vault.open_asks().is_empty());
 }
 
 #[test]
@@ -230,7 +235,12 @@ fn at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal
     name_the_sealer(&mut vault, GOOD);
     let noa = vault.let_in("Noa", Some(home()));
     let request = sent(&mut vault, false, &[("noa", &noa)], 600);
-    vault.tick_after(87_100_000);
+    // Not before the end of the window; at it, once.
+    vault.tick_after(500_000);
+    assert_eq!(shown(&mut vault, request).state.status, Status::Pending);
+    vault.tick_after(101_000);
+    vault.ticks(3);
+    vault.tick_after(87_000_000);
     vault.ticks(3);
     assert!(vault.open_asks().is_empty(), "the expiry asks nobody");
     let after = shown(&mut vault, request);

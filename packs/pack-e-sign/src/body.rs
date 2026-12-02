@@ -197,6 +197,18 @@ impl Loaded {
         RowKey::by_id(kinds::REQUEST, self.id)
     }
 
+    /// The answer of a write, with the expiry armed for the next window to end while the request waits on its
+    /// signers: the first among the recipients who still act, or the request's own. One deadline a request: arming
+    /// again moves it. A request that no longer waits is disarmed.
+    fn done_armed(self, batch: Batch) -> Result<Answer, Refusal> {
+        let state = &self.state;
+        let windows = state.document.recipients.iter().filter(|known| known.role.acts()).filter_map(|known| state.recipients.get(&known.id)).filter(|progress| progress.signing != SigningStatus::Completed).map(|progress| progress.expires_at);
+        let due = Moment(windows.chain([state.document.expires_at]).min().unwrap_or(0).saturating_mul(1_000));
+        let (key, waits) = (self.request_key(), state.status == DocumentStatus::Pending && !state.ready_to_seal());
+        let answer = self.done(batch)?;
+        Ok(if waits { answer.arming(verbs::EXPIRE, key, due) } else { answer.disarming(verbs::EXPIRE, key) })
+    }
+
     /// The caller is the person this recipient names: a person of the vault signs in their own name.
     fn acts_as(&self, cx: &ActContext, recipient: &str) -> Result<(), Refusal> {
         let named = self.state.document.recipients.iter().find(|known| known.id == recipient).and_then(|known| known.principal_ref.as_deref());
@@ -346,10 +358,9 @@ impl EsignBody {
         }
         let batch = request.append(cx, EsignEvent::Sent, Batch::new())?;
         request.row.frozen = frozen;
-        let (id, key, due) = (request.id, request.request_key(), Moment(request.state.document.expires_at.saturating_mul(1_000)));
         // A request with only copies and viewers owes its seal at once: no signer is invented (the old fix 9607).
-        let owed = request.state.ready_to_seal();
-        let answer = request.done(batch)?.arming(verbs::EXPIRE, key, due);
+        let (id, owed) = (request.id, request.state.ready_to_seal());
+        let answer = request.done_armed(batch)?;
         Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &seal_work(id, None), Vec::new()) } else { answer })
     }
 
@@ -370,16 +381,14 @@ impl EsignBody {
     fn extend(&self, cx: &ActContext, view: &dyn View, args: ExtendArgs) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, args.request)?;
         let batch = request.append(cx, EsignEvent::Extended { expires_at: args.expires_at }, Batch::new())?;
-        let key = request.request_key();
-        Ok(request.done(batch)?.arming(verbs::EXPIRE, key, Moment(args.expires_at.saturating_mul(1_000))))
+        request.done_armed(batch)
     }
 
     /// `esign.void`: the request ends with no seal; its expiry is disarmed.
     fn void(&self, cx: &ActContext, view: &dyn View, args: VoidArgs) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, args.request)?;
         let batch = request.append(cx, EsignEvent::Voided { reason: args.reason }, Batch::new())?;
-        let key = request.request_key();
-        Ok(request.done(batch)?.disarming(verbs::EXPIRE, key))
+        request.done_armed(batch)
     }
 
     /// `esign.sign`: one step of the ceremony by a person of the vault whom the recipient names.
@@ -430,7 +439,7 @@ impl EsignBody {
             batch = request.append(cx, event, batch)?;
         }
         let (id, shown, owed) = (request.id, request.shown(), plan.seal_owed);
-        let mut answer = request.done(batch)?;
+        let mut answer = request.done_armed(batch)?;
         answer.output = encode(&SignOutput { state: shown, step });
         // The seal is owed work, never written inline: the same request is one piece of work.
         Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &seal_work(id, None), Vec::new()) } else { answer })
@@ -540,8 +549,7 @@ impl EsignBody {
             profiles.push(encode(&(sealed.requested, sealed.achieved, sealed.degraded)));
         }
         let batch = request.append(cx, EsignEvent::Sealed { rejected, item_sha256: hashes, item_profiles: profiles }, batch)?;
-        let key = request.request_key();
-        Ok(request.done(batch)?.disarming(verbs::EXPIRE, key))
+        request.done_armed(batch)
     }
 
     /// `esign.expire`: the firing of the job armed for the request, or a holder of its power by hand.
@@ -552,16 +560,14 @@ impl EsignBody {
             decode::<RequestRef>(args, "the request")?.request
         };
         let mut request = Loaded::read(cx, view, id)?;
-        let now = seconds(cx);
-        let Some(recipient) = request.state.expiry_target(now) else {
-            // Nothing is overdue (the window moved, or the request ended): nothing is written.
-            return Ok(Answer { output: encode(&request.shown()), ..Answer::default() });
+        let Some(recipient) = request.state.expiry_target(seconds(cx)) else {
+            // Nothing is overdue (the window moved, or the request ended): no event is written, and the request's
+            // row is put again as it stands with the deadline that holds now.
+            return request.done_armed(Batch::new());
         };
+        // The old rule: the first recipient past a window expires the request, and an expired request stays so.
         let batch = request.append(cx, EsignEvent::Expired { recipient }, Batch::new())?;
-        // A request that still waits on others is looked at again at the end of its own window.
-        let (key, due, pending) = (request.request_key(), Moment(request.state.document.expires_at.saturating_mul(1_000)), request.state.status == DocumentStatus::Pending);
-        let answer = request.done(batch)?;
-        Ok(if pending && due.0 > cx.at.0 { answer.arming(verbs::EXPIRE, key, due) } else { answer })
+        request.done_armed(batch)
     }
 
     fn read(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
