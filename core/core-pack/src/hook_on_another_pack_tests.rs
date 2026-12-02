@@ -129,3 +129,29 @@ fn a_blocking_hook_on_a_verb_in_force_is_checked_again_when_an_upgrade_gives_the
     upgrades(&[run_before(&send)], Some("mail.message.list")).expect("the power to run before the verb, whatever power the verb is judged under");
     upgrades(&[send.clone(), n("mail.message.list")], Some("mail.message.list")).expect("the new power");
 }
+
+/// The twin for a verb that ARRIVES UNDER A PREFIX a blocking hook in force binds (the second reading of the
+/// seventh run of the Gate's chain): the hook's pack was installed while no verb stood under the prefix, so
+/// nothing was asked of it; the pack that brings a verb there under a power the hook's pack does not ask is
+/// refused with the word an exact name has, and lands with that power or the power to run before the verb.
+#[test]
+fn a_blocking_hook_on_a_prefix_is_checked_against_the_power_of_a_verb_that_arrives_under_it() {
+    let courier = {
+        let mut d = Declaration::new(n("courier"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: n("courier.rows"), guarded: false }];
+        let mut send = VerbDecl::write(n("courier.send"), n("courier.form"), n("courier.form"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("courier.rows")]);
+        send.power = n("courier.dispatch");
+        d.verbs = vec![send];
+        d
+    };
+    let arrives = |asks: &[Name]| {
+        let waits = judge(HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Under(n("courier"))], keys: vec![] }), asks);
+        let tables = put_together(&core(), &[waits.clone()]).expect("the hook waits for a verb under its prefix");
+        let asked: std::collections::BTreeSet<Name> = waits.grant_asked.powers.clone();
+        hooks_that_waited_ask_the_power(&tables, &courier, &|pack| if *pack == n("judge") { asked.clone() } else { Default::default() })
+    };
+    refused_with(arrives(&[]), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    arrives(&[run_before(&n("courier.send"))]).expect("the power to run before the verb");
+    arrives(&[n("courier.dispatch")]).expect("the power the verb is judged under");
+}
