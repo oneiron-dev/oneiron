@@ -4,7 +4,7 @@
 
 use super::{Call, output, unreadable};
 use crate::fold_ledger::{FoldLedger, FoldMark, FoldRecord, FoldRefusal, FoldUnfold, FoldedOutput, MAX_LEDGER_ENTRIES, fold_handle};
-use crate::forms::{EpochRef, FoldDescription, FoldLine, FoldList, FoldRef, IdleRebuilt, ListArgs, MarkArgs, Marked, StubArgs, StubPut, UnfoldArgs, Unfolded, Unmarked};
+use crate::forms::{EpochRef, FoldDescription, FoldLine, FoldList, FoldRef, ListArgs, MarkArgs, Marked, StubArgs, StubPut, UnfoldArgs, Unfolded, Unmarked};
 use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -224,10 +224,4 @@ pub(crate) fn describe(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal
         return Err(refused(FoldRefusal::NoSuchFold { fold: args.fold }));
     };
     answer(&description, Batch::new())
-}
-
-/// `fold.idle.rebuild`: the return estimates made again from the waits of this machine. `fold.idle.note` does not
-/// write waits yet (NOTES.md), so no wait stands and no cell is made: it writes nothing.
-pub(crate) fn idle_rebuild(_call: &Call<'_>) -> Result<Answer, Refusal> {
-    answer(&IdleRebuilt { cells: 0 }, Batch::new())
 }

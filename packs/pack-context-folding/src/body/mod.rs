@@ -72,7 +72,7 @@ impl CompiledBody for FoldBody {
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("context folding has no verb {name}")))?;
         let call = Call { decl: &self.0, cx, view, core };
         if name == &verbs::IDLE_REBUILD {
-            return ledger_rows::idle_rebuild(&call);
+            return idle::rebuild(&call);
         }
         if name == &verbs::IDLE_CHECK {
             return idle::check(&call, input);
