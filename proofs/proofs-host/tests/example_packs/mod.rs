@@ -80,6 +80,7 @@ mod held_acts_in_depth;
 mod fill_outcome;
 mod claim_kind_door;
 mod erase_word_by_reader;
+mod import_admission;
 mod held_cover_limits;
 mod idle_reader_keeps_its_place;
 

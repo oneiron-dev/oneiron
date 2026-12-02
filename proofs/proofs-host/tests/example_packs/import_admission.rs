@@ -1,0 +1,47 @@
+//! Need CAL-N1 (the Owner's ruling of 2 Dec 2026: a connected calendar syncs by default), through the Gate in a
+//! rooted vault: a fact the library imports from a page waits for a person's look, unless the Owner himself set the
+//! library's import Setting `true` at that page. A page he did not admit still waits, and a member cannot set the
+//! key.
+
+use super::library::{FactArgs, KEY_IMPORT_SETTLES, PageArgs, TopicArgs, kinds, verbs};
+use super::memory_from_a_body::{elsewhere, vault};
+use super::home;
+use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{ApprovalState, ClaimBody, ClaimId, EntityId, RecordId, claim_key, record_key};
+use proofs_host::{Vault, done, refused};
+
+fn approval(vault: &mut Vault, topic: Id, fact: Id) -> ApprovalState {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let key = claim_key(EntityId(topic), ClaimId(fact));
+    rows.into_iter().find(|(at, _)| *at == key).and_then(|(_, row)| row.read::<ClaimBody>()).expect("the claim is stored").approval
+}
+
+fn admit(page: Id) -> RowSlotValue {
+    RowSlotValue { at: RowSlot { key: KEY_IMPORT_SETTLES, kind: kinds::PAGE, row: record_key(RecordId(page)), person: None }, value: Value::Bool(true) }
+}
+
+#[test]
+fn an_imported_fact_lands_settled_only_from_a_page_the_owner_admitted_himself() {
+    let mut vault = vault();
+    let page = |vault: &mut Vault, text: &str| -> Id { vault.owner(verbs::ADD_PAGE, &PageArgs { text: text.into() }, elsewhere()) };
+    let (admitted, other) = (page(&mut vault, "a calendar"), page(&mut vault, "another calendar"));
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text kept elsewhere".into(), page: admitted, made_up_view: false }, elsewhere());
+    let import = |vault: &mut Vault, value: &str, page: Id| -> Id { vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: value.into(), page }, elsewhere()) };
+
+    let before = import(&mut vault, "a meeting at nine", admitted);
+    assert_eq!(approval(&mut vault, topic, before), ApprovalState::Proposed, "no admission: the import waits");
+    done(vault.owner_answer(SET_AT_ROW, &admit(admitted), elsewhere()), &SET_AT_ROW);
+    let after = import(&mut vault, "a meeting at ten", admitted);
+    assert_eq!(approval(&mut vault, topic, after), ApprovalState::Approved, "the Owner admitted the page: settled at birth");
+    let elsewhere_from = import(&mut vault, "a meeting at eleven", other);
+    assert_eq!(approval(&mut vault, topic, elsewhere_from), ApprovalState::Proposed, "a page he did not admit still waits");
+
+    let bea = vault.let_in("Bea", Some(home()));
+    let refusal = refused(vault.call_as(&bea.key, SET_AT_ROW, &admit(other), elsewhere()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
+    let still = import(&mut vault, "a meeting at noon", other);
+    assert_eq!(approval(&mut vault, topic, still), ApprovalState::Proposed, "a member set nothing: the import waits");
+}
