@@ -343,7 +343,8 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         let waits = existing.as_ref().and_then(|event| waiting_row(call, event.id, system).map(|row| ids(&waiting_claims(event, &row))));
         // The echo of a push of the pack's own to this system, settled or still waiting for its look-up, is the text
         // the pack wrote there: nothing moves (the old pull request 10364).
-        if existing.is_some() && super::push::is_echo_of_a_push(call, id, system, parsed.sequence, parsed.content_hash) {
+        if let Some(event) = existing.as_ref().filter(|_| super::push::is_echo_of_a_push(call, id, system, parsed.sequence, parsed.content_hash)) {
+            batch = seen_again_as(call, event, system, false, &came.seen_as, batch)?;
             output.unchanged += 1;
             continue;
         }
@@ -358,6 +359,12 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
                     }
                     batch = batch.delete(waiting_key(event.id, system));
                     output.restored += 1;
+                }
+                (Some(event), waiting, _) => {
+                    // Unchanged, and perhaps at ANOTHER resource or revision of its service: that is remembered.
+                    let waits_as_this = waiting.is_some_and(|(_, value)| value.present && (value.revision, value.content_hash) == (parsed.sequence, parsed.content_hash));
+                    batch = seen_again_as(call, event, system, waits_as_this, &came.seen_as, batch)?;
+                    output.unchanged += 1;
                 }
                 _ => output.unchanged += 1,
             }
@@ -493,6 +500,23 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         }
     }
     Ok((ImportAnswer { counts: output, erased_here }, batch))
+}
+
+/// An event whose text came UNCHANGED, as the resource and the service's revision `seen_as` (a pull's fetch): when
+/// the row of that text (the system's waiting revision when `waits`, else its admitted one) names another resource
+/// or revision, it is put again naming this one, with the pull's cursor in the same commit. A resource renamed at its
+/// service is then known under its new name: a later listing that names it at this revision fetches nothing, and
+/// one that says it is gone ends the event. No claim of the event is written.
+fn seen_again_as(call: &Call, event: &EventState, system: &str, waits: bool, seen_as: &Option<(String, String)>, batch: Batch) -> Result<Batch, Refusal> {
+    let key = if waits { waiting_key(event.id, system) } else { text_key(event.id, system) };
+    let row = call.view.get(&key).filter(|row| row.place.is_inside(&call.cx.place)).and_then(|row| row.read_in_form::<SourceTextRow>().ok());
+    match (row, seen_as) {
+        (Some(row), Some(now)) if row.seen_as.as_ref() != Some(now) && row.kept.is_some() => {
+            let row = SourceTextRow { kept: staged_again(call, &key, row.kept)?, seen_as: Some(now.clone()), ..row };
+            put_text_row(call, key, event.id, event.place, &row, batch)
+        }
+        _ => Ok(batch),
+    }
 }
 
 /// True when a person stated a fact of the event as their own word: Memory settles no imported claim against it,
