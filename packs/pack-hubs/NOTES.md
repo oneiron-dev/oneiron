@@ -1,7 +1,7 @@
 # pack-hubs: notes of the first build
 
 `cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.78 s (0.40 to 0.52 in eight of nine runs). `cargo test
--p pack-hubs`: 2.9 to 3.9 s (57 unit tests, 19 doors through the base host). Lines of Rust: 5,040, of which code 3,291 and tests 1,749. Measured on the
+-p pack-hubs`: 2.9 to 3.9 s (57 unit tests, 19 doors through the base host). Lines of Rust: 5,042, of which code 3,295 and tests 1,747. Measured on the
 builders' machine with `tools/crate_seconds.sh pack-hubs`, nine times, while other builds ran (its load went from
 20 to 90). Files opened outside
 the crate: about 90 (the rules, the guide, the brief, three names pages, fifteen pages of the core's news, the
@@ -42,11 +42,11 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 368 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
 | the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 251 (`update_proposal.rs`, `body/update.rs`) | PART: the job proposes and takes nothing by itself |
 | the first hub and the restore of defaults (`default_hub.rs`, `archive.rs`, the store's seed) | PORT | 879 | 60 (`first_hub.rs`, pure rules) | NOT STARTED (sentence 8) |
-| the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 721 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
+| the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 725 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
 | the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 490 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
-| its sentences in a real vault | REWRITE | 0 | 846 lines of tests under `tests/hubs/` | 19 doors |
-| Sum | | 8,269 | 3,291 | |
+| its sentences in a real vault | REWRITE | 0 | 844 lines of tests under `tests/hubs/` | 19 doors |
+| Sum | | 8,269 | 3,295 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
 - `skill_scan.rs`, the credential check of the static pass: the detector is the core's own write-time scan and no
