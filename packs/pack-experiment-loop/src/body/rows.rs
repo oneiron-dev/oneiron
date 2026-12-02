@@ -109,6 +109,9 @@ pub struct VerdictRow {
     pub scorer: Scorer,
     pub at: Moment,
     pub voided: bool,
+    /// The ask to the Owners that is open on this verdict "trade-off": said again, the trade-off is the same ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

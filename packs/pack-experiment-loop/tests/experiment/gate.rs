@@ -163,12 +163,12 @@ fn an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_ca
     assert_eq!(tables_of_the_pack_holding(&mut bed.vault, &made.candidate.hash), vec!["experiment.exposure"]);
 }
 
-/// Sentence 9, the part that is built: a verdict "trade-off" is written; with no earlier pick the first step says a
-/// pick is needed; the pick is recorded, becomes a preference of the goal, and no goal record changed. (The typed
-/// judgment and the ask to the responsible role are not built: NOT PASSED.)
+/// Sentence 9, less its typed judgment (the core's need G9): on a verdict "trade-off" with no earlier pick the Owners
+/// are asked through the real tasks pack; the one who wrote the candidate can neither answer the ask nor record the
+/// pick; the pick is recorded, becomes a preference of the goal, and no goal record changed.
 /// With it: a floor is not traded, and an axis the filler measured nothing of leaves the verdict unknown.
 #[test]
-fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_becomes_a_preference_of_the_goal_and_changes_no_goal_and_a_floor_is_not_traded_and_an_unmeasured_axis_is_unknown() {
+fn on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_writer_cannot_answer_and_the_pick_is_recorded_and_no_goal_changed() {
     let mut bed = bed();
     few_families_suffice(&mut bed, 2);
     owner_sets(&mut bed.vault, pack_experiment_loop::keys::COHORT_RETIRE_AFTER, 3);
@@ -210,11 +210,24 @@ fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_becomes_a_preferen
     let [verdict] = bed.verdicts(slower).try_into().expect("one verdict");
     let measured = |name: &str, kind, before, after| AxisMeasured { name: name.into(), kind, before, after };
     assert_eq!(verdict.axes, vec![measured(QUALITY, AxisKind::Primary, 0, MILLION), measured(SPEED, AxisKind::Cost, 800_000, 600_000), measured(HONESTY, AxisKind::Floor, 900_000, 900_000)]);
-    // No preference of the goal answers the question yet. The Owner's pick is recorded; a pick on a verdict that is
-    // no trade-off is refused.
+    // No preference of the goal answers the question yet: the Owners, less the candidate's writer, are asked through
+    // the real tasks pack, once (said again, it is the same ask).
     let of_the_tradeoff = VerdictRef { campaign, verdict: tradeoff.verdict };
-    let unsettled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of_the_tradeoff, home());
-    assert_eq!(unsettled, TradeoffSettled::NeedsAPick);
+    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &of_the_tradeoff, home());
+    let asked: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of_the_tradeoff, home());
+    let TradeoffSettled::Asked { ask } = asked else { panic!("the Owners are asked: {asked:?}") };
+    let again: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of_the_tradeoff, home());
+    assert_eq!(again, TradeoffSettled::Asked { ask }, "said again, the trade-off is the same ask");
+    // The writer of the candidate holds the powers to answer and to record a pick, and may do neither.
+    let wren = bed.writer.key;
+    let answer = pack_tasks::forms::AnswerArgs { ask, option: "candidate".into(), evidence: Vec::new() };
+    let not_asked = refused(bed.vault.call_as(&wren, pack_tasks::verbs::ANSWER, &answer, home()));
+    assert_eq!(not_asked.word.as_str(), "tasks.not_asked", "{not_asked}");
+    let her_pick = refused(bed.vault.call_as(&wren, verbs::PICK_RECORD, &PickArgs { verdict: of_the_tradeoff, choice: slower.hash, by: PickedBy::Person }, home()));
+    assert_eq!(her_pick.word.as_str(), "experiment.writer_may_not_score", "{her_pick}");
+    // The Owner answers the ask and records the pick; a pick on a verdict that is no trade-off is refused.
+    let answered: pack_tasks::forms::Answered = bed.vault.owner(pack_tasks::verbs::ANSWER, &answer, home());
+    assert!(answered.counted);
     let pick = PickArgs { verdict: of_the_tradeoff, choice: slower.hash, by: PickedBy::Person };
     let recorded: Picked = bed.vault.owner(verbs::PICK_RECORD, &pick, home());
     let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &of_the_tradeoff, home());
@@ -246,8 +259,9 @@ fn a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_becomes_a_preferen
     assert_eq!((same_question.word, other_question.word), (VerdictWord::Tradeoff, VerdictWord::Tradeoff));
     let by_the_rule: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &VerdictRef { campaign, verdict: same_question.verdict }, home());
     assert!(matches!(by_the_rule, TradeoffSettled::Picked { choice, by: PickedBy::Rule, .. } if choice == also_slower.hash), "the goal's preference answered: {by_the_rule:?}");
+    owner_confirming(&mut bed.vault, verbs::TRADEOFF, &VerdictRef { campaign, verdict: other_question.verdict }, home());
     let unmatched: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &VerdictRef { campaign, verdict: other_question.verdict }, home());
-    assert_eq!(unmatched, TradeoffSettled::NeedsAPick);
+    assert!(matches!(unmatched, TradeoffSettled::Asked { ask: second } if second != ask), "another question is another ask: {unmatched:?}");
     let not_a_tradeoff = refused(bed.vault.owner_answer(verbs::PICK_RECORD, &PickArgs { verdict: VerdictRef { campaign, verdict: unknown.verdict }, choice: unmeasured.hash, by: PickedBy::Person }, home()));
     assert_eq!(not_a_tradeoff.word.as_str(), "experiment.pick_not_of_a_tradeoff", "{not_a_tradeoff}");
     assert_eq!(bed.rows_in(&kinds::PICK), 2, "the Owner's pick and the rule's");

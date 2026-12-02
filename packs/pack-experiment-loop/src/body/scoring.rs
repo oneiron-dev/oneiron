@@ -227,7 +227,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     };
     let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
-    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false };
+    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false, asked: None };
     let batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
     Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
 }
@@ -345,6 +345,8 @@ fn put_pick(call: &Call, place: Place, campaign: &CampaignRow, verdict: &Verdict
 pub(crate) fn pick(call: &Call, args: PickArgs) -> Result<Answer, Refusal> {
     let (campaign_row, campaign) = campaign::load(call, args.verdict.campaign)?;
     let verdict = standing_tradeoff(call, &args.verdict)?;
+    // The candidate's writer does not settle its trade-off, as she does not score it.
+    not_by_the_writer(call, &campaign::candidate(call, &crate::forms::CandidateRef { campaign: args.verdict.campaign, hash: verdict.candidate })?)?;
     if args.choice != verdict.candidate && args.choice != verdict.incumbent {
         return Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "a pick names the verdict's candidate or its incumbent"));
     }
@@ -354,8 +356,8 @@ pub(crate) fn pick(call: &Call, args: PickArgs) -> Result<Answer, Refusal> {
 
 /// The first step of a trade-off (old `gate/tradeoff/ladder.rs`, through `tradeoff_steps::plan_tradeoff`): a pick
 /// that stands on the verdict is answered; else a preference of the goal that matches the exact axes gained and
-/// lost decides, and its pick is recorded; else a pick is needed. The typed judgment and the ask to the responsible
-/// role, the ladder's next steps, are not built: no band and no judgment are handed to the plan.
+/// lost decides, and its pick is recorded; else the Owners are asked. The typed judgment, the ladder's middle step,
+/// waits for the core's typed decision (the brief's need G9): no band and no judgment are handed to the plan.
 pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
     let (campaign_row, campaign) = campaign::load(call, of.campaign)?;
     let verdict = standing_tradeoff(call, &of)?;
@@ -372,7 +374,49 @@ pub(crate) fn tradeoff(call: &Call, of: VerdictRef) -> Result<Answer, Refusal> {
             let (pick, batch) = put_pick(call, campaign_row.place, &campaign, &verdict, picked, PickedBy::Rule)?;
             done(&TradeoffSettled::Picked { pick, choice: picked, by: PickedBy::Rule }, batch)
         }
-        Ok(TradeoffPlan::Ask) => done(&TradeoffSettled::NeedsAPick, Batch::new()),
+        Ok(TradeoffPlan::Ask) => ask_the_owners(call, campaign_row.place, &of, verdict),
         Ok(TradeoffPlan::NotATradeoff) | Err(_) => Err(Refusal::new(words::PICK_NOT_OF_A_TRADEOFF, "the verdict's axes put no trade-off: a gain on one axis against a loss on another, no floor lost")),
+    }
+}
+
+/// The ask of a trade-off (the ladder's last step): ONE `tasks.ask` for a verdict, to the vault's Owners less the
+/// candidate's writer, at the campaign's place. The verdict's row keeps the ask's id, so the trade-off said again
+/// is the same ask. The question names no candidate and no word of a case: its reader opens the verdict under their
+/// own Grant, and whoever answers records the pick.
+fn ask_the_owners(call: &Call, place: Place, of: &VerdictRef, mut verdict: VerdictRow) -> Result<Answer, Refusal> {
+    use crate::tasks_forms::{ASK, AskArgs, AskOption, AskSpec, Asked, Decide, DefaultBranch};
+    if let Some(ask) = verdict.asked {
+        return done(&TradeoffSettled::Asked { ask }, Batch::new());
+    }
+    let writer = campaign::candidate(call, &crate::forms::CandidateRef { campaign: of.campaign, hash: verdict.candidate })?.writer;
+    let who: Vec<Id> = call.core.owners()?.into_iter().filter(|owner| *owner != writer).collect();
+    if who.is_empty() {
+        return done(&TradeoffSettled::NeedsAPick, Batch::new());
+    }
+    let option = |id: &str, then: &str| AskOption { id: id.into(), then: then.into() };
+    let spec = AskSpec {
+        what: "A verdict of an experiment campaign at this place is a trade-off: a gain on one axis of the goal against a loss on another. Read it with experiment.verdict.get and record your pick with experiment.pick.record.".into(),
+        options: vec![option("candidate", "record the candidate's hash as the pick"), option("incumbent", "record the incumbent's hash as the pick")],
+        rec: None,
+        who,
+        need: 0,
+        decide: Some(Decide::First),
+        until: None,
+        default: DefaultBranch::Hold,
+        consult: false,
+        about: None,
+    };
+    let input = core_pack_api::ActInput { place: call.is_own().then_some(place), args: super::encode(&AskArgs { task: None, spec }), ..core_pack_api::ActInput::default() }.encode();
+    match call.core.call_verb(&ASK, &input) {
+        core_pack_api::InnerCall::Done(output) => {
+            let asked: Asked = postcard::from_bytes(&output).map_err(|_| Refusal::new(words::FILLER_ANSWER_UNREADABLE, "the answer of tasks.ask does not read as its published form"))?;
+            verdict.asked = Some(asked.ask);
+            let key = rows::verdict_key(of.campaign, &verdict.candidate, verdict.cohort);
+            done(&TradeoffSettled::Asked { ask: asked.ask }, Batch::new().put(draft(key, kinds::VERDICT, place, &verdict)?))
+        }
+        core_pack_api::InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+        // The ask was made by an earlier run of this act and its handle is not at hand: a pick is still needed.
+        core_pack_api::InnerCall::DoneNotAtHand(_) => done(&TradeoffSettled::NeedsAPick, Batch::new()),
+        core_pack_api::InnerCall::Refused(refusal) => Err(refusal),
     }
 }

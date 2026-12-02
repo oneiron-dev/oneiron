@@ -551,8 +551,12 @@ pub struct Picked {
 pub enum TradeoffSettled {
     /// A pick stands on this verdict: the one a preference of the goal just made, or an earlier one.
     Picked { pick: Id, choice: VersionHash, by: PickedBy },
-    /// No preference of the goal answers this question: a pick is recorded with `experiment.pick.record`.
+    /// No preference of the goal answers this question and there is nobody to ask (the candidate's writer is the
+    /// only Owner): a pick is recorded with `experiment.pick.record`.
     NeedsAPick,
+    /// No preference of the goal answers this question: the Owners, less the candidate's writer, are asked through
+    /// `tasks.ask` (the ask's id). The one who answers records the pick with `experiment.pick.record`.
+    Asked { ask: Id },
 }
 
 /// The input of `experiment.advance` called by hand: nothing. The job's firing carries the core's own frame.

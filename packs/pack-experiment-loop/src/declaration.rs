@@ -49,8 +49,9 @@ pub fn declaration() -> Declaration {
     d.words.role_presets = role_presets();
     // The Grant it asks for itself: its job, the two scoring acts the job makes as nested calls (CHOICE[exp-3]: the
     // scoring on held-out cases is the pack's own act under its own Grant), and the core's read power, under which
-    // a filler's entry reads the case and the version it is handed.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::EXPOSE, verbs::CONFIRM, powers::READ].into_iter().collect();
+    // a filler's entry reads the case and the version it is handed. And `tasks.ask`, the one verb of another pack
+    // its body calls (the ask of a trade-off): every holder on the way of a nested call holds the verb's power.
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::EXPOSE, verbs::CONFIRM, powers::READ, crate::tasks_forms::ASK].into_iter().collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

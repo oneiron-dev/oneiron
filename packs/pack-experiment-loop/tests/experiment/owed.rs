@@ -282,3 +282,19 @@ fn a_weave_waits_for_a_held_out_win_and_takes_two_distinct_measured_parents_that
     let child = selection.candidates.iter().find(|candidate| candidate.hash == woven.candidate.hash).expect("the woven candidate");
     assert_eq!((child.state, child.parents.clone()), (CandidateStateWord::Made, vec![made.candidate.hash, second.hash]));
 }
+
+/// The copy of the tasks pack's ask forms in this crate has the bytes of the real pack: one request, one answer.
+#[test]
+fn the_copy_of_the_ask_forms_has_the_bytes_of_the_real_tasks_pack() {
+    use pack_experiment_loop::tasks_forms as mine;
+    use pack_tasks::forms as theirs;
+    let who = Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.bytes_test"), &[b"an owner"]);
+    let (what, id, then) = ("a question".to_string(), "candidate".to_string(), "record the pick".to_string());
+    let my_ask = mine::AskArgs { task: None, spec: mine::AskSpec { what: what.clone(), options: vec![mine::AskOption { id: id.clone(), then: then.clone() }], rec: None, who: vec![who], need: 0, decide: Some(mine::Decide::First), until: None, default: mine::DefaultBranch::Hold, consult: false, about: None } };
+    let their_ask = theirs::AskArgs { task: None, spec: theirs::AskSpec { what, options: vec![theirs::AskOption { id, then }], rec: None, who: vec![who], need: 0, decide: Some(theirs::Decide::First), until: None, default: theirs::DefaultBranch::Hold, consult: false, about: None } };
+    assert_eq!(postcard::to_allocvec(&my_ask).unwrap(), postcard::to_allocvec(&their_ask).unwrap(), "the request of tasks.ask");
+    let their_answer = theirs::Asked { ask: who, state: theirs::TaskState::Asked };
+    let read: mine::Asked = postcard::from_bytes(&postcard::to_allocvec(&their_answer).unwrap()).expect("the answer of tasks.ask reads as the copy");
+    assert_eq!((read.ask, read.state), (who, mine::TaskState::Asked));
+    assert_eq!(mine::ASK, pack_tasks::verbs::ASK);
+}

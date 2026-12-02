@@ -11,10 +11,11 @@ writes a verdict for one candidate hash, one incumbent hash and one revision of 
 
 ## What is built
 
-Twenty verbs' worth of spine on the ported rules: `experiment.open`, `close`, `fork`, `weave` (through the port
+Twenty verbs on the ported rules: `experiment.open`, `close`, `fork`, `weave` (through the port
 `experiment.target`, operations `make` and `compare`), `cases.author`, `cases.seal`, `cases.retire`, `cases.get`,
 `measure` (operation `run`; the axis port `experiment.axis`), `ready`, `prune`, `mark_invalid`, `expose`, `confirm`,
-`verdict.void`, `verdict.get`, `select`, `pick.record`, and the job `experiment.advance`. Eight kinds, all plain
+`verdict.void`, `verdict.get`, `select`, `tradeoff` (a preference of the goal, then one `tasks.ask` to the Owners),
+`pick.record`, and the job `experiment.advance`. Eight kinds, all plain
 tables of the pack: ids, hashes, counts, states and moments; no word of a case, of a candidate or of an output.
 
 ## The gate, sentence by sentence (the brief's section 6)
@@ -29,7 +30,7 @@ tables of the pack: ids, hashes, counts, states and moments; no word of a case, 
 | 6 | money leaving: the hold on the campaign's line | NOT PASSED | no paid step is built: the one scorer is fixed code and no verb declares money; a model that scores is a paid call (MW-1), a share for each goal is G56 |
 | 7 | a secret leaving | first half PASSED, second half NOT PASSED | `tests::the_packs_own_table_of_outside_requests_is_empty`; no case leaves to an outside scorer because none is built (MW-1) |
 | 8 | an erase of a case's source; an erase of a campaign | PASSED | `gate::an_erase_of_a_cases_source_reaches_the_case_and_the_verdict_stays_with_one_case_fewer_named_and_an_erase_of_a_campaign_reaches_its_candidates_and_verdicts` |
-| 9 | on a verdict "trade-off" the typed judgment answers or asks up; the pick is recorded and no goal changed | NOT PASSED; its last clause PASSED | `experiment.tradeoff` is not built (a preference rule, `checkin.decide`, `tasks.ask`); `gate::a_gain_against_a_loss_is_a_tradeoff_whose_pick_is_recorded_and_changes_no_goal_and_a_floor_is_not_traded_and_an_unmeasured_axis_is_unknown` |
+| 9 | on a verdict "trade-off" with no earlier pick the typed judgment answers or asks up; the writer cannot answer the ask; the pick is recorded and no goal changed | PASSED but for the typed judgment, which is NOT PASSED with G9 | `gate::on_a_tradeoff_with_no_earlier_pick_the_owners_are_asked_and_the_candidates_writer_cannot_answer_and_the_pick_is_recorded_and_no_goal_changed`, against the real pack `tasks`; `checkin.decide` is no verb a pack can call (G9), so the ladder goes from the goal's preferences straight to the ask |
 
 The four every pack owes: installed and used with no step by hand (every test: install, call, tick); close, reopen
 and tick (sentence 3); the second reader
@@ -56,16 +57,20 @@ proposed test of the brief's added designs, where the mechanism exists
 | Case sets (PORT) | 6,939 | 99 (`body/cases.rs`) and the ported `paired_estimate`, `sufficiency_card` | kept: one purpose for a family, the serving recorded first, a retired cohort serves nothing, an erased source takes its case. Left: the authoring pass over receipts, the near-copy audit, the sufficiency card and the paired interval at a verdict, the label asks |
 | The tree of candidates (PORT) | 4,597 | 184 (`body/campaign.rs`) and the ported `parent_selection` | kept: fork, weave, measure and prune recorded; a lost candidate is a parent. Left: the estimator behind `experiment.select` (it lists, best measured first) |
 | The goal's axes, dominance and the verdict (PORT) | 4,465 (the folder less its files named on other lines) | the ported `goal_vector`, `campaign_verdict`, `campaign_dominance` (1,097) | the spine rules a vector with `rule_on_vector`, in the old order |
-| The trade-off's steps; the archive; labels and the judge's swap; live measurement; the writer's brief | 2,470; 3,614; 3,028; 1,094; 1,275 | the ported modules only | no verb yet: see "not done" |
+| The trade-off's three steps (PORT) | 2,470 (and 805 of the ask at a project, REWRITE) | the ported `tradeoff_steps` (555) and 110 lines of `body/scoring.rs`, `tasks_forms.rs` (86) | kept: a preference rule first, a person's pick becomes a preference, one ask for a verdict. Left: the typed judgment (G9), the role chain, the band of question classes |
+| The archive; labels and the judge's swap; live measurement; the writer's brief | 3,614; 3,028; 1,094; 1,275 | the ported modules only | no verb yet: see "not done" |
 
 ## What stays after an erase, and why
 
 - An erase of a case's SOURCE takes the case row (it names the source). The cohort's row stays (a purpose, counts,
   moments) and the verdict stays: `experiment.verdict.get` then names one case fewer than `scored`.
 - An erase of the GOAL or of the THING takes the campaign (it names both as its sources), and with it every
-  candidate, verdict and pick keyed under it. An erase of the campaign's own row does the same.
+  candidate and verdict keyed under it. An erase of the campaign's own row does the same.
 - `experiment.exposure` stays with its cohort after a campaign went: it says the cohort was served. It holds the
   campaign's id and the candidate's hash, no content.
+- A pick is written from the goal and goes with it; it does not go with a campaign (it is the goal's preference).
+- The ask of a trade-off is a row of the pack `tasks`: its text is the same fixed sentence for every verdict and
+  names no candidate, no axis and no case. It stays until its asker withdraws it or `tasks` removes it.
 - `experiment.family` stays on purpose: two fingerprints and a purpose. A family whose held-out cases were erased
   must not come back as development cases.
 - No row of the pack holds a word of a case, of a candidate or of an output; the ids of erased rows stay in the
@@ -73,13 +78,17 @@ proposed test of the brief's added designs, where the mechanism exists
 
 ## What is NOT done, each with its reason
 
-- `experiment.tradeoff` (sentence 9), `experiment.budget`, the archive's four verbs and the kind
-  `experiment.placement`, the receipt word `experiment.held`: named in the brief, not declared, because no body is
-  written; the ported modules behind them stand ready (`tradeoff_steps`, `output_archive`).
+- `experiment.budget`, the archive's four verbs and the kind `experiment.placement`, the receipt word
+  `experiment.held`: named in the brief, not declared, because no body is written; the ported `output_archive`
+  stands ready.
+- The trade-off's middle step (a typed judgment) waits for the core (G9). Its ask goes to the vault's Owners, not
+  to "the responsible role" of the goal's project (the role chain is not read), and the job does not start it: a
+  holder calls `experiment.tradeoff`. The answer of the ask records no pick by itself: the one who answers calls
+  `experiment.pick.record` (the pack does not hear the ask's settlement).
 - A model that scores (sentences 6 and 7) and money on `measure` and `confirm`: the one scorer is `Scorer::Digest`
   (fixed code: an output passes when its digest equals the case's label). A second variant is added at the end of
-  the enum with its build. So this build calls no model, no `checkin.decide` and no `tasks.ask`, and asks for none
-  of their powers.
+  the enum with its build. So this build calls no model and no `checkin.decide`. It calls ONE verb of another
+  pack, `tasks.ask`, and asks for that power in its own Grant: every holder on the way of a nested call holds it.
 - The paired, family-grouped interval is not read at a verdict: below `experiment.confirm.min_families` families, or
   with an axis that has no value, the verdict is unknown; `paired_estimate::estimate` is not called yet.
 - The held-out split by the core's hash of a target and a receipt is not built: the caller of
@@ -94,6 +103,19 @@ proposed test of the brief's added designs, where the mechanism exists
 - A person's `experiment.confirm` scores the cases that person's view gives; the verdict keeps the count it was
   scored on (`scored`). The pack's own act reads every case its Grant reaches.
 - Nothing is bound with an envelope at a fill: a filler's entry that is held is waited on.
+
+## Old rules of the tree of runs and of the cohort: kept, and changed by the design
+
+- Kept (old `autoreason_campaign/research/recording.rs`): a weave has two distinct parents, each measured and
+  neither pruned nor invalid; merge crossover stays off until a held-out win in the campaign; a score out of range
+  is refused. Kept (old `skill_optimize/eval_set/cohort.rs`): a thing keeps one reference cohort, which is never
+  retired; a retired cohort serves nothing; a cohort that served nothing is not retired.
+- Changed by the design, so not kept: "a pruned branch takes no new experiments" and the debug child of a buggy
+  node (sentence 5: a candidate that lost, was pruned or was invalid can be a parent of a fork); "the node is
+  already measured" (a later measure stands in place of an earlier one); one held-out for each node (CHOICE[exp-4]);
+  the campaign's knob that requests merge crossover (the power `experiment.weave` and the held-out win decide).
+- Not carried, and not decided by the design: the overlap floor of a weave's parents (the rows keep no per-case
+  result); the cut's window and its near-copy audit (the caller names the cases).
 
 ## Choices
 
