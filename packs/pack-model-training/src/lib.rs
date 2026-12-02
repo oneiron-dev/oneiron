@@ -138,10 +138,14 @@ pub mod words {
     pub const NOT_THIS_RESULT: Name = Name::new("train.not_this_result");
     pub const TOO_LARGE: Name = Name::new("train.too_large");
     pub const ORDER_REFUSED: Name = Name::new("train.order_refused");
+    /// A part of the run's set was erased or discarded after the cut: a start needs a new prepare.
+    pub const PART_GONE: Name = Name::new("train.part_gone");
+    /// The port `train.compute` has no stop: a run sent out is stopped at the service, not by `train.cancel`.
+    pub const OUTSIDE_NOT_STOPPABLE: Name = Name::new("train.outside_not_stoppable");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED, OVERLAP, NOT_BETTER, SOURCE_OFF, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, WRONG_STATE,
-        SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED,
+        SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
     ];
     pub const RECEIPT_WORDS: &[Name] = &[RETURNED];
 }

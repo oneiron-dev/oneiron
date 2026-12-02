@@ -36,7 +36,7 @@ pub fn declaration() -> Declaration {
     // kind that nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
     d.ports_offered = vec![compute_port()];
     d.words = Words {
-        purposes: [crate::pure::PURPOSE_SIDE, crate::pure::PURPOSE_CHECKPOINT, crate::pure::PURPOSE_SPEC, crate::pure::PURPOSE_RUN]
+        purposes: [crate::pure::PURPOSE_SIDE, crate::pure::PURPOSE_CHECKPOINT, crate::pure::PURPOSE_SPEC, crate::pure::PURPOSE_RUN, crate::pure::PURPOSE_SOURCE]
             .iter()
             .map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name"))
             .collect(),
@@ -50,11 +50,14 @@ pub fn declaration() -> Declaration {
     // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
     d.grant_asked = GrantAsked {
-        powers: [verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
+
+/// Why a part of a set stays on the machine that cut it.
+pub const SET_STAYS: &str = "a part of a set holds people's words cut for one training on this machine";
 
 /// The kinds. A set part is a record of Memory's made from the rows it was cut from: an erase of one of them takes
 /// the part and its large bytes. A result (one row per returned file, with its large bytes) and a score hold no word
@@ -62,7 +65,10 @@ pub fn declaration() -> Declaration {
 /// with the run's row. Under the owner's ruling (TRAIN-Q1, 30 Nov) a model is not deleted for an erased row, so no
 /// erase of a source reaches them.
 fn declared_kinds() -> Vec<KindDecl> {
-    let set = KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::SET, TABLE_RECORD, Shape::Record) };
+    // A part holds people's words cut for one training: the brief (section 2) does not say that it travels, so it
+    // stays on the machine that cut it, its large bytes with it.
+    let set = KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::SET, TABLE_RECORD, Shape::Record) }
+        .stays_on_one_machine(SET_STAYS);
     let run = KindDecl { erased_with: vec![kinds::RESULT, kinds::SCORE], ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table) };
     vec![run, set, KindDecl::new(kinds::RESULT, kinds::TABLE_RUN, Shape::Table), KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table)]
 }
@@ -81,11 +87,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [effects::RUN_ROWS];
     let work = |name: Name, input: Name, undo: Undo| VerbDecl::write(name, input, form::RUN_OUTCOME, REVERSIBLE_WORK, undo, &rows);
     let by = |verb: Name| Undo::ByVerb { verb };
-    let mut outside = VerbDecl::write(verbs::START_OUTSIDE, form::START_OUTSIDE_ARGS, form::RUN_OUTCOME, OUTBOUND_SEND, by(verbs::CANCEL), &[effects::SET_SENT, effects::RUN_ROWS])
+    // One-way: the port `train.compute` has no stop, so `train.cancel` cannot tell the service, and a run sent out
+    // goes on (and is billed) until the service ends it. The money is the nested paying verb's (the connector's),
+    // which holds on the payer's line: this verb declares no loss of its own.
+    let outside = VerbDecl::write(verbs::START_OUTSIDE, form::START_OUTSIDE_ARGS, form::RUN_OUTCOME, OUTBOUND_SEND, Undo::OneWay, &[effects::SET_SENT, effects::RUN_ROWS])
         .calling(ports::COMPUTE, ports::COMPUTE_TRAIN);
-    // The money is the nested paying verb's (the connector's), which holds on the payer's line: this verb declares no
-    // loss of its own, since a loss of money needs a quote and a payer line that only the paying verb has.
-    let _ = &mut outside;
     vec![
         VerbDecl::read(verbs::READ, form::RUN_REF, form::RUN_SEEN),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::RUNS),
@@ -127,7 +133,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A member reads the runs they started; every other verb is in no preset (an Owner holds every power).
+/// A member reads the runs they started (the body shows a run to its starter and to an Owner); every other verb is
+/// in no preset (an Owner holds every power).
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::MEMBER;
     vec![RolePreset { role: MEMBER, powers: vec![verbs::READ, verbs::LIST] }]

@@ -9,6 +9,8 @@ use core_pack_api::rows::store::{BlobHash, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_model_training::forms::{ComputeFetch, ComputeState, FilePin, Measure};
 use pack_model_training::ports;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use pack_model_training::timeline::{DataTimeline, ExecutedPhase, MixturePin, ParentCheckpoint, PhaseOutcome, TrainingBoundary};
 
 pub const PACK: Name = Name::new("trainshop");
@@ -22,15 +24,29 @@ pub fn files() -> Vec<(String, Vec<u8>)> {
     vec![("model.safetensors".into(), b"weights of a small model".to_vec()), ("tokenizer.json".into(), b"{\"vocab\":[]}".to_vec())]
 }
 
-pub struct Connector {
-    declaration: Declaration,
-    /// True: the pin of `tokenizer.json` names a hash its bytes do not have.
-    one_wrong_hash: bool,
-    /// True: the run's timeline restarts from an earlier checkpoint and names no reason.
-    broken_timeline: bool,
+/// What the made-up service does wrong, one switch each; the default answers truly.
+#[derive(Clone, Default)]
+pub struct Faults {
+    /// The pin of `tokenizer.json` names a hash its bytes do not have.
+    pub one_wrong_hash: bool,
+    /// The run's timeline restarts from an earlier checkpoint and names no reason.
+    pub broken_timeline: bool,
+    /// The train call answers `CannotTell` (the service may hold the run).
+    pub cannot_tell_on_train: bool,
+    /// A fetch answers one byte more than the stretch asked.
+    pub reply_past_stretch: bool,
+    /// The pin of `model.safetensors` names the largest length there is.
+    pub length_past_ceiling: bool,
 }
 
-pub fn connector(one_wrong_hash: bool, broken_timeline: bool) -> (Declaration, Connector) {
+pub struct Connector {
+    declaration: Declaration,
+    faults: Faults,
+    /// How many train calls reached the service.
+    pub trains: Arc<AtomicU32>,
+}
+
+pub fn connector(faults: Faults) -> (Declaration, Connector) {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: RUNS, guarded: false }];
@@ -42,7 +58,7 @@ pub fn connector(one_wrong_hash: bool, broken_timeline: bool) -> (Declaration, C
     d.ports_filled = vec![ports::COMPUTE];
     d.grant_asked.powers = [TRAIN, POLL, FETCH].into_iter().collect();
     d.words.error_words = vec![Name::new("trainshop.unreadable")];
-    (d.clone(), Connector { declaration: d, one_wrong_hash, broken_timeline })
+    (d.clone(), Connector { declaration: d, faults, trains: Arc::default() })
 }
 
 impl CompiledBody for Connector {
@@ -58,23 +74,35 @@ impl CompiledBody for Connector {
             let bytes = files().into_iter().find(|(n, _)| n == &ask.name).map(|(_, b)| b).unwrap_or_default();
             let from = (ask.from as usize).min(bytes.len());
             let to = (from + ask.len as usize).min(bytes.len());
-            bytes[from..to].to_vec()
+            let mut stretch = bytes[from..to].to_vec();
+            if self.faults.reply_past_stretch {
+                stretch.extend(std::iter::repeat_n(b'x', ask.len as usize + 1 - stretch.len()));
+            }
+            stretch
         } else {
             let pins = files()
                 .into_iter()
                 .map(|(name, bytes)| {
-                    let hash = if self.one_wrong_hash && name == "tokenizer.json" { BlobHash::of(b"other bytes") } else { BlobHash::of(&bytes) };
-                    FilePin { name, bytes: bytes.len() as u64, hash }
+                    let hash = if self.faults.one_wrong_hash && name == "tokenizer.json" { BlobHash::of(b"other bytes") } else { BlobHash::of(&bytes) };
+                    let length = if self.faults.length_past_ceiling && name == "model.safetensors" { u64::MAX } else { bytes.len() as u64 };
+                    FilePin { name, bytes: length, hash }
                 })
                 .collect();
-            let timeline = self.broken_timeline.then(|| {
+            let timeline = self.faults.broken_timeline.then(|| {
                 let mixture = MixturePin { definition: [1; 32], weights: [("notes.note".to_string(), 1.0)].into() };
                 let first = ExecutedPhase { from: TrainingBoundary::START, to: TrainingBoundary { step: 10, tokens: 1_000 }, mixture: mixture.clone(), parent: None, outcome: PhaseOutcome::Failed };
                 let parent = Some(ParentCheckpoint { step: 5, hash: [2; 32], reason: String::new() });
                 let again = ExecutedPhase { from: TrainingBoundary { step: 5, tokens: 500 }, to: TrainingBoundary { step: 20, tokens: 2_000 }, mixture, parent, outcome: PhaseOutcome::Completed };
                 DataTimeline { planned: Vec::new(), executed: vec![first, again] }
             });
-            let state = if name == &TRAIN { ComputeState::Running } else { ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline } };
+            if name == &TRAIN {
+                self.trains.fetch_add(1, Ordering::SeqCst);
+            }
+            let state = if name == &TRAIN && self.faults.cannot_tell_on_train {
+                ComputeState::CannotTell
+            } else if name == &TRAIN {
+                ComputeState::Running
+            } else { ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline } };
             postcard::to_allocvec(&state).expect("a state encodes")
         };
         Ok(Answer { output, ..Answer::default() })

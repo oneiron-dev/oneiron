@@ -24,6 +24,20 @@ pub const CHECKPOINT_FILES_MAX: usize = 4_096;
 /// Why a row was left out of a cut.
 pub const LEFT_DUPLICATE: Name = Name::new("train.left.duplicate");
 pub const LEFT_NOT_SHOWN: Name = Name::new("train.left.not_shown");
+/// A row left out of a cut because it, or the root of its source family, is sealed.
+pub const LEFT_SEALED: Name = Name::new("train.left.sealed");
+/// A row left out of a cut because its source family cannot be placed: a source the view does not give, or a
+/// chain of sources longer than [`FAMILY_DEPTH_MAX`].
+pub const LEFT_UNPLACED: Name = Name::new("train.left.unplaced");
+/// The id of a source family in `train.sources.others`: the hex of this purpose's id of the family root's key.
+pub const PURPOSE_SOURCE: Purpose = Purpose::new("train.source");
+/// The most steps a cut walks up a row's sources to find its family's root (rule 5: a ceiling, not a policy).
+pub const FAMILY_DEPTH_MAX: usize = 64;
+
+/// The stable id of a source family, as `train.sources.others` names it: made from the family root's key.
+pub fn source_id(root: &core_pack_api::rows::store::RowKey) -> String {
+    Id::of(PURPOSE_SOURCE, &[&postcard::to_allocvec(root).expect("a key encodes")]).to_hex()
+}
 
 /// One row offered to a cut: the group it splits with (its source), its content as one line, and the name of the
 /// source's entry in `train.sources.others` when the row holds another person (`None`: the caller's own row, which

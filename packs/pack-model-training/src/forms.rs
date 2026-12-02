@@ -90,6 +90,10 @@ pub enum RunState {
     Unbound,
     Cancelled,
     Discarded,
+    /// Sent to the service through the filler the row names, whose answer did not prove that the service holds the
+    /// run (it could not tell, or its answer was not at hand). The binding is pinned: `train.take` looks the run up
+    /// by its key; no start sends it again.
+    SentUnconfirmed { key: Id },
 }
 
 /// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.

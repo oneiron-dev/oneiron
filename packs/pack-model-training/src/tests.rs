@@ -30,6 +30,17 @@ fn the_declaration_is_stable_and_marks_its_keys_and_classes_truly() {
     assert!(!d.grant_asked.powers.contains(&verbs::BIND), "the pack never asks the power to bind for itself");
 }
 
+/// Rulings 1 and 3: a part of a set stays on the machine that cut it, and the outside start says it is one-way (the
+/// port has no stop); a local cancel can reach `gpu.order.cancel` under the pack's own Grant.
+#[test]
+fn a_set_stays_on_the_machine_that_cut_it_and_the_outside_start_is_one_way() {
+    let d = declaration();
+    let set = d.kinds.iter().find(|k| k.name == crate::kinds::SET).expect("the kind train.set");
+    assert!(!set.travels(), "a part of a set does not travel");
+    assert!(matches!(verb(&verbs::START_OUTSIDE).access, Access::Write { undo: Undo::OneWay, .. }), "the outside start is one-way");
+    assert!(d.grant_asked.powers.contains(&crate::gpu::ORDER_CANCEL));
+}
+
 fn row(group: &str, line: &str) -> CutRow {
     CutRow { group: group.as_bytes().to_vec(), line: line.as_bytes().to_vec(), others: None }
 }

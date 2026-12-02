@@ -83,3 +83,25 @@ fn a_cancelled_run_is_discarded_with_both_parts_of_its_set() {
     vault.reopen();
     assert_eq!(refused(vault.owner_answer(verbs::READ, &RunRef { run: cut.run }, home())).word, words::NO_SUCH_RUN);
 }
+
+/// Ruling 6: a run is shown to the one who started it and to an Owner. A member at the same place WITH the power to
+/// read (the member preset) who did not start it is told there is no such run, and lists none; its starter reads it.
+#[test]
+fn a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_its_starter_does() {
+    let mut vault = open();
+    let rows = notes(&mut vault, 12, "words of the owner");
+    let owners = prepare(&mut vault, rows);
+    let member = vault.let_in("a member at home", Some(home()));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::READ, &RunRef { run: owners.run }, home())).word, words::NO_SUCH_RUN);
+    let runs: Runs = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::LIST, &(), home()), &verbs::LIST).0);
+    assert!(runs.runs.is_empty(), "the member lists no run of the Owner's");
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person.0), None, &[verbs::PREPARE], core_grant::Reach::At(home()));
+    vault.never_ask_for_reversible_work();
+    let theirs: Vec<_> = (0..12).map(|i| crate::harness::note(&mut vault, Some(member.key), &format!("a member's own words {i}"))).collect();
+    let args = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "chat".into() }, rows: theirs, held_out_permille: 300 };
+    let own: pack_model_training::forms::Prepared = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::PREPARE, &args, home()), &verbs::PREPARE).0);
+    let seen: RunSeen = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::READ, &RunRef { run: own.run }, home()), &verbs::READ).0);
+    assert_eq!(seen.row.started_by, member.person.0);
+    let both: Runs = vault.owner(verbs::LIST, &(), home());
+    assert_eq!(both.runs.len(), 2, "the Owner is shown both runs");
+}

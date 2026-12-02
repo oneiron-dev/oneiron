@@ -9,9 +9,9 @@ use crate::pure::{self, CutRow};
 use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words, PACK};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::memory::{MemoryCalls, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, ByteRange, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -71,6 +71,42 @@ fn part_origin(run: Id, part: &str) -> Vec<u8> {
     [run.to_stored().as_slice(), b"/", part.as_bytes()].concat()
 }
 
+/// True when this act's actor is shown the run: the one who started it, or an Owner (the brief's section 2).
+fn sees(cx: &ActContext, core: &dyn CoreCalls, body: &RunRow) -> bool {
+    body.started_by == cx.actor.id || core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners))
+}
+
+/// True when the pack can tell that a row holds the actor's own words: a record whose writer (the id the Gate's
+/// door wrote) is the actor and whose source label says the words are their statement or their own agent's
+/// derivation. Observed, peer-stated, imported, tool and inferred words are another's or the outside's, and a row of
+/// a plain table says nothing of whose words it holds: those enter only by `train.sources.others`.
+fn own_words(memory: &dyn MemoryCalls, view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
+    let record = (key.table == TABLE_RECORD).then(|| memory.read_row(view, key)).flatten().and_then(|row| row.read::<RecordBody>());
+    record.is_some_and(|r| r.writer.id == cx.actor.id && matches!(r.source, Source::UserStated | Source::Generated) && r.level != level::SEALED)
+}
+
+/// The root of a row's source family (old `training_pack/export.rs` lines 66 to 95: one turn's amendments are one
+/// family): the row's earliest source, walked up. `None` when a source is not given to this act's view or the
+/// chain is longer than the ceiling: such a row's words cannot be placed.
+fn family_root(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> Option<RowKey> {
+    let mut at = key.clone();
+    for _ in 0..pure::FAMILY_DEPTH_MAX {
+        match memory.sources_of(view, &at) {
+            None => return Some(at),
+            Some(seen) if seen.not_shown > 0 => return None,
+            Some(seen) => match seen.shown.into_iter().min() {
+                Some(first) => at = first,
+                None => return Some(at),
+            },
+        }
+    }
+    None
+}
+
+fn sealed(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> bool {
+    key.table == TABLE_RECORD && memory.read_row(view, key).and_then(|row| row.read::<RecordBody>()).is_some_and(|r| r.level == level::SEALED)
+}
+
 fn writer(cx: &ActContext) -> WriteContext {
     WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at }
 }
@@ -92,11 +128,28 @@ impl TrainBody {
     }
 
     /// A run's row as the call's place reaches it; a row outside it is one that is not there.
-    pub(crate) fn run_row(&self, cx: &ActContext, view: &dyn View, run: Id) -> Result<(Row, RunRow), Refusal> {
+    /// A run's row as the call's place reaches it, shown to its starter and to an Owner; any other is not there.
+    pub(crate) fn run_row(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<(Row, RunRow), Refusal> {
         let row = view.get(&run_key(run)).filter(|row| row.kind == kinds::RUN && row.place.is_inside(&cx.place));
-        let Some(row) = row else { return refuse(words::NO_SUCH_RUN, "no run with that id at the call's place") };
-        let body = row.read_in_form::<RunRow>().or_else(|_| refuse(words::NO_SUCH_RUN, "the run's row does not read"))?;
+        let body = row.as_ref().and_then(|row| row.read_in_form::<RunRow>().ok()).filter(|body| sees(cx, core, body));
+        let (Some(row), Some(body)) = (row, body) else { return refuse(words::NO_SUCH_RUN, "no run with that id at the call's place") };
         Ok((row, body))
+    }
+
+    /// Both parts of the run's set as they stand NOW, record and large bytes: an erased or discarded part stops a
+    /// start (old `connector.rs` line 247 read the pinned corpus before the dispatch); the stored hash admits nothing.
+    fn parts_stand(&self, view: &dyn View, core: &dyn CoreCalls, body: &RunRow) -> Result<(), Refusal> {
+        let gone = || refuse(words::PART_GONE, "a part of the run's set was erased or discarded: prepare the run again");
+        if body.sets.len() != 2 {
+            return gone();
+        }
+        for (id, pin) in body.sets.iter().zip([&body.training, &body.held_out]) {
+            let key = record_key(RecordId(*id));
+            if core.memory().read_row(view, &key).is_none() || core.read_blob(view, &key, &pin.hash, ByteRange { from: 0, len: 1 }).is_err() {
+                return gone();
+            }
+        }
+        Ok(())
     }
 
     /// The batch that writes a run's row again at the place it stands, with the state given.
@@ -130,26 +183,46 @@ impl TrainBody {
         };
         let mut offered = Vec::new();
         let mut keys_offered = Vec::new();
-        let mut not_shown = 0u64;
+        let mut left = std::collections::BTreeMap::<Name, u64>::new();
+        if args.rows.len() > pure::CUT_ROWS_MAX {
+            return refuse(words::TOO_LARGE, format!("a cut takes at most {} rows", pure::CUT_ROWS_MAX));
+        }
         for key in &args.rows {
             // Only a row this act's view gives is read: what the caller is not shown is not cut.
             let Some(row) = memory.read_row(view, key) else {
-                not_shown += 1;
+                *left.entry(pure::LEFT_NOT_SHOWN).or_default() += 1;
                 continue;
             };
+            // The family the row's words came from decides its side; a row it cannot place stays out.
+            let Some(root) = family_root(memory, view, key) else {
+                *left.entry(pure::LEFT_UNPLACED).or_default() += 1;
+                continue;
+            };
+            // A sealed family never trains (old `export.rs`: judge-audit and sealed families never feed training).
+            if sealed(memory, view, key) || sealed(memory, view, &root) {
+                *left.entry(pure::LEFT_SEALED).or_default() += 1;
+                continue;
+            }
             let line = if key.table == TABLE_RECORD { row.read::<RecordBody>().map(|r| r.text.into_bytes()).unwrap_or_default() } else { row.body.clone() };
-            let others = (row.stamp.who != cx.actor.id).then(|| row.kind.as_str().to_string());
-            offered.push(CutRow { group: postcard::to_allocvec(key).expect("a key encodes"), line, others });
+            // Another person's words, or words the pack cannot tell are the actor's own, enter only when the Owner
+            // switched their source family on.
+            let own = own_words(memory, view, cx, key) && own_words(memory, view, cx, &root);
+            let others = (!own).then(|| pure::source_id(&root));
+            offered.push(CutRow { group: postcard::to_allocvec(&root).expect("a key encodes"), line, others });
             keys_offered.push(key.clone());
         }
         let mut cut = pure::cut(&offered, args.held_out_permille, &others_on).or_else(|(word, why)| refuse(word, why))?;
-        if not_shown > 0 {
-            cut.left_out.insert(pure::LEFT_NOT_SHOWN, not_shown);
+        for (word, n) in left {
+            *cut.left_out.entry(word).or_default() += n;
         }
         let run = Id::of(pure::PURPOSE_RUN, &[&cx.act.to_stored()]);
         // Each part is a record made from the rows kept in it: an erase of one of them takes the part.
-        let by_group: std::collections::BTreeMap<&[u8], &RowKey> = offered.iter().zip(&keys_offered).map(|(row, key)| (row.group.as_slice(), key)).collect();
-        let sources_of = |side: &pure::Side| -> Vec<RowKey> { side.groups.iter().filter_map(|g| by_group.get(g.as_slice()).map(|k| (*k).clone())).collect() };
+        // Every row of a family on a side is a source of that side's part (a family is never on both sides).
+        let mut by_group = std::collections::BTreeMap::<&[u8], Vec<RowKey>>::new();
+        for (row, key) in offered.iter().zip(&keys_offered) {
+            by_group.entry(row.group.as_slice()).or_default().push(key.clone());
+        }
+        let sources_of = |side: &pure::Side| -> Vec<RowKey> { side.groups.iter().flat_map(|g| by_group.get(g.as_slice()).cloned().unwrap_or_default()).collect() };
         let sides = [sources_of(&cut.training), sources_of(&cut.held_out)];
         let mut batch = Batch::new();
         let mut pins = Vec::new();
@@ -201,10 +274,11 @@ impl TrainBody {
     /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The workload is pinned with the training
     /// part's hash alone; the order's id comes back from `gpu.order.place` and is the only proof of "ordered".
     fn start(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartArgs) -> Result<Answer, Refusal> {
-        let (row, mut body) = self.run_row(cx, view, args.run)?;
+        let (row, mut body) = self.run_row(cx, view, core, args.run)?;
         if body.state != RunState::Prepared {
             return refuse(words::WRONG_STATE, "only a prepared run starts");
         }
+        self.parts_stand(view, core, &body)?;
         pure::checkpoint_well_formed(&args.base).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let spec = Self::spec_of(&body, &args.base, &args.recipe);
         let pin = gpu::WorkloadPin {
@@ -253,39 +327,46 @@ impl TrainBody {
     /// through the filler of `train.compute` the caller names. The run's id is the key: a repeat starts no second
     /// run at the service.
     fn start_outside(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartOutsideArgs) -> Result<Answer, Refusal> {
-        let (row, mut body) = self.run_row(cx, view, args.run)?;
+        let (row, mut body) = self.run_row(cx, view, core, args.run)?;
         if body.state != RunState::Prepared {
             return refuse(words::WRONG_STATE, "only a prepared run starts");
         }
+        self.parts_stand(view, core, &body)?;
         pure::checkpoint_well_formed(&args.base).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let spec = Self::spec_of(&body, &args.base, &args.recipe);
         let ask = ComputeAsk { key: args.run, spec, training: body.training.clone(), base: args.base.clone(), recipe: args.recipe.clone() };
         let call = PortCall::new(ports::COMPUTE, ports::COMPUTE_TRAIN).filled_by(args.filler.clone());
-        let state: ComputeState = match core.call_port(&call, &postcard::to_allocvec(&ask).expect("encodes"), None) {
-            core_pack_api::PortAnswer::Answered(bytes) => decode(&bytes, "the service's answer")?,
+        // The filler's act commits with this act's batch, and what it sends leaves after that commit: the binding
+        // (filler, spec, key) is pinned in the same commit as the dispatch (old `connector.rs` lines 231 to 269).
+        let state: Option<ComputeState> = match core.call_port(&call, &postcard::to_allocvec(&ask).expect("encodes"), None) {
+            core_pack_api::PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).ok(),
             core_pack_api::PortAnswer::Refused(refusal) => return Err(refusal),
             core_pack_api::PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-            other => return refuse(words::ORDER_REFUSED, format!("train.compute.train: {other:?}")),
+            core_pack_api::PortAnswer::Journalled(_) | core_pack_api::PortAnswer::DoneNotAtHand(_) => None,
         };
-        // "Sent out" is written only from an answer that proves the service holds the run.
-        match state {
-            ComputeState::Running | ComputeState::Ended { .. } => {}
-            ComputeState::Failed { word } => return refuse(words::ORDER_REFUSED, format!("the service refused: {word}")),
-            ComputeState::NotKnown | ComputeState::CannotTell => return refuse(words::ORDER_REFUSED, "the service could not tell whether it holds the run"),
-        }
+        // "Sent out" is written only from an answer that proves the service holds the run. An outcome it cannot
+        // tell is pinned as sent and looked up by `train.take` (old `connector.rs` line 303): never ordered again.
+        body.state = match state {
+            Some(ComputeState::Running | ComputeState::Ended { .. }) => RunState::SentOut { key: args.run },
+            Some(ComputeState::Failed { word }) => return refuse(words::ORDER_REFUSED, format!("the service refused: {word}")),
+            Some(ComputeState::NotKnown | ComputeState::CannotTell) | None => RunState::SentUnconfirmed { key: args.run },
+        };
         body.runs_on = RunsOn::Outside { filler: args.filler };
         body.base = Some(args.base);
         body.recipe = args.recipe;
         body.spec = Some(spec);
-        body.state = RunState::SentOut { key: args.run };
         self.outcome(args.run, &row, body)
     }
 
-    /// `train.cancel`: a run not yet returned ends; an order at `gpu-jobs` is cancelled there first.
+    /// `train.cancel`: a prepared run ends; an order at `gpu-jobs` is cancelled there first. A run sent out is not.
     fn cancel(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
-        let (row, mut body) = self.run_row(cx, view, run)?;
+        let (row, mut body) = self.run_row(cx, view, core, run)?;
         match body.state {
-            RunState::Prepared | RunState::SentOut { .. } => {}
+            RunState::Prepared => {}
+            // Marking the row while the service trains and bills on would be a cancel that stops nothing.
+            RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } => {
+                return refuse(words::OUTSIDE_NOT_STOPPABLE, "the port train.compute has no stop: the run is stopped at the service");
+            }
             RunState::Ordered { order } => {
                 let args = gpu::CancelArgs { order, why: Name::new("train.cancelled") };
                 match nested(core, &gpu_names::ORDER_CANCEL, &args) {
@@ -303,8 +384,8 @@ impl TrainBody {
     /// `train.discard`: the run's row goes, and with it the rows beside it (result, score) and their large bytes;
     /// both parts of its set go too. A bound run is unbound first.
     fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
-        let (_, body) = self.run_row(cx, view, run)?;
-        if matches!(body.state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::SentOut { .. } | RunState::Testing { .. }) {
+        let (_, body) = self.run_row(cx, view, core, run)?;
+        if matches!(body.state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } | RunState::Testing { .. }) {
             return refuse(words::WRONG_STATE, "a bound or running run is unbound or cancelled first");
         }
         // A record of Memory's goes only by Memory's own verb, as an act of its own; a held delete holds the discard.
@@ -319,23 +400,28 @@ impl TrainBody {
                 InnerCall::Refused(refusal) => return Err(refusal),
             }
         }
-        done(&RunOutcome { run, state: RunState::Discarded }, Batch::new().delete(run_key(run)))
+        // The rows beside the run (each result file with its large bytes, the score) go in the same batch as the run.
+        let beside = beside_run(run, b"");
+        let batch = view.scan(&kinds::TABLE_RUN, &beside.key).into_iter().fold(Batch::new().delete(run_key(run)), |batch, (key, _)| batch.delete(RowKey::new(kinds::TABLE_RUN, key)));
+        done(&RunOutcome { run, state: RunState::Discarded }, batch)
     }
 
     /// `train.read`: one run at the call's place, with its score.
-    fn read(&self, cx: &ActContext, view: &dyn View, run: Id) -> Result<Answer, Refusal> {
-        let (_, row) = self.run_row(cx, view, run)?;
+    fn read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
+        let (_, row) = self.run_row(cx, view, core, run)?;
         let score = view.get(&beside_run(run, b"score")).and_then(|r| r.read_in_form::<Score>().ok());
         done(&RunSeen { run, row, score }, Batch::new())
     }
 
-    /// `train.list`: every run at the call's place.
-    fn list(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
+    /// `train.list`: every run at the call's place that the actor is shown.
+    fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let runs = view
             .scan(&kinds::TABLE_RUN, &[])
             .into_iter()
             .filter(|(_, row)| row.kind == kinds::RUN && row.place.is_inside(&cx.place))
-            .filter_map(|(key, row)| Some(RunOutcome { run: Id::from_stored(&key)?, state: row.read_in_form::<RunRow>().ok()?.state }))
+            .filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read_in_form::<RunRow>().ok()?)))
+            .filter(|(_, body)| sees(cx, core, body))
+            .map(|(run, body)| RunOutcome { run, state: body.state })
             .collect();
         done(&Runs { runs }, Batch::new())
     }
@@ -361,9 +447,9 @@ impl CompiledBody for TrainBody {
         } else if name == &verbs::DISCARD {
             self.discard(cx, view, core, run_ref(self)?)
         } else if name == &verbs::READ {
-            self.read(cx, view, run_ref(self)?)
+            self.read(cx, view, core, run_ref(self)?)
         } else if name == &verbs::LIST {
-            self.list(cx, view)
+            self.list(cx, view, core)
         } else if [verbs::TEST, verbs::BIND, verbs::UNBIND].contains(name) {
             // Not built in this run: `train.test` places the scorer's order (its workload's form is not published by
             // `gpu-jobs`), and a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).

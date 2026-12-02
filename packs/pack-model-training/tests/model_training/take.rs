@@ -1,7 +1,7 @@
 //! `train.take` through the port `train.compute`: every file is checked against its pin before it is kept. A part of
 //! sentence 2 (the custody), on the outside path; the sentence itself waits for `gpu-jobs` (NOT PASSED).
 
-use crate::connector::{self, connector};
+use crate::connector::{self, Faults, connector};
 use crate::harness::{home, notes, prepare};
 use core_gate::types::CallAnswer;
 use pack_model_training::forms::{CheckpointPin, FilePin, RunOutcome, RunRef, RunState, StartOutsideArgs};
@@ -10,17 +10,19 @@ use proofs_host::{Build, Vault};
 use core_pack_api::rows::store::BlobHash;
 
 fn open_with(one_wrong_hash: bool) -> Vault {
-    open_with_service(one_wrong_hash, false)
+    open_with_service(Faults { one_wrong_hash, ..Faults::default() }).0
 }
 
-fn open_with_service(one_wrong_hash: bool, broken_timeline: bool) -> Vault {
-    let (d, body) = connector(one_wrong_hash, broken_timeline);
+/// A vault with the stand-in service and the count of train calls that reached it.
+fn open_with_service(faults: Faults) -> (Vault, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    let (d, body) = connector(faults);
+    let trains = body.trains.clone();
     let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_model_training::declaration(), pack_model_training::body()).with_pack(d.clone(), body);
     let mut vault = Vault::open(build);
     vault.install(&pack_notes::declaration());
     vault.install(&pack_model_training::declaration());
     vault.install(&d);
-    vault
+    (vault, trains)
 }
 
 fn base() -> CheckpointPin {
@@ -98,7 +100,7 @@ fn a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from() {
 /// leaves a result that cannot say which mixture trained it.
 #[test]
 fn a_returned_timeline_whose_restart_names_no_reason_ends_the_run_in_train_custody_failed() {
-    let mut vault = open_with_service(false, true);
+    let (mut vault, _) = open_with_service(Faults { broken_timeline: true, ..Faults::default() });
     let run = started(&mut vault);
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
     assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
@@ -122,4 +124,84 @@ fn a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_o
     assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks: {answer:?}");
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
     assert_eq!(seen.row.state, RunState::Prepared, "nothing is written before the Owner's word");
+}
+
+/// Ruling 1 (old `connector.rs` lines 231 to 269 and 303): a service that cannot tell whether it holds the run leaves
+/// the run pinned as sent; no second start sends it again, by any filler; a take looks it up and takes it.
+#[test]
+fn a_service_that_cannot_tell_leaves_the_run_sent_unconfirmed_and_no_second_start_sends_it_again() {
+    let (mut vault, trains) = open_with_service(Faults { cannot_tell_on_train: true, ..Faults::default() });
+    let run = started(&mut vault);
+    assert_eq!(run.state, RunState::SentUnconfirmed { key: run.run });
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
+    assert_eq!((seen.row.state, seen.row.runs_on), (RunState::SentUnconfirmed { key: run.run }, pack_model_training::forms::RunsOn::Outside { filler: connector::PACK }), "the stored row pins the binding");
+    let again = StartOutsideArgs { run: run.run, base: base(), recipe: "another recipe".into(), filler: connector::PACK };
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &again, home())).word, words::WRONG_STATE);
+    assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 1, "the service was asked to train once");
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::Returned, "the take looked the run up by its key");
+}
+
+/// Ruling 1: the port has no stop, so a cancel of a run sent out is refused by its word and the row stays as it was.
+#[test]
+fn a_cancel_of_a_run_sent_out_is_refused_as_not_stoppable_and_the_run_stays_sent_out() {
+    let mut vault = open_with(false);
+    let run = started(&mut vault);
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::CANCEL, &RunRef { run: run.run }, home())).word, words::OUTSIDE_NOT_STOPPABLE);
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
+    assert_eq!(seen.row.state, RunState::SentOut { key: run.run });
+}
+
+/// Ruling 5: a discard of a returned run takes its result rows and the large bytes of its files with the run.
+#[test]
+fn a_returned_run_discarded_leaves_no_result_row_and_no_large_bytes_of_its_files() {
+    let mut vault = open_with(false);
+    let run = started(&mut vault);
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::Returned);
+    assert!(!vault.large_bytes_holding(b"weights of a small model").is_empty(), "the file's bytes stand before");
+    vault.reopen();
+    let discarded: RunOutcome = vault.owner(verbs::DISCARD, &RunRef { run: run.run }, home());
+    assert_eq!(discarded.state, RunState::Discarded);
+    let left: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| [kinds::RUN, kinds::SET, kinds::RESULT, kinds::SCORE].contains(&row.kind)).map(|(_, row)| row.kind).collect();
+    assert!(left.is_empty(), "no row of the run stays: {left:?}");
+    assert!(vault.large_bytes_holding(b"weights of a small model").is_empty(), "no large bytes of a returned file stay");
+    assert!(vault.large_bytes_holding(b"rows to train on").is_empty(), "no large bytes of a part stay");
+}
+
+/// Rule 5: a fetch that answers more than the stretch asked is refused by its ceiling's name, and nothing is kept.
+#[test]
+fn a_fetch_answering_more_than_its_stretch_is_refused_train_too_large() {
+    let (mut vault, _) = open_with_service(Faults { reply_past_stretch: true, ..Faults::default() });
+    let run = started(&mut vault);
+    let refusal = proofs_host::refused(vault.owner_answer(verbs::TAKE, &RunRef { run: run.run }, home()));
+    assert_eq!(refusal.word, words::TOO_LARGE);
+    assert!(refusal.why.contains("FETCH_STRETCH"), "{}", refusal.why);
+    assert_eq!(vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).count(), 0);
+}
+
+/// Rule 5: a pinned length past the ceiling (the largest there is: no overflow) is refused before any fetch.
+#[test]
+fn a_pinned_length_past_the_ceiling_is_refused_before_any_fetch_by_the_ceilings_name() {
+    let (mut vault, _) = open_with_service(Faults { length_past_ceiling: true, ..Faults::default() });
+    let run = started(&mut vault);
+    let refusal = proofs_host::refused(vault.owner_answer(verbs::TAKE, &RunRef { run: run.run }, home()));
+    assert_eq!(refusal.word, words::TOO_LARGE);
+    assert!(refusal.why.contains("FILE_BYTES_MAX"), "{}", refusal.why);
+}
+
+/// Ruling 1: a start reads its parts in the same act; after an erase of a row the set was cut from, its part is gone
+/// and the start is refused by `train.part_gone`: the stored hash alone admits nothing.
+#[test]
+fn a_start_after_an_erase_of_a_cut_row_is_refused_train_part_gone_and_nothing_is_sent() {
+    let (mut vault, trains) = open_with_service(Faults::default());
+    let mut rows = notes(&mut vault, 11, "rows to train on");
+    let marked = crate::harness::note(&mut vault, None, "lynx-amber-2290 is erased");
+    rows.push(marked.clone());
+    let cut = prepare(&mut vault, rows);
+    vault.erase(&marked, home());
+    vault.reopen();
+    let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &args, home())).word, words::PART_GONE);
+    assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing reached the service");
 }
