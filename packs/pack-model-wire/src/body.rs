@@ -43,7 +43,7 @@ pub fn codecs(wire: Wire) -> &'static [&'static str] {
         Wire::Gemini => &["gemini.generate"],
         Wire::Responses => &["openai.responses"],
         Wire::SystemOne => &["system_one.pack"],
-        Wire::Embed => &["openai.embed", "cohere.embed"],
+        Wire::Embed => &["openai.embed", "cohere.embed", "infinity.embed", "jina.embed"],
         Wire::Rerank => &["cohere.rerank"],
         Wire::SpeechHosted => &["openai.transcribe", "openai.speech", "cartesia.speech", "elevenlabs.speech"],
         Wire::SpeechSoniox => &["soniox.transcribe"],
@@ -261,7 +261,7 @@ impl WireBody {
     /// whole call is checked before its first document is sent; each document is one request; the vectors in
     /// order, all of one width; the tokens summed, none when no answer reported any.
     fn serve_embed(&self, request: &SlotRequest, host: &str, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let shape = if request.route.codec == "cohere.embed" { embed::EmbedShape::Cohere } else { embed::EmbedShape::OpenAi };
+        let shape = embed::EmbedShape::of_codec(&request.route.codec).unwrap_or(embed::EmbedShape::OpenAi);
         let documents = match shape.documents(request, &request.model) {
             Ok(documents) => documents,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),

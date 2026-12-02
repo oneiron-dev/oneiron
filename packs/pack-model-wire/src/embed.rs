@@ -1,9 +1,9 @@
 // PORTED FROM crates/oneiron-llm/src/openai_compat/media/embed_shape.rs @ fc850abbb26
 //! The embeddings codec. PORT of `crates/oneiron-llm/src/openai_compat/media/` (`embed_shape.rs` 246, `prepare.rs`
 //! 151) and of `indexed_vectors` of `openai_compat/media.rs`: the OpenAI and the Cohere shapes of an embedding
-//! request and its answer (FIX 866). The signature's two shapes stand for the old four: `OpenAi` is the old
-//! `VllmChat` (each media part as its own chat-form document); Infinity's `modality` and Jina's object inputs are
-//! not carried. A call's documents are all built, and so checked whole, before the first is sent.
+//! request and its answer (FIX 866), with the old four shapes: `OpenAi` is the old `VllmChat` (each media part as
+//! its own chat-form document), `Infinity` names each part's `modality`, `Jina` takes every part in one list of
+//! objects. A call's documents are all built, and so checked whole, before the first is sent.
 
 use crate::wire_common::fail;
 use crate::forms::{FailureClass, ImageContent, Part, SlotRequest, WireRequest, WireResult};
@@ -21,6 +21,28 @@ const COHERE_DOCUMENT: &str = "search_document";
 pub enum EmbedShape {
     OpenAi,
     Cohere,
+    /// Each part as its own `input`, its kind named by `modality` (`text`, `image`, `audio`), media as a data URL.
+    Infinity,
+    /// Every part in one `input` list of objects, `{text}` or `{image}` as bare base64. Jina takes no audio.
+    Jina,
+}
+
+/// Old `modality`: the kind Infinity is told a part is.
+fn modality(part: &Part) -> &'static str {
+    match part {
+        Part::Image { .. } => "image",
+        Part::Audio { .. } => "audio",
+        _ => "text",
+    }
+}
+
+/// Old `jina_input`: a part as one of Jina's object inputs.
+fn jina_input(part: &Part) -> WireResult<Value> {
+    match part {
+        Part::Text { text, .. } => Ok(json!({ "text": text })),
+        Part::Image { image: ImageContent::Base64 { data }, .. } if !data.is_empty() => Ok(json!({ "image": data })),
+        _ => Err(fail(FailureClass::InvalidRequest, "embed part")),
+    }
 }
 
 /// The request's parts, in every message, in order.
@@ -69,6 +91,16 @@ pub struct EmbedDocument {
 }
 
 impl EmbedShape {
+    /// The shape a codec's name stands for; none for a name that is no embedding codec of this wire.
+    pub fn of_codec(codec: &str) -> Option<EmbedShape> {
+        match codec {
+            "openai.embed" => Some(Self::OpenAi),
+            "cohere.embed" => Some(Self::Cohere),
+            "infinity.embed" => Some(Self::Infinity),
+            "jina.embed" => Some(Self::Jina),
+            _ => None,
+        }
+    }
     /// Old `prepare_embed` with `EmbedDocument::check` and `documents`: the whole call is checked before its first
     /// document is sent; texts go as one batch, a call with an image or audio part goes in its provider's own shape,
     /// one vector per part, in order (FIX 866).
@@ -87,10 +119,11 @@ impl EmbedShape {
         let fixed: &[&str] = match (self, texts) {
             (Self::Cohere, _) => &["texts", "images", "input_type", "embedding_types"],
             (Self::OpenAi, false) => &["messages"],
-            (Self::OpenAi, true) => &["input"],
+            (Self::Infinity, false) => &["input", "modality"],
+            _ => &["input"],
         };
         let audio = all.iter().any(|part| matches!(part, Part::Audio { .. }));
-        if fixed.iter().any(|field| request.params.contains_key(*field)) || (audio && self == Self::Cohere) {
+        if fixed.iter().any(|field| request.params.contains_key(*field)) || (audio && matches!(self, Self::Jina | Self::Cohere)) {
             return Err(fail(FailureClass::InvalidRequest, "embed fields"));
         }
         for part in &all {
@@ -100,16 +133,21 @@ impl EmbedShape {
             let words: Vec<&str> = all.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
             let (field, kind) = match self {
                 Self::Cohere => ("texts", json!(COHERE_DOCUMENT)),
-                Self::OpenAi => ("input", Value::Null),
+                _ => ("input", Value::Null),
             };
             return Ok(vec![self.document(request, wire_model, words.len(), field, json!(words), kind)?]);
+        }
+        if self == Self::Jina {
+            let inputs = all.iter().map(|part| jina_input(part)).collect::<WireResult<Vec<Value>>>()?;
+            return Ok(vec![self.document(request, wire_model, inputs.len(), "input", json!(inputs), Value::Null)?]);
         }
         all.iter()
             .map(|part| {
                 let (field, input, kind) = match (self, part) {
                     (Self::Cohere, Part::Text { text, .. }) => ("texts", json!([text]), json!(COHERE_DOCUMENT)),
                     (Self::Cohere, _) => ("images", json!([part_input(part)?]), json!("image")),
-                    (Self::OpenAi, _) => ("messages", json!([{ "role": "user", "content": [embed_content(part)?] }]), Value::Null),
+                    (Self::Infinity, _) => ("input", json!([part_input(part)?]), json!(modality(part))),
+                    (Self::OpenAi | Self::Jina, _) => ("messages", json!([{ "role": "user", "content": [embed_content(part)?] }]), Value::Null),
                 };
                 self.document(request, wire_model, 1, field, input, kind)
             })
@@ -125,7 +163,10 @@ impl EmbedShape {
                 body.entry("input_type".into()).or_insert(kind);
                 COHERE_PATH
             }
-            Self::OpenAi => {
+            Self::OpenAi | Self::Infinity | Self::Jina => {
+                if self == Self::Infinity && !kind.is_null() {
+                    body.entry("modality".into()).or_insert(kind);
+                }
                 body.entry("encoding_format".into()).or_insert_with(|| json!("float"));
                 OPENAI_PATH
             }
@@ -150,7 +191,7 @@ impl EmbedShape {
                 }
                 rows.iter().map(read).collect()
             }
-            Self::OpenAi => {
+            Self::OpenAi | Self::Infinity | Self::Jina => {
                 let rows = reply.get("data")?.as_array()?;
                 if rows.len() != count {
                     return None;
@@ -174,7 +215,7 @@ impl EmbedShape {
     pub fn tokens(self, reply: &Value) -> Option<u64> {
         let counted = match self {
             Self::Cohere => reply.get("meta")?.get("billed_units")?.get("input_tokens"),
-            Self::OpenAi => {
+            Self::OpenAi | Self::Infinity | Self::Jina => {
                 let usage = reply.get("usage")?;
                 usage.get("prompt_tokens").or_else(|| usage.get("total_tokens"))
             }
@@ -277,5 +318,34 @@ mod tests {
         let mut words = request(vec![text("one")]);
         words.route.host = Some(crate::requests::hosts::OPENAI.into());
         assert_eq!(bodies(EmbedShape::OpenAi, &words)[0].1["input"], json!(["one"]));
+    }
+
+    /// Old `EmbedShape::Infinity` and `Jina` (`embed_shape.rs`, FIX 866): Infinity takes each part as its own
+    /// `input` and is told its `modality`; Jina takes every part of a mixed call in ONE list of objects, an image
+    /// as bare base64, and no audio; texts alone are one plain batch in both; a param that names a fixed field is
+    /// refused.
+    #[test]
+    fn infinity_names_each_parts_modality_and_jina_takes_every_part_as_one_list_of_objects() {
+        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AQID".into() } };
+        let audio = Part::Audio { media_type: "audio/wav".into(), data: "BAUG".into() };
+        let mixed = request(vec![text("one"), image]);
+        assert_eq!(
+            bodies(EmbedShape::Infinity, &mixed),
+            vec![
+                (1, json!({ "model": "embed-wire-name", "input": ["one"], "modality": "text", "encoding_format": "float" })),
+                (1, json!({ "model": "embed-wire-name", "input": ["data:image/png;base64,AQID"], "modality": "image", "encoding_format": "float" })),
+            ]
+        );
+        assert_eq!(bodies(EmbedShape::Infinity, &request(vec![audio.clone()]))[0].1["modality"], "audio");
+        assert_eq!(bodies(EmbedShape::Jina, &mixed), vec![(2, json!({ "model": "embed-wire-name", "input": [{ "text": "one" }, { "image": "AQID" }], "encoding_format": "float" }))]);
+        let texts = request(vec![text("one"), text("two")]);
+        for shape in [EmbedShape::Infinity, EmbedShape::Jina] {
+            assert_eq!(bodies(shape, &texts), vec![(2, json!({ "model": "embed-wire-name", "input": ["one", "two"], "encoding_format": "float" }))]);
+        }
+        assert!(EmbedShape::Jina.documents(&request(vec![audio]), "m").is_err(), "Jina takes no audio");
+        let mut named = mixed.clone();
+        named.params.insert("modality".into(), "\"image\"".into());
+        assert!(EmbedShape::Infinity.documents(&named, "m").is_err(), "a param that names a fixed field");
+        assert_eq!((EmbedShape::of_codec("infinity.embed"), EmbedShape::of_codec("jina.embed"), EmbedShape::of_codec("openai.chat")), (Some(EmbedShape::Infinity), Some(EmbedShape::Jina), None));
     }
 }
