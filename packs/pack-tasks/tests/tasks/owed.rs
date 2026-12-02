@@ -249,11 +249,13 @@ fn agent_act<T: serde::Serialize>(tasks: &mut Tasks, agent: &super::harness::Mem
         CallAnswer::Done { receipt, .. } => receipt.word,
         CallAnswer::Refused { refusal, .. } => Some(refusal.word),
         CallAnswer::Held { held, receipt } => {
-            for _ in 0..48 {
+            // The ask of an agent's held move reaches the Owner a day after it was opened (measured: 24 steps of an
+            // hour); the clock moves on by days until he sees it.
+            for _ in 0..4 {
                 if !tasks.vault.open_asks().is_empty() {
                     break;
                 }
-                tasks.vault.tick_after(super::harness::HOUR_MS);
+                tasks.vault.tick_after(24 * super::harness::HOUR_MS);
             }
             tasks.vault.answer_the_ask_of(held);
             let (ends, refused) = tasks.vault.confirm_every_open_ask();
