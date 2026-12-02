@@ -180,3 +180,26 @@ fn after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stay
     assert!(window.epoch.is_none() && window.raw_from == 0 && window.stubs.is_empty(), "the raw window stays");
     assert_eq!(crate::set_up::log_bytes(&mut vault, &turns).len(), 5, "and every turn of the log is there");
 }
+
+/// Sentence 3, the board's clause. After the landing the work makes its one owed call of `board.frame.fold` for the
+/// asker's frames of the folded turns, in a try after the epoch's own commit (CHOICE[FOLD-12]). Under the Owner's
+/// standing row "reversible work never asks" the fold goes; under the default policy it is held for him (the
+/// board's G10, NOT PASSED in NOTES.md).
+#[test]
+fn after_the_owed_board_fold_the_board_refuses_the_folded_turns_frame_and_no_second_epoch_is_written() {
+    use pack_context_board::forms as board;
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    // A pending mark of the hot tail gives the section FOLDS a row, so the board keeps a frame for turn 1.
+    let _ = crate::set_up::marked(&mut vault, &crate::set_up::mark(&turns, 4, 4, None, "the newest turn", 5), home());
+    let step = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("fold.real_vault_test"), &[b"step of turn one"]);
+    let of_turn = board::BuildArgs { run: run(), step, turn: Some(turns[1].clone()), part: board::Part::State, message: None, budget_tokens: None, base: None, filler: Some(pack_context_folding::PACK) };
+    let kept: board::Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &of_turn, home());
+    let before: board::Frame = vault.owner(pack_context_board::verbs::FRAME_READ, &board::FrameRef { run: run(), frame: kept.frame.expect("a kept frame") }, home());
+    assert_eq!(before, kept, "before the fold the frame reads back whole");
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    vault.ticks(8);
+    assert_eq!(epochs(&mut vault), 1, "the epoch landed once, and no try wrote a second");
+    let beyond = proofs_host::refused(vault.owner_answer(pack_context_board::verbs::FRAME_READ, &board::FrameRef { run: run(), frame: kept.frame.expect("a kept frame") }, home()));
+    assert_eq!(beyond.word.as_str(), "board.beyond_fold", "the board refuses the folded turn's frame: {beyond}");
+}

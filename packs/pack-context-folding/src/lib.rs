@@ -145,6 +145,8 @@ pub mod words {
     pub const EPOCH_CONFLICT: Name = Name::new("fold.epoch_conflict");
     /// The writer's nested model call cannot be made from a try of the work (NOTES.md): the raw window stays.
     pub const WRITER_UNREACHABLE: Name = Name::new("fold.writer_unreachable");
+    /// The board refused the owed fold of the folded turns' frames: the epoch stands, the frames are not folded.
+    pub const BOARD_NOT_FOLDED: Name = Name::new("fold.board_not_folded");
     /// No fold or mark of that handle in the caller's run.
     pub const NO_SUCH_FOLD: Name = Name::new("fold.no_such_fold");
     /// The input's arguments do not decode as the verb's input form, or break one of its bounds.
@@ -154,7 +156,7 @@ pub mod words {
 
     pub const RECEIPTS: &[Name] = &[LANDED, KEPT_RAW];
     pub const ERRORS: &[Name] =
-        &[WINDOW_FULL, STALE_REQUEST, OVERLAP, SOURCE_GONE, ALREADY_STARTED, EPOCH_CONFLICT, WRITER_UNREACHABLE, NO_SUCH_FOLD, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+        &[WINDOW_FULL, STALE_REQUEST, OVERLAP, SOURCE_GONE, ALREADY_STARTED, EPOCH_CONFLICT, WRITER_UNREACHABLE, BOARD_NOT_FOLDED, NO_SUCH_FOLD, INPUT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

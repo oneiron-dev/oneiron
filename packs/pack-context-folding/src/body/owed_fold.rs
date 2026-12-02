@@ -10,7 +10,8 @@ use crate::fold_ledger::FoldRecord;
 use crate::forms::{CompactArgs, CompactAsked, EpochRef, StubPut, WriteOrder, Written};
 use crate::model_forms::{Bind, CallAsked, CallAnsweredHead, Finish, Message, Part, Role};
 use crate::summary_checks::{self, CheckPolicy, SealedSpan, SummaryCheck};
-use crate::{keys, kinds, verbs, words};
+use crate::forms::board_forms::FoldArgs;
+use crate::{board, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
@@ -75,7 +76,7 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     }
     let span = &args.turns[from as usize..=last as usize];
     let versions = span.iter().map(|turn| call.view.get(turn).map(|row| row.version()).ok_or_else(|| Refusal::new(words::SOURCE_GONE, "a turn of the span is not shown to this act"))).collect::<Result<Vec<_>, _>>()?;
-    let order = WriteOrder { run: args.run, turns: args.turns, from, through: last, versions };
+    let order = WriteOrder { run: args.run, turns: args.turns, from, through: last, versions, reader: Some(call.cx.for_whom.id) };
     Ok(answer.enqueuing(verbs::WRITE, &args.run.to_stored(), output(&order)))
 }
 
@@ -102,6 +103,12 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let order: WriteOrder = postcard::from_bytes(&tried.bytes).map_err(|_| unreadable("the order of the fold"))?;
     let span = order.turns.get(order.from as usize..=order.through as usize).filter(|span| span.len() == order.versions.len()).ok_or_else(|| unreadable("the order's span"))?;
     let give_up = |word| Ok(Answer::default().then(NextMove::GiveUp { word }));
+    // A span that has its epoch is never written again (old `compaction/tables.rs`: no second epoch for a span);
+    // what is left of the work is the board's fold. A try after a held board fold is handed no `left`.
+    let landed = run_rows(call, order.run).stubs.iter().any(|(_, row)| row.epoch.as_ref().is_some_and(|epoch| (epoch.from, epoch.through) == (order.from, order.through)));
+    if landed || tried.left.as_deref() == Some(BOARD_STEP) {
+        return board_fold(call, &order, span);
+    }
     let mut texts = Vec::with_capacity(span.len());
     for (turn, version) in span.iter().zip(&order.versions) {
         match call.view.get(turn) {
@@ -186,5 +193,20 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
         batch = batch.delete(key);
     }
     let written = Written { word: words::LANDED, epoch: Some(key), stubs: vec![StubPut { fold: ledger.last, key: stub_key }] };
-    Ok(Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED))
+    // CHOICE[FOLD-12]: the folded turns' frames are folded by one owed call after the epoch's own commit: the next try.
+    Ok(Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED).then(NextMove::TryAgainAfter { after_ms: 0, left: BOARD_STEP.to_vec() }))
+}
+
+/// What a landed fold leaves for the next try of its work: the owed call of the board's fold.
+const BOARD_STEP: &[u8] = b"board.frame.fold";
+
+/// The owed call: the board folds the reader's kept frames of the folded turns (`board.frame.fold`). Held for a
+/// person when this pack's own work calls it (the board's G10): the try waits on it, and the next try finds it.
+fn board_fold(call: &Call<'_>, order: &WriteOrder, span: &[RowKey]) -> Result<Answer, Refusal> {
+    let args = FoldArgs { reader: order.reader, run: order.run, turns: span.to_vec() };
+    match call.core.call_verb(&board::FRAME_FOLD, &ActInput { args: output(&args), ..ActInput::default() }.encode()) {
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+        InnerCall::Refused(_) => Ok(Answer::default().then(NextMove::GiveUp { word: words::BOARD_NOT_FOLDED })),
+    }
 }

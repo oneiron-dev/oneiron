@@ -237,6 +237,8 @@ pub struct WriteOrder {
     pub through: u64,
     /// Each folded turn's version as read when the order was made: a turn changed since makes the batch stale.
     pub versions: Vec<Id>,
+    /// Whose kept frames of the folded turns the owed `board.frame.fold` folds: the one the ask was for.
+    pub reader: Option<Id>,
 }
 
 /// The answer of `fold.write`: `fold.landed` with the epoch's key, or `fold.kept_raw` with none.
