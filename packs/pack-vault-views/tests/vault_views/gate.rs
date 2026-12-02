@@ -412,3 +412,36 @@ fn after_an_agents_done_an_event_that_concerns_the_agent_alone_shows_the_item_ag
     assert_eq!(agents(&mut v), both, "the agent is shown the item again, and the event that concerns it");
     assert_eq!(owners(&mut v), vec![item], "the Owner's read of the slice shows the item again too: the read state is the agent's");
 }
+
+/// The old door's order (old `inbox/list.rs`, `inbox_mark`): a "seen" over a "done" or a "later" that hides the item
+/// writes nothing and answers the mark that stands, so a "seen" a client sends as it draws never takes a done back.
+#[test]
+fn a_seen_sent_after_a_done_writes_nothing_and_the_item_stays_hidden() {
+    let mut v = vault();
+    let owner: Id = v.owner_person().into();
+    let about = note(&mut v, "the seed order", home());
+    let item = add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).item;
+    let mark = |mark| MarkArgs { reader: owner, item: item.clone(), mark, until: None };
+    let _: Marked = v.owner(verbs::MARK, &mark(Mark::Done), home());
+    let stored = pack_rows(&mut v);
+    let seen: Marked = v.owner(verbs::MARK, &mark(Mark::Seen), home());
+    assert_eq!((seen.mark, seen.before), (Mark::Done, Mark::Done), "the answer names the done that stands");
+    assert_eq!(pack_rows(&mut v), stored, "no row was written or changed");
+    assert!(activity(&mut v, home()).groups.is_empty(), "the item stays hidden");
+}
+
+/// A cursor is a position among the items: an `after` that names a row of another table is refused with the
+/// pack's word, on a page and in the board's section, never read from the start.
+#[test]
+fn an_after_that_names_a_row_of_another_table_is_refused_on_a_page_and_in_the_section() {
+    use pack_vault_views::forms::{ActivityArgs, Part, SectionLayoutState, SectionRequest};
+    let mut v = vault();
+    let about = note(&mut v, "the seed order", home());
+    add(&mut v, &add_args(&about, b"e1", "first", vec![]), home());
+    let word = Err(pack_vault_views::words::INPUT_UNREADABLE.as_str().to_string());
+    let page = v.owner_answer(verbs::ACTIVITY, &ActivityArgs { after: Some(about.clone()), ..ActivityArgs::default() }, home());
+    assert_eq!(outcome::<ViewPage>(page), word, "a page");
+    let request = SectionRequest { part: Part::State, message: None, budget_tokens: 1_000, rows_max: 16, after: Some(about), layout: SectionLayoutState::default() };
+    let section = v.owner_answer(crate::board_caller::ASK, &request, home());
+    assert!(matches!(&section, core_gate::CallAnswer::Refused { .. }), "the section: {section:?}");
+}

@@ -47,7 +47,8 @@ pub(crate) struct MarkRow {
 }
 
 impl MarkRow {
-    pub fn in_force(&self) -> MarkInForce {
+    /// The kept row in the form the rule reads, whether it stands or gave way (`activity::in_force` says which).
+    pub fn kept(&self) -> MarkInForce {
         MarkInForce { mark: self.mark, until: self.until, set_at: self.set_at }
     }
 }

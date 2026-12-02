@@ -74,7 +74,7 @@ pub(super) fn in_force(kept: Option<MarkRow>, now: Moment, newest: impl FnOnce()
     let stands = match kept.mark {
         Mark::Seen => true,
         Mark::Unmarked => false,
-        Mark::Done | Mark::Later => hides(&kept.in_force(), newest(), now),
+        Mark::Done | Mark::Later => hides(&kept.kept(), newest(), now),
     };
     stands.then_some(kept)
 }
@@ -87,7 +87,7 @@ pub(super) fn in_force(kept: Option<MarkRow>, now: Moment, newest: impl FnOnce()
 /// slice the agent's, held against the events delivered to the agent); an item that mark hides is passed over.
 pub(super) fn walk(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<&RowKey>, ceiling: usize, mut offer: impl FnMut(Line, ItemRow) -> bool) -> bool {
     let (readers, window) = ([cx.for_whom.id, *whose], scan_window(cx));
-    let mut from = after.filter(|key| key.table == kinds::ACTIVITY_ITEM).map_or(Vec::new(), |key| past(&key.key));
+    let mut from = after.map_or(Vec::new(), |key| past(&key.key));
     let mut newest: BTreeMap<Vec<u8>, Moment> = BTreeMap::new();
     let mut read = 0usize;
     loop {
@@ -131,7 +131,16 @@ pub(super) fn walk(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<&
     }
 }
 
+/// A cursor is a position among the items: one that names another table is refused, never read as the start.
+pub(super) fn cursor_of_items(after: Option<&RowKey>) -> Result<(), Refusal> {
+    match after {
+        Some(key) if key.table != kinds::ACTIVITY_ITEM => Err(Refusal::new(words::INPUT_UNREADABLE, format!("`after` names a row of {}, not an item", key.table))),
+        _ => Ok(()),
+    }
+}
+
 fn answer_page(cx: &ActContext, view: &dyn View, whose: &Id, after: Option<RowKey>, asked: Option<u32>, exceptions: bool) -> Result<Answer, Refusal> {
+    cursor_of_items(after.as_ref())?;
     let mut fill = PageFill::new(page_size(cx, asked)?);
     // A page stops the walk when it is full: no ceiling of rows cuts it (old #5059).
     walk(cx, view, whose, after.as_ref(), usize::MAX, |line, _| fill.offer(line));

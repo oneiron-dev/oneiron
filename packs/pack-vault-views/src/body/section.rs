@@ -3,7 +3,7 @@
 //! `cx.for_whom` and the place `cx.place`; the request repeats neither. A read: no row is written, no answer kept,
 //! and it may run twice. A cell's text is content of the row at the line's key and of no other row.
 
-use super::activity::walk;
+use super::activity::{cursor_of_items, walk};
 use super::{done, section_reason_bytes};
 use crate::forms::{Cell, CellValue, Count, Part, SectionAnswer, SectionRequest, TypedRow, WhoFilter};
 use crate::verbs;
@@ -36,13 +36,14 @@ pub(super) fn fill(cx: &ActContext, view: &dyn View, request: SectionRequest) ->
     if request.part != Part::State {
         return done(&SectionAnswer::default(), Batch::new());
     }
+    cursor_of_items(request.after.as_ref())?;
     let (reader, layout, rows_max, bytes) = (cx.for_whom.id, &request.layout, request.rows_max as usize, section_reason_bytes(cx));
     let (mut rows, mut new_rows, mut total, mut new, mut seen) = (Vec::new(), Vec::new(), 0u64, 0u64, 0u64);
     // One fill walks the reader's whole slice, window after window: the total and the counts are of the slice (old
     // `context_board/inbox.rs` counted every item of the reader's), and the rows are the first `rows_max` shown
     // ones past `after` (a position in the order of the keys, which need not stand any more). Rows the reader is
     // not shown never empty a fill, however many stand first.
-    let past_after = |key: &RowKey| request.after.as_ref().is_none_or(|after| after.table != key.table || key.key > after.key);
+    let past_after = |key: &RowKey| request.after.as_ref().is_none_or(|after| key.key > after.key);
     let cut = walk(cx, view, &reader, None, FILL_ROWS_CEILING, |line, item| {
         let (key, is_seen) = (line.item.key, line.item.mark.is_some());
         total += 1;
