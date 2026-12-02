@@ -9,7 +9,7 @@ use super::{Call, output, unreadable};
 use crate::fold_ledger::FoldRecord;
 use crate::forms::{CompactArgs, CompactAsked, EpochRef, StubPut, WriteOrder, Written};
 use crate::model_forms::{Bind, CallAsked, CallAnsweredHead, Finish, Message, Part, Role};
-use crate::summary_checks::{self, CheckPolicy, SealedSpan};
+use crate::summary_checks::{self, CheckPolicy, SealedSpan, SummaryCheck};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -111,7 +111,15 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let share = match call.cx.settings.get(&keys::SUMMARY_SHARE) { Some(Value::Int(percent)) => *percent, _ => crate::declaration::SUMMARY_SHARE_PERCENT };
     let budget = super::window::percent_of(span_tokens, share);
     let tries = match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 };
-    let request = summary_checks::request_input(order.from, &steps, &[], None, budget, None).to_string();
+    // A retry names the check the try before failed (old `engine_executor/compaction_host.rs`) and its own number: a
+    // try's inner call is named by the work and the request, so a retry with the same request would find the
+    // earlier call again instead of asking the writer anew.
+    let failed = tried.left.as_deref().and_then(|left| SummaryCheck::ALL.iter().copied().find(|check| check.as_str().as_bytes() == left));
+    let mut request = summary_checks::request_input(order.from, &steps, &[], None, budget, failed);
+    if failed.is_some() {
+        request["try"] = serde_json::Value::from(tried.number);
+    }
+    let request = request.to_string();
     let text = |text: &str| Part::Text { text: text.to_owned(), signature: None };
     let asked = CallAsked {
         bind: Bind::Role(WRITER_ROLE.to_owned()),
@@ -134,7 +142,7 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let policy = CheckPolicy { tries, ..CheckPolicy::default() };
     let summary = match summary_checks::check_summary(&sealed, &reply, answered.finish == Finish::Stop, &policy, tokens) {
         Ok(summary) => summary,
-        Err(_) if tried.number < tries => return Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: Vec::new() })),
+        Err(failure) if tried.number < tries => return Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: failure.check.as_str().as_bytes().to_vec() })),
         Err(_) => return give_up(words::KEPT_RAW),
     };
     land(call, &order, span, summary)

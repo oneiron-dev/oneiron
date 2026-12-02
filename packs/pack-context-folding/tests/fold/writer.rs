@@ -20,9 +20,18 @@ const SUMMARY: &str = "Planned the heirloom tomato beds from the catalogue and t
 
 /// The stand-in writer: `describe` says its one model is ready; `serve` reads the span asked in the request (the
 /// user message, JSON) and answers one JSON object for it, as the writer's instructions ask.
-struct Writer(Declaration);
+struct Writer(Declaration, Replies);
 
-fn writer() -> (Declaration, Writer) {
+/// How the stand-in writer replies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replies {
+    /// A summary that passes the checks.
+    Summary,
+    /// A summary shorter than the checks' floor of 16 tokens, every time.
+    TooShort,
+}
+
+fn writer(replies: Replies) -> (Declaration, Writer) {
     let (describe, serve) = (Name::new("writer.describe"), Name::new("writer.serve"));
     let mut d = Declaration::new(Name::new(WRITER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -33,7 +42,7 @@ fn writer() -> (Declaration, Writer) {
     d.ports_filled = vec![pack_model_routing::port::SLOT];
     d.grant_asked.powers = [describe, serve].into_iter().collect();
     d.words.error_words = vec![Name::new("writer.unreadable")];
-    (d.clone(), Writer(d))
+    (d.clone(), Writer(d, replies))
 }
 
 impl CompiledBody for Writer {
@@ -51,7 +60,8 @@ impl CompiledBody for Writer {
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
-        let reply = serde_json::json!({ "from": asked["from"], "through": asked["through"], "summary": SUMMARY }).to_string();
+        let summary = if self.1 == Replies::Summary { SUMMARY } else { "beds" };
+        let reply = serde_json::json!({ "from": asked["from"], "through": asked["through"], "summary": summary }).to_string();
         let usage = Usage { input: InputUsage { total: 12, cache_read: 0, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
         let served = SlotAnswer::Served { parts: vec![Part::Text { text: reply, signature: None }], terminal: Terminal { finish: Finish::Stop, usage: Some(usage), model_answered: None, partial: None } };
         Ok(Answer { output: postcard::to_allocvec(&served).unwrap(), ..Answer::default() })
@@ -64,8 +74,8 @@ impl CompiledBody for Writer {
 
 /// A vault with context folding, the hub, the stand-in writer, the catalogue that binds the role `compaction` to the
 /// writer's free offer, and the Owner's row "reversible work never asks".
-fn vault_with_a_writer() -> Vault {
-    let (declaration, body) = writer();
+fn vault_with_a_writer(replies: Replies) -> Vault {
+    let (declaration, body) = writer(replies);
     let first = [pack_model_routing::declaration(), declaration.clone()];
     let mut vault = vault_with(|build| build.with_pack(pack_model_routing::declaration(), pack_model_routing::body()).with_pack(declaration, body), &first);
     let place = home();
@@ -83,6 +93,17 @@ fn vault_with_a_writer() -> Vault {
     vault
 }
 
+const TEXTS: [&str; 5] = ["read the heirloom seed catalogue page by page and listed the tomato varieties to sow this spring", "ran the soil test of the three raised beds and noted acidity, nitrogen and drainage for each", "planned which variety goes in which bed by sun hours", "water the beds", "check the seedlings"];
+
+fn window_of(vault: &mut Vault, turns: &[core_pack_api::rows::store::RowKey]) -> Window {
+    vault.owner(verbs::WINDOW, &WindowArgs { run: run(), turns: turns.to_vec(), step: 5, used_tokens: 10, window_tokens: 1000 }, home())
+}
+
+/// The tries of `fold.write` among these receipts (the pack's own; each try makes at most one writer's call).
+fn tries_of_the_work(receipts: &[core_gate::types::Receipt]) -> usize {
+    receipts.iter().filter(|receipt| receipt.verb == verbs::WRITE && receipt.actor.kind == HolderKind::Pack).count()
+}
+
 fn epochs(vault: &mut Vault) -> usize {
     let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == kinds::EPOCH).count();
     vault.reopen();
@@ -91,7 +112,7 @@ fn epochs(vault: &mut Vault) -> usize {
 
 #[test]
 fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the_epoch_by_key_and_version() {
-    let mut vault = vault_with_a_writer();
+    let mut vault = vault_with_a_writer(Replies::Summary);
     let texts = ["read the heirloom seed catalogue page by page and listed the tomato varieties to sow this spring", "ran the soil test of the three raised beds and noted acidity, nitrogen and drainage for each", "planned which variety goes in which bed by sun hours", "water the beds", "check the seedlings"];
     let turns = log(&mut vault, &texts, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
@@ -105,4 +126,54 @@ fn fold_write_lands_the_epoch_and_its_stub_in_one_batch_and_the_window_names_the
     // An erase of one covered turn takes the epoch's words and the stub's.
     vault.erase(&turns[1], home());
     assert!(holding(&mut vault, SUMMARY.as_bytes()).is_empty(), "no stored row holds the summary after the erase: {:?}", holding(&mut vault, SUMMARY.as_bytes()));
+}
+
+/// Sentence 4.
+#[test]
+fn after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_second_epoch_stands_for_the_span() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    vault.ticks(6);
+    let before = window_of(&mut vault, &turns).epoch.expect("an epoch stands");
+    vault.reopen();
+    vault.ticks(3);
+    // The same ask again: the span past the standing epoch is the hot tail, so no work is owed.
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    vault.ticks(6);
+    assert_eq!(window_of(&mut vault, &turns).epoch, Some(before), "the same epoch, by key and version");
+    assert_eq!(epochs(&mut vault), 1, "no second epoch for the span");
+}
+
+/// Sentence 5, on the epoch (a hit on its words through a search is not tried: NOT PASSED in NOTES.md).
+#[test]
+fn a_reader_who_may_not_read_one_turn_of_the_span_is_not_shown_the_epoch_and_reads_the_raw_turns() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    vault.ticks(6);
+    assert!(window_of(&mut vault, &turns).epoch.is_some(), "the Owner is shown the epoch");
+    // A member of another world, who holds the power there and is shown no turn of this log.
+    let away = vault.let_in("Ada", Some(crate::set_up::elsewhere()));
+    let args = WindowArgs { run: run(), turns: turns.clone(), step: 5, used_tokens: 10, window_tokens: 1000 };
+    let seen: Window = postcard::from_bytes(&proofs_host::done(vault.call_as(&away.key, verbs::WINDOW, &args, crate::set_up::elsewhere()), &verbs::WINDOW).0).expect("a window");
+    assert!(seen.epoch.is_none() && seen.stubs.is_empty() && seen.raw_from == 0, "no epoch and no stub; the raw tail from t0: {seen:?}");
+}
+
+/// Sentence 7, without money (the writer here is a free offer: a paid one is MW-1).
+#[test]
+fn after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped() {
+    let mut vault = vault_with_a_writer(Replies::TooShort);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: None }, home());
+    let receipts = vault.ticks(10);
+    assert_eq!(tries_of_the_work(&receipts), 3, "three tries, each with one writer's call");
+    assert_eq!(tries_of_the_work(&vault.ticks(4)), 0, "and no further one");
+    let tables = vault.tables_holding(b"fold.kept_raw");
+    vault.reopen();
+    assert!(tables.iter().any(|table| table == "run.work (run.work)"), "the work ended fold.kept_raw: {tables:?}");
+    assert_eq!(epochs(&mut vault), 0, "no epoch");
+    let window = window_of(&mut vault, &turns);
+    assert!(window.epoch.is_none() && window.raw_from == 0 && window.stubs.is_empty(), "the raw window stays");
+    assert_eq!(crate::set_up::log_bytes(&mut vault, &turns).len(), 5, "and every turn of the log is there");
 }
