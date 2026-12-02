@@ -4,7 +4,7 @@
   about 3,450 old lines (table below); the whole brief is 6,628. The first mend run added 149 lines of code and 183
   of tests; the second 123 of code (229 added, 106 removed) and 270 of tests (278 added, 8 removed); the third 100
   of code (153 added, 53 removed) and 115 of tests (120 added, 5 removed).
-- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.8 s; its tests 5.7 s (44 tests,
+- GOOD FOR CI: `cargo check -p pack-entity-resolution` after a one-line edit 0.8 s; its tests 5.7 s (measured with 44 tests; 45 at the tip,
   `tools/test_change.py` on the builders' machine while other builds ran). 2,897 lines in all.
 - UNTANGLED: the crate names `core-pack-api` (and `serde`, `postcard`); its tests name `proofs-host`, `proptest`,
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
@@ -30,6 +30,11 @@
   a person's answer still stands in it) written again without the id. Before this run it skipped every settled
   link, and the notes said otherwise. Only the pack's own act does it, and not while a source of the link stands
   and is withheld (`sources_seen`). `resolve.need` does NOT: see "open".
+- THE ENTRY THAT HEARS IS NOT REFUSED FOR A LINK KEY AN ERASE CLOSED (`lookup::hear`). A twin of the closed origin,
+  found by running it, and older than this run: erase an entity a link names as a source (the link goes with it),
+  then let the tagger read the turn again: the put of the link was refused `memory.not_shown` and the refusal
+  stopped the whole heard stretch, at every replay. The mention is now passed over and the rest of the stretch is
+  linked: `a_replay_of_a_turn_whose_link_went_with_an_erased_entity_does_not_refuse_the_entry_that_hears`.
 - THE ENTITIES OF A KIND ARE READ ONCE FOR AN ACT (`lookup::ByName`), when the search for a name comes back full,
   and kept in a map by the normal form of their label.
 - THE TAKE-BACK OF A CONFIRM READS AT MOST 256 TURNS (`verbs::TAKE_BACK_TURNS_CEILING`), and only of links that
@@ -203,8 +208,11 @@ settled (above); the stored row is the core's to take.
     number is NOT found by its name, with no refusal (the mention then makes a provisional row). G11 ends it.
   - The entry that hears reads every link at the observation's place once in an act that makes a provisional row
     (for the carry of a confirm); a settle or a take-back that makes a row anew reads them once more.
-  - NOT TRIED: whether a link whose key an erase took (the erase of an entity it named as a source) can be written
-    again for its mention; by ENTRES-N6 a put at a closed key may be answered and store a row nobody is shown.
+  - A MENTION WHOSE LINK KEY AN ERASE TOOK HAS NO LINK ANY MORE (the erase of an entity its link named as a source
+    takes the link, and Memory refuses every later put at that key, `memory.not_shown`). The entry that hears now
+    passes it over (above); `resolve.need` answers `NoLink` for it and a settle `resolve.no_such_mention`: nobody can
+    answer for that mention again. It would take the core (ENTRES-N7), or a link key with a part that changes, which
+    is a published key.
   - NOT PROVED BY A TEST in this run: `ByName` (needs 256 hits of one name), the ceiling of the take-back (needs
     more than 256 links), the guard `source_withheld`.
   - `proptest-regressions/tests.txt` holds one saved case of FIX 3327's property (the same answer given twice).

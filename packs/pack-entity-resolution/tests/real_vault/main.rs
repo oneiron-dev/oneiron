@@ -707,3 +707,24 @@ fn a_confirm_stands_when_the_first_turn_that_said_the_name_is_erased_and_its_tak
     vault.tick_after(1_000);
     assert_eq!(links(&mut vault, &last)[0].binding, made, "and the next mention finds nobody known");
 }
+
+#[test]
+fn a_replay_of_a_turn_whose_link_went_with_an_erased_entity_does_not_refuse_the_entry_that_hears() {
+    let mut vault = vault();
+    let ann = person(&mut vault, "Ann Lee", home());
+    let sent = turn(&mut vault, "send it to Ann Lee");
+    let named = observe(&mut vault, &sent, &[(11, 18)]);
+    let other = turn(&mut vault, "Cy Dunn called");
+    vault.tick_after(1_000);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, ann.0), home());
+    assert!(stored_links(&mut vault).is_empty(), "the link went with the entity it named as a source");
+    // The turn is read again, and another turn is observed in the same stretch. The erase closed the first
+    // mention's link key for good: the entry that hears passes that mention over and is not refused (`tick_after`
+    // fails on a refused act), so the rest of the stretch is linked.
+    observe_at(&mut vault, &sent, &[(11, 18)], Moment(1));
+    let cy = observe(&mut vault, &other, &[(0, 7)]);
+    vault.tick_after(1_000);
+    let stored = stored_links(&mut vault);
+    assert_eq!(stored.iter().map(|link| &link.mention).collect::<Vec<_>>(), vec![&cy[0]], "the other turn is linked; the mention whose key the erase took has no link: {stored:?}");
+    assert_eq!(need_of(&mut vault, &named[0]), Need::NoLink, "and no sender acts for it");
+}

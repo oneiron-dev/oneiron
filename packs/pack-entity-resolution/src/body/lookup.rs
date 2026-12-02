@@ -17,6 +17,9 @@ use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, Heard
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+/// The word Memory refuses a put with at a key the act may not make a row at (a key an erase took, among others).
+const MEMORY_NOT_SHOWN: &str = "memory.not_shown";
+
 /// One mention that names an entity: its text, the kind the label map gives its label, and whose "my" it is.
 #[derive(Clone, Copy)]
 pub(super) struct Named<'a> {
@@ -96,8 +99,18 @@ impl ResolveBody {
                 let stands = old.as_ref().is_some_and(|old| old.state == LinkState::Settled || (old.binding == link.binding && (old.rung == link.rung || matches!(link.binding, Binding::Provisional(_)))));
                 let write = if stands { old.filter(|old| Some(old) != stored.as_ref()) } else { Some(link) };
                 if let Some(link) = write {
-                    batch = batch.and(self.put_link(cx, view, core, &link, observed.place)?);
-                    out.links += 1;
+                    // A key an erase took is not written again: the erase of an entity the mention's earlier link
+                    // named as a source took that link and closed its key for good. Memory refuses the put; the
+                    // mention is passed over (it has no link, and no sender acts for it) and the rest of the
+                    // stretch is linked: one refusal here would stop the whole stretch, at every replay.
+                    match self.put_link(cx, view, core, &link, observed.place) {
+                        Ok(put) => {
+                            batch = batch.and(put);
+                            out.links += 1;
+                        }
+                        Err(refusal) if refusal.word.as_str() == MEMORY_NOT_SHOWN => {}
+                        Err(refusal) => return Err(refusal),
+                    }
                 }
             }
         }
