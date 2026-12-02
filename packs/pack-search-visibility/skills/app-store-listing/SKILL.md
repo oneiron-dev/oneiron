@@ -15,14 +15,14 @@ Use this when a person wants a new listing for their app, or wants their current
    - The name and the short line under it: what the app does, in the words a person would search for. Stores cut
      these at a set length; the store's own limit is the default, and its reason is that longer text is not shown.
    - The description: the first lines carry what the app does and for whom; then its main features, one per line.
-   - The words for search, where the store has such a field: words people use, not the name of another app.
+   - The words for search, where the store has such a field: the words people use. A store's rule on naming other
+     apps there is a default; say it and its reason, and the person decides.
    - The pictures: say which screens to show first and what each caption says.
    - What has changed in the newest version, in plain words.
 4. Write the draft with `notes.note.put` at the project's place: the store, each part as drafted, and for a review
    each finding with the change it suggests.
 
 ## Stop and ask
-- Before naming another company's app or mark in the draft.
 - Before stating a price, a rating or a number of users: ask the person for the true figure.
 
 ## Notes

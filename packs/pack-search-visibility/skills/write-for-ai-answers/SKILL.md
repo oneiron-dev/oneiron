@@ -26,7 +26,6 @@ Use this when a person wants AI assistants to describe their product correctly, 
 
 ## Stop and ask
 - Before writing a claim the page does not already make: ask the person whether it is true.
-- Before drafting text about another company's product.
 
 ## Notes
 - How an assistant chooses what to quote is its own; a clear page helps and guarantees nothing. Say so if asked.

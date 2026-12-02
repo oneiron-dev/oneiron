@@ -19,7 +19,7 @@ Use this when a person asks how one page of their own site reads to a search eng
    - The headings: one main heading, then headings that follow the page's order.
    - The text: the words a person would search for appear in plain sentences near the top; nothing important is only
      in an image.
-   - Links: each link's text says where it goes; no link leads to a page that is gone.
+   - Links: each link's text says where it goes. Do not follow them; list the ones worth checking.
    - Length: a page with very little text is hard to rank; say how much text there is.
 4. Write the findings with `notes.note.put` at the project's place: the address, the version (the hash `web.keep`
    answered), each check with what you saw, and the three changes that would help most, in order.
