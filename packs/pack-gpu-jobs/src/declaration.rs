@@ -38,6 +38,11 @@ pub mod defaults {
     pub const WORKLOAD_OUTPUTS_MAX: i64 = 32;
     pub const REQUEST_DEVICE_CLAIMS_MAX: i64 = 8;
     pub const QUOTE_VALID_MS: i64 = 600_000;
+    /// Four cadences of the loops. A provider's delete is an operation that runs for tens of seconds: the pass after
+    /// a request still finds the box up while that delete runs, and a second request then would be a second delete
+    /// of one box. Four cadences let one delete end before the next is asked, and a delete that did not take costs
+    /// two minutes of the box's rate for each try.
+    pub const RENT_DOWN_AGAIN_AFTER_MS: i64 = 4 * LOOP_EVERY_MS as i64;
 }
 
 /// The pack's declaration.
@@ -235,6 +240,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::WORKLOAD_OUTPUTS_MAX, WORKLOAD_OUTPUTS_MAX),
         int(keys::REQUEST_DEVICE_CLAIMS_MAX, REQUEST_DEVICE_CLAIMS_MAX),
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
+        // A box that is letting go and that its provider still shows is asked to go again after this long.
+        int(keys::RENT_DOWN_AGAIN_AFTER_MS, RENT_DOWN_AGAIN_AFTER_MS),
         // RISKY: it decides what is placed, what is written unconfirmed and what a machine still starts. The old
         // key it stands for counted steps and meant two; a value under two cadences of the serving loop is read
         // as two cadences, and there is no other floor.

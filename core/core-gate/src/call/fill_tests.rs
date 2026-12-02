@@ -205,6 +205,23 @@ impl CompiledBody for BoardBody {
             let second = by("alpha").answered()?;
             return Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("refused after {}", String::from_utf8_lossy(&second))));
         }
+        if name == &SEND && text.starts_with("outcome first") {
+            // Need MR-8: the body reads the fill its act started before it calls the port. The first run starts one by
+            // `alpha` and ends refused, so the same call runs the body again and reads that fill by its outcome.
+            let to = PortCall::new(PLATFORM, ENCODE).filled_by(Name::new("alpha"));
+            return match core.fill_outcome(&to) {
+                None => {
+                    let first = core.call_port(&to, text.as_bytes(), None).answered()?;
+                    Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("refused after {}", String::from_utf8_lossy(&first))))
+                }
+                // Withheld here: the body asks `call_port` with the request, which judges the kept fill again.
+                Some(PortAnswer::DoneNotAtHand(why)) => {
+                    let judged = core.call_port(&to, text.as_bytes(), None).answered()?;
+                    Ok(Answer { output: format!("{why:?}, then call_port: {}", String::from_utf8_lossy(&judged)).into_bytes(), ..Answer::default() })
+                }
+                Some(other) => other.answered().map(|output| Answer { output, ..Answer::default() }),
+            };
+        }
         if name == &AROUND {
             // Not through the port: the entry by its name, with a frame the caller's body made.
             return match core.call_verb(&of(&filler, "encode"), &ActInput { args: text.into_bytes(), ..ActInput::default() }.encode()) {
@@ -899,6 +916,23 @@ fn g1_a_call_refused_at_the_door_takes_its_number_so_a_later_fill_is_not_done_tw
     quiet_tick(&mut gate, 2_150);
     refused(ask(&mut gate, "two fillers", &SEND, "", "beta first", 2_200));
     assert_eq!(marks(&gate, "alpha"), 1, "alpha's fill was done a second time when the act ran again");
+}
+
+/// Need MR-8: `fill_outcome` hands nothing `call_port` would withhold on a run again. A fill whose entry was served a
+/// row is answered by `call_port` only after the caller is judged again and the view proves every row; without the
+/// request the read cannot make that view, so it tells the answer as withheld and runs nothing a second time; the
+/// body's `call_port` with the request then judges the kept fill again and hands its answer, the fill done once.
+#[test]
+fn a_fill_outcome_made_from_a_row_the_fill_was_served_is_told_as_withheld() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir, &["alpha"]);
+    // The filler holds one mark already, so that its entry is served a row of its own when it runs.
+    done(ask(&mut gate, "a mark first", &SEND, "alpha", "earlier", 1_460));
+    refused(ask(&mut gate, "read the fill", &SEND, "alpha", "outcome first", 2_000));
+    assert_eq!(marks(&gate, "alpha"), 2, "the fill was done in the first run");
+    let again = said(ask(&mut gate, "read the fill", &SEND, "alpha", "outcome first", 2_200));
+    assert_eq!(again, "Withheld, then call_port: alpha.encode was handed \"outcome first\", sees 0 rows of the caller and read 1 marks of its own");
+    assert_eq!(marks(&gate, "alpha"), 2, "the read ran no fill again");
 }
 
 /// The outer audience narrows a nested VERB call as it narrows a fill (a `FOUND` line of the mend of need G1): a
