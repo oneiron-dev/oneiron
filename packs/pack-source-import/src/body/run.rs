@@ -5,7 +5,7 @@
 
 use super::adapters::{self, Bounds, Gathered, Given};
 use super::{Act, BatchRow, Earlier, ItemRow, SourceRow, document_key, encode, hex, item_id, item_key, refuse};
-use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, ReadAsked, Ran, Run, SourceState, Undone};
+use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Run, SourceState, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -52,7 +52,7 @@ pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_ap
 }
 
 /// A filler's source: its list, page by page, then a read of each item whose listed hash the ledger does not hold.
-fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, ledger: &BTreeMap<Id, ItemRow>, title_bytes: usize) -> Result<FromFiller, Refusal> {
+fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, ledger: &BTreeMap<Id, ItemRow>, title_bytes: usize, reads: bool) -> Result<FromFiller, Refusal> {
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     let mut unchanged = Vec::new();
     let mut cursor = None;
@@ -73,6 +73,10 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
             let id = item_id(source, &item.id);
             if ledger.get(&id).is_some_and(|row| row.state == ItemState::Landed && row.listed == Some(hash)) {
                 unchanged.push(id);
+                continue;
+            }
+            if !reads {
+                gathered.unread.push(item.id);
                 continue;
             }
             let read: ItemRead = match ask(act, pack, port::READ, encode(&ReadAsked { id: item.id.clone() }))? {
@@ -118,30 +122,91 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
     Ok((id, put.use_blob(document_key(id), original)))
 }
 
-/// `import.run`.
-pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
-    let cx = act.cx;
-    let Some(source) = act.own::<SourceRow>(&RowKey::by_id(kinds::SOURCE, args.source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
-    if source.state == SourceState::Detached {
-        return refuse(words::SOURCE_DETACHED, "the source is detached: attach a source before a run");
-    }
-    let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored()]);
-    let ledger = act.ledger(args.source);
+/// What the source gives for one run or one dry run: the items, the items its list named whose hash the ledger
+/// knows, and the upload it was read from.
+type Sourced = (Gathered, Vec<Id>, Option<RowKey>);
+
+fn sourced(act: &Act, source: &SourceRow, args: &Run, ledger: &BTreeMap<Id, ItemRow>, reads: bool) -> Result<Result<Sourced, HeldAct>, Refusal> {
     let bounds = bounds(act);
-    let mut batch = Batch::new();
-    let (gathered, unchanged) = match &source.adapter {
+    match &source.adapter {
         Adapter::Shipped(format) => {
             let Some(upload) = args.upload else { return refuse(words::NO_ADAPTER, "a shipped adapter reads an upload: name one") };
             let (key, bytes) = act.upload_bytes(upload)?;
-            // The run takes the upload: its bytes stay only as the originals of the documents.
-            batch = batch.delete(key);
-            (adapters::gather(*format, &bytes, args.file_stem.as_deref(), &bounds)?, Vec::new())
+            Ok(Ok((adapters::gather(*format, &bytes, args.file_stem.as_deref(), &bounds)?, Vec::new(), Some(key))))
         }
-        Adapter::Filler(pack) => match from_filler(act, pack, args.source, &ledger, bounds.title_bytes)? {
-            FromFiller::Gathered(gathered, unchanged) => (gathered, unchanged),
-            FromFiller::Held(held) => return Ok(Answer::waiting_on(held)),
-        },
+        Adapter::Filler(pack) => Ok(match from_filler(act, pack, args.source, ledger, bounds.title_bytes, reads)? {
+            FromFiller::Gathered(gathered, unchanged) => Ok((gathered, unchanged, None)),
+            FromFiller::Held(held) => Err(held),
+        }),
+    }
+}
+
+/// The source of a run, attached and at this place.
+fn attached(act: &Act, source: Id) -> Result<SourceRow, Refusal> {
+    let Some(row) = act.own::<SourceRow>(&RowKey::by_id(kinds::SOURCE, source)) else { return refuse(words::NO_SUCH_SOURCE, "no source with that id at this place") };
+    if row.state == SourceState::Detached {
+        return refuse(words::SOURCE_DETACHED, "the source is detached: attach a source before a run");
+    }
+    Ok(row)
+}
+
+/// The items a complete read of a standing source no longer gave.
+fn missing<'a>(source: &SourceRow, complete: bool, ledger: &'a BTreeMap<Id, ItemRow>, seen: &'a BTreeSet<Id>) -> impl Iterator<Item = (&'a Id, &'a ItemRow)> {
+    let retracts = complete && source.standing;
+    ledger.iter().filter(move |(item, row)| retracts && row.state == ItemState::Landed && !seen.contains(item))
+}
+
+/// `import.plan`: the dry run. It gathers as a run does and writes nothing; a filler's items are listed, not read.
+pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
+    let source = attached(act, args.source)?;
+    let ledger = act.ledger(args.source);
+    let (gathered, unchanged, _) = match sourced(act, &source, &args, &ledger, false)? {
+        Ok(sourced) => sourced,
+        Err(held) => return Ok(Answer::waiting_on(held)),
     };
+    let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
+    let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
+    let mut left_out: Vec<LeftOut> = gathered.left_out.iter().map(|(own_id, ordinal, why)| LeftOut { item: item_id(args.source, own_id), ordinal: *ordinal, why: *why }).collect();
+    seen.extend(left_out.iter().map(|left| left.item));
+    let hashed = gathered.items.iter().map(|given| (item_id(args.source, &given.own_id), given.ordinal, Some(ContentHash::of(given.text.as_bytes()))));
+    let listed = gathered.unread.iter().map(|own_id| (item_id(args.source, own_id), 0, None));
+    for (item, ordinal, hash) in hashed.chain(listed) {
+        if !seen.insert(item) {
+            left_out.push(LeftOut { item, ordinal, why: LeftOutWhy::Twice });
+            continue;
+        }
+        match ledger.get(&item) {
+            None => counts.landed += 1,
+            Some(row) if hash != Some(row.hash) => counts.superseded += 1,
+            Some(row) if row.state == ItemState::Landed => counts.known += 1,
+            // Archived by a retraction or an undo: it would come back, unless it was erased since.
+            Some(row) => match row.document.and_then(|document| act.memory().read_archived_row(act.view, &document_key(document))) {
+                Some(_) => counts.landed += 1,
+                None => counts.known += 1,
+            },
+        }
+    }
+    counts.retracted = missing(&source, gathered.complete, &ledger, &seen).count() as u32;
+    counts.left_out = left_out.len() as u32;
+    counts.seen = seen.len() as u32;
+    super::done(&Planned { counts, left_out, complete: gathered.complete }, Batch::new())
+}
+
+/// `import.run`.
+pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
+    let cx = act.cx;
+    let source = attached(act, args.source)?;
+    let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored()]);
+    let ledger = act.ledger(args.source);
+    let mut batch = Batch::new();
+    let (gathered, unchanged, upload) = match sourced(act, &source, &args, &ledger, true)? {
+        Ok(sourced) => sourced,
+        Err(held) => return Ok(Answer::waiting_on(held)),
+    };
+    // The run takes the upload: its bytes stay only as the originals of the documents.
+    if let Some(upload) = upload {
+        batch = batch.delete(upload);
+    }
 
     let writer = act.writer();
     let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
@@ -214,8 +279,8 @@ pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
         batch = batch.put(act.row(item_key(args.source, item), kinds::ITEM, &row)?);
     }
     // Missing retracts, and only after a complete read of a source that stays attached: archived, never erased.
-    if gathered.complete && source.standing {
-        for (item, row) in ledger.iter().filter(|(item, row)| row.state == ItemState::Landed && !seen.contains(item)) {
+    {
+        for (item, row) in missing(&source, gathered.complete, &ledger, &seen) {
             if let Some(Ok(archived)) = row.document.map(|document| act.memory().archive(act.view, &writer, &document_key(document))) {
                 batch = batch.and(archived);
             }

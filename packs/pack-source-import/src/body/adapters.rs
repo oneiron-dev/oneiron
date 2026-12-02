@@ -6,7 +6,7 @@ use super::refuse;
 use crate::archive_precheck::{ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive};
 use crate::forms::{Format, LeftOutWhy, Turn};
 use crate::history::{self, HistoryConversation, HistoryFile, HistoryRole};
-use crate::normalized::{ParsedTranscriptTurn, TranscriptParse, parse_file_drop_transcript};
+use crate::normalized::{DocsExport, IngestSource, JsonlTranscriptSource, MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse, parse_file_drop_transcript};
 use crate::note_markdown::{frontmatter, split_frontmatter};
 use crate::{keys, words};
 use core_pack_api::ContentHash;
@@ -51,6 +51,8 @@ pub(crate) struct Gathered {
     pub left_out: Vec<(String, u32, LeftOutWhy)>,
     /// False when the source could not be read to its end.
     pub complete: bool,
+    /// A dry run of a filler's source alone: the items its list named that a run would read (their own ids).
+    pub unread: Vec<String>,
 }
 
 /// The text of a document made from turns: one paragraph for each turn, the speaker and the stated time first.
@@ -98,7 +100,13 @@ pub(crate) fn gather(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &
         Format::TextFolder => text_folder(bytes, bounds)?,
         Format::Pdf => return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF"),
         Format::Transcript => transcript(text_of(bytes, bounds.note_bytes)?, stem.unwrap_or("transcript"), bounds)?,
-        _ => history(format, bytes, stem, bounds)?,
+        Format::OpenaiConversation => normalized(&ProviderSource(ProviderWire::Openai), bytes, stem, bounds)?,
+        Format::AnthropicConversation => normalized(&ProviderSource(ProviderWire::Anthropic), bytes, stem, bounds)?,
+        Format::GeminiConversation => normalized(&ProviderSource(ProviderWire::Gemini), bytes, stem, bounds)?,
+        Format::JsonlTranscript => normalized(&JsonlTranscriptSource, bytes, stem, bounds)?,
+        Format::MeetingTranscript => normalized(&MeetingTranscriptSource, bytes, stem, bounds)?,
+        Format::DocsExport => docs_export(bytes, bounds)?,
+        Format::ChatgptExport | Format::ClaudeExport | Format::ClaudeCodeLog | Format::CodexRollout | Format::HookTranscript => history(format, bytes, stem, bounds)?,
     };
     if gathered.items.len() + gathered.left_out.len() > ITEMS_CEILING {
         return refuse(words::OVER_CEILING, format!("one export holds at most {ITEMS_CEILING} items (the ceiling of one run)"));
@@ -194,7 +202,7 @@ fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) ->
         Format::ClaudeCodeLog => history::decode_claude_code_log(text, &file()?, bounds.record_bytes),
         Format::CodexRollout => history::decode_codex_rollout(text, &file()?, bounds.record_bytes),
         Format::HookTranscript => history::decode_hook_transcript(text, &file()?, bounds.record_bytes).map_err(unreadable)?,
-        Format::TextFolder | Format::Transcript | Format::Pdf => Vec::new(),
+        _ => Vec::new(),
     };
     history::earliest_first(&mut conversations);
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
@@ -235,5 +243,49 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
         }
         TranscriptParse::NoteFallback { text } => Given { own_id: own_id.to_owned(), ordinal: 0, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None },
     };
-    Ok(Gathered { items: vec![given], left_out: Vec::new(), complete: true })
+    Ok(Gathered { items: vec![given], complete: true, ..Gathered::default() })
+}
+
+/// A source the normalisers read (a provider's conversation, a transcript): one document of turns for each thread,
+/// keyed by the thread's id (the file's stem for records that name no thread); a note when it holds no turn.
+fn normalized(source: &dyn IngestSource, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
+    let batch = source.normalize(text_of(bytes, bounds.record_bytes)?).or_else(|_| refuse(words::EXPORT_UNREADABLE, "the upload does not read as its format"))?;
+    let whole = stem.unwrap_or("conversation");
+    let mut threads: Vec<(String, Vec<Turn>)> = Vec::new();
+    for record in batch.records {
+        let thread = record.thread_id.unwrap_or_else(|| whole.to_owned());
+        let turn = Turn { speaker: record.speaker.unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()), at_ms: record.occurred_at.and_then(|at| i64::try_from(at).ok()), text: record.text };
+        match threads.iter_mut().find(|(id, _)| *id == thread) {
+            Some((_, turns)) => turns.push(turn),
+            None => threads.push((thread, vec![turn])),
+        }
+    }
+    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    for (ordinal, (thread, turns)) in threads.into_iter().enumerate() {
+        let title = cut(&thread, bounds.title_bytes);
+        gathered.items.push(given_turns(thread, ordinal as u32, title, &turns));
+    }
+    if let Some(note) = batch.note_fallback.filter(|_| gathered.items.is_empty()) {
+        gathered.items.push(Given { own_id: note.source_record_id, ordinal: 0, title: cut(&note.title, bounds.title_bytes), original: note.text.clone().into_bytes(), text: note.text, of_turns: false, listed: None });
+    }
+    Ok(gathered)
+}
+
+/// A documents export: one document for each page, keyed by the page's id. An export with a blank page or a page
+/// id held twice is refused whole (the old read's rule). What its registry says is not read: it stays evidence in
+/// the export, never an instruction.
+fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
+    let unreadable = || Refusal::new(words::EXPORT_UNREADABLE, "the upload does not read as a documents export");
+    let export: DocsExport = serde_json::from_str(text_of(bytes, bounds.record_bytes)?).map_err(|_| unreadable())?;
+    export.validate().map_err(|_| unreadable())?;
+    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    for (ordinal, page) in export.pages.into_iter().enumerate() {
+        let ordinal = ordinal as u32;
+        if page.text.len() > bounds.note_bytes {
+            gathered.left_out.push((page.page_id, ordinal, LeftOutWhy::PastBound));
+        } else {
+            gathered.items.push(Given { own_id: page.page_id, ordinal, title: cut(&page.path, bounds.title_bytes), original: page.text.clone().into_bytes(), text: page.text, of_turns: false, listed: None });
+        }
+    }
+    Ok(gathered)
 }

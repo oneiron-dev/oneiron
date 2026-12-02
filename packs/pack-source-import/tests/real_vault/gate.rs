@@ -2,7 +2,7 @@
 
 use crate::fixtures::{attach, document, documents_of, elsewhere, folder, home, installed, read, run, stored_documents, turns, upload, zip_of};
 use core_pack_api::rows::store::RowKey;
-use pack_source_import::forms::{Adapter, ArchiveChecked, Attach, BatchNamed, BatchState, Counts, Format, ItemState, LeftOutWhy, Ran, Read, ReadAnswer, Run, Turn, Undone, UploadNamed};
+use pack_source_import::forms::{Adapter, ArchiveChecked, Attach, BatchNamed, BatchState, Counts, Format, ItemState, LeftOutWhy, Planned, Ran, Read, ReadAnswer, Run, Turn, Undone, UploadNamed};
 use pack_source_import::{declaration, keys, kinds, receipts, verbs, words};
 use proofs_host::{decode, done, refused};
 
@@ -118,6 +118,26 @@ fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_car
     assert!(whole.of_turns && whole.title == "A trip" && whole.text.contains("assistant [1757840015000]: Yes, fifteen minutes by train."));
     // The same export again lands nothing.
     assert_eq!(run(&mut vault, source, chatgpt_export().as_bytes(), None).counts.known, 1);
+}
+
+/// A dry run says what would land and writes nothing (the old plan of an import).
+#[test]
+fn a_dry_run_says_what_a_run_would_land_supersede_and_retract_and_writes_nothing() {
+    let mut vault = installed();
+    let source = folder(&mut vault, true);
+    let handed = upload(&mut vault, &zip_of(&THREE_FILES, &[]));
+    let asked = Run { source, upload: Some(handed), file_stem: None };
+    let planned: Planned = vault.owner(verbs::PLAN, &asked, home());
+    assert_eq!(planned.counts, Counts { seen: 3, landed: 3, ..Counts::default() });
+    assert!(stored_documents(&mut vault).is_empty(), "a dry run writes nothing");
+    // The run of the same upload does what the plan said; the upload was still there for it.
+    let ran: Ran = vault.owner(verbs::RUN, &asked, home());
+    assert_eq!(ran.counts, planned.counts);
+    let later = upload(&mut vault, &zip_of(&[("notes/heron.md", b"The heron has flown."), ("notes/otter.txt", &[0xff, 0xfe, 0x00, 0xc3]), ("new.md", b"A new page.")], &[]));
+    let planned: Planned = vault.owner(verbs::PLAN, &Run { source, upload: Some(later), file_stem: None }, home());
+    assert_eq!(planned.counts, Counts { seen: 3, landed: 1, superseded: 1, retracted: 1, left_out: 1, ..Counts::default() });
+    assert_eq!(stored_documents(&mut vault).len(), 3, "the plan of a rescan changes no row");
+    assert_eq!(documents_of(&mut vault, ran.batch).len(), 3, "and archives none");
 }
 
 /// Sentence 7, as far as this build goes: no claim is drawn from an import here, so nothing learnt is withdrawn.

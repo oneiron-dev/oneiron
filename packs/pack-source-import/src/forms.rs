@@ -17,6 +17,7 @@ pub mod names {
     pub const SOURCE_STATED: Name = Name::new("import.form.source_stated");
     pub const RUN: Name = Name::new("import.form.run");
     pub const RAN: Name = Name::new("import.form.ran");
+    pub const PLANNED: Name = Name::new("import.form.planned");
     pub const BATCH_NAMED: Name = Name::new("import.form.batch_named");
     pub const UNDONE: Name = Name::new("import.form.undone");
     pub const READ: Name = Name::new("import.form.read");
@@ -49,6 +50,17 @@ pub enum Format {
     Transcript,
     /// A PDF. Refused in this build (`import.pdf_not_carried`).
     Pdf,
+    /// One conversation in a provider's wire form (the OpenAI-compatible, the Anthropic messages, the Gemini form):
+    /// one document of turns for each thread.
+    OpenaiConversation,
+    AnthropicConversation,
+    GeminiConversation,
+    /// A transcript as JSON lines, and a meeting transcript in the pack's JSON form: one document of turns for each
+    /// thread.
+    JsonlTranscript,
+    MeetingTranscript,
+    /// A documents export (a corpus with its pages, as JSON): one document for each page, keyed by the page's id.
+    DocsExport,
 }
 
 /// Which adapter reads a source.
@@ -165,6 +177,15 @@ pub struct Ran {
     pub counts: Counts,
     pub left_out: Vec<LeftOut>,
     /// False when the source could not be read to its end: such a run retracts nothing.
+    pub complete: bool,
+}
+
+/// What `import.plan` answers: what a run of the same input would do, with nothing written. A filler's item whose
+/// listed hash is not known is counted as new or changed without a read of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Planned {
+    pub counts: Counts,
+    pub left_out: Vec<LeftOut>,
     pub complete: bool,
 }
 

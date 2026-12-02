@@ -53,6 +53,8 @@ pub mod verbs {
     pub const SOURCE_ATTACH: Name = Name::new("import.source.attach");
     pub const SOURCE_DETACH: Name = Name::new("import.source.detach");
     pub const RUN: Name = Name::new("import.run");
+    /// The dry run: what `import.run` of the same input would do; nothing is written.
+    pub const PLAN: Name = Name::new("import.plan");
     pub const BATCH_UNDO: Name = Name::new("import.batch.undo");
     pub const READ: Name = Name::new("import.read");
     /// The check of an archive before a byte of it is inflated, for a pack that reads an archive itself.

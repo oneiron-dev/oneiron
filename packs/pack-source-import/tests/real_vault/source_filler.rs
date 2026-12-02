@@ -139,9 +139,12 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     assert_eq!(run(&mut vault).counts, Counts { seen: 2, known: 2, ..Counts::default() });
     assert_eq!(reads(&mut vault), 2, "an item whose listed hash is known is not read again");
 
-    // One changed, one removed: one read, one new version, one retraction.
+    // One changed, one removed: one read, one new version, one retraction. The dry run says so and reads no item.
     put(&mut vault, "ledger.txt", Some("The curlew ledger for April."));
     put(&mut vault, "minutes.txt", None);
+    let planned: pack_source_import::forms::Planned = vault.owner(verbs::PLAN, &Run { source, upload: None, file_stem: None }, home());
+    assert_eq!(planned.counts, Counts { seen: 1, superseded: 1, retracted: 1, ..Counts::default() });
+    assert_eq!(reads(&mut vault), 2, "a dry run lists and reads no item");
     let third = run(&mut vault);
     assert_eq!(third.counts, Counts { seen: 1, superseded: 1, retracted: 1, ..Counts::default() });
     assert_eq!(reads(&mut vault), 3);

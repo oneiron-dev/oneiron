@@ -3,7 +3,7 @@
 //! Every row of the pack's own tables holds ids, hashes, counts, states and moments, never a word of the material:
 //! the words are in the document (an Entity of Memory's, which an erase reaches) and in its large bytes.
 
-mod adapters;
+pub(crate) mod adapters;
 mod read;
 mod run;
 
@@ -266,6 +266,8 @@ impl CompiledBody for ImportBody {
             act.source_detach(self.args_of(name, cx, input)?)
         } else if name == &verbs::RUN {
             run::run(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::PLAN {
+            run::plan(&act, self.args_of(name, cx, input)?)
         } else if name == &verbs::BATCH_UNDO {
             run::undo(&act, self.args_of(name, cx, input)?)
         } else if name == &verbs::READ {

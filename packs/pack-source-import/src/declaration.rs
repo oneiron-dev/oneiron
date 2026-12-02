@@ -74,6 +74,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The way back of an archive is Memory's restore, which an undo cannot name; a later run lands the items again
         // as new versions, which is no exact undo: said Unstated.
         write(verbs::BATCH_UNDO, form::BATCH_NAMED, form::UNDONE, Undo::Unstated),
+        VerbDecl::read(verbs::PLAN, form::RUN, form::PLANNED).calling(port::SOURCE, port::LIST),
         VerbDecl::read(verbs::READ, form::READ, form::READ_ANSWER),
         VerbDecl::read(verbs::ARCHIVE_CHECK, form::UPLOAD_NAMED, form::ARCHIVE_CHECKED),
     ]
@@ -89,6 +90,6 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member imports into a place they may write to and reads what the view gives them there.
 fn role_presets() -> Vec<RolePreset> {
-    let all = [verbs::UPLOAD_PUT, verbs::UPLOAD_DISCARD, verbs::SOURCE_ATTACH, verbs::SOURCE_DETACH, verbs::RUN, verbs::BATCH_UNDO, verbs::READ, verbs::ARCHIVE_CHECK];
+    let all = [verbs::UPLOAD_PUT, verbs::UPLOAD_DISCARD, verbs::SOURCE_ATTACH, verbs::SOURCE_DETACH, verbs::RUN, verbs::PLAN, verbs::BATCH_UNDO, verbs::READ, verbs::ARCHIVE_CHECK];
     vec![RolePreset { role: roles::MEMBER, powers: all.to_vec() }, RolePreset { role: roles::ADMIN, powers: all.to_vec() }]
 }
