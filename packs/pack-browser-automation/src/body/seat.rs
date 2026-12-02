@@ -11,6 +11,7 @@ use crate::effect_class::EFFECT_CLASSES;
 use crate::forms::views::ActivityAddArgs;
 use crate::forms::{AskToShow, OfferArgs, OpenArgs, ReleaseArgs, SeatHolder, SeatRef, SeatRow, SeatSeen, SiteAction, SiteActionPut, StepSeen, StepStateRow, Steps};
 use crate::page_origin::origin_of;
+use crate::press::strictness;
 use crate::{keys, kinds, purposes, verbs, views, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -194,8 +195,9 @@ pub(super) fn control_words(name: &str) -> String {
     name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
 }
 
-/// `browser.site_action.put`: a known control of one site and its class. The newest row for an origin and a
-/// control counts.
+/// `browser.site_action.put`: a known control of one site and its class. Of the rows for an origin and a control
+/// the strictest counts, and only an Owner's own listing lowers a class ([`listing`]): the row says when an Owner
+/// decided it (the Owner's own call, not a body's call with an input that body chose).
 pub(super) fn site_action_put(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SiteAction) -> Result<Answer, Refusal> {
     let unreadable = |why: &str| Refusal::new(words::INPUT_UNREADABLE, why.to_string());
     let origin = origin_of(&args.origin).ok().flatten().ok_or_else(|| unreadable("the origin of a site action reads as scheme://host:port"))?;
@@ -207,18 +209,29 @@ pub(super) fn site_action_put(body: &BrowserBody, cx: &ActContext, view: &dyn Vi
     if args.class.is_some() && !EFFECT_CLASSES.contains(&class) {
         return Err(unreadable("the class of a site action is one of the five classes of a click, or none"));
     }
-    let fields = BTreeMap::from([("origin".to_string(), origin.clone()), ("control".to_string(), control.clone()), ("class".to_string(), class.to_string())]);
+    let mut fields = BTreeMap::from([("origin".to_string(), origin.clone()), ("control".to_string(), control.clone()), ("class".to_string(), class.to_string())]);
+    if cx.actor_is_owner(&core.owners().unwrap_or_default()) && !core.called_by_a_body() {
+        fields.insert(LISTED_BY.to_string(), BY_OWNER.to_string());
+    }
     let new = NewRecord { place: cx.place, text: format!("{control} at {origin}"), fields, source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
     let (RecordId(action), batch) = core.memory().put_record(view, body.kind(&kinds::SITE_ACTION), &write_context(cx, core), new)?;
     done(&SiteActionPut { action }, batch)
 }
 
-/// One site action as it was read: where and when it was listed, its origin, its control's words and its class.
-/// `None`: a row that does not read as a site action.
-type Listed = Option<(Place, Moment, String, String, String)>;
+/// The field of a site action that says an Owner decided the listing, and its one value.
+const LISTED_BY: &str = "by";
+const BY_OWNER: &str = "owner";
 
-/// The site actions of `origin` that apply at `place`, the newest for each control: the control's words, then its
-/// class (`None`: of no class). A listing applies where it was made and inside that place: it is read AT the
+/// One site action as it was read: where and when it was listed, whether an Owner decided it, its origin, its
+/// control's words and its class. `None`: a row that does not read as a site action.
+type Listed = Option<(Place, Moment, bool, String, String, String)>;
+
+/// The site actions of `origin` that apply at `place`: for each control its words, then its class (`None`: of no
+/// class). THE STRICTEST APPLICABLE LISTING STANDS, AND ONLY AN OWNER'S LISTING LOWERS A CLASS: the rows are taken
+/// oldest first; an Owner's listing stands in place of all that was listed before it; anybody else's listing
+/// raises a control's class and never lowers it, and their listing "of no class" says nothing. Rows of one moment
+/// are taken the Owner's first and the weaker class first: the same rows give the same list.
+/// A listing applies where it was made and inside that place: it is read AT the
 /// call's place and at EVERY PLACE ABOVE it, and one made deeper does not reach up (it could say "of no class"
 /// for a place its writer has no say over). FAIL CLOSED: the listing sets a control's class, so a list that is not
 /// whole refuses (`browser.listing_not_whole`): more rows than the ceiling, or a row that does not read. It never
@@ -230,13 +243,20 @@ fn listing(read: Vec<Listed>, place: &Place, origin: &str) -> Result<BTreeMap<St
     }
     let mut rows = Vec::new();
     for listed in read {
-        let (at, when, of, control, class) = listed.ok_or_else(|| not_whole("a row does not read as a site action".into()))?;
+        let (at, when, by_owner, of, control, class) = listed.ok_or_else(|| not_whole("a row does not read as a site action".into()))?;
         if of == origin && place.is_inside(&at) {
-            rows.push((when, control, class));
+            rows.push((when, !by_owner, strictness(&class), control, class));
         }
     }
-    rows.sort_by_key(|(when, _, _)| *when);
-    Ok(rows.into_iter().map(|(_, control, class)| (control, (!class.is_empty()).then_some(class))).collect())
+    rows.sort();
+    let mut standing: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for (_, by_another, strict, control, class) in rows {
+        let raises = strict > standing.get(&control).map_or(0, |class| class.as_deref().map_or(0, strictness));
+        if !by_another || raises {
+            standing.insert(control, (!class.is_empty()).then_some(class));
+        }
+    }
+    Ok(standing)
 }
 
 /// The listed site actions of an origin that apply at the call's place ([`listing`]), of the rows the act's view
@@ -244,10 +264,14 @@ fn listing(read: Vec<Listed>, place: &Place, origin: &str) -> Result<BTreeMap<St
 /// ceiling is seen as such.
 pub(super) fn listed_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, origin: &str) -> Result<BTreeMap<String, Option<String>>, Refusal> {
     let filter = Filter { kinds: vec![kinds::SITE_ACTION], ..Filter::default() };
+    // An Owner's listing: the row says so AND the core's own stamp names an Owner as its writer. Where the core
+    // tells of no Owners, no listing lowers.
+    let owners = core.owners().unwrap_or_default();
     let read = core.memory().read_rows(view, &TABLE_RECORD, &filter, SITE_ACTIONS_READ_AT_MOST + 1).into_iter().map(|seen| {
         let record = seen.row.read::<RecordBody>()?;
         let field = |name: &str| record.fields.get(name).cloned();
-        Some((seen.row.place, seen.row.stamp.when, field("origin")?, field("control")?, field("class")?))
+        let by_owner = field(LISTED_BY).as_deref() == Some(BY_OWNER) && owners.contains(&seen.row.stamp.who);
+        Some((seen.row.place, seen.row.stamp.when, by_owner, field("origin")?, field("control")?, field("class")?))
     });
     listing(read.collect(), &cx.place, origin)
 }
@@ -277,14 +301,15 @@ mod tests {
 
     const ORIGIN: &str = "https://shop.example";
 
-    /// The listing that sets a control's class: read at the place and every place above it, the newest first, and
-    /// refused whenever it is not whole.
+    /// The listing that sets a control's class: read at the place and every place above it, the strictest
+    /// standing and lowered by an Owner's own listing alone, and refused whenever it is not whole.
     #[test]
     fn a_listing_applies_at_its_place_and_inside_it_never_above_and_a_list_that_is_not_whole_refuses() {
         let id = |name: &str| Id::of(Purpose::new("browser.listing_test"), &[name.as_bytes()]);
         let world = Place::whole_world(id("a world"));
         let project = Place { project: Axis::One(id("a project")), ..world };
-        let listed = |at: Place, when: u64, control: &str, class: &str| Some((at, Moment(when), ORIGIN.to_string(), control.to_string(), class.to_string()));
+        let by = |by_owner: bool, at: Place, when: u64, control: &str, class: &str| Some((at, Moment(when), by_owner, ORIGIN.to_string(), control.to_string(), class.to_string()));
+        let listed = |at: Place, when: u64, control: &str, class: &str| by(true, at, when, control, class);
         let read = vec![listed(world, 1, "help", "browser.destructive"), listed(project, 2, "save", ""), listed(world, 3, "next", "browser.send"), listed(world, 4, "next", "browser.pay")];
         // In the project: what was listed above it and in it, the newest for each control.
         let in_project = listing(read.clone(), &project, ORIGIN).expect("whole");
@@ -294,6 +319,20 @@ mod tests {
         assert_eq!(listing(read.clone(), &world, ORIGIN).expect("whole").get("save"), None);
         // Another origin's listings say nothing here.
         assert!(listing(read.clone(), &world, "https://other.example").expect("whole").is_empty());
+        // The strictest stands and only an Owner lowers: a member's "none" and a member's weaker class after the
+        // Owner's pay change nothing, in the place and deeper; a member's stricter class raises; the Owner's own
+        // later listing lowers; rows of one moment give one list whatever their order.
+        let class_of = |rows: Vec<Listed>, at: &Place| listing(rows, at, ORIGIN).expect("whole").get("go").cloned();
+        let pay = Some(Some("browser.pay".to_string()));
+        let lowered = vec![by(true, world, 1, "go", "browser.pay"), by(false, world, 2, "go", ""), by(false, project, 3, "go", "browser.send")];
+        assert_eq!((class_of(lowered.clone(), &world), class_of(lowered.clone(), &project)), (pay.clone(), pay.clone()));
+        assert_eq!(class_of(vec![by(false, world, 1, "go", "")], &world), None, "a member's listing of no class says nothing");
+        assert_eq!(class_of(vec![by(true, world, 1, "go", "browser.send"), by(false, world, 2, "go", "browser.pay")], &world), pay.clone(), "a member's listing raises");
+        let by_the_owner = [lowered.clone(), vec![by(true, project, 4, "go", "")]].concat();
+        assert_eq!((class_of(by_the_owner.clone(), &project), class_of(by_the_owner, &world)), (Some(None), pay.clone()), "the Owner's later listing lowers, where it applies");
+        let of_one_moment = vec![by(false, world, 5, "go", "browser.send"), by(true, world, 5, "go", ""), by(true, world, 5, "go", "browser.publish")];
+        let reversed: Vec<Listed> = of_one_moment.iter().rev().cloned().collect();
+        assert_eq!((class_of(of_one_moment, &world), class_of(reversed, &world)), (Some(Some("browser.publish".to_string())), Some(Some("browser.publish".to_string()))));
         // Not whole: a row that does not read, and a list past the ceiling. Both refuse; neither classes.
         let mut with_a_bad_row = read.clone();
         with_a_bad_row.push(None);

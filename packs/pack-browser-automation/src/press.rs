@@ -4,7 +4,8 @@
 //! The rule (the brief's CHOICE[press-verbs] and CHOICE[signed-in-asks]):
 //! - a control whose name gives a class is clicked under the press verb of THAT class, never under a weaker one;
 //! - a listed site action may raise a control's class, and it classes a control whose name gives none; it never
-//!   lowers the class a name gives;
+//!   lowers the class a name gives; of the listings of one control the strictest stands, and only an Owner's own
+//!   later listing lowers it;
 //! - a control that cannot be classed (a blank name) and is no listed site action, on an origin the box is signed
 //!   in to, is of the strictest class (money may stand behind it), unless the Owner set
 //!   `browser.signed_in.unlisted_effect` to `act`;
@@ -39,6 +40,12 @@ pub fn class_of_press_verb(verb: &Name) -> Option<&'static str> {
 
 fn rank(class: &str) -> usize {
     STRICTEST_FIRST.iter().position(|c| *c == class).unwrap_or(0)
+}
+
+/// How strict a listed class is: 0 for a listing "of no class" (the empty word), more for a stricter class. A word
+/// this crate does not know is the strictest.
+pub fn strictness(class: &str) -> usize {
+    if class.is_empty() { 0 } else { STRICTEST_FIRST.len() - rank(class) }
 }
 
 /// The class a listed site action gives, as one of the crate's constants: a word this crate does not know is the

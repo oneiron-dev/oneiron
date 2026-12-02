@@ -921,3 +921,29 @@ fn an_act_carries_what_was_seen_and_when_the_page_changes_before_the_dispatch_so
     assert_eq!((&asked["input"]["ref"], &asked["effect_class"]), (&json!("e1"), &json!("none")));
     assert_eq!(seen, &json!({ "ref": "e1", "locator": "loc-e1", "role": "link", "name": "Help", "url": format!("{SITE}/account"), "scope": "page:s1:t1:d1", "generation": 1, "counterparty": SITE }));
 }
+
+/// The second reading's MED line on the listing that sets a control's class: THE STRICTEST applicable listing wins,
+/// and a listing lowers a class only when an Owner wrote it. The Owner lists a control as pay and a member lists it
+/// as of no class after it: pay stands, and a click of it is no act. A member's weaker class lowers nothing either;
+/// the Owner's own later listing does, and a member's listing raises it again.
+#[test]
+fn the_owner_lists_a_control_as_pay_and_a_members_later_listing_of_no_class_does_not_lower_it() {
+    let mut vault = Vault::installed();
+    let member = vault.let_in("member-a", Some(home())).key;
+    let seat = vault.open_seat(Some(member)).seat;
+    let list = |vault: &mut Vault, who: Option<KeyHandle>, class: Option<&'static str>| done(vault.call_with(who, verbs::SITE_ACTION_PUT, &SiteAction { origin: SITE.into(), control: "Help".into(), class: class.map(Name::new) }, home()), &verbs::SITE_ACTION_PUT);
+    let press = |vault: &mut Vault| row(&vault.observed(Some(member), seat), "Help").press.clone();
+    list(&mut vault, None, Some("browser.pay"));
+    list(&mut vault, Some(member), None);
+    assert_eq!(press(&mut vault), Some(verbs::PRESS_PAY), "the Owner listed pay and a member listed none after it: pay stands");
+    let click = refused(vault.act(Some(member), seat, Act::Click { target: "e1".into() }));
+    assert!(click.word == words::USE_PRESS_VERB && click.why.contains(verbs::PRESS_PAY.as_str()), "{}", click.why);
+    list(&mut vault, Some(member), Some("browser.send"));
+    assert_eq!(press(&mut vault), Some(verbs::PRESS_PAY), "a member's weaker class lowers nothing");
+    vault.ticks(2);
+    assert_eq!(vault.acts_seen(), 0, "nothing reached the driver");
+    list(&mut vault, None, None);
+    assert_eq!(press(&mut vault), None, "the Owner's own later listing lowers the class");
+    list(&mut vault, Some(member), Some("browser.send"));
+    assert_eq!(press(&mut vault), Some(verbs::PRESS_SEND), "a member's listing raises it");
+}
