@@ -115,3 +115,53 @@ fn an_account_the_sweep_cannot_list_stops_no_other_and_is_named() {
     let unswept_word = missed.iter().find(|m| m.account == unswept).map(|m| m.word.to_string());
     assert_eq!(unswept_word.as_deref(), Some("secret.binding_not_on_record"), "the account by its id and the refusal's word: {missed:?}");
 }
+
+/// A stray under the vault's tag, shown to the Owner by the sweep and by the REAL offerer as unknown.
+fn a_stray_shown(vault: &mut Vault) -> pack_gpu_jobs::forms::UnknownBoxSeen {
+    vault.connect();
+    an_order_waiting(vault);
+    let tag = wire::account_tag(&home().world, &Vault::account());
+    vault.far.lock().unwrap().holds("oneiron-stray-1", serde_json::json!({ wire::VAULT_LABEL: tag, wire::KEY_LABEL: wire::key_label(&a_key("a key no order holds")) }));
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+    }
+    let unknown: Vec<pack_gpu_jobs::forms::UnknownBoxSeen> = vault.owner(gpu_verbs::UNKNOWN_BOX_LIST, &(), home());
+    assert_eq!(unknown.len(), 1, "the sweep showed the stray: {unknown:?}");
+    unknown.into_iter().next().expect("one")
+}
+
+/// The reading's HIGH body.rs:333 (the lead's ruling): the Owner's let-go of a box no key knows (gpu-jobs'
+/// `gpu.unknown_box.let_go`, which hands the box's `zone/name`) takes THAT box down, since this account's listing
+/// under the vault's tag shows it: ONE delete leaves for that name, and the next sweep no longer shows the box.
+#[test]
+fn the_owners_let_go_of_a_stray_under_the_vaults_tag_deletes_it_and_the_next_sweep_no_longer_shows_it() {
+    use pack_gpu_jobs::forms::{BoxRef, UnknownBoxRow, UnknownBoxState};
+    let mut vault = Vault::with_the_real_offerer();
+    let stray = a_stray_shown(&mut vault);
+    let _: UnknownBoxRow = vault.owner(gpu_verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: stray.unknown }, home());
+    vault.ticks(3);
+    let deletes: Vec<String> = vault.compute_requests().into_iter().filter(|r| r.starts_with("DELETE")).collect();
+    assert_eq!(deletes.len(), 1, "one delete left: {deletes:?}");
+    assert!(deletes[0].contains("oneiron-stray-1"), "for the stray's name: {deletes:?}");
+    assert!(!vault.far.lock().unwrap().instances.contains_key("oneiron-stray-1"), "the stray is gone at the provider");
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+    }
+    let unknown: Vec<pack_gpu_jobs::forms::UnknownBoxSeen> = vault.owner(gpu_verbs::UNKNOWN_BOX_LIST, &(), home());
+    assert!(unknown.iter().all(|seen| seen.row.state == UnknownBoxState::Gone), "the next sweep no longer shows it: {unknown:?}");
+}
+
+/// The twin: a let-go that names a box WITHOUT the vault's tag (here the stray's tag was taken off at the provider
+/// after the sweep showed it) sends nothing and says so with this pack's word; the box stands.
+#[test]
+fn a_let_go_that_names_a_box_without_the_vaults_tag_sends_nothing_and_says_so() {
+    use pack_gpu_jobs::forms::BoxRef;
+    let mut vault = Vault::with_the_real_offerer();
+    let stray = a_stray_shown(&mut vault);
+    vault.far.lock().unwrap().holds("oneiron-stray-1", serde_json::json!({ wire::VAULT_LABEL: "0000000000000000000000000000000000000000" }));
+    let refusal = proofs_host::refused(vault.owner_answer(gpu_verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: stray.unknown }, home()));
+    assert_eq!(refusal.word, words::UNKNOWN_BOX, "the let-go is refused with the word: {}", refusal.why);
+    vault.ticks(3);
+    assert_eq!(vault.compute_requests().iter().filter(|r| r.starts_with("DELETE")).count(), 0, "no delete left");
+    assert!(vault.far.lock().unwrap().instances.contains_key("oneiron-stray-1"), "the box stands");
+}

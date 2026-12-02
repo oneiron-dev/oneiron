@@ -344,6 +344,22 @@ fn a_failed_delete_is_told_by_the_ports_word_and_the_next_down_asks_again_at_onc
     assert_eq!(deletes_and_boxes(&vault).0, 2, "no delete is sent once GCE says the box is gone");
 }
 
+/// The reading's MED body.rs:118 (the brief's section 3, "termination is asked again until confirmed"): the walk of
+/// deletes starts at the newest one journalled, so the ninth failed delete is asked again like the first; the tenth
+/// delete, each under a new id, deletes the box.
+#[test]
+fn a_delete_is_asked_again_after_the_ninth_failure_until_the_box_is_gone() {
+    let mut vault = with_a_box_standing();
+    vault.far.lock().unwrap().fail_deletes = 9;
+    for attempt in 1..=10 {
+        assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "Down {attempt} asks");
+        vault.ticks(3);
+        assert_eq!(deletes_and_boxes(&vault).0, attempt, "delete {attempt} left");
+    }
+    assert_eq!(deletes_and_boxes(&vault), (10, 0), "the tenth delete deleted the box");
+    assert!(matches!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "gone, with its billed time");
+}
+
 /// The twin for a box GCE stopped by itself (taken away, its disk kept): its failed delete is told by the same word,
 /// the next Down deletes it (the box with its `autoDelete` boot disk), its billed time ends at its own stop, and the
 /// stop row goes with the next whole sweep.

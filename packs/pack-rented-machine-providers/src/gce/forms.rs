@@ -60,6 +60,10 @@ pub struct DeleteAskedRow {
     pub key: Id,
     pub account: Id,
     pub delete: String,
+    /// The box's `zone/name` when no key of ours names it (an unknown box the Owner let go): the sweep forgets the
+    /// row by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 /// One account the sweep could not sweep, and the word of the refusal (no content).
