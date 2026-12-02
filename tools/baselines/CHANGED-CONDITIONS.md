@@ -329,3 +329,8 @@ Everything that leaves under one yes, the held act's own hold with every act bel
   own source was written again IN PLACE (a later moment, the same place, a band no higher) is shown as the act's view
   gives it now, so the row derived from it is made; before, every derived-from-derived row stopped at the first edit
   of its root. Its last assert now proves that, and that the same row moved to another place still refuses.
+- core-memory `source_lineage_not_shown::a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts`
+  (c-memory-10, MED 15 of the reading of c-memory-9): the stored reading of an OLDER version of a plain source's own
+  source is handed only to a reader judged to see that reading (its place, moment and band): the form that judges no
+  reader (`put_table_row_in_batch`) now refuses it with the one word, and `put_table_row_in_batch_judged` with a
+  reader of every moment and band makes the row. Its assert on the source written again in place now proves both.

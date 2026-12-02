@@ -72,9 +72,16 @@ pub fn put_table_row_in_batch(
     put_table_row_in_batch_for(view, side, shown, stands_shown, &|_, _| true, own_kind, kind, cx, row, written_from, batch)
 }
 
+/// A judgement of the reader of an act: true when it may be shown a row at that place, written at that moment, of
+/// that band (`core_scope::ScopeValueRules::admits`, for every reader value of the act).
+pub type SeesReading<'a> = &'a dyn Fn(&Place, Moment, u8) -> bool;
+
 /// [`put_table_row_in_batch`] for a door that knows its reader's judged place: at a key an erase closed,
 /// `could_see` decides between the erase's word and the one word (`crate::closed_by_a_mark_for`). It reaches
 /// nothing more than [`put_table_row_in_batch`] does.
+///
+/// Neither form hands on the stored reading of an OLDER version of a source of a plain source (a root written again
+/// in place since): that is [`put_table_row_in_batch_judged`]'s, which is handed the reader's judgement.
 #[allow(clippy::too_many_arguments)]
 pub fn put_table_row_in_batch_for(
     view: &dyn View,
@@ -82,6 +89,29 @@ pub fn put_table_row_in_batch_for(
     shown: IsShown<'_>,
     stands_shown: &dyn Fn(&Row) -> bool,
     could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    own_kind: &dyn Fn(&Name) -> bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    row: Draft,
+    written_from: &[RowKey],
+    batch: &Batch,
+) -> Result<Batch, Refusal> {
+    put_table_row_in_batch_judged(view, side, shown, stands_shown, could_see, &|_, _, _| false, own_kind, kind, cx, row, written_from, batch)
+}
+
+/// [`put_table_row_in_batch_for`] for a door that judges its reader (`sees_reading`): a source of a plain source
+/// written again in place since the plain source read it is handed with that older reading (its place, moment and
+/// band) only where `sees_reading` holds it, so a reader whose window opened later, or whose floor lies below the
+/// old band, is answered the one word (MED 15 of the reading of c-memory-9). It reaches nothing more than
+/// [`put_table_row_in_batch_for`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn put_table_row_in_batch_judged(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    stands_shown: &dyn Fn(&Row) -> bool,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    sees_reading: SeesReading<'_>,
     own_kind: &dyn Fn(&Name) -> bool,
     kind: &KindDecl,
     cx: &WriteContext,
@@ -135,8 +165,9 @@ pub fn put_table_row_in_batch_for(
     // row as the reading says, whatever the handed batch puts at its key (the batch is the body's choice): a plain
     // source shown without its own sources hands none of theirs. Of the rest the body is answered only how many.
     // A source written again in place since the reading (an entity's facts changed) counts as shown when the act's
-    // view gives it now at that place and band; one deleted or erased stands no more and refuses.
-    let handed_unshown = |(key, mark): &(RowKey, SourceMark)| !shown(key) || (*mark != SourceMark::Unknown && !view.get(key).is_some_and(|row| reads_now(view, key, &row, mark)));
+    // view gives it now at that place and band AND the reader is judged to see the reading itself (`sees_reading`);
+    // one deleted or erased stands no more and refuses.
+    let handed_unshown = |(key, mark): &(RowKey, SourceMark)| !shown(key) || (*mark != SourceMark::Unknown && !view.get(key).is_some_and(|row| reads_now(view, key, &row, mark, sees_reading)));
     let withheld = plain.iter().flat_map(|source| lineage_carried(&reading, source).sources).filter(handed_unshown).map(|(key, _)| key).collect::<BTreeSet<RowKey>>().len();
     if withheld > 0 {
         return Err(Refusal::new(words::SOURCE_NOT_SHOWN, format!("a source in a plain table was written from {withheld} row(s) this reader is not shown")));
@@ -163,9 +194,11 @@ fn is_reading_of(view: &dyn View, source: &RowKey, row: &Row, at: Moment, mark: 
 }
 
 /// True when `mark` reads the row that stands at `source` now: [`is_reading_of`] at the reading's own moment, for a
-/// row written then or again in place since (its moment no earlier). The place and the band are judged as they are.
-fn reads_now(view: &dyn View, source: &RowKey, row: &Row, mark: &SourceMark) -> bool {
-    matches!(mark, SourceMark::Seen { written, .. } if row.stamp.when >= *written && is_reading_of(view, source, row, *written, mark))
+/// row written then, or written again in place since where the reader is judged to see the reading as it was
+/// written (`sees_reading`: its place, its moment, its band). The place and the band are judged as they are too.
+fn reads_now(view: &dyn View, source: &RowKey, row: &Row, mark: &SourceMark, sees_reading: SeesReading<'_>) -> bool {
+    let SourceMark::Seen { place, written, level: band } = mark else { return false };
+    (row.stamp.when == *written || (row.stamp.when > *written && sees_reading(place, *written, *band))) && is_reading_of(view, source, row, *written, mark)
 }
 
 /// The reading of a claim's sources where some are rows of the claiming pack's own plain table: an account the pack

@@ -309,7 +309,10 @@ impl ScopedMemory<'_> {
         let could_see = |erased: Option<&Name>, place: &Place| opened(&self.reader).is_some_and(|scope| crate::body_moves::could_see_erased(scope, pack, erased, place));
         match batch {
             None => crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, &could_see, kind, cx, row, written_from),
-            Some(batch) => crate::source_in_batch::put_table_row_in_batch_for(view, *side, &|key| self.gives(view, side.0, key), &stands_shown, &could_see, &|kind| kind.is_under(pack), kind, cx, row, written_from, batch),
+            Some(batch) => {
+                let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+                crate::source_in_batch::put_table_row_in_batch_judged(view, *side, &|key| self.gives(view, side.0, key), &stands_shown, &could_see, &sees_reading, &|kind| kind.is_under(pack), kind, cx, row, written_from, batch)
+            }
         }
     }
 }

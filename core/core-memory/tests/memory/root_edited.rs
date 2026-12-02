@@ -8,8 +8,8 @@ use core_memory::narrowed::ScopedMemory;
 use core_memory::words as w;
 use core_memory::*;
 use core_rows::memory::{MemoryCalls, NewEntity};
-use core_rows::scope::{Moment, ReaderScope, Window, level};
-use core_rows::store::{Batch, Draft, RowKey};
+use core_rows::scope::{Moment, Place, ReaderScope, Window, level};
+use core_rows::store::{Batch, Draft, RowKey, View};
 use core_scope::{ScopeValue, Sight};
 
 fn note(document: &str) -> NewEntity {
@@ -57,4 +57,34 @@ fn a_row_derived_from_a_derived_row_is_made_after_its_root_was_edited_and_not_af
     let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(reader()), SideRows(&vault), Name::new("test"));
     let word = |r: Result<Batch, core_base::register::Refusal>| r.err().map(|refused| refused.word);
     assert_eq!(word(door.put_table_row_in_batch(&vault, &card_kind(), &human(60), draft(&card("fourth")), &[first.clone()], &Batch::new())), Some(w::SOURCE_NOT_SHOWN), "a deleted root still refuses");
+}
+
+/// MED 15 of the reading of c-memory-9, the door "a stored reading of an older version of a root is handed only to a
+/// reader whose window held it": the first card is made from the note at 10; the note is written again at 30. A
+/// reader whose window opens at 25 is shown the note now and the first card (judged as the Gate's door judges a row:
+/// by its own place and moment), and never the note as it stood at 10. Deriving from the first card would hand it
+/// that reading: refused with the one word by the form that judges no reader and by the judged form with that
+/// reader; the judged form with a reader whose window held 10 makes the row.
+#[test]
+fn a_stored_reading_of_a_roots_older_version_is_not_handed_to_a_reader_whose_window_began_later() {
+    use core_scope::ScopeValueRules;
+    let mut v = Vault::new();
+    let root = put_note(&mut v, 10, "the heron stands");
+    let first = card("first");
+    let batch = put_table_row(&v.view(), SideRows(&v.view()), &|_: &RowKey| true, &card_kind(), &human(26), draft(&first), &[root.clone()]).expect("the first card");
+    v.apply(&human(26), batch);
+    put_note(&mut v, 30, "the heron flew");
+    let vault = v.view();
+    let late = ScopeValue { reader: id("a reader who joined at 25"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window { from: Some(Moment(25)), until: None }, floor: level::RESTRICTED }] };
+    let shown = |key: &RowKey| vault.get(key).is_some_and(|row| late.admits(&row.place, row.stamp.when, level::UNSTAMPED));
+    let own = |kind: &Name| kind.is_under(&Name::new("test"));
+    let put = |sees: SeesReading<'_>, name: &str| {
+        let made = put_table_row_in_batch_judged(&vault, SideRows(&vault), &shown, &|_| true, &|_, _| true, sees, &own, &card_kind(), &human(40), draft(&card(name)), &[first.clone()], &Batch::new());
+        made.err().map(|refused| refused.word)
+    };
+    let unjudged = put_table_row_in_batch(&vault, SideRows(&vault), &shown, &|_| true, &own, &card_kind(), &human(40), draft(&card("unjudged")), &[first.clone()], &Batch::new());
+    assert_eq!(unjudged.err().map(|refused| refused.word), Some(w::SOURCE_NOT_SHOWN), "the form that judges no reader hands no older reading");
+    assert_eq!(put(&|place: &Place, at: Moment, band: u8| late.admits(place, at, band), "late"), Some(w::SOURCE_NOT_SHOWN), "the reading at 10 lies before its window");
+    let always = reader();
+    assert_eq!(put(&|place: &Place, at: Moment, band: u8| always.admits(place, at, band), "always"), None, "a reader whose window held 10 is handed it");
 }
