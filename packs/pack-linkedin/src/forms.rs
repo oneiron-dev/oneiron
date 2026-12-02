@@ -10,7 +10,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration lists them.
@@ -32,6 +32,9 @@ pub mod names {
     pub const SEAT_SET: Name = Name::new("linkedin.form.seat_set");
     pub const SEAT_UNSET_ARGS: Name = Name::new("linkedin.form.seat_unset_args");
     pub const SEAT_UNSET: Name = Name::new("linkedin.form.seat_unset");
+    /// The input and the answer of `linkedin.journal.put`, the pack's own inner write of a send's journal.
+    pub const JOURNAL_PUT: Name = Name::new("linkedin.form.journal_put");
+    pub const JOURNAL_KEPT: Name = Name::new("linkedin.form.journal_kept");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -183,9 +186,17 @@ pub mod browser {
     pub const OBSERVE: Name = Name::new("browser.observe");
     pub const ACT: Name = Name::new("browser.act");
     pub const PRESS_SEND: Name = Name::new("browser.press.send");
+    /// A press is two calls (CHANGED 7a933a93): the step is prepared, then the prepared step is pressed.
+    pub const PRESS_PREPARE: Name = Name::new("browser.press.prepare");
+    /// The steps of a seat with their states: what proves a typed text applied.
+    pub const STEP_LIST: Name = Name::new("browser.step.list");
     /// The words of its answers this pack reads.
     pub const HELD_BY_PERSON: &str = "browser.held_by_person";
     pub const ENDED: &str = "browser.ended";
+    /// The refusal of a seat that has ended (its body's `browser.seat_ended`).
+    pub const SEAT_ENDED: &str = "browser.seat_ended";
+    /// The state of a step of `browser.act` the driver told made: the only state that proves a typed text applied.
+    pub const ACTED: &str = "browser.acted";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +211,8 @@ pub struct SeatSeen {
     pub holder: SeatHolder,
     pub engine: Name,
     pub steps: u64,
+    /// CHANGED 100289f6: whether the guest of the seat is fresh (false for every seat today).
+    pub guest_fresh: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +255,10 @@ pub struct ObservedRow {
     pub secret: Option<Name>,
     /// The verb a click of this row goes under; `None` is `browser.act`.
     pub press: Option<Name>,
+    /// CHANGED 1f2ae4db (BA-1): the id the page gives the item the row shows (a message's), and who it is from, as
+    /// the driver read them; none where the page gives none; `[secret]` where the box masked it.
+    pub item_id: Option<String>,
+    pub item_from: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,12 +290,134 @@ pub struct PressArgs {
     pub target: String,
 }
 
+/// The input of a press verb (CHANGED 7a933a93): the step `browser.press.prepare` answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PressStep {
+    pub seat: Id,
+    pub step: Id,
+}
+
+/// The answer of `browser.step.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steps {
+    pub steps: Vec<StepSeen>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepSeen {
+    pub step: Id,
+    pub sequence: u64,
+    pub verb: Name,
+    pub class: Option<Name>,
+    pub origin: Option<String>,
+    pub control: Option<String>,
+    pub state: Name,
+    pub picture: Option<Picture>,
+    pub at: Moment,
+    pub quote: Option<RowQuote>,
+    pub picture_not_kept: Option<Name>,
+    pub counterparty: Option<String>,
+    pub flagged: Option<Name>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    pub hash: BlobHash,
+    pub len: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowQuote {
+    pub amount: u64,
+    pub currency: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepStarted {
     pub step: Id,
     pub seat: Id,
     pub sequence: u64,
     pub state: Name,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Who speaks (NAMES[channel-identity], its names file; that pack has landed: a test compares the bytes)
+// ---------------------------------------------------------------------------------------------
+
+/// The verb of the channel-identity pack this pack calls: the addresses that speak for the person the act is for.
+pub mod identity {
+    use core_pack_api::base::register::Name;
+    pub const READ_OWN: Name = Name::new("identity.read.own");
+}
+
+/// The input of `identity.read.own`; this pack asks only `Address` (the first variant stands for its index).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadArgs {
+    Addresses,
+    Address { identity: Id },
+}
+
+/// The answer of `identity.read.own`; `Address` is answered `Addresses` with one row or none. The later variants
+/// are not read here: an answer of another variant does not read, and the act is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadAnswer {
+    Addresses(Vec<AddressSeen>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressSeen {
+    pub identity: Id,
+    pub platform: Name,
+    pub address: String,
+    pub shape: AddressShape,
+    pub face: Face,
+    pub speaks_for: Id,
+    pub facet: Option<Id>,
+    pub provider: Option<Name>,
+    pub state: StateSeen,
+    pub held_back_until: Option<Moment>,
+    pub standing: Standing,
+    pub start_mode: Option<Name>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AddressShape {
+    OwnAddress,
+    OwnHandle,
+    SharedPresence,
+    Delegated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Face {
+    OwnerAccount,
+    AgentNamedAddress,
+    SideDomainAddress,
+    HouseIdentity,
+    CompanionIdentity,
+    NamedGroupParticipant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StateSeen {
+    Requested,
+    Provisioned,
+    Bound,
+    Rotating,
+    Released,
+    HeldBack,
+    Ended,
+    Unresolved,
+    NotMade,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Standing {
+    New,
+    Warming,
+    Good,
+    Constrained,
+    Degraded,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -301,11 +440,19 @@ pub struct SeatSet {
     pub seat: Id,
 }
 
-/// The bytes of `Pulled`: the look at the seat's page and the seat's own profile key, for `decode`.
+/// The bytes of `Pulled`, for `decode`: the conversation and, of each message of ANOTHER member, its id, that
+/// member's profile key and its words. Nothing else of the box's look is handed on (no row, no value, no address).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PulledPage {
-    pub own_member: String,
-    pub observed: Observed,
+    pub thread: String,
+    pub messages: Vec<PulledMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PulledMessage {
+    pub id: String,
+    pub from: String,
+    pub text: String,
 }
 
 /// The input of `linkedin.seat.unset`.
@@ -321,19 +468,34 @@ pub struct SeatUnset {
     pub removed: bool,
 }
 
-/// The row of `linkedin.seat`: which seat an identity speaks through. Stored by name.
+/// The row of `linkedin.seat`: which seat an identity speaks through for one member. Stored by name. A seat taken
+/// back is not deleted (a plain delete does not travel to the vault's other machines): the row stays at its key,
+/// UNBOUND since `unbound_at`, and a send or a pull for it is refused as for no seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeatRow {
     pub seat: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbound_at: Option<Moment>,
 }
 
-/// The row of `linkedin.send`: the journal of one send, written in the act that presses, before the press leaves.
-/// It holds no word: fingerprints of the conversation, of the words and of the ids this seat's messages had before.
-/// Stored by name; it names the turn as its source, so the turn's readers read it and the turn's erase takes it.
+/// The row of `linkedin.send`: the journal of one send. It is COMMITTED (by the pack's own inner write) before
+/// anything reaches the page, and a press whose journal could not be written is never asked. It holds no word:
+/// what was asked (the word, the identity, fingerprints of the destination and of the words, the ids the
+/// conversation showed before) and how far it went. Stored by name; it names the turn as its source, so the turn's
+/// readers read it and the turn's erase takes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendRow {
+    /// The act of `linkedin.encode` that asked it: the same act run again (after a yes) goes on; any other act
+    /// under the same key answers from the row and presses nothing.
+    pub act: Id,
+    /// What was asked: a message or a request to connect.
+    pub word: SendWord,
+    /// The channel identity the send speaks as.
+    pub identity: Id,
     pub seat: Id,
-    /// The fingerprint of the conversation's id at LinkedIn.
+    /// The fingerprint of the member's own profile key: the sender a read-back looks for.
+    pub from: Id,
+    /// The fingerprint of the destination: the conversation's id at LinkedIn, or the profile key for a connect.
     pub thread: Id,
     /// The fingerprint of the words, whitespace folded.
     pub words: Id,
@@ -345,10 +507,35 @@ pub struct SendRow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendWord {
+    Message,
+    Connect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SendState {
-    /// The press was asked of the box in the act that wrote the row.
+    /// Asked: committed before anything reached the page. A row that stays so has an end nobody knows: it is "not
+    /// confirmed" and is never sent again.
+    Asked,
+    /// Nothing was pressed, for the reason given (the text was not proved typed, the page changed).
+    NotPressed { reason: String },
+    /// The press was asked of the box.
     Pressed,
     /// Nothing was pressed: what the word asks for already stands (a request to connect to someone pending or
     /// connected).
     AlreadyStands,
+}
+
+/// The input of `linkedin.journal.put`: the journal row of one send, under the send's key, written from the turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalPut {
+    pub key: Id,
+    pub source: RowKey,
+    pub row: SendRow,
+}
+
+/// The answer of `linkedin.journal.put`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalKept {
+    pub key: Id,
 }

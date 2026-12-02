@@ -7,7 +7,7 @@
 //! installed tool's JSON; the box's look carries no attribute of a row (NAMES-GAP[browser-automation]), so a message
 //! read here is the page's text with its old fallback id, made by the core's fingerprint.
 
-use crate::forms::Observed;
+use crate::forms::{Observed, ObservedRow};
 use crate::page_text::normalize_whitespace;
 use core_pack_api::base::fingerprint::Id;
 
@@ -84,19 +84,73 @@ pub fn read_page(observed: &Observed, own_member: &str) -> Page {
     page
 }
 
-/// The member key of a profile address (`.../in/<member>/`).
-pub fn profile_member(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once(PROFILE_PATH)?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let member = rest[..end].trim();
-    (!member.is_empty()).then(|| member.to_owned())
+/// The path of a LinkedIn address: an address of the origin [`ORIGIN`] or one that starts at its root (`/...`); none
+/// for another host. The path ends at a query or a fragment: a marker found there names nothing.
+fn linkedin_path(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let path = match url.get(..ORIGIN.len()) {
+        Some(origin) if origin.eq_ignore_ascii_case(ORIGIN) => &url[ORIGIN.len()..],
+        _ if url.starts_with('/') && !url.starts_with("//") => url,
+        _ => return None,
+    };
+    Some(&path[..path.find(['?', '#']).unwrap_or(path.len())])
 }
 
-/// The conversation an address names (`.../messaging/thread/<id>/`); none for another page or an id out of bounds.
+/// The first segment of a LinkedIn address's path after `prefix` (which the path must START with).
+fn segment_after<'a>(url: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = linkedin_path(url)?.strip_prefix(prefix)?;
+    Some(rest[..rest.find('/').unwrap_or(rest.len())].trim())
+}
+
+/// The member key of a profile address (`https://www.linkedin.com/in/<member>/`).
+pub fn profile_member(url: &str) -> Option<String> {
+    segment_after(url, PROFILE_PATH).filter(|member| !member.is_empty()).map(str::to_owned)
+}
+
+/// The conversation an address names (`https://www.linkedin.com/messaging/thread/<id>/`); none for another page or
+/// an id out of bounds.
 pub fn thread_id_from_url(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once(THREAD_PATH)?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    normalize_thread_id(&rest[..end])
+    normalize_thread_id(segment_after(url, THREAD_PATH)?)
+}
+
+/// The account the page shows signed in: the profile key of the navigation's own-profile link (a link named `Me`
+/// or `View profile`). None when the page shows none, or two different ones: no account is assumed.
+pub fn signed_in_member(observed: &Observed) -> Option<String> {
+    let mut shown = observed
+        .rows
+        .iter()
+        .take(MAX_ROWS_READ)
+        .filter(|row| row.role == "link" && row.secret.is_none() && ["me", "view profile"].contains(&normalize_whitespace(&row.name).to_ascii_lowercase().as_str()))
+        .filter_map(|row| row.href.as_deref().and_then(profile_member));
+    let first = shown.next()?;
+    shown.all(|other| other.eq_ignore_ascii_case(&first)).then_some(first)
+}
+
+/// The message box of a conversation, by its name: the page has other text boxes (the search at its top), and
+/// words typed there would leave as a search while the press sent what the composer held.
+pub fn composer(observed: &Observed) -> Option<&ObservedRow> {
+    observed.rows.iter().take(MAX_ROWS_READ).find(|r| r.role == "textbox" && r.press.is_none() && r.secret.is_none() && r.name.to_ascii_lowercase().contains("message"))
+}
+
+/// The messages the box ATTRIBUTES (BA-1: a row with the id the page gives its item and whom it is from), with the
+/// sender's profile key (or the sender as the driver read it). A row the box masked or marked secret is none.
+pub fn attributed_messages(observed: &Observed) -> Vec<(PageMessage, String)> {
+    let masked = |value: &str| value.trim().is_empty() || value.contains("[secret]");
+    observed
+        .rows
+        .iter()
+        .take(MAX_ROWS_READ)
+        .filter(|row| row.secret.is_none())
+        .filter_map(|row| {
+            let (id, from) = (row.item_id.as_deref()?, row.item_from.as_deref()?);
+            if masked(id) || masked(from) {
+                return None;
+            }
+            let id = normalize_message_id(id)?;
+            let from = profile_member(from).unwrap_or_else(|| from.trim().to_owned());
+            Some((PageMessage { sender: Some(from.clone()), id, text: normalize_whitespace(&row.name) }, from))
+        })
+        .collect()
 }
 
 /// A thread id trimmed; none when blank, longer than [`MAX_THREAD_ID_BYTES`] or holding whitespace or a delimiter
@@ -147,8 +201,7 @@ fn page_message_id(thread: &str, parts: &[&str]) -> String {
     let mut pieces: Vec<&[u8]> = vec![thread.as_bytes()];
     pieces.extend(parts.iter().map(|part| part.as_bytes()));
     let id = Id::of(crate::purposes::PAGE_MESSAGE_ID, &pieces);
-    let hex: String = id.as_bytes()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("fallback-{hex}")
+    format!("fallback-{}", core_pack_api::base::hex::encode(&id.as_bytes()[..8]))
 }
 
 /// Whether a line is one of LinkedIn's time labels: a clock time (`10:42 AM`), `today`, `yesterday`, `<n> ago`, or
@@ -164,11 +217,15 @@ pub fn looks_like_linkedin_time(value: &str) -> bool {
 fn looks_like_linkedin_date_label(lower: &str) -> bool {
     const MONTHS: &[&str] = &["jan", "january", "feb", "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept", "september", "oct", "october", "nov", "november", "dec", "december"];
     let mut parts = lower.split_whitespace();
-    let Some(month) = parts.next() else { return false };
+    let Some(month) = parts.next() else {
+        return false;
+    };
     if !MONTHS.contains(&month.trim_end_matches('.')) {
         return false;
     }
-    let Some(day) = parts.next() else { return false };
+    let Some(day) = parts.next() else {
+        return false;
+    };
     if !matches!(day.trim_end_matches(',').parse::<u8>(), Ok(1..=31)) {
         return false;
     }
@@ -179,27 +236,30 @@ fn looks_like_linkedin_date_label(lower: &str) -> bool {
     }
 }
 
-/// The connection a profile page shows between the seat and the member it is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The relationship the TARGET's own control shows between the seat and the member the profile is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
-    Connectable,
+    /// Its control to connect, with the handle a press names.
+    Connectable(String),
     Pending,
-    Connected,
 }
 
-/// The connection a profile page shows (old `verified_connect.rs`: a missing or ambiguous state is NONE, never
-/// `Connectable`). Pending: a control named `Pending`; connected: a row that names the first degree; connectable:
-/// a control named `Connect` (or `Invite ... to connect`). Two of them at once: none.
+/// The state of the target's own relationship control (old `verified_connect.rs`: a missing or ambiguous state is
+/// NONE, never connectable). The target is the member the profile is about: the name of the page's first heading.
+/// Only a CONTROL (a button or a link) that names that member counts: `Invite <name> to connect` (connectable),
+/// `Pending, click to withdraw invitation sent to <name>` (pending). A word elsewhere on the page (a `1st` in a
+/// sidebar, another member's control, a bare `Connect`) proves nothing. None of them, or two: none. Connected has no
+/// control of its own that names the target: it is not read from a word (a connect to a connected member presses
+/// nothing: its state is not shown).
 pub fn connection(observed: &Observed) -> Option<Connection> {
-    let mut seen = Vec::new();
-    for row in observed.rows.iter().take(MAX_ROWS_READ) {
+    let target = observed.rows.iter().take(MAX_ROWS_READ).find(|row| row.role == "heading").map(|row| normalize_whitespace(&row.name).to_ascii_lowercase()).filter(|name| !name.is_empty())?;
+    let mut seen: Vec<Connection> = Vec::new();
+    for row in observed.rows.iter().take(MAX_ROWS_READ).filter(|row| (row.role == "button" || row.role == "link") && row.secret.is_none()) {
         let name = normalize_whitespace(&row.name).to_ascii_lowercase();
-        let state = if name == "pending" || name.starts_with("pending, click to withdraw") {
+        let state = if name == format!("invite {target} to connect") && row.press.is_some() {
+            Connection::Connectable(row.target.clone())
+        } else if name == format!("pending, click to withdraw invitation sent to {target}") {
             Connection::Pending
-        } else if name.contains("1st degree connection") || name == "1st" {
-            Connection::Connected
-        } else if name == "connect" || (name.starts_with("invite ") && name.ends_with(" to connect")) {
-            Connection::Connectable
         } else {
             continue;
         };
@@ -207,5 +267,5 @@ pub fn connection(observed: &Observed) -> Option<Connection> {
             seen.push(state);
         }
     }
-    (seen.len() == 1).then(|| seen[0])
+    (seen.len() == 1).then(|| seen.remove(0))
 }

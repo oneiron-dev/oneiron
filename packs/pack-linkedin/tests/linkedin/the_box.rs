@@ -1,9 +1,10 @@
 //! A STAND-IN of the box: the pack `browser` (crate `pack-browser-automation`), whose first build runs beside this
 //! one and has not landed. It answers its verbs EXACTLY as that pack's published names say (`shared/names/
-//! browser-automation.md`): `browser.open` answers `SeatSeen`; `browser.seat.read` and `browser.observe` are reads;
-//! `browser.act` is reversible work and `browser.press.send` of the class of a send, each answering `StepStarted` in
-//! the state `browser.unknown`; a click of a send control names `browser.press.send` in `ObservedRow::press`; a
-//! seat a person holds refuses the agent's look with `browser.held_by_person`.
+//! browser-automation.md`): `browser.open` answers `SeatSeen`; `browser.seat.read` and `browser.observe` are reads,
+//! and a seat answers only its run (who opened it, for whom; CHANGED d884dda2): anybody else is refused
+//! `browser.no_such_seat`; `browser.act` and `browser.press.prepare` are reversible work and `browser.press.send` of
+//! the class of a send (a press is two calls, CHANGED 7a933a93), each answering `StepStarted`; a click of a send
+//! control names `browser.press.send` in `ObservedRow::press`.
 //!
 //! Its far side is a test site that looks like a LinkedIn conversation (run by the test, not LinkedIn): the rows of
 //! its own tables. ONE row per press the site took (`browser.pressed`, keyed by the press's act), so "one press" is
@@ -15,13 +16,15 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
-use pack_linkedin::forms::{Act, ActArgs, Observed, ObservedRow, PressArgs, SeatHolder, SeatRef, SeatSeen, StepStarted, browser};
+use pack_linkedin::forms::{Act, ActArgs, Observed, ObservedRow, PressArgs, PressStep, SeatHolder, SeatRef, SeatSeen, StepStarted, Steps, browser};
 use serde::{Deserialize, Serialize};
 
 pub const OPEN: Name = Name::new("browser.open");
 pub const SITE: Name = Name::new("browser.site");
 pub const TYPED: Name = Name::new("browser.typed");
 pub const PRESSED: Name = Name::new("browser.pressed");
+/// Who opened a seat, and for whom: the run a seat answers.
+pub const OPENED: Name = Name::new("browser.opened");
 const ROWS: Name = Name::new("browser.rows");
 
 /// The conversation the site shows, its counterparty and the member whose seat it is.
@@ -49,6 +52,12 @@ pub struct SiteMessage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    pub opener: Id,
+    pub for_whom: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Typed {
     pub text: String,
 }
@@ -66,14 +75,16 @@ pub struct TheBox {
 pub fn the_box(site: Site) -> (Declaration, TheBox) {
     let mut d = Declaration::new(Name::new("browser"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = [SITE, TYPED, PRESSED].into_iter().map(|t| KindDecl::new(t.clone(), t, Shape::Table)).collect();
+    d.kinds = [SITE, TYPED, PRESSED, OPENED].into_iter().map(|t| KindDecl::new(t.clone(), t, Shape::Table)).collect();
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(OPEN, Name::new("browser.form.open_args"), Name::new("browser.form.seat_seen"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS.clone()]),
         VerbDecl::read(browser::SEAT_READ, Name::new("browser.form.seat_ref"), Name::new("browser.form.seat_seen")),
         VerbDecl::read(browser::OBSERVE, Name::new("browser.form.observe_args"), Name::new("browser.form.observed")),
         VerbDecl::write(browser::ACT, Name::new("browser.form.act_args"), Name::new("browser.form.step_started"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS.clone()]),
-        VerbDecl::write(browser::PRESS_SEND, Name::new("browser.form.press_args"), Name::new("browser.form.step_started"), classes::OUTBOUND_SEND, Undo::Unstated, &[ROWS.clone()]),
+        VerbDecl::read(browser::STEP_LIST, Name::new("browser.form.seat_ref"), Name::new("browser.form.steps")),
+        VerbDecl::write(browser::PRESS_PREPARE, Name::new("browser.form.press_args"), Name::new("browser.form.step_started"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS.clone()]),
+        VerbDecl::write(browser::PRESS_SEND, Name::new("browser.form.press_step"), Name::new("browser.form.step_started"), classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS.clone()]),
     ];
     d.words.error_words = vec![Name::new("browser.held_by_person"), Name::new("browser.no_such_seat"), Name::new("browser.input_unreadable")];
     (d.clone(), TheBox { declaration: d, site })
@@ -96,7 +107,7 @@ impl CompiledBody for TheBox {
         let unreadable = || Refusal::new(Name::new("browser.input_unreadable"), "the input does not read");
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         let out = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
-        let seat_seen = |seat: Id| postcard::to_allocvec(&SeatSeen { seat, state: Name::new("browser.opened"), holder: SeatHolder::Agent, engine: Name::new("browser.light"), steps: 0 }).expect("plain data");
+        let seat_seen = |seat: Id| postcard::to_allocvec(&SeatSeen { seat, state: Name::new("browser.opened"), holder: SeatHolder::Agent, engine: Name::new("browser.light"), steps: 0, guest_fresh: false }).expect("plain data");
         let messages = || {
             let mut all: Vec<SiteMessage> = view.scan(&SITE, &[]).into_iter().filter_map(|(_, row)| row.read::<SiteMessage>()).collect();
             all.sort_by_key(|m| m.order);
@@ -105,12 +116,25 @@ impl CompiledBody for TheBox {
         if name == &OPEN {
             // The seat, and the conversation as it stood before: one message of the counterparty's.
             let first = SiteMessage { order: 0, sender: COUNTERPARTY.0.into(), member: COUNTERPARTY.1.into(), time: "10:40 AM".into(), words: "Are you free on Thursday?".into() };
-            let batch = Batch::new().put(Draft::of(RowKey::by_id(SITE, cx.act), SITE, cx.place, &first));
+            let opened = Opened { opener: cx.actor.id, for_whom: cx.for_whom.id };
+            let batch = Batch::new().put(Draft::of(RowKey::by_id(SITE, cx.act), SITE, cx.place, &first)).put(Draft::of(RowKey::by_id(OPENED, cx.act), OPENED, cx.place, &opened));
             return out(seat_seen(cx.act), batch);
         }
         if name == &browser::SEAT_READ {
             let SeatRef { seat } = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            // A seat answers only its run: anybody else hears what a seat that is not there answers.
+            let run = view.get(&RowKey::by_id(OPENED, seat)).and_then(|row| row.read::<Opened>());
+            if !run.is_some_and(|run| run.opener == cx.actor.id || run.for_whom == cx.for_whom.id) {
+                return Err(Refusal::new(Name::new("browser.no_such_seat"), "no such seat"));
+            }
             return out(seat_seen(seat), Batch::new());
+        }
+        if name == &browser::STEP_LIST {
+            return out(postcard::to_allocvec(&Steps { steps: Vec::new() }).expect("plain data"), Batch::new());
+        }
+        if name == &browser::PRESS_PREPARE {
+            let PressArgs { seat, .. } = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            return out(postcard::to_allocvec(&StepStarted { step: cx.act, seat, sequence: 1, state: Name::new("browser.prepared") }).expect("plain data"), Batch::new());
         }
         if name == &browser::OBSERVE {
             let mut observed = Observed { origin: Some("https://www.linkedin.com".into()), ..Observed::default() };
@@ -134,12 +158,14 @@ impl CompiledBody for TheBox {
         }
         if name == &browser::ACT {
             let ActArgs { seat, act } = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-            let Act::Type { text, .. } = act else { return out(started(cx, seat), Batch::new()) };
+            let Act::Type { text, .. } = act else {
+                return out(started(cx, seat), Batch::new());
+            };
             return out(started(cx, seat), Batch::new().put(Draft::of(RowKey::by_id(TYPED, seat), TYPED, cx.place, &Typed { text })));
         }
         // browser.press.send
-        let PressArgs { seat, target } = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-        let mut batch = Batch::new().put(Draft::of(RowKey::by_id(PRESSED, cx.act), PRESSED, cx.place, &Pressed { target }));
+        let PressStep { seat, step } = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+        let mut batch = Batch::new().put(Draft::of(RowKey::by_id(PRESSED, cx.act), PRESSED, cx.place, &Pressed { target: step.to_string() }));
         let typed = view.get(&RowKey::by_id(TYPED, seat)).and_then(|row| row.read::<Typed>());
         if let (Site::Shows, Some(typed)) = (self.site, typed) {
             let order = messages().len() as u64;

@@ -2,24 +2,30 @@
 //! frame, and answers with output bytes and a `Batch`; it writes nothing itself, judges no permission and starts
 //! nothing. The box's verbs it calls are acts of their own, judged by the Gate: a press of a member's send asks.
 //!
-//! The send (`encode`) reads the member's seat, journals what the conversation showed before, types the words and
-//! presses the send control, all in ONE commit: the journal row stands before the press leaves (the box's effects
-//! leave after the commit), and a repeat under the same key answers from the row and presses nothing. The outcome is
-//! the read-back (`lookup`): proved, or "cannot tell"; never "not there", and never a second press.
+//! The send (`encode`) PROVES who sends before anything reaches the page: the identity the request names is the
+//! member's own live delegated LinkedIn address (`identity.read.own`), the seat is the member's own bound row, and
+//! the account the page shows signed in is that address. It matches the approved recipients to the people the live
+//! conversation shows (fail closed). Then the JOURNAL of the send is COMMITTED by the pack's own inner write before the
+//! words are typed; the typed text is PROVED applied (the step's settled state) and read back in the message box of
+//! the same conversation before the press is prepared and pressed. A press whose journal could not be written is
+//! never asked; a repeat under the same key answers from the row and presses nothing; an end nobody knows is "not
+//! confirmed", never sent again. The outcome is the read-back (`lookup`): proved, or "cannot tell"; never "not there".
+//! Every inner call that may be held names the turn and the seat's row in `ActInput::binds`.
 
 use crate::conversation::{self, ORIGIN};
 use crate::forms::{
-    Act, ActArgs, AfterSend, Decoded, DecodeRequest, Described, EncodeRequest, Encoded, EventIn, EventSort, LookedUp, LookupRequest, Observed, ObserveArgs, PressArgs, PullRequest, Pulled, PulledPage, Repeat, SeatArgs, SeatRef, SeatRow, SeatSet, SeatUnset, SeatUnsetArgs,
-    SendRow, SendState, WordCarried, browser,
+    Act, ActArgs, AddressSeen, AddressShape, AfterSend, DecodeRequest, Decoded, Described, EncodeRequest, Encoded, EventIn, EventSort, JournalKept, JournalPut, LookedUp, LookupRequest, ObserveArgs, Observed, PressArgs, PressStep, PullRequest,
+    Pulled, PulledMessage, PulledPage, ReadAnswer, ReadArgs, Repeat, SeatArgs, SeatRef, SeatRow, SeatSeen, SeatSet, SeatUnset, SeatUnsetArgs, SendRow, SendState, SendWord, StateSeen, StepStarted, Steps, WordCarried, browser, identity,
 };
 use crate::proof::{self, ConnectBefore, SendSeen};
 use crate::{PACK, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{RecordId, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, Recipient, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -27,6 +33,10 @@ use serde::de::DeserializeOwned;
 pub const WORD_MESSAGE: &str = "send";
 /// The word of a request to connect (the old manifest's `connect_request`).
 pub const WORD_CONNECT: &str = "connect";
+/// The most bytes of the words of one message (old `verified_send.rs`, its content bound of 16 KiB).
+pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// The most messages one pull hands on: a ceiling that keeps the process alive on a hostile page, no policy.
+pub const MAX_PULLED_MESSAGES: usize = 10_000;
 
 pub struct LinkedInBody {
     declaration: Declaration,
@@ -64,10 +74,11 @@ impl CompiledBody for LinkedInBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let frame = self.frame(name, cx, input)?;
         match name {
-            n if n == &verbs::SEAT_SET => seat_set(self, cx, decode(&frame.args)?, core),
+            n if n == &verbs::SEAT_SET => seat_set(cx, decode(&frame.args)?, core),
             n if n == &verbs::SEAT_UNSET => seat_unset(cx, view, decode(&frame.args)?),
+            n if n == &verbs::JOURNAL_PUT => journal_put(self, cx, view, decode(&frame.args)?, core),
             n if n == &verbs::DESCRIBE => answer(&described(), Batch::new()),
-            n if n == &verbs::ENCODE => encode(self, cx, view, decode(&frame.args)?, frame.recipients.len(), core),
+            n if n == &verbs::ENCODE => encode(cx, view, decode(&frame.args)?, &frame.recipients, core),
             n if n == &verbs::LOOKUP => lookup(cx, view, decode(&frame.args)?, core),
             n if n == &verbs::PULL_PLAN => pull_plan(decode(&frame.args)?, view, cx, core),
             n if n == &verbs::DECODE => decode_page(cx, decode(&frame.args)?),
@@ -80,16 +91,16 @@ impl CompiledBody for LinkedInBody {
     }
 }
 
-/// What LinkedIn carries: a direct message in an open conversation and a request to connect, text only, neither
-/// safe to repeat, no price (the old `linkedin_manifest`).
+/// What LinkedIn carries: a direct message in an open conversation and a request to connect, neither safe to
+/// repeat, no price (the old `linkedin_manifest`). A request to connect carries no note yet: its text is empty.
 pub fn described() -> Described {
-    let word = |word: &str, platform_call: &str, creates_a_message: bool, terms: &str| WordCarried {
+    let word = |word: &str, platform_call: &str, carries_text: bool, creates_a_message: bool, terms: &str| WordCarried {
         word: word.into(),
         platform_call: platform_call.into(),
         interrupts: true,
         after: AfterSend::FireAndForget,
         repeat: Repeat::NonIdempotentInterrupt,
-        carries_text: true,
+        carries_text,
         about_a_message: false,
         creates_a_message,
         terms: Some(terms.into()),
@@ -99,113 +110,300 @@ pub fn described() -> Described {
         platform: PACK,
         pushes: false,
         words: vec![
-            word(WORD_MESSAGE, "send_message", true, "LinkedIn does not support automated sending; your own signed-in seat presses each send, and LinkedIn may restrict an account that sends at a machine's pace."),
-            word(WORD_CONNECT, "connect_with_person", false, "LinkedIn limits requests to connect; your own signed-in seat presses each one."),
+            word(WORD_MESSAGE, "send_message", true, true, "LinkedIn does not support automated sending; your own signed-in seat presses each send, and LinkedIn may restrict an account that sends at a machine's pace."),
+            word(WORD_CONNECT, "connect_with_person", false, false, "LinkedIn limits requests to connect; your own signed-in seat presses each one."),
         ],
     }
 }
 
-/// The key of the seat row of `identity` for the person `for_whom`: a seat one person named is pressed only in
-/// sends made for that person.
-fn seat_key(identity: &Id, for_whom: &Id) -> RowKey {
-    RowKey::by_id(kinds::SEAT, Id::of(crate::purposes::JOURNAL, &[identity.as_bytes(), for_whom.as_bytes()]))
+/// The key of the seat row of the member `for_whom` for the address `identity`. The member's id comes FIRST: every
+/// entry reads only the key of the member the act is for, and the core's rule `SubjectAndOwner` (need G95 for a plain
+/// table) reads its subject from the key's first stored id.
+pub fn seat_key(for_whom: &Id, identity: &Id) -> RowKey {
+    let mut key = for_whom.to_stored().to_vec();
+    key.extend_from_slice(&identity.to_stored());
+    RowKey::new(kinds::SEAT, key)
 }
 
 fn send_key(key: &Id) -> RowKey {
     RowKey::by_id(kinds::SEND, *key)
 }
 
-/// `linkedin.seat.set`: the seat must be one the caller's `browser.seat.read` gives (the box cuts seats to the call's
-/// place and its reader); the row holds its id alone.
-fn seat_set(body: &LinkedInBody, cx: &ActContext, args: SeatArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let _: crate::forms::SeatSeen = inner(core, &browser::SEAT_READ, &SeatRef { seat: args.seat }, Vec::new())?.ok_or_else(|| unreadable("the seat"))?;
-    let row = Draft::in_form(seat_key(&args.identity, &cx.for_whom.id), body.kind(&kinds::SEAT).name.clone(), cx.place, &SeatRow { seat: args.seat }).map_err(|_| unreadable("the seat row"))?;
+/// `linkedin.seat.set`: the identity must be the caller's own live delegated LinkedIn address, and the seat one
+/// the box answers this caller (a seat answers only its run: who opened it, for whom, its holder, an Owner).
+fn seat_set(cx: &ActContext, args: SeatArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    members_address(core, &args.identity, &cx.for_whom.id)?;
+    let seen: SeatSeen = inner(core, &browser::SEAT_READ, &SeatRef { seat: args.seat }, Vec::new())?.ok_or_else(|| unreadable("the seat"))?;
+    if seen.seat != args.seat {
+        return Err(unreadable("the seat"));
+    }
+    let row = Draft::in_form(seat_key(&cx.for_whom.id, &args.identity), kinds::SEAT, cx.place, &SeatRow { seat: args.seat, unbound_at: None }).map_err(|_| unreadable("the seat row"))?;
     answer(&SeatSet { identity: args.identity, seat: args.seat }, Batch::new().put(row))
 }
 
-/// `linkedin.seat.unset`: the caller's own row for the identity goes, when it stands inside the call's place.
+/// `linkedin.seat.unset`: the caller's own bound row for the identity is UNBOUND at the same key, with the moment
+/// (a put travels to the vault's other machines; a plain delete does not).
 fn seat_unset(cx: &ActContext, view: &dyn View, args: SeatUnsetArgs) -> Result<Answer, Refusal> {
-    let key = seat_key(&args.identity, &cx.for_whom.id);
-    let removed = own_row::<SeatRow>(cx, view, &key).is_some();
-    let batch = if removed { Batch::new().delete(key) } else { Batch::new() };
-    answer(&SeatUnset { identity: args.identity, removed }, batch)
+    let key = seat_key(&cx.for_whom.id, &args.identity);
+    let bound = own_row::<SeatRow>(cx, view, &key).filter(|(row, _)| row.unbound_at.is_none());
+    let batch = match &bound {
+        Some((row, place)) => Batch::new().put(Draft::in_form(key, kinds::SEAT, *place, &SeatRow { seat: row.seat, unbound_at: Some(cx.at) }).map_err(|_| unreadable("the seat row"))?),
+        None => Batch::new(),
+    };
+    answer(&SeatUnset { identity: args.identity, removed: bound.is_some() }, batch)
 }
 
-/// A row of the pack's own table by its key, cut to the call's place: a row out of reach is one that is not there.
-fn own_row<T: DeserializeOwned + Serialize>(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<T> {
+/// `linkedin.journal.put`: the journal row of one send, written from the turn (its readers read it, its erase
+/// takes it). Called by `encode` as an inner act, so that the row is COMMITTED before the press is asked.
+fn journal_put(body: &LinkedInBody, cx: &ActContext, view: &dyn View, args: JournalPut, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    let draft = Draft::in_form(send_key(&args.key), kinds::SEND, cx.place, &args.row).map_err(|_| unreadable("the journal row"))?;
+    let batch = core.memory().put_table_row(view, body.kind(&kinds::SEND), &writer(cx, core), draft, std::slice::from_ref(&args.source))?;
+    answer(&JournalKept { key: args.key }, batch)
+}
+
+/// A row of the pack's own table by its key, cut to the call's place, with its place: a row out of reach is one that
+/// is not there.
+fn own_row<T: DeserializeOwned + Serialize>(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(T, Place)> {
     let row = view.get(key)?;
     if !row.place.is_inside(&cx.place) {
         return None;
     }
-    row.read_in_form::<T>().ok()
+    Some((row.read_in_form::<T>().ok()?, row.place))
+}
+
+/// The seat the member named for the identity, and its row's key; a row taken back (unbound) is no seat.
+fn bound_seat(cx: &ActContext, view: &dyn View, identity: &Id) -> Result<(RowKey, Id), Refusal> {
+    let key = seat_key(&cx.for_whom.id, identity);
+    let (row, _) = own_row::<SeatRow>(cx, view, &key)
+        .filter(|(row, _)| row.unbound_at.is_none())
+        .ok_or_else(|| Refusal::new(words::NO_SEAT, format!("no seat of the box is named for this LinkedIn address by the member it speaks for: sign in in a seat and call {}", verbs::SEAT_SET)))?;
+    Ok((key, row.seat))
+}
+
+/// The profile key of the identity, when the channel-identity pack answers it as a LinkedIn address of the shape
+/// `Delegated` (the member's own account), live (`Bound`), that speaks for `for_whom`. Anything else: refused.
+fn members_address(core: &dyn CoreCalls, identity: &Id, for_whom: &Id) -> Result<String, Refusal> {
+    let read: Option<ReadAnswer> = inner(core, &identity::READ_OWN, &ReadArgs::Address { identity: *identity }, Vec::new())?;
+    let own = |seen: &AddressSeen| seen.identity == *identity && seen.platform == PACK && seen.shape == AddressShape::Delegated && seen.speaks_for == *for_whom && seen.state == StateSeen::Bound;
+    match read {
+        Some(ReadAnswer::Addresses(seen)) if seen.len() == 1 && own(&seen[0]) => Ok(member_key(&seen[0].address).to_owned()),
+        _ => Err(Refusal::new(words::NOT_THE_MEMBERS_ADDRESS, "the identity the request names is not a live delegated LinkedIn address that speaks for the person this act is for")),
+    }
+}
+
+/// A member's profile key without the old prefix `linkedin:member:`.
+fn member_key(address: &str) -> &str {
+    address.trim().strip_prefix("linkedin:member:").unwrap_or(address.trim())
+}
+
+/// The page is a signed-in LinkedIn page, and the account it shows signed in is `member`.
+fn signed_in_as(observed: &Observed, member: &str) -> Result<(), Refusal> {
+    if !conversation::signed_in(observed) {
+        return Err(session_ended());
+    }
+    match conversation::signed_in_member(observed) {
+        Some(shown) if shown.eq_ignore_ascii_case(member) => Ok(()),
+        _ => Err(Refusal::new(words::OTHER_ACCOUNT, "the page does not show the member's own LinkedIn account signed in (its own profile link in the navigation): nothing is typed or pressed")),
+    }
+}
+
+/// The approved recipients of the send match the people the live page shows, exactly (fail closed). The channels
+/// pack does not hand its fill the recipients yet (NAMES-GAP[channels] LI-C1): until it does, every send is refused
+/// here; the conversation's id in the address alone is no proof of whom it reaches.
+fn recipients_match(recipients: &[Recipient], shown: &[String]) -> Result<(), Refusal> {
+    let fold = |keys: &mut Vec<String>| {
+        keys.sort();
+        keys.dedup();
+    };
+    let mut asked: Vec<String> = recipients.iter().map(|r| member_key(&r.address).to_ascii_lowercase()).collect();
+    let mut live: Vec<String> = shown.iter().map(|k| member_key(k).to_ascii_lowercase()).collect();
+    fold(&mut asked);
+    fold(&mut live);
+    if asked.is_empty() || asked != live {
+        return Err(Refusal::new(words::RECIPIENTS_NOT_MATCHED, format!("the approved recipients ({}) are not the people the conversation shows ({}): nothing is typed or pressed", asked.len(), live.len())));
+    }
+    Ok(())
+}
+
+/// The words of one send: a message's are not blank and at most [`MAX_TEXT_BYTES`]; a request to connect carries none.
+fn check_text(word: SendWord, text: &str) -> Result<(), Refusal> {
+    let fits = match word {
+        SendWord::Message => !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES,
+        SendWord::Connect => text.trim().is_empty(),
+    };
+    if fits {
+        return Ok(());
+    }
+    Err(Refusal::new(words::TEXT_NOT_SENDABLE, format!("a message's words are not blank and at most {MAX_TEXT_BYTES} bytes; a request to connect carries no note yet")))
+}
+
+/// What the send presses: the message box it typed into, or the target's own control to connect.
+enum Destination {
+    Message { composer: String },
+    Connect { control: String },
 }
 
 /// The send at LinkedIn (`channels.platform.encode`).
-fn encode(body: &LinkedInBody, cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: usize, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+fn encode(cx: &ActContext, view: &dyn View, request: EncodeRequest, recipients: &[Recipient], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    let word = match request.word.as_str() {
+        WORD_MESSAGE => SendWord::Message,
+        WORD_CONNECT => SendWord::Connect,
+        _ => return Err(unreadable("the word")),
+    };
+    check_text(word, &request.text)?;
     // A send that names a list of people in one act, while sweeps are off: refused, naming the key.
     let sweeps = cx.settings.get(&keys::SWEEPS).and_then(Value::as_bool).unwrap_or(false);
-    if recipients > 1 && !sweeps {
-        return Err(Refusal::new(words::NO_SWEEPS, format!("this send names {recipients} people in one act; LinkedIn restricts an account that writes to many people at a machine's pace, and {} is off: the Owner turns it on", keys::SWEEPS)));
+    if recipients.len() > 1 && !sweeps {
+        return Err(Refusal::new(words::NO_SWEEPS, format!("this send names {} people in one act; LinkedIn restricts an account that writes to many people at a machine's pace, and {} is off: the Owner turns it on", recipients.len(), keys::SWEEPS)));
     }
-    // ONE SEND UNDER ONE KEY: a repeat answers from the journal and presses nothing.
-    if let Some(row) = own_row::<SendRow>(cx, view, &send_key(&request.key)) {
+    // ONE SEND UNDER ONE KEY: another act under a journalled key answers from the row and presses nothing. The same
+    // act run again (after the yes of a held press) goes on: each inner call finds its first answer.
+    if let Some((row, _)) = own_row::<SendRow>(cx, view, &send_key(&request.key))
+        && row.act != cx.act
+    {
         return answer(&repeat_answer(&row), Batch::new());
     }
-    let seat = own_row::<SeatRow>(cx, view, &seat_key(&request.identity, &cx.for_whom.id))
-        .ok_or_else(|| Refusal::new(words::NO_SEAT, format!("no seat of the box is named for this LinkedIn address: sign in in a seat and call {}", verbs::SEAT_SET)))?
-        .seat;
-    let observed = look(core, seat)?.ok_or_else(|| unreadable("the box's look"))?;
-    if !conversation::signed_in(&observed) {
-        return Err(session_ended());
+    // WHO SENDS, FROM WHICH SEAT: proved before anything reaches the page.
+    let (seat_row, seat) = bound_seat(cx, view, &request.identity)?;
+    let member = members_address(core, &request.identity, &cx.for_whom.id)?;
+    if !member_key(&request.from).eq_ignore_ascii_case(&member) {
+        return Err(Refusal::new(words::NOT_THE_MEMBERS_ADDRESS, "the request speaks from an address that is not the identity's own"));
     }
-    let page = conversation::read_page(&observed, &request.from);
-    let mut row = SendRow { seat, thread: proof::fingerprint(&request.thread), words: proof::fingerprint(&request.text), before: Vec::new(), press: None, state: SendState::Pressed };
-    let target = match request.word.as_str() {
-        WORD_MESSAGE => {
+    // Every row whose content goes into a request of this send: the turn's words and the seat's mapping.
+    let binds = vec![request.source.clone(), seat_row];
+    let observed = look(core, seat)?;
+    signed_in_as(&observed, &member)?;
+    let page = conversation::read_page(&observed, &member);
+    let mut row = SendRow {
+        act: cx.act,
+        word,
+        identity: request.identity,
+        seat,
+        from: proof::fingerprint(&member),
+        thread: proof::fingerprint(&request.thread),
+        words: proof::fingerprint(&request.text),
+        before: Vec::new(),
+        press: None,
+        state: SendState::Asked,
+    };
+    let destination = match word {
+        SendWord::Message => {
             if page.thread.as_deref() != Some(request.thread.as_str()) {
                 return answer(&Encoded::Failed { reason: "seat_not_at_conversation".into() }, Batch::new());
             }
-            let messages = conversation::page_messages(&request.thread, &page.text);
-            row.before = proof::ids_before(&messages);
-            // The message composer by its name: the page has other text boxes (the search at its top), and words
-            // typed there would leave as a search while the press sent what the composer held.
-            let composer = observed.rows.iter().find(|r| r.role == "textbox" && r.press.is_none() && r.secret.is_none() && r.name.to_ascii_lowercase().contains("message"));
-            let Some(composer) = composer else { return answer(&Encoded::Failed { reason: "no_composer".into() }, Batch::new()) };
-            let typed = ActArgs { seat, act: Act::Type { target: composer.target.clone(), text: request.text.clone(), clear: true } };
-            if let Step::Held(held) = step(core, &browser::ACT, &typed, &request)? {
-                return Ok(Answer::waiting_on(held));
-            }
-            send_control(&observed, "send")
+            recipients_match(recipients, &page.members.iter().map(|(_, member)| member.clone()).collect::<Vec<_>>())?;
+            row.before = proof::ids_before(&conversation::page_messages(&request.thread, &page.text), &conversation::attributed_messages(&observed));
+            let Some(composer) = conversation::composer(&observed) else {
+                return answer(&Encoded::Failed { reason: "no_composer".into() }, Batch::new());
+            };
+            Destination::Message { composer: composer.target.clone() }
         }
-        WORD_CONNECT => {
+        SendWord::Connect => {
+            recipients_match(recipients, std::slice::from_ref(&request.thread))?;
             let on_profile = conversation::profile_member(&observed.address).is_some_and(|member| member.eq_ignore_ascii_case(&request.thread));
             let before = if on_profile { proof::connect_before(conversation::connection(&observed)) } else { ConnectBefore::CannotTell };
             match before {
                 ConnectBefore::AlreadyStands(state) => {
                     row.state = SendState::AlreadyStands;
-                    let batch = journal(body, cx, view, core, &request, &row)?;
-                    return answer(&Encoded::Failed { reason: format!("already_{}", connection_word(state)) }, batch);
+                    if let Some(held) = put_journal(core, &request, &row, &binds)? {
+                        return Ok(Answer::waiting_on(held));
+                    }
+                    return answer(&Encoded::Failed { reason: format!("already_{}", connection_word(state)) }, Batch::new());
                 }
-                ConnectBefore::CannotTell => return answer(&Encoded::Failed { reason: "connection_state_not_shown".into() }, Batch::new()),
-                // A note is typed into a dialog the press opens: a step chain the box does not give one act yet.
-                ConnectBefore::Press if !request.text.trim().is_empty() => return answer(&Encoded::Failed { reason: "note_not_carried_yet".into() }, Batch::new()),
-                ConnectBefore::Press => send_control(&observed, "connect"),
+                ConnectBefore::CannotTell => {
+                    return answer(&Encoded::Failed { reason: "connection_state_not_shown".into() }, Batch::new());
+                }
+                ConnectBefore::Press(control) => Destination::Connect { control },
             }
         }
-        _ => return Err(unreadable("the word")),
     };
-    let Some(target) = target else { return answer(&Encoded::Failed { reason: "no_send_control".into() }, Batch::new()) };
-    match step(core, &browser::PRESS_SEND, &PressArgs { seat, target }, &request)? {
-        Step::Held(held) => return Ok(Answer::waiting_on(held)),
-        Step::Started(step) => row.press = step,
+    // NO PRESS WITHOUT ITS JOURNAL: the row is committed by itself before anything reaches the page.
+    if let Some(held) = put_journal(core, &request, &row, &binds)? {
+        return Ok(Answer::waiting_on(held));
     }
-    let batch = journal(body, cx, view, core, &request, &row)?;
-    answer(&Encoded::Leaving, batch)
+    let target = match destination {
+        Destination::Message { composer } => {
+            let typed = ActArgs { seat, act: Act::Type { target: composer.clone(), text: request.text.clone(), clear: true } };
+            let typed = match step(core, &browser::ACT, &typed, &binds)? {
+                Step::Held(held) => return Ok(Answer::waiting_on(held)),
+                Step::Started(typed) => typed,
+            };
+            // THE TYPE IS PROVED APPLIED: its step settled `browser.acted`. Not known, not made, unreadable or not at
+            // hand is not applied.
+            if !typed.is_some_and(|typed| step_acted(core, seat, typed)) {
+                return not_pressed(core, &request, row, &binds, seat, Some(&composer), "not_typed");
+            }
+            // A FRESH LOOK: the same conversation, signed in as the member, and exactly the words in the message box.
+            let fresh = look(core, seat)?;
+            let same = signed_in_as(&fresh, &member).is_ok()
+                && conversation::thread_id_from_url(&fresh.address).as_deref() == Some(request.thread.as_str())
+                && conversation::composer(&fresh).is_some_and(|row| row.target == composer && row.value.as_deref() == Some(request.text.as_str()));
+            if !same {
+                return not_pressed(core, &request, row, &binds, seat, Some(&composer), "composer_differs");
+            }
+            match send_control(&fresh, "send") {
+                Some(target) => target,
+                None => {
+                    return not_pressed(core, &request, row, &binds, seat, Some(&composer), "no_send_control");
+                }
+            }
+        }
+        Destination::Connect { control } => control,
+    };
+    // A PRESS IS TWO CALLS: the step is prepared (frozen), then that step is pressed, named in the frame.
+    let prepared = match step(core, &browser::PRESS_PREPARE, &PressArgs { seat, target }, &binds)? {
+        Step::Held(held) => return Ok(Answer::waiting_on(held)),
+        Step::Started(Some(prepared)) => prepared,
+        Step::Started(None) => {
+            return not_pressed(core, &request, row, &binds, seat, None, "press_not_prepared");
+        }
+    };
+    let mut press_binds = binds.clone();
+    press_binds.push(record_key(RecordId(prepared)));
+    match step(core, &browser::PRESS_SEND, &PressStep { seat, step: prepared }, &press_binds)? {
+        Step::Held(held) => return Ok(Answer::waiting_on(held)),
+        Step::Started(pressed) => row.press = Some(pressed.unwrap_or(prepared)),
+    }
+    // The row says the press was asked. When this write fails the row stays `Asked`: not confirmed, never again.
+    row.state = SendState::Pressed;
+    let _ = put_journal(core, &request, &row, &binds);
+    answer(&Encoded::Leaving, Batch::new())
 }
 
-/// What a repeat of a journalled send answers: the press was asked once; its outcome is the look-up's.
+/// Nothing is pressed: the journal says why (an end it knows), the words are cleared from the message box where the
+/// page allows, and the send fails with the reason.
+fn not_pressed(core: &dyn CoreCalls, request: &EncodeRequest, mut row: SendRow, binds: &[RowKey], seat: Id, composer: Option<&String>, reason: &str) -> Result<Answer, Refusal> {
+    if let Some(composer) = composer {
+        let _ = step(core, &browser::ACT, &ActArgs { seat, act: Act::Type { target: composer.clone(), text: String::new(), clear: true } }, binds);
+    }
+    row.state = SendState::NotPressed { reason: reason.into() };
+    let _ = put_journal(core, request, &row, binds);
+    answer(&Encoded::Failed { reason: reason.into() }, Batch::new())
+}
+
+/// The journal row, written by the pack's own inner act: committed when this answers `None`; held, the act waits.
+fn put_journal(core: &dyn CoreCalls, request: &EncodeRequest, row: &SendRow, binds: &[RowKey]) -> Result<Option<HeldAct>, Refusal> {
+    let put = JournalPut { key: request.key, source: request.source.clone(), row: row.clone() };
+    match core.call_verb(&verbs::JOURNAL_PUT, &ActInput { args: encode_form(&put), binds: binds.to_vec(), ..ActInput::default() }.encode()) {
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(None),
+        InnerCall::Held(held) => Ok(Some(held)),
+        InnerCall::Refused(refusal) => Err(refusal),
+    }
+}
+
+/// Whether the box's step list shows the step settled `browser.acted`.
+fn step_acted(core: &dyn CoreCalls, seat: Id, step: Id) -> bool {
+    match inner::<_, Steps>(core, &browser::STEP_LIST, &SeatRef { seat }, Vec::new()) {
+        Ok(Some(steps)) => steps.steps.iter().any(|seen| seen.step == step && seen.state.as_str() == browser::ACTED && seen.flagged.is_none()),
+        _ => false,
+    }
+}
+
+/// What a repeat of a journalled send answers: it presses nothing.
 fn repeat_answer(row: &SendRow) -> Encoded {
-    match row.state {
+    match &row.state {
+        SendState::Asked => Encoded::Unknown,
+        SendState::NotPressed { reason } => Encoded::Failed { reason: reason.clone() },
         SendState::Pressed => Encoded::Leaving,
         SendState::AlreadyStands => Encoded::Failed { reason: "already_stands".into() },
     }
@@ -214,8 +412,7 @@ fn repeat_answer(row: &SendRow) -> Encoded {
 fn connection_word(state: conversation::Connection) -> &'static str {
     match state {
         conversation::Connection::Pending => "pending",
-        conversation::Connection::Connected => "connected",
-        conversation::Connection::Connectable => "connectable",
+        conversation::Connection::Connectable(_) => "connectable",
     }
 }
 
@@ -224,43 +421,50 @@ fn send_control(observed: &Observed, name: &str) -> Option<String> {
     observed.rows.iter().find(|r| r.press.as_ref() == Some(&browser::PRESS_SEND) && crate::page_text::normalize_whitespace(&r.name).eq_ignore_ascii_case(name)).map(|r| r.target.clone())
 }
 
-/// The journal row of one send, written from the turn: the turn's readers read it, the turn's erase takes it.
-fn journal(body: &LinkedInBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, request: &EncodeRequest, row: &SendRow) -> Result<Batch, Refusal> {
-    let draft = Draft::in_form(send_key(&request.key), kinds::SEND, cx.place, row).map_err(|_| unreadable("the journal row"))?;
-    core.memory().put_table_row(view, body.kind(&kinds::SEND), &writer(cx, core), draft, std::slice::from_ref(&request.source))
-}
-
 fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
     let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside });
     WriteContext { writer, at: cx.at }
 }
 
-/// The read-back (`channels.platform.lookup`): the seat's page read fresh against the journal.
+/// The read-back (`channels.platform.lookup`): the seat's page read fresh against the journal of the SAME identity
+/// and the same word.
 fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     // No journal row: no press was asked under this key in a commit this reader is shown, or the turn was erased
     // (its erase takes the row). Neither proves that nothing went.
-    let Some(row) = own_row::<SendRow>(cx, view, &send_key(&request.key)) else { return answer(&LookedUp::CannotTell, Batch::new()) };
-    if row.state == SendState::AlreadyStands {
-        return answer(&LookedUp::Refused { reason: "already_stands".into() }, Batch::new());
+    let Some((row, _)) = own_row::<SendRow>(cx, view, &send_key(&request.key)).filter(|(row, _)| row.identity == request.identity) else {
+        return answer(&LookedUp::CannotTell, Batch::new());
+    };
+    match &row.state {
+        SendState::AlreadyStands => {
+            return answer(&LookedUp::Refused { reason: "already_stands".into() }, Batch::new());
+        }
+        SendState::NotPressed { reason } => {
+            return answer(&LookedUp::Refused { reason: reason.clone() }, Batch::new());
+        }
+        SendState::Asked => return answer(&LookedUp::CannotTell, Batch::new()),
+        SendState::Pressed => {}
     }
     let observed = match core.call_verb(&browser::OBSERVE, &ActInput { args: encode_form(&ObserveArgs { seat: row.seat, full: true, cursor: None }), ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<Observed>(&bytes).ok(),
-        InnerCall::Refused(refusal) if refusal.word.as_str() == browser::HELD_BY_PERSON => return answer(&LookedUp::WaitsForAPerson, Batch::new()),
+        InnerCall::Refused(refusal) if refusal.word.as_str() == browser::HELD_BY_PERSON => {
+            return answer(&LookedUp::WaitsForAPerson, Batch::new());
+        }
         _ => None,
     };
-    let Some(observed) = observed.filter(conversation::signed_in) else { return answer(&LookedUp::CannotTell, Batch::new()) };
-    let looked_up = match conversation::profile_member(&observed.address) {
-        // A request to connect: the profile read fresh shows the request pending, or the members connected.
-        Some(member) if proof::fingerprint(&member) == row.thread => match proof::connect_proved(conversation::connection(&observed)) {
-            true => LookedUp::Taken { service_id: format!("connect:{member}") },
-            false => LookedUp::CannotTell,
+    let Some(observed) = observed.filter(conversation::signed_in) else {
+        return answer(&LookedUp::CannotTell, Batch::new());
+    };
+    let looked_up = match row.word {
+        // A request to connect: the target's own profile, read fresh, shows its own control pending.
+        SendWord::Connect => match conversation::profile_member(&observed.address) {
+            Some(member) if proof::fingerprint(&member) == row.thread && proof::connect_proved(conversation::connection(&observed)) => LookedUp::Taken { service_id: format!("connect:{member}") },
+            _ => LookedUp::CannotTell,
         },
-        _ => {
-            let page = conversation::read_page(&observed, "");
-            let at_thread = page.thread.as_deref().is_some_and(|thread| proof::fingerprint(thread) == row.thread);
-            // The box's look names no sender and no id of a message (NAMES-GAP[browser-automation]): the page is
-            // text, and text proves nothing. When the look carries them, the attributed read goes here.
-            match at_thread.then(|| proof::judge_send(&[], &row.before, &row.words)) {
+        // A message: the conversation's messages as the box attributes them (an id and a sender per row, BA-1).
+        SendWord::Message => {
+            let at_thread = conversation::thread_id_from_url(&observed.address).is_some_and(|thread| proof::fingerprint(&thread) == row.thread);
+            let attributed: Vec<_> = conversation::attributed_messages(&observed).into_iter().map(|(message, from)| (message, proof::fingerprint(&from) == row.from)).collect();
+            match at_thread.then(|| proof::judge_send(&attributed, &row.before, &row.words)) {
                 Some(SendSeen::Proved { id }) => LookedUp::Taken { service_id: id },
                 _ => LookedUp::CannotTell,
             }
@@ -269,41 +473,54 @@ fn lookup(cx: &ActContext, view: &dyn View, request: LookupRequest, core: &dyn C
     answer(&looked_up, Batch::new())
 }
 
-/// The pull (`channels.platform.pull_plan`): the page the member's seat shows, as bytes for `decode`. A session that
-/// ended stops the pull, and the cursor does not move.
+/// The pull (`channels.platform.pull_plan`): of the page the member's own seat shows, ONLY the messages of other
+/// members (id, profile key, words), bounded. A session that ended, or another account, stops the pull.
 fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let seat = own_row::<SeatRow>(cx, view, &seat_key(&request.identity, &cx.for_whom.id)).ok_or_else(|| Refusal::new(words::NO_SEAT, format!("no seat is named for this LinkedIn address: {}", verbs::SEAT_SET)))?.seat;
-    let observed = look(core, seat)?.ok_or_else(|| unreadable("the box's look"))?;
-    if !conversation::signed_in(&observed) {
-        return Err(session_ended());
+    let (_, seat) = bound_seat(cx, view, &request.identity)?;
+    let member = members_address(core, &request.identity, &cx.for_whom.id)?;
+    if !member_key(&request.from).eq_ignore_ascii_case(&member) {
+        return Err(Refusal::new(words::NOT_THE_MEMBERS_ADDRESS, "the pull reads for an address that is not the identity's own"));
     }
-    let page = conversation::read_page(&observed, &request.from);
-    let last = page.thread.as_deref().and_then(|thread| conversation::page_messages(thread, &page.text).pop()).map(|message| message.id);
-    answer(&Pulled { bytes: encode_form(&PulledPage { own_member: request.from, observed }), cursor: last.or(request.cursor), more: false }, Batch::new())
-}
-
-/// The events of a conversation's page (`channels.platform.decode`), keyed by LinkedIn's own ids: each turn of
-/// another member, from that member's profile key. The seat's own turns are not events: what the vault sent is a
-/// delivery, and a turn with no member's link names nobody it came from.
-fn decode_page(cx: &ActContext, request: DecodeRequest) -> Result<Answer, Refusal> {
-    let pulled: PulledPage = postcard::from_bytes(&request.bytes).map_err(|_| unreadable("the page"))?;
-    let page = conversation::read_page(&pulled.observed, &pulled.own_member);
-    let Some(thread) = page.thread.clone() else { return answer(&Decoded { events: Vec::new() }, Batch::new()) };
-    let events = conversation::page_messages(&thread, &page.text)
+    let observed = look(core, seat)?;
+    signed_in_as(&observed, &member)?;
+    let page = conversation::read_page(&observed, &member);
+    let Some(thread) = page.thread.clone() else {
+        return answer(&Pulled { bytes: encode_form(&PulledPage { thread: String::new(), messages: Vec::new() }), cursor: request.cursor, more: false }, Batch::new());
+    };
+    let all = conversation::page_messages(&thread, &page.text);
+    let last = all.last().map(|message| message.id.clone());
+    let messages = all
         .into_iter()
         .filter_map(|message| {
             let sender = message.sender?;
-            let (_, member) = page.members.iter().find(|(name, _)| name.eq_ignore_ascii_case(&sender))?;
-            let id = conversation::normalize_message_id(&message.id)?;
-            Some(EventIn { id, thread: thread.clone(), from: member.clone(), sort: EventSort::Message, text: message.text, about: None, mark: None, taken_back: false, at: cx.at, reaction_id: None })
+            let (_, from) = page.members.iter().find(|(name, _)| name.eq_ignore_ascii_case(&sender))?;
+            Some(PulledMessage { id: conversation::normalize_message_id(&message.id)?, from: from.clone(), text: message.text })
         })
+        .take(MAX_PULLED_MESSAGES)
+        .collect();
+    answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages }), cursor: last.or(request.cursor), more: false }, Batch::new())
+}
+
+/// The events of a pulled conversation (`channels.platform.decode`), keyed by LinkedIn's own ids: each message of
+/// another member, from that member's profile key. The seat's own turns were not handed on: what the vault sent is a
+/// delivery.
+fn decode_page(cx: &ActContext, request: DecodeRequest) -> Result<Answer, Refusal> {
+    let pulled: PulledPage = postcard::from_bytes(&request.bytes).map_err(|_| unreadable("the page"))?;
+    let events = pulled
+        .messages
+        .into_iter()
+        .take(MAX_PULLED_MESSAGES)
+        .map(|message| EventIn { id: message.id, thread: pulled.thread.clone(), from: message.from, sort: EventSort::Message, text: message.text, about: None, mark: None, taken_back: false, at: cx.at, reaction_id: None })
         .collect();
     answer(&Decoded { events }, Batch::new())
 }
 
-/// The seat's look. `None`: the box answered bytes that do not read.
-fn look(core: &dyn CoreCalls, seat: Id) -> Result<Option<Observed>, Refusal> {
-    inner(core, &browser::OBSERVE, &ObserveArgs { seat, full: true, cursor: None }, Vec::new())
+/// The seat's look. A seat that ended is the member's session that ended; bytes that do not read: refused.
+fn look(core: &dyn CoreCalls, seat: Id) -> Result<Observed, Refusal> {
+    match inner(core, &browser::OBSERVE, &ObserveArgs { seat, full: true, cursor: None }, Vec::new()) {
+        Err(refusal) if refusal.word.as_str() == browser::SEAT_ENDED || refusal.word.as_str() == browser::ENDED => Err(session_ended()),
+        other => other?.ok_or_else(|| unreadable("the box's look")),
+    }
 }
 
 /// A read of the box: its answer, or its refusal as it stands.
@@ -318,14 +535,15 @@ fn inner<A: Serialize, T: DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, a
 enum Step {
     /// The box started the step: its id, when the answer was at hand.
     Started(Option<Id>),
-    Held(core_pack_api::HeldAct),
+    Held(HeldAct),
 }
 
-/// An act of the box that carries the send's words or presses its control. It names the turn the words come from
-/// (`binds`): under one yes the Owner said yes to that row as it stood.
-fn step<A: Serialize>(core: &dyn CoreCalls, verb: &Name, args: &A, request: &EncodeRequest) -> Result<Step, Refusal> {
-    match core.call_verb(verb, &ActInput { args: encode_form(args), binds: vec![request.source.clone()], ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => Ok(Step::Started(postcard::from_bytes::<crate::forms::StepStarted>(&bytes).ok().map(|started| started.step))),
+/// An act of the box that carries the send's words or presses its control. It names every row whose content goes
+/// into its request (`binds`): the turn and the seat's mapping (and, for the press, the prepared step); a row put or
+/// deleted before the yes ends the press with nothing sent.
+fn step<A: Serialize>(core: &dyn CoreCalls, verb: &Name, args: &A, binds: &[RowKey]) -> Result<Step, Refusal> {
+    match core.call_verb(verb, &ActInput { args: encode_form(args), binds: binds.to_vec(), ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => Ok(Step::Started(postcard::from_bytes::<StepStarted>(&bytes).ok().map(|started| started.step))),
         InnerCall::DoneNotAtHand(_) => Ok(Step::Started(None)),
         InnerCall::Held(held) => Ok(Step::Held(held)),
         InnerCall::Refused(refusal) => Err(refusal),

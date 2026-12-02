@@ -1,6 +1,6 @@
 //! The declaration of the linkedin pack, item by item (the brief, section 2; where it differs, the reason is here).
 
-use crate::forms::{browser, names as form};
+use crate::forms::{browser, identity, names as form};
 use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -27,15 +27,20 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     // Two tables of its own that hold ids and fingerprints, never a word (the brief said "no kind": a filler that
     // must not press twice journals its request, and the look-up needs to know which seat pressed; see NOTES.md).
+    // The seat's mapping is the member's own. The rule that says so, `SubjectAndOwner`, does not fit a plain table
+    // yet (`pack.reader_rule_unfit`; need G95): the kind declares no rule, so no read but this pack's body is given
+    // its rows, and the body reads only the row keyed by the member the act is for (its key's first id).
     d.kinds = vec![KindDecl::new(kinds::SEAT, kinds::SEAT, Shape::Table), KindDecl::new(kinds::SEND, kinds::SEND, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(verbs::SEAT_SET, form::SEAT_ARGS, form::SEAT_SET, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::write(verbs::SEAT_UNSET, form::SEAT_UNSET_ARGS, form::SEAT_UNSET, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+        // The journal of a send, committed by itself before the press is asked: `encode` calls it as an inner act.
+        VerbDecl::write(verbs::JOURNAL_PUT, form::JOURNAL_PUT, form::JOURNAL_KEPT, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::read(verbs::DESCRIBE, form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
         // The send at the platform: the class of a send, one-way. Its answer is not kept (the port's rule): the id of
         // a message holds the conversation's, and a kept answer is not taken by an erase. It reads the frame's
-    // recipients: a send to a list of people in one act waits for `linkedin.sweeps`.
+        // recipients: a send to a list of people in one act waits for `linkedin.sweeps`.
         VerbDecl { answer_not_kept: true, reads_recipients: true, ..VerbDecl::write(verbs::ENCODE, form::ENCODE_REQUEST, form::ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[ROWS]).filling(port::PLATFORM, port::ENCODE) },
         VerbDecl::read(verbs::LOOKUP, form::LOOKUP_REQUEST, form::LOOKED_UP).filling(port::PLATFORM, port::LOOKUP),
         VerbDecl::read(verbs::PULL_PLAN, form::PULL_REQUEST, form::PULLED).filling(port::PLATFORM, port::PULL_PLAN),
@@ -51,9 +56,28 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: vec![RolePreset { role: core_pack_api::base::register::Name::new("member"), powers: vec![verbs::SEAT_SET, verbs::SEAT_UNSET] }],
     };
-    // Its entries, and the box's verbs its entries call on the member's seat: the look and the read of a seat for
-    // the read-back and the pull, the act that types the words, the press of a send.
-    d.grant_asked = GrantAsked { powers: [verbs::DESCRIBE, verbs::ENCODE, verbs::LOOKUP, verbs::PULL_PLAN, verbs::DECODE, browser::SEAT_READ, browser::OBSERVE, browser::ACT, browser::PRESS_SEND].into_iter().collect() };
+    // Its entries and its journal, the read of who speaks (the member's own addresses), and the box's verbs its
+    // entries call on the member's seat: the read of a seat, the look, the act that types the words, the step list
+    // that proves them typed, the press prepared and the press of a send.
+    d.grant_asked = GrantAsked {
+        powers: [
+            verbs::DESCRIBE,
+            verbs::ENCODE,
+            verbs::LOOKUP,
+            verbs::PULL_PLAN,
+            verbs::DECODE,
+            verbs::JOURNAL_PUT,
+            identity::READ_OWN,
+            browser::SEAT_READ,
+            browser::OBSERVE,
+            browser::ACT,
+            browser::STEP_LIST,
+            browser::PRESS_PREPARE,
+            browser::PRESS_SEND,
+        ]
+        .into_iter()
+        .collect(),
+    };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

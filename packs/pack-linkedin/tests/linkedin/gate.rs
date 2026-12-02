@@ -5,6 +5,7 @@
 use super::the_box::{PRESSED, Pressed, Site};
 use super::*;
 use core_gate::types::{CallAnswer, CallId};
+use pack_linkedin::forms::{SeatRow, SeatUnset, SeatUnsetArgs};
 use proofs_host::refused;
 
 /// One send by the Owner under a call id of the test's choosing, so that the same call can be made again.
@@ -73,7 +74,19 @@ fn the_forms_of_the_port_read_byte_for_byte_as_the_channels_packs_own() {
     }
     let key = identity();
     let source = RowKey::by_id(Name::new("memory.record"), key);
-    same::<_, pack_channels::forms::EncodeRequest>(&mine::EncodeRequest { word: "send".into(), key, identity: key, from: "mo-member".into(), thread: "2-abc".into(), text: WORDS.into(), about: Some("x".into()), mark: None, take_back: false, source, source_revision: key });
+    same::<_, pack_channels::forms::EncodeRequest>(&mine::EncodeRequest {
+        word: "send".into(),
+        key,
+        identity: key,
+        from: "mo-member".into(),
+        thread: "2-abc".into(),
+        text: WORDS.into(),
+        about: Some("x".into()),
+        mark: None,
+        take_back: false,
+        source,
+        source_revision: key,
+    });
     for encoded in [mine::Encoded::Delivered { service_id: "m".into() }, mine::Encoded::Leaving, mine::Encoded::Unknown, mine::Encoded::Failed { reason: "already_pending".into() }] {
         same::<_, pack_channels::forms::Encoded>(&encoded);
     }
@@ -99,15 +112,24 @@ fn sentence_3_the_pace_rows_of_linkedin_are_taken_by_the_key_of_the_delivery_pac
     assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
 }
 
-/// What every pack owes: a reader who must not see does not see. A member let in with no power of this pack names
-/// no seat; and a seat named in one place is not one a send at another place presses in.
+/// HIGH gate.rs:105 (A4, and A1's seat): what every pack owes, a reader who must not see does not see. A REAL member
+/// at the same place, holding the pack's member powers, without that seat: their `linkedin.seat.set` naming the
+/// Owner's address and seat is refused (the address is not theirs, and the seat answers only its run), their
+/// `linkedin.seat.unset` of that address takes back nothing and tells nothing, and the Owner's mapping stands as it
+/// was. A send at another place finds no seat. (The kind's declared rule `SubjectAndOwner`: need G95.)
 #[test]
-fn a_member_without_the_power_names_no_seat_and_a_send_elsewhere_finds_no_seat() {
+fn a_member_with_the_packs_powers_at_the_same_place_names_and_takes_back_no_seat_of_another_member() {
     let mut vault = vault_with(Site::Shows);
     let seat = a_seat(&mut vault);
-    let agent = vault.let_in_agent("Pia", None);
-    let answer = vault.call_as(&agent.key, pack_linkedin::verbs::SEAT_SET, &SeatArgs { identity: identity(), seat }, home());
-    assert!(matches!(answer, CallAnswer::Refused { .. }), "{answer:?}");
+    let before = own_rows(&mut vault);
+    vault.reopen();
+    let member = vault.let_in("member", Some(home()));
+    let refusal = refused(vault.call_as(&member.key, pack_linkedin::verbs::SEAT_SET, &SeatArgs { identity: identity(), seat }, home()));
+    assert_eq!(refusal.word, pack_linkedin::words::NOT_THE_MEMBERS_ADDRESS, "{refusal:?}");
+    let unset: SeatUnset = vault.done_by(Some(member.key.clone()), pack_linkedin::verbs::SEAT_UNSET, &SeatUnsetArgs { identity: identity() }, home());
+    assert!(!unset.removed, "nothing of the member's own stood");
+    assert_eq!(own_rows(&mut vault), before, "the Owner's mapping stands as it was");
+    vault.reopen();
     let elsewhere = Place::whole_world(Id::of(Purpose::new("linkedin.test"), &[b"elsewhere"]));
     let turn: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, elsewhere);
     let bound: Bound = vault.owner(pack_channels::verbs::THREAD_BIND, &BindArgs { thread: None, to: Some(Binding { platform: pack_linkedin::PACK, outside: the_box::THREAD.to_string() }), contacts: vec![CONTACT.to_string()] }, elsewhere);
@@ -119,18 +141,30 @@ fn a_member_without_the_power_names_no_seat_and_a_send_elsewhere_finds_no_seat()
     assert_eq!(presses(&mut vault).len(), 0);
 }
 
+fn seat_rows(vault: &mut Vault) -> Vec<SeatRow> {
+    vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_linkedin::kinds::SEAT).map(|(_, row)| row.read_in_form::<SeatRow>().expect("a seat row reads")).collect()
+}
 
-/// What every pack owes, for the one row this pack keeps that no erase reaches: the member takes their seat back with
-/// the pack's own verb, and the row goes from the store; a send then finds no seat.
+/// HIGH body.rs:130 (A3): the member takes their seat back with the pack's own verb, and the row is UNBOUND at its
+/// key with its moment, not deleted: on a vault of two machines the other copy holds it unbound after the next
+/// exchange (a plain delete would not travel, and the other copy would keep the binding), and a send finds no seat.
 #[test]
-fn a_member_takes_back_the_seat_they_named_and_the_row_goes() {
+fn a_seat_taken_back_on_one_machine_is_unbound_on_the_other_after_an_exchange_and_a_send_finds_no_seat() {
     let mut vault = vault_with(Site::Shows);
     a_seat(&mut vault);
-    assert_eq!(own_rows(&mut vault).len(), 1, "the seat row stands");
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    let travelled = seat_rows(&mut second);
+    assert_eq!(travelled.iter().map(|row| row.unbound_at.is_none()).collect::<Vec<_>>(), vec![true], "the mapping travelled to the other copy");
+    second.reopen();
     vault.reopen();
-    let unset: pack_linkedin::forms::SeatUnset = vault.owner(pack_linkedin::verbs::SEAT_UNSET, &pack_linkedin::forms::SeatUnsetArgs { identity: identity() }, home());
+    let unset: SeatUnset = vault.owner(pack_linkedin::verbs::SEAT_UNSET, &SeatUnsetArgs { identity: identity() }, home());
     assert!(unset.removed);
-    assert!(own_rows(&mut vault).is_empty(), "no row of the pack is left");
+    vault.exchange_with(&mut second);
+    let on_the_other = seat_rows(&mut second);
+    assert_eq!(on_the_other.iter().map(|row| row.unbound_at.is_some()).collect::<Vec<_>>(), vec![true], "the other copy holds the row unbound");
+    let here = seat_rows(&mut vault);
+    assert_eq!(here.iter().map(|row| row.unbound_at.is_some()).collect::<Vec<_>>(), vec![true], "this copy too");
     vault.reopen();
     let frame = {
         let (turn, thread) = (a_turn(&mut vault, WORDS), a_thread(&mut vault, the_box::THREAD));

@@ -49,8 +49,10 @@ pub fn vault_with(site: Site) -> Vault {
     vault
 }
 
-/// The member's seat, opened in the box and named for the LinkedIn address, by the Owner (the member is him here).
+/// The member's seat, opened in the box and named for the LinkedIn address, by the Owner (the member is him here):
+/// the address is bound to him first, as his own delegated account.
 pub fn a_seat(vault: &mut Vault) -> Id {
+    let _: Id = vault.owner(BIND, &(), home());
     let seen: SeatSeen = vault.owner(the_box::OPEN, &None::<Name>, home());
     let set: SeatSet = vault.owner(pack_linkedin::verbs::SEAT_SET, &SeatArgs { identity: identity(), seat: seen.seat }, home());
     assert_eq!(set.seat, seen.seat);
@@ -83,17 +85,32 @@ pub fn deliveries(vault: &mut Vault) -> Vec<Delivery> {
     vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_channels::kinds::TABLE_DELIVERY).filter_map(|(_, row)| row.read_in_form::<Delivery>().ok()).collect()
 }
 
-/// A stand-in of `identity.select` (the pack `identity` has landed; its select needs a passport or a relationship
-/// that `channels.send` does not name yet): it answers [`identity`] on LinkedIn and none elsewhere.
+/// A stand-in of the pack `identity` (it has landed; its select needs a passport or a relationship that
+/// `channels.send` does not name yet, and its bind a provider): `identity.select` answers [`identity`] on LinkedIn
+/// and none elsewhere; the stand-in's `identity.bind` (no input) makes [`identity`] the CALLER's own delegated
+/// address; `identity.read.own` answers it, in the published forms, only to the person it was bound for.
 pub struct Selector(Declaration);
+
+/// The stand-in's bind, and the row that says whom the address speaks for.
+pub const BIND: Name = Name::new("identity.bind");
+const SPEAKS_FOR: Name = Name::new("identity.address");
 
 pub fn selector() -> (Declaration, Selector) {
     let mut d = Declaration::new(Name::new("identity"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     let mut select = VerbDecl::read(pack_channels::identity::SELECT, Name::new("identity.form.select_args"), Name::new("identity.form.selected"));
     select.place = PlaceFrom::Input;
-    d.verbs = vec![select];
+    let rows = Name::new("identity.rows");
+    d.kinds = vec![core_pack_api::rows::store::KindDecl::new(SPEAKS_FOR, SPEAKS_FOR, core_pack_api::rows::store::Shape::Table)];
+    d.effects = vec![core_pack_api::EffectDecl { name: rows.clone(), guarded: false }];
+    d.verbs = vec![
+        select,
+        VerbDecl::write(BIND, Name::new("identity.form.bind_args"), Name::new("identity.form.bound"), core_pack_api::decls::checkin::classes::REVERSIBLE_WORK, core_pack_api::Undo::Unstated, &[rows]),
+        VerbDecl::read(pack_linkedin::forms::identity::READ_OWN, Name::new("identity.form.read_args"), Name::new("identity.form.read_answer")),
+    ];
     d.words.error_words = vec![Name::new("identity.none_fits")];
+    // As the real pack's: a member reads their own addresses and selects.
+    d.words.role_presets = vec![core_pack_api::RolePreset { role: Name::new("member"), powers: vec![pack_linkedin::forms::identity::READ_OWN, pack_channels::identity::SELECT] }];
     (d.clone(), Selector(d))
 }
 
@@ -102,9 +119,34 @@ impl CompiledBody for Selector {
         self.0.pin()
     }
 
-    fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        use pack_linkedin::forms::{AddressSeen, AddressShape, Face, ReadAnswer, Standing, StateSeen};
         let none = || Refusal::new(Name::new("identity.none_fits"), "no address fits");
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| none())?;
+        let key = RowKey::by_id(SPEAKS_FOR, identity());
+        if name == &BIND {
+            let batch = core_pack_api::rows::store::Batch::new().put(core_pack_api::rows::store::Draft::of(key, SPEAKS_FOR, cx.place, &cx.for_whom.id));
+            return Ok(Answer { output: postcard::to_allocvec(&identity()).expect("plain data"), batch, ..Answer::default() });
+        }
+        if name == &pack_linkedin::forms::identity::READ_OWN {
+            let bound_for = view.get(&key).and_then(|row| row.read::<Id>());
+            let seen = AddressSeen {
+                identity: identity(),
+                platform: pack_linkedin::PACK,
+                address: the_box::MEMBER.1.to_string(),
+                shape: AddressShape::Delegated,
+                face: Face::OwnerAccount,
+                speaks_for: cx.for_whom.id,
+                facet: None,
+                provider: None,
+                state: StateSeen::Bound,
+                held_back_until: None,
+                standing: Standing::Good,
+                start_mode: None,
+            };
+            let own = if bound_for == Some(cx.for_whom.id) { vec![seen] } else { Vec::new() };
+            return Ok(Answer { output: postcard::to_allocvec(&ReadAnswer::Addresses(own)).expect("plain data"), ..Answer::default() });
+        }
         let args: SelectArgs = postcard::from_bytes(&frame.args).map_err(|_| none())?;
         if args.platform != pack_linkedin::PACK {
             return Err(none());

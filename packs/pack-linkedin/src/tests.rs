@@ -11,10 +11,10 @@ struct TheCore;
 
 impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
-        use crate::forms::browser;
+        use crate::forms::{browser, identity};
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => [browser::SEAT_READ, browser::OBSERVE, browser::ACT, browser::PRESS_SEND].contains(name),
+            NameTable::Power => [browser::SEAT_READ, browser::OBSERVE, browser::ACT, browser::STEP_LIST, browser::PRESS_PREPARE, browser::PRESS_SEND, identity::READ_OWN].contains(name),
             NameTable::Port => name == &port::PLATFORM,
             _ => false,
         }
@@ -100,6 +100,36 @@ fn ids_are_read_from_addresses_within_their_bounds() {
     assert_eq!(conversation::profile_member("https://www.linkedin.com/in/ada-example-1/?mini=true").as_deref(), Some("ada-example-1"));
 }
 
+/// The reading's MED conversation.rs:87: a marker counts only at the START of the path of a LinkedIn address (or of
+/// a path from its root): one in a query, a fragment, a deeper path or another host names no member and no thread.
+#[test]
+fn a_member_or_a_conversation_is_read_only_from_the_path_of_a_linkedin_address() {
+    assert_eq!(conversation::profile_member("/in/ada-example/").as_deref(), Some("ada-example"));
+    assert_eq!(conversation::thread_id_from_url("/messaging/thread/2-abc/").as_deref(), Some("2-abc"));
+    for elsewhere in [
+        "https://www.linkedin.com/feed/?next=/in/eve-example/",
+        "https://www.linkedin.com/feed/#/in/eve-example/",
+        "https://www.linkedin.com/company/x/in/eve-example/",
+        "https://linkedin.example.com/in/eve-example/",
+        "//linkedin.example.com/in/eve-example/",
+    ] {
+        assert_eq!(conversation::profile_member(elsewhere), None, "{elsewhere}");
+    }
+    assert_eq!(conversation::thread_id_from_url("https://www.linkedin.com/feed/?go=/messaging/thread/2-abc/"), None);
+    assert_eq!(conversation::thread_id_from_url("https://linkedin.example.com/messaging/thread/2-abc/"), None);
+}
+
+/// HIGH body.rs:154 (A1, its third part): the account the page shows signed in is read from the navigation's own
+/// profile link alone; none shown, or two different ones, is none (and a send is refused).
+#[test]
+fn the_account_signed_in_is_the_navigations_own_profile_link_and_none_when_it_is_not_shown_or_two() {
+    let link = |name: &str, member: &str| ObservedRow { role: "link".into(), name: name.into(), href: Some(format!("https://www.linkedin.com/in/{member}/")), ..ObservedRow::default() };
+    let at = |rows| page_at("https://www.linkedin.com/messaging/thread/2-abc/", rows);
+    assert_eq!(conversation::signed_in_member(&at(vec![link("Ada Example", "ada-example"), link("Me", "mo-member")])).as_deref(), Some("mo-member"));
+    assert_eq!(conversation::signed_in_member(&at(vec![link("Ada Example", "ada-example")])), None, "a profile link of another member is no account");
+    assert_eq!(conversation::signed_in_member(&at(vec![link("Me", "mo-member"), link("View profile", "eve-example")])), None, "two accounts: none");
+}
+
 /// A session that ended: another origin, the sign-in page, a checkpoint (a second factor), the wall.
 #[test]
 fn only_a_signed_in_page_of_linkedin_is_a_session() {
@@ -111,17 +141,29 @@ fn only_a_signed_in_page_of_linkedin_is_a_session() {
     assert!(!conversation::signed_in(&elsewhere));
 }
 
-/// FIX 8791 (verified_connect.rs): a missing or ambiguous state is never connectable; pending and connected press nothing.
+/// FIX 8791 (verified_connect.rs) and HIGH conversation.rs:193: the state of a request to connect is read ONLY from
+/// the TARGET's own control (it names the member of the profile's heading); a missing or ambiguous state is never
+/// connectable; a `1st`, a `Pending` or a `Connect` elsewhere on the page (a sidebar, another member's control)
+/// settles nothing, before the press or after it.
 #[test]
-fn a_request_to_connect_presses_only_on_a_connectable_profile() {
-    let profile = |names: &[&str]| page_at("https://www.linkedin.com/in/ada/", names.iter().map(|n| row("button", n)).collect());
-    assert_eq!(conversation::connection(&profile(&["Message", "Connect"])), Some(Connection::Connectable));
-    assert_eq!(conversation::connection(&profile(&["Pending"])), Some(Connection::Pending));
-    assert_eq!(conversation::connection(&profile(&["1st degree connection", "Message"])), Some(Connection::Connected));
-    assert_eq!(conversation::connection(&profile(&["Pending", "Connect"])), None, "two states: none");
+fn a_request_to_connect_reads_only_the_targets_own_control() {
+    let control = |name: &str| ObservedRow { role: "button".into(), name: name.into(), target: name.into(), press: Some(crate::forms::browser::PRESS_SEND), ..ObservedRow::default() };
+    let profile = |rows: Vec<ObservedRow>| page_at("https://www.linkedin.com/in/ada-example/", [vec![row("heading", "Ada Example")], rows].concat());
+    let invite = "Invite Ada Example to connect";
+    let pending = "Pending, click to withdraw invitation sent to Ada Example";
+    assert_eq!(conversation::connection(&profile(vec![control("Message"), control(invite)])), Some(Connection::Connectable(invite.into())));
+    assert_eq!(conversation::connection(&profile(vec![control(pending)])), Some(Connection::Pending));
+    assert_eq!(conversation::connection(&profile(vec![control(pending), control(invite)])), None, "two states: none");
+    for elsewhere in
+        [vec![row("text", "1st"), row("text", "1st degree connection")], vec![control("Pending")], vec![control("Connect")], vec![control("Invite Bo Sample to connect")], vec![control("Pending, click to withdraw invitation sent to Bo Sample")]]
+    {
+        assert_eq!(conversation::connection(&profile(elsewhere.clone())), None, "{elsewhere:?}");
+    }
+    let no_heading = page_at("https://www.linkedin.com/in/ada-example/", vec![control(pending)]);
+    assert_eq!(conversation::connection(&no_heading), None, "no target named: none");
     assert_eq!(proof::connect_before(None), ConnectBefore::CannotTell);
     assert_eq!(proof::connect_before(Some(Connection::Pending)), ConnectBefore::AlreadyStands(Connection::Pending));
-    assert!(proof::connect_proved(Some(Connection::Connected)) && !proof::connect_proved(Some(Connection::Connectable)) && !proof::connect_proved(None));
+    assert!(proof::connect_proved(Some(Connection::Pending)) && !proof::connect_proved(Some(Connection::Connectable(invite.into()))) && !proof::connect_proved(None));
 }
 
 fn message(id: &str, text: &str) -> PageMessage {
@@ -135,7 +177,7 @@ proptest! {
     #[test]
     fn a_send_is_proved_only_by_one_new_message_of_this_seat(words in "[a-z]{1,8}( [a-z]{1,8}){0,3}", other in "[a-z]{1,8}", old in 0usize..4) {
         let before_page: Vec<PageMessage> = (0..old).map(|n| message(&format!("m{n}"), &words)).collect();
-        let before = proof::ids_before(&before_page);
+        let before = proof::ids_before(&before_page, &[]);
         let fp = proof::fingerprint(&words);
         let mut after: Vec<(PageMessage, bool)> = before_page.iter().cloned().map(|m| (m, true)).collect();
         prop_assert_eq!(proof::judge_send(&after, &before, &fp), SendSeen::NotSeen);

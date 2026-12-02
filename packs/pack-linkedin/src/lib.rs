@@ -42,8 +42,11 @@ pub fn body() -> LinkedInBody {
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// Which seat of the box a LinkedIn address of the vault speaks through: a row of the pack's own table, keyed
-    /// by the identity's id, at the place of the call that set it. It holds two ids and no word.
+    /// Which seat of the box a LinkedIn address of a member speaks through: a row of the pack's own table, keyed by
+    /// the member's id then the identity's, at the place of the call that set it. It holds ids and no word. No read
+    /// but this pack's body is given its rows, and the body reads only the member's own (need G95 for the declared
+    /// rule `SubjectAndOwner` of a plain table). Taken back,
+    /// it stays at its key UNBOUND, with the moment (a put travels to the vault's other machines).
     pub const SEAT: Name = Name::new("linkedin.seat");
     /// The journal of one send, keyed by the send's key: written before the press leaves, read by the look-up.
     /// It names the turn as its source: the turn's readers read it, the turn's erase takes it.
@@ -55,9 +58,11 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// A member names the seat of the box their LinkedIn address is signed in at.
     pub const SEAT_SET: Name = Name::new("linkedin.seat.set");
-    /// A member takes back the seat they named for a LinkedIn address: the row goes (the core's delete refuses a
-    /// row of a pack's own table).
+    /// A member takes back the seat they named for a LinkedIn address: the row is UNBOUND at its key, with the moment.
     pub const SEAT_UNSET: Name = Name::new("linkedin.seat.unset");
+    /// The journal of one send, written by `encode` as an inner act of the pack's own, so that it is COMMITTED
+    /// before the press is asked. In no role preset.
+    pub const JOURNAL_PUT: Name = Name::new("linkedin.journal.put");
     /// The entries that fill `channels.platform`, one per operation; only the core calls them.
     pub const DESCRIBE: Name = Name::new("linkedin.describe");
     pub const ENCODE: Name = Name::new("linkedin.encode");
@@ -99,7 +104,16 @@ pub mod words {
     pub const UNREADABLE: Name = Name::new("linkedin.unreadable");
     /// A verb's name this body does not run.
     pub const NO_SUCH_ENTRY: Name = Name::new("linkedin.no_such_entry");
-    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY];
+    /// The identity a send or a pull names is not a live delegated LinkedIn address that speaks for the person the
+    /// act is for, or the request speaks from another address.
+    pub const NOT_THE_MEMBERS_ADDRESS: Name = Name::new("linkedin.not_the_members_address");
+    /// The page does not show the member's own account signed in.
+    pub const OTHER_ACCOUNT: Name = Name::new("linkedin.other_account");
+    /// The approved recipients of a send are not the people the live conversation shows (or none reached the fill).
+    pub const RECIPIENTS_NOT_MATCHED: Name = Name::new("linkedin.recipients_not_matched");
+    /// A message's words are blank or past the bound; a request to connect that carries words.
+    pub const TEXT_NOT_SENDABLE: Name = Name::new("linkedin.text_not_sendable");
+    pub const ERROR_WORDS: &[Name] = &[SESSION_ENDED, NO_SWEEPS, NO_SEAT, UNREADABLE, NO_SUCH_ENTRY, NOT_THE_MEMBERS_ADDRESS, OTHER_ACCOUNT, RECIPIENTS_NOT_MATCHED, TEXT_NOT_SENDABLE];
 }
 
 /// The purposes of the pack's fingerprints.
