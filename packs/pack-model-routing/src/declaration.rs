@@ -37,13 +37,8 @@ pub(crate) mod defaults {
     /// Old `PROVIDER_UNAVAILABLE_RETRY_SECS`.
     pub const UNAVAILABLE_RETRY_AFTER_SECS: i64 = 5;
     pub const SCHEMA_ATTEMPTS: i64 = 3;
-    pub const RETIRE_NOTICE_DAYS: [i64; 3] = [60, 30, 7];
     /// The season in force when none is pinned.
     pub const SEASON: &str = "latest";
-    /// `model.when_unpaid`: the work waits for whoever pays.
-    pub const WHEN_UNPAID_HOLD: &str = "hold";
-    // `model.when_unpaid` = `free_offers` lets a walk go on among the offers that are free or paid by a plan. No
-    // code reads the key while the paid path is closed: a walk passes every offer paid by use over.
     /// The purposes of the old engine (old `crates/oneiron-model/src/llm/call.rs`, `CallPurpose`), and the three the
     /// design names beside them. The old code had no table from a purpose to a role (each caller named its role):
     /// by default a purpose is bound to the role of its own name.
@@ -62,22 +57,18 @@ pub fn declaration() -> Declaration {
     // What a filler serves here is a fact of the machine its report ran on: another machine's report must not read
     // as "ready here".
     d.kinds.push(KindDecl::new(kinds::HERE, kinds::HERE, Shape::Table).stays_on_one_machine("what a filler serves on the machine its report ran on"));
-    // The turn of a place's fills is this machine's: a held fill waits on one machine.
-    d.kinds.push(KindDecl::new(kinds::FILL, kinds::FILL, Shape::Table).stays_on_one_machine("the turn of the fills held on the machine an attempt ran on"));
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }, EffectDecl { name: effects::WALK_BOUND, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![
-        JobDecl::new(verbs::RETIRE_NOTIFY, When::Setting(keys::RETIRE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(verbs::RETIRE_NOTIFY),
-        // On every machine: each asks the fillers it has what they serve there.
-        JobDecl::new(verbs::HERE_REPORT, When::Setting(keys::HERE_EVERY)).may_be_taken_again().under_power(verbs::HERE_REPORT),
-    ];
+    // On every machine: each asks the fillers it has what they serve there. (The job that tells owners that a model
+    // retires is not declared: a pack cannot leave a notice for a person yet, and a job that does nothing is no job.)
+    d.jobs = vec![JobDecl::new(verbs::HERE_REPORT, When::Setting(keys::HERE_EVERY)).may_be_taken_again().under_power(verbs::HERE_REPORT)];
     d.ports_offered = vec![slot_port()];
     d.words = Words { purposes: Vec::new(), receipt_words: vec![words::SERVED], error_words: error_words(), role_presets: role_presets() };
-    // The work no person starts: the two jobs. The attempt verbs are called by the walk's body, and
+    // The work no person starts: the one job. The attempt verbs are called by the walk's body, and
     // `model.generate` by the body of `model.choose`: acts inside the caller's own, so the pack holds their powers
     // beside the caller.
-    d.grant_asked = GrantAsked { powers: [verbs::RETIRE_NOTIFY, verbs::HERE_REPORT, verbs::GENERATE, verbs::BIND].into_iter().chain(verbs::ATTEMPTS).collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::HERE_REPORT, verbs::GENERATE, verbs::BIND].into_iter().chain(verbs::ATTEMPTS).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // The table of outside requests is empty: this pack makes no request outside the vault.
     d
@@ -92,12 +83,14 @@ fn slot_port() -> PortDecl {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, effects: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, effects);
-    let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::REQUEST_SENT])];
+    let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::WALK_BOUND])];
     // The binding of a walk is an act of its own, so that its answer is kept with the walk's act: it writes no row.
-    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::OFFERS_SHOWN, Undo::Unstated, &[effects::WALK_BOUND, effects::ROWS]));
-    // The kinds of call: bind, then walk with the two attempt verbs. Their one effect is the attempts' own.
+    all.push(write(verbs::BIND, form::OFFERS_ASKED, form::BOUND, Undo::Unstated, &[effects::WALK_BOUND]));
+    // The kinds of call: bind, then walk with the two attempt verbs. Their own effect is the walk they bind (the core
+    // takes no write that names no effect); a request is sent by an attempt, the leaf that hands it to a filler,
+    // and the attempt verbs alone declare `model.request_sent`. The same holds for `model.choose` above.
     for (name, _) in verbs::CALLS {
-        let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT]);
+        let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::WALK_BOUND]);
         call.answer_not_kept = name == verbs::GENERATE_UNKEPT;
         all.push(call);
     }
@@ -125,10 +118,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         all.push(write(remove, form::NAMED, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]));
     }
     all.push(write(verbs::COOLDOWN_CLEAR, form::NAMED, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
-    // The two jobs' verbs. No verb undoes a report, and the next report replaces its rows: the undo is not stated.
+    // The job's verb. No verb undoes a report, and the next report replaces its rows: the undo is not stated.
     // (Declared one-way, a pack's own job asks a person at every firing.)
     all.push(write(verbs::HERE_REPORT, form::NOTHING, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]).calling(port::SLOT, port::DESCRIBE));
-    all.push(write(verbs::RETIRE_NOTIFY, form::NOTHING, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]));
     all
 }
 
@@ -152,7 +144,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         same(keys::AGENT_MODELS, Value::List(Vec::new()), CompareRule::NotComparable).at(&[Person]),
         text(keys::SEASON, SEASON),
         KeyDecl::new(keys::PREFER_LOCAL, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[Vault, Project, Machine]),
-        text(keys::WHEN_UNPAID, WHEN_UNPAID_HOLD).at(&[Vault, Project]),
         int(keys::COOLDOWN_FIRST_SECS, COOLDOWN_FIRST_SECS),
         int(keys::COOLDOWN_GROWTH, COOLDOWN_GROWTH),
         int(keys::COOLDOWN_LONGEST_SECS, COOLDOWN_LONGEST_SECS),
@@ -163,15 +154,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::HEALTH_PROBE_HOLD_LONGEST_SECS, HEALTH_PROBE_HOLD_LONGEST_SECS).at(&[Vault, Machine]),
         int(keys::UNAVAILABLE_RETRY_AFTER_SECS, UNAVAILABLE_RETRY_AFTER_SECS),
         KeyDecl::new(keys::SCHEMA_ATTEMPTS, Value::Int(SCHEMA_ATTEMPTS), Value::Int(1), CompareRule::SmallerIsStricter).at(&[Vault, Project]),
-        same(keys::RETIRE_NOTICE_DAYS, Value::List(RETIRE_NOTICE_DAYS.iter().map(|days| Value::Int(*days)).collect()), CompareRule::NotComparable),
-        same(keys::RETIRE_EVERY, daily.clone(), CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::RETIRE_NOTIFY], waits_cleared: Vec::new() }),
         same(keys::HERE_EVERY, daily, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::HERE_REPORT], waits_cleared: Vec::new() }),
     ]
 }
 
 fn error_words() -> Vec<Name> {
     use words::*;
-    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT];
+    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT, OFFER_OUTSIDE_AGENT];
     all.extend(crate::forms::FailureClass::ALL.iter().map(|class| class.word()));
     all
 }

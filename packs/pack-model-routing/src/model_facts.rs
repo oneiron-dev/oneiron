@@ -8,10 +8,8 @@
 //! `model.provider`.
 
 use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, Role, Season, bounds};
-use core_pack_api::rows::scope::Moment;
 use std::collections::BTreeSet;
 
-use core_pack_api::decls::schedule::DAY_MS;
 
 /// Why a catalogue row is refused; the text names the field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +29,7 @@ pub fn check_provider(provider: &Provider) -> Result<(), FactFault> {
     if provider.host.is_some() && provider.locality == Locality::OnDevice {
         return Err(invalid("locality: on this machine is derived from a provider with no host, never typed in"));
     }
+    check_endpoint(provider.host.as_deref(), &provider.base_path)?;
     if provider.codecs.is_empty() {
         return Err(invalid("codecs: a provider serves at least one kind of call"));
     }
@@ -42,6 +41,71 @@ pub fn check_provider(provider: &Provider) -> Result<(), FactFault> {
         return Err(invalid("cache.long_warm_secs: shorter than warm_secs"));
     }
     Ok(())
+}
+
+/// The most bytes of a provider's host and base path together (old `MAX_BASE_URL_LEN`, which bound the two as one URL).
+const ENDPOINT_BYTES: usize = 2048;
+
+/// Where a provider is reached holds no key: user info, a query and a fragment are where a key rides in a URL, and
+/// a row of `model.provider` is read by every act of its place. PORT of old
+/// `crates/oneiron/src/dispatch_byoa/validate.rs`, `validate_endpoint`: no user info (even empty), no query, no
+/// fragment, no backslash, no white space, no control character, no empty port, at most 2,048 bytes. The host is a
+/// bare name or an address in brackets, then nothing or `:` and a port; the base path is empty or starts at a `/`
+/// (a path that started otherwise would be read as a part of the host once the two are joined). The refusal names
+/// the field and never a part of the value.
+fn check_endpoint(host: Option<&str>, base_path: &str) -> Result<(), FactFault> {
+    if host.map_or(0, str::len) + base_path.len() > ENDPOINT_BYTES {
+        return Err(FactFault::OverBound("host and base_path".into()));
+    }
+    if host.is_some_and(|host| !is_bare_host(host)) {
+        return Err(invalid("host: a bare host name with an optional port and nothing else (no scheme, user info, path, query or fragment)"));
+    }
+    let plain = |c: char| !c.is_control() && !c.is_whitespace() && !matches!(c, '?' | '#' | '\\');
+    if !(base_path.is_empty() || base_path.starts_with('/')) || !base_path.chars().all(plain) {
+        return Err(invalid("base_path: empty or from a `/`, with no query, fragment, backslash or white space"));
+    }
+    Ok(())
+}
+
+/// A name (`api.example.com`) or an address in brackets (`[::1]`), then nothing or `:` and a port of 0 to 65535.
+fn is_bare_host(host: &str) -> bool {
+    let (named, rest) = match host.strip_prefix('[') {
+        Some(inner) => match inner.split_once(']') {
+            // The inside of the brackets is an IPv6 address by its structure, not any text of an address's letters.
+            Some((address, rest)) if is_ipv6(address) => (address, rest),
+            _ => return false,
+        },
+        None => host.split_at(host.find(':').unwrap_or(host.len())),
+    };
+    let in_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':');
+    let port = |port: &str| port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok();
+    !named.is_empty() && named.chars().all(in_a_name) && (rest.is_empty() || rest.strip_prefix(':').is_some_and(port))
+}
+
+/// An IPv6 address as it is written (RFC 4291, 2.2): eight groups of one to four hex digits; one `::` at most, for a
+/// run of one or more zero groups; the last two groups may be written as an IPv4 address. No zone. Parsed here: a pack
+/// names no type of the network.
+fn is_ipv6(text: &str) -> bool {
+    let group = |part: &str| (1..=4).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let octet = |part: &str| (part.len() == 1 || !part.starts_with('0')) && part.bytes().all(|byte| byte.is_ascii_digit()) && part.parse::<u8>().is_ok();
+    // How many groups one side of the `::` holds; `None` when a part of it is no group. Only the address's end is an IPv4.
+    let groups = |side: &str, ends_the_address: bool| -> Option<usize> {
+        let parts: Vec<&str> = if side.is_empty() { Vec::new() } else { side.split(':').collect() };
+        let ipv4_at = parts.len().checked_sub(1).filter(|last| ends_the_address && parts[*last].contains('.'));
+        let mut count = 0;
+        for (at, part) in parts.iter().enumerate() {
+            count += match ipv4_at == Some(at) {
+                true if part.split('.').count() == 4 && part.split('.').all(octet) => 2,
+                false if group(part) => 1,
+                _ => return None,
+            };
+        }
+        Some(count)
+    };
+    match text.split_once("::") {
+        Some((head, tail)) => !tail.contains("::") && matches!((groups(head, false), groups(tail, true)), (Some(before), Some(after)) if before + after <= 7),
+        None => groups(text, true) == Some(8),
+    }
 }
 
 /// Checks a model row (old `put_model_registry_row`, `CatalogSeed::from_json`).
@@ -206,27 +270,6 @@ pub fn read_choice(reply: &str, models: &[ModelDescribed]) -> Option<Chosen> {
     Some(Chosen { model, effort })
 }
 
-/// The models whose retirement is told at `now`: for each the model's id and the notice day (of `notice_days`, days
-/// before it retires) that was reached and is the smallest reached. `told` holds the pairs already told.
-pub fn notices_due(models: &[Model], notice_days: &[u64], now: Moment, told: &[(String, u64)]) -> Vec<(String, u64)> {
-    let mut days = notice_days.to_vec();
-    days.sort_unstable();
-    days.dedup();
-    let told: BTreeSet<(&str, u64)> = told.iter().map(|(model, day)| (model.as_str(), *day)).collect();
-    let mut due = Vec::new();
-    for model in models {
-        let Some(retires) = model.retires_at else { continue };
-        let left_ms = retires.0.saturating_sub(now.0);
-        // The smallest notice day reached: the first, in rising order, whose span covers what is left.
-        let reached = days.partition_point(|day| day.saturating_mul(DAY_MS) < left_ms);
-        let Some(day) = days.get(reached) else { continue };
-        if !told.contains(&(model.id.as_str(), *day)) {
-            due.push((model.id.clone(), *day));
-        }
-    }
-    due
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +283,37 @@ mod tests {
 
     fn model(id: &str) -> Model {
         Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100, max_output_tokens: 10, prices: Prices::default(), descriptions: ["short".into(), "longer".into(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() }
+    }
+
+    // PORT of old `dispatch_byoa/validate.rs` (`validate_endpoint`) and its tests: every spelling that could carry
+    // a key, or turn the host into another one, is refused, and the refusal's text holds no part of the value.
+    #[test]
+    fn a_providers_host_is_a_bare_host_with_an_optional_port_and_its_base_path_holds_no_query_and_no_fragment_and_the_refusal_echoes_nothing() {
+        const MARKER: &str = "stand-in-token-0001";
+        let with = |host: Option<&str>, base_path: &str| Provider { host: host.map(str::to_string), base_path: base_path.to_string(), ..provider() };
+        for host in ["api.example.com", "api.example.com:8443", "localhost:11434", "127.0.0.1:8080", "[::1]", "[::1]:8080", "[2001:db8::1]:443", "[::ffff:192.0.2.1]", "[::]", "[1:2:3:4:5:6:7:8]", "[1:2:3:4:5:6:192.0.2.1]", "my_server.example.com"] {
+            assert_eq!(check_provider(&with(Some(host), "/v1")), Ok(()), "{host}");
+        }
+        // Brackets hold an IPv6 address by its structure (the old code parsed the URL's host
+        // structurally): text of an address's letters that is none is refused, with the same refusal.
+        for host in ["[cafe]", "[1.2.3.4]", "[:::]", "[::1::2]", "[1:2:3:4:5:6:7:8:9]", "[1:2:3:4::5:6:7:8]", "[1:2:3:4:5:6:7]", "[12345::1]", "[1.2.3.4::1]", "[::1.2.3]", "[::256.1.1.1]", "[.]", "[::g]", "[]", "[::1", "[::1]x", "[::1]:", "[::1]:99999", "[fe80::1%eth0]"] {
+            assert!(matches!(check_provider(&with(Some(host), "/v1")), Err(FactFault::Invalid(text)) if text.starts_with("host: a bare host name") && !text.contains(host)), "{host}");
+        }
+        for base_path in ["", "/", "/v1", "/api/v1beta"] {
+            assert_eq!(check_provider(&with(Some("api.example.com"), base_path)), Ok(()), "{base_path}");
+        }
+        let hosts = ["user:stand-in-token-0001@api.example.com", "stand-in-token-0001@api.example.com", "@api.example.com", "api.example.com?key=stand-in-token-0001", "api.example.com#stand-in-token-0001", "api.example.com/stand-in-token-0001", "https://api.example.com", "api.example.com:", "api.example.com:99999", "api.example.com:+80", "api.example.com:80:80", ":8080", "api.example.com\\stand-in-token-0001", "api.example.com stand-in-token-0001", "api.example.com\tx", "[::1]stand-in-token-0001", "[::1", "[]"];
+        for host in hosts {
+            let fault = check_provider(&with(Some(host), "/v1"));
+            assert_eq!(fault, Err(FactFault::Invalid("host: a bare host name with an optional port and nothing else (no scheme, user info, path, query or fragment)".into())), "{host}");
+        }
+        for base_path in ["/v1?key=stand-in-token-0001", "/v1#stand-in-token-0001", "@stand-in-token-0001.example.com/v1", ":stand-in-token-0001@other.example.com", "v1", "/v1 x", "/v1\\x", "/v1\nx"] {
+            let fault = check_provider(&with(Some("api.example.com"), base_path)).expect_err(base_path);
+            assert!(matches!(&fault, FactFault::Invalid(text) if text.starts_with("base_path:") && !text.contains(MARKER)), "{base_path}: {fault:?}");
+            // A model on this machine has no host; its base path keeps the same rule.
+            assert!(check_provider(&Provider { locality: Locality::ThirdParty, ..with(None, base_path) }).is_err(), "{base_path}");
+        }
+        assert_eq!(check_provider(&with(Some("api.example.com"), &format!("/{}", "a".repeat(ENDPOINT_BYTES)))), Err(FactFault::OverBound("host and base_path".into())));
     }
 
     #[test]
@@ -295,7 +369,7 @@ mod tests {
 
     #[test]
     fn an_offer_and_a_season_are_checked() {
-        let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
+        let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
         assert_eq!(check_offer(&offer), Ok(()));
         assert!(check_offer(&Offer { kinds: Vec::new(), ..offer.clone() }).is_err());
         assert!(check_offer(&Offer { wire_model: String::new(), ..offer }).is_err());
@@ -327,18 +401,5 @@ mod tests {
         assert_eq!(read_choice("fam/a", &models), None);
         assert_eq!(read_choice("{\"model\": \"fam/a\", \"effort\": \"extreme\"}", &models), None, "an effort the question does not name");
         assert_eq!(read_choice("{\"model\": \"fam/a\", \"effort\": 3}", &models), None, "an effort that is no text");
-    }
-
-    #[test]
-    fn a_retirement_is_told_at_the_smallest_notice_day_reached_once_each() {
-        let mut retiring = model("fam/m");
-        retiring.retires_at = Some(Moment(100 * DAY_MS));
-        let models = [retiring, model("fam/never")];
-        let days = [60, 7, 30];
-        assert_eq!(notices_due(&models, &days, Moment(10 * DAY_MS), &[]), [], "90 days left: no notice day reached");
-        assert_eq!(notices_due(&models, &days, Moment(40 * DAY_MS), &[]), [("fam/m".to_string(), 60)]);
-        assert_eq!(notices_due(&models, &days, Moment(75 * DAY_MS), &[]), [("fam/m".to_string(), 30)], "the smallest reached");
-        assert_eq!(notices_due(&models, &days, Moment(75 * DAY_MS), &[("fam/m".to_string(), 30)]), [], "told once");
-        assert_eq!(notices_due(&models, &days, Moment(200 * DAY_MS), &[]), [("fam/m".to_string(), 7)], "retired: the last notice");
     }
 }

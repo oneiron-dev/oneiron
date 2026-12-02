@@ -4,7 +4,6 @@
 use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
 use crate::{PACK, declaration, keys, port, schema_fit, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{Access, PortCall, Undo};
 use proptest::prelude::*;
@@ -32,8 +31,20 @@ fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_norma
 fn every_verb_the_declaration_names_has_an_entry_in_the_body_and_no_entry_is_undeclared() {
     let declared: BTreeSet<_> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
     use verbs::*;
-    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, RETIRE_NOTIFY, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
+    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
     assert_eq!(declared, entries);
+}
+
+// The declaration says what is true (the guide's part 3): a request is sent by the attempt verbs alone, the leaf that
+// hands it to a filler; the one job is the report; and no job or key stands that no code reads.
+#[test]
+fn only_the_attempt_verbs_declare_a_sent_request_and_the_one_job_is_the_report_and_no_key_stands_that_nothing_reads() {
+    let d = declaration();
+    let senders: BTreeSet<_> = d.verbs.iter().filter(|verb| verb.effects.contains(&crate::effects::REQUEST_SENT)).map(|verb| verb.name.clone()).collect();
+    assert_eq!(senders, verbs::ATTEMPTS.into_iter().collect());
+    assert_eq!(d.jobs.iter().map(|job| job.name.clone()).collect::<Vec<_>>(), vec![verbs::HERE_REPORT]);
+    let unread = ["model.when_unpaid", "model.retire.every", "model.retire.notice_days"];
+    assert!(d.keys.iter().all(|key| !unread.contains(&key.name.as_str())) && d.verbs.iter().all(|verb| verb.name.as_str() != "model.retire.notify"));
 }
 
 #[test]
@@ -79,8 +90,6 @@ fn the_default_of_each_key_is_the_number_the_old_code_held() {
     for (key, value) in expected {
         assert_eq!(int(&key), Some(value), "{key}");
     }
-    let days = d.keys.iter().find(|decl| decl.name == keys::RETIRE_NOTICE_DAYS).map(|decl| decl.default.clone());
-    assert_eq!(days, Some(Value::List(vec![Value::Int(60), Value::Int(30), Value::Int(7)])));
 }
 
 /// The rule of the old `models/walk.rs`, `ends_call`: only a failure of the request itself ends a call.
@@ -278,8 +287,8 @@ fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_thi
 fn the_rows_of_model_here_stay_on_the_machine_whose_report_wrote_them_and_every_other_kind_travels() {
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
-    assert_eq!(declared.kinds.len(), 7);
+    assert_eq!(staying, vec![crate::kinds::HERE], "a filler's report is one machine's");
+    assert_eq!(declared.kinds.len(), 6);
 }
 
 // The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a
@@ -299,4 +308,21 @@ fn a_raw_spelling_of_a_typed_control_needs_the_ability_the_typed_field_needs_and
     assert_eq!(raw_controls_admitted(&limits(false, false)), Vec::<String>::new());
     assert_eq!(raw_controls_admitted(&limits(true, false)).len(), RAW_TOOL_CONTROLS.len());
     assert_eq!(raw_controls_admitted(&limits(true, true)).len(), RAW_TOOL_CONTROLS.len() + RAW_JSON_CONTROLS.len());
+}
+
+// The copies other packs hold of `Unable` read this pack's answers by position: eleven variants, in this order, and
+// a new one only at the end. An offer's mark is left out of its bytes when it is not set.
+#[test]
+fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_marked_as_an_outside_agent_has_the_bytes_it_had_before_the_field() {
+    use crate::forms::{CallKind, CooldownWhy, FailureClass, Offer, PaidBy, Unable};
+    use core_pack_api::rows::scope::Moment;
+    let all = [Unable::NotInCatalogue, Unable::KindNotServed, Unable::Cooling { until: Moment(0), why: CooldownWhy::RateWindow }, Unable::NotReadyHere, Unable::OutsideCallersModels, Unable::Retired, Unable::Unpaid, Unable::Failed(FailureClass::RateLimited), Unable::PaidNotCarried, Unable::AnswerKept, Unable::OutsideAgent];
+    let positions: Vec<u8> = all.iter().map(|why| postcard::to_allocvec(why).expect("plain data")[0]).collect();
+    assert_eq!(positions, (0..11).collect::<Vec<u8>>());
+    let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let before = postcard::to_allocvec(&("o", "fam/m", "p", "m", vec![CallKind::Generate], PaidBy::Free)).expect("plain data");
+    assert_eq!(postcard::to_allocvec(&offer).expect("plain data"), before);
+    let marked = postcard::to_allocvec(&Offer { outside_agent: true, ..offer.clone() }).expect("plain data");
+    assert_eq!(marked, [before.as_slice(), &[1]].concat());
+    assert_eq!(postcard::from_bytes::<Offer>(&marked).expect("the marked form reads").outside_agent, true);
 }

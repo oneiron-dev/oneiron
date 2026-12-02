@@ -36,6 +36,8 @@ pub mod names {
     pub const OFFERS_ASKED: Name = Name::new("model.form.offers_asked");
     /// [`super::OffersShown`].
     pub const OFFERS_SHOWN: Name = Name::new("model.form.offers_shown");
+    /// [`super::Bound`].
+    pub const BOUND: Name = Name::new("model.form.bound");
     /// [`super::ChooseAsked`].
     pub const CHOOSE_ASKED: Name = Name::new("model.form.choose_asked");
     /// [`super::Chosen`].
@@ -557,8 +559,8 @@ pub struct CallAsked {
     pub schema: Option<String>,
     /// The caller's one deadline for the call.
     pub deadline: Option<Moment>,
-    /// Nobody waits on this work. When the payer's line does not hold the quote, `model.when_unpaid` says what
-    /// happens, for this work as for work somebody waits on; the refusal says which it was.
+    /// Nobody waits on this work. No rule reads it while the paid path is closed: what happens when the payer's line
+    /// does not hold the quote is a key's to say, and that key returns with the paid path.
     pub nobody_waits: bool,
     /// As [`SlotRequest::voice`].
     pub voice: Option<String>,
@@ -644,10 +646,17 @@ pub struct AttemptAsked {
     pub offer: String,
     pub kind: CallKind,
     pub call: CallAsked,
-    /// The caller does not wait for a filler whose entry is held for a person's yes: the attempt ends as a refused
-    /// route and the held fill ends refused with it, so a later yes sends nothing. A walk sets it: its caller is
-    /// answered at once. Not set: the attempt waits on the held entry, bound to the offer's row as it stands.
+    /// The caller does not wait for a filler whose entry is held for a person's yes: the attempt ends REFUSED as a
+    /// refused route, and the Gate ends the held fill and withdraws its ask with it. Not set (a walk's attempts
+    /// too): the attempt waits on the held entry, bound to the offer's row as it stands, and is handed its answer
+    /// after the yes.
     pub ends_when_held: bool,
+    /// This attempt is a rung of a WALK: it is never served by an offer that is marked as an outside agent at the
+    /// moment of the rung, whatever the walk's binding listed (`model.offer_outside_agent`). The hub's walk sets it
+    /// for every rung; a caller who sets it narrows its own attempt and gains nothing. Left out of the bytes when
+    /// not set: a caller's copy of the form from before the field writes an attempt of its own, which names its offer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rung_of_walk: bool,
 }
 
 /// The output of an attempt: the filler's answer, and what the walk needs to go on.
@@ -697,6 +706,9 @@ pub enum Unable {
     /// The call is off the record and this offer's filler has not said that its entry keeps no answer
     /// (`model.answer_kept`): it is not asked.
     AnswerKept,
+    /// Its row is marked as an outside agent ([`Offer::outside_agent`]): no walk hands a call to it. An attempt that
+    /// names it is served.
+    OutsideAgent,
 }
 
 /// An offer that can serve, in the order it would be tried.
@@ -716,6 +728,17 @@ pub struct OffersShown {
     pub role: String,
     pub able: Vec<OfferAble>,
     pub unable: Vec<PassedOver>,
+}
+
+/// The answer of `model.bind`: what `model.offers` shows, and the moment of the bind. The Gate keeps it with the act
+/// that bound, so a run again of that act is handed the SAME moment: a call's deadline is tested against it, and a
+/// binding from an earlier moment than the run's own says that the act ran before. Names and a moment: no word of
+/// content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bound {
+    /// The moment of the act that bound: the first run's.
+    pub at: Moment,
+    pub offers: OffersShown,
 }
 
 /// One model put to the choice, with its description.
