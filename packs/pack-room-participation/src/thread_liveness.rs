@@ -19,6 +19,8 @@ pub struct RoomTurnLinks<T, K> {
     pub at: u64,
     /// Held back from the reader (FIX 5658): it gives no activity; a held root still lists.
     pub held: bool,
+    /// It only records a change of a private thread's audience (FIX 6544): as a reply it gives no activity.
+    pub audience_change: bool,
     /// Its root was turned into a project: the thread is quiet in this room.
     pub converted: bool,
     /// The tasks stamped on it, bound to its thread's root.
@@ -157,6 +159,11 @@ pub fn task_threads<T: Ord + Clone, K: Ord + Clone>(
     Ok(bindings)
 }
 
+/// The freshness a reading uses: talk's Setting, narrowed by the caller's own wish, never widened by it.
+pub fn narrowed_freshness(setting: u64, asked: Option<u64>) -> u64 {
+    asked.map_or(setting, |asked| asked.min(setting))
+}
+
 /// Every thread of the room, active, waiting or quiet at `now`, with `fresh_for` seconds of freshness after the
 /// last message (talk's Setting; the caller's narrower wish may lower it, never raise it). In order: a thread whose
 /// tasks completed with no reply since, no open task and no wait is quiet; a thread turned into a project is quiet;
@@ -207,7 +214,10 @@ pub fn thread_liveness<T: Ord + Clone, K: Ord + Clone>(
         };
         threads.insert(turn.turn.clone(), fold);
     }
-    for turn in turns.iter().filter(|turn| !turn.held) {
+    for turn in turns
+        .iter()
+        .filter(|turn| !turn.held && !turn.audience_change)
+    {
         let Some(root) = root_of.get(&turn.turn).filter(|root| **root != turn.turn) else {
             continue;
         };
@@ -309,6 +319,7 @@ mod tests {
             reply_to,
             at,
             held: false,
+            audience_change: false,
             converted: false,
             tasks: Vec::new(),
         }
@@ -420,6 +431,7 @@ mod tests {
             reply_to: None,
             at: 0,
             held: false,
+            audience_change: false,
             converted: false,
             tasks: Vec::<u16>::new(),
         };
@@ -526,6 +538,32 @@ mod tests {
             thread_liveness(&held, &[], 61, 60).expect("one room's turns")[&2].state,
             ThreadState::Quiet
         );
+    }
+
+    #[test]
+    fn a_change_of_the_audience_is_no_reply_and_no_message() {
+        // FIX 6544.
+        let mut changed = room();
+        changed[3].audience_change = true;
+        let reading = thread_liveness(&changed, &[], 0, 60).expect("one room's turns");
+        assert_eq!(reading[&2].last_message_at, 120);
+        let done = ThreadTask {
+            completed_at: Some(125),
+            ..task(7, 2, false)
+        };
+        let reading = thread_liveness(&changed, &[done], 126, 60).expect("one room's turns");
+        assert_eq!(
+            reading[&2].state,
+            ThreadState::Quiet,
+            "the change at 130 relists nothing"
+        );
+    }
+
+    #[test]
+    fn a_callers_freshness_only_narrows_the_setting() {
+        assert_eq!(narrowed_freshness(600, None), 600);
+        assert_eq!(narrowed_freshness(600, Some(60)), 60);
+        assert_eq!(narrowed_freshness(600, Some(6_000)), 600);
     }
 
     #[test]
