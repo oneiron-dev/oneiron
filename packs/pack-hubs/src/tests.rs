@@ -36,11 +36,12 @@ fn the_forms_of_the_ports_keep_their_bytes() {
     back(ListRequest { hub, query: Some("words".into()) });
     back(Listing { entries: vec![ListedEntry { ref_string: "skills/a".into(), name: "a".into(), version: "1".into(), content_hash: None }] });
     let file = PackageFile { path: "SKILL.md".into(), content: b"text".to_vec() };
-    back(FetchedPackage { files: vec![file.clone()], revision: "r".into() });
+    let expected = Some(ExpectedPackage { name: "a".into(), description: "d".into(), version: None });
+    back(FetchedPackage { files: vec![file.clone()], revision: "r".into(), expected: expected.clone() });
     back(ScanRequest { kind: Name::new("skills.skill"), files: vec![file.clone()] });
     back(Signal { provider: "p".into(), scanned_at: 7, verdict: ScanVerdict::Clean, risk: ScanRisk::None, completeness: ScanCompleteness::Complete, governance: ScanGovernance::Recommended, advisory_ids: vec![] });
     let scan = StaticScan { verdict: ScanVerdict::Suspicious, risk: ScanRisk::High, governance: ScanGovernance::Discouraged };
-    back(Fetched { kind: Name::new("skills.skill"), bytes: b"text".to_vec(), files: vec![file], content_hash: "a".repeat(64), hub_ref: "first:skills/a".into(), trust: HubTrust::Verified, scan: Some(scan), advisory_ids: vec!["GHSA-x".into()] });
+    back(Fetched { kind: Name::new("skills.skill"), bytes: b"text".to_vec(), files: vec![file], content_hash: "a".repeat(64), hub_ref: "first:skills/a".into(), trust: HubTrust::Verified, scan: Some(scan), advisory_ids: vec!["GHSA-x".into()], expected });
     back(Taken { version: Id::of(crate::purposes::REF, &[b"v"]), state: Name::new("skills.candidate") });
 }
 
@@ -130,5 +131,174 @@ mod properties {
         for bad in [vec![file("../up")], vec![file("/abs")], vec![file("a"), file("A")], vec![file("a"), file("a/b")], Vec::new()] {
             assert_eq!(checked_package(bad, &WIDE).unwrap_err().word, words::PACKAGE_INVALID);
         }
+    }
+}
+
+/// The pack's own transport, the index over HTTP, against a stand-in of the core's calls: the Gate lets no request
+/// to a hub's own host leave yet (the core's need G19), so the flow is proved here, on the side of what it asks
+/// for and what it refuses. The cases are those of the old fetcher's tests: a native index, a discovery index, a
+/// pin, an origin, a digest, a status, a bound.
+mod index_over_http {
+    use crate::body::http_index::{fetch, list};
+    use crate::forms::*;
+    use crate::skill_archive::PackageBounds;
+    use crate::words;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+    use core_pack_api::{BoundEnvelope, CoreCalls, FarAnswer, InnerCall, PortAnswer, PortCall, RequestFrame};
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    const HOST: &str = "hub.example.org";
+    const SKILL: &[u8] = b"# a skill\n";
+
+    /// A hub on one host: what it serves by path, and every request it was asked.
+    #[derive(Default)]
+    struct Hub {
+        serves: BTreeMap<String, (u16, Vec<u8>)>,
+        asked: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl Hub {
+        fn serving(paths: &[(&str, u16, &[u8])]) -> Hub {
+            Hub { serves: paths.iter().map(|(path, status, body)| (path.to_string(), (*status, body.to_vec()))).collect(), ..Hub::default() }
+        }
+
+        fn asked(&self) -> Vec<(String, String, String)> {
+            self.asked.lock().expect("asked").clone()
+        }
+    }
+
+    impl CoreCalls for Hub {
+        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
+            InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("the transport calls no verb: {verb}")))
+        }
+
+        fn call_port(&self, call: &PortCall, request: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            assert_eq!(call, &PortCall::new(crate::ports::TRANSPORT, crate::ports::TRANSPORT_GET));
+            let frame = RequestFrame::read(request).expect("a request frame");
+            assert!(frame.login.is_none() && frame.query.is_empty() && frame.headers.is_empty(), "a plain GET with no login: {frame:?}");
+            self.asked.lock().expect("asked").push((frame.method.clone(), frame.host.clone(), frame.path.clone()));
+            let (status, body) = self.serves.get(&frame.path).cloned().unwrap_or((404, b"not found".to_vec()));
+            PortAnswer::Answered(FarAnswer { status, body, headers: Vec::new() }.encode())
+        }
+
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, "the transport stages nothing"))
+        }
+
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(words::NO_SUCH_ENTRY, "the transport reads no kept bytes"))
+        }
+
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!("the transport asks Memory nothing")
+        }
+
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+    }
+
+    const BOUNDS: PackageBounds = PackageBounds { max_bytes: 4096, file_max_bytes: 2048, expanded_max_bytes: 8192, max_files: 16 };
+
+    fn hub_row() -> HubSeen {
+        HubSeen { hub: Id::of(crate::purposes::REF, &[b"hub"]), name: "a hub".into(), kind: HubKind::HttpIndex, endpoint: format!("https://{HOST}/shelf/index.json"), trust: HubTrust::Community, filler: None }
+    }
+
+    fn following(ref_string: &str, pin: HubPin) -> RefRow {
+        RefRow { ref_string: ref_string.into(), pin, policy: HubSyncPolicy::ContentHashFrozen, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills"), latest_seen: None, latest_taken: None }
+    }
+
+    fn hash() -> String {
+        crate::package_tree::tree_hash([("SKILL.md", SKILL)]).unwrap()
+    }
+
+    fn native(content_hash: &str, url: &str) -> Vec<u8> {
+        format!(r#"{{"schema":1,"packages":[{{"name":"heron","description":"counts herons","version":"1.2.0","content_hash":"{content_hash}","ref_string":"skills/heron","files":[{{"path":"SKILL.md","url":"{url}"}}]}}]}}"#).into_bytes()
+    }
+
+    fn word(refused: Result<FetchedPackage, Refusal>) -> (Name, String) {
+        let refusal = refused.expect_err("refused");
+        (refusal.word, refusal.why)
+    }
+
+    #[test]
+    fn a_native_entry_is_fetched_file_by_file_from_the_hubs_own_host_with_what_the_index_says_of_it() {
+        let index = native(&hash(), "heron/SKILL.md");
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index), ("/shelf/heron/SKILL.md", 200, SKILL)]);
+        let fetched = fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, 4096).unwrap();
+        assert_eq!(fetched.files, vec![PackageFile { path: "SKILL.md".into(), content: SKILL.to_vec() }]);
+        assert_eq!(fetched.revision, hash());
+        assert_eq!(fetched.expected, Some(ExpectedPackage { name: "heron".into(), description: "counts herons".into(), version: Some("1.2.0".into()) }));
+        let get = |path: &str| ("GET".to_string(), HOST.to_string(), path.to_string());
+        assert_eq!(hub.asked(), vec![get("/shelf/index.json"), get("/shelf/heron/SKILL.md")], "every request names the host of the hub's row");
+    }
+
+    #[test]
+    fn an_index_whose_hash_is_not_the_pin_is_refused_before_any_file_is_asked_for() {
+        let index = native(&"b".repeat(64), "heron/SKILL.md");
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index), ("/shelf/heron/SKILL.md", 200, SKILL)]);
+        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, 4096)), (words::HUB_ANSWER_UNREADABLE, "index pin drift".into()));
+        assert_eq!(hub.asked().len(), 1, "the index alone was read");
+    }
+
+    #[test]
+    fn a_pin_that_is_no_content_hash_and_a_ref_the_index_does_not_list_are_refused() {
+        let index = native(&hash(), "heron/SKILL.md");
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
+        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::Tag("v1".into())), &BOUNDS, 4096)), (words::ROW_INVALID, "HTTP index requires a content hash pin".into()));
+        assert!(hub.asked().is_empty(), "a pin this transport cannot follow asks the hub nothing");
+        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/otter", HubPin::ContentHash(hash())), &BOUNDS, 4096)).1, "package not in index");
+    }
+
+    #[test]
+    fn a_file_at_another_origin_is_refused_and_that_host_is_never_asked() {
+        let index = native(&hash(), "https://elsewhere.example.org/heron/SKILL.md");
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
+        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, 4096)).1, "cross-origin package URL refused");
+        assert!(hub.asked().iter().all(|(_, host, _)| host == HOST));
+    }
+
+    #[test]
+    fn a_redirect_a_missing_file_and_an_answer_past_its_bound_are_refused() {
+        let index = native(&hash(), "heron/SKILL.md");
+        for (status, body, bounds, why) in [
+            (302u16, SKILL.to_vec(), BOUNDS, "HTTP hub status or length refused"),
+            (404, SKILL.to_vec(), BOUNDS, "HTTP hub status or length refused"),
+            (200, vec![b'x'; 2049], BOUNDS, "HTTP hub body exceeds bound"),
+            (200, SKILL.to_vec(), PackageBounds { max_bytes: SKILL.len() - 1, ..BOUNDS }, "HTTP hub body exceeds bound"),
+        ] {
+            let hub = Hub::serving(&[("/shelf/index.json", 200, &index), ("/shelf/heron/SKILL.md", status, &body)]);
+            assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &bounds, 4096)), (words::HUB_ANSWER_UNREADABLE, why.into()));
+        }
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
+        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, index.len() - 1)).1, "HTTP hub body exceeds bound", "the index's own bound");
+    }
+
+    #[test]
+    fn a_discovery_artifact_is_kept_only_when_it_is_the_one_its_digest_names() {
+        let digest: String = Sha256::digest(SKILL).iter().map(|byte| format!("{byte:02x}")).collect();
+        let index = |digest: &str| format!(r#"{{"skills":[{{"name":"heron","description":"counts herons","type":"skill-md","url":"heron/SKILL.md","digest":"sha256:{digest}"}}]}}"#).into_bytes();
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index(&digest)), ("/shelf/heron/SKILL.md", 200, SKILL)]);
+        let fetched = fetch(&hub, &hub_row(), &following("heron", HubPin::ContentHash(hash())), &BOUNDS, 4096).unwrap();
+        assert_eq!((fetched.files.len(), fetched.files[0].path.as_str()), (1, "SKILL.md"));
+        assert_eq!(fetched.expected, Some(ExpectedPackage { name: "heron".into(), description: "counts herons".into(), version: None }));
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index(&"0".repeat(64))), ("/shelf/heron/SKILL.md", 200, SKILL)]);
+        assert_eq!(word(fetch(&hub, &hub_row(), &following("heron", HubPin::ContentHash(hash())), &BOUNDS, 4096)).1, "well-known skill digest drift");
+    }
+
+    #[test]
+    fn a_listing_names_each_entry_and_the_words_of_a_search_sift_it_here_and_leave_in_no_request() {
+        let index = native(&hash(), "heron/SKILL.md");
+        let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
+        let all = list(&hub, &hub_row(), None, 4096).unwrap();
+        assert_eq!(all.entries, vec![ListedEntry { ref_string: "skills/heron".into(), name: "heron".into(), version: "1.2.0".into(), content_hash: Some(hash()) }]);
+        assert_eq!(list(&hub, &hub_row(), Some("HER"), 4096).unwrap().entries.len(), 1);
+        assert!(list(&hub, &hub_row(), Some("otter"), 4096).unwrap().entries.is_empty());
+        assert!(hub.asked().iter().all(|(_, _, path)| path == "/shelf/index.json"), "the words stay in the vault: {:?}", hub.asked());
     }
 }

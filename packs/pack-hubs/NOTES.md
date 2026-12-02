@@ -1,8 +1,8 @@
 # pack-hubs: notes of the first build
 
-`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.52 s. `cargo test -p pack-hubs`: 2.9 to 3.8 s (50 unit
-tests, 18 doors through the base host). Lines of Rust: 4,818, of which code 3,270 and tests 1,548. Measured on the
-builders' machine with `tools/crate_seconds.sh pack-hubs`, six times, while other builds ran. Files opened outside
+`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.52 s. `cargo test -p pack-hubs`: 2.9 to 3.8 s (57 unit
+tests, 18 doors through the base host). Lines of Rust: 5,009, of which code 3,291 and tests 1,718. Measured on the
+builders' machine with `tools/crate_seconds.sh pack-hubs`, nine times, while other builds ran. Files opened outside
 the crate: about 90 (the rules, the guide, the brief, three names pages, fifteen pages of the core's news, the
 contract and its rows, the test set-up and five of its example packs, files of seven landed packs, ten files of
 the old repository).
@@ -11,7 +11,7 @@ the old repository).
 
 | # | Sentence | Result | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | a hub over HTTP, a ref with a pin; `hubs.fetch` through the broker keeps one package and one origin row; the request's host is the endpoint of the hub's row | NOT PASSED for the pack's own index over HTTP: G19 | Built and refused by the Gate today: `a_hub_over_http_with_no_filler_is_refused_by_the_gate_for_its_undeclared_host_and_nothing_leaves` (`gate.read_outside_not_a_read`). The same sentence PASSES through a filled transport: `a_fetch_of_a_pinned_ref_keeps_one_package_and_one_origin_row_and_asks_the_host_of_the_hubs_row` |
+| 1 | a hub over HTTP, a ref with a pin; `hubs.fetch` through the broker keeps one package and one origin row; the request's host is the endpoint of the hub's row | NOT PASSED for the pack's own index over HTTP: G19 | Built, and refused by the Gate today: `a_hub_over_http_with_no_filler_is_refused_by_the_gate_for_its_undeclared_host_and_nothing_leaves` (`gate.read_outside_not_a_read`). Its flow is proved against a stand-in of the core's calls (seven unit tests, `tests::index_over_http`): every request names the host of the hub's row. The same sentence PASSES through a filled transport: `a_fetch_of_a_pinned_ref_keeps_one_package_and_one_origin_row_and_asks_the_host_of_the_hubs_row` |
 | 2 | bytes whose hash is not the pin are dropped with `hubs.pin_mismatch` before anything reads them; no package row | PASSED (through a filled transport) | `bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_row_is_written` |
 | 3 | `hubs.take` of a clean text skill hands it to the filler of `hubs.taker` as the caller; in use in `skills` after the fit step; its origin names hub and ref; nothing the hub says changes that state | NOT PASSED for a skill: waits for the pack `skills` (it declares no entry for `hubs.taker` yet) | PASSED for an agent definition against the REAL `agent-definitions` pack: `a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_and_ref` (a verified hub's definition lands off, by the taker's rule) |
 | 4 | the same bytes through a second hub: no second package, one more origin row | PASSED | `the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_more_origin_row` |
@@ -34,18 +34,18 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 
 | Piece | Mark | Old lines | New code | State |
 | --- | --- | --- | --- | --- |
-| the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 403 (`hub_index.rs`, `body/http_index.rs`) | DONE as code; sentence 1 waits for G19 |
+| the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 409 (`hub_index.rs`, `body/http_index.rs`) | DONE as code; sentence 1 waits for G19 |
 | pins and the policy of each ref (`ref_sync.rs`) | PORT | 317 | 177 (`ref_policy.rs`) and `ref_set` | DONE; a mirror of the hub has no ref row and is not fetched yet |
-| origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 183 (`body/package.rs`) | DONE: the keys carry the rule (a package by its hash; an origin by hash, hub and ref); custody is the core's large bytes |
+| origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 189 (`body/package.rs`) | DONE: the keys carry the rule (a package by its hash; an origin by hash, hub and ref); custody is the core's large bytes |
 | signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 626 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
 | the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 368 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
 | the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 251 (`update_proposal.rs`, `body/update.rs`) | PART: the job proposes and takes nothing by itself |
 | the first hub and the restore of defaults (`default_hub.rs`, `archive.rs`, the store's seed) | PORT | 879 | 60 (`first_hub.rs`, pure rules) | NOT STARTED (sentence 8) |
-| the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 712 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
+| the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 721 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
 | the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 490 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
 | its sentences in a real vault | REWRITE | 0 | 815 lines of tests under `tests/hubs/` | 18 doors |
-| Sum | | 8,269 | 3,270 | |
+| Sum | | 8,269 | 3,291 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
 - `skill_scan.rs`, the credential check of the static pass: the detector is the core's own write-time scan and no
@@ -53,9 +53,12 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   no detector and says so in its signal: completeness `Partial`, never `Complete`.
 - `skill_scan.rs`, the declared surface (`env` is medium, another surface low): reading a skill's record is its
   taker's; the pass is handed an empty surface.
-- `http_fetch.rs`, "package identity or index metadata drift" (`hub_index::check_identity` is ported and NOT called):
-  it compares the index with the skill's record, which only the taker reads. And `discover` of a discovery index
-  fetched every listed skill to learn its version and hash: `hubs.discover` lists such an index by name alone.
+- `http_fetch.rs`, "package identity or index metadata drift": the rule compares the index with the package's own
+  record, which only the taker reads. It is HANDED ON, not dropped: what the index says (`ExpectedPackage`: name,
+  description, the version when named) is kept with the package and handed to the taker as `Fetched::expected`;
+  the rule itself is `hub_index::check_identity`, which no taker calls yet (`agent-definitions` reads no record
+  with a name of its own to compare; `skills` has no entry yet). And `discover` of a discovery index fetched
+  every listed skill to learn its version and hash: `hubs.discover` lists such an index by name alone.
 - `doors/sync_query.rs`, "same or narrower goes by the ref's policy": see "Not done", the taker's needs.
 - `doors/update_settlement.rs`, the package fetched again at the answer must be the one proposed
   (`check_refetched_package` is ported and NOT called): the proposal's package is kept by its hash at the look, and
@@ -131,13 +134,13 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
 Three ports, each with its operations and forms, in `src/forms.rs` (postcard, fields in order) and by name in
 `src/lib.rs`:
 - `hubs.taker` / `hubs.taker.take` (Inside): `Fetched { kind, bytes, files, content_hash, hub_ref, trust, scan,
-  advisory_ids }` -> `Taken { version, state }`. The followed ref's row names the taker's pack. Called as the
+  advisory_ids, expected }` -> `Taken { version, state }`. The followed ref's row names the taker's pack. Called as the
   caller of `hubs.take`, at the place of that call, bound to the package's row.
 - `hubs.scanner` / `hubs.scanner.scan` (Inside; first filler: this pack, entry `hubs.static_scan`):
   `ScanRequest { kind, files }` -> `Signal { provider, scanned_at, verdict, risk, completeness, governance,
   advisory_ids }`. It names no hub and no hash: a save by hand is scanned the same way.
 - `hubs.transport` / `hubs.transport.fetch` and `.list` (Inside; a hub's row names the filler):
-  `FetchRequest { hub, ref_string, pin }` -> `FetchedPackage { files, revision }`; `ListRequest { hub, query }` ->
+  `FetchRequest { hub, ref_string, pin }` -> `FetchedPackage { files, revision, expected }`; `ListRequest { hub, query }` ->
   `Listing { entries }`.
 - Read verbs for other packs: `hubs.origin` (`PackageArgs` -> `Vec<OriginRow>`), `hubs.signals`, `hubs.list`,
   `hubs.updates`. A caller of `hubs.take` or `hubs.scan` that may be held names the package's row in its frame:

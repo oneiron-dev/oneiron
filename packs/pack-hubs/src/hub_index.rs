@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::package_tree::check_tree_paths;
@@ -75,8 +75,9 @@ pub enum HubListing {
     WellKnown(WellKnownIndex),
 }
 
-/// What the index says a package is; a discovery index names no version.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the index says a package is; a discovery index names no version. A form of the ports (postcard, in this
+/// order): the taker, who reads the package's own record, compares the two ([`check_identity`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpectedPackage {
     pub name: String,
     pub description: String,

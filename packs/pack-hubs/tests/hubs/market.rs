@@ -69,7 +69,7 @@ impl CompiledBody for Market {
         }
         let listed: serde_json::Value = serde_json::from_slice(&far.body).expect("the marketplace's JSON");
         let files = listed["files"].as_array().expect("files").iter().map(|file| PackageFile { path: file["path"].as_str().expect("path").into(), content: unhex(file["hex"].as_str().expect("hex")) }).collect();
-        let fetched = FetchedPackage { files, revision: listed["revision"].as_str().expect("revision").into() };
+        let fetched = FetchedPackage { files, revision: listed["revision"].as_str().expect("revision").into(), expected: None };
         Ok(Answer { output: postcard::to_allocvec(&fetched).expect("plain data"), ..Answer::default() })
     }
 

@@ -8,14 +8,12 @@
 //! Owner adds later (the core's need G19), so today the Gate refuses the first request (`gate.request_not_declared`)
 //! and nothing leaves; a hub whose row names a pack that fills `hubs.transport` is fetched through that pack.
 
-use super::bound;
-use crate::declaration::defaults;
 use crate::forms::{FetchedPackage, HubSeen, ListedEntry, Listing, PackageFile, RefRow};
 use crate::hub_index::{FetchBudget, FilesToFetch, HubListing, WellKnownFetch, check_digest, checked_hub_url, content_hash_pin, native_files_to_fetch, read_bounded_answer, read_hub_index, well_known_to_fetch};
 use crate::skill_archive::{PackageBounds, read_skill_archive};
-use crate::{keys, ports, words};
+use crate::{ports, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::{ActContext, CoreCalls, FarAnswer, PortCall, RequestFrame};
+use core_pack_api::{CoreCalls, FarAnswer, PortCall, RequestFrame};
 
 fn hub_said(why: &'static str) -> Refusal {
     Refusal::new(words::HUB_ANSWER_UNREADABLE, why)
@@ -31,9 +29,9 @@ fn get(core: &dyn CoreCalls, url: &url::Url, limit: usize) -> Result<Vec<u8>, Re
     read_bounded_answer(far.status, &far.body, limit).map(<[u8]>::to_vec).map_err(hub_said)
 }
 
-fn listing(cx: &ActContext, core: &dyn CoreCalls, endpoint: &url::Url) -> Result<HubListing, Refusal> {
-    let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, defaults::INDEX_MAX_BYTES);
-    read_hub_index(&get(core, endpoint, max_bytes)?, max_bytes).map_err(hub_said)
+/// The hub's index, read under `index_max_bytes` (`hubs.index.max_bytes`).
+fn listing(core: &dyn CoreCalls, endpoint: &url::Url, index_max_bytes: usize) -> Result<HubListing, Refusal> {
+    read_hub_index(&get(core, endpoint, index_max_bytes)?, index_max_bytes).map_err(hub_said)
 }
 
 /// The listed files, each read under the smaller of the file bound and what is left of the package bound.
@@ -48,37 +46,44 @@ fn files(core: &dyn CoreCalls, to_fetch: FilesToFetch, bounds: &PackageBounds) -
     Ok(files)
 }
 
-/// One followed ref of a hub over HTTP: the package's files as the hub serves them. The caller checks the tree,
-/// the bounds and the pin against the bytes; here the index must already name the pinned hash (a native index)
-/// and an artifact must be the one its digest names (a discovery index).
-pub(super) fn fetch(cx: &ActContext, core: &dyn CoreCalls, hub: &HubSeen, followed: &RefRow, bounds: &PackageBounds) -> Result<FetchedPackage, Refusal> {
+/// One followed ref of a hub over HTTP: the package's files as the hub serves them, and what its index says the
+/// package is. The caller checks the tree, the bounds and the pin against the bytes; here the index must already
+/// name the pinned hash (a native index) and an artifact must be the one its digest names (a discovery index).
+pub(crate) fn fetch(core: &dyn CoreCalls, hub: &HubSeen, followed: &RefRow, bounds: &PackageBounds, index_max_bytes: usize) -> Result<FetchedPackage, Refusal> {
     let endpoint = checked_hub_url(&hub.endpoint).map_err(hub_said)?;
     let pinned = content_hash_pin(&followed.pin).map_err(|why| Refusal::new(words::ROW_INVALID, why))?;
-    let files = match listing(cx, core, &endpoint)? {
-        HubListing::Native(index) => files(core, native_files_to_fetch(&index, &endpoint, &followed.ref_string, pinned).map_err(hub_said)?.1, bounds)?,
-        HubListing::WellKnown(index) => match well_known_to_fetch(&index, &endpoint, &followed.ref_string).map_err(hub_said)?.1 {
-            WellKnownFetch::SkillMd { url, digest } => {
-                let content = get(core, &url, bounds.file_max_bytes)?;
-                check_digest(digest.as_deref(), &content).map_err(hub_said)?;
-                vec![PackageFile { path: "SKILL.md".into(), content }]
-            }
-            WellKnownFetch::Archive { url, digest } => {
-                let archive = get(core, &url, bounds.max_bytes)?;
-                check_digest(digest.as_deref(), &archive).map_err(hub_said)?;
-                read_skill_archive(&archive, bounds).map_err(|why| Refusal::new(words::PACKAGE_INVALID, why))?
-            }
-            WellKnownFetch::Files(to_fetch) => files(core, to_fetch, bounds)?,
-        },
+    let (expected, files) = match listing(core, &endpoint, index_max_bytes)? {
+        HubListing::Native(index) => {
+            let (expected, to_fetch) = native_files_to_fetch(&index, &endpoint, &followed.ref_string, pinned).map_err(hub_said)?;
+            (expected, files(core, to_fetch, bounds)?)
+        }
+        HubListing::WellKnown(index) => {
+            let (expected, fetch) = well_known_to_fetch(&index, &endpoint, &followed.ref_string).map_err(hub_said)?;
+            let files = match fetch {
+                WellKnownFetch::SkillMd { url, digest } => {
+                    let content = get(core, &url, bounds.file_max_bytes)?;
+                    check_digest(digest.as_deref(), &content).map_err(hub_said)?;
+                    vec![PackageFile { path: "SKILL.md".into(), content }]
+                }
+                WellKnownFetch::Archive { url, digest } => {
+                    let archive = get(core, &url, bounds.max_bytes)?;
+                    check_digest(digest.as_deref(), &archive).map_err(hub_said)?;
+                    read_skill_archive(&archive, bounds).map_err(|why| Refusal::new(words::PACKAGE_INVALID, why))?
+                }
+                WellKnownFetch::Files(to_fetch) => files(core, to_fetch, bounds)?,
+            };
+            (expected, files)
+        }
     };
-    Ok(FetchedPackage { files, revision: pinned.to_owned() })
+    Ok(FetchedPackage { files, revision: pinned.to_owned(), expected: Some(expected) })
 }
 
 /// What a hub over HTTP lists. A native index names each entry's version and hash; a discovery index names
 /// neither, and its entries are listed by name alone (the old fetcher read every listed skill to learn them:
 /// reading a skill's record is its taker's). `query` keeps the entries whose name holds the words.
-pub(super) fn list(cx: &ActContext, core: &dyn CoreCalls, hub: &HubSeen, query: Option<&str>) -> Result<Listing, Refusal> {
+pub(crate) fn list(core: &dyn CoreCalls, hub: &HubSeen, query: Option<&str>, index_max_bytes: usize) -> Result<Listing, Refusal> {
     let endpoint = checked_hub_url(&hub.endpoint).map_err(hub_said)?;
-    let mut entries: Vec<ListedEntry> = match listing(cx, core, &endpoint)? {
+    let mut entries: Vec<ListedEntry> = match listing(core, &endpoint, index_max_bytes)? {
         HubListing::Native(index) => index.packages.into_iter().map(|e| ListedEntry { ref_string: e.ref_string, name: e.name, version: e.version, content_hash: Some(e.content_hash) }).collect(),
         HubListing::WellKnown(index) => index.skills.into_iter().map(|e| ListedEntry { ref_string: e.name.clone(), name: e.name, version: String::new(), content_hash: None }).collect(),
     };

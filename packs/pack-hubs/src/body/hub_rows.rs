@@ -132,7 +132,7 @@ impl HubsBody {
                 let max_bytes = bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES);
                 exactly(&answer).filter(|_| answer.len() <= max_bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, format!("the transport's listing does not read, or is larger than {} allows ({max_bytes} bytes)", keys::INDEX_MAX_BYTES)))?
             }
-            (None, HubKind::HttpIndex) => http_index::list(cx, core, &hub, args.query.as_deref())?,
+            (None, HubKind::HttpIndex) => http_index::list(core, &hub, args.query.as_deref(), bound(cx, &keys::INDEX_MAX_BYTES, crate::declaration::defaults::INDEX_MAX_BYTES))?,
             (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),
         };
         Ok(Answer { output: encode(&listing), ..Answer::default() })

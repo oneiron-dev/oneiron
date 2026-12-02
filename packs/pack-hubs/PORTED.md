@@ -65,7 +65,7 @@ a refusal is `Err(&'static str)` with the old file's words. No clock, random num
 - `adapter.rs`: the trait is the port `hubs.transport` (operations `fetch` and `list`, filled by the pack a hub's row
   names); the pack's own index over HTTP is `body/http_index.rs`, on the functions of `hub_index`.
 - `http_fetch.rs`: `fetch_tree` and `well_known_files` are `body/http_index.rs`; `discover` lists a discovery index by
-  name alone; `check_identity` is not called (NOTES.md says why).
+  name alone; `check_identity` is the taker's to call: what the index says is handed on as `Fetched::expected`.
 - `ref_sync.rs`: the row `hubs.ref` and the verb `hubs.ref.set` (`body/hub_rows.rs`); "seen" and "taken" hold content
   hashes. `HubPin` became a plain enum: a port's form is postcard, which reads no tag by name.
 - `index.rs`, `source_carrier.rs`, `source_custody.rs`: the keys of `hubs.package` (by hash) and `hubs.origin` (by hash,

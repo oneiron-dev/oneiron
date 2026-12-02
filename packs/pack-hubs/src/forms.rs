@@ -7,6 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
 
+pub use crate::hub_index::ExpectedPackage;
 pub use crate::ref_policy::{HubKind, HubPin, HubSyncPolicy};
 pub use crate::signal::{ScanCompleteness, ScanGovernance, ScanRisk, ScanVerdict};
 pub use crate::skill_archive::PackageFile;
@@ -114,6 +115,9 @@ pub struct FetchRequest {
 pub struct FetchedPackage {
     pub files: Vec<PackageFile>,
     pub revision: String,
+    /// What the hub's listing says the package is (its name, its description, its version when it names one);
+    /// none when the transport's listing says nothing of it.
+    pub expected: Option<ExpectedPackage>,
 }
 
 // ---- the port `hubs.scanner` (operation `scan`) ----
@@ -161,6 +165,9 @@ pub struct Fetched {
     pub scan: Option<StaticScan>,
     /// The ids of the advisories that stand for this hash.
     pub advisory_ids: Vec<String>,
+    /// What the hub's listing said the package is. The taker reads the package's own record and refuses a package
+    /// whose name, description or named version is another ("package identity or index metadata drift").
+    pub expected: Option<ExpectedPackage>,
 }
 
 /// The answer of `hubs.taker.take`: the taker's new version and the state it landed in, by the taker's own word.
@@ -357,6 +364,8 @@ pub struct PackageRow {
     /// The hub and ref of the fetch that wrote the row: what a take names as the origin.
     pub hub: Id,
     pub ref_string: String,
+    /// What the hub's listing said the package is, for the taker to compare.
+    pub expected: Option<ExpectedPackage>,
 }
 
 impl RefRow {

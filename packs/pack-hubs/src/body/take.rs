@@ -60,7 +60,7 @@ impl HubsBody {
         let main = files.iter().position(|file| file.path == SKILL_RECORD).or((files.len() == 1).then_some(0)).ok_or_else(|| Refusal::new(words::PACKAGE_INVALID, "a package of several files needs SKILL.md at its root"))?;
         let bytes = files.remove(main).content;
         let (hub_name, trust) = hub_shown(view, cx, &package.hub).map_or((package.hub.short(), HubTrust::Untrusted), |(_, hub)| (hub.name, hub.trust));
-        let fetched = Fetched { kind: package.kind.clone(), bytes, files, content_hash: content_hash.to_owned(), hub_ref: format!("{hub_name}:{}", package.ref_string), trust, scan, advisory_ids };
+        let fetched = Fetched { kind: package.kind.clone(), bytes, files, content_hash: content_hash.to_owned(), hub_ref: format!("{hub_name}:{}", package.ref_string), trust, scan, advisory_ids, expected: package.expected.clone() };
 
         // The fill is bound to the package's row at the version read: a held take whose package is dropped or
         // changed before its yes ends refused, and nothing is taken.

@@ -2,7 +2,7 @@
 //! bytes and a batch. A row of its own tables is read through the view and cut to the call's place: a row out of
 //! reach reads as one that is not there. Every write lands at the call's place or inside it.
 
-mod http_index;
+pub(crate) mod http_index;
 mod hub_rows;
 pub(crate) mod package;
 mod scan;

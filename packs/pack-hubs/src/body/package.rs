@@ -8,7 +8,7 @@ use super::{HubsBody, bound, done, draft, encode, exactly, invalid, key_of_this_
 use crate::declaration::defaults;
 use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginRow, PackageArgs, PackageDone, PackageFile, PackageRow, RefArgs, RefRow};
 use crate::package_tree::tree_hash;
-use crate::ref_policy::check_content_hash_hex;
+use crate::ref_policy::{check_content_hash_hex, check_hub_text};
 use crate::skill_archive::{PackageBounds, encoded_file_bytes};
 use crate::{PACK, keys, kinds, ports, receipt_words, words};
 use core_pack_api::base::register::Refusal;
@@ -120,10 +120,16 @@ impl HubsBody {
                     PortAnswer::DoneNotAtHand(_) | PortAnswer::Journalled(_) => return Err(Refusal::new(words::HUB_ANSWER_UNREADABLE, "the transport's answer is not at hand: fetch again")),
                 }
             }
-            (None, HubKind::HttpIndex) => super::http_index::fetch(cx, core, &hub, &followed, &bounds)?,
+            (None, HubKind::HttpIndex) => super::http_index::fetch(core, &hub, &followed, &bounds, bound(cx, &keys::INDEX_MAX_BYTES, defaults::INDEX_MAX_BYTES))?,
             (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),
         };
-        crate::ref_policy::check_hub_text(&fetched.revision, "latest seen revision must be non-empty").map_err(|why| Refusal::new(words::HUB_ANSWER_UNREADABLE, why))?;
+        // What a transport says of the package is text from outside: each part a hub text, under its bound.
+        let said = |why| Refusal::new(words::HUB_ANSWER_UNREADABLE, why);
+        check_hub_text(&fetched.revision, "latest seen revision must be non-empty").map_err(said)?;
+        if let Some(expected) = &fetched.expected {
+            check_hub_text(&expected.name, "package name must be non-empty").map_err(said)?;
+            [Some(&expected.description), expected.version.as_ref()].into_iter().flatten().filter(|text| !text.is_empty()).try_for_each(|text| check_hub_text(text, "package metadata is too long")).map_err(said)?;
+        }
         let (files, content_hash) = checked_package(fetched.files, &bounds)?;
         check_pin(&followed.pin, &content_hash, &fetched.revision)?;
 
@@ -134,7 +140,7 @@ impl HubsBody {
         if package_changed {
             let bytes = encode(&files);
             let blob = core.stage_blob(&bytes)?;
-            let row = PackageRow { kind: followed.kind.clone(), taker: followed.taker.clone(), blob, bytes_len: bytes.len() as u64, files: u32::try_from(files.len()).unwrap_or(u32::MAX), hub: hub.hub, ref_string: followed.ref_string.clone() };
+            let row = PackageRow { kind: followed.kind.clone(), taker: followed.taker.clone(), blob, bytes_len: bytes.len() as u64, files: u32::try_from(files.len()).unwrap_or(u32::MAX), hub: hub.hub, ref_string: followed.ref_string.clone(), expected: fetched.expected };
             batch = batch.put(draft(package_key.clone(), kinds::PACKAGE, ref_row.place, &row)?).use_blob(package_key, blob);
         }
         let origin_prefix = origin_prefix(&content_hash, &hub.hub, &followed.ref_string);
