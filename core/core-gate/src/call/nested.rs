@@ -180,9 +180,63 @@ impl<'g> GateCalls<'g> {
     fn fill_slot(&self, line: &PortCall, request: &[u8]) -> CallId {
         let mut slots = self.fill_slots.borrow_mut();
         let n = slots.entry(line.clone()).or_insert(0);
-        let call = CallId::of(&[&self.slot_base(request)[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]]);
+        let call = self.fill_slot_at(line, request, *n);
         *n = n.saturating_add(1);
         call
+    }
+
+    /// The slot of the `n`-th call of the operation `line` in this body, taken by no one ([`Self::fill_slot`] takes it).
+    fn fill_slot_at(&self, line: &PortCall, request: &[u8], n: u32) -> CallId {
+        CallId::of(&[&self.slot_base(request)[..], b"fill", line.port.as_str().as_bytes(), line.operation.as_str().as_bytes(), &n.to_le_bytes()[..]])
+    }
+
+    /// Need MR-8 of the fan-out ([`CoreCalls::fill_outcome`]): what stands at the slot the NEXT call of the operation
+    /// takes, read as [`Self::inner_act`] answers a fill that ran before; nothing is run, numbered, bound or asked.
+    // CHOICE[MR-8-withheld]: a kept answer made from any served row is told as withheld here, where `call_port` judges the caller and the filler's view again: the fill's view is not made without its request, so this read fails closed.
+    fn fill_outcome_read(&self, call: &PortCall) -> Result<Option<PortAnswer>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        // A try of a pack's work names each fill by its request as well (`slot_base`): without it no slot is known.
+        if matches!(self.header.act.origin, Origin::Work { .. }) {
+            return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a try of a pack's work finds each fill by its request too: the fill it started is found by `call_port` with that request"));
+        }
+        let line = call.line();
+        let slot = self.fill_slot_at(&line, &[], self.fill_slots.borrow().get(&line).copied().unwrap_or(0));
+        let held = crate::judge::held_of(slot);
+        if let Some((dropped, refusal)) = &self.dropped
+            && *dropped == held
+        {
+            let InnerCall::Refused(refusal) = self.inner_refused(refusal.clone()) else { return Ok(None) };
+            return Err(refusal);
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let now = gate.store.snapshot();
+        let Some(kept) = crate::commit::find_call(&now, &slot) else { return Ok(None) };
+        let receipt = crate::commit::read_receipt(&now, &kept.receipt).ok_or_else(|| Refusal::new(super::words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine"))?;
+        // The entry that ran is a verb of the pack that filled; a verb's name is under its pack's.
+        if !call.filler.as_ref().is_some_and(|filler| receipt.verb.is_under(filler)) {
+            return Err(Refusal::new(super::words::FILL_CHANGED, format!("this call of the operation {} of the port {} was filled before, in this same act, by another pack than the call names; the fill is bound to the first", call.operation, call.port)));
+        }
+        // As on a run again of `call_port`: the route through the filler must still be open (PK6, PK7), and this act is
+        // bound to it from here, since it is handed the fill's outcome. A slot where no fill stands binds nothing.
+        self.route_through(&gate, &call.port, call.filler.as_ref())?;
+        if kept.end == crate::types::ReceiptEnd::Held {
+            return Ok(Some(PortAnswer::Held(HeldAct(held.0))));
+        }
+        let (answer, read) = match (&self.handed, kept.answer) {
+            (Some((handed_held, handed)), None) if *handed_held == held => (handed.answer.clone(), handed.inner_read()),
+            (_, None) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept))),
+            // `call_port` hands a kept answer made from served rows only after judging the caller again and proving every
+            // row through the fill's view (`kept_answer_now`); that view is not made without the request, so such an
+            // answer is withheld here. A fill that was served no row is answered as `call_port` answers it.
+            (_, Some(answer)) if super::read_measurement(&now, &slot).is_none_or(|m| m.served.is_empty()) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false }),
+            (_, Some(_)) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::Withheld))),
+        };
+        // What the answer was made from goes to this act's bind and kept answer, as for a fill run in this run.
+        self.read_bytes.set(self.read_bytes.get() || read.read_bytes);
+        self.read_inside.borrow_mut().push(read);
+        Ok(Some(PortAnswer::Answered(answer)))
     }
 
     /// The rows the request of an act this body starts NOW may have been made from (`Origin::Nested::read`; the
@@ -230,7 +284,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), ..Default::default() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), ..Default::default() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
@@ -563,6 +617,11 @@ impl CoreCalls for GateCalls<'_> {
             Some(core_pack_api::SigningAct { act: *act, at: signed.body.at, who: Holder::person(who) })
         };
         Ok(core_pack_api::SettingOrigin { value: origin.in_force.value, mark: origin.mark, acts: origin.acts.iter().filter_map(named).collect() })
+    }
+
+    // Need MR-8 of the fan-out: the fill this act already started, read and never started.
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+        self.fill_outcome_read(call).unwrap_or_else(|refusal| Some(PortAnswer::Refused(refusal)))
     }
 }
 

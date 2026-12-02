@@ -302,6 +302,16 @@ impl Gate {
         Some(core_people::Presented::SignIn { person, vouch })
     }
 
+    /// Our host's attestation that `person` logged in AGAIN at `at` (card T23-FIRST-KEY's fresh login: the password
+    /// typed again, or the outside provider's login done again), for this vault and this machine. The host calls it only right after
+    /// ITS OWN fresh login of that person, with that moment: whoever holds this door holds our host's word. It opens a
+    /// sudo mode once, within Check-in's window after `at`; it proves nothing else. `None` as [`Gate::vouch_for_sign_in`].
+    pub fn attest_fresh_login(&self, person: core_people::PersonId, at: core_rows::scope::Moment) -> Option<core_people::proof::FreshLogin> {
+        let message = core_people::proof::FreshLogin::message(self.folded.vault.vault(), self.machine, person, at);
+        let signature = self.host_signs(core_people::proof::PURPOSE_FRESH_LOGIN, &message)?;
+        Some(core_people::proof::FreshLogin { person, at, signature })
+    }
+
     /// The signature of the key that roots a hosted vault; `None` elsewhere.
     fn host_signs(&self, purpose: core_base::fingerprint::Purpose, message: &[u8]) -> Option<core_secret::Signature> {
         let core_people::Rooting::Hosted { host } = self.folded.rooting() else { return None };
@@ -431,6 +441,8 @@ pub(crate) struct FromOuter {
     /// This act would ask and its last judgement found it under `cover`: it is spent under the yes where it goes on,
     /// and it hands the cover on to the acts its body starts. An act that went with no ask hands nothing on.
     pub(crate) covered: std::cell::Cell<bool>,
+    /// The pack whose body called this act (`CoreFacts::called_by`).
+    pub(crate) by_pack: Option<Name>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -918,7 +930,7 @@ fn body_would_answer(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged)
     // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+    let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
     body(&judged.context(), &judged.view(read), &f.input, &core).map(|_| ())
 }
 
@@ -937,7 +949,7 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     let mut more = BTreeSet::new();
     if let VerbBody::Core(_) = &f.row.body {
         let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+        let core = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times: read.times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
         let reached = core_gate_bodies::core_body::reaches(&judged.verb.name, &judged.context(), &judged.view(read), &f.input, &core)?;
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(core_checkin::undeclared_guarded(&declared, &reached).into_iter().map(GuardedEffect::name));
@@ -970,6 +982,42 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
         facts.act.owner_own = Some(core_checkin::OwnerOwnAct::OwnExport);
     }
     Ok(facts)
+}
+
+/// The pause of an unused app's or agent's Grant (S19): the last use of each such Grant the act stood under, in the
+/// act's commit, a read's included; a Grant used again within a day keeps its row, so a reading agent does not write
+/// at each read. A person's Grant has no row.
+fn last_uses(read: &ReadState, under: &[Id], times: Times) -> Batch {
+    let (grants, people) = (&read.folded.grant, &read.folded.people);
+    let day = core_decls::schedule::DAY_MS;
+    under
+        .iter()
+        .map(|g| core_grant::GrantId(*g))
+        .filter(|g| grants.grant(g).is_some_and(|(grant, _)| core_grant::access::is_app_or_agent(&grant.holder, people)))
+        .filter(|g| core_grant::access::last_use_of(&read.snapshot, g).is_none_or(|at| times.recording.0.saturating_sub(at.0) >= day))
+        .fold(Batch::new(), |batch, g| batch.put(core_grant::access::last_use_row(g, times.recording, &core_vault::log::log_place())))
+}
+
+/// The last use of each Grant of an app or agent a signed give of this act makes, at the give's moment (S19): an
+/// unused Grant pauses counted from its give.
+fn last_uses_at_give(read: &ReadState, signed: &[core_vault::SignedAct], times: Times) -> Batch {
+    signed
+        .iter()
+        .filter(|act| act.body.kind == core_grant::act_kinds::GIVE)
+        .filter(|act| act.read::<core_grant::fold::Give>().is_some_and(|g| core_grant::access::is_app_or_agent(&g.holder, &read.folded.people)))
+        .fold(Batch::new(), |batch, act| batch.put(core_grant::access::last_use_row(core_grant::GrantId::of(&[&act.id().0.to_stored()]), times.recording, &core_vault::log::log_place())))
+}
+
+/// Card T23-FIRST-KEY: the sudo mode that let a RISKY change of a Setting (a risky key's value, or a mark) through the
+/// door, when the sign-in alone would not have (`judge::sudo_in_place_of_a_key`); none for any other act.
+fn sudo_used(read: &ReadState, f: &Flight, judged: &Judged) -> Result<Option<(core_people::PersonId, core_checkin::SudoRow, u64)>, Refusal> {
+    use crate::core_body::part_a::setting::{Changed, changed_by};
+    let risky = match changed_by(&judged.verb.name, &judged.input.args).filter(|_| matches!(f.row.body, VerbBody::Core(_))) {
+        Some(Changed::Value(key)) => judge::mark_of_key(read, &key)? == core_decls::setting::SetBy::Risky,
+        Some(Changed::Mark(_)) => true,
+        None => false,
+    };
+    Ok(risky.then(|| judge::sudo_in_place_of_a_key(read, &f.actor)).flatten())
 }
 
 /// What stopped an act before its hold: the refusal, the judgement when it was reached, and the stage it is recorded at.
@@ -1079,6 +1127,13 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
     if !f.went_on_before()
         && let Waits::Ask { plan, ladder } = &judged.wait
     {
+        // TRUST-N7: a frame its own pack cannot read as the verb's input form is refused here, never held.
+        if let VerbBody::Pack(body) = &f.row.body
+            && !body.reads_input(&judged.verb.name, &f.input)
+        {
+            let unreadable = Refusal::new(crate::words::INPUT_UNREADABLE, format!("the pack of {} cannot read this frame as the verb's input form; nothing of it is held", judged.verb.name));
+            return refuse(gate, &f, Some(&judged), unreadable, Stage::Judging, times);
+        }
         return held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
     }
     if let Err(r) = hold_money(gate, &read, &mut f, &judged, times) {
@@ -1127,6 +1182,33 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
         gate.read_inside = read_inside;
     }
     answer
+}
+
+/// The ruling ERASE-WAIT for the CLASS: an act of the class `checkin.class.erase`, a pack's as well as the core's,
+/// lands with its entry in the vault's activity in the same commit. A core body that names what it erased (a person,
+/// the whole vault) joins its own entry, and an entry already written for the act (at its ask) stays: neither is
+/// written again. Any other act of the class gets one naming the first row its batch deletes, else the first it
+/// writes; an act that changes no row writes none. It adds nothing to an act of another class.
+fn with_erase_entry(batch: Batch, judged: &Judged, view: &dyn View) -> Batch {
+    use core_rows::store::Want;
+    let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return batch };
+    let cx = judged.context();
+    let key = core_checkin::erase_entry_key(cx.act);
+    let joined = view.get(&key).is_some() || batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == key));
+    if *class != core_checkin::classes::ERASE || joined {
+        return batch;
+    }
+    let deleted = batch.wants.iter().find_map(|w| match w {
+        Want::Delete(row) => Some(row.clone()),
+        _ => None,
+    });
+    let written = || batch.wants.iter().find_map(|w| match w {
+        Want::Put(d) => Some(d.key.clone()),
+        _ => None,
+    });
+    let Some(row) = deleted.or_else(written) else { return batch };
+    let entry = core_checkin::EraseEntry { by: cx.actor, verb: judged.verb.name.clone(), at: cx.at, what: core_checkin::Erased::Row(row) };
+    batch.and(core_checkin::record_erase(&entry, cx.act, None, core_vault::log::log_place()))
 }
 
 /// Where and when a move of Check-in is made.
@@ -1270,18 +1352,27 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 return hands::run(gate, route, *body, &read, judged, f, times).map(Ran::Answered);
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
-            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key) };
+            let facts = CoreFacts { folded: &read.folded, tables: &read.tables, machine: read.machine, copy: read.copy, times, signer, large_bytes_of: &|key| read.snapshot.blobs_of_row(key), called_by: f.from_outer.by_pack.as_ref() };
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
-            let answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
+            let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
                 crate::core_body::part_b::checkin::answer_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
+            } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
+                crate::core_body::part_b::checkin::open_sudo_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
+            // Card T23-FIRST-KEY: a risky change a sudo mode let through moves the mode's last use, and the machine
+            // signs the mode's mark right before the change, so the fold on every machine takes it in place of a key.
+            if let Some((person, row, idle)) = sudo_used(&read, f, judged)? {
+                answer.batch = answer.batch.and(core_checkin::use_sudo(&read.snapshot, person, times.authority, idle, core_vault::log::log_place())?);
+                let mark = core_people::acts::SudoMark { person, opened_by_key: row.opened_by == core_checkin::ProofKind::HolderKey, opened_at: row.opened_at, last_use: row.last_use };
+                answer.acts.insert(0, crate::types::ActDraft { kind: core_people::acts::KIND_SUDO_MARK, payload: postcard::to_allocvec(&mark).expect("plain data encodes") });
+            }
             let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
-            let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts);
+            let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts).and(last_uses_at_give(&read, &acts, times));
             Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }))
         }
         VerbBody::Pack(body) => {
@@ -1314,7 +1405,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory(), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin, &read.snapshot)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin, &read.snapshot)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
@@ -1419,9 +1510,11 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         core_grant::Reach::Vault => commit::Within::Read(&read_at),
         core_grant::Reach::At(judged_at) => commit::Within::Judged(judged_at),
     };
-    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording) {
+    if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording, &judged.readers) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    // The Gate's own row, after the check of what the body wrote: a pack writes no row of Check-in's.
+    out.batch = with_erase_entry(out.batch, judged, &seen);
     if !judged.verb.is_write() && !out.outside.is_empty() {
         let r = Refusal::new(crate::words::READ_WROTE, format!("the read {} asked for a request that leaves the vault", judged.verb.name));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
@@ -1457,6 +1550,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let under: Vec<Id> = allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect();
+    let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
     // What is armed about a row this commit takes away is disarmed by the commit door (`arming::disarmed_with`).
     let armed = match arming::batch_of(gate, &judged.view(&read), &judged.input.place, &judged.owner, &judged.verb, &out.batch, &out.arms, times.recording) {
@@ -1507,7 +1601,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
-    let mut batch = body.and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
+    let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, &out.served, &out.read_inside, keeps));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -1671,7 +1765,10 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
 fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, batch: Batch, times: Times) -> (Batch, bool) {
     let Some((held, version)) = &f.resumed else { return (batch, false) };
     let read = gate.read_state(times);
-    if read_waiting(&read.snapshot, &held.id).is_none() {
+    // TRUST-N7 4b (a row held before 4a): a resumed act whose own pack can no longer read its frame ends here too,
+    // and the frame leaves with its held row.
+    let unreadable = matches!(&f.row.body, VerbBody::Pack(body) if !body.reads_input(&held.verb, &f.input));
+    if read_waiting(&read.snapshot, &held.id).is_none() && !unreadable {
         return (batch, false);
     }
     let key = held_key(&held.id);

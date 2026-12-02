@@ -421,6 +421,24 @@ fn case(kind: &Name, s: Signer) -> Case {
         apply(&mut v.wh, mv.batch).unwrap();
         return Case { h: v.handed(), v, by, draft: mv.act.unwrap() };
     }
+    if k == KIND_PERSON_LET_BACK_IN {
+        // A member put out; an Owner's owner key or kit lets them back in, a member's key does not.
+        let (mut v, oh, rh) = start_a();
+        let m = member(&mut v, &oh);
+        let h = v.with_power();
+        v.enrol(&oh, m, KeyClass::Device, &h).unwrap();
+        let mv = put_out(&v.store.snapshot(), &v.part, m, PutOutHow::Remove, place(), true).unwrap();
+        apply(&mut v.wh, mv.batch).unwrap();
+        v.fold(&oh, mv.act.unwrap(), &h).unwrap();
+        let by = match s {
+            OwnerGradeKey => oh,
+            Kit => rh,
+            ActingKey => v.enrol(&oh, v.first, KeyClass::Passkey, &v.as_owner()).unwrap().0,
+            _ => panic!("no case for {k} by {s:?}"),
+        };
+        let draft = let_back_in(&v.store.snapshot(), &v.part, m, place(), true).unwrap().act.unwrap();
+        return Case { h: Handed { power: Power::Holds, ..v.handed() }, v, by, draft };
+    }
     if k == KIND_KEY_ENROLLED && s == Machine {
         let (v, mh, enrol, _) = landed_hold();
         return Case { h: settling(&v), v, by: mh, draft: enrol };
@@ -592,6 +610,24 @@ fn case(kind: &Name, s: Signer) -> Case {
         };
         v.w.actor = Some(proved.person);
         return Case { h: Handed { signs_people_in: Some(machine("here")), ..v.with_power() }, v, by, draft };
+    }
+    if k == KIND_SUDO_MARK {
+        // Our host signs it for the first Owner, naming no actor; a machine that signs people in names its actor.
+        let (mut v, hh) = start_b();
+        let mark = SudoMark { person: v.first, opened_by_key: false, opened_at: Moment(0), last_use: Moment(0) };
+        let draft = ActDraft::of(KIND_SUDO_MARK, &mark);
+        return match s {
+            OurHost => Case { h: v.handed(), v, by: hh, draft },
+            Machine => {
+                v.w.actor = Some(mark.person);
+                Case { h: Handed { signs_people_in: Some(machine("here")), ..v.handed() }, v, by: hh, draft }
+            }
+            ActingKey => {
+                let by = hosted_member_with_key(&mut v, &hh).1;
+                Case { h: v.handed(), v, by, draft }
+            }
+            _ => panic!("no case for {k} by {s:?}"),
+        };
     }
     panic!("no case for {k}");
 }

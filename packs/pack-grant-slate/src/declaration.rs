@@ -42,12 +42,14 @@ pub fn declaration() -> Declaration {
 
 fn declared_kinds() -> Vec<KindDecl> {
     // The words of a slate are a record of Memory's; the slate's own row (ids, hashes, modes, states) is keyed under
-    // that record and goes with it: an erase leaves nothing of a slate.
-    let mut description = KindDecl::new(kinds::DESCRIPTION, TABLE_RECORD, Shape::Record);
+    // that record and goes with it: an erase leaves nothing of a slate. A slate about a person of the vault (a human
+    // or an agent) names that person's row as its source, so the person's erase takes it (SLATE-CR-2).
+    let mut description = KindDecl::new(kinds::DESCRIPTION, TABLE_RECORD, Shape::Record).goes_with(&[kinds::PERSON]);
     description.erased_with = vec![kinds::SLATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let slate = KindDecl::new(kinds::SLATE, kinds::TABLE_SLATE, Shape::Table);
-    // The charter: an entity whose document is its text; its compiled rows go with it.
-    let mut charter = KindDecl::new(kinds::CHARTER, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    // The charter: an entity whose document is its text; its compiled rows go with it. It names its agent's row as
+    // its source, so the agent's erase takes it (SLATE-CR-2).
+    let mut charter = KindDecl::new(kinds::CHARTER, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).goes_with(&[kinds::PERSON]);
     charter.erased_with = vec![kinds::CHARTER_ROWS, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let charter_rows = KindDecl::new(kinds::CHARTER_ROWS, kinds::TABLE_CHARTER_ROWS, Shape::Table);
     // `slate.ruling` (a Claim over accepted slates) is not declared: the drafter counts the earlier answers from the

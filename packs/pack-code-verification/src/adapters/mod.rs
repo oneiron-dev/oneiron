@@ -14,7 +14,7 @@ pub mod kani;
 pub mod libtest;
 pub mod proptest;
 pub mod rows;
-mod rust_items;
+pub(crate) mod rust_items;
 
 use crate::forms::{ListedEntry, StatementList, StatementRef};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -30,10 +30,12 @@ pub const FILE_BYTES_AT_MOST: usize = 64 << 20;
 /// The purpose of a Cargo file's digest in a list (`StatementList::cargo_files`).
 pub const PURPOSE_CARGO_FILE: Purpose = Purpose::new("verification.cargo_file");
 
-/// True for a file that tells Cargo which tests to build and how: a `Cargo.toml` anywhere in the tree, a file under
-/// a `.cargo/` folder. No adapter reads it; the list carries its digest.
+/// True for a file that tells Cargo which tests to build and how: a `Cargo.toml` or a `Cargo.lock` anywhere in the
+/// tree (a lock file moves the versions of the libraries a property runs on, a test framework's own default count
+/// of cases among them), a `rust-toolchain` file (the compiler the tests are built with), a file under a `.cargo/`
+/// folder. No adapter reads it; the list carries its digest.
 pub fn is_cargo_file(path: &str) -> bool {
-    path.rsplit('/').next() == Some("Cargo.toml") || path.starts_with(".cargo/") || path.contains("/.cargo/")
+    matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")) || path.starts_with(".cargo/") || path.contains("/.cargo/")
 }
 
 /// The digest of a statement's text.
@@ -67,21 +69,34 @@ pub struct ToolPins {
 /// the files still changing at the end unread.
 pub const MODULE_DEPTH_AT_MOST: usize = 64;
 
-/// The statement list of a tree: every file of a tool's own form, read by each adapter; a file over the ceiling
-/// is not read (and so lists nothing), files past the count ceiling neither. Sorted by file and line.
+/// The purpose of the one digest a file is handed by the `mod name;` and `include!` lines that name it.
+pub const PURPOSE_HANDED_DOWN: Purpose = Purpose::new("verification.handed_down");
+
+/// The statement list of a tree: every file of a tool's own form, read by each adapter. A file an adapter would
+/// read (or a Cargo file) that is over the size ceiling, or past the count ceiling, is NOT READ: the list names it
+/// in `unread_files`, so it never drops out of both lists unseen. Sorted by file and line.
 /// The header of a `mod name;` line (its attributes, the `cfg` around it) stands above every statement of the file
 /// it names, as an attribute above a function does: the files are read again until what they hand down is steady.
 pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
+    list_within(files, pins, FILES_AT_MOST, FILE_BYTES_AT_MOST)
+}
+
+pub(crate) fn list_within(files: &[(String, String)], pins: &ToolPins, files_at_most: usize, file_bytes_at_most: usize) -> StatementList {
     let mut entries = Vec::new();
     let mut unread_files = Vec::new();
     let mut cargo_files = Vec::new();
     let mut rust: Vec<(&str, &str)> = Vec::new();
-    for (path, text) in files.iter().take(FILES_AT_MOST) {
+    for (n, (path, text)) in files.iter().enumerate() {
+        let read_here = reads(path) || is_cargo_file(path);
+        if read_here && (n >= files_at_most || text.len() > file_bytes_at_most) {
+            unread_files.push(path.clone());
+            continue;
+        }
         if is_cargo_file(path) {
             cargo_files.push((path.clone(), *Id::of(PURPOSE_CARGO_FILE, &[text.as_bytes()]).as_bytes()));
             continue;
         }
-        if text.len() > FILE_BYTES_AT_MOST || !reads(path) {
+        if !reads(path) {
             continue;
         }
         if cargo_fuzz::is_fuzz_target_path(path) {
@@ -101,12 +116,7 @@ pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
                 listed.insert(path, (given, read));
             }
         }
-        let mut handed: BTreeMap<String, String> = BTreeMap::new();
-        for (_, read) in listed.values() {
-            for (named, text) in read.iter().flat_map(|r| &r.named) {
-                named.iter().for_each(|f| handed.entry(f.clone()).or_default().push_str(text));
-            }
-        }
+        let handed = hand_down(listed.values().map(|(_, read)| read));
         steady = handed == inherited;
         inherited = handed;
         if steady {
@@ -132,6 +142,19 @@ pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
     entries.sort_by(|a, b| (&a.statement.file, a.statement.line).cmp(&(&b.statement.file, b.statement.line)));
     cargo_files.sort();
     StatementList { entries: fold_twins(entries), unread_files, cargo_files }
+}
+
+/// What the naming lines hand each file: ONE digest of their texts in the files' order, never the texts. Each
+/// text already holds its own file's digest, so a header changed anywhere above still changes every digest below,
+/// and a file named twice at each of 64 levels holds 64 hex digits, not the doubled texts of every ancestor.
+pub(crate) fn hand_down<'a>(reads: impl Iterator<Item = &'a Option<rust_items::FileListing>>) -> BTreeMap<String, String> {
+    let mut handed: BTreeMap<String, String> = BTreeMap::new();
+    for read in reads {
+        for (named, text) in read.iter().flat_map(|r| &r.named) {
+            named.iter().for_each(|f| handed.entry(f.clone()).or_default().push_str(text));
+        }
+    }
+    handed.into_iter().map(|(file, texts)| (file, Id::of(PURPOSE_HANDED_DOWN, &[texts.as_bytes()]).to_hex() + "\n")).collect()
 }
 
 /// Two functions of one path in one file (two `cfg` arms of one test) are ONE statement: the list never holds an
