@@ -11,7 +11,7 @@ stand-in of the driver's contract.
 1. Lines: 3,682 lines of Rust, tests apart, and 2,308 lines of tests (a file's own test module counted as tests).
    The first mend run added 293 lines of code and 708 lines of tests to the 3,389 and 1,600 it found. The old lines
    they stand for are in the table below.
-2. Seconds, `tools/crate_seconds.sh` three times on a loaded machine: the check after a one-line edit 0.41 to
+2. Seconds, `tools/crate_seconds.sh` three times on a loaded machine: the check after a one-line edit 0.37 to
    0.47 s; the tests 12.7 to 13.0 s for 70 tests (43 unit tests in 0.4 s; 27 tests in a vault in about 11 s, three
    of which wait about 5 s each for an answer that is never heard). 5,971 lines of Rust in the crate, tests and all.
 3. `check_order.py`: 0 faults. `lint_boundaries.py`: no line names a file of this pack. `check_budget.py`: ok.
