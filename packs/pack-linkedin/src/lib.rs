@@ -74,13 +74,11 @@ pub mod port {
     pub const LOOKUP: Name = Name::new("channels.platform.lookup");
 }
 
-/// Its Setting keys, both NORMAL (the brief's ruling (a)).
+/// Its Setting key, NORMAL (the brief's ruling (a)), and the key of another pack it names.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// Whether one act may send to a list of people. Off: such a send is refused, naming this key.
     pub const SWEEPS: Name = Name::new("linkedin.sweeps");
-    /// The seconds of the inbox read at the first pull of an identity (7 days).
-    pub const INBOX_FIRST_READ: Name = Name::new("linkedin.inbox.first_read");
     /// The key of the delivery pack this pack brings rows for (NAMES[delivery-policy]).
     pub const DELIVERY_PACE: Name = Name::new("delivery.pace");
 }

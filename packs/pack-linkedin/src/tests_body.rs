@@ -297,15 +297,18 @@ fn with_sweeps_off_a_send_to_a_list_of_people_is_refused_naming_the_key_and_with
     assert_eq!((encoded, core.presses.borrow().len()), (Encoded::Leaving, 1));
 }
 
-/// Sentence 4's filler half: a conversation's page is decoded into one event per message, by LinkedIn's ids, the
-/// member's own turn included as the page shows it; the same page gives the same events.
+/// Sentence 4's filler half: the pull hands the seat's page on, and it is decoded into one event per message of
+/// another member, by LinkedIn's ids and that member's profile key; the same page gives the same events.
 #[test]
-fn a_conversation_page_decodes_into_one_event_per_message_and_the_same_page_gives_the_same_events() {
+fn a_pulled_page_decodes_into_one_event_per_message_of_another_member_and_the_same_page_gives_the_same_events() {
     let core = TheBox::new(Site::Shows);
     let mut bench = Bench::new(&core);
-    let request = DecodeRequest { identity: id("identity"), bytes: postcard::to_allocvec(&core.observed()).unwrap() };
+    let _: Encoded = bench.run(&verbs::ENCODE, &bench.request("send", "send 1", THREAD, WORDS), one("ada-example"), &core).unwrap();
+    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: "mo-member".into(), cursor: None }, Vec::new(), &core).unwrap();
+    assert!(pulled.cursor.is_some_and(|c| c.starts_with("fallback-")), "the cursor is the last message's id");
+    let request = DecodeRequest { identity: id("identity"), bytes: pulled.bytes };
     let decoded: Decoded = bench.run(&verbs::DECODE, &request, Vec::new(), &core).unwrap();
-    assert_eq!(decoded.events.iter().map(|e| (e.thread.as_str(), e.from.as_str(), e.text.as_str())).collect::<Vec<_>>(), vec![(THREAD, "Ada Example", "Are you free on Thursday?")]);
+    assert_eq!(decoded.events.iter().map(|e| (e.thread.as_str(), e.from.as_str(), e.text.as_str())).collect::<Vec<_>>(), vec![(THREAD, "ada-example", "Are you free on Thursday?")], "the seat's own turn is no event");
     let again: Decoded = bench.run(&verbs::DECODE, &request, Vec::new(), &core).unwrap();
     assert_eq!(decoded.events.iter().map(|e| &e.id).collect::<Vec<_>>(), again.events.iter().map(|e| &e.id).collect::<Vec<_>>());
 }

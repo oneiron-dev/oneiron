@@ -9,7 +9,7 @@
 
 use crate::conversation::{self, ORIGIN};
 use crate::forms::{
-    Act, ActArgs, AfterSend, Decoded, DecodeRequest, Described, EncodeRequest, Encoded, EventIn, EventSort, LookedUp, LookupRequest, Observed, ObserveArgs, PressArgs, PullRequest, Pulled, Repeat, SeatArgs, SeatRef, SeatRow, SeatSet,
+    Act, ActArgs, AfterSend, Decoded, DecodeRequest, Described, EncodeRequest, Encoded, EventIn, EventSort, LookedUp, LookupRequest, Observed, ObserveArgs, PressArgs, PullRequest, Pulled, PulledPage, Repeat, SeatArgs, SeatRef, SeatRow, SeatSet,
     SendRow, SendState, WordCarried, browser,
 };
 use crate::proof::{self, ConnectBefore, SendSeen};
@@ -268,19 +268,23 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
     }
     let page = conversation::read_page(&observed, &request.from);
     let last = page.thread.as_deref().and_then(|thread| conversation::page_messages(thread, &page.text).pop()).map(|message| message.id);
-    answer(&Pulled { bytes: encode_form(&observed), cursor: last.or(request.cursor), more: false }, Batch::new())
+    answer(&Pulled { bytes: encode_form(&PulledPage { own_member: request.from, observed }), cursor: last.or(request.cursor), more: false }, Batch::new())
 }
 
-/// The events of a conversation's page (`channels.platform.decode`), keyed by LinkedIn's own ids.
+/// The events of a conversation's page (`channels.platform.decode`), keyed by LinkedIn's own ids: each turn of
+/// another member, from that member's profile key. The seat's own turns are not events: what the vault sent is a
+/// delivery, and a turn with no member's link names nobody it came from.
 fn decode_page(cx: &ActContext, request: DecodeRequest) -> Result<Answer, Refusal> {
-    let observed: Observed = postcard::from_bytes(&request.bytes).map_err(|_| unreadable("the page"))?;
-    let page = conversation::read_page(&observed, "");
-    let Some(thread) = page.thread else { return answer(&Decoded { events: Vec::new() }, Batch::new()) };
+    let pulled: PulledPage = postcard::from_bytes(&request.bytes).map_err(|_| unreadable("the page"))?;
+    let page = conversation::read_page(&pulled.observed, &pulled.own_member);
+    let Some(thread) = page.thread.clone() else { return answer(&Decoded { events: Vec::new() }, Batch::new()) };
     let events = conversation::page_messages(&thread, &page.text)
         .into_iter()
         .filter_map(|message| {
+            let sender = message.sender?;
+            let (_, member) = page.members.iter().find(|(name, _)| name.eq_ignore_ascii_case(&sender))?;
             let id = conversation::normalize_message_id(&message.id)?;
-            Some(EventIn { id, thread: thread.clone(), from: message.sender?, sort: EventSort::Message, text: message.text, about: None, mark: None, taken_back: false, at: cx.at, reaction_id: None })
+            Some(EventIn { id, thread: thread.clone(), from: member.clone(), sort: EventSort::Message, text: message.text, about: None, mark: None, taken_back: false, at: cx.at, reaction_id: None })
         })
         .collect();
     answer(&Decoded { events }, Batch::new())

@@ -299,6 +299,13 @@ pub struct SeatSet {
     pub seat: Id,
 }
 
+/// The bytes of `Pulled`: the look at the seat's page and the seat's own profile key, for `decode`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PulledPage {
+    pub own_member: String,
+    pub observed: Observed,
+}
+
 /// The row of `linkedin.seat`: which seat an identity speaks through. Stored by name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeatRow {

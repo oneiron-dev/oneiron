@@ -35,6 +35,8 @@ pub struct Page {
     /// The names the conversation's profile links carry, split by whom they link to: the seat's own, then others.
     pub own_names: Vec<String>,
     pub counterparties: Vec<String>,
+    /// Each other member's link name with their profile key, in page order.
+    pub members: Vec<(String, String)>,
 }
 
 /// One message of a page, in page order.
@@ -69,7 +71,12 @@ pub fn read_page(observed: &Observed, own_member: &str) -> Page {
         if row.role == "link"
             && let Some(member) = row.href.as_deref().and_then(profile_member)
         {
-            if member.eq_ignore_ascii_case(own_member) { page.own_names.push(name.clone()) } else { page.counterparties.push(name.clone()) }
+            if member.eq_ignore_ascii_case(own_member) {
+                page.own_names.push(name.clone());
+            } else {
+                page.counterparties.push(name.clone());
+                page.members.push((name.clone(), member));
+            }
         }
         lines.push(name);
     }

@@ -16,10 +16,6 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The effect of the pack's writes: its own two tables. Unguarded: it leaves nothing outside.
 pub const ROWS: core_pack_api::base::register::Name = core_pack_api::base::register::Name::new("linkedin.rows");
 
-/// The default of `linkedin.inbox.first_read`: 7 days (old `linkedin_connector/mod.rs`,
-/// `DEFAULT_LINKEDIN_INBOX_BACKFILL_WINDOW_SECS`).
-pub const INBOX_FIRST_READ_SECONDS: i64 = 604_800;
-
 /// The sends of a rolling day LinkedIn tolerates of one account, for messages and for requests to connect (old
 /// `oneiron-linkedin-policy/src/seat.rs`, the default caps; design choice 1). CHOICE[li-1].
 pub const SENDS_A_DAY: i64 = 15;
@@ -61,15 +57,14 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The two keys. Both NORMAL (ruling (a)): the session is Secret's; no key of this pack stands before a loss.
+/// The key. NORMAL (ruling (a)): the session is Secret's; no key of this pack stands before a loss.
 fn declared_keys() -> Vec<KeyDecl> {
     // Off: no send writes to a list of people in one act. LinkedIn restricts an account that writes to many people
     // at a machine's pace; the owner turns it on for his own account ("your account, your risk").
     let sweeps = KeyDecl::new(keys::SWEEPS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Vault]);
-    // A longer first read is more automated reads of the member's seat: the shorter is stricter, and a row that does
-    // not read reads as no first read (old `setting_keys.rs`). At the vault: a value for one identity is need G80.
-    let first_read = KeyDecl::new(keys::INBOX_FIRST_READ, Value::Int(INBOX_FIRST_READ_SECONDS), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]);
-    vec![sweeps, first_read]
+    // NOT DECLARED YET: `linkedin.inbox.first_read` (7 days). No code of this pack can apply it: the first pull is
+    // the channels pack's job, not declared yet, and a page's time labels are read as text (NOTES.md).
+    vec![sweeps]
 }
 
 /// The rows this pack brings to `delivery.pace` (NAMES[delivery-policy]): 15 messages and 15 requests to connect

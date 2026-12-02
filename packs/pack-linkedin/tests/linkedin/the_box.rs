@@ -34,10 +34,6 @@ pub const MEMBER: (&str, &str) = ("Mo Member", "mo-member");
 pub enum Site {
     /// A press of Send puts the typed words into the conversation, as this seat's turn.
     Shows,
-    /// A press is taken and the conversation never shows the words.
-    Swallows,
-    /// The session ended: every page is LinkedIn's sign-in page.
-    SignedOut,
     /// The profile of the counterparty, whose request to connect is pending.
     ProfilePending,
 }
@@ -119,12 +115,11 @@ impl CompiledBody for TheBox {
         if name == &browser::OBSERVE {
             let mut observed = Observed { origin: Some("https://www.linkedin.com".into()), ..Observed::default() };
             match self.site {
-                Site::SignedOut => observed.address = "https://www.linkedin.com/login?session_redirect=x".into(),
                 Site::ProfilePending => {
                     observed.address = format!("https://www.linkedin.com/in/{}/", COUNTERPARTY.1);
                     observed.rows = vec![text_row(COUNTERPARTY.0), ObservedRow { role: "button".into(), name: "Pending".into(), target: "pending".into(), ..ObservedRow::default() }];
                 }
-                Site::Shows | Site::Swallows => {
+                Site::Shows => {
                     observed.address = format!("https://www.linkedin.com/messaging/thread/{THREAD}/");
                     for message in messages() {
                         observed.rows.push(ObservedRow { role: "link".into(), name: message.sender.clone(), href: Some(format!("https://www.linkedin.com/in/{}/", message.member)), ..ObservedRow::default() });

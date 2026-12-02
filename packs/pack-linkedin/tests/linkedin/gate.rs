@@ -118,3 +118,4 @@ fn a_member_without_the_power_names_no_seat_and_a_send_elsewhere_finds_no_seat()
     assert!(refusal.word == pack_linkedin::words::NO_SEAT || refusal.why.contains(pack_linkedin::words::NO_SEAT.as_str()), "{refusal:?}");
     assert_eq!(presses(&mut vault).len(), 0);
 }
+
