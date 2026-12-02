@@ -27,7 +27,7 @@ is the line of the second reading):
 - 23 (the old read service's rule, FIX 17869): `calendar.occurrences` ends its answer with `civil`, a list that tells
   for each item in civil time its days or its wall times as they were said (`occurrences::civil_occurrences_named`,
   ported before, is called now); the list stands at the END of the published form, proved against the form first
-  published in `src/tests.rs`. `calendar.titles` tells instants only.
+  published in `src/tests.rs`. `calendar.titles` ends with the same list.
 - 24 (old `C/freebusy.rs`: "a held claim may keep a slot busy and never frees one"): `calendar.busy` reads every
   event as written AND as each revision of it that waits would set it; a slot either read finds busy is busy. A
   pulled event blocks its time before its review; a cancel that waits frees nothing until it is accepted.
@@ -290,7 +290,7 @@ Rules NOT carried, each with its reason:
   The instants of such an item stay what they were: for a lone floating event, and a lone all-day event with no
   zone of its own, its wall time and its days in the zone the caller names; for an all-day or floating SERIES, and
   an all-day event that names its own zone, the span the ported projector places (right for busy, NOT the
-  occurrence's own hours). A caller reads `civil` for those. `calendar.titles` does not carry the list yet.
+  occurrence's own hours). A caller reads `civil` for those; `calendar.titles` carries the same list.
 - A window whose first second lies after its last is refused (`calendar.bad_value`); the old read ordered such a
   range and answered it.
 - Every pull fetches every listed resource; the listing's revisions (ETags) are not compared yet. The import's

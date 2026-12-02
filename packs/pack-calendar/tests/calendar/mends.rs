@@ -586,4 +586,7 @@ fn calendar_occurrences_names_the_days_of_an_all_day_series_and_the_wall_time_of
     assert!(said.contains(&(floating, "floating", "2026-03-04T10:00:00", "2026-03-04T11:00:00")), "{said:?}");
     assert!(said.iter().all(|(event, ..)| *event != anchored) && found.items.iter().any(|item| item.event == anchored), "an anchored occurrence has instants and no civil line");
     assert_eq!(said.len(), 6, "{said:?}");
+    // `calendar.titles` walks the same page and tells the same civil lines beside its titles.
+    let titles: pack_calendar::forms::Titles = owner(&mut vault, verbs::TITLES, &pack_calendar::forms::OccurrencesQuery { event: None, from_utc: MARCH.0, to_utc: MARCH.1, zone: BERLIN.to_owned(), cursor: None });
+    assert_eq!(titles.civil, found.civil);
 }

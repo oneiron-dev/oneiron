@@ -144,8 +144,7 @@ type Found = (u64, EntityId, u64, bool);
 /// `calendar.occurrences`.
 pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
     let (zone, found, next, _, said) = walked(call, &query)?;
-    // The old read's rule (FIX 17869): an occurrence in civil time is told with its days or its wall times.
-    let civil = found.iter().enumerate().filter_map(|(item, (start, event, _, _))| said.get(&(*event, *start)).map(|civil| CivilSeen { item: u32::try_from(item).unwrap_or(u32::MAX), time_kind: civil.time_kind.clone(), start: civil.start.clone(), end: civil.end.clone() })).collect();
+    let civil = civil_of(&found, &said);
     let items = found.into_iter().map(|(start, event, end, all_day)| Ok(OccurrenceSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day })).collect::<Result<Vec<_>, Refusal>>()?;
     done(&Occurrences { zone: query.zone.clone(), items, next, civil }, Batch::new())
 }
@@ -153,9 +152,17 @@ pub(crate) fn occurrences_in(call: &Call, query: OccurrencesQuery) -> Result<Ans
 /// `calendar.titles`: the occurrences of a window, each with its event's title and its times; no description, no
 /// attendee, no link. The same walk and the same pages as `calendar.occurrences`.
 pub(crate) fn titles_in(call: &Call, query: OccurrencesQuery) -> Result<Answer, Refusal> {
-    let (zone, found, next, titles, _) = walked(call, &query)?;
+    let (zone, found, next, titles, said) = walked(call, &query)?;
+    let civil = civil_of(&found, &said);
     let items = found.into_iter().map(|(start, event, end, all_day)| Ok(TitleSeen { event: event.0, start: zone.instant(start)?, end: zone.instant(end)?, all_day, title: titles.get(&event).cloned().unwrap_or_default() })).collect::<Result<Vec<_>, Refusal>>()?;
-    done(&Titles { zone: query.zone.clone(), items, next }, Batch::new())
+    done(&Titles { zone: query.zone.clone(), items, next, civil }, Batch::new())
+}
+
+/// The old read's rule (FIX 17869): an occurrence in civil time is told with its days or its wall times, as they
+/// were said. One line for each of `found` that is in civil time, by its place in the list.
+fn civil_of(found: &[Found], said: &CivilSaid) -> Vec<CivilSeen> {
+    let line = |(item, (start, event, _, _)): (usize, &Found)| said.get(&(*event, *start)).map(|civil| CivilSeen { item: u32::try_from(item).unwrap_or(u32::MAX), time_kind: civil.time_kind.clone(), start: civil.start.clone(), end: civil.end.clone() });
+    found.iter().enumerate().filter_map(line).collect()
 }
 
 /// The civil time of the occurrences of a page, by event and by the first second of the span that tells it.

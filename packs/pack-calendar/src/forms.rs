@@ -308,6 +308,8 @@ pub struct Titles {
     pub items: Vec<TitleSeen>,
     /// `Some`: the window is not walked to its end; ask again with it.
     pub next: Option<Vec<u8>>,
+    /// The civil time of each of `items` that is in civil time, as in `Occurrences::civil`.
+    pub civil: Vec<CivilSeen>,
 }
 
 /// `calendar.busy`: the merged busy spans in a window, at the call's place. No id and no title.
