@@ -47,6 +47,8 @@ pub struct Faults {
     pub other_spec: bool,
     /// The end's manifest names `tokenizer.json` twice.
     pub duplicate_file: bool,
+    /// A fetch answers one byte, whatever stretch it was asked for.
+    pub one_byte_stretches: bool,
     /// The train call reaches the service, which takes the run, and then its act is refused: as a stop between the
     /// service taking the run and the caller's commit.
     pub refused_after_train: bool,
@@ -96,6 +98,7 @@ impl CompiledBody for Connector {
             let bytes = files().into_iter().find(|(n, _)| n == &ask.name).map(|(_, b)| b).unwrap_or_default();
             let from = (ask.from as usize).min(bytes.len());
             let to = (from + ask.len as usize).min(bytes.len());
+            let to = if self.faults.one_byte_stretches { to.min(from + 1) } else { to };
             let mut stretch = bytes[from..to].to_vec();
             if self.faults.reply_past_stretch {
                 stretch.extend(std::iter::repeat_n(b'x', ask.len as usize + 1 - stretch.len()));

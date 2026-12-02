@@ -155,7 +155,9 @@ erase with the body switched off is not tried yet).
   by its digest (files sorted), so the caller's order of files changes no spec.
 - The outside take validates the end's manifest (plain names of a fixed shape, each once, a weight shard) BEFORE the
   first fetch (old `custody/stream.rs` lines 100 to 122): `take::a_manifest_naming_a_file_twice_fails_the_custody_before_any_fetch`.
-  A short non-empty stretch before the pinned length is still accepted (NOT DONE: "full stretches except at the end").
+  A stretch is answered whole; a short one is the file's end (old `custody/stream.rs` lines 49 to 87), so a service
+  that answers short before the pinned length fails the custody and is never read on byte by byte
+  (`take::a_fetch_answering_short_before_the_files_end_fails_the_custody`; the local read keeps the same rule).
 - Bounds of the take (rule 5): a pinned length above `take::FILE_BYTES_MAX` (256 MiB, while the core stages large bytes
   whole: GPU-N2) is refused before any fetch; a fetch that answers more than its stretch is refused naming
   `FETCH_STRETCH`; each file is checked and staged as it arrives and the body drops its own copy, but the Gate keeps every staged

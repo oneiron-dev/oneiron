@@ -274,3 +274,13 @@ fn a_discard_takes_a_part_the_owner_archived_and_leaves_no_byte_of_it() {
     let left = vault.stored_rows().into_iter().filter(|(_, row)| [kinds::RUN, kinds::SET].contains(&row.kind)).count();
     assert_eq!(left, 0, "no row of the run or its set stays");
 }
+
+/// Old `training_pack/custody/stream.rs` lines 49 to 87: a stretch is read whole, short only at the file's end; a
+/// service that answers one byte at a time before the end fails the custody.
+#[test]
+fn a_fetch_answering_short_before_the_files_end_fails_the_custody() {
+    let (mut vault, _) = open_with_service(Faults { one_byte_stretches: true, ..Faults::default() });
+    let run = started(&mut vault);
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
+}

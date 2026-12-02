@@ -9,7 +9,7 @@ use crate::{gpu as gpu_names, kinds, ports, pure, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Row, View};
-use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall, PortCall};
 
 /// The most bytes one fetch asks a service for: a stretch, so one answer stays bounded.
 pub const FETCH_STRETCH: u64 = 8 << 20;
@@ -110,13 +110,8 @@ impl TrainBody {
 
     /// Asks the service what became of the run; when it ended, fetches every file in stretches.
     fn poll_outside(&self, core: &dyn CoreCalls, key: Id, spec: Id, filler: &Name) -> Result<Polled, Refusal> {
-        let ask = |op: Name, bytes: Vec<u8>| -> Result<Vec<u8>, Refusal> {
-            match core.call_port(&PortCall::new(ports::COMPUTE, op.clone()).filled_by(filler.clone()), &bytes, None) {
-                PortAnswer::Answered(bytes) => Ok(bytes),
-                PortAnswer::Refused(refusal) => Err(refusal),
-                other => refuse(words::ORDER_REFUSED, format!("{op}: {other:?}")),
-            }
-        };
+        // Poll and fetch are reads: they answer while the body runs (the contract's `PortAnswer::answered`).
+        let ask = |op: Name, bytes: Vec<u8>| core.call_port(&PortCall::new(ports::COMPUTE, op).filled_by(filler.clone()), &bytes, None).answered();
         let state: ComputeState = decode(&ask(ports::COMPUTE_POLL, postcard::to_allocvec(&ComputeKey { key, spec }).expect("encodes"))?, "the service's state")?;
         let (files, timeline_holds) = match state {
             ComputeState::Ended { files, measures, timeline, key: ended_key, spec: ended_spec, probes } => {
@@ -157,10 +152,12 @@ impl TrainBody {
                 if got.len() as u64 > len {
                     return refuse(words::TOO_LARGE, format!("a fetch of {} answered {} bytes for a stretch of {len} (FETCH_STRETCH = {FETCH_STRETCH})", file.name, got.len()));
                 }
-                if got.is_empty() {
+                bytes.extend_from_slice(&got);
+                // A stretch is answered whole; a short one is the file's end (old `custody/stream.rs` lines 49 to
+                // 87): a file that ends before its pinned length is a mismatch, never read on byte by byte.
+                if (got.len() as u64) < len {
                     break;
                 }
-                bytes.extend_from_slice(&got);
             }
             out.push(checked(core, file, bytes)?);
         }
@@ -214,10 +211,11 @@ impl TrainBody {
                 if got.bytes.len() as u64 > len {
                     return refuse(words::TOO_LARGE, format!("a read of {name} answered {} bytes for a stretch of {len} (FETCH_STRETCH = {FETCH_STRETCH})", got.bytes.len()));
                 }
-                if got.bytes.is_empty() {
+                let short = (got.bytes.len() as u64) < len;
+                bytes.extend_from_slice(&got.bytes);
+                if short {
                     break;
                 }
-                bytes.extend_from_slice(&got.bytes);
             }
             files.push(checked(core, pin, bytes)?);
         }
