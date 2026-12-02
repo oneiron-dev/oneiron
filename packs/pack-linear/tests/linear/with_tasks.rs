@@ -116,8 +116,8 @@ fn a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance()
     assert_eq!(refused(vault.call_as(&member.key, verbs::PROVENANCE, &hidden_args, elsewhere)).word, core_grant::words::MISSING_POWER);
 }
 
-/// Sentence 6: erasing the task removes its link, its issue row and its event: before the erase all stand, after it
-/// no row of this pack stands (the scan of every stored row).
+/// Sentence 6: erasing the task removes its link, its issue row and its event, with the pack switched off: before the
+/// erase all stand, after it no row of this pack stands (the scan of every stored row).
 #[test]
 fn erasing_the_task_removes_its_link_and_its_issue_row() {
     let mut vault = installed_with_tasks();
@@ -126,8 +126,10 @@ fn erasing_the_task_removes_its_link_and_its_issue_row() {
     let seen: MappingSeen = vault.owner(verbs::MAPPING, &TaskRef { task }, home());
     assert_eq!(seen.link.and_then(|l| l.issue).map(|i| i.issue_id), Some("issue-erased".to_owned()), "before: the link stands");
     an_event(&mut vault, task, home());
+    // With the pack switched off (its verbs gone, its rows kept): the core's erase alone takes them.
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_linear::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
-    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no link and no issue row stays");
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no link, issue or event row stays");
 }
 
 /// Sentence 6's positive side, by the scan: before the erase the link and the issue row are stored.
