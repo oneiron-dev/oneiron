@@ -97,10 +97,21 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
             return done(&AccountSeen { account: id, attached: true, paused: false }, Batch::new());
         }
     }
-    // An account does not take the system another account imports under.
-    let taken = call.view.scan(&kinds::ACCOUNT, &[]).into_iter().any(|(other, stored)| other != key.key && stored.place.is_inside(&call.cx.place) && stored.read_in_form::<AccountRow>().is_ok_and(|other| other.attached && other.system == row.system));
-    if taken {
-        return Err(refuse(words::SYSTEM_TAKEN, "another attached account imports under this system: use another system"));
+    // An account does not take the system another attached account imports under: at this place, at a place
+    // inside it, or at a wider one. One system is one account's along a line of places, so the whole view one
+    // account pulls says nothing of the events another brought. The word says which holds it.
+    for (other, stored) in call.view.scan(&kinds::ACCOUNT, &[]) {
+        use core_pack_api::rows::scope::Relation;
+        let word = match stored.place.relation(&call.cx.place) {
+            _ if other == key.key => continue,
+            Relation::Apart => continue,
+            Relation::Same => words::SYSTEM_TAKEN,
+            Relation::Inside => words::SYSTEM_TAKEN_NARROWER,
+            Relation::Contains => words::SYSTEM_TAKEN_WIDER,
+        };
+        if stored.read_in_form::<AccountRow>().is_ok_and(|other| other.attached && other.system == row.system) {
+            return Err(refuse(word, "another attached account imports under this system, at this place, inside it or at a wider one: use another system"));
+        }
     }
     let batch = Batch::new().put(draft(key.clone(), call.cx.place, &row)?);
     let due = core_pack_api::rows::scope::Moment(call.cx.at.0 + next_pull_secs(call, id) * 1000);

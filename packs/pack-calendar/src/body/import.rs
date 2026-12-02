@@ -302,7 +302,9 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
     if whole_view {
         // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent".
         for event in load_all_with(call, &mut claims) {
-            if carried.contains(&event.id) {
+            // Only an event whose row sits AT the call's place (the pulled account's own) is this view's to end: an
+            // event of a place inside it is another account's there, also under the same system's name.
+            if event.place != place || carried.contains(&event.id) {
                 continue;
             }
             let (admitted, waiting) = passports_of(call, &event, system, None);
@@ -348,10 +350,12 @@ fn load_all_with(call: &Call, claims: &mut std::collections::BTreeMap<EntityId, 
     subjects.into_iter().filter_map(|id| load(call, id, claims)).collect()
 }
 
-/// What waits for the review of one system at the call's place: each event with that system's waiting revision.
+/// What waits for the review of one system at the call's place: each event whose row sits AT that place, with that
+/// system's waiting revision. An event of a place inside it is the review of that place: another account may hold
+/// the system's name there.
 fn review_of(call: &Call, system: &str) -> Vec<(EventState, SourceTextRow)> {
     let waits = |event: EventState| waiting_row(call, event.id, system).filter(|row| !waiting_claims(&event, row).is_empty()).map(|row| (event, row));
-    load_all(call).into_iter().filter_map(waits).collect()
+    load_all(call).into_iter().filter(|event| event.place == call.cx.place).filter_map(waits).collect()
 }
 
 /// The version of a review's list: a fingerprint of the system, the events and the claims that wait, in order of

@@ -166,6 +166,10 @@ pub mod words {
     pub const WIRE_UNREADABLE: Name = Name::new("calendar.wire_unreadable");
     /// Another attached account at this place imports under the system: an account does not take it.
     pub const SYSTEM_TAKEN: Name = Name::new("calendar.system_taken");
+    /// An attached account of a WIDER place imports under the system: a place inside does not take it.
+    pub const SYSTEM_TAKEN_WIDER: Name = Name::new("calendar.system_taken_wider");
+    /// An attached account of a place INSIDE this one imports under the system: the wider place does not take it.
+    pub const SYSTEM_TAKEN_NARROWER: Name = Name::new("calendar.system_taken_narrower");
     /// The account is attached with another configuration: a new configuration is a new account.
     pub const ACCOUNT_EXISTS: Name = Name::new("calendar.account_exists");
     /// The connector could not answer now (the service is busy or failing): the pull is asked again later.
@@ -184,7 +188,7 @@ pub mod words {
     /// The word a pull's receipt ends in when the connector refused the kept login and the account is paused.
     pub const PAUSED_LOGIN_REFUSED: Name = Name::new("calendar.paused_login_refused");
     pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED];
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED];
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, SYSTEM_TAKEN_WIDER, SYSTEM_TAKEN_NARROWER, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED];
 }
 
 /// The compiled body a host adds beside [`declaration`].
