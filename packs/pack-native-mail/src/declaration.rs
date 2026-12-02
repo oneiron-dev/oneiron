@@ -27,6 +27,9 @@ pub fn declaration() -> Declaration {
     // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
     d.ports_filled = vec![port::PROVIDER];
     d.ports_offered = vec![server_api()];
+    // The inherited no-blind-retry rule (FIX 4747 of the old send) for the make: a make nobody can tell of is not sent
+    // again by the core; its outcome entry hears a doubt and the offerer's `prove` reads the server back.
+    d.never_sent_again = vec![(server_port::PORT, server_port::MAKE)];
     d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("skills/setup/SKILL.md", SETUP_SKILL)];

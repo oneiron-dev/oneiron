@@ -362,6 +362,15 @@ fn provision_is_declared_one_way_and_not_reversible_work() {
     assert_eq!(provision.access, want);
 }
 
+/// The inherited no-blind-retry rule (FIX 4747 of the old send) for the make, on landing 70's
+/// `Declaration::never_sent_again`: when nobody can tell what became of the make, the core sends it NOT again; the
+/// outcome entry hears it as not confirmed (a doubt) and the offerer's `prove` reads the server back. Declared only:
+/// no make reaches the Gate's send (G19).
+#[test]
+fn the_make_is_declared_never_sent_again() {
+    assert_eq!(crate::declaration().never_sent_again, vec![(crate::server_port::PORT, crate::server_port::MAKE)]);
+}
+
 #[test]
 fn the_declaration_fills_one_port_and_its_two_keys_are_risky_at_one_place() {
     let d = crate::declaration();
