@@ -513,14 +513,13 @@ fn a_stricter_row_landed_at_a_wider_place_after_a_narrow_one_binds_a_send_at_the
     assert_eq!(stored_rule_rows(&mut c), 3, "nothing was stored at the narrow place for it");
 }
 
-/// COMP-CC3, WHAT IS LEFT OF IT TODAY. The rows in force of one rule at one place are kept one per writer, so a
-/// member's tighten or refresh writes beside the Owner's row and never over it, and the core's
-/// `memory.delete_own` takes from a member only the row that member added: the Owner's row stands with its stamp
-/// and binds, and judge answers as before the member came. What is left: a member takes his OWN tightening back
-/// past no one (no `compliance.rules.loosen`, no Owner's yes). The assertion on that answer turns red the day the
-/// core closes it (then: assert the refusal and that the tighter row stays in force).
+/// COMP-CC3. The rows in force of one rule at one place are kept one per writer, so a member's tighten or refresh
+/// writes beside the Owner's row and never over it: the Owner's row stands with its stamp and binds. And the core's
+/// `memory.delete_own` takes no row of the pack's own table, the member's own tightening included: the core
+/// refuses it with its word and leaves the row to the pack's verbs, so nobody takes a tightening back past
+/// `compliance.rules.loosen`. Both rows stay in force and judge answers as after the tightening.
 #[test]
-fn comp_cc3_today_a_member_tightens_and_refreshes_beside_the_owners_row_and_the_cores_memory_delete_own_takes_back_only_the_members_own_row() {
+fn comp_cc3_a_member_tightens_and_refreshes_beside_the_owners_row_and_the_cores_memory_delete_own_leaves_both_rows_in_force() {
     let mut c = Compliance::installed();
     land_the_seed(&mut c);
     let rule = uk_source_row().rule_ref();
@@ -550,13 +549,16 @@ fn comp_cc3_today_a_member_tightens_and_refreshes_beside_the_owners_row_and_the_
     assert!(both.contains(&owners[0]), "the Owner's row is as it was, with its stamp: neither the tighten nor the refresh wrote over it");
     let members = both.into_iter().find(|row| row != &owners[0]).unwrap();
     assert_ne!(members.1.stamp.who, owners[0].1.stamp.who, "the member's row carries the member's stamp");
-    // Asked with the key of the Owner's row, the member's delete_own takes nothing; with his own key, his row goes.
+    // Asked with the key of the Owner's row, the member's delete_own takes nothing; with his own key the core
+    // refuses too: a row of the pack's own table is the pack's verbs' to remove.
     let _ = memory_verb(&mut c, &member, "memory.delete_own", &owners[0].0);
     c.vault.ticks(2);
     assert_eq!(c.judge(receivers.clone(), sender(), "email"), tightened, "a member's delete_own of the Owner's row takes nothing");
     let answer = memory_verb(&mut c, &member, "memory.delete_own", &members.0);
-    assert!(!matches!(answer, CallAnswer::Refused { .. }), "today the core takes a member's delete of the row his own act wrote: {answer:?}");
+    let CallAnswer::Refused { refusal, .. } = &answer else { panic!("the core leaves a row of the pack's own table to the pack's verbs: {answer:?}") };
+    assert_eq!(refusal.word.as_str(), "gate.row_of_a_packs_kind", "{refusal}");
     c.vault.ticks(2);
-    assert_eq!(rows_in_force_of(&mut c, &rule), owners, "the Owner's row stands alone, as it was");
-    assert_eq!(c.judge(receivers, sender(), "email"), before, "judge gives the verdicts it gave before the member came");
+    let in_force = rows_in_force_of(&mut c, &rule);
+    assert!(in_force.len() == 2 && in_force.contains(&owners[0]) && in_force.contains(&members), "the member's tighter row stays in force beside the Owner's");
+    assert_eq!(c.judge(receivers, sender(), "email"), tightened, "judge gives the tighter verdicts still");
 }

@@ -90,9 +90,10 @@ fn a_bare_draft_at_an_erased_rows_key_and_one_under_it_are_refused() {
     let () = vault.owner(verbs::MAKE_CARD, &card(page, "its card"), home());
     vault.erase(&card_key(page), home());
     let at_the_key = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: card_key(page).key, note: "again".into() }, home()));
-    assert_eq!(at_the_key.word.as_str(), "memory.not_shown", "a bare draft at the key of an erased row");
+    // The erase's word (the run c-memory-6b's ruling, at the Gate's commit check since `closed_by_a_mark`): before, `memory.not_shown`.
+    assert_eq!(at_the_key.word.as_str(), "memory.row_erased", "a bare draft at the key of an erased row");
     let under_it = refused(vault.owner_answer(verbs::BARE_CARD, &BareArgs { key: [card_key(page).key, b"/2".to_vec()].concat(), note: "under".into() }, home()));
-    assert_eq!(under_it.word.as_str(), "memory.not_shown", "a bare draft under the key of an erased row");
+    assert_eq!(under_it.word.as_str(), "memory.row_erased", "a bare draft under the key of an erased row");
     // The second reading's door: a bare draft of a NEW card names no source, and a card is read by the readers of
     // its sources. Before the mend it landed with no lineage row and was shown to every reader of its place.
     let other = self::page(&mut vault, "another page");

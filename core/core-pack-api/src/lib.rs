@@ -21,6 +21,7 @@
 pub mod body;
 pub mod declaration;
 pub mod outside;
+pub mod setting_read;
 
 pub use core_base as base;
 pub use core_decls as decls;
@@ -31,13 +32,14 @@ pub use body::{
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
 };
+pub use setting_read::{SettingOrigin, SigningAct};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
     GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
     PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RolePreset, ShownTo, RiskyAsked, TrustAsked, Undo, VerbDecl,
     WorkDecl,
-    VerbPattern, VerbSelector, Version, Words,
+    VerbPattern, VerbSelector, Version, Words, run_before, verb_run_before,
 };
 
 #[cfg(test)]
@@ -60,6 +62,8 @@ pub mod words {
     pub const PORT_ANSWERED_OTHERWISE: Name = Name::new("pack.port_answered_otherwise");
     /// The core a body was handed reads no Setting at a row (a stand-in of a test; the Gate reads it).
     pub const NO_SETTING_AT_ROW: Name = Name::new("pack.no_setting_at_row");
+    /// The core a body was handed tells of no Owners (a stand-in of a test; the Gate tells them).
+    pub const OWNERS_NOT_TOLD: Name = Name::new("pack.owners_not_told");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD];
 }

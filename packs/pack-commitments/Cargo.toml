@@ -21,5 +21,6 @@ core-gate = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
+pack-tasks = { path = "../pack-tasks" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

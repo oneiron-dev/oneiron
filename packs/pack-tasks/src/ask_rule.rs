@@ -57,6 +57,47 @@ pub struct AskSpec {
     pub default: DefaultBranch,
     /// A consult: the answer is evidence, or "I cannot tell"; at "until" it settles as "no answer came".
     pub consult: bool,
+    /// The person or agent the ask is about, when it is about one: the ask is written from that one's row and goes
+    /// with its erase. A read gives the form without it. (Added at the end of the form after its first
+    /// publication; the first form, which ends at `consult`, still calls and reads.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<Id>,
+}
+
+/// The first published form of [`AskSpec`], which ends at `consult`: what a caller built against it sends, what an
+/// ask stored before the field holds, and what a read gives (a form inside a longer answer has no field to leave out).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskSpecFirst {
+    pub what: String,
+    pub options: Vec<AskOption>,
+    pub rec: Option<Rec>,
+    pub who: Vec<Id>,
+    pub need: u16,
+    pub decide: Option<Decide>,
+    pub until: Option<Moment>,
+    pub default: DefaultBranch,
+    pub consult: bool,
+}
+
+impl From<AskSpecFirst> for AskSpec {
+    fn from(first: AskSpecFirst) -> AskSpec {
+        let AskSpecFirst { what, options, rec, who, need, decide, until, default, consult } = first;
+        AskSpec { what, options, rec, who, need, decide, until, default, consult, about: None }
+    }
+}
+
+impl From<AskSpec> for AskSpecFirst {
+    fn from(spec: AskSpec) -> AskSpecFirst {
+        let AskSpec { what, options, rec, who, need, decide, until, default, consult, about: _ } = spec;
+        AskSpecFirst { what, options, rec, who, need, decide, until, default, consult }
+    }
+}
+
+impl AskSpec {
+    /// An ask's form from its stored bytes: today's form, or the first (an ask stored before `about`).
+    pub fn from_stored(bytes: &[u8]) -> Option<AskSpec> {
+        postcard::from_bytes(bytes).ok().or_else(|| postcard::from_bytes::<AskSpecFirst>(bytes).ok().map(Into::into))
+    }
 }
 
 /// The ceilings of an ask's form, which no Setting lifts.
