@@ -26,6 +26,14 @@ mod order {
         Id::of(TEST, &[kind.as_bytes(), &[n]])
     }
 
+    /// The symbols as `queue.enter` and `queue.hold.declare` store them: sorted, none twice.
+    fn stored(symbols: &[u8]) -> Vec<Id> {
+        let mut ids: Vec<Id> = symbols.iter().map(|symbol| id("symbol", *symbol)).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     fn proposal(n: u8, entered_at: u64, by_try: Option<u8>, symbols: &[u8]) -> ProposalRow {
         ProposalRow {
             proposal: id("proposal", n),
@@ -33,7 +41,7 @@ mod order {
             change: id("change", n),
             base: id("commit", 0),
             files: Vec::new(),
-            symbols: symbols.iter().map(|symbol| id("symbol", *symbol)).collect(),
+            symbols: stored(symbols),
             made_by_try: by_try.map(|n| id("try", n)),
             entered_by: id("person", 0),
             entered_at: Moment(entered_at),
@@ -45,7 +53,7 @@ mod order {
     }
 
     fn hold(by_try: u8, declared_at: u64, symbols: &[u8]) -> HoldRow {
-        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: symbols.iter().map(|symbol| id("symbol", *symbol)).collect(), declared_at: Moment(declared_at) }
+        HoldRow { repository: id("repository", 0), held_by_try: id("try", by_try), symbols: stored(symbols), declared_at: Moment(declared_at) }
     }
 
     #[test]
@@ -337,4 +345,51 @@ fn the_declaration_has_one_risky_key_calls_every_verb_at_the_input_place_and_kee
     // The Member's preset is the design's: a member enters a change and reads the queue, and nothing else.
     let presets: Vec<_> = d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect();
     assert_eq!(presets, vec![(core_pack_api::decls::grant::roles::MEMBER, vec![verbs::ENTER, verbs::STATUS])]);
+}
+
+/// `share_one` (the symbols of a change against those of a hold; the files of two changes) walks both lists once:
+/// it answers what a search of one list for each item of the other answers, and compares at most as often as both
+/// lists are long. A search inside the loop would compare 65,536 times 65,536 times for two long lists.
+mod share_one {
+    use crate::body::order::share_one;
+    use std::cell::Cell;
+    use std::cmp::Ordering;
+
+    thread_local! {
+        static COMPARED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct Counted(u32);
+
+    impl PartialOrd for Counted {
+        fn partial_cmp(&self, other: &Counted) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for Counted {
+        fn cmp(&self, other: &Counted) -> Ordering {
+            COMPARED.with(|count| count.set(count.get() + 1));
+            self.0.cmp(&other.0)
+        }
+    }
+
+    #[test]
+    fn two_lists_at_the_ceiling_that_share_nothing_are_compared_once_each_and_not_one_against_every_other() {
+        let ceiling = 65_536_u32;
+        let evens: Vec<Counted> = (0..ceiling).map(|n| Counted(2 * n)).collect();
+        let odds: Vec<Counted> = (0..ceiling).map(|n| Counted(2 * n + 1)).collect();
+        COMPARED.with(|count| count.set(0));
+        assert!(!share_one(&evens, &odds));
+        let compared = COMPARED.with(Cell::get);
+        assert!(compared <= 2 * ceiling as usize, "{compared} comparisons for two lists of {ceiling}");
+    }
+
+    #[test]
+    fn it_answers_what_a_search_of_one_list_for_each_item_of_the_other_answers() {
+        for (one, other) in [(vec![], vec![1_u32]), (vec![1, 3, 5], vec![2, 4, 6]), (vec![1, 3, 5], vec![0, 5]), (vec![7], vec![1, 2, 7]), (vec![1, 2], vec![])] {
+            assert_eq!(share_one(&one, &other), one.iter().any(|item| other.contains(item)), "{one:?} and {other:?}");
+        }
+    }
 }
