@@ -48,6 +48,9 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const ADD_PAGE: Name = Name::new("library.page.add");
+    /// A page and a card written from it in ONE act (the card's source is put by the same batch). The input: the
+    /// page's text and how the body answers ([`super::BesideItsPage`]).
+    pub const ADD_PAGE_WITH_CARD: Name = Name::new("library.page.add_with_card");
     pub const MAKE_CARD: Name = Name::new("library.card.make");
     pub const READ_CARD: Name = Name::new("library.card.read");
     pub const PUT_SHELF: Name = Name::new("library.shelf.put");
@@ -110,6 +113,21 @@ pub mod verbs {
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
 pub const KEY_LOAN_DAYS: Name = Name::new("library.shelf.loan_days");
+/// The key of the card that `library.page.add_with_card` puts: it hangs on no page's id, so only its lineage ties it to its page.
+pub const CARD_BESIDE_ITS_PAGE: &[u8] = b"beside-its-page";
+
+/// How the body of `library.page.add_with_card` answers, after the move read the page from the batch it handed.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum BesideItsPage {
+    /// The page and the card, as handed and answered.
+    AsHanded,
+    /// The card alone: the page the move read is not in the batch.
+    WithoutThePage,
+    /// The card with another draft of the page at the same key.
+    WithAnotherPage,
+    /// The page and the card, both written at a moment the Gate does not stamp.
+    AtAnotherMoment,
+}
 pub const LOAN_DAYS_DEFAULT: i64 = 14;
 
 const UNREADABLE: Name = Name::new("library.unreadable");
@@ -183,7 +201,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let writes = [verbs::ADD_PAGE, verbs::ADD_PAGE_WITH_CARD, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
     let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::MARKS_GIVEN, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
@@ -271,6 +289,23 @@ impl CompiledBody for LibraryBody {
             let new = NewRecord { place: cx.place, text: page.text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
             let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &writer(cx), new)?;
             done(&id, batch)
+        } else if name == &verbs::ADD_PAGE_WITH_CARD {
+            // The card names the page this very batch puts: Memory reads the page from the batch, and the two land in one commit.
+            let (text, answer): (String, BesideItsPage) = args(input)?;
+            let wcx = match answer {
+                BesideItsPage::AtAnotherMoment => WriteContext { at: core_pack_api::rows::scope::Moment(cx.at.0 + 1), ..writer(cx) },
+                _ => writer(cx),
+            };
+            let page = |text: String| NewRecord { place: cx.place, text, fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: cx.act.to_stored().to_vec() };
+            let (RecordId(id), batch) = memory.put_record(view, self.kind(&kinds::PAGE), &wcx, page(text.clone()))?;
+            let draft = Draft::of(RowKey::new(kinds::CARD, CARD_BESIDE_ITS_PAGE.to_vec()), kinds::CARD, cx.place, &Card { note: text.clone() });
+            let beside = memory.put_table_row_in_batch(view, self.kind(&kinds::CARD), &wcx, draft, &[record_key(RecordId(id))], &batch)?;
+            let answered = match answer {
+                BesideItsPage::AsHanded | BesideItsPage::AtAnotherMoment => batch.and(beside),
+                BesideItsPage::WithoutThePage => beside,
+                BesideItsPage::WithAnotherPage => memory.put_record(view, self.kind(&kinds::PAGE), &wcx, page(format!("{text}, changed")))?.1.and(beside),
+            };
+            done(&id, answered)
         } else if name == &verbs::MAKE_CARD {
             // A plain row from a shown source: the row as the body drafted it, and the rows it was written from.
             let card: CardArgs = args(input)?;

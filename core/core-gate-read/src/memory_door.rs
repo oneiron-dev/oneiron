@@ -18,7 +18,7 @@ use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
 use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
-use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
+use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it.
 pub struct ActMemory<'a>(&'a NarrowedView);
@@ -114,6 +114,20 @@ impl MemoryCalls for ActMemory<'_> {
     fn put_table_row(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
         self.kept(core_memory::put_table_row(self.0, SideRows(self.0.whole()), &|key| self.shown(key), self.own_kind(kind)?, &self.proved(cx), row, written_from), |batch| batch)
     }
+    /// Over the act's own view. A source the batch puts, and one in a plain table, is taken only of a kind the calling
+    /// pack declared, and never of a kind read by its subject and the Owner: a source's reading carries no subject,
+    /// so the row written from it would be read more widely than its source. The handed batch is kept beside the
+    /// answer: the commit takes the act's batch only where it holds the handed one as the move read it, and reads
+    /// every source the batch puts at the moment the Gate stamps (`core_memory::sources_read_as_the_batch_writes`).
+    fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
+        let answered = core_memory::put_table_row_in_batch(self.0, SideRows(self.0.whole()), &|key| self.shown(key), &|_| true, &own, self.own_kind(kind)?, &self.proved(cx), row, written_from, batch);
+        if answered.is_ok() {
+            self.0.keep_handed(batch);
+        }
+        self.kept(answered, |batch| batch)
+    }
     /// Over the act's own view, never the view handed in. That view gives every edit of a document or none, so a
     /// document with an edit its readers are not shown is answered `None`, not as an empty text.
     fn read_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
@@ -156,6 +170,9 @@ impl MemoryCalls for ActMemory<'_> {
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         narrowed::read_rows(view, table, filter, limit)
+    }
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         narrowed::plain_search(view, query)
