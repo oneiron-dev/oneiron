@@ -1,7 +1,7 @@
 # The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build and of the mend run after it
 
-- AT THE TIP OF THE LAST RUN (the newest section has its own numbers): about 3,740 lines of code and about 2,550 of
-  tests; 102 tests. Before that run:
+- AT THE TIP OF THE LAST RUN (the newest section has its own numbers): about 3,760 lines of code and about 2,580 of
+  tests; 103 tests. Before that run:
 - Lines of Rust: about 3,440 code and about 2,140 tests (1,110 beside the code, 1,030 through the base host); 5,554
   in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
   hands to this pack (the contract oracle, the reconciliation task, the symbol lease): the table below.
@@ -19,9 +19,9 @@
 An outside reader read the tip of the run below (13 heavy lines, 27 middle, 4 light). This run merged the core's
 newer base (one yes of the Gate: the money summed, a row put again) and mended the heavy lines in the lead's
 order. Every mend has a test through the base host that was run on the code before the mend and failed there.
-Numbers at this tip: this run +376 -73 lines of code and +422 -13 of tests; `body/step.rs` stands at 1,164 lines
-and `tests/queue/step.rs` at 1,136 (over the guide's 800: not cut, no restructuring was ordered); 102 tests (47
-beside the code, 55 through the base host), run in 33 s by `tools/test_change.py` on the builders' machine under
+Numbers at this tip: this run +398 -78 lines of code and +451 -15 of tests; `body/step.rs` stands at 1,174 lines
+and `tests/queue/step.rs` at 1,162 (over the guide's 800: not cut, no restructuring was ordered); 103 tests (47
+beside the code, 56 through the base host), run in 33 s by `tools/test_change.py` on the builders' machine under
 load (7 s when it is quiet; ten of those seconds, under load, are the one door that enters 64 changes). Files
 opened outside the crate in this run: about 27 (the rules and the core's news pages, the names page of `tasks`,
 two files of `pack-tasks`, one test of another pack for the form of a refused ask, the test set-up's `vault.rs`,
@@ -77,6 +77,11 @@ What changed in the rules:
   gives the repository's row at the act's place.
 - A FILLER'S CLAIMED FENCE IS NOT PROVED (`check`): the row of a scheduled check keeps the fence's name and says
   "not proved", as a recorded check's row does.
+- A VERDICT STANDS FOR ITS REQUEST (`owed_checks`, `check_inputs::CheckInputs::asked_for`). The inputs a
+  scheduled check is bound to name the batch of its request, as the old inputs named their candidate's batch; a
+  batch of survivors shares it with the quarantined batch it came from. The halving and the survivors still ask
+  for no tree twice (sentence 2), and a verdict another request asked for on the same tree is found again for no
+  landing: a change that is rolled back and formed again is checked again.
 
 THE GATE AS IT STANDS AFTER THIS RUN (the table further down is older; these lines hold):
 1. NOT PASSED: waits for the pack `code-history`; G10 on the default asking policy. The queue's side passes
@@ -103,9 +108,8 @@ THE GATE AS IT STANDS AFTER THIS RUN (the table further down is older; these lin
 NOT DONE IN THIS RUN, of the reading's heavy lines: review votes counted only from the review filler a
 proposal's catalog names (`body/step.rs`, the review branch; old `merge_queue/review_policy.rs`); the review of a
 removed public name asked before the diagnosis and bound to its evidence (old `merge_queue/contract_review.rs`);
-and of the fence line its second half: a verdict's row is still found again by its tree and inputs by a later
-batch (inside one request that is what keeps a check from running twice; cutting it between requests needs a
-link from a verdict to the request it was asked for). Also not done: a held `code.commit.record` or a held fill
+of the fence line, what needs the runner: a verdict bound to the plan and to the runner's own evidence (G23,
+MQ-N1). Also not done: a held `code.commit.record` or a held fill
 of `queue.check` on the default asking policy still ends the step's work (G10); the reading's middle and light
 lines, which wait for the run the pack owes when `code-history`, `code-workspace` and `sandbox-runner` land.
 
