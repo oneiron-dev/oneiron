@@ -372,6 +372,69 @@ fn with_the_pack_switched_off_an_erase_of_a_charter_leaves_none_of_its_words() {
     assert!(holding.is_empty(), "rows that still hold the charter's words, in force or staged: {holding:?}");
 }
 
+/// Sentence 7, its second half (SLATE-CR-2): a charter and a slate are rows about an AGENT of the vault. With this
+/// pack's body switched off, the Owner's erase of the agent takes its charter (the entity with its document, the
+/// stamped rows, the staged block) and its accepted slate (the record of its words and the slate's row: the only
+/// source of the Owner's earlier answers about it). A tool server is no person: its slate goes with nothing and
+/// stands. Proved by a scan of every stored row, after asserting where the words sit.
+#[test]
+fn with_the_pack_switched_off_an_erase_of_an_agent_takes_its_charter_and_its_slate_and_a_tool_servers_slate_stands() {
+    let mut vault = with_slate();
+    let agent = Holder::person(vault.let_in_agent("Scout", Some(home())).person).id;
+    let stamped = compile(&mut vault, agent, "never quillagent_send\n");
+    let described = Description { actor: agent, kind: ActorKind::OwnAgent, things: vec![thing("quillagent_tool", false, true)], elicitation: false, powers: Vec::new() };
+    let slate = draft_of(&mut vault, described);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&stamped)));
+    let staged = compile(&mut vault, agent, "never quillagent_pay\n");
+    assert_eq!(staged.charter, stamped.charter, "one charter for the agent at the place: a stamped block and a staged one");
+    draft_of(&mut vault, server(vec![thing("quillserver_tool", false, false)]));
+    let held = vault.tables_holding(b"quillagent");
+    vault.reopen();
+    for (table, what) in [("slate.charter_rows", "the stamped and the staged block"), ("slate.description", "the record of the slate's words"), ("memory.document", "the charter's document")] {
+        assert!(held.iter().any(|t| t.contains(table)), "{what} holds the agent's words before the erase: {held:?}");
+    }
+    let slates_of = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(k, _)| k.table == pack_grant_slate::kinds::TABLE_SLATE).count();
+    assert_eq!(slates_of(&mut vault), 2);
+    vault.reopen();
+    switch_off(&mut vault);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, agent), vault_place());
+    let holding = vault.tables_holding(b"quillagent");
+    assert!(holding.is_empty(), "rows that still hold the erased agent's charter or slate: {holding:?}");
+    vault.reopen();
+    assert!(!vault.tables_holding(b"quillserver").is_empty(), "the tool server's slate, about no person, stands");
+    vault.reopen();
+    assert_eq!(slates_of(&mut vault), 1, "the agent's slate row went with its record; the tool server's stands");
+}
+
+/// The writer's rule (core page 09, item 5): an AGENT of the vault compiles its own charter (written as an agent's,
+/// the door's proved class) and the Owner's yes stamps it: the stamp is done, its text written under the label of
+/// the writer who stamps (Memory refuses `Generated` from a human), with the Owner's id.
+#[test]
+fn an_agents_own_charter_is_stamped_by_the_owners_yes_under_the_label_of_the_writer_who_stamps() {
+    use core_pack_api::rows::memory::{EntityId, Source, Writer};
+    let mut vault = with_slate();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let agent = Holder::person(scout.person).id;
+    vault.give(Holder::person(scout.person), None, &[verbs::CHARTER_COMPILE], proofs_reach(home()));
+    let text = "never quillagent_send\n";
+    vault.call_as(&scout.key, verbs::CHARTER_COMPILE, &CharterArgs { agent, text: text.into() }, home());
+    vault.confirm_every_open_ask();
+    let staged: Vec<RowKey> = vault.stored_rows().into_iter().map(|(k, _)| k).filter(|k| k.table == pack_grant_slate::kinds::TABLE_CHARTER_ROWS).collect();
+    vault.reopen();
+    let [key] = staged.as_slice() else { panic!("the agent's compile staged one block: {staged:?}") };
+    let charter = Id::from_stored(key.key.strip_suffix(b"/staged").expect("a staged block")).expect("keyed under the charter's id");
+    let compiled = pack_grant_slate::charter::compile(text).expect("in the grammar");
+    let reviewed = CharterYes { charter, text_hash: compiled.text_hash, rows_hash: compiled.rows_hash };
+    let slate = agent_slate(&mut vault, agent);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, Some(reviewed)));
+    let edits: Vec<(EntityId, usize, usize, String, Writer, Source)> = vault.rows_of(&Name::new("memory.document"));
+    vault.reopen();
+    let stamped: Vec<(Id, Source)> = edits.into_iter().filter(|e| e.3.contains("quillagent")).map(|e| (e.4.id, e.5)).collect();
+    let owner = Holder::person(vault.owner_person()).id;
+    assert_eq!(stamped, vec![(owner, Source::UserStated)], "the Owner's yes writes the text he reviewed, as his");
+    assert!(charter_of(&mut vault, charter).in_force.is_some(), "the agent's charter is in force after the yes");
+}
+
 fn switch_off(vault: &mut Vault) {
     let off = core_pack::verbs::SWITCH_OFF;
     done(vault.owner_answer(off.clone(), &pack_grant_slate::PACK, vault_place()), &off);
