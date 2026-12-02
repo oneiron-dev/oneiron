@@ -303,7 +303,15 @@ the tests of the window hand it in as 7 days, and now prove the window as a vaul
 Check-in keeps a fourth kind of row, a person's sudo mode (card T23-FIRST-KEY).
 
 - core-checkin `standing_yes::a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else`: Check-in's kinds
-  are four (the ask, an answer passed on, a mode row, a sudo mode); still none for a standing yes.
+  are five (the ask, an answer passed on, a mode row, a sudo mode, and the activity entry of an erase, which the
+  ruling ERASE-WAIT asks for: "written to the vault's activity log, where any owner sees it"); still none for a
+  standing yes.
+
+The lead accepts, as the owner's ruling, that with two or more Owners and the wait at 0 an erase under an Owner's
+explicit Grant that names the guard goes at once, an agent's erase too (S34's standing exception: an Owner's Grant is the Owner's answer
+given ahead), and under an Owner's loosening row to "never ask" goes with no ask; before the ruling, the window
+stood between that act and the other Owners. What stands between them now is the erase's entry, which every Owner
+reads. No code; no baseline test changes its condition by it.
 ## Held acts in depth: an act above waits at any depth (ruling R2 of the Gate's chain, the fan-out, Dec 2026)
 
 An act that was itself held, resumed, and that a further act waits on is now kept waiting on a held act below it,
