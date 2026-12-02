@@ -243,7 +243,9 @@ impl NarrowedView {
     pub(crate) fn keep_made(&self, batch: &Batch) {
         let mut made = self.made.borrow_mut();
         made.expects.extend(batch.expects.iter().cloned());
-        if batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+        // A move that drafts a claim or an edge, and a restore (it takes an archive mark back, which no body does by hand).
+        let restores = batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key.table == core_memory::shapes::TABLE_ARCHIVED));
+        if restores || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
             made.moves.push(batch.clone());
         }
     }
