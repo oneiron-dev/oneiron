@@ -436,6 +436,8 @@ fn a_failed_or_misnamed_list_output_could_not_run() {
     assert!(matches!(list_of_output(out("other", 0), "statements"), ListRead::Unreadable(_)), "another output's name");
     let failed = judge_request(&request(None), all(), |_, name| list_of_output(out(name, 1), name));
     assert_eq!((failed.outcome, failed.outputs.len()), (CheckOutcome::CouldNotRun, 0), "never a pass, nothing kept");
+    let first = judge_request(&request(None), all(), |_, _| ListRead::Absent);
+    assert_eq!((first.outcome, first.outputs.len()), (CheckOutcome::CouldNotRun, 0), "a first check with no list kept yet: no adoption");
 }
 
 #[test]

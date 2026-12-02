@@ -456,7 +456,10 @@ pub const GREEN_HAS_NO_LIST: &str = "green's tree holds no statement list under 
 /// the same answer, and the entry starts no work, so a request asked again starts nothing a second time.
 /// - a read that waits: `NoVerdict` (the queue asks again at its next step);
 /// - a read that was refused, a list that does not read, and a candidate's tree with no list (the adapter's `list`
-///   did not run on it): `CouldNotRun` (never a pass, never a red; it waits for `queue.recheck`);
+///   did not run on it): `CouldNotRun` (never a pass, never a red; it waits for `queue.recheck`). A FIRST check with
+///   no list kept yet answers the same, never an adoption: the producer of a candidate's first list is the queue's
+///   (the adapter's `list` run as a command of the repository's plan, which needs the pack `sandbox-runner`, G23);
+///   this filler judges lists and makes none;
 /// - green names no tree (`request.green` is `None`: the repository adopts the check with this candidate): the
 ///   candidate's list is the baseline, `Pass`, nothing held (but a file it could not read), and the log says
 ///   "adopted here". That is the ONLY adoption with nothing held;
