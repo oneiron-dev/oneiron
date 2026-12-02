@@ -182,6 +182,7 @@ pub struct DefinitionSeen {
     /// When the version was saved (the recording clock), and by whom.
     pub saved_at: Moment,
     pub saved_by: Id,
+    /// The version's fields as saved: `seat` is `None` when it names none (the seat in force is `agentdef.seat_of`'s).
     pub fields: Definition,
 }
 

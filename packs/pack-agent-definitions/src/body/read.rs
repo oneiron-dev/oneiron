@@ -21,8 +21,9 @@ impl AgentDefinitionsBody {
             Some(_) => return Err(no_such_definition(&args.definition)),
             None => self.newest_shown(view, cx, &state).ok_or_else(|| no_such_definition(&args.definition))?,
         };
-        let (mut fields, form) = self.version_of(view, cx, memory, &made)?;
-        fields.seat = Some(seat_in_force(cx, fields.seat));
+        // The seat as saved (none when the version names none), so a get, edit, save round trip pins no default; the
+        // seat resolved with `agentdef.default_seat` is `agentdef.seat_of`'s answer alone.
+        let (fields, form) = self.version_of(view, cx, memory, &made)?;
         let seen = DefinitionSeen {
             made,
             version_id: version_id(&made).0,

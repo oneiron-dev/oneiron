@@ -23,9 +23,13 @@ fn installed_and_used_with_no_step_by_hand_a_saved_definition_reads_back_whole()
     let saved = vault.save_new(heron_counter());
     assert_eq!((saved.made.version, saved.widened, saved.tightened), (1, false, false));
     let seen = vault.get(saved.made.definition);
-    let with_the_default_seat = Definition { seat: Some(pack_agent_definitions::DEFAULT_SEAT), ..heron_counter() };
-    assert_eq!(seen.fields, with_the_default_seat, "every field reads back as saved, a seat it names none of the default in force");
+    assert_eq!(seen.fields, heron_counter(), "every field reads back as saved, the seat too: it names none");
     assert_eq!((seen.made, seen.version_id, seen.newest, seen.on, seen.retired, seen.forked_from), (saved.made, saved.version_id, 1, true, false, None));
+    // A get, edit, save round trip pins no seat: the next version names none either (the seat in force is
+    // `agentdef.seat_of`'s answer, read with `agentdef.default_seat` when the agent runs).
+    let edited = Definition { description: "Counts herons at the lake".into(), ..seen.fields };
+    let next: Saved = vault.owner(verbs::SAVE, &SaveArgs { definition: Some(saved.made.definition), after: Some(1), fields: edited }, home());
+    assert_eq!((next.made.version, vault.get(next.made.definition).fields.seat), (2, None), "the next version names no seat");
     let listed: Vec<DefinitionListed> = vault.owner(verbs::LIST, &ListArgs { words: Some("heron".into()), with_retired: false }, home());
     assert_eq!(listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Heron counter"]);
 }

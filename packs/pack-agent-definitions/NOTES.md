@@ -155,7 +155,8 @@ ADEF-NEW-4 ("answered by the core's page 14, waits for the Gate's door").
 
 ## Names other packs lean on
 `agentdef.get` answers `DefinitionSeen` (in `src/forms.rs`, field order fixed; `place` is the definition's own place,
-`fields.seat` the default seat in force when the definition names none). The ids: a definition's is
+`fields.seat` AS SAVED, `None` when the definition names none, so a get, edit, save round trip pins no default; the
+seat resolved with `agentdef.default_seat` is `agentdef.seat_of`'s answer alone, and `agent-dispatch` reads it there). The ids: a definition's is
 `Id::of(Purpose "agentdef.definition", &[the first act's stored id])`, a version's is Memory's entity id of the kind
 `agentdef.definition` with the origin `<definition id, hex>/v<number>`. Powers: `agentdef.save`, `agentdef.set_on`,
 `agentdef.admit`, `agentdef.get`, `agentdef.seat_of`.
