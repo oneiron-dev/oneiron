@@ -169,9 +169,10 @@ fn a_voided_verdict_stays_as_a_row_and_the_candidate_is_served_again_on_a_fresh_
     assert_eq!(verdicts.iter().map(|verdict| (verdict.cohort, verdict.voided)).collect::<Vec<_>>(), vec![(made.held_out, true), (fresh, false)]);
 }
 
-/// The purpose is given to a whole family of sources first, and one cut takes at most the key's count of cases.
+/// The rules of a cut kept from the old cohort file: the purpose is given to a whole family of sources first; a thing
+/// keeps one reference cohort; a cohort that served nothing is not retired; one cut takes at most the key's count.
 #[test]
-fn a_family_of_sources_has_one_purpose_and_a_cut_over_the_authoring_count_is_refused_naming_the_key() {
+fn a_family_of_sources_has_one_purpose_and_a_thing_one_reference_cohort_and_an_empty_cut_an_unserved_retirement_and_a_cut_over_the_authoring_count_are_refused() {
     let mut bed = bed();
     let family = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.family_test"), &[b"one conversation"]);
     let (first, second) = (note(&mut bed.vault, "a task of the family", home()), note(&mut bed.vault, "another task of the family", home()));
@@ -181,6 +182,17 @@ fn a_family_of_sources_has_one_purpose_and_a_cut_over_the_authoring_count_is_ref
     let refusal = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &as_development, home()));
     assert_eq!(refusal.word.as_str(), "experiment.family_has_another_purpose", "{refusal}");
     let _: CohortState = bed.vault.owner(verbs::CASES_AUTHOR, &more_held_out, home());
+    // A cut names at least one case; a thing keeps one reference cohort; a cohort that served nothing is not retired.
+    let empty = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &AuthorArgs { cases: Vec::new(), ..more_held_out.clone() }, home()));
+    assert_eq!(empty.word.as_str(), "experiment.no_case_to_cut", "{empty}");
+    let (_, _) = bed.cohort(CasePurpose::Reference, "reference", 1);
+    let third = note(&mut bed.vault, "a task for a second reference", home());
+    let second_reference = AuthorArgs { thing: bed.thing.clone(), purpose: CasePurpose::Reference, cases: vec![CaseDraft { source: third, family: Id::of(core_pack_api::base::fingerprint::Purpose::new("experiment.family_test"), &[b"another family"]), label: None }] };
+    let twice = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &second_reference, home()));
+    assert_eq!(twice.word.as_str(), "experiment.reference_already_cut", "{twice}");
+    let (unserved, _) = bed.cohort(CasePurpose::HeldOut, "unserved", 1);
+    let unserved_retired = refused(bed.vault.owner_answer(verbs::CASES_RETIRE, &CohortRef { cohort: unserved }, home()));
+    assert_eq!(unserved_retired.word.as_str(), "experiment.cohort_not_in_state", "{unserved_retired}");
     owner_sets(&mut bed.vault, pack_experiment_loop::keys::CASES_AUTHORING_MAX_CANDIDATES, 1);
     let two = AuthorArgs { cases: [more_held_out.cases.clone(), held_out.cases.clone()].concat(), ..more_held_out };
     let too_many = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &two, home()));

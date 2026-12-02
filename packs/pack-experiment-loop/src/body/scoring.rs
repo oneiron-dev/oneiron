@@ -202,7 +202,7 @@ pub(crate) fn expose(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     if cohort.purpose == CasePurpose::HeldOut && u64::from(cohort.servings) >= call.int(&keys::COHORT_RETIRE_AFTER) {
         cohort.retired = true;
     }
-    let row = ExposureRow { exposure, campaign: args.candidate.campaign, candidate: args.candidate.hash, cohort: args.cohort, by: call.cx.actor.id, at: call.cx.at };
+    let row = ExposureRow { exposure, campaign: args.candidate.campaign, candidate: args.candidate.hash, cohort: args.cohort, by: call.cx.actor.id, at: call.cx.at, scorer: stored_campaign.scorer.clone() };
     let batch = Batch::new().put(draft(key, kinds::EXPOSURE, cohort_row.place, &row)?).put(draft(rows::cohort_key(args.cohort), kinds::CASES, cohort_row.place, &cohort)?);
     done(&Exposed { exposure, servings: cohort.servings }, batch)
 }
@@ -228,7 +228,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     };
     let word = word_of(&scored, call.int(&keys::CONFIRM_MIN_FAMILIES));
     let verdict = rows::verdict_id(args.candidate.campaign, &args.candidate.hash, args.cohort);
-    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: stored_campaign.scorer, at: call.cx.at, voided: false };
+    let stored_verdict = VerdictRow { verdict, candidate: args.candidate.hash, incumbent: stored_campaign.incumbent, goal_revision: stored_campaign.goal_revision, word, axes: scored.axes, scored: scored.cases, families: scored.families, cohort: args.cohort, exposure: exposure.exposure, scorer: exposure.scorer, at: call.cx.at, voided: false };
     let batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
     Ok(done(&Confirmed { verdict, word }, batch)?.ending_in(receipt_word(word)))
 }

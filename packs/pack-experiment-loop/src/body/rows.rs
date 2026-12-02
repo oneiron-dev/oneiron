@@ -89,6 +89,8 @@ pub struct ExposureRow {
     /// The proved actor of the act that asked.
     pub by: Id,
     pub at: Moment,
+    /// The scorer the cohort is served to: the campaign's, pinned at the serving.
+    pub scorer: Scorer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

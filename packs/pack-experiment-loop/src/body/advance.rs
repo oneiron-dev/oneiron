@@ -47,14 +47,7 @@ fn walked<T>(found: Vec<T>, what: &str) -> Result<Vec<T>, Refusal> {
 pub(crate) fn advance(call: &Call) -> Result<Answer, Refusal> {
     let (max_steps, max_roots) = (call.int(&keys::PASS_MAX_STEPS), call.int(&keys::PASS_MAX_ROOTS));
     // The sealed cohorts within reach, the newest first.
-    let mut cohorts: Vec<(Id, CohortRow)> = Vec::new();
-    for (key, row) in walked(call.own_rows(&kinds::CASES, &[]), "cohorts")? {
-        if let (Some(id), Ok(cohort)) = (Id::from_stored(&key), stored::<CohortRow>(&row, "a cohort's row")) {
-            if cohort.sealed {
-                cohorts.push((id, cohort));
-            }
-        }
-    }
+    let mut cohorts: Vec<(Id, CohortRow)> = super::cases::cohorts(call)?.into_iter().filter(|(_, cohort)| cohort.sealed).collect();
     cohorts.sort_by(|a, b| b.1.cut_at.cmp(&a.1.cut_at).then(a.0.cmp(&b.0)));
     let mut advanced = Advanced::default();
     let (mut steps, mut roots) = (0u64, 0u64);

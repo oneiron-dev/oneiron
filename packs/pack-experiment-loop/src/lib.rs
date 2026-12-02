@@ -172,6 +172,10 @@ pub mod words {
     pub const COHORT_OF_ANOTHER_THING: Name = Name::new("experiment.cohort_of_another_thing");
     /// A family of sources already has another purpose: a family is development or held-out, never both.
     pub const FAMILY_HAS_ANOTHER_PURPOSE: Name = Name::new("experiment.family_has_another_purpose");
+    /// A cut that names no case.
+    pub const NO_CASE_TO_CUT: Name = Name::new("experiment.no_case_to_cut");
+    /// A second reference cohort for a thing: a thing keeps one fixed reference.
+    pub const REFERENCE_ALREADY_CUT: Name = Name::new("experiment.reference_already_cut");
     /// More cases than `experiment.cases.authoring_max_candidates` in one call.
     pub const TOO_MANY_CASES: Name = Name::new("experiment.too_many_cases");
     /// A confirm with no exposure of that cohort to that candidate.
@@ -205,6 +209,8 @@ pub mod words {
         COHORT_NOT_IN_STATE,
         COHORT_OF_ANOTHER_THING,
         FAMILY_HAS_ANOTHER_PURPOSE,
+        NO_CASE_TO_CUT,
+        REFERENCE_ALREADY_CUT,
         TOO_MANY_CASES,
         NO_EXPOSURE,
         WRITER_MAY_NOT_SCORE,

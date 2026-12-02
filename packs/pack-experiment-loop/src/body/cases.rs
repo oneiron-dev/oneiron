@@ -38,6 +38,13 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     if args.cases.len() as u64 > most {
         return Err(Refusal::new(words::TOO_MANY_CASES, format!("{} cases in one call; {} allows {most}", args.cases.len(), keys::CASES_AUTHORING_MAX_CANDIDATES)));
     }
+    if args.cases.is_empty() {
+        return Err(Refusal::new(words::NO_CASE_TO_CUT, "a cohort is cut from at least one case"));
+    }
+    // A thing keeps one fixed reference cohort (old `eval_set/cohort.rs`).
+    if args.purpose == CasePurpose::Reference && cohorts(call)?.iter().any(|(_, cohort)| cohort.thing == args.thing && cohort.purpose == CasePurpose::Reference) {
+        return Err(Refusal::new(words::REFERENCE_ALREADY_CUT, "this thing has its reference cohort: a thing keeps one, and it is never retired"));
+    }
     let cohort = rows::cohort_id(&args.thing, args.purpose, call.cx.act);
     let place = call.cx.place;
     let mut batch = Batch::new();
@@ -76,11 +83,27 @@ pub(crate) fn seal(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
     put(of.cohort, row.place, &cohort)
 }
 
-/// A held-out cohort retires to development: it serves no more and its cases may be shown. The reference stays.
+/// Every cohort row within reach, by its id. Bounded in code.
+pub(crate) fn cohorts(call: &Call) -> Result<Vec<(Id, CohortRow)>, Refusal> {
+    let found = call.own_rows(&kinds::CASES, &[]);
+    if found.len() > COHORTS_WALKED_MAX {
+        return Err(Refusal::new(words::CEILING_REACHED, format!("more than {COHORTS_WALKED_MAX} cohorts (COHORTS_WALKED_MAX)")));
+    }
+    Ok(found.iter().filter_map(|(key, row)| Id::from_stored(key).zip(stored::<CohortRow>(row, "a cohort's row").ok())).collect())
+}
+
+/// The most cohort rows one act reads to find those of a thing. A ceiling that keeps the process alive, no policy.
+pub const COHORTS_WALKED_MAX: usize = 65_536;
+
+/// A held-out cohort retires to development: it serves no more and its cases may be shown. The reference is never
+/// retired, and a cohort that served nothing is not retired (old `eval_set/cohort.rs`).
 pub(crate) fn retire(call: &Call, of: CohortRef) -> Result<Answer, Refusal> {
     let (row, mut cohort) = load(call, of.cohort)?;
     if cohort.purpose != CasePurpose::HeldOut {
         return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "only a held-out cohort retires; the reference cohort stays"));
+    }
+    if cohort.servings == 0 {
+        return Err(Refusal::new(words::COHORT_NOT_IN_STATE, "a cohort that served nothing is not retired"));
     }
     cohort.retired = true;
     put(of.cohort, row.place, &cohort)
