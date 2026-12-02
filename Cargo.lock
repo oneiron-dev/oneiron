@@ -2938,23 +2938,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "pack-browser-automation"
+name = "pack-artifacts"
 version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
  "core-pack",
  "core-pack-api",
- "core-secret",
  "core-vault",
- "pack-vault-views",
- "pack-web-access",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
- "serde_json",
- "url",
+ "similar",
 ]
 
 [[package]]
@@ -3061,6 +3057,30 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "pack-claim-extraction"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "icu_casemap",
+ "icu_normalizer",
+ "pack-entity-resolution",
+ "pack-model-routing",
+ "pack-notes",
+ "pack-tagging",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3596,6 +3616,25 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-personal-asr"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-gpu-jobs",
+ "pack-model-routing",
  "postcard",
  "proofs-host",
  "proptest",
