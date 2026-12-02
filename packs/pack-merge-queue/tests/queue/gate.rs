@@ -93,7 +93,10 @@ fn closed_and_reopened_between_the_intake_the_landing_and_green_each_pointer_mov
     vault.reopen();
     run(&mut vault, 4);
     let after = status(&mut vault, repository);
-    assert_eq!((after.proposals[0].state, after.head, after.green.is_some()), (ProposalState::Green, after.green, true));
+    // Both REAL pointers name the one commit the landing recorded, worked out here from the change alone.
+    let landed = crate::code_stand_in::commit_id(repository, base(), &[id("change one")]);
+    assert_eq!((after.proposals[0].state, after.head, after.green), (ProposalState::Green, Some(landed), Some(landed)));
+    assert_eq!((pointer(&mut vault, repository, "head").to, pointer(&mut vault, repository, "green").to), (landed, landed));
     vault.reopen();
     run(&mut vault, 4);
     assert_eq!(status(&mut vault, repository), after, "the same rows after a reopen and more ticks");
@@ -103,7 +106,7 @@ fn closed_and_reopened_between_the_intake_the_landing_and_green_each_pointer_mov
 }
 
 /// Sentence 6: a reader in another place with the power gets no proposal, no batch, no verdict and no hold; a
-/// reader in the same place without the power is refused. (No verb answers a verdict's log to anyone yet.)
+/// reader in the same place without the power is refused. (A verdict's log is a record of Memory's: its own test, below, reads it through `memory.read_row`.)
 #[test]
 fn a_reader_who_may_not_read_the_repositorys_project_gets_no_proposal_no_verdict_and_no_hold_from_queue_status() {
     let mut vault = vault();

@@ -63,6 +63,10 @@ fn two_changes_that_touch_different_files_enter_one_batch_the_head_advances_twic
     assert!(seen.verdicts.iter().all(|row| row.outcome == CheckOutcome::Pass && row.stands && row.ran_by_try.is_none() && row.log_bytes > 0));
     assert_eq!((slow[0].tree, slow[0].item.as_str()), (landed, "checker:slow"));
     assert!(runs(&mut vault).iter().all(|count| *count == 1), "no check ran twice");
+    // A verdict of a green batch is owed by no batch any more: `queue.recheck` would make it stand for nothing and
+    // no step would ask for it again, so it is refused and the verdict stands.
+    assert_eq!(refused(owner_answer(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: fast[0].verdict })).word.as_str(), "queue.not_ready");
+    assert!(status(&mut vault, repository).verdicts.iter().all(|row| row.stands));
 }
 
 /// Sentence 2: a batch of four with one bad change: three land, one is returned to its writer with its failing
