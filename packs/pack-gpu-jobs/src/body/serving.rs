@@ -330,7 +330,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     // call of this verb by hand is shown the placements of its place alone, and stops and cleans nothing it does
     // not know.
     let known_or_by_hand = |key: &Id| known.contains(key) || !call.own;
-    for running in offer.facts.running.iter().filter(|running| !known_or_by_hand(&running.key)) {
+    // So is a key that still runs though its attempt has an end in the vault (a placement the placing side took
+    // back while this machine was away): nothing runs under an attempt that ended.
+    for running in offer.facts.running.iter().filter(|running| !known_or_by_hand(&running.key) || settled_keys.contains(&running.key)) {
         let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_STOP).filled_by(filler.clone()), &encode(&ScopeKey { key: running.key }), None);
     }
     // An ended key whose end and outputs an earlier pass committed owes nothing more: the scope may clean its

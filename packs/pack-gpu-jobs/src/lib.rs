@@ -62,7 +62,8 @@ pub mod kinds {
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
     /// A placement, keyed by the order's id, `/`, then the attempt's number; written once by the placing side.
     pub const PLACEMENT: Name = Name::new("gpu.placement");
-    /// An attempt, keyed as its placement; written by the serving side.
+    /// An attempt, keyed as its placement; written by the serving side, and by the placing side once, only while
+    /// no row stands, for a placement no machine took in its start window.
     pub const ATTEMPT: Name = Name::new("gpu.attempt");
     /// An output that came home, keyed by the order's id, `/`, the attempt's number, `/`, the output's name.
     pub const OUTPUT: Name = Name::new("gpu.output");

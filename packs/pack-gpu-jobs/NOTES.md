@@ -15,14 +15,70 @@ the work; both branches are merged here, and no `todo!()` is left. Their unit te
 module files. Before the merges the doors were run against throwaway bodies (never committed) to find the faults
 of the pack's own body, and then against the real bodies as those branches stood.
 
-No core file was changed, and `CORE-CHANGE-REQUESTS.md` holds no request: every need this pack met is one its brief
-lists by its id (below).
+No core file was changed. `CORE-CHANGE-REQUESTS.md` holds one request of the mend run (GPU-N1); every other need
+this pack met is one its brief lists by its id (below).
+
+## The mend run after the second reading (Wed 2 Dec 2026)
+
+A second reader found four heavy, ten middle and eight light lines. What this run changed, and what it did not:
+
+- AN OUTPUT IS OWED UNTIL IT IS HOME. A fetch that did not answer (held, refused, done with no answer at hand, failed
+  in passing, or above the 256 MiB one act brings home) writes no row: the attempt has no end, the order does not
+  close, and the scope is not told to forget the payload; the next pass asks again. Only bytes of another length or
+  hash are `gpu.output_mismatch` for good. A stop that answers an end writes no end either: the look-up of the next
+  pass brings the outputs home first. Door: `gate::an_output_whose_fetch_does_not_answer_...`. NOT BUILT: an output
+  above 256 MiB is owed for ever and its order stays placed (need GPU-N2: large bytes are staged whole, so an output
+  cannot come home in stretches); its bytes stay on the machine, which is not told to forget them.
+- AN UNCONFIRMED ATTEMPT IS LOOKED UP AT EVERY PASS until the scope can tell; a look-up that errs changes nothing.
+  The after rule runs for an attempt that was unconfirmed and ended after all. A launch whose answer is not known
+  stays `Asked` through its start window and is then unconfirmed: it never ends as `gpu.never_started` on one "not
+  known", so a pin with `retry_safe: false` is not tried again on it. Door: `gate::an_unconfirmed_attempt_is_looked_up_...`.
+- AN OFFER HAS AN AGE. `gpu.offer.stale_after_ms` (normal; 60,000: two cadences, the old
+  `jobs.status.stale_after_steps` of two job steps): an older offer is a gone machine's, `gpu.machine_not_ready`,
+  and nothing is placed on it. A placement no machine took for that long ends at zero seconds as
+  `gpu.start_window_passed` (the old `DispatchClose::StartWindowPassed`), written by the placing side only while no
+  attempt row stands, and by the serving side when it meets the placement late: the same stamp (`PlacementRow::at`,
+  `OfferRow::seen_at`) against the act's moment on both sides, no count. Door: `gate::nothing_is_placed_on_a_machine_whose_offer_is_older_...`.
+  A LIMIT: two machines whose clocks differ by more than the window can both write attempt n (one launches, one
+  takes back); the serving pass then stops a key that still runs under an attempt that has an end.
+- SENTENCE 6: the door holds a third order's `gpu.open` row in the line before the erase.
+- `gpu.box.rent` reads from the rows that the order is open, that the frame's line is the order's `rent_from`, that
+  the attempt is the order's next and its last one ended, and that no box stands for it (`gpu.not_the_orders_line`,
+  `gpu.box_stands`). A let-go by hand is not refused for ever: a box whose order closed with no attempt of its
+  number, or that is past the end it was asked with, is let go. A box asked for is not lost on one "not there"
+  before that end.
+- A stop the scope refuses leaves that attempt; the pass goes on. `gpu.offer` has ONE writer, the serving loop: the
+  Owner's clear writes a row of `gpu.drain_clear` (an eleventh kind), which the loop reads into its offer. The
+  serving pass walks `gpu.open` and each open order's last placement; the ranked orders are found in a map.
+- `gpu.order.read` answers the order's outputs at the END of `OrderSeen`; `gpu.output.read` answers a stretch of
+  one output's bytes (it did before). `gpu.scope.filled_by` is RISKY (six risky keys).
+
+NOT DONE in this run, each with its reason:
+
+- EVERY LAUNCH, STOP, RENT AND LET-GO OF A LOOP AS A NESTED CALL (the lead's ruling). The loops still launch and
+  stop inside their own act. The nested call was built and run (the verbs read their place from the input's frame,
+  the pack asks the powers of its own verbs); what the Gate answers today is need GPU-N1 in
+  `CORE-CHANGE-REQUESTS.md`: on a vault with no row of the Owner's about asking, the nested launch from the pack's
+  own job is HELD for an ask, and after the Owner's yes it ends refused with `gate.nested_act_held`, because the
+  launch's own fill of `gpu.scope` is held in turn. Nothing launches by itself. Why the first build moved the effects
+  into the loop's act: its commit says a nested launch "would be judged at the job's place and could not" write
+  where the order lies; that reason does not hold (a verb that reads its place from the frame is judged there). The
+  true blocker is the ask.
+- NO LOOP LETS A BOX GO: the let-go is a nested call of `gpu.box.let_go` (one-way, data with no copy), which waits
+  on the same need.
+- SENTENCE 3's door still reopens after the attempt row is committed: no door of the test set-up closes a vault
+  between a fill of a port and the commit of the act that called it.
+- The four keys no code reads (`gpu.rent.overflow_after_ms`, `gpu.machine.drain_clear_by`,
+  `gpu.session.renew_lead_ms`, `gpu.decide.asks_per_hour`) and the dead code (`selection`, `billed_ms`,
+  `overrun_ms`, `renew_due`) stand as they were. The loops' class (reversible work, `Undo::Unstated`) and what
+  `gpu.machine.list` shows outside the vault's place wait for the lead's word. `money.rs` still asserts
+  `held + spent`.
 
 ## What the pack is
 
 Which machine runs a work order, and when. `src/lib.rs` holds every name. `src/forms.rs`: the rows, the verbs' forms
-and the forms of the three ports. `src/declaration.rs`: ten kinds, seventeen verbs (two of them the loops), the
-Setting keys (five risky), three ports. `src/body/`: `orders.rs` (pin, withdraw, place, cancel, the reads, the
+and the forms of the three ports. `src/declaration.rs`: eleven kinds, seventeen verbs (two of them the loops), the
+Setting keys (six risky), three ports. `src/body/`: `orders.rs` (pin, withdraw, place, cancel, the reads, the
 drain's clear), `placing.rs` (the placing loop), `serving.rs` (the serving loop, the launch, the stop, the
 write-off), `renting.rs` (the rent and the let-go of a box).
 
@@ -34,9 +90,9 @@ write-off), `renting.rs` (the rent and the let-go of a box).
 - The serving loop writes this machine's offer, launches the placements that name the machine through the pack that
   fills `gpu.scope`, looks up what runs, stops what was cancelled, brings home the outputs of what ended (length and
   hash checked before a row is written) and then tells the scope that it may clean the payload.
-- Every loop acts in its OWN act: a job declared at the vault's level is judged for the whole vault and may write a
-  row where its order lies. A nested call of the launch would be judged at the job's place and could not. So the
-  pack asks no power for itself but its two loops.
+- Every loop still acts in its OWN act: a job declared at the vault's level is judged for the whole vault and may
+  write a row where its order lies. The brief's nested call of each launch and stop waits for need GPU-N1 (see the
+  mend run above).
 - A verb called by hand reads every row cut to the place of the call: an order out of reach answers
   `gpu.no_such_order`, as one that is not there. A workload's id is its pin's digest AT THE PLACE of the pin, so a
   pin never reaches a row of another place.
