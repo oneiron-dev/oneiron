@@ -134,7 +134,9 @@ pub mod purposes {
     pub const REVIEW: Purpose = Purpose::new("calendar.review");
     /// The mark of the window a page's cursor was given for.
     pub const CURSOR: Purpose = Purpose::new("calendar.cursor");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR];
+    /// The name of an event found in talk that names no UID: the set of the records it was found in.
+    pub const EVIDENCE: Purpose = Purpose::new("calendar.evidence");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.

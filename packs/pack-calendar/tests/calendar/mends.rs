@@ -396,3 +396,27 @@ fn an_attach_of_a_live_account_as_it_is_attached_writes_nothing_and_keeps_its_cu
     assert!(again.attached && again.account == account);
     assert_eq!(row(&mut vault), before, "the same attach wrote no row");
 }
+
+/// The reading's line 20, its second half: an event found in talk that names no UID is named by its evidence, in any
+/// order and said once or twice, so finding the same talk again gives the same event and no second one.
+#[test]
+fn an_event_found_in_talk_with_no_uid_is_named_by_its_evidence_and_found_again_it_is_the_same_event() {
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use core_pack_api::rows::memory::Source;
+    let mut vault = opened();
+    let mut talk = |vault: &mut proofs_host::Vault, origin: &[u8]| -> core_pack_api::base::fingerprint::Id {
+        let said = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "lunch on the ninth, then".into(), fields: Default::default(), source: Source::UserStated, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.to_vec() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&said).expect("plain data"), ..Default::default() };
+        let key: core_pack_api::rows::store::RowKey = done_as(vault.owner_frame(PUT_RECORD, frame, home()));
+        core_pack_api::base::fingerprint::Id::from_stored(&key.key).expect("a record's key is its id")
+    };
+    let (one, two) = (talk(&mut vault, b"a first turn of talk"), talk(&mut vault, b"a second turn of talk"));
+    let found = EventPut { uid: None, origin: Some(OriginSaid::Dreamer), evidence: vec![one, two], ..timed("unused", "lunch with the team", clock(2026, 3, 9, 12, 0), clock(2026, 3, 9, 13, 0)) };
+    let first = put(&mut vault, &found);
+    assert!(first.created);
+    let again = put(&mut vault, &EventPut { evidence: vec![two, one, two], description: "found a second time".into(), ..found.clone() });
+    assert_eq!((again.event, again.created), (first.event, false), "the same evidence names the same event");
+    assert_eq!(stored_events(&mut vault), 1);
+    let other = put(&mut vault, &EventPut { evidence: vec![one], ..found });
+    assert!(other.created && other.event != first.event, "other evidence is another event");
+}

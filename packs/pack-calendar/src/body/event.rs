@@ -419,8 +419,19 @@ pub(crate) fn put(call: &Call, args: EventPut) -> Result<Answer, Refusal> {
         OriginSaid::Native => CalendarOrigin::Native,
         OriginSaid::Imported => CalendarOrigin::Imported,
     };
-    // A UID the caller does not name is made from the act, so a repeat of the act names the same event.
-    let uid = args.uid.clone().unwrap_or_else(|| format!("{}@calendar.invalid", call.cx.act.to_hex()));
+    // A UID the caller does not name. An event found in talk is named by its evidence: the set of the records it
+    // was found in, in any order, so the same talk found again is the same event and no second one. Any other is
+    // named by the act, so a repeat of the act names the same event.
+    let uid = match &args.uid {
+        Some(uid) => uid.clone(),
+        None if origin == CalendarOrigin::Dreamer && !args.evidence.is_empty() => {
+            let mut evidence: Vec<_> = args.evidence.iter().map(|record| record.to_stored()).collect();
+            evidence.sort_unstable();
+            evidence.dedup();
+            format!("talk-{}@calendar.invalid", Id::of(crate::purposes::EVIDENCE, &[&evidence.concat()]).to_hex())
+        }
+        None => format!("{}@calendar.invalid", call.cx.act.to_hex()),
+    };
     check_uid(&uid)?;
     let mut said = Said::of_put(&args)?;
     if let Some(ExceptionOf { master, original_start_utc }) = args.exception_of {
