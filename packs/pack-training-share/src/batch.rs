@@ -35,10 +35,10 @@ fn in_preview(row: &BatchRow) -> Result<(), Name> {
 
 /// Takes a message (or, with none, the whole source) out of a batch in preview, judged against the staged pieces: a
 /// source not in the batch, or a message no staged piece of that source holds, is refused (`share.not_in_batch`).
-/// Every staged piece of the source leaves the batch in the same act (answered, for the caller to purge), so no send
-/// uses bytes that held what was taken out; the rest of the source is staged again by the next assemble. Taking out
-/// what is already out changes nothing.
-pub fn take_out(row: &mut BatchRow, source: &[u8], message: Option<&[u8]>) -> Result<Vec<Vec<u8>>, Name> {
+/// Only the pieces that hold the message leave the batch (the whole source: every piece of it); every other piece
+/// stays, under the same held send and deadline. A piece taken out is owed to the purge ([`BatchRow::purge_owed`]):
+/// no send takes it. Taking out what is already out changes nothing.
+pub fn take_out(row: &mut BatchRow, source: &[u8], message: Option<&[u8]>) -> Result<(), Name> {
     in_preview(row)?;
     if !row.sources.iter().any(|s| s == source) {
         return Err(words::NOT_IN_BATCH);
@@ -51,24 +51,26 @@ pub fn take_out(row: &mut BatchRow, source: &[u8], message: Option<&[u8]>) -> Re
         row.sources.retain(|s| s != source);
     }
     log(row, Removal { source: source.to_vec(), message: message.map(<[u8]>::to_vec), span: None, reason: Reason::TakenOutByAdmin });
-    Ok(unstage(row, source))
+    unstage(row, source, message);
+    Ok(())
 }
 
 /// Removes a span of one message's text from a batch in preview, judged against the staged message: one no staged
 /// piece holds is refused (`share.not_in_batch`), an empty span or one past the end of its text (`share.bad_span`).
-/// Every staged piece of the source leaves the batch in the same act, as with [`take_out`].
-pub fn redact(row: &mut BatchRow, source: &[u8], message: &[u8], span: Span) -> Result<Vec<Vec<u8>>, Name> {
+/// Only the pieces that hold the message leave the batch, as with [`take_out`].
+pub fn redact(row: &mut BatchRow, source: &[u8], message: &[u8], span: Span) -> Result<(), Name> {
     in_preview(row)?;
     let removal = Removal { source: source.to_vec(), message: Some(message.to_vec()), span: Some(span), reason: Reason::RedactedByAdmin };
     if row.removals.contains(&removal) {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let len = staged_len(row, source, message).ok_or(words::NOT_IN_BATCH)?;
     if span.len == 0 || span.from.checked_add(span.len).is_none_or(|end| end > len) {
         return Err(words::BAD_SPAN);
     }
     log(row, removal);
-    Ok(unstage(row, source))
+    unstage(row, source, Some(message));
+    Ok(())
 }
 
 /// The length of a staged message's text, when a staged piece of `source` holds it.
@@ -82,32 +84,50 @@ fn log(row: &mut BatchRow, removal: Removal) {
     }
 }
 
-/// Takes every staged piece of `source` out of the batch: the stored keys of their records, for the caller to purge.
-fn unstage(row: &mut BatchRow, source: &[u8]) -> Vec<Vec<u8>> {
-    let (gone, kept): (Vec<StagedPiece>, Vec<StagedPiece>) = std::mem::take(&mut row.pieces).into_iter().partition(|p| p.source == source);
+/// Takes the staged pieces of `source` that hold `message` (with none, every piece of the source) out of the batch;
+/// their stored keys are owed to the purge.
+fn unstage(row: &mut BatchRow, source: &[u8], message: Option<&[u8]>) {
+    let touched = |p: &StagedPiece| p.source == source && message.is_none_or(|m| p.messages.iter().any(|s| s.message == m));
+    let (gone, kept): (Vec<StagedPiece>, Vec<StagedPiece>) = std::mem::take(&mut row.pieces).into_iter().partition(touched);
     row.pieces = kept;
-    gone.into_iter().map(|p| p.piece).collect()
+    row.purge_owed.extend(gone.into_iter().map(|p| p.piece));
 }
 
-/// Ends a batch in preview: skipped by an Admin, or retired (`share.on` went off, a purge). Its pieces are purged:
-/// answers their keys, for the caller's batch to delete.
-pub fn end(row: &mut BatchRow, to: BatchState) -> Result<Vec<Vec<u8>>, Name> {
+/// Ends a batch in preview: skipped by an Admin, or retired (`share.on` went off, a purge). Every piece is owed to
+/// the purge.
+pub fn end(row: &mut BatchRow, to: BatchState) -> Result<(), Name> {
     in_preview(row)?;
     debug_assert!(matches!(to, BatchState::Skipped | BatchState::Retired));
     row.state = to;
     row.held_send = None;
-    Ok(std::mem::take(&mut row.pieces).into_iter().map(|p| p.piece).collect())
+    let pieces = std::mem::take(&mut row.pieces);
+    row.purge_owed.extend(pieces.into_iter().map(|p| p.piece));
+    Ok(())
+}
+
+/// `share.withdraw` before the send: with no source named the month is skipped; with sources, only those sources
+/// leave the batch (each as [`take_out`] takes a whole source) and the month stays in preview.
+pub fn withdraw_in_preview(row: &mut BatchRow, sources: &[Vec<u8>]) -> Result<(), Name> {
+    if sources.is_empty() {
+        return end(row, BatchState::Skipped);
+    }
+    in_preview(row)?;
+    if sources.iter().any(|s| !row.sources.contains(s)) {
+        return Err(words::NOT_IN_BATCH);
+    }
+    sources.iter().try_for_each(|s| take_out(row, s, None))
 }
 
 /// What a call of `share.withdraw` after the send asks of the intake: the codes to name (`Some`), or nothing (`None`)
-/// where the ONE pending withdrawal on these codes is still out and the call joins it. A failed one is asked again
-/// under its own codes. A batch that is withdrawn asks nothing more.
+/// where the ONE pending withdrawal already names every code asked and the call joins it. A failed one is asked again
+/// under its own codes. A call naming a code the pending one does not hold waits for its outcome
+/// (`share.wrong_state`): no code is dropped and no pending one is replaced. A batch that is withdrawn asks nothing.
 pub fn withdrawal_to_ask(row: &BatchRow, codes: &[String]) -> Result<Option<Vec<String>>, Name> {
     match (row.state, &row.withdrawal) {
         (BatchState::Withdrawn, _) => Ok(None),
         (BatchState::Sent | BatchState::Uncertain, None) => Ok(Some(codes.to_vec())),
         (BatchState::Sent | BatchState::Uncertain, Some(p)) if p.failed => Ok(Some(p.codes.clone())),
-        (BatchState::Sent | BatchState::Uncertain, Some(_)) => Ok(None),
+        (BatchState::Sent | BatchState::Uncertain, Some(p)) if codes.iter().all(|c| p.codes.contains(c)) => Ok(None),
         _ => Err(words::WRONG_STATE),
     }
 }

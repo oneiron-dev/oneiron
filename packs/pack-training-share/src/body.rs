@@ -5,9 +5,10 @@
 use crate::batch;
 use crate::declaration::{declaration, defaults};
 use crate::forms::{Assembled, BatchRef, BatchRow, BatchState, BatchStateSeen, CodeRow, DropArgs, Preview, RedactArgs, Status, WithdrawArgs};
-use crate::{PACK, STATUS_LINE, keys, kinds, model, ports, verbs, words};
+use crate::{PACK, STATUS_LINE, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::powers::DELETE_OWN;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -70,23 +71,37 @@ impl ShareBody {
         Moment(row.assembled_at.0.saturating_add(days.saturating_mul(defaults::DAY_MS)))
     }
 
-    /// `share.assemble`, the job's act. Off: nothing is assembled and a batch in preview is retired, its pieces
-    /// purged. A batch in preview: not taken again. No filter there: nothing is assembled.
+    /// `share.assemble`, the job's act. First every piece owed to the purge is deleted (this act is the job's, the
+    /// writer of every piece). Off: nothing is assembled and a batch in preview is retired, its pieces purged. A
+    /// batch in preview: not taken again. No filter there: nothing is assembled.
     fn assemble(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let waiting = batches_in_preview(view, cx);
-        if !self.on(cx) {
-            let mut out = Batch::new();
-            for (key, mut row) in waiting {
-                for piece in batch::end(&mut row, BatchState::Retired).map_err(|w| Refusal::new(w, "only a batch in preview is retired"))? {
-                    out = out.delete(piece_key(piece));
-                }
+        let on = self.on(cx);
+        let mut out = Batch::new();
+        let mut waiting = None;
+        for (key, mut row) in batches(view, cx) {
+            let before = row.clone();
+            if !on && row.state == BatchState::InPreview {
+                batch::end(&mut row, BatchState::Retired).map_err(|w| Refusal::new(w, "only a batch in preview is retired"))?;
+            }
+            if let Err(held) = purge(cx.place, core, &mut row) {
+                return Ok(held);
+            }
+            if row.state == BatchState::InPreview && waiting.is_none() {
+                waiting = Id::from_stored(&key.0.key);
+            }
+            if row != before {
                 out = out.put(put_batch(key, &row)?);
             }
+        }
+        if !on {
             return Ok(Answer { batch: out, ..assembled(None, words::OFF) });
         }
-        if let Some((key, _)) = waiting.first() {
-            let id = Id::from_stored(&key.0.key).ok_or_else(|| Refusal::new(words::NO_SUCH_BATCH, "a batch row's key is not an id"))?;
-            return Ok(assembled(Some(id), words::IN_PREVIEW));
+        if let Some(id) = waiting {
+            return Ok(Answer { batch: out, ..assembled(Some(id), words::IN_PREVIEW) });
+        }
+        if !out.is_empty() {
+            // A look that purged answers that alone: the next look assembles.
+            return Ok(Answer { batch: out, ..assembled(None, words::ASSEMBLED) });
         }
         // One batch a month: a batch of this month that stands in any state is not assembled again (the daily look
         // says no receipt word: nothing was assembled).
@@ -95,14 +110,13 @@ impl ShareBody {
         if read_batch(view, cx, &this_month).is_ok() {
             return Ok(answer(&Assembled { batch: Some(this_month), sources: 0, removals: 0, pieces: 0, word: words::ASSEMBLED }));
         }
-        match filter_is_there(core) {
-            Ok(true) => {}
-            Ok(false) => return Ok(assembled(None, words::WITHHELD_NO_FILTER)),
-            Err(held) => return Ok(held),
+        if !filter_is_there(core) {
+            return Ok(assembled(None, words::WITHHELD_NO_FILTER));
         }
         // NAMES[talk]: the rows of the pack `talk` (its conversations, turns and messages) are read here, judged by
         // `select::select` and filtered by `model.tag`. The pack is not built: its rows' stored forms are not
-        // published, so nothing is read in their place.
+        // published, so nothing is read in their place. No piece is staged before a piece can be kept from a
+        // Member of the same place (need SHARE-ADMIN-READ): see NOTES.md.
         Err(Refusal::new(words::TALK_NOT_READ, "the conversations of the pack talk are not read yet: nothing is assembled"))
     }
 
@@ -115,14 +129,13 @@ impl ShareBody {
 
     /// `share.drop`, `share.redact`, `share.skip`: a change of a batch in preview. The held send and its window are
     /// unchanged; the send, when it goes, sends the batch as it then stands.
-    fn change(&self, cx: &ActContext, view: &dyn View, id: &Id, apply: impl FnOnce(&mut BatchRow) -> Result<Vec<Vec<u8>>, Name>) -> Result<Answer, Refusal> {
+    /// A piece taken out leaves the batch's list in this act (no send takes it) and is owed to the purge: the
+    /// record was written by the job, so this act (an Admin's) does not delete it; the job's next act does (need
+    /// SHARE-PIECE-PURGE for the delete in this act's own commit).
+    fn change(&self, cx: &ActContext, view: &dyn View, id: &Id, apply: impl FnOnce(&mut BatchRow) -> Result<(), Name>) -> Result<Answer, Refusal> {
         let (key, mut row) = read_batch(view, cx, id)?;
-        let purged = apply(&mut row).map_err(|w| Refusal::new(w.clone(), format!("{w}: the batch is {:?}", row.state)))?;
-        let mut out = Batch::new().put(put_batch(key, &row)?);
-        for piece in purged {
-            out = out.delete(piece_key(piece));
-        }
-        Ok(Answer { batch: out, ..answer(&BatchStateSeen { batch: *id, state: row.state, removals: row.removals.len() as u32 }) })
+        apply(&mut row).map_err(|w| Refusal::new(w.clone(), format!("{w}: the batch is {:?}", row.state)))?;
+        Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..answer(&BatchStateSeen { batch: *id, state: row.state, removals: row.removals.len() as u32 }) })
     }
 
     /// `share.send`: the batch as it then stands. Off: refused, naming `share.on`. Only from preview: a replay of a
@@ -165,22 +178,20 @@ impl ShareBody {
     fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: WithdrawArgs) -> Result<Answer, Refusal> {
         let (key, mut row) = read_batch(view, cx, &args.batch)?;
         if row.state == BatchState::InPreview {
-            return self.change(cx, view, &args.batch, |row| batch::end(row, BatchState::Skipped));
+            return self.change(cx, view, &args.batch, |row| batch::withdraw_in_preview(row, &args.sources));
         }
         let seen = |row: &BatchRow| answer(&BatchStateSeen { batch: args.batch, state: row.state, removals: row.removals.len() as u32 });
-        if !args.sources.is_empty() {
-            return Err(Refusal::new(words::NOT_IN_BATCH, "a withdrawal by source after the send needs the pieces' sources, which wait for the pack talk"));
-        }
+        // The codes of the sources named (with none, of the whole batch), by the home-only map in the code rows. A
+        // code stored twice is refused below, before any request, not merged away.
         let mut codes: Vec<String> = view
             .scan(&kinds::CODE, &[])
             .into_iter()
             .filter(|(_, r)| r.kind == kinds::CODE && r.place.is_inside(&cx.place))
             .filter_map(|(_, r)| r.read_in_form::<CodeRow>().ok())
-            .filter(|c| c.batch == args.batch)
+            .filter(|c| c.batch == args.batch && (args.sources.is_empty() || args.sources.contains(&c.source)))
             .map(|c| c.code)
             .collect();
         codes.sort();
-        codes.dedup();
         let state = row.state;
         let Some(codes) = batch::withdrawal_to_ask(&row, &codes).map_err(|w| Refusal::new(w, format!("a batch that is {state:?} is not withdrawn")))? else {
             return Ok(seen(&row));
@@ -288,10 +299,6 @@ fn batches(view: &dyn View, cx: &ActContext) -> Vec<(Placed, BatchRow)> {
         .collect()
 }
 
-fn batches_in_preview(view: &dyn View, cx: &ActContext) -> Vec<(Placed, BatchRow)> {
-    batches(view, cx).into_iter().filter(|(_, row)| row.state == BatchState::InPreview).collect()
-}
-
 /// One batch by its id; a row outside the call's place reads as one that is not there.
 fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(Placed, BatchRow), Refusal> {
     let key = batch_key(id);
@@ -301,55 +308,34 @@ fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(Placed, Batc
     Ok(((key, row.place), batch))
 }
 
-/// Whether a model that can serve the tag slot is there: `model.offers` for the purpose `tag` and the kind `Tag`,
-/// with at least one offer able to serve that runs on the owner's own machines (`OnDevice` or `OwnServer`) and is
-/// not paid per use. The pack `model` not installed, a refusal, an answer that does not read as far as the list of
-/// able offers, or no such offer: no filter. A held call makes the act wait on it.
-// NAMES[model-routing]: `OffersAsked { bind: Bind, kind: CallKind }`, `Bind::Purpose` = 1, `CallKind::Tag` = 3; the answer
-// `OffersShown { role: String, able: Vec<OfferAble>, unable: Vec<PassedOver> }` is read up to its list `able` (the
-// list `unable` is not decoded, so an offer this build cannot read hides no other).
-pub(crate) fn filter_is_there(core: &dyn CoreCalls) -> Result<bool, Answer> {
-    #[derive(Serialize)]
-    enum Bind {
-        #[allow(dead_code)]
-        Role(String),
-        Purpose(String),
-    }
-    #[derive(Serialize)]
-    struct OffersAsked {
-        bind: Bind,
-        kind: u8,
-    }
-    #[derive(serde::Deserialize, PartialEq)]
-    enum Locality {
-        OnDevice,
-        OwnServer,
-        ThirdParty,
-    }
-    #[derive(serde::Deserialize, PartialEq)]
-    enum PaidBy {
-        Use,
-        Plan,
-        Free,
-    }
-    #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
-    struct OfferAble {
-        offer: String,
-        model: String,
-        provider: String,
-        locality: Locality,
-        paid: PaidBy,
-    }
-    const TAG: u8 = 3;
-    let asked = OffersAsked { bind: Bind::Purpose(defaults::FILTER_PURPOSE.into()), kind: TAG };
-    let args = postcard::to_allocvec(&asked).expect("plain data");
-    match core.call_verb(&model::OFFERS, &ActInput { args, ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => {
-            let able = postcard::take_from_bytes::<String>(&bytes).and_then(|(_, rest)| postcard::take_from_bytes::<Vec<OfferAble>>(rest)).map(|(able, _)| able);
-            Ok(able.is_ok_and(|able| able.iter().any(|o| o.locality != Locality::ThirdParty && o.paid != PaidBy::Use)))
+/// Whether a tag filter is there whose call is BOUND to a route on the vault's own machines that is not paid per use.
+/// None is, today, and the pack fails closed: an offer's `Locality` (`OnDevice`, `OwnServer`) only names it, by the
+/// provider's host, and "until the Gate attests where a fill goes (need G35)" model-routing proves no route
+/// (`shared/names/model-routing.md`, part 0); a present offer binds no later call. So no offer is asked and nothing is
+/// assembled until model-routing answers which route a tag call is bound to (one line for the lead, READ-VERB).
+// NAMES[model-routing]: the binding answer is `model.bind` -> `Bound { at: Moment, offers: OffersShown }`, which
+// names offers, not a route the call cannot leave.
+pub(crate) fn filter_is_there(_core: &dyn CoreCalls) -> bool {
+    false
+}
+
+/// Deletes the pieces a batch owes to the purge, each by ONE inner call of the core's `memory.delete_own` judged for
+/// this act (the job's own: the writer of every piece), which takes the record with its lineage and large bytes. A
+/// piece gone or not shown is owed no more; a held delete makes the act wait; any other refusal leaves it owed, and
+/// the row says that the piece still stands.
+pub(crate) fn purge(place: Place, core: &dyn CoreCalls, row: &mut BatchRow) -> Result<(), Answer> {
+    const NO_SUCH_ROW: Name = Name::new("memory.no_such_row");
+    const NOT_SHOWN: Name = Name::new("memory.not_shown");
+    let mut left = Vec::new();
+    for piece in std::mem::take(&mut row.purge_owed) {
+        let args = postcard::to_allocvec(&piece_key(piece.clone())).expect("a row's key encodes");
+        match core.call_verb(&DELETE_OWN, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+            InnerCall::Refused(r) if [NO_SUCH_ROW, NOT_SHOWN].contains(&r.word) => {}
+            InnerCall::Held(held) => return Err(Answer::waiting_on(held)),
+            InnerCall::Refused(_) => left.push(piece),
         }
-        InnerCall::Held(held) => Err(Answer::waiting_on(held)),
-        InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => Ok(false),
     }
+    row.purge_owed = left;
+    Ok(())
 }

@@ -3,6 +3,7 @@
 use crate::forms::names as form;
 use crate::{JOB_ASSEMBLE, PACK, STATUS_LINE, effects, intake, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::powers::DELETE_OWN;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::secret::{CapsuleClass, RequestClass, RequestShape, RequestTable, SealedFormatDecl};
@@ -47,10 +48,11 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the monthly assemble, the send it calls (held for the window), the outcome entry.
-    // `model.tag` (the nested call of the filter) and the release of ground (c) of G29 wait for the core and the
+    // The work no person starts: the monthly assemble, the send it calls (held for the window), the outcome entry,
+    // and the core's `memory.delete_own` by which the job deletes the pieces it wrote. `model.tag` (the nested call
+    // of the filter, bound to a local route: G35) and the release of ground (c) of G29 wait for the core and the
     // pack `model`: see NOTES.md.
-    d.grant_asked = GrantAsked { powers: [JOB_ASSEMBLE, verbs::SEND, verbs::SEND_SETTLE, crate::model::TAG, crate::model::OFFERS].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [JOB_ASSEMBLE, verbs::SEND, verbs::SEND_SETTLE, crate::model::TAG, DELETE_OWN].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT), FileDecl::of("status-line.txt", STATUS_LINE.as_bytes())];
     d.requests = RequestTable { shapes: requests() };
     // A piece is a capsule to a key the intake published. The seal is the core's (need SHARE-SEAL).

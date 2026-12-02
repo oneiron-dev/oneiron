@@ -267,12 +267,12 @@ fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece
 
 fn a_batch() -> BatchRow {
     let pieces = vec![staged(b"p1", b"s1", &[(b"m1", 22), (b"m2", 9)]), staged(b"p2", b"s2", &[(b"m3", 5)])];
-    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces, assembled_at: Moment(0), held_send: None, intake_batch: None, withdrawal: None }
+    BatchRow { month: "2026-12".into(), state: BatchState::InPreview, sources: vec![b"s1".to_vec(), b"s2".to_vec()], removals: vec![], pieces, assembled_at: Moment(0), held_send: None, intake_batch: None, withdrawal: None, purge_owed: vec![] }
 }
 
 /// What an Admin takes out is taken out of the batch in preview, judged against the staged pieces; no verb adds
-/// text; a batch out of preview takes no change; a skip purges the pieces; a sent batch is not sent again; "sent"
-/// needs the intake's proof.
+/// text; a batch out of preview takes no change; a skip owes every piece to the purge; a sent batch is not sent
+/// again; "sent" needs the intake's proof.
 #[test]
 fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
     let mut row = a_batch();
@@ -281,15 +281,15 @@ fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
     assert_eq!(batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 0 }), Err(words::BAD_SPAN));
     assert_eq!(batch::redact(&mut row, b"s1", b"m2", Span { from: 3, len: 7 }), Err(words::BAD_SPAN), "past the end of its text");
     assert_eq!(row, a_batch(), "a refused change changes nothing");
-    assert_eq!(batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap(), vec![b"p1".to_vec()]);
-    assert_eq!(batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap(), Vec::<Vec<u8>>::new());
-    assert_eq!(row.removals.len(), 1, "taken out twice is taken out once");
+    batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap();
+    batch::take_out(&mut row, b"s1", Some(b"m1")).unwrap();
+    assert_eq!((row.removals.len(), row.purge_owed.clone()), (1, vec![b"p1".to_vec()]), "taken out twice is taken out once");
     batch::take_out(&mut row, b"s2", None).unwrap();
     assert_eq!(row.sources, vec![b"s1".to_vec()]);
     assert_eq!(batch::take_out(&mut row, b"s9", None), Err(words::NOT_IN_BATCH));
     let mut skipped = a_batch();
-    assert_eq!(batch::end(&mut skipped, BatchState::Skipped).unwrap(), vec![b"p1".to_vec(), b"p2".to_vec()]);
-    assert_eq!((skipped.state, skipped.pieces.len()), (BatchState::Skipped, 0));
+    batch::end(&mut skipped, BatchState::Skipped).unwrap();
+    assert_eq!((skipped.state, skipped.pieces.len(), skipped.purge_owed.clone()), (BatchState::Skipped, 0, vec![b"p1".to_vec(), b"p2".to_vec()]));
     assert_eq!(batch::take_out(&mut skipped, b"s1", None), Err(words::WRONG_STATE));
     assert_eq!(batch::may_go(&skipped), Err(words::WRONG_STATE));
     let mut going = BatchRow { state: BatchState::Going, ..a_batch() };
@@ -301,18 +301,50 @@ fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
 }
 
 /// What was removed does not leave: after a drop or a redaction, the bytes a send would take (the staged pieces
-/// the batch still lists) hold none of the removed words.
+/// the batch still lists) hold none of the removed words, and the piece that held them is owed to the purge.
 #[test]
 fn after_a_drop_or_a_redaction_the_bytes_to_send_hold_none_of_the_removed_words() {
     let texts = [(b"p1".to_vec(), "my card is 4111-0000 ok"), (b"p2".to_vec(), "hello")];
     let to_send = |row: &BatchRow| row.pieces.iter().filter_map(|p| texts.iter().find(|(k, _)| *k == p.piece)).map(|(_, t)| *t).collect::<String>();
     let mut row = a_batch();
     assert!(to_send(&row).contains("4111-0000"), "the canary is staged first");
-    assert_eq!(batch::redact(&mut row, b"s1", b"m1", Span { from: 11, len: 9 }).unwrap(), vec![b"p1".to_vec()]);
+    batch::redact(&mut row, b"s1", b"m1", Span { from: 11, len: 9 }).unwrap();
     assert!(!to_send(&row).contains("4111-0000"), "{}", to_send(&row));
+    assert_eq!(row.purge_owed, vec![b"p1".to_vec()]);
     let mut dropped = a_batch();
     batch::take_out(&mut dropped, b"s2", Some(b"m3")).unwrap();
     assert!(!to_send(&dropped).contains("hello"));
+}
+
+/// HIGH 2 of the reading: a drop of ONE message or a redaction of ONE span takes out only the pieces that hold that
+/// message; every other piece of the same source stays, under the same held send and the same start of its window.
+#[test]
+fn a_drop_or_a_redaction_takes_out_only_the_pieces_that_hold_the_message() {
+    let mut row = a_batch();
+    row.pieces.push(staged(b"p3", b"s1", &[(b"m4", 12)]));
+    row.held_send = Some(id(7));
+    let kept = |row: &BatchRow| row.pieces.iter().map(|p| p.piece.clone()).collect::<Vec<_>>();
+    batch::take_out(&mut row, b"s1", Some(b"m2")).unwrap();
+    assert_eq!(kept(&row), vec![b"p2".to_vec(), b"p3".to_vec()], "the other piece of s1 stays");
+    batch::redact(&mut row, b"s1", b"m4", Span { from: 0, len: 3 }).unwrap();
+    assert_eq!(kept(&row), vec![b"p2".to_vec()]);
+    assert_eq!((row.held_send, row.assembled_at, row.state), (Some(id(7)), Moment(0), BatchState::InPreview), "the same held send and window");
+    assert_eq!(row.purge_owed, vec![b"p1".to_vec(), b"p3".to_vec()]);
+}
+
+/// HIGH 3 of the reading: `share.withdraw` in preview takes out the sources it names and keeps the month in preview;
+/// with no source it skips the month; a source not in the batch is refused and changes nothing.
+#[test]
+fn a_withdrawal_in_preview_takes_out_only_the_sources_it_names() {
+    let mut row = a_batch();
+    assert_eq!(batch::withdraw_in_preview(&mut row, &[b"s9".to_vec()]), Err(words::NOT_IN_BATCH));
+    assert_eq!(row, a_batch());
+    batch::withdraw_in_preview(&mut row, &[b"s2".to_vec()]).unwrap();
+    assert_eq!((row.state, row.sources.clone(), row.purge_owed.clone()), (BatchState::InPreview, vec![b"s1".to_vec()], vec![b"p2".to_vec()]));
+    assert_eq!(row.pieces.len(), 1, "the pieces of s1 stay");
+    let mut month = a_batch();
+    batch::withdraw_in_preview(&mut month, &[]).unwrap();
+    assert_eq!(month.state, BatchState::Skipped);
 }
 
 /// A withdrawal after the send is ONE pending piece of work keyed to its codes: a second call joins it; the
@@ -326,7 +358,8 @@ fn a_withdrawal_is_one_pending_work_and_never_withdrawn_on_admission() {
     assert_eq!(batch::withdrawal_to_ask(&row, &codes), Ok(Some(codes.clone())));
     batch::withdrawal_asked(&mut row, codes.clone(), id(1));
     assert_eq!(row.state, BatchState::Sent, "the journal's admission is not a withdrawal");
-    assert_eq!(batch::withdrawal_to_ask(&row, &["code-c".to_string()]), Ok(None), "a second call joins the pending one");
+    assert_eq!(batch::withdrawal_to_ask(&row, &["code-b".to_string()]), Ok(None), "a second call on its codes joins the pending one");
+    assert_eq!(batch::withdrawal_to_ask(&row, &["code-c".to_string()]), Err(words::WRONG_STATE), "a code the pending one does not name is not dropped");
     assert!(!batch::withdrawal_told(&mut row, id(2), true), "the outcome of another act");
     assert!(!batch::withdrawal_told(&mut row, id(1), false), "a success told moves nothing");
     assert_eq!(row.state, BatchState::Sent);
@@ -430,28 +463,50 @@ mod wire_shapes {
     }
 }
 
-/// The filter is there only for an offer of the tag slot that runs on the owner's own machines and is not paid per
-/// use, asked under the purpose `tag` (the published tag slot); an answer that does not read as far as its list of
-/// able offers is no filter.
-mod the_filter {
-    use crate::body::filter_is_there;
+/// The core as a body's inner calls see it: every verb asked is recorded with its input and answered by `answer`.
+mod with_the_core {
+    use crate::body::{filter_is_there, purge};
+    use crate::forms::BatchRow;
     use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::grant::powers::DELETE_OWN;
+    use core_pack_api::rows::memory::TABLE_RECORD;
+    use core_pack_api::rows::scope::Place;
     use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
-    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
     use serde::Serialize;
     use std::cell::RefCell;
 
     const NOT_HERE: Name = Name::new("share.unit_test_not_here");
 
+    struct Calls<F: Fn(&[u8]) -> InnerCall>(F, RefCell<Vec<(Name, Vec<u8>)>>);
+
+    impl<F: Fn(&[u8]) -> InnerCall> CoreCalls for Calls<F> {
+        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+            self.1.borrow_mut().push((verb.clone(), input.to_vec()));
+            (self.0)(input)
+        }
+        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(NOT_HERE, "no port in this test"))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+            panic!("no row of Memory's is read in this test")
+        }
+    }
+
     #[derive(Serialize)]
     enum Locality {
         OnDevice,
-        #[allow(dead_code)]
         OwnServer,
-        ThirdParty,
     }
     #[derive(Serialize)]
     enum PaidBy {
+        #[allow(dead_code)]
         Use,
         #[allow(dead_code)]
         Plan,
@@ -472,42 +527,41 @@ mod the_filter {
         unable: Vec<()>,
     }
 
-    struct Offers(Vec<u8>, RefCell<Vec<u8>>);
-
-    impl CoreCalls for Offers {
-        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-            assert_eq!(verb, &crate::model::OFFERS);
-            *self.1.borrow_mut() = input.to_vec();
-            InnerCall::Done(self.0.clone())
-        }
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            PortAnswer::Refused(Refusal::new(NOT_HERE, "no port in this test"))
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
-        }
-        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
-            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
-        }
-        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            panic!("the filter reads no row of Memory's")
-        }
-    }
-
-    fn shown(able: Vec<(Locality, PaidBy)>) -> Offers {
-        let able = able.into_iter().map(|(locality, paid)| OfferAble { offer: "offer-1".into(), model: "model-1".into(), provider: "provider-1".into(), locality, paid }).collect();
-        Offers(postcard::to_allocvec(&OffersShown { role: "extraction_encoder".into(), able, unable: vec![] }).unwrap(), RefCell::default())
-    }
-
+    /// HIGH 5 of the reading: an offer LABELLED on the vault's machines and free (whose provider may still fall back
+    /// off the vault: the label is derived from a host and proves no route, G35) is no filter, and no offer is even
+    /// asked: nothing is assembled until the tag call is bound to a local route not paid per use.
     #[test]
-    fn the_filter_is_an_offer_on_the_owners_machines_not_paid_per_use_under_the_purpose_tag() {
-        let local = shown(vec![(Locality::OnDevice, PaidBy::Free)]);
-        assert_eq!(filter_is_there(&local).ok(), Some(true));
-        assert!(local.1.borrow().windows(3).any(|w| w == b"tag") && !local.1.borrow().windows(10).any(|w| w == b"extraction"), "asked under the purpose tag");
-        assert_eq!(filter_is_there(&shown(vec![(Locality::ThirdParty, PaidBy::Free)])).ok(), Some(false), "an offer of a third party is no filter");
-        assert_eq!(filter_is_there(&shown(vec![(Locality::OnDevice, PaidBy::Use)])).ok(), Some(false), "an offer paid per use is no filter");
-        assert_eq!(filter_is_there(&shown(vec![])).ok(), Some(false));
-        let truncated = Offers(postcard::to_allocvec(&"extraction_encoder".to_string()).unwrap(), RefCell::default());
-        assert_eq!(filter_is_there(&truncated).ok(), Some(false), "an answer cut before its offers is no filter");
+    fn an_offer_labelled_local_is_no_filter_while_no_route_is_bound() {
+        let able = [Locality::OnDevice, Locality::OwnServer].into_iter().map(|locality| OfferAble { offer: "offer-1".into(), model: "model-1".into(), provider: "provider-1".into(), locality, paid: PaidBy::Free }).collect();
+        let shown = postcard::to_allocvec(&OffersShown { role: "extraction_encoder".into(), able, unable: vec![] }).unwrap();
+        let core = Calls(move |_: &[u8]| InnerCall::Done(shown.clone()), RefCell::default());
+        assert!(!filter_is_there(&core));
+        assert!(core.1.borrow().is_empty(), "no offer is asked: a label binds no later call");
+    }
+
+    /// HIGH 1 of the reading: a piece taken out is deleted by the core's `memory.delete_own` (one inner call per
+    /// piece, at the act's place, naming the record's key), never by a raw delete in the act's batch; a piece gone or
+    /// not shown is owed no more; a refused delete leaves the piece owed (it still stands); a held one waits.
+    #[test]
+    fn a_piece_owed_to_the_purge_is_deleted_by_the_cores_delete_own() {
+        let place = Place::whole_world(core_pack_api::base::fingerprint::Id::of(super::T, &[b"world"]));
+        let core = Calls(
+            |input: &[u8]| {
+                let key: RowKey = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).unwrap().args).unwrap();
+                match key.key.as_slice() {
+                    b"p1" => InnerCall::Done(Vec::new()),
+                    b"p2" => InnerCall::Refused(Refusal::new(Name::new("memory.not_shown"), "gone")),
+                    _ => InnerCall::Refused(Refusal::new(Name::new("gate.not_own_row"), "another's")),
+                }
+            },
+            RefCell::default(),
+        );
+        let mut row = BatchRow { purge_owed: vec![b"p1".to_vec(), b"p2".to_vec(), b"p3".to_vec()], ..super::a_batch() };
+        purge(place, &core, &mut row).unwrap();
+        assert_eq!(row.purge_owed, vec![b"p3".to_vec()], "the refused piece still stands and stays owed");
+        let asked = core.1.borrow();
+        assert!(asked.iter().all(|(verb, _)| *verb == DELETE_OWN));
+        let first: ActInput = postcard::from_bytes(&asked[0].1).unwrap();
+        assert_eq!((first.place, postcard::from_bytes::<RowKey>(&first.args).unwrap()), (Some(place), RowKey::new(TABLE_RECORD, b"p1".to_vec())));
     }
 }

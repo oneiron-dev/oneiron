@@ -111,6 +111,11 @@ pub struct BatchRow {
     /// "removed"; a failure leaves it pending; a second call on the same codes joins it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<PendingWithdrawal>,
+    /// The stored keys of pieces taken out of the batch that STILL STAND: the batch no longer lists them, so no
+    /// send takes them, and the job's next act deletes each with the core's `memory.delete_own` (an Admin's act may
+    /// not delete a record the job wrote; need SHARE-PIECE-PURGE). Empty once every piece taken out is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purge_owed: Vec<Vec<u8>>,
 }
 
 /// One staged piece, as the home-only batch row knows it: the stored key of its `share.piece` record (Memory's, which
@@ -145,6 +150,10 @@ pub struct PendingWithdrawal {
 pub struct CodeRow {
     pub batch: Id,
     pub piece: Vec<u8>,
+    /// The stored key of the piece's source: the home-only map from a source to its codes, by which a withdrawal
+    /// after the send names only that source's pieces. A key, no content; the row stays on the home machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source: Vec<u8>,
     /// The code, as the intake knows it. Made with a key of the vault (need G5: SHARE-G5).
     pub code: String,
 }
