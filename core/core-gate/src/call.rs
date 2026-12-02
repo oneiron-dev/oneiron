@@ -162,9 +162,6 @@ pub mod words {
     /// The entry of a kind of work would be held: it reaches a guarded effect, declares itself one-way, or waits
     /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
     pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
-    /// A call names among the rows its run binds (`ActInput::binds`) a row the vault holds and the caller's view
-    /// does not give: the act is not held with it, and no yes is asked for a row the caller cannot see.
-    pub const NAMED_ROW_NOT_SEEN: Name = Name::new("gate.named_row_not_seen");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -189,7 +186,6 @@ pub mod words {
             ARM_REFUSED,
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
-            NAMED_ROW_NOT_SEEN,
         ]
     }
 }
@@ -1879,6 +1875,38 @@ pub(crate) fn resume_held_step(gate: &mut Gate, held: HeldId, clear: Vec<Marker>
     (answer, asked)
 }
 
+/// The one check of a held act's rows at its yes, for the tick and for every resume (need MQ-N9): the rows it is
+/// bound to or was made from stand on the snapshot as the ask froze them (`FrozenOrigin::rows_stand`), and every row
+/// its call named stands as the caller's view gave it at the ask, read through the caller's view of the act judged
+/// again on `read` (a row the caller cannot read counts as not there at both ends, so neither end tells of it). A judgement that refuses, or a verb that left the table, says nothing here: the door refuses the act with
+/// its own word.
+pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> bool {
+    if !row.origin.rows_stand(&read.snapshot) {
+        return false;
+    }
+    let Some(verb) = read.verbs.get(&row.verb).filter(|_| !row.origin.named_rows().is_empty()) else {
+        return true;
+    };
+    let flight = Flight {
+        call: row.call,
+        row: verb.clone(),
+        origin: row.origin.thaw(),
+        actor: row.actor.thaw(),
+        request: row.request,
+        input: row.input.clone(),
+        place: row.place,
+        for_whom: row.for_whom,
+        resumed: None,
+        hold: None,
+        clear: Vec::new(),
+        waited: None,
+        notes: Vec::new(),
+        from_outer: FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() },
+        heard: None,
+    };
+    judge_flight(gate, read, &flight, false).map_or(true, |judged| row.origin.named_rows_stand(&judged.callers_view(read, flight.from_outer.by_pack.as_ref())))
+}
+
 fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: Times, asked: &mut Vec<AskedToRead>) -> CallAnswer {
     let read = gate.read_state(times);
     if let Err(r) = vault_serves(&read) {
@@ -1901,10 +1929,12 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
         return unstored(r);
     }
     // Need MQ-N9 on every resume path (the tick's, the fixed seam's, `run_step` under `Origin::HeldResume`): a row the
-    // call named, or is bound to or was made from, that no longer stands as the ask froze it, on the snapshot this
-    // resume reads, ends the act with the word of a changed envelope; the yes runs nothing. Dropped as the tick drops
-    // it (no marker cleared here: the withdrawn go owes the settled marker again, and the next tick clears it alone).
-    if !row.origin.rows_stand(&read.snapshot) {
+    // call is bound to or was made from that no longer stands as the ask froze it, on the snapshot this resume reads,
+    // or a row it named that no longer stands so in the CALLER'S view (the resumed act judged again; a row the caller
+    // cannot read counts as not there at both ends), ends the act with the word of a changed envelope; the yes runs
+    // nothing. Dropped as the tick drops it (no marker cleared here: the withdrawn go owes the settled marker again,
+    // and the next tick clears it alone). A judgement that refuses is the door's below, with its own word.
+    if !held_rows_stand(gate, &read, &row) {
         let refusal = nested::bound_row_changed();
         return match drop_held_clearing(gate, held, refusal.word.clone(), Vec::new(), times) {
             Ok(receipt) => CallAnswer::Refused { refusal, receipt: Some(receipt) },
@@ -1914,7 +1944,7 @@ fn resume_held_asked(gate: &mut Gate, held: HeldId, clear: Vec<Marker>, times: T
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return unstored(r);
     }
-    // c-gate-13c's reading, MED 10: the pack whose body called the held act is still its caller at the resume.
+    // The pack whose body called the held act is still its caller at the resume.
     let from_outer = FromOuter { by_pack: row.origin.called_by(), ..FromOuter::default() };
     let flight = Flight {
         call: row.call,

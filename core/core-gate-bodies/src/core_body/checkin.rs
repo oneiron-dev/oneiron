@@ -71,6 +71,19 @@ pub struct OpenAskSeen {
     pub asker: PersonId,
     pub rung: u32,
     pub may_object: bool,
+    /// The rows the held call names among the rows its run binds (`ActInput::binds`), each with what its caller was
+    /// shown of it at the ask: the yes is a yes to the call on these rows as they stood so (need BOUND-KEYS). Filled
+    /// by the Gate's step (`call::hands`, `Step::OpenAsks`); empty for a call that names none.
+    /// It can NOT show a row's content: only its key and the version the caller's view gave.
+    pub named: Vec<NamedRowShown>,
+}
+
+/// One row a held call names, as its ask shows it ([`OpenAskSeen::named`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRowShown {
+    pub key: core_rows::store::RowKey,
+    /// The version the caller's view gave at the ask; `None`: not there for the caller (absent, or not given).
+    pub shown: Option<Id>,
 }
 
 /// `checkin.write_mode_row`: put a row, or clear one.
@@ -170,12 +183,16 @@ fn withdraw(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_
 }
 
 fn open_asks(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    Ok(CoreAnswer { output: output(&open_asks_seen(cx, view)?), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// The caller's open asks, each with no named row: the Gate's step fills them from its held acts.
+pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSeen>, Refusal> {
     let for_whom = person_of(cx)?;
-    let seen: Vec<OpenAskSeen> = core_checkin::open_asks(view, for_whom)
+    Ok(core_checkin::open_asks(view, for_whom)
         .into_iter()
-        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object })
-        .collect();
-    Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
+        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object, named: Vec::new() })
+        .collect())
 }
 
 /// `checkin.open_sudo` with the strength of the proof the Gate took from the caller (People's `Proved::strength`): the

@@ -47,7 +47,7 @@ fn a_called_verb_under_bound_fills_keeps_every_row_above_it_through_the_frozen_f
     assert!(matches!(&thawed, Origin::Nested { fills: None, in_fill: 2, bound, .. } if *bound == rows), "thawed with both rows in their order: {thawed:?}");
 }
 
-/// c-gate-13c's reading, MED 10: a held act a pack's body called keeps that pack through the stored bytes, so its
+/// A held act a pack's body called keeps that pack through the stored bytes, so its
 /// resume hands it on as `CoreFacts::called_by` (the claim door and the import admission read it); an act no body
 /// called is frozen as before.
 #[test]

@@ -49,6 +49,8 @@ mod sealed_format_tests;
 #[cfg(test)]
 mod hook_on_another_pack_tests;
 #[cfg(test)]
+mod agent_widening_tests;
+#[cfg(test)]
 mod tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
@@ -60,7 +62,7 @@ pub use body::{
 pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
-    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, carry_give, check_proof, drop_upgrade,
+    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, agent_tapped_in, carry_give, check_proof, drop_upgrade,
     drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, read_body,
     read_catalogue, read_row, record_verdict, remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
     switch_on, upgrade, upgrade_given, widening,
@@ -169,10 +171,15 @@ pub mod words {
     /// A hook that may stop an act (it declares `Skip` or `Ask`) binds to a verb of another pack or of the core
     /// whose power its pack does not ask for in `grant_asked.powers`: it would be passed over on every such act.
     pub const BLOCKING_HOOK_ASKS_NO_POWER: Name = Name::new("pack.blocking_hook_asks_no_power");
+    /// The pack tap: the agent a body would admit is not one the declaration in force brings with that digest, or
+    /// the call does not come from the body of the pack that brings it.
+    pub const AGENT_NOT_TAPPED: Name = Name::new("pack.agent_not_tapped");
+    /// The pack tap: the agent was admitted already; one act that named it admits it once.
+    pub const AGENT_ADMITTED_ALREADY: Name = Name::new("pack.agent_admitted_already");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
-        NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
+        AGENT_NOT_TAPPED, AGENT_ADMITTED_ALREADY, NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,

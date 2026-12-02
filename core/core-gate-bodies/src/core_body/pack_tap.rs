@@ -1,0 +1,110 @@
+//! The pack tap: one act per pack names its agents, on a permissions screen that lists each agent with its
+//! definition to open. A declaration names the agents its pack brings
+//! (`core_pack_api::AgentBrought`); the act that installs or upgrades it names its hash, so the installer's one act
+//! names every agent by its digest and with its Grant. Two verbs:
+//!
+//! - [`AGENTS_BROUGHT`], a read: the permissions screen of a declaration, before its install or upgrade is signed;
+//! - [`ADMIT_AGENT`], the pack's body's nested admission of one agent the declaration IN FORCE brings, with the same
+//!   digest and exactly its declared Grant, once. The Gate signs the admission and the give with the key of the person
+//!   whose install act named it (`call::hands`, `Step::AdmitAgent`), never with a key of the pack's.
+//!
+//! It can NOT: admit an agent another pack brings, one the declaration in force does not name, one whose definition
+//! changed, give it a power its declaration does not declare, or sign any other act for a body: a body's nested
+//! `people.invite`, `people.accept` or `grant.give` still ends in `gate.no_key_here`.
+
+use super::super::part_a::{args, frame_args, read_answer};
+use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
+use core_base::register::{Name, Refusal};
+use core_checkin::classes;
+use core_decls::grant::powers;
+use core_pack_api::{ADMIT_AGENT, AGENTS_BROUGHT, ActContext, AdmitAgentArgs, AgentOnScreen, Declaration, PlaceFrom, Undo, VerbDecl};
+use core_people::PersonId;
+use core_rows::store::{Batch, View};
+
+pub(crate) fn verbs() -> Vec<CoreVerb> {
+    vec![CoreVerb { decl: agents_brought_decl(), run: agents_brought }, CoreVerb { decl: admit_agent_decl(), run: admit_agent }]
+}
+
+fn agents_brought_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, place: PlaceFrom::Call, ..VerbDecl::read(AGENTS_BROUGHT, Name::new("pack.declaration_bytes"), Name::new("pack.agents_on_screen")) }
+}
+
+/// Admitting an agent adds a person and gives a Grant: judged under `people.invite`, of the class of an admission.
+fn admit_agent_decl() -> VerbDecl {
+    let reaches = [super::effects::ROSTER, super::effects::GRANTS];
+    VerbDecl {
+        power: powers::INVITE,
+        ..VerbDecl::write(ADMIT_AGENT, Name::new("pack.admit_agent_args"), Name::new("people.person"), classes::MEMBER_ADD, Undo::ByVerb { verb: super::people::PUT_OUT }, &reaches)
+    }
+}
+
+/// The permissions screen: each agent the declaration brings, with its digest, its powers and its definition to
+/// open, and whether the declaration of that pack in force named it already with the same digest and no fewer powers.
+fn agents_brought(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let decl = Declaration::decode(&frame_args(&agents_brought_decl(), cx, input)?)?;
+    let in_force = in_force(view, &decl.name).ok();
+    let screen: Vec<AgentOnScreen> = decl
+        .agents
+        .iter()
+        .map(|a| AgentOnScreen {
+            name: a.name.clone(),
+            label: a.label.clone(),
+            digest: a.digest(),
+            powers: a.grant.powers.iter().cloned().collect(),
+            definition: a.definition.clone(),
+            tapped_before: in_force.as_ref().is_some_and(|(d, _)| core_pack::agent_tapped_in(d, a)),
+        })
+        .collect();
+    Ok(read_answer(&screen))
+}
+
+/// Never run: the admission is signed with the key of the person whose act named the agent, which only the Gate's
+/// step holds (`call::hands`, `Step::AdmitAgent`).
+fn admit_agent(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    Err(Refusal::new(super::words::BODY_NEEDS_SIGNED_ACT, "the admission is signed by the person whose install act named the agent; the Gate's step runs it"))
+}
+
+/// The declaration in force of `pack`, with the person whose act installed that hash by their own hand (no pack's body
+/// made the call): a nested install names no agent.
+fn in_force(view: &dyn View, pack: &Name) -> Result<(Declaration, Option<PersonId>), Refusal> {
+    let not = || Refusal::new(core_pack::words::NOT_INSTALLED, format!("{pack} has no declaration in force"));
+    let (_, row) = core_pack::read_row(view, pack)?.ok_or_else(not)?;
+    let pin = row.pin_in_force().filter(|_| row.state == core_pack::PackState::Active).ok_or_else(not)?;
+    let installer = row.gives.get(&pin.hash).filter(|g| g.by_own_hand).and_then(|g| g.installer.person_id()).map(PersonId);
+    Ok((row.declaration(&pin.hash)?, installer))
+}
+
+/// What the Gate's step signs and commits for one admission: the agent, its row and Grant's give, the two drafts
+/// (the admission, the give) and the person whose key signs them.
+pub struct TappedAdmission {
+    pub person: PersonId,
+    pub batch: Batch,
+    pub acts: Vec<ActDraft>,
+    pub signer: PersonId,
+}
+
+/// The Gate's check of a body's admission against the act that named the agent: the call comes from the body of
+/// the pack that brings it, the declaration of that pack in force names it with this digest, and its installer is a
+/// person of the vault. Its id is made of the pack, the agent's name and the digest, so each agent is admitted once.
+/// The Grant given is exactly the declared one, at the vault. A rooted vault only: with no root
+/// a body's nested `people.invite`, `people.accept` and `grant.give` need no key.
+pub fn tapped_admission(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<TappedAdmission, Refusal> {
+    super::needs_root(&ADMIT_AGENT, facts)?;
+    let a: AdmitAgentArgs = args(&admit_agent_decl(), cx, input)?;
+    let not_tapped = |why: String| Refusal::new(core_pack::words::AGENT_NOT_TAPPED, why);
+    let pack = facts.called_by.ok_or_else(|| not_tapped(format!("{ADMIT_AGENT} is called by the body of the pack that brings the agent")))?;
+    let (decl, installer) = in_force(view, pack)?;
+    let agent = decl.agents.iter().find(|b| b.name == a.agent).ok_or_else(|| not_tapped(format!("the declaration of {pack} in force brings no agent {}", a.agent)))?;
+    if agent.digest() != a.digest {
+        return Err(not_tapped(format!("the definition of {} is not the one the install act named (another digest)", a.agent)));
+    }
+    let signer = installer.ok_or_else(|| not_tapped(format!("no install act of a person's own hand named the agents of {pack}")))?;
+    let seed: [&[u8]; 3] = [pack.as_str().as_bytes(), a.agent.as_str().as_bytes(), &a.digest.0];
+    if facts.folded.people.standing(&PersonId::of(&seed)).is_some() {
+        return Err(Refusal::new(core_pack::words::AGENT_ADMITTED_ALREADY, format!("{} with this definition was admitted already", a.agent)));
+    }
+    let admitted = core_people::invitation::admit_brought(&facts.folded.people, signer, &agent.label, &seed, cx.place, true)?;
+    let give = core_grant::fold::Give::new(core_decls::grant::Holder::person(admitted.person), None, agent.grant.powers.clone(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
+    let acts = admitted.admission.into_iter().map(super::act).chain([ActDraft { kind: core_grant::act_kinds::GIVE, payload: core_grant::fold::payload(&give) }]).collect();
+    Ok(TappedAdmission { person: admitted.person, batch: admitted.batch, acts, signer })
+}
