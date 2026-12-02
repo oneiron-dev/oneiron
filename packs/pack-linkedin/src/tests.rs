@@ -166,6 +166,21 @@ fn a_request_to_connect_reads_only_the_targets_own_control() {
     assert!(proof::connect_proved(Some(Connection::Pending)) && !proof::connect_proved(Some(Connection::Connectable(invite.into()))) && !proof::connect_proved(None));
 }
 
+/// The reading's LOW tests.rs:153: the ceiling in code (rule 5 of the core's page 00). A look of more rows than
+/// `MAX_ROWS_READ`, and a page text of more lines, are read up to the ceiling and no further.
+#[test]
+fn a_look_past_the_row_ceiling_is_read_up_to_the_ceiling_and_no_further() {
+    let ceiling = conversation::MAX_ROWS_READ;
+    let rows: Vec<ObservedRow> = (0..ceiling + 3).map(|n| row("text", if n < ceiling { "a" } else { "past the ceiling" })).collect();
+    let page = conversation::read_page(&page_at("https://www.linkedin.com/messaging/thread/2-abc/", rows), "mo-member");
+    assert_eq!(page.text.lines().count(), ceiling);
+    assert!(!page.text.contains("past the ceiling"));
+    let text = [vec!["a"; ceiling], vec!["past the ceiling"; 3]].concat().join("\n");
+    let messages = conversation::page_messages("2-abc", &text);
+    assert_eq!(messages.len(), ceiling);
+    assert!(messages.iter().all(|m| m.text == "a"));
+}
+
 fn message(id: &str, text: &str) -> PageMessage {
     PageMessage { sender: None, id: id.into(), text: text.into() }
 }

@@ -13,6 +13,10 @@ Known needs of the brief, not filed again (each blocks as said in NOTES.md, "The
   covers only the held act's own pack or a fill: `browser.act` and `browser.press.send` under a member's send ask
   again. Sentence 1 ("one ask").
 - G5 (LI-G1): the use `session` of the table of outside requests. Sentence 7a.
+- G95 (known to the core: `KindDecl::read_by`, "a plain table's; need G95"): the reader rule `SubjectAndOwner` for a
+  plain table (today `pack.reader_rule_unfit`). The mapping `linkedin.seat` is the member's own and should be read by
+  that member and the Owner; it declares no rule until then (only this pack's body reads it, by the member's key).
+  The second reading's HIGH gate.rs:105, the reader who must not see.
 - G80 (CHAN-G10): a Setting at the row of one identity. Can wait (`linkedin.inbox.first_read` is not declared).
 - BUILT: G1 (CHAN-G5), a body called as the named filler of a port: `describe` is filled through the real channels
   pack (`the_channels_pack_reads_what_linkedin_carries_through_its_describe`).
