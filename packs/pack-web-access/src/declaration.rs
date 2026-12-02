@@ -1,7 +1,7 @@
 //! The declaration of the web pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ACCOUNT_ROWS, EFFECT_PAGE_ROWS, PACK, RENDERER_PLAIN, keys, kinds, ports, purposes, verbs, words};
+use crate::{EFFECT_ACCOUNT_ROWS, EFFECT_PAGE_REQUEST, EFFECT_PAGE_ROWS, EFFECT_SEARCH_REQUEST, PACK, RENDERER_PLAIN, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
@@ -28,7 +28,7 @@ pub fn declaration() -> Declaration {
         erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
         ..KindDecl::new(kinds::PAGE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
     }, KindDecl::new(kinds::PROVIDER_ACCOUNT, kinds::PROVIDER_ACCOUNT, Shape::Table)];
-    d.effects = [EFFECT_PAGE_ROWS, EFFECT_ACCOUNT_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.effects = [EFFECT_PAGE_ROWS, EFFECT_ACCOUNT_ROWS, EFFECT_PAGE_REQUEST, EFFECT_SEARCH_REQUEST].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.ports_offered = vec![exit_port(), render_port(), source_port()];
@@ -43,11 +43,13 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The port every request leaves through. The base host fills it. Both operations are reads outside: neither
-/// changes anything at the far side, and each is safe to send again.
+/// The port every request leaves through. The base host fills it. One hop of a page is a read outside: it changes
+/// nothing at the far side and is safe to send again. A search is an EFFECT outside, not safe to send again: the
+/// provider charges each request (the lead's ruling on the second reading; brief section 2, `web.search.settle`).
 fn exit_port() -> PortDecl {
-    let read = |name: Name| PortOperation::new(name, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
-    PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER).with(read(ports::EXIT_PAGE)).with(read(ports::EXIT_SEARCH))
+    let page = PortOperation::new(ports::EXIT_PAGE, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    let search = PortOperation::new(ports::EXIT_SEARCH, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER).with(page).with(search)
 }
 
 /// The port a renderer of another pack fills; it answers inside the vault.
@@ -65,23 +67,23 @@ fn source_port() -> PortDecl {
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
     let leaves = vec![Loss::SecretLeaving];
-    // A look: a read that leaves (the address is shown to the page's origin). Each hop is one request.
-    let fetch = VerbDecl { losses: leaves.clone(), ..VerbDecl::read(verbs::FETCH, form::FETCH_ARGS, form::PAGE) }
-        .calling(ports::EXIT, ports::EXIT_PAGE)
-        .calling(ports::RENDER, ports::RENDER_RENDER);
-    // A search: a read that leaves and is paid. The price in force is held on the line of the call's place before
-    // the request leaves.
+    // A look and a search leave (the address is shown to the page's origin, the query to the provider) and write no
+    // row. They are declared writes of reversible work, the brief's `CHOICE[read-leaves]` until G78: the sentence-4
+    // test shows that the Gate does not stop or ask a read whose request carries a private row's text.
+    let look = |name: Name, input: Name, output: Name, effect: Name| VerbDecl { losses: leaves.clone(), ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[effect]) };
+    let fetch = look(verbs::FETCH, form::FETCH_ARGS, form::PAGE, EFFECT_PAGE_REQUEST).calling(ports::EXIT, ports::EXIT_PAGE).calling(ports::RENDER, ports::RENDER_RENDER);
+    // A search is paid: the price in force is held on the line of the call's place before the body runs.
     let search = VerbDecl {
         losses: vec![Loss::SecretLeaving, Loss::MoneyLeaving],
         money: Some(MoneyOut { quote: Quote::Setting { key: keys::PRICE, unit: PRICE_UNIT }, payer: PayerLine::OfPlace }),
-        ..VerbDecl::read(verbs::SEARCH, form::SEARCH_ARGS, form::HITS)
+        ..look(verbs::SEARCH, form::SEARCH_ARGS, form::HITS, EFFECT_SEARCH_REQUEST)
     }
     .calling(ports::EXIT, ports::EXIT_SEARCH)
     .calling(ports::SOURCE, ports::SOURCE_QUERY);
     // A keep and a walk land pages. A landed page is taken back by Memory's archive or erase, which a pack cannot
     // name as an undo (as mail's landed message): the undo is not stated.
     let land = |name: Name, input: Name, output: Name| {
-        VerbDecl { losses: leaves.clone(), ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_PAGE_ROWS]) }
+        VerbDecl { losses: leaves.clone(), ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_PAGE_ROWS, EFFECT_PAGE_REQUEST]) }
             .calling(ports::EXIT, ports::EXIT_PAGE)
             .calling(ports::RENDER, ports::RENDER_RENDER)
     };
@@ -106,7 +108,10 @@ pub mod defaults {
     pub const MIN_TEXT_BYTES: i64 = 256;
     /// Old `DEFAULT_MAX_RESULTS`.
     pub const SEARCH_RESULTS: i64 = 5;
-    /// Tavily's price of one credit, in millionths of a dollar (one basic search is one credit).
+    /// One price for every provider until WEB-N4: the LARGEST search price among the six shipped providers, so
+    /// that no default hold is under a search's cost. Old `crates/oneiron-store/src/settings/web_connector/
+    /// provider.rs`, `search_price_micro_usd`: Tavily 8,000, Exa 7,000, Brave 5,000, context.dev 3,000, Octen
+    /// 1,000, Tinyfish 0 (millionths of a dollar for one search).
     pub const PRICE_MILLIONTHS: i64 = 8_000;
     /// The provider of the hosted service today.
     pub const SEARCH_PROVIDER: &str = "tavily";

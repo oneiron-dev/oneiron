@@ -77,12 +77,25 @@ impl CompiledBody for Renderer {
 pub fn vault_with_renderer() -> (Vault, Pages) {
     let pages: Pages = Arc::default();
     let renderer = Renderer { declaration: renderer_declaration(), pages: pages.clone() };
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(renderer_declaration(), renderer));
+    let build = Build::default().with_pack(declaration(), body()).with_pack(renderer_declaration(), renderer);
+    (vault_of(build, &[]), pages)
+}
+
+/// The same vault with one more pack of a test beside the renderer, installed after it.
+pub fn vault_with_renderer_and(pages: Pages, other: Declaration, other_body: impl CompiledBody + Send + Sync + 'static) -> (Vault, Pages) {
+    let renderer = Renderer { declaration: renderer_declaration(), pages: pages.clone() };
+    let build = Build::default().with_pack(declaration(), body()).with_pack(renderer_declaration(), renderer).with_pack(other.clone(), other_body);
+    (vault_of(build, &[other]), pages)
+}
+
+fn vault_of(build: Build, others: &[Declaration]) -> Vault {
+    let mut vault = Vault::open(build);
     vault.install(&declaration());
     vault.install(&renderer_declaration());
+    others.iter().for_each(|other| drop(vault.install(other)));
     let order = Value::List(vec![Value::Text("plain".into()), Value::Text(RENDERER.as_str().into())]);
     done(vault.set(None, keys::RENDER_ORDER, order), &keys::RENDER_ORDER);
-    (vault, pages)
+    vault
 }
 
 /// A page the renderer answers with: its text is long enough for the ladder's minimum.

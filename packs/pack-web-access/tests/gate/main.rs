@@ -4,4 +4,5 @@
 
 mod harness;
 mod owed;
+mod private_text;
 mod sentences;

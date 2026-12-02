@@ -47,9 +47,13 @@ pub mod kinds {
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// One page read through the ladder of renderers, answered in the call as six fields. Leaves no row.
+    /// One page read through the ladder of renderers, answered in the call as six fields. Leaves no row. Declared
+    /// a write of reversible work that leaves (the brief's `CHOICE[read-leaves]`, until G78).
     pub const FETCH: Name = Name::new("web.fetch");
-    /// One question to the search provider `web.search.provider` names. Leaves no row. Paid.
+    /// One question to the search provider `web.search.provider` names. Leaves no row. Paid. Declared a write of
+    /// reversible work that leaves (`CHOICE[read-leaves]`, until G78). At a shipped provider it does NOT work yet:
+    /// refused `web.paid_search_not_sent` and nothing leaves, until the core hands a paid request's answer back
+    /// inside the act (WEB-N2). A filler of `web.source` named in `web.search.provider` still answers.
     pub const SEARCH: Name = Name::new("web.search");
     /// One page fetched and landed as a version of a `web.page`; the same text writes nothing.
     pub const KEEP: Name = Name::new("web.keep");
@@ -68,7 +72,8 @@ pub mod ports {
     pub const EXIT: Name = Name::new("web.exit");
     /// One hop of the plain read of a page: a GET, no login, no redirect followed by the host. A read outside.
     pub const EXIT_PAGE: Name = Name::new("web.exit.page");
-    /// One question to a search provider, with the provider's key placed by the broker. A read outside, paid.
+    /// One question to a search provider, with the provider's key placed by the broker. An EFFECT outside, not safe
+    /// to send again: a repeat is a second charge. No body sends it until WEB-N2.
     pub const EXIT_SEARCH: Name = Name::new("web.exit.search");
 
     /// A renderer of a page, filled by another pack (a browser for a page that needs scripts, an outside renderer).
@@ -115,6 +120,10 @@ pub const EFFECT_PAGE_ROWS: Name = Name::new("web.page_rows");
 
 /// The rows of provider accounts change. Unguarded.
 pub const EFFECT_ACCOUNT_ROWS: Name = Name::new("web.account_rows");
+/// The effect of a look that leaves: a page's request shown to its origin (brief section 2, "the page request").
+pub const EFFECT_PAGE_REQUEST: Name = Name::new("web.page_request");
+/// The effect of a search that leaves: the query shown to the provider (brief section 2, "the provider's request").
+pub const EFFECT_SEARCH_REQUEST: Name = Name::new("web.search_request");
 
 /// The purposes of the ids the pack makes.
 pub mod purposes {
@@ -171,10 +180,13 @@ pub mod words {
     pub const ANSWER_UNREADABLE: Name = Name::new("web.answer_unreadable");
     /// No account of the provider in force is connected at the call's place: `web.provider.connect` first.
     pub const NOT_CONNECTED: Name = Name::new("web.not_connected");
+    /// A search at a shipped (paid) provider: the core hands no paid request's answer back inside the act yet (need
+    /// WEB-N2), so nothing was sent and nothing was charged.
+    pub const PAID_SEARCH_NOT_SENT: Name = Name::new("web.paid_search_not_sent");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_PROVIDER, DESTINATION_REFUSED, NOT_A_WEB_ADDRESS, LOGIN_IN_ADDRESS, OTHER_SITE,
         TOO_MANY_REDIRECTS, STATUS_REFUSED, RATE_LIMITED, NOT_FOUND, TOO_LARGE, NOT_TEXT, NO_RENDERER_SUCCEEDED, ANSWER_UNREADABLE,
-        NOT_CONNECTED,
+        NOT_CONNECTED, PAID_SEARCH_NOT_SENT,
     ];
 }
 

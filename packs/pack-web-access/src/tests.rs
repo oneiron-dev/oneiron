@@ -220,6 +220,16 @@ mod declared_keys {
         assert_eq!(floor.rule, CompareRule::SupersetIsStricter);
     }
 
+    /// `web.price` is one price for every provider until WEB-N4, and its default is no hold under a search's cost:
+    /// at least each of the six search prices of old `crates/oneiron-store/src/settings/web_connector/provider.rs`
+    /// (Tavily, Exa, Brave, context.dev, Octen, Tinyfish).
+    #[test]
+    fn the_default_price_holds_at_least_every_shipped_providers_search_price() {
+        let decl = declaration();
+        let price = decl.keys.iter().find(|k| k.name == keys::PRICE).and_then(|k| k.default.as_int()).expect("an Int price");
+        assert!([8_000, 7_000, 5_000, 3_000, 1_000, 0].iter().all(|old| price >= *old), "{price}");
+    }
+
     /// The hash of a page's text is stable and moves with the text.
     #[test]
     fn the_hash_of_a_text_is_stable_and_moves_with_the_text() {
@@ -376,29 +386,19 @@ mod plain_read_on_a_bench {
         call(&verbs::FETCH, &FetchArgs { address: address.into() }, &[], answers)
     }
 
-    /// A search at the shipped provider in force (Tavily): one POST with the query and the count of
-    /// `web.search.results`, naming the HANDLE of the account's kept key and no header that could carry a key; its
-    /// hits and the cost of the credits it states.
-    /// A 429 ends in `web.rate_limited`; with no provider named nothing leaves and the refusal names the Setting.
+    /// A search at a shipped provider sends NOTHING (the lead's ruling until WEB-N2): with an account connected at
+    /// the place it is refused `web.paid_search_not_sent`, naming the need; with none, `web.not_connected`; with no
+    /// provider named, `web.no_provider` naming the Setting. The exit is asked no time in any of the three.
     #[test]
-    fn a_search_sends_one_request_to_the_provider_in_force_and_reads_its_hits_and_cost() {
+    fn a_search_at_a_shipped_provider_sends_nothing_and_names_what_is_missing() {
         use crate::forms::{Hits, SearchArgs};
         use core_pack_api::decls::setting::Value;
-        let reply = br#"{"results":[{"title":"Herons","url":"https://example.com/herons","content":"grey herons"}],"usage":{"credits":1}}"#;
         let asked = SearchArgs { query: "grey herons".into(), results: None };
-        let (hits, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 200, body: reply.to_vec(), ..Default::default() }]);
-        let hits = hits.expect("hits");
-        assert_eq!((hits.provider.as_str(), hits.hits.len(), hits.cost_millionths), ("tavily", 1, Some(8_000)));
-        let [post] = sent.as_slice() else { panic!("one request: {sent:?}") };
-        let body: serde_json::Value = serde_json::from_slice(&post.body).expect("JSON");
-        assert_eq!((post.method.as_str(), post.host.as_str(), post.path.as_str(), body["query"].as_str(), body["max_results"].as_u64()), ("POST", "api.tavily.com", "/search", Some("grey herons"), Some(5)));
-        let login = post.login.as_ref().expect("the frame names the kept key by its handle");
-        assert_eq!((login.account, login.destination.host.as_str()), (provider_account_id("tavily"), "api.tavily.com"));
-        assert!(post.headers.iter().all(|(name, _)| ["authorization", "x-api-key", "x-subscription-token"].iter().all(|h| !name.eq_ignore_ascii_case(h))));
+        let (paid, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 200, body: b"{}".to_vec(), ..Default::default() }]);
+        let paid = paid.unwrap_err();
+        assert!(paid.word == words::PAID_SEARCH_NOT_SENT && paid.why.contains("WEB-N2") && sent.is_empty(), "{paid:?} {sent:?}");
         let (unconnected, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text("exa".into()))], vec![]);
         assert_eq!((unconnected.unwrap_err().word, sent.len()), (words::NOT_CONNECTED, 0), "no Exa account here: nothing leaves");
-        let (limited, _) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 429, body: Vec::new(), ..Default::default() }]);
-        assert_eq!(limited.unwrap_err().word, words::RATE_LIMITED);
         let (none, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text(String::new()))], vec![]);
         let none = none.unwrap_err();
         assert!(none.word == words::NO_PROVIDER && none.why.contains(keys::SEARCH_PROVIDER.as_str()) && sent.is_empty(), "{none:?}");
