@@ -2,12 +2,12 @@
 
 ## Mend run 4, the second half of the mend after the second reading (the newest lines)
 
-Numbers on the builders' machine at the last commit of code of this run (shared, load 11 to 32): `cargo check -p
-pack-calendar` after a warm one-line edit 0.56, 0.58 and 0.58 s; its tests 1.9 s as `tools/test_change.py` runs them
-(build 0.2 s, run 1.7 s; `cargo test -p pack-calendar` by the wall clock 6.4 and 7.5 s) for 81 tests: 37 in the crate,
-44 through the base host. The crate holds 8,069 lines of Rust of code and 1,960 of tests (every `.rs` file under
-`src/` and `tests/`; `src/tests.rs`, `src/series/tests.rs` and `tests/` counted as tests; by the same count the run
-before left 7,887 and 1,680). This run added 266 lines of code and took 84 away, and added 291 lines of tests.
+Numbers on the builders' machine at the last commit of code of this run (shared, load 10 to 32): `cargo check -p
+pack-calendar` after a warm one-line edit 0.43, 0.44 and 0.46 s; `cargo test -p pack-calendar` by the wall clock 2.2
+and 2.4 s for 82 tests: 37 in the crate, 45 through the base host. The crate holds 8,127 lines of Rust of code and
+2,005 of tests (every `.rs` file under `src/` and `tests/`; `src/tests.rs`, `src/series/tests.rs` and `tests/`
+counted as tests; by the same count the run before left 7,887 and 1,680). This run added 358 lines of code and took
+118 away, and added 336 lines of tests.
 
 What it mended, each with a door in `tests/calendar/mends.rs` that failed before unless said otherwise (the number
 is the line of the second reading):
@@ -42,14 +42,33 @@ is the line of the second reading):
   cursor ends with a mark of the window it was given for, and another window refuses it; in `src/tests.rs`), 50 (the
   stand-in lists a collection's own members and answers a collection it does not hold as not there).
 
-BUILT AND NOT COMMITTED, the Wall (the reading's first line; request CAL-N4). The kept calendar text as a Record of
-Memory's written FROM its event (no `goes_with`, not in the event's `erased_with`), with the event's own lines of the
-text as its large bytes, exact, was built whole and run at the base host. From an event that STANDS the record is
-read and 28 of the 31 doors of that moment passed. From an event that the SAME batch puts (every first import) the
-record is stored and given to NO reader, the Owner's settle included: Memory reads a record's sources through the
-view alone, and only a table's row has the call that reads a source out of the batch. The settle reads a waiting
-revision's words from the kept text, so nothing of a first import could be accepted. No way round was built; the
-table `calendar.source_text` stands until CAL-N4 lands.
+THE WALL (the reading's first line), MENDED AS A TABLE'S ROW WITH THE READERS OF ITS EVENT (the lead's ruling while
+request CAL-N4 is open). The kept calendar text stays a row of the pack's own table `calendar.source_text`, and the
+table is read by the readers of its sources: every put of a row is Memory's move that writes it FROM its event, also
+where the same batch puts the event (`put_table_row_in_batch`), so its lineage names the event, a reader who is not
+shown the event is not given the row, and the event's erase takes the row and its large bytes. The text itself is
+the event's own lines of the calendar text, BYTE FOR BYTE as they came, as the large bytes of the row (the
+reading's line 28: nothing is rendered again; the lines of the calendar around the event are not kept, since they
+would stand once for each event of a text); the row holds the summary and the description the parser decoded,
+which an approval writes to the event. A text whose events' own lines cannot be cut out exactly is refused
+(`calendar.text_unreadable`). Doors: sentence 8 (the event's exact lines in the large bytes before the erase, none
+after); `owed::an_erase_reaches_an_imported_events_kept_text_and_its_large_bytes_with_the_body_switched_off`;
+`owed::memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_and_none_of_its_passport` (the
+kind's rule, the stored lineage row that names the event, nothing of the kind for a member who is not shown it).
+- NOT PASSED, CAL-N4: the kept text as a Record of Memory's. It was built whole and run at the base host: from an
+  event that STANDS the record is read (28 of the 31 doors of that moment passed); from an event that the SAME batch
+  puts (every first import) it is stored and given to NO reader, the Owner's settle included, because Memory reads a
+  record's sources through the view alone. The build is kept as a patch outside this tree for the run after the core
+  lands the move.
+- SEEN, not passed: the core's own reads (`memory.read_row`, `memory.read_by_kind`) give no row of a pack's table
+  to anyone, the Owner included, so no door shows the reader rule through them; and the Owner's `memory.redact`
+  asked with the kept text's key is refused `memory.not_redactable` ("only the words of a record or of a claim are
+  redacted here"): the Owner takes a kept text out by the erase of its event.
+- A COST of the large bytes: an approval puts the admitted row again, so it reads the row's bytes and stages them
+  again (bytes are bound only by the act that staged them); an act that read large bytes keeps no answer, so a
+  repeat of a settle's call is told done with its answer not at hand.
+- A TWIN of the Wall, found and NOT mended: the account's row holds `own_address`, the address its person is invited
+  by, in a table with no reader rule that no erase reaches. A line for the lead.
 
 NOT DONE in this run, each with its reason:
 - The invitation (`calendar.invite.send`; sentences 6 and 9). Mail's draft parts have landed. What stands before it:
@@ -66,8 +85,8 @@ NOT DONE in this run, each with its reason:
   before left them. 23 needs a list at the END of the published answer, not a field inside an occurrence.
 - 25: every listing still asks a whole view; the stored cursor and the service's tombstones are not used. The old
   rule dates a tombstone as the source's cancel (`cancelled_since`, the deferred cancel): a port of its own.
-- 28: the kept text is still the event's properties rendered again inside a calendar of the pack's own; the exact
-  lines of each event are cut in the build of the Wall (not committed).
+- 28, the part left: the lines of the calendar AROUND an event (its method, its zone definitions) are not kept with
+  it; they are read at the import and steer the claims that are stated.
 - 29: `calendar.event.put` names itself as its undo, as the brief says. For a first put no earlier revision exists;
   "unstated" would hold every member's put for an answer. Asked of the lead.
 - 31: an account's pull is armed on the machine that attaches it; the core fires an armed job where its due row is.
@@ -143,7 +162,7 @@ an event is one batch: the entity, the claims that are new, and the close of eac
 Occurrences and busy time are worked out at each read from the believed claims and never stored.
 
 An import states what it brings as an import, so Memory holds every claim of it for approval. The event's outside
-words (its summary, its description) wait in its kept calendar text and are written to the event only by
+words (its summary, its description) wait in the row of its kept calendar text and are written to the event only by
 `calendar.review.settle`, in the commit that accepts the claims. The review is Memory's hold at birth and one settle
 for a system: the pack keeps no review rows of its own.
 
@@ -165,7 +184,7 @@ reason. The last two are read off the claims' stored writer and source and have 
 | 5 | NOT PASSED | `calendar.push` is not built. The sentence is the shape of an effect outside with a later outcome, the port's members answer inside the vault, and the passport a look-up settles would be written by the pack's own act, which Memory holds at its birth (CAL-N1): asked of the lead before it is built. |
 | 6 | NOT PASSED | `calendar.invite.send` is not built. Mail's draft parts have landed. Before it stand: a mail service on loopback and a kept login for the door (mail's stand-in is in mail's own test files); `call_verb` takes no bound envelope, and mail's send is a verb; the contract shows a body no proof that a Grant names a recipient. |
 | 7 | NOT PASSED: G36 | The rung "Busy times" given to a contact needs G36. PROVED: a second reader does not see the event (`owed::a_second_reader_without_the_power_or_in_another_place_does_not_see_the_event`), and on an IMPORTED event with its passport Memory's own reads give a member of another place no row and refuse a person with no Grant (`owed::memorys_own_reads_give_a_member_of_another_place_no_row_of_an_imported_event_and_none_of_its_passport`). |
-| 8 | PASSED | `gate::erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_in_the_erases_commit_and_an_event_found_in_talk_goes_when_its_sources_are_erased`: every key that stood under the event before the erase is named by the ONE receipt of the erase, and none of them is stored right after that commit. |
+| 8 | PASSED | `gate::erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_in_the_erases_commit_and_an_event_found_in_talk_goes_when_its_sources_are_erased`: every key that stood under the event before the erase is named by the ONE receipt of the erase, none of them is stored right after that commit, and the event's own lines, asserted exact in the large bytes of its kept text before, are in no stored row and no large bytes after. With the body off: `owed::an_erase_reaches_an_imported_events_kept_text_and_its_large_bytes_with_the_body_switched_off`. Proved with the kept text as a row of the pack's own table that has its event's readers; with a Record of Memory's: NOT PASSED, CAL-N4. |
 | 9 | NOT PASSED | Money leaving and a secret leaving through a send are not reached: nothing of this build sends (the invitation is not built). PROVED: `gate::the_losses_a_cancel_is_a_claim_and_the_row_stays_and_no_row_of_the_pack_holds_a_login` (data with no copy; no login in a row of the pack), and at the attach `mends::an_account_is_named_by_an_opaque_id_and_a_link_a_login_a_handles_spelling_and_a_files_source_are_refused`: a link, a token and a password of a refused attach are in no stored row of the pack's, of Memory's or of the Gate's. The owner locked out: not reached. |
 
 The four every pack owes, in `tests/calendar/owed.rs`: `installed_and_used_with_no_step_by_hand`;
@@ -225,8 +244,8 @@ Rules NOT carried, each with its reason:
 ## What stays after an erase, and why
 
 - Of an erased event: nothing. Its row, its claims (its passports among them), the edits of its document, its kept
-  calendar text, its lineage and its index entries go in the erase's commit (sentence 8 reads the commit's receipt
-  and then every stored row).
+  calendar text with its large bytes, its lineage and its index entries go in the erase's commit (sentence 8 reads
+  the commit's receipt, then every stored row and the large bytes).
 - `calendar.account`: one row for each account, attached or detached, with its connector's name, its system's
   name, the calendar's opaque id at the service and, when it was given, the address its person is invited by. No
   erase reaches it; it holds no word of an event and no link or login (an attach refuses them). A detach keeps the
