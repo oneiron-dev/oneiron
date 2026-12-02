@@ -96,6 +96,9 @@ pub(crate) fn register(knows_pack: bool, has_index: bool) -> Register<KindDecl> 
     b.close()
 }
 
+/// The catalogue's table, as the Gate hands it (Pack's name for it; Pack sits above Replica).
+pub(crate) const CATALOGUE: Name = Name::new("pack.catalogue");
+
 /// The values the Gate would hand down, shared by the machines of one test.
 pub(crate) struct Vault {
     pub(crate) machines: MachinePart,
@@ -195,6 +198,7 @@ impl Copy {
             protected: &v.protected,
             removed_through: &v.removed_through,
             pins: &v.pins,
+            catalogue_table: Some(&CATALOGUE),
             at: Moment(1_000_000 + self.clock),
         };
         let taken = receive(&view, unit, &h)?;

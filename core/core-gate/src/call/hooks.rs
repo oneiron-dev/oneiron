@@ -4,10 +4,23 @@
 //! (`core_pack_api::check_outcomes`), and a rewrite of the arguments is judged again as if the caller
 //! had sent it.
 //!
+//! What a hook is handed and may stop (draft.md, the rule of PQ7: "A hook may read what is about to leave,
+//! narrowed to its own Grant. It stops a send only if it is a blocking hook; otherwise it fails open"):
+//! - a hook is run only for an act its pack's own Grant reaches ([`reaches`]): a verb its own pack declared, or
+//!   an act whose power, at the level it was judged at, the pack's own Grant gives. For any other act its body is
+//!   not called, so it is handed neither the input nor the result;
+//! - only a hook that DECLARES an outcome that stops (`Skip` or `Ask`: a blocking hook, `core_pack::hooks::blocks`,
+//!   the one rule Pack's point also takes a failure by) stops an act, by that outcome or by failing. A hook before
+//!   the verb that declares neither fails open: a note, and the act goes on;
+//! - a rewrite is judged again as the caller's act, and it must still be an act the rewriter's own Grant reaches;
+//! - no hook runs before the core's verbs under `pack` and `grant` ([`never_stopped`]): nothing a pack declares
+//!   stands between the Owner and the removal of a pack, its switch, or a Grant taken back.
+//!
 //! Built: before the verb, continue, rewrite, skip and add a note; after it, every end is taken at
 //! Pack's point (`core_pack::hooks::AtPoint::take`), which never changes the result and never
-//! refuses the act. Left to build before the verb (each refuses with `gate.not_built`): a hook's
-//! ask (it needs an `AskPlan`, which only Check-in's `decide` makes), a proposal and an enqueued call.
+//! refuses the act, and a hook's enqueued call is handed to the write as work of the hook's own pack
+//! ([`HookWork`]). Left to build before the verb (each refuses with `gate.not_built`): a hook's
+//! ask (it needs an `AskPlan`, which only Check-in's `decide` makes) and a proposal.
 
 use core_grant::HolderPerson;
 use super::measurement::HookNote;
@@ -18,6 +31,7 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use crate::Gate;
 use core_pack_api::{ActorClass, CompiledBody, HookDecl, HookOutcome, HookPoint, Phase};
 use core_pack::HookEntry;
+use core_pack::hooks::blocks;
 use core_people::PersonKind;
 use core_base::register::{Name, Refusal};
 use core_scope::ScopeValue;
@@ -38,6 +52,24 @@ fn actor_class(read: &ReadState, judged: &Judged) -> ActorClass {
 
 fn fires_for(decl: &HookDecl, class: ActorClass) -> bool {
     decl.actors.is_empty() || decl.actors.contains(&class)
+}
+
+/// True when the act is one the hook's pack may be handed: a verb the pack itself declared, or an act whose power
+/// the pack's own Grant gives at the level the act was judged at (Grant's judgement of the pack as the holder,
+/// with card T13's rule for the Grant of a pack). A pack that holds no Grant is handed its own verbs only.
+fn reaches(read: &ReadState, judged: &Judged, pack: &Name) -> bool {
+    let (power, actor) = (&judged.power, crate::judge::ProvedActor::Pack(pack.clone()));
+    judged.owner == *pack || crate::judge::judge_power_under(read, &judged.verb, &power.power, power.reach.clone(), &actor, None, &power.place).is_ok()
+}
+
+fn not_reached(hook: &HookEntry) -> HookNote {
+    HookNote::of(&hook.decl.name, "the hook was not run: its pack's own Grant does not reach this act".into())
+}
+
+/// The core's verbs no hook runs before: the ones that install, switch and remove a pack, and that give a Grant
+/// and take one back. A hook that could stop or rewrite them could keep its own pack in force against the Owner.
+fn never_stopped(judged: &Judged) -> bool {
+    judged.owner == core_pack::CORE && [Name::new("pack"), Name::new("grant")].iter().any(|notion| judged.verb.name.is_under(notion))
 }
 
 /// The body of the hook's pack, when it is here and is the pin in force (PK-4). A hook whose body
@@ -71,38 +103,81 @@ fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry,
 
 /// The hooks before the verb. A rewrite replaces the input and judges the act again (the digest of
 /// the request as called stays: GA-3 is about what the caller sent).
+///
+/// A blocking hook (one that may stop the act) answers for the input it was handed. After a rewrite by a later
+/// hook, every blocking hook that had passed is asked again for the act as rewritten: one more pass, no loop, so
+/// a rewrite in that pass refuses the act ([`crate::words::HOOK_REWROTE_AGAIN`]).
 pub(super) fn before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, notes: &mut Vec<HookNote>) -> Result<(), Refusal> {
     let verb = judged.verb.name.clone();
     let hooks: Vec<HookEntry> = read.tables.hooks_on(&verb, Phase::Before).cloned().collect();
     let class = actor_class(read, judged);
-    for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
-        let point = HookPoint { verb: verb.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
-        let Some(outcomes) = outcomes_of(gate, read, judged, hook, &point)? else { continue };
-        for outcome in outcomes {
-            match outcome {
-                HookOutcome::Continue => {}
-                HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
-                HookOutcome::Rewrite(input) => {
-                    f.input = input;
-                    *judged = judge_flight(gate, read, f, true)?;
-                }
-                HookOutcome::Skip { reason } => return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason)),
-                HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
-                HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => return Err(not_built("a hook's proposal or enqueued call")),
-                HookOutcome::Annotate(_) | HookOutcome::Redact { .. } => {}
+    if never_stopped(judged) {
+        return Ok(());
+    }
+    let fired: Vec<&HookEntry> = hooks.iter().filter(|h| fires_for(&h.decl, class)).collect();
+    for (n, hook) in fired.iter().enumerate() {
+        if !ask_before(gate, read, f, judged, hook, notes)? {
+            continue;
+        }
+        for passed in fired[..n].iter().filter(|earlier| blocks(&earlier.decl)) {
+            if ask_before(gate, read, f, judged, passed, notes)? {
+                return Err(Refusal::new(crate::words::HOOK_REWROTE_AGAIN, format!("the hook {} rewrote the input, and the hook {}, asked again for the act as rewritten, rewrote it once more: the hooks that may stop an act are asked again once", hook.decl.name, passed.decl.name)));
             }
         }
     }
     Ok(())
 }
 
+/// One hook before the verb, asked for the act as it stands now. True when it rewrote the input: the act as
+/// rewritten is then judged again, and so is the rewriter's reach.
+fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged, hook: &HookEntry, notes: &mut Vec<HookNote>) -> Result<bool, Refusal> {
+    if !reaches(read, judged, &hook.owner) {
+        notes.push(not_reached(hook));
+        return Ok(false);
+    }
+    let point = HookPoint { verb: judged.verb.name.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
+    let outcomes = match outcomes_of(gate, read, judged, hook, &point) {
+        Ok(Some(outcomes)) => outcomes,
+        Ok(None) => return Ok(false),
+        Err(refusal) if blocks(&hook.decl) => return Err(refusal),
+        // It fails open: a note by the hook's name only, as for a hook after the verb.
+        Err(_) => {
+            notes.push(HookNote::of(&hook.decl.name, "the hook failed; it declares no outcome that stops, so the act goes on".into()));
+            return Ok(false);
+        }
+    };
+    let mut rewrote = false;
+    for outcome in outcomes {
+        match outcome {
+            HookOutcome::Continue => {}
+            HookOutcome::AddNote(note) => notes.push(HookNote::of(&hook.decl.name, note)),
+            HookOutcome::Rewrite(input) => {
+                f.input = input;
+                *judged = judge_flight(gate, read, f, true)?;
+                // The act as rewritten is judged again, and so is the rewriter's reach: a verb that reads its
+                // place from its input lands, rewritten, at a place the hook's pack may hold no Grant at.
+                if !reaches(read, judged, &hook.owner) {
+                    return Err(Refusal::new(crate::words::HOOK_REWROTE_OUT_OF_REACH, format!("the hook {} rewrote the input into an act its pack's own Grant does not reach", hook.decl.name)));
+                }
+                rewrote = true;
+            }
+            HookOutcome::Skip { reason } => return Err(Refusal::new(super::words::SKIPPED_BY_HOOK, reason)),
+            HookOutcome::Ask { .. } => return Err(not_built("a hook's ask")),
+            HookOutcome::Propose(_) | HookOutcome::Enqueue { .. } => return Err(not_built("a hook's proposal or enqueued call")),
+            HookOutcome::Annotate(_) | HookOutcome::Redact { .. } => {}
+        }
+    }
+    Ok(rewrote)
+}
+
 /// The hooks after the verb, before the commit, each end taken at Pack's point
 /// (`core_pack::hooks::AtPoint::take`; PK21): they read the result and never change it. A hook that
 /// fails, returns what it may not, or could not start refuses nothing and drops nothing: the act's
 /// result is the body's, whole, and what the hooks said is kept apart from it as notes on the act's
-/// measurement row (a failure by the hook's name only). Work a hook asks for is not composed yet.
-// TRIAL[join-hook-owed]: a proposal and an enqueued call of a hook after the verb are owed work the Gate composes into its own batch (`AtPoint::owed`); nothing composes them yet, so each is noted as not taken and the act goes on.
-pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, notes: &mut Vec<HookNote>) -> Vec<u8> {
+/// measurement row (a failure by the hook's name only). The calls the hooks enqueued are answered beside the
+/// result ([`HookWork`]): the write makes them work in the act's own commit (`work::batch_of_hooks`).
+// TRIAL[join-hook-owed]: a proposal of a hook after the verb is owed work the Gate composes into its own batch (`AtPoint::owed`); nothing composes it yet, so it is noted as not taken and the act goes on.
+pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, notes: &mut Vec<HookNote>) -> (Vec<u8>, Vec<HookWork>) {
     use core_pack::hooks::{AtPoint, Notice, Owed};
     use core_pack_api::HookEnd;
     let verb = judged.verb.name.clone();
@@ -111,6 +186,10 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
     let class = actor_class(&read, judged);
     let mut point = AtPoint::after(output);
     for hook in hooks.iter().filter(|h| fires_for(&h.decl, class)) {
+        if !reaches(&read, judged, &hook.owner) {
+            notes.push(not_reached(hook));
+            continue;
+        }
         let end = match body_here(gate, &read, &hook.owner) {
             None => HookEnd::CouldNotStart { why: "the hook's body is not on this machine".into() },
             Some(body) => {
@@ -131,9 +210,32 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
             Notice::CouldNotStart { hook } => HookNote::of(&hook, "the hook could not start".into()),
         });
     }
+    let mut work = Vec::new();
     for owed in point.owed {
-        let (Owed::Propose { hook, .. } | Owed::Enqueue { hook, .. }) = owed;
-        notes.push(HookNote::of(&hook, "the hook asked for work after the verb, which is not taken yet".into()));
+        match owed {
+            Owed::Propose { hook, .. } => notes.push(HookNote::of(&hook, "the hook proposed rows after the verb, which is not taken yet".into())),
+            Owed::Enqueue { hook, verb, input } => {
+                // One piece of work for each enqueued call of each act: the act's id, the hook, the call's number.
+                let key = [judged.call.0.to_stored().as_slice(), hook.as_str().as_bytes(), &(work.len() as u32).to_be_bytes()].concat();
+                let pack = hooks.iter().find(|h| h.decl.name == hook).map(|h| h.owner.clone());
+                work.extend(pack.map(|pack| HookWork { pack, hook, piece: core_pack_api::EnqueueWork { kind: verb, key, bytes: input } }));
+            }
+        }
     }
-    point.bytes
+    (point.bytes, work)
+}
+
+/// A call a hook after the verb enqueued (`HookOutcome::Enqueue { verb, input }`; needs G177 and BUDGET-N2), as
+/// one piece of work of the hook's OWN pack: `verb` is a kind of work that pack declared (`WorkDecl`), whose
+/// entry is the verb of that name, and `input` is the work's bytes. It is made in the commit of the act the hook
+/// ran after: the work never lands without the act (the act may land without the work, with a note, when the
+/// enqueue is not taken: `work::batch_of_hooks`); the core then runs the entry ONCE, as the
+/// pack's own act at the place of that act, under the pack's own Grant, held by Check-in as its class says.
+/// It can NOT: name a verb that is not a kind of work of the hook's own pack; be enqueued after a read or before
+/// a verb; hand the entry anything but the bytes the hook gave (`WorkTry::bytes`); refuse the act it ran after
+/// (a call that is not taken is a note on that act).
+pub(super) struct HookWork {
+    pub pack: Name,
+    pub hook: Name,
+    pub piece: core_pack_api::EnqueueWork,
 }
