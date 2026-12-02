@@ -14,7 +14,34 @@
   `core-pack-api`, `core-rows`, `core-decls` and `proofs-host` whose signatures the code calls, and about 25 old
   files of the table below), about 30 of them only through a search.
 
-## The run after the reading of that tip: the fourth mend run, the last of the pack (THE NEWEST SECTION; where it differs from the rest, it holds)
+## The fifth mend run: a landing fix and one heavy line (THE NEWEST SECTION; where it differs from the rest, it holds)
+
+- A LANDING FIX. The pack `tasks` adds `caller_key: Option<Vec<u8>>` at the end of `CreateArgs` (left out when
+  none; `written_from` is now always written) and `already_stood: bool` at the end of `Created`. The core's strict
+  reader refused the real answer through this pack's copy (`queue.input_unreadable` in the two overlap tests), and
+  the tests named every field of the real `CreateArgs`. The copy in `overlap.rs` gains both ends (forms only, no
+  behaviour); the tests build the real form with `..CreateArgs::line(..)`, so a later end does not break them.
+- REVIEW VOTES FROM ONE FILLER (the reading's heavy line on `body/step.rs`, the review branch). The old vault's review
+  policy (old `merge_queue/review_policy.rs`, 53 lines: a catalog of lenses and two thresholds, set by its Setting
+  row) names what inherited queue work must pass. Its smallest form here is the key `queue.review.filler` (normal
+  mark, no default): the one filler of `queue.check` whose verdicts are review votes, matched against the part of a
+  verdict's item before its first `:`. Unset, empty or unreadable, no count is a vote: under `review` the change waits
+  for a person's `queue.land_reviewed`, held with `review_held` and `review_held:queue.review.filler_unset`. Proved
+  through the base host: `under_review_only_the_filler_the_vaults_policy_names_gives_review_votes_and_with_none_named_the_change_waits_for_a_person`
+  (red before the mend: the change went Green with no filler named).
+- Numbers: 15 lines of code added (the key, its declaration, the review branch), 2 changed in `overlap.rs`'s copy
+  plus 6 of fields; 34 lines of tests. 105 tests by `tools/test_change.py` at the tip.
+
+NOT DONE IN THIS RUN:
+- The proposal's own review catalog beside the vault's key (the old rule's `QueueReviewPolicy.catalog`, kept per
+  proposal): one optional field at the end of `EnterArgs`, pinned on the proposal, named in the review's check
+  request, and a vote counted only when its request named it. Tried and taken out for the minutes: postcard gives no
+  default at a form's end, so `queue.enter` needs a reader of the form before it, and the port's request and the rows
+  inside `queue.status`'s answer each need one too (a field left out at a row's end inside a list does not read).
+- The overlap's one task per conflict by a caller's key (`caller_key` of `tasks.create`) is owed: the queue sends
+  no key yet, so two acts that meet the same overlap can still make two tasks.
+
+## The run after the reading of that tip: the fourth mend run (older than the section above)
 
 An outside reader read the tip of the run below (13 heavy lines, 27 middle, 4 light). This run merged the core's
 newer base (one yes of the Gate: the money summed, a row put again) and mended the heavy lines in the lead's
@@ -485,7 +512,8 @@ operations before it ended (`composition.rs`; the case is in `proptest-regressio
 - CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue; `queue.drive` with `roll_back_to_green` is the
   declared undo of a landing, proved through the base host.
 - CHOICE[MQ-9]: `queue.review` and its two numbers are carried. `held` (and a value that does not read) leaves a
-  batch whose every path passed ready for a person.
+  batch whose every path passed ready for a person. Under `review` only the filler `queue.review.filler` names gives
+  votes; with none named, none does (the fifth mend run).
 - CHOICE[MQ-11]: a check a run recorded in its own work area is evidence for a reuse by another run, not for a
   landing: the step counts the queue's own verdicts only.
 - The five kinds are tables of the pack's own with the reader rule "the readers of its sources", each row written
