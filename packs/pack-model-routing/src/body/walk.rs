@@ -101,8 +101,9 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     pass(&mut passed, Unable::Cooling { until, why });
                     break;
                 }
-                // The offer was marked as an outside agent after this walk was bound (it waited on an earlier rung):
-                // the rung handed it nothing, and it is passed over as every marked offer is.
+                // The offer was marked as an outside agent after this walk was bound (it waited on an earlier rung,
+                // or on this one): the rung handed it nothing, or took no answer of a fill whose outcome is known,
+                // and it is passed over as every marked offer is.
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_OUTSIDE_AGENT => {
                     pass(&mut passed, Unable::OutsideAgent);
                     break;

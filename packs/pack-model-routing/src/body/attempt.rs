@@ -113,14 +113,18 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let passed = binding.as_ref().and_then(|binding| binding.unable.iter().find(|passed| passed.offer == asked.offer)).map(|passed| &passed.why);
     let marked_rung = passed == Some(&Unable::OutsideAgent) && asked.rung_of_walk;
     if ran_before {
-        // The mark came while this rung waited: a walk takes no answer of an offer that is marked now, and its
-        // request may have left, so no other offer is tried either.
+        // The mark came while this rung waited: a walk takes no answer of an offer that is marked now.
         if marked_rung {
-            // A fill the Gate dropped (the mark changed the row it was bound to) left nothing: read by its word.
-            if let Some((_, PortAnswer::Refused(refusal))) = &standing {
-                return Err(of_refused_standing(refusal.clone()));
-            }
-            return Err(not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"));
+            return Err(match &standing {
+                // A fill the Gate dropped (the mark changed the row it was bound to) left nothing: read by its word.
+                Some((_, PortAnswer::Refused(refusal))) => of_refused_standing(refusal.clone()),
+                // The fill's outcome is KNOWN: it was answered (the request left, and its answer is not taken), or
+                // it is still held (it ends with this act, and nothing leaves). The rung ends with the word of the
+                // mark, and the walk passes the offer over as a marked one.
+                Some((_, PortAnswer::Answered(_) | PortAnswer::Held(_))) => Refusal::new(words::OFFER_OUTSIDE_AGENT, "this offer is marked as an outside agent since this rung waited: a walk takes no answer of it, and what became of its fill is known"),
+                // Done, its answer not at hand: what became of the request is not known, so no other offer is tried.
+                _ => not_confirmed("this offer is marked as an outside agent since this rung waited, and a walk takes no answer of it"),
+            });
         }
     } else {
         // No fill of this act stands: every word below is true of this act, at its first run and at any later one.
