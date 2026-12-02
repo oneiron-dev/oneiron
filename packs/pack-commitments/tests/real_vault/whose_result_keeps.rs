@@ -151,3 +151,23 @@ fn a_done_result_of_a_task_held_by_another_than_the_one_who_owes_the_promise_kee
     assert_eq!(kept_and_state(&mut vault, by_another.promise), (vec![false], Stated::Open), "the holder is not the one who owes");
     assert_eq!(kept_and_state(&mut vault, by_the_one_who_owes.promise), (vec![true], Stated::Kept), "the holder is the one who owes");
 }
+
+/// The evidence of a heard result rests on the task: an erase of the task takes it, and the occurrence is open
+/// again with its deadlines armed, as after the erase of the row a keep by hand rested on.
+#[test]
+fn an_erase_of_the_task_whose_result_kept_an_occurrence_leaves_it_open_again_and_it_comes_due_and_lapses() {
+    let mut vault = vault();
+    let ben = vault.let_in("Ben", Some(home()));
+    let task = a_task(&mut vault, b"a task", ben.person.into());
+    let made = names_a_task(&mut vault, ben.person.into(), task);
+    finish(&mut vault, &ben, task);
+    vault.tick_after(1_000);
+    vault.ticks(8);
+    assert_eq!(kept_and_state(&mut vault, made.promise), (vec![true], Stated::Kept));
+    vault.erase_confirmed(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!(kept_and_state(&mut vault, made.promise), (vec![false], Stated::Open), "the evidence went with the task");
+    vault.tick_after(3 * DAY);
+    ticks_allowing_the_cores_feed_gap(&mut vault);
+    assert_eq!(phases_of(&due_rows(&mut vault), made.occurrence.expect("its occurrence")), vec![Phase::ComingDue, Phase::Due, Phase::Lapsed], "open again, it comes due and lapses");
+}
