@@ -1,10 +1,10 @@
 # pack-linear: notes of the first build and of its two mend runs
 
-- Lines of Rust (tests apart): 2,312 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
-  (`tasks_forms.rs`). Tests: 943 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
-  (11,919, less 3,456 dropped and 1,660 of tests). The second mend run added 174 lines of code net (the account id,
+- Lines of Rust (tests apart): 2,313 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
+  (`tasks_forms.rs`). Tests: 957 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
+  (11,919, less 3,456 dropped and 1,660 of tests). The second mend run added 175 lines of code net (the account id,
   the push's input and its comparison, the settlement with unmapped fields, the owed push's work, the released key's
-  refusal, the push act's row, the receipt words) and 341 lines of tests (the push through the base host against a stand-in of Linear).
+  refusal, the push act's row, the receipt words) and 355 lines of tests (the push through the base host against a stand-in of Linear).
 - `cargo check -p pack-linear` after a one-line edit: 0.29 s on the builders' machine (load 16); the pack's tests
   0.4 s warm; `tools/test_change.py`: 38 tests, run 0.4 s (load 45).
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
@@ -76,6 +76,14 @@ documentation as the builder knows it (not read from a page in this build: a sec
   `tasks.cancel`; title and description `tasks.revise`; assignee `tasks.assign`/`tasks.reassign`. Each passes the
   owner's or holder's check of `tasks` or stays a clash (TASKS-CALLER-PACK).
 - The pack holds the core's read power (`powers::READ`): a nested `tasks.get` has the pack in its chain of readers.
+- The presets are the brief's: Owner and Admin bind, unbind and edit the mapping; a Member reads. `linear.connect` is
+  in no preset: the Owner, who holds every power, connects the vault's one account
+  (`with_tasks::an_admin_of_a_world_binds_there_but_does_not_connect_the_vaults_account`). A reconnect does not reset
+  the pull's cursor (not built).
+- `linear.unbind` and `linear.mapping.edit` declare their undo `Unstated`, as they really are: an unbind drops the
+  link's baselines, so a bind after it does not restore them (the brief's `ByVerb` would not be true).
+- `linear.pull_every` is published as the scheduler reads it: a trigger value, `Every { period_ms: 30000 }` (the
+  brief's integer seconds is not a form the scheduler reads, `core-schedule` trigger.rs).
 - A clash holds two hashes, never a value. The task's side of a field is read from `tasks.get`, so no word of a task
   is kept in a row of this pack.
 - THE PULL keeps the old wire's paging exactly (old `oneiron-linear/src/source.rs` 18 and 205 to 237: `last`/`before`,
@@ -136,9 +144,8 @@ Linear's page cursor) and `linear.account` (a login handle) hold no content of p
   raw-body digest and ignored record (G5), provenance paging by (time, event key),
   the kept answer of a replayed push, the cursor across an interrupted page, a held move of `tasks`, a 429's
   `Retry-After` (SHARE-REFUSAL-BODY, CHAN-R6), an outcome "not confirmed" (final at the Gate), the scoped Admin's
-  connect, an issue identifier that changes, priority both ways, an unassigned issue, the mapping edit's intent key,
-  the class of `linear.apply`, the undo of unbind and mapping edit, `linear.pull_every`'s published form, the
-  unbind's watermark. LOW: the unused `Inbound.operation` and `LinkRow.last_direction`.
+  reset of the cursor at a reconnect, an issue identifier that changes, priority both ways, an unassigned issue, the mapping edit's intent key,
+  the class of `linear.apply` (a ruling is asked), the unbind's watermark. LOW: the unused `Inbound.operation` and `LinkRow.last_direction`.
 
 ## Names others lean on
 None lean on it. Its send verb is `linear.push` (`PushArgs`); it fills `tasks.tracker` with `linear.task_changed`; its
