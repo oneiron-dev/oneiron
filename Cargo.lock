@@ -2361,6 +2361,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-entity-resolution"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-grant-slate"
 version = "0.0.1"
 dependencies = [
