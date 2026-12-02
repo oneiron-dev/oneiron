@@ -186,6 +186,32 @@ fn a_changed_task_is_told_to_the_one_pack_the_owners_risky_key_names_and_to_nobo
     assert!(of_the_filler.is_empty(), "no row of the filler names the erased task: {of_the_filler:?}");
 }
 
+/// TASKS-FILL-AT: the filler is called AT THE TASK'S PLACE, not at the vault's level where the hearing job runs: its
+/// entry writes its row about the task at the project, and at the next telling it reads that row of its own there.
+#[test]
+fn the_filler_is_called_at_the_tasks_place_and_reads_its_own_row_there() {
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::Value;
+    use super::tracker_filler::{PACK as TRACKER, told_key};
+    let mut tasks = Tasks::open_with_a_tracker();
+    let bea = tasks.member("Bea", Some(project()));
+    match tasks.vault.set(None, pack_tasks::keys::TRACKER_FILLER, Value::Text(TRACKER.as_str().into())) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
+        other => panic!("the Owner names the tracker's filler: {other:?}"),
+    }
+    let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line("stake the beans") });
+    tasks.vault.ticks(4);
+    let at = |tasks: &mut Tasks| tasks.stored().into_iter().find(|(key, _)| key == &told_key(task)).map(|(_, row)| row.place);
+    assert_eq!(at(&mut tasks), Some(project()), "the filler's entry ran at the task's place and wrote its row there");
+    let first = tasks.told(task).expect("told of the new task").times;
+    tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    tasks.vault.ticks(4);
+    let again = tasks.told(task).expect("told again");
+    assert!(again.times > first && again.state == Some(TaskState::Taken), "at the task's place the entry read its own row and counted on: {again:?}");
+    assert_eq!(at(&mut tasks), Some(project()), "the row stays at the task's place");
+}
+
 /// `tasks.refuse`, by the dial: with no level set it reads as voice (the kind of the vault is no value a body can
 /// read yet, so the default is a work vault's): ONE objection is recorded and the task goes on; at veto the task is
 /// given back; at none the move is refused and the refusal names the key.
