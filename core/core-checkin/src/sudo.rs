@@ -5,7 +5,9 @@
 //! mode. It lapses after its length WITHOUT USE, the Setting `checkin.sudo_idle_ms` (default two hours). No wait
 //! stands before a change.
 //!
-//! What Check-in keeps: one row per person, with the proof that opened it and its last use; the moves that open it
+//! What Check-in keeps: one row per person on the machine that judged the proof (the lead's ruling on MED 9: the mode
+//! stands for the login that opened it where the machine that signs people in names one; the core names no login
+//! today, so the row is the person's on that machine, and every sign-in of theirs there shares it), with the proof that opened it and its last use; the moves that open it
 //! and use it, each answering with a `Batch` that only the Gate applies. What it does NOT do: it proves no login
 //! (the machine that signs people in attests the fresh login, the person's device signs with their key), it
 //! prompts nobody (the prompt to log in again, and to make a passkey, is a surface's), and it widens no power: a
@@ -15,7 +17,7 @@
 use crate::act::ProofKind;
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_people::PersonId;
+use core_people::{PersonId, Strength};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -44,16 +46,22 @@ pub fn read_sudo(view: &dyn View, person: PersonId) -> Option<SudoRow> {
     view.get(&sudo_key(person))?.read::<SudoRow>()
 }
 
-/// The person's sudo mode when it is in force at `now`: its last use is less than `idle_ms` ago.
-pub fn sudo_in_force(view: &dyn View, person: PersonId, now: Moment, idle_ms: u64) -> Option<SudoRow> {
-    read_sudo(view, person).filter(|row| now.0.saturating_sub(row.last_use.0) < idle_ms)
+/// The mode as read ([`read_sudo`]) when it is in force at `now`: its last use is not later than `now` and less than
+/// `idle_ms` before it. A last use ahead of this machine's clock is not in force.
+pub fn sudo_in_force(row: Option<SudoRow>, now: Moment, idle_ms: u64) -> Option<SudoRow> {
+    row.filter(|row| row.last_use <= now && now.0 - row.last_use.0 < idle_ms)
 }
 
 /// Opens the person's sudo mode, or opens it again, on a proof that opens one: a fresh login or a key of their
-/// own. Any other proof is refused with [`words::NOT_A_SUDO_PROOF`]. The caller (the Gate) has judged the proof.
-pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, at: Moment, place: Place) -> Result<Batch, Refusal> {
+/// own. Any other proof is refused with [`words::NOT_A_SUDO_PROOF`], and so is a holder key proved below
+/// [`Strength::Key`] (a host's word for it, or a limited key), as an ask's answer refuses it. The caller (the Gate)
+/// has judged the proof and hands in its strength.
+pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, strength: Strength, at: Moment, place: Place) -> Result<Batch, Refusal> {
     if !matches!(by, ProofKind::FreshLogin | ProofKind::HolderKey) {
         return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a sudo mode is opened by a fresh login or by a key of the person's own (a passkey is one)"));
+    }
+    if by == ProofKind::HolderKey && strength < Strength::Key {
+        return Err(Refusal::new(words::NOT_A_SUDO_PROOF, "a holder's key opens a sudo mode only as a key bound to the person"));
     }
     Ok(write(view, &SudoRow { person, opened_by: by, opened_at: at, last_use: at }, place))
 }
@@ -61,7 +69,7 @@ pub fn open_sudo(view: &dyn View, person: PersonId, by: ProofKind, at: Moment, p
 /// One risky change made under the person's mode: its last use moves to `now`. Refused with
 /// [`words::SUDO_LAPSED`] when no mode is in force; the refusal names what opens one and the Setting of its length.
 pub fn use_sudo(view: &dyn View, person: PersonId, now: Moment, idle_ms: u64, place: Place) -> Result<Batch, Refusal> {
-    let Some(row) = sudo_in_force(view, person, now, idle_ms) else {
+    let Some(row) = sudo_in_force(read_sudo(view, person), now, idle_ms) else {
         return Err(Refusal::new(
             words::SUDO_LAPSED,
             "no sudo mode is in force: a fresh login (the password again, or the outside provider's login again) or a key of the person's own opens one; its length without use is the Setting checkin.sudo_idle_ms",
