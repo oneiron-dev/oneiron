@@ -27,7 +27,8 @@ fn quoted(call: &Call, args: &RentArgs, order: &OrderRow) -> Result<Result<(Rent
     if quote::is_stale(&terms, now, call.setting_int(&keys::QUOTE_VALID_MS, 600_000)) {
         return Err(refuse(words::QUOTE_STALE, format!("the provider's terms are older than the Setting {} allows", keys::QUOTE_VALID_MS)));
     }
-    // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held.
+    // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held. A disk a stop
+    // keeps bills at the provider (the terms' `kept_disk_rate`) until the vault lets the box go.
     let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
     // No quote: the cutoff is zero, or the sum leaves the range of the numbers. That is the order's cutoff to mend,
     // not an amount that is short.
@@ -92,7 +93,9 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
         return Err(refuse(words::AMOUNT_NOT_THE_QUOTE, format!("the frame carries more than the provider's quote of {}: read the quote with {} and put that amount in the frame", quoted.amount, verbs::BOX_QUOTE)));
     }
     let box_id = Id::of(purposes::BOX, &[call.cx.act.as_bytes()]);
-    let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new() };
+    let up = RentUp { key: box_id, account: args.account, class: terms.class.clone(), region: terms.region.clone(), ends_at: quoted.ends_at, link: Vec::new(), terms: Some(terms.clone()) };
+    // The provider is handed the terms the frame's amount was quoted by: it rents by them, or refuses with the
+    // port's word `gpu.rent_terms_changed` when it no longer gives them; the hold is then given back.
     let (state, resource, machine) = match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_UP, &args.provider, &up) {
         Ok(RentState::Up { resource, machine, .. }) => (BoxState::Up, Some(resource), machine),
         Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused the box")),

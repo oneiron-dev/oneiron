@@ -695,6 +695,18 @@ pub struct RentTerms {
     pub provider_ends_box: bool,
     /// The moment the provider's price list was read.
     pub quoted_at: Moment,
+    /// Per second, in the unit of the payer's line: what the disk costs that a stop keeps, for as long as it is
+    /// kept. A kept disk bills at the provider until the vault lets the box go. A provider that keeps none leaves
+    /// it out. At the end of the form and left out of the bytes when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
+    pub kept_disk_rate: Option<u64>,
+}
+
+/// Reads a field that stands at the END of a port's form and is left out of the bytes when absent: bytes that end
+/// before it read as `None`, so a form written before the field was added still reads. Port forms are postcard,
+/// which has no word for "no more fields": a last field that does not read is read as absent.
+fn absent_at_the_end<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    Ok(Option::<T>::deserialize(from).unwrap_or(None))
 }
 
 /// The request of `gpu.rent.up`. It has no field for a secret: the account's login is the provider pack's.
@@ -709,6 +721,11 @@ pub struct RentUp {
     pub ends_at: Moment,
     /// The pairing link the box redeems to join the vault as a temporary machine; empty until the core gives one.
     pub link: Vec<u8>,
+    /// The terms the box is rented by, exactly as `gpu.rent.quote` answered them: the provider rents by the terms it
+    /// is handed, and refuses with `gpu.rent_terms_changed` when it no longer gives them. At the end of the form and
+    /// left out of the bytes when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_at_the_end")]
+    pub terms: Option<RentTerms>,
 }
 
 /// The request of `gpu.rent.down`.

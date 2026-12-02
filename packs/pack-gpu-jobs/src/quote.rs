@@ -28,7 +28,10 @@ pub fn quote(terms: &RentTerms, cutoff_ms: u64, keep_output_ms: u64, now: Moment
     }
     let overhead_ms = terms.startup_ms.checked_add(terms.teardown_ms)?.checked_add(terms.rounding_ms)?;
     let span_ms = cutoff_ms.checked_add(keep_output_ms)?.checked_add(overhead_ms)?;
-    let amount = span_ms.div_ceil(1_000).checked_mul(terms.rate)?;
+    // A disk a stop keeps costs at the provider until the vault lets the box go. The kept time is held at the box's
+    // rate, which covers the disk's; a disk that costs more per second than the box is held at its own rate.
+    let disk_above = terms.kept_disk_rate.map_or(0, |disk| disk.saturating_sub(terms.rate));
+    let amount = span_ms.div_ceil(1_000).checked_mul(terms.rate)?.checked_add(keep_output_ms.div_ceil(1_000).checked_mul(disk_above)?)?;
     let ends_at = Moment(now.0.checked_add(span_ms)?);
     Some(Quote { amount, span_ms, ends_at })
 }
@@ -44,7 +47,7 @@ mod tests {
     use super::*;
 
     fn terms() -> RentTerms {
-        RentTerms { class: "a-class".into(), region: "a-region".into(), rate: 3, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: true, quoted_at: Moment(1_000) }
+        RentTerms { class: "a-class".into(), region: "a-region".into(), rate: 3, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: true, quoted_at: Moment(1_000), kept_disk_rate: None }
     }
 
     /// The old quote: the rate times the maximum plus startup, teardown and rounding; the end is that span away.
@@ -54,6 +57,10 @@ mod tests {
         assert_eq!(quoted, Quote { amount: 3 * 691, span_ms: 691_000, ends_at: Moment(691_005) });
         let kept = quote(&terms(), 600_000, 9_000, Moment(5)).expect("quoted");
         assert_eq!((kept.span_ms, kept.amount), (700_000, 3 * 700));
+        let cheap_disk = quote(&RentTerms { kept_disk_rate: Some(1), ..terms() }, 600_000, 9_000, Moment(5)).expect("quoted");
+        assert_eq!(cheap_disk, kept, "the kept time is held at the box's rate, which covers the disk's");
+        let dear_disk = quote(&RentTerms { kept_disk_rate: Some(5), ..terms() }, 600_000, 9_000, Moment(5)).expect("quoted");
+        assert_eq!(dear_disk.amount, 3 * 700 + 9 * 2, "a disk dearer than the box is held at its own rate for the kept time");
         let part = quote(&RentTerms { rounding_ms: 0, ..terms() }, 1, 0, Moment(0)).expect("quoted");
         assert_eq!(part.amount, 3 * 91, "a part of a second is billed whole");
     }

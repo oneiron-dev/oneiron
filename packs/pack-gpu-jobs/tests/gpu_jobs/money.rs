@@ -119,6 +119,8 @@ fn a_line_whose_cap_is_zero_rents_nothing_and_after_the_cap_is_raised_the_amount
     assert_eq!((held, spent), (0, AMOUNT), "the done rent leaves no hold: the line counts the amount of the frame as spent, which is the quote (what the box cost in the end is not settled by this pack)");
     let [one] = asked(&mut vault).try_into().expect("one box was asked of the provider");
     assert_eq!((one.ups, one.ends_at, one.class.as_str()), (1, outcome.ends_at.0, "one-card"), "once, with the end the provider must enforce, in the class its terms named");
+    let handed = one.terms.as_ref().expect("the request carries the quoted terms it rents by");
+    assert_eq!((handed.rate, handed.class.as_str(), handed.provider_ends_box, handed.kept_disk_rate), (RATE, "one-card", true, None), "the terms as the quote answered them");
     let [row] = boxes(&mut vault).try_into().expect("one box row");
     assert_eq!((row.rate, row.line, row.state), (RATE, line.0, BoxState::Asked));
     assert_eq!(row.quote, AMOUNT, "the amount held is the quote");

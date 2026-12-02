@@ -29,6 +29,8 @@ pub struct Asked {
     pub class: String,
     /// What the provider says of the box at a look-up; `None`: it was asked for and is not up yet.
     pub told: Option<RentState>,
+    /// The terms the last start was handed.
+    pub terms: Option<RentTerms>,
 }
 
 /// The provider's side, which no order reaches: a test's verb says what became of the box of a key.
@@ -84,13 +86,13 @@ impl CompiledBody for Provider {
         if name == &entry("quote") {
             let ask: RentQuoteAsk = read(input)?;
             let pick = |asked: String, own: &str| if asked.is_empty() { own.to_string() } else { asked };
-            return Ok(answer(&RentTerms { class: pick(ask.class, "one-card"), region: pick(ask.region, "region-one"), rate: RATE, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: self.ends_box, quoted_at: Moment(cx.at.0) }));
+            return Ok(answer(&RentTerms { class: pick(ask.class, "one-card"), region: pick(ask.region, "region-one"), rate: RATE, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: self.ends_box, quoted_at: Moment(cx.at.0), kept_disk_rate: None }));
         }
         if name == &entry("up") {
             let up: RentUp = read(input)?;
             let key = RowKey::by_id(BOXES, up.key);
             let before = kept(&key).unwrap_or_default();
-            let row = Draft::of(key, BOXES, cx.place, &Asked { ups: before.ups + 1, ends_at: up.ends_at.0, class: up.class, ..before });
+            let row = Draft::of(key, BOXES, cx.place, &Asked { ups: before.ups + 1, ends_at: up.ends_at.0, class: up.class, terms: up.terms, ..before });
             return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Asked) });
         }
         if name == &entry("down") {
