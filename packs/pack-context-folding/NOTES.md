@@ -14,6 +14,10 @@ The third mend run (after the third reading: 1 HIGH, 1 MED, 3 LOW) held the pins
 span read and never cuts to zero steps, ended a board step that finds no epoch, owed the rest of a cut span as the
 next fold, and proved that one yes serves a held writer's call. What it changed is marked "(mend 3)" below.
 
+The fourth run (narrow: the carried HIGH of owed_fold.rs 112 to 117 alone) measured that the core answers
+`work_not_asked_again` with None on that path and gives the work no new try: it filed FOLD-HELD-TRY-ASKED-AGAIN and
+built nothing round it. What it wrote is marked "(run 4)" below; no code changed but a comment.
+
 Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
 
@@ -176,12 +180,25 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   `gate.envelope_changed` (a first walk at the place put the fill turn it named) leaves its work's try ended
   `gate.work_entry_guarded`; a later `fold.compact` makes no new try, no epoch lands and the ask stays in flight.
   The in-flight mark outlives its work on this path; not mended.
+  (run 4) NOT MENDED, NEEDS THE CORE (FOLD-HELD-TRY-ASKED-AGAIN): the red test was run again at 08aa970f (kept
+  outside the tree as a text file of the run's job folder, not committed); asked in `fold.compact`, the core's
+  `work_not_asked_again(fold.write, the owed key)` answers None, and the enqueue under that key makes no try and
+  puts no note on the act. A re-key on `Some` would never fire, so none was built. What a person sees: after a
+  held fold whose fill turn changed before the yes, every `fold.compact` answers with no work owed and opens no
+  ask, the rows of `fold.pending` grow by one (their notes join), `fold.list` shows no new epoch, and
+  `fold.window`'s raw tail and pressure grow until the run parks. The run never folds again.
+- (run 4) Under the default policy a writer's call is held for the Owner's yes, and ANY other model call at the
+  run's place (the Owner's own `model.generate`, another pack's) walks there and changes the hub's fill turn that
+  the held call names (the hub's rows: FOLD-HUB-BOUND-ROW; the hub's runs model-routing-12 and 13). The Gate then
+  ends the held call `gate.envelope_changed`, so a person may be asked again for the same fold, and today the
+  fold is not asked again at all (FOLD-HELD-TRY-ASKED-AGAIN above).
 - (mend 2) Work the core CANCELS (a Grant taken back ends a running fold): the core asks no cancelled work again, so
   the ask stays in flight and the run does not fold again (measured: Grant taken back, given again, a compact, an
   hour: one epoch, two asks wait). FOLD-WORK-CANCELLED, filed. Meanwhile a person sees `fold.compact` answer with no
   work owed, `fold.list` with no new epoch, and `fold.window`'s raw tail and pressure grow until the run parks.
-  Work the core REFUSED after the body answered is asked again at the next `fold.compact` (the in-flight ask's
-  order is enqueued again under its own key); no test reaches such a refusal through the base host.
+  (run 4) Corrected: work the core REFUSED after the body answered was said to be asked again at the next
+  `fold.compact` (the in-flight ask's order enqueued again under its own key). Measured for a try ended
+  `gate.work_entry_guarded`: it is not (FOLD-HELD-TRY-ASKED-AGAIN).
 - (mend 2) The next fold's asker (`CompactAsk::asker`, the board frames of the one who asked it) is built and not
   proved: in the test set-up the board keeps no frame for a member (measured: `none: true`, no sections).
 - (mend) A refusal of a list of turns not in key order: a turn's key is a record id made by hashing, so key order is
