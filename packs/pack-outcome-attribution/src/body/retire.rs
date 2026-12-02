@@ -56,11 +56,14 @@ struct Asked {
     ask: Id,
 }
 
-/// The key of THE question about one version for one executor at one type of work (old `skill_reliability/floor.rs`:
-/// "Returns the EXISTING proposal while one is open: a second crossing is the same unanswered question").
-fn retire_key(args: &RetireArgs) -> RowKey {
+/// The key of a question about one version for one executor at one type of work (old `skill_reliability/floor.rs`:
+/// "Returns the EXISTING proposal while one is open: a second crossing is the same unanswered question"). `after`
+/// is the answered ask the question follows (`None`: the first one), so every question's row is absent at its own
+/// ask and a held `tasks.ask` can name it (the Gate refuses a named row its view does not give).
+fn retire_key(args: &RetireArgs, after: Option<Id>) -> RowKey {
     let work = args.work_type.map(|work| work.to_stored().to_vec()).unwrap_or_default();
-    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work]);
+    let after = after.map(|ask| ask.to_stored().to_vec()).unwrap_or_default();
+    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work, &after]);
     RowKey::by_id(kinds::RETIRE, id)
 }
 
@@ -68,17 +71,39 @@ fn retire_key(args: &RetireArgs) -> RowKey {
 const ASK_SETTLED: u32 = 10;
 const ASK_WITHDRAWN: u32 = 11;
 
-/// Whether the question's row stands for an ask that is not settled: an ask `tasks.get` reads as settled or withdrawn
-/// lets a new question go out; so does one `tasks.get` does not give to an Owner who called through the door (an
-/// answerer of every such ask: it is archived or erased, gone). One another caller cannot read, or a row with no
-/// ask's id, still stands: no second question on a guess.
-fn still_asked(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, standing: &RowKey) -> bool {
-    let Some(row) = view.get(standing) else { return false };
-    let Some(ask) = row.read_in_form::<RetireRow>().ok().and_then(|stored| stored.ask) else { return true };
+/// What stands at one question's key.
+enum Question {
+    /// No row: a question may go out at this key.
+    Open,
+    /// An ask that is not settled, one this caller cannot read, or a row with no ask's id: one question.
+    Stands,
+    /// An ask `tasks.get` reads as settled or withdrawn, or one it does not give to an Owner who called through the
+    /// door (an answerer of every such ask: archived or erased, gone): the next question follows it.
+    Answered(Id),
+}
+
+fn question_at(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Question {
+    let Some(row) = view.get(key) else { return Question::Open };
+    let Some(ask) = row.read_in_form::<RetireRow>().ok().and_then(|stored| stored.ask) else { return Question::Stands };
     let frame = ActInput { args: super::output(&TaskRef { task: ask }), ..ActInput::default() };
-    match read_of_neighbour::<TaskSeenHead>(core, &others::TASKS_GET, frame) {
-        Some(seen) => !matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN),
-        None => !(core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()),
+    let answered = match read_of_neighbour::<TaskSeenHead>(core, &others::TASKS_GET, frame) {
+        Some(seen) => matches!(seen.state, ASK_SETTLED | ASK_WITHDRAWN),
+        None => core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body(),
+    };
+    if answered { Question::Answered(ask) } else { Question::Stands }
+}
+
+/// The key a new question goes to, or `None` while one stands: from the first question's key, each answered ask
+/// leads to the key that follows it (ask ids do not repeat, so the walk ends).
+fn next_question(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &RetireArgs) -> Option<RowKey> {
+    let mut after = None;
+    loop {
+        let key = retire_key(args, after);
+        match question_at(cx, view, core, &key) {
+            Question::Open => return Some(key),
+            Question::Stands => return None,
+            Question::Answered(ask) => after = Some(ask),
+        }
     }
 }
 
@@ -97,14 +122,14 @@ impl AttributionBody {
         let runs = u32::try_from(evidence.len()).unwrap_or(u32::MAX);
         let under = setting_int(cx, &keys::RETIRE_UNDER, RETIRE_UNDER);
         let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
-        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor and the type that
-        // holds the ask's id only and is written from NO judgment, so an erase of a judged try never closes its key
-        // (the evidence goes into the request alone). Once that ask is settled or withdrawn a new question goes out,
-        // and the row is written again with the new ask's id.
-        let standing = retire_key(&args);
-        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || still_asked(cx, view, core, &standing) {
+        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor, the type and the
+        // answered ask it follows, that holds the ask's id only and is written from NO judgment, so an erase of a
+        // judged try never closes its key (the evidence goes into the request alone). Once that ask is settled,
+        // withdrawn or gone a new question goes out at the next key.
+        if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear {
             return done(&RetireAsked { asked: false }, Batch::new());
         }
+        let Some(standing) = next_question(cx, view, core, &args) else { return done(&RetireAsked { asked: false }, Batch::new()) };
         let ask = AskArgs {
             task: None,
             spec: AskSpec {
@@ -122,10 +147,11 @@ impl AttributionBody {
                 consult: false,
             },
         };
-        // Landing 61: the ask may be held. Its call names the question's row, absent at the ask, so a second held
-        // propose runs nothing once the first one's question stands. The judgments and the uses the request is made
-        // from are not named: the Gate reads a named row through the held verb's view (`tasks.ask`'s), which gives
-        // no row of this pack, and refuses it `gate.named_row_not_seen` (need BIND-CALLER-VIEW, NOTES.md).
+        // Landing 61: the ask may be held. Its call names the question's row, absent at every ask (its key follows
+        // the answered ask), so a second held propose runs nothing once the first one's question stands. The
+        // judgments in `evidence` and the uses that select them are not named: on this tree the Gate reads a named
+        // row through the held verb's view (`tasks.ask`'s), which gives no row of this pack, and refuses it
+        // `gate.named_row_not_seen` (need BIND-CALLER-VIEW, NOTES.md).
         let binds = vec![standing.clone()];
         let frame = ActInput { args: super::output(&ask), binds, ..ActInput::default() };
         let ask = match core.call_verb(&others::TASKS_ASK, &frame.encode()) {

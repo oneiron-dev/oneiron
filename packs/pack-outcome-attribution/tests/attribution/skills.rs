@@ -272,6 +272,32 @@ fn of_two_held_proposes_the_second_yes_runs_nothing_once_the_first_ones_question
     assert_eq!(asked, 0, "one question stands");
 }
 
+/// The third reading's MED at retire.rs 124: after the stored ask is withdrawn, an agent admin's re-ask is held at its
+/// `tasks.ask` and the Owner's yes asks the new question. Every question's row is absent at its own ask (the next
+/// one's key names the ask it follows), so the held call is never refused `gate.named_row_not_seen`.
+#[test]
+fn an_agents_held_re_ask_after_a_withdrawn_ask_is_asked_and_not_refused_for_its_named_row() {
+    let mut vault = open_with_skills();
+    let doer = vault.let_in("Doer", Some(home()));
+    let weak = version(b"weak");
+    two_judged_defects(&mut vault, &doer.key, weak);
+    let set = vault.set(None, keys::RETIRE_AFTER, Value::Int(1));
+    assert!(matches!(set, CallAnswer::Done { .. }), "{set:?}");
+    let args = RetireArgs { skill: weak, executor: doer.person.into(), work_type: None };
+    let first: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
+    assert!(first.asked);
+    let ask = stored_question(&mut vault).ask.expect("the question's row names its ask");
+    let withdrawn = vault.owner_answer(pack_tasks::verbs::ASK_WITHDRAW, &pack_tasks::forms::TaskRef { task: ask }, home());
+    vault.done_or_confirmed(withdrawn, &pack_tasks::verbs::ASK_WITHDRAW);
+    let admin = an_admin(&mut vault);
+    propose_held_at_the_question(&mut vault, &admin, &args);
+    let [open] = vault.open_asks().try_into().expect("one open ask: the re-ask's question");
+    let (asked, words) = owner_says_yes_to(&mut vault, &open);
+    assert!(!words.contains(&"gate.named_row_not_seen".to_string()), "the held re-ask is not refused for its named row: {words:?}");
+    assert_eq!(asked, 1, "the Owner's yes asks the new question");
+    assert_eq!(stored_questions(&mut vault).len(), 2, "the new question stands at its own row");
+}
+
 /// The first reading's MED at retire.rs 60 (one question, and a new one after it is settled): while the stored ask
 /// waits no second question goes out; once its asker withdrew it (an ask that settled reads the same way), the next
 /// propose asks again and the question's row names the new ask.
@@ -295,7 +321,7 @@ fn after_the_stored_ask_is_withdrawn_a_new_propose_asks_a_new_question() {
     let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
     assert!(again.asked, "a new question once the stored ask is withdrawn");
     assert_eq!(asks(&mut vault), asks_before + 2);
-    assert_ne!(stored_question(&mut vault).ask, Some(ask), "the row names the new ask");
+    assert!(a_row_names_a_new_ask(&mut vault, ask), "a row names the new ask");
 }
 
 /// The third reading's HIGH (retire.rs 75): an ask that is GONE is not one that stands. Once the Owner withdrew the
@@ -319,7 +345,7 @@ fn after_the_stored_ask_is_withdrawn_and_gone_the_owner_asks_again(take_away: fn
     let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
     assert!(again.asked, "the Owner's propose asks again once the stored ask is gone");
     assert_eq!(asks(&mut vault), asks_before + 1, "tasks stored the new question");
-    assert_ne!(stored_question(&mut vault).ask, Some(ask), "the row names the new ask");
+    assert!(a_row_names_a_new_ask(&mut vault, ask), "a row names the new ask");
 }
 
 #[test]
@@ -339,8 +365,20 @@ fn after_the_stored_ask_is_withdrawn_and_erased_the_owners_propose_asks_again() 
     });
 }
 
+/// The one question's row.
 fn stored_question(vault: &mut Vault) -> pack_outcome_attribution::forms::RetireRow {
-    let row = vault.stored_rows().into_iter().find(|(key, _)| key.table == pack_outcome_attribution::kinds::RETIRE).expect("the question's row").1;
+    let [row] = stored_questions(vault).try_into().expect("one question's row");
+    row
+}
+
+/// Every question's row of the pack.
+fn stored_questions(vault: &mut Vault) -> Vec<pack_outcome_attribution::forms::RetireRow> {
+    let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_outcome_attribution::kinds::RETIRE).collect();
     vault.reopen();
-    row.read_in_form().expect("the question's row reads")
+    rows.into_iter().map(|(_, row)| row.read_in_form().expect("the question's row reads")).collect()
+}
+
+/// Whether a question's row names an ask other than `old`.
+fn a_row_names_a_new_ask(vault: &mut Vault, old: Id) -> bool {
+    stored_questions(vault).iter().any(|row| row.ask.is_some_and(|ask| ask != old))
 }
