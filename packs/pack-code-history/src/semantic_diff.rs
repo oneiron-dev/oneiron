@@ -104,6 +104,23 @@ pub fn code_text_diff(path: &str, old: &str, new: &str) -> Result<String> {
     )?))
 }
 
+/// The unit's exact Unicode scalar spans in `text`, one per byte span its version was cut from: a definition
+/// that shares a line with a sibling, or an impl joined from several places, is blamed for its own text only
+/// (FIX 9720). Ported from `crates/oneiron/src/code_symbol/document_view.rs` lines 161 to 177.
+pub fn unit_char_spans(text: &str, version: &CodeContentVersion) -> Vec<(usize, usize)> {
+    let (mut byte, mut chars) = (0, 0);
+    let mut spans = Vec::with_capacity(version.byte_spans.len());
+    for &(start, end) in &version.byte_spans {
+        // Spans are in source order and were cut from this very text.
+        chars += text.get(byte..start).map_or(0, |gap| gap.chars().count());
+        let first = chars;
+        chars += text.get(start..end).map_or(0, |unit| unit.chars().count());
+        spans.push((first, chars));
+        byte = byte.max(end);
+    }
+    spans
+}
+
 type Units = BTreeMap<String, ([u8; 32], CodeContentVersion)>;
 
 /// `source` as one unit, `file`: a non-Rust source's, or any projection's.
@@ -506,6 +523,19 @@ mod tests {
         let changes = semantic_code_diff("notes.txt", "a\n", "b\n").unwrap();
         assert_eq!(symbols(&changes), vec!["file"]);
         assert!(semantic_code_diff("/abs.rs", "", "").is_err());
+    }
+
+    /// FIX 9720: an impl joined from two blocks is blamed for the characters of its two blocks only, counted
+    /// in characters, not bytes.
+    #[test]
+    fn a_unit_is_blamed_for_its_own_characters_only() {
+        let new = "struct É;\nimpl É { fn a() {} }\nfn between() {}\nimpl É { fn b() {} }\n";
+        let changes = semantic_code_diff("a.rs", "", new).unwrap();
+        let unit = changes.iter().find(|c| c.symbol == "impl_item:É").unwrap();
+        let spans = unit_char_spans(new, unit.after.as_ref().unwrap());
+        let chars: Vec<char> = new.chars().collect();
+        let texts: Vec<String> = spans.iter().map(|(s, e)| chars[*s..*e].iter().collect()).collect();
+        assert_eq!(texts, ["impl É { fn a() {} }", "impl É { fn b() {} }"]);
     }
 
     #[test]
