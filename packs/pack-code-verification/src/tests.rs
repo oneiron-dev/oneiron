@@ -186,6 +186,10 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
     let mut text = base.clone();
     text.entries[0].statement.text_digest = [9; 32];
     assert_eq!(held(&base, &text), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]);
+    // A raise to the next rung's tool carries that tool's pin, not a moved one (the fourth reading's MED line on
+    // direction.rs): property (the Rust toolchain's pin) to specification (Kani's) holds nothing; the same pin moved
+    // on one rung is held, as above.
+    assert!(held(&spec(Rung::Property, None, Some(256), &["kani::assume(x < 4)"], "rust"), &base).is_empty(), "a raise from proptest to Kani");
     let prop = |n| spec(Rung::Property, None, Some(n), &[], "p");
     assert_eq!(held(&prop(256), &prop(64)), vec![tokens::SAMPLE_COUNT_LOWERED.to_owned()]);
     assert!(held(&prop(64), &prop(256)).is_empty());
