@@ -71,3 +71,59 @@ fn the_forms_of_tasks_this_pack_spells_are_the_real_packs_byte_for_byte() {
     let seen: pack_linear::tasks_forms::TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task: made }, home());
     assert_eq!((seen.task, seen.line.as_str()), (made, "read me back"));
 }
+
+fn a_bound_task(vault: &mut Vault, line: &str, issue_id: &str, place: Place) -> Id {
+    let task = a_task(vault, line, place);
+    let _: LinkState = vault.owner(verbs::BIND, &BindArgs { task, issue: Some(issue(issue_id)) }, place);
+    task
+}
+
+fn the_team_is_set(vault: &mut Vault) {
+    proofs_host::done(vault.set(None, keys::TEAM, Value::Text("team-1".into())), &core_pack_api::base::register::Name::new("setting.set"));
+}
+
+/// Sentence 5: a Member who cannot read the task reads neither its link nor its provenance; the same Member reads
+/// the link of a task he is shown.
+#[test]
+fn a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance() {
+    let mut vault = installed_with_tasks();
+    the_team_is_set(&mut vault);
+    let elsewhere = Place::whole_world(Id::of(TEST, &[b"another world"]));
+    let hidden = a_bound_task(&mut vault, "not his", "issue-hidden", elsewhere);
+    let shown = a_bound_task(&mut vault, "his", "issue-shown", home());
+    let member = vault.let_in("member", Some(home()));
+    let seen: MappingSeen = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::MAPPING, &TaskRef { task: shown }, home()), &verbs::MAPPING).0);
+    assert_eq!(seen.link.and_then(|l| l.issue).map(|i| i.issue_id), Some("issue-shown".to_owned()), "the control: his task's link is read");
+    for verb in [verbs::MAPPING, verbs::PROVENANCE] {
+        let args = pack_linear::forms::ProvenanceArgs { task: hidden, before: None, count: None };
+        let answer = if verb == verbs::MAPPING { vault.call_as(&member.key, verb.clone(), &TaskRef { task: hidden }, home()) } else { vault.call_as(&member.key, verb.clone(), &args, home()) };
+        assert_eq!(refused(answer).word, words::NO_SUCH_TASK, "{verb}");
+        let elsewhere_answer = vault.call_as(&member.key, verb.clone(), &TaskRef { task: hidden }, elsewhere);
+        assert_ne!(refused(elsewhere_answer).word, words::NO_SUCH_TASK, "{verb}: no power where he is not a member");
+    }
+}
+
+/// Sentence 6: erasing the task removes its link and its issue row: before the erase both stand, after it no row
+/// of this pack stands. (Its events: a mapping edit of a person's act is refused by the inner `tasks.get` today, see
+/// the lead's line EDIT-TASKS-GET; the event rows are written from the task's row like the link.)
+#[test]
+fn erasing_the_task_removes_its_link_and_its_issue_row() {
+    let mut vault = installed_with_tasks();
+    the_team_is_set(&mut vault);
+    let task = a_bound_task(&mut vault, "erase me", "issue-erased", home());
+    let seen: MappingSeen = vault.owner(verbs::MAPPING, &TaskRef { task }, home());
+    assert_eq!(seen.link.and_then(|l| l.issue).map(|i| i.issue_id), Some("issue-erased".to_owned()), "before: the link stands");
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no link and no issue row stays");
+}
+
+/// Sentence 6's positive side, by the scan: before the erase the link and the issue row are stored.
+#[test]
+fn before_the_erase_the_link_and_its_issue_row_are_stored() {
+    let mut vault = installed_with_tasks();
+    the_team_is_set(&mut vault);
+    let _ = a_bound_task(&mut vault, "erase me", "issue-erased", home());
+    let mut stored = rows_of_the_pack(&mut vault);
+    stored.sort();
+    assert_eq!(stored, vec!["linear.issue", "linear.link"]);
+}

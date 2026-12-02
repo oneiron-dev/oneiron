@@ -273,7 +273,7 @@ impl LinearBody {
     /// the body checks the task's owner from `tasks.get`); the mapping revision is compared first.
     fn edit_mapping(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: MappingEdit) -> Result<Answer, Refusal> {
         let task_row = self.shown_task(cx, view, &args.task)?;
-        let seen = self.task_seen(core, &args.task)?;
+        let seen = self.task_seen(cx, core, &args.task)?;
         if seen.owner != Some(cx.actor.id) {
             return Err(Refusal::new(words::NOT_OWNER, "only the task's owner edits its mapping"));
         }
@@ -361,10 +361,16 @@ impl LinearBody {
     // The vault's side of a task
     // ---------------------------------------------------------------------------------------------
 
+    /// The frame of a call of `tasks`: the pack's own act names its place (`tasks` answers a task only at its place,
+    /// and the pull's apply runs at the link's place); a person's act names none (the Gate refuses it,
+    /// `pack.input_frame`), and the inner act is judged at the act's own place.
+    fn tasks_input<T: Serialize>(cx: &ActContext, args: &T) -> Vec<u8> {
+        ActInput { args: encode(args), place: cx.is_own_act_of(&PACK).then_some(cx.place), ..ActInput::default() }.encode()
+    }
+
     /// The task as `tasks.get` gives it (NAMES[tasks]).
-    fn task_seen(&self, core: &dyn CoreCalls, task: &Id) -> Result<TaskSeen, Refusal> {
-        let args = encode(&crate::tasks_forms::TaskRef { task: *task });
-        match core.call_verb(&Name::new("tasks.get"), &ActInput { args, ..ActInput::default() }.encode()) {
+    fn task_seen(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id) -> Result<TaskSeen, Refusal> {
+        match core.call_verb(&Name::new("tasks.get"), &Self::tasks_input(cx, &crate::tasks_forms::TaskRef { task: *task })) {
             InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| Refusal::new(words::ANSWER_UNREADABLE, "tasks.get answered another form")),
             InnerCall::Refused(refusal) => Err(refusal),
             _ => Err(Refusal::new(words::NO_SUCH_TASK, "tasks.get gave no task")),
@@ -408,7 +414,7 @@ impl LinearBody {
             return Err(Refusal::new(words::DELIVERY_REUSED, "this delivery id was recorded with another content"));
         }
         let seen_before = recorded.is_some();
-        let seen = match self.task_seen(core, &task) {
+        let seen = match self.task_seen(cx, core, &task) {
             Err(refusal) if refusal.word == words::NO_SUCH_TASK => return ignored(),
             other => other?,
         };
@@ -421,14 +427,14 @@ impl LinearBody {
         // none, so the vault's side of it is unknown here. A field `tasks` refuses stays on the link as a clash.
         let mut how = inbound.how;
         let revised = if inbound.wins.contains(&Field::Title) || inbound.wins.contains(&Field::Description) {
-            self.apply_revise(core, &task, &inbound.wins, &inbound.merged)?
+            self.apply_revise(cx, core, &task, &inbound.wins, &inbound.merged)?
         } else {
             false
         };
         for field in inbound.wins.clone() {
             let applied = match field {
-                Field::AssigneeRef => self.apply_assignee(core, &task, &seen, inbound.merged.assignee_ref.as_deref())?,
-                Field::Status => self.apply_status(core, &task, &inbound.merged.status)?,
+                Field::AssigneeRef => self.apply_assignee(cx, core, &task, &seen, inbound.merged.assignee_ref.as_deref())?,
+                Field::Status => self.apply_status(cx, core, &task, &inbound.merged.status)?,
                 Field::Title | Field::Description => revised,
                 Field::Priority => false,
             };
@@ -452,32 +458,32 @@ impl LinearBody {
 
     /// A title and a description edited in Linear, through `tasks.revise` (by the task's owner: a refusal leaves both
     /// as a clash).
-    fn apply_revise(&self, core: &dyn CoreCalls, task: &Id, wins: &std::collections::BTreeSet<Field>, merged: &Fields) -> Result<bool, Refusal> {
+    fn apply_revise(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, wins: &std::collections::BTreeSet<Field>, merged: &Fields) -> Result<bool, Refusal> {
         let line = wins.contains(&Field::Title).then(|| merged.title.clone());
         let objective = wins.contains(&Field::Description).then(|| merged.description.clone().unwrap_or_default());
-        self.call_tasks(core, "tasks.revise", &crate::tasks_forms::ReviseArgs::of(*task, line, objective))
+        self.call_tasks(cx, core, "tasks.revise", &crate::tasks_forms::ReviseArgs::of(*task, line, objective))
     }
 
     /// A new assignee through `tasks.reassign` (or `tasks.assign` for a task no one holds). An assignee Linear names
     /// that the map does not hold is not applied.
-    fn apply_assignee(&self, core: &dyn CoreCalls, task: &Id, seen: &TaskSeen, to: Option<&str>) -> Result<bool, Refusal> {
+    fn apply_assignee(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, seen: &TaskSeen, to: Option<&str>) -> Result<bool, Refusal> {
         let Some(to) = to.and_then(id_of_hex) else { return Ok(false) };
         let verb = if seen.assignee.is_some() { "tasks.reassign" } else { "tasks.assign" };
-        self.call_tasks(core, verb, &AssignArgs { task: *task, to })
+        self.call_tasks(cx, core, verb, &AssignArgs { task: *task, to })
     }
 
     /// A status that says done or cancelled through `tasks.finish` or `tasks.cancel`; any other is not applied.
-    fn apply_status(&self, core: &dyn CoreCalls, task: &Id, status: &str) -> Result<bool, Refusal> {
+    fn apply_status(&self, cx: &ActContext, core: &dyn CoreCalls, task: &Id, status: &str) -> Result<bool, Refusal> {
         match status {
-            "done" => self.call_tasks(core, "tasks.finish", &crate::tasks_forms::FinishArgs { task: *task, attempt: None, result: String::new(), behind: None, judged: None }),
-            "cancelled" => self.call_tasks(core, "tasks.cancel", &NoteArgs { task: *task, text: String::new() }),
+            "done" => self.call_tasks(cx, core, "tasks.finish", &crate::tasks_forms::FinishArgs { task: *task, attempt: None, result: String::new(), behind: None, judged: None }),
+            "cancelled" => self.call_tasks(cx, core, "tasks.cancel", &NoteArgs { task: *task, text: String::new() }),
             _ => Ok(false),
         }
     }
 
     /// One call of a verb of `tasks`: done is applied; a refusal leaves the field as a clash; a held act waits.
-    fn call_tasks<T: Serialize>(&self, core: &dyn CoreCalls, verb: &'static str, args: &T) -> Result<bool, Refusal> {
-        match core.call_verb(&Name::new(verb), &ActInput { args: encode(args), ..ActInput::default() }.encode()) {
+    fn call_tasks<T: Serialize>(&self, cx: &ActContext, core: &dyn CoreCalls, verb: &'static str, args: &T) -> Result<bool, Refusal> {
+        match core.call_verb(&Name::new(verb), &Self::tasks_input(cx, args)) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(true),
             InnerCall::Held(_) => Ok(false),
             InnerCall::Refused(_) => Ok(false),
@@ -515,7 +521,7 @@ impl LinearBody {
             return done(&Pushed { task: args.task, how: PushHow::Unchanged }, Batch::new());
         }
         let task_row = self.shown_task(cx, view, &args.task)?;
-        let seen = self.task_seen(core, &args.task)?;
+        let seen = self.task_seen(cx, core, &args.task)?;
         let fields = Self::task_fields(&seen);
         let revision = link.task_revision.saturating_add(u64::from(link.owed));
         let Some(operation) = merge::sendable(merge::plan_push(&link, &args.task, &fields, revision))? else {

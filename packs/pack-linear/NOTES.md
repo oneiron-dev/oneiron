@@ -18,8 +18,8 @@ sentence | state | test, or the need
 2. The pull applies a change through the verbs of `tasks`; our own push coming back is a no-op; a clash overwrites neither | NOT PASSED | G27 (the pull's query), TRACKER-MOVES (the pull's actor is not the task's owner or holder: `tasks.revise`, `tasks.cancel`, `tasks.finish` refuse it). The merge's rules pass as pure tests (`merge_rules::*`); the apply is called at the link's place.
 3. After a close, a reopen and a tick the pull runs once from the stored cursor; a replay writes no second event and sends nothing twice | NOT PASSED | G27, LOOKUP-BODY. Pure: `a_replay_changes_nothing`, `a_create_already_journalled_is_not_sent_twice`; the mutation declares no look-up (`no_operation_declares_a_look_up_or_a_safe_repeat`), so an unknown outcome stays unknown and is never sent again.
 4. A delivery whose signature fails writes nothing; one for an unlinked issue is `ignored` and creates, deletes and relinks nothing | NOT PASSED | G5 (the host's proved door) and G27 (a pull through the stand-in). A change handed in by any caller is refused: `gate::a_change_handed_in_by_a_caller_is_refused_the_pull_alone_applies`.
-5. A Member who cannot read the task reads neither its link, nor its events, nor its provenance | NOT PASSED | not proved in this run (`tasks` has landed: the next run's first test). Built: link, event and issue rows name the task's row as their source (`ReadersOfSources`). The key of an issue keeps a hidden task's issue from a second bind: `with_tasks::an_issue_a_hidden_task_links_cannot_be_bound_again`.
-6. Erasing the task removes its link and its events; no field value stays in a row of this pack | NOT PASSED | not proved in this run (`tasks` has landed). Built: the rows name the task as source; they hold ids, hashes and states only.
+5. A Member who cannot read the task reads neither its link, nor its events, nor its provenance | PASSED | `with_tasks::a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance` (against the real `tasks`: a task of another world is `linear.no_such_task` to the Member at his world for `linear.mapping` and `linear.provenance`, and needs a power he lacks there; his own task's link is read as the control). The key of an issue keeps a hidden task's issue from a second bind: `with_tasks::an_issue_a_hidden_task_links_cannot_be_bound_again`.
+6. Erasing the task removes its link and its events; no field value stays in a row of this pack | PART | link and issue row PASSED: `with_tasks::before_the_erase_the_link_and_its_issue_row_are_stored`, `with_tasks::erasing_the_task_removes_its_link_and_its_issue_row` (the Owner's erase through the core, then a scan of every stored row). Events NOT PASSED: EDIT-TASKS-GET (a mapping edit, the only event a test can make without G27, is refused by its inner `tasks.get`). The rows hold ids, hashes and states only.
 7. The losses: a planted secret meets the core's scan before the push leaves and the key reaches no row, body or receipt; no verb spends, deletes a task or touches a Grant | NOT PASSED | first half: not proved through the host (as sentence 1); second half: `tests::no_verb_spends_deletes_a_task_or_touches_a_grant` reads the declaration only, which the second reading rightly calls no proof of what runs.
 
 What every pack owes: installed with no step by hand (`every_pack::linear_is_installed_and_its_pull_runs_with_no_step_by_hand_and_does_nothing_with_no_team`);
@@ -112,8 +112,11 @@ issue's key then stays shut: the issue cannot be linked again). `linear.cursor`
 (team id and Linear's page cursor) and `linear.account` (a login handle) hold no content of people and stay.
 
 ## NOT DONE
-- Through the host, now that `tasks` has landed: sentences 1, 5, 6 and 7 (a kept login and the stand-in at
-  `api.linear.app` through `Build::reaching`; a Member and an erase with the body switched off).
+- Through the host: sentences 1 and 7 (a kept login and the stand-in at `api.linear.app` through
+  `Build::reaching`); the erase with the body switched off; sentence 6's events (EDIT-TASKS-GET).
+- A person's `linear.mapping.edit` (and `linear.push`) read the task by a nested `tasks.get`, which answers
+  `tasks.no_such_task` for a task at the act's own place (EDIT-TASKS-GET, the lead's line); a frame that names the
+  place is refused for a person's act (`pack.input_frame`). The pack's own acts name the place (`tasks_input`).
 - The paging direction against Linear's own schema (the reading's line on `wire.rs`): not readable here.
 - A pass that pushes owed links (LEAD L4), the hearing of `tasks.*` (CHOICE[linear-trigger]), the module for
   `tool-connectors` (CHOICE[linear-module]).
