@@ -92,7 +92,7 @@ mod properties {
             (text(), any::<u64>(), word()).prop_map(|(rrule, dtstart_utc, tz)| Fact::SeriesMaster(CalendarSeriesMasterValue { rrule, dtstart_utc, tz })),
             (entity(), text(), any::<u64>()).prop_map(|(master_ref, uid, original_start_utc)| Fact::SeriesException(CalendarSeriesExceptionValue { master_ref, uid, original_start_utc })),
             entity().prop_map(|predecessor_ref| Fact::Successor(CalendarSuccessorValue { predecessor_ref })),
-            (text(), word(), word()).prop_map(|(who, role, partstat)| Fact::Attendee(CalendarAttendeeValue { who, role, partstat })),
+            (text(), text(), text()).prop_map(|(who, role, partstat)| Fact::Attendee(CalendarAttendeeValue { who, role, partstat })),
             text().prop_map(Fact::MeetingLink),
             (any::<bool>(), bases, any::<u64>()).prop_map(|(cancelled, basis, recorded_at)| Fact::Status(CalendarStatusValue { status: if cancelled { CalendarStatus::Cancelled } else { CalendarStatus::Confirmed }, basis, recorded_at })),
             (text(), text(), any::<u32>(), any::<[u8; 32]>(), any::<bool>(), any::<u64>(), any::<bool>()).prop_map(|(system, uid, revision, content_hash, outbound, seen_at, present)| Fact::Passport(PassportValue { system, uid, revision, content_hash, outbound, seen_at, present })),
@@ -127,6 +127,14 @@ mod properties {
             }
             prop_assert_eq!(next_start, to + 1);
         }
+    }
+
+    /// A series master's text parts its fields with `;` and its zone stands before its rule: a zone that holds one
+    /// is refused before it is written, so no zone shifts the rule.
+    #[test]
+    fn a_series_masters_zone_with_a_field_separator_is_refused() {
+        let master = |tz: &str| CalendarSeriesMasterValue { rrule: "FREQ=DAILY".into(), dtstart_utc: 0, tz: tz.into() };
+        assert!(crate::claim_checks::check_series_master(&master("Europe/Berlin")).is_ok() && crate::claim_checks::check_series_master(&master("Europe/Berlin;FREQ=SECONDLY")).is_err());
     }
 
     /// A cursor this read did not give for this window is refused, never read as a place in it.

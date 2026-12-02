@@ -71,6 +71,13 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect()
 }
 
+/// One field written with its length in bytes before it, and what follows it.
+fn counted(text: &str) -> Option<(&str, &str)> {
+    let (length, rest) = text.split_once(':')?;
+    let length: usize = length.parse().ok()?;
+    rest.is_char_boundary(length).then(|| rest.split_at(length))
+}
+
 fn read_id(text: &str) -> Option<EntityId> {
     Id::from_stored(&unhex(text)?).map(EntityId)
 }
@@ -106,7 +113,9 @@ impl Fact {
             Fact::SeriesMaster(value) => format!("{};{};{}", value.dtstart_utc, value.tz, value.rrule),
             Fact::SeriesException(value) => format!("{};{};{}", hex(&value.master_ref.0.to_stored()), value.original_start_utc, value.uid),
             Fact::Successor(value) => hex(&value.predecessor_ref.0.to_stored()),
-            Fact::Attendee(value) => format!("{};{};{}", value.role, value.partstat, value.who),
+            // The role and the status are a vendor's words and may hold any character: each is written with its
+            // length in bytes before it, so no character of a field ends it (`15:REQ-PARTICIPANT8:ACCEPTEDwho`).
+            Fact::Attendee(value) => format!("{}:{}{}:{}{}", value.role.len(), value.role, value.partstat.len(), value.partstat, value.who),
             Fact::MeetingLink(link) => link.clone(),
             Fact::Status(value) => format!("{};{};{}", value.status.as_str(), value.basis.as_str(), value.recorded_at),
             Fact::Passport(value) => format!(
@@ -152,7 +161,8 @@ impl Fact {
         } else if predicate == &kinds::SUCCESSOR {
             Fact::Successor(CalendarSuccessorValue { predecessor_ref: read_id(text)? })
         } else if predicate == &kinds::ATTENDEE {
-            let (role, partstat, who) = three()?;
+            let (role, rest) = counted(text)?;
+            let (partstat, who) = counted(rest)?;
             Fact::Attendee(CalendarAttendeeValue { who: who.to_owned(), role: role.to_owned(), partstat: partstat.to_owned() })
         } else if predicate == &kinds::MEETING_LINK {
             Fact::MeetingLink(text.to_owned())

@@ -262,9 +262,6 @@ impl Said {
         for attendee in &args.attendees {
             let value = CalendarAttendeeValue { who: attendee.who.clone(), role: attendee.role.clone(), partstat: attendee.partstat.clone() };
             check_attendee(&value).map_err(bad_value)?;
-            if value.role.contains(';') || value.partstat.contains(';') {
-                return Err(refuse(words::BAD_VALUE, "a role and a participation status are single words"));
-            }
             if !facts.contains(&Fact::Attendee(value.clone())) {
                 facts.push(Fact::Attendee(value));
             }

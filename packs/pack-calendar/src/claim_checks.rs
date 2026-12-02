@@ -60,7 +60,12 @@ pub fn check_wall_time(
 /// A `calendar.series_master` value: its rule text and its zone within their bounds.
 pub fn check_series_master(value: &CalendarSeriesMasterValue) -> Result<(), CalendarError> {
     check_rrule_text(&value.rrule)?;
-    check_bounded_text(&value.tz)
+    check_bounded_text(&value.tz)?;
+    // The value's text parts its fields with `;` and the zone stands before the rule: a zone's name holds none.
+    if value.tz.contains(';') {
+        return Err(invalid_claim("calendar series zone holds a field separator"));
+    }
+    Ok(())
 }
 
 /// A `calendar.series_exception` value: its UID within the bound.
