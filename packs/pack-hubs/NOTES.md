@@ -1,8 +1,9 @@
 # pack-hubs: notes of the first build
 
-`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.52 s. `cargo test -p pack-hubs`: 2.9 to 3.8 s (57 unit
-tests, 18 doors through the base host). Lines of Rust: 5,009, of which code 3,291 and tests 1,718. Measured on the
-builders' machine with `tools/crate_seconds.sh pack-hubs`, nine times, while other builds ran. Files opened outside
+`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.78 s (0.40 to 0.52 in eight of nine runs). `cargo test
+-p pack-hubs`: 2.9 to 3.9 s (57 unit tests, 18 doors through the base host). Lines of Rust: 5,009, of which code 3,291 and tests 1,718. Measured on the
+builders' machine with `tools/crate_seconds.sh pack-hubs`, nine times, while other builds ran (its load went from
+20 to 90). Files opened outside
 the crate: about 90 (the rules, the guide, the brief, three names pages, fifteen pages of the core's news, the
 contract and its rows, the test set-up and five of its example packs, files of seven landed packs, ten files of
 the old repository).
