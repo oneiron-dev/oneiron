@@ -313,7 +313,12 @@ the message by, and the one keyed by a fingerprint of its RFC Message-ID and wor
 label and a moment: no word of the message. They are the fence that keeps an erased message erased when the account is
 copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The outgoing row stays
 after the erase of its draft's record and holds no content; with "keep what was sent" on, the send's intent keeps the
-message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test).
+message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test). A draft's
+parts are the one exception to "content sits in its record": they stand in the one row of `mail.draft_parts`, which goes
+with the erase of the draft's outgoing row (`erased_with`) and of any row a part was written from (its lineage), and NOT
+with the erase of the current revision's record alone (that revision can no longer be sent, but the row stays until the
+outgoing row is erased): NOT PASSED, need MAIL-PARTS-IN-BATCH (a row written from a record put in the same batch, which
+the Gate does not make yet).
 The Gate keeps a write verb's answer for a repeat of its call (mb-16): every write of mail answers ids, counts and
 states, and the one that must answer mail's words (`mail.search.organisation`) is declared "answer not kept".
 
@@ -427,3 +432,72 @@ mb-15 | SILENT | light | SETTLED in the second run: the tests through the Gate a
 - A ceiling above `ParseBounds`: the depth, part and field bounds are the values handed in; nothing in the parser caps a Setting that raises them.
 - The case of a local part: `addr_spec` writes both sides of an address in ASCII lower case, as the old validator did (old `channel_identity_provider/shared_validate.rs`, `split_email_address`). Two mailboxes that differ only in the case of the local part are one address to the pack. The change, if it is wanted, is one expression in `addr_spec`.
 - The purposes `mail.message_id` and `mail.body_boundary` (`parse::MESSAGE_ID`, `parse::BODY_BOUNDARY`) are in the pack's list of purposes (`purposes::ALL` in `src/lib.rs`).
+
+## The parts of a draft (CAL-MAIL-PART)
+
+A draft can carry parts beside its text: ONE calendar part (method REQUEST, CANCEL or REPLY, and the calendar text's
+bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking` and `e-sign` build on it.
+
+- **Where they stand: a verb of their own, ONE row for the draft.** `mail.draft.put_parts` (form
+  `mail.form.draft_parts`, answer `mail.form.draft_output`) names a draft by its `outgoing` id and the revision the
+  caller read, and makes the NEXT revision with the same words and exactly the parts handed in; it takes a Drafted or
+  a Failed draft and refuses a Discarded one `mail.wrong_state` (a put of words takes a set-aside draft up again,
+  never a put of parts). The parts stand ONCE, whatever the count of revisions: one row of the table
+  `mail.draft_parts` at the outgoing message's id, written anew by `mail.draft.put_parts` only (none handed in: the
+  draft's parts are taken away). Each revision's record names that row by its hash (field `parts`, hex; a revision
+  with no part has no such field, so its record holds the bytes of before). `mail.draft.read_parts` answers the
+  parts of the current revision, each with its sources. `DraftArgs` did NOT take a field at its end: six tests of the
+  pack build it with a full struct literal, and the arguments are positional (postcard).
+- **A put carries the parts forward.** `mail.draft.put` of an existing draft names the parts' row as it stands by
+  the same hash, and writes no copy (`parts::a_put_of_new_words_after_the_parts_sends_the_new_words_with_the_parts`).
+- **The sources of a part.** `CalendarPart` and `AttachedFile` carry `written_from: Vec<RowKey>`: the rows the
+  caller made the bytes from (an empty list for bytes from nowhere in the vault; at most 64 rows for all parts,
+  `mail.parts_too_large`). The parts' row is written from them (`put_table_row`), so the erase of a source takes the
+  row. Each revision that names the parts is written from the same rows (by `put_parts`, and by a put that carries
+  them forward), so the erase of a source also takes that revision, the row the send's envelope is bound to, as the
+  old send path ended a draft whose source was erased: the send is refused at the call
+  (`parts::the_erase_of_the_row_a_file_was_written_from_stops_the_send`) and a send already journalled does not
+  leave (`parts::the_erase_of_a_files_source_after_the_journal_stops_the_send`, which failed, 1 request with the
+  file, while only the parts' row was written from them). It never leaves WITH the file. THE FORM IS NOT LANDED: it
+  may change.
+- **What an approval covers, and what it shows.** The send reads the parts' row and refuses `mail.draft_changed`
+  when it is gone or hashes otherwise than the revision names; a put of parts after an approval is a new revision,
+  and the approved send does not leave (`parts::a_part_changed_after_the_approval_stops_the_send`). The bound
+  envelope's `attachments` names each part by its hash and length (`AttachmentEvidence`: the core's form takes no
+  name and no media type), and `mail.draft.read` answers, at the END of `DraftView`, the calendar method and each
+  file's name, media type and size (`calendar_method`, `files`): what an approval surface shows. The erase of the
+  draft's outgoing row takes the parts' row (`erased_with`), so no table holds the bytes after three revisions and
+  the erase (`parts::a_drafts_parts_stand_once_through_its_revisions_and_its_erase_takes_them`).
+- **On the wire.** The calendar part is the last alternative of `multipart/alternative` (text, HTML where one is
+  sent, then `text/calendar; method=...; charset=UTF-8`), its bytes as handed in: base64 carries them unchanged and
+  gives the wire its line ends. Files follow the body under `multipart/mixed`, each with `Content-Type: <type>;
+  name="..."` and `Content-Disposition: attachment; filename="..."`. A name that is not plain ASCII, holds a quote or
+  an encoded word's mark stands as RFC 2231's extended parameter (`filename*=UTF-8''...`, percent-encoded) beside a
+  plain ASCII `filename=` (each other character written `_`), never as encoded words in quotes. The pack's reader
+  takes a name from the extended form as it decodes (no encoded words in it, RFC 2047 5), and decodes encoded words in
+  a plain one only, so every name reads back as itself. A draft with
+  no part renders to the bytes recorded from the renderer at df54e13a
+  (`parse::send::tests::a_draft_with_no_part_renders_the_bytes_recorded_before_parts`).
+- **The ceilings: constants in code** (`parse::PartBounds::DEFAULT`), each refusing with its own word before a row
+  is written: 8 attachments (`mail.too_many_attachments`), 1,048,576 bytes a part (`mail.part_too_large`), 2,097,152
+  bytes all parts (`mail.parts_too_large`), 255 bytes a file name (`mail.bad_file_name`: also empty, a control
+  character, a mark, embedding, override or isolate of direction, only dots and spaces, `/` or `\`), 255 bytes a
+  media type (`mail.bad_media_type`: also anything but two RFC 6838 names around one `/`, or `multipart` or `message`), and `mail.bad_calendar_text` (empty, or not UTF-8). NONE is the old engine's number and
+  none is a key: the old send path (`crates/oneiron/src/mail_pack/reply_attachments.rs`) held files in a custody of
+  large bytes and bounded the whole message by its rail (35 MiB for Gmail's raw message, 4,000,000 bytes for Graph),
+  constants there too, never a policy. Here the bytes travel INLINE, in the record and in the one send request, so
+  the ceilings are small on purpose; they rise when the send goes through the core's large-bytes row.
+- **A read of a received message** answers what it answered: a `text/calendar` part with no file name is neither
+  its text nor an attachment. The reader gained `MimeMessage::calendar` (the method and the bytes of the first
+  calendar part), which the tests of the far side use and a calendar pack can use on an invitation that arrives.
+- **Proved at the door.** Two files of exactly the most one part holds (together the most one draft holds) are
+  drafted, sent and arrive whole through the base host, and one byte more or a third file is refused
+  (`parts::files_at_the_ceilings_are_sent_whole_and_one_byte_more_is_refused_at_the_door`); the other rules in
+  `parts::a_part_past_a_ceiling_or_a_rule_is_refused_by_its_word_before_a_row_is_written`. The bytes of a
+  `mail.draft.put` of before read as before (`parts::the_recorded_bytes_of_a_draft_put_still_read_as_the_same_draft`).
+- **NOT done.** NOT DONE: the old rule that every To and Cc recipient is cleared for each file (the old
+  `disclosure_refusal_in`, `crates/oneiron/src/mail_pack/reply_attachments.rs`): no recipient is judged against a
+  file. NOT DONE: a file as an exact version of an artifact through the core's large-bytes row (the old "never inline
+  bytes"): the bytes travel inline, in the parts' row and the one request. No key for a ceiling. No HTML alternative
+  on the send path (as before). An earlier revision's record keeps its words after a later one (as before parts); it
+  holds no part's bytes. IMAP and SMTP stay not carried.

@@ -1,0 +1,33 @@
+[package]
+name = "pack-lens-adoption"
+description = "Which version of a lens is live for each slot; a regenerated version is offered with a true label of what it reads."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+# The gate's tests: the line a regeneration pays from (core-line), the vault's own place (core-vault).
+core-line = { workspace = true }
+core-vault = { workspace = true }
+core-machine = { workspace = true }
+# The money sentence: the cap at a line (core-setting), a call repeated by its id (core-gate).
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-setting = { workspace = true }
+proofs-host = { workspace = true }
+# The real `lens` (landed) in every test vault, and the JSON of its trees.
+pack-lens = { path = "../pack-lens" }
+serde_json = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "gate"
+path = "tests/gate/main.rs"
