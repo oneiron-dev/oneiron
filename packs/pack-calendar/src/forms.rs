@@ -625,9 +625,10 @@ pub struct AccountRow {
     pub paused_by: Option<Name>,
     /// The connector's cursor after the last listing.
     pub cursor: Option<String>,
-    /// The address this calendar's person is invited by, bare.
+    /// A mark of the address this calendar's person is invited by: a fingerprint (purpose `calendar.own_address`)
+    /// of the bare address in lower case. Never the address: no erase reaches this row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub own_address: Option<String>,
+    pub own_address: Option<Id>,
 }
 
 /// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system: the calendar

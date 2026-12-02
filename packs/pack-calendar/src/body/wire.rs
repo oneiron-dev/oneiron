@@ -81,7 +81,8 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
     let id = account_id(call, &new);
     let key = account_key(id);
     let own_address = match &new.own_address {
-        Some(said) => Some(super::event::address_of(said).filter(|address| crate::claim_checks::check_bounded_text(address).is_ok()).ok_or_else(|| refuse(words::BAD_VALUE, "the account's own address is an address: `mailto:` or bare, with an at sign"))?.to_owned()),
+        // The row keeps a mark of the address, never the address: no erase reaches an account's row.
+        Some(said) => Some(super::event::address_mark(super::event::address_of(said).filter(|address| crate::claim_checks::check_bounded_text(address).is_ok()).ok_or_else(|| refuse(words::BAD_VALUE, "the account's own address is an address: `mailto:` or bare, with an at sign"))?)),
         None => None,
     };
     let row = AccountRow { connector: new.connector.clone(), system: new.system.clone(), calendar: new.calendar.clone(), read_only: new.read_only, attached: true, paused: false, paused_by: None, cursor: None, own_address };

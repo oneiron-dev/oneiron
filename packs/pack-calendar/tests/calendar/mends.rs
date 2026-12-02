@@ -263,6 +263,10 @@ fn calendar_read_tells_for_each_attendee_whether_they_are_outside_the_vault_and_
     vault.install(&pack_calendar::declaration());
     vault.install(&filler_declaration);
     let _: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: Some("mailto:team-0001@example.com".to_owned()) });
+    // The account's row is reached by no erase: it keeps a mark of its person's address, never the address.
+    let holding: Vec<String> = vault.tables_holding(b"team-0001@example.com").into_iter().filter(|table| table.starts_with("calendar.")).collect();
+    vault.reopen();
+    assert!(holding.is_empty(), "the address its person is invited by stands in no row of the pack's: {holding:?}");
     let owner_id = vault.owner_person().0.to_hex();
     let said = |who: &str| AttendeeSaid { who: who.to_owned(), role: "REQ-PARTICIPANT".into(), partstat: "NEEDS-ACTION".into() };
     let attendees = vec![said("MAILTO:Team-0001@example.com"), said("mailto:guest-0001@example.com"), said(&owner_id), said("guest-0002@example.com")];

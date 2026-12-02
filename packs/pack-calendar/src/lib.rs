@@ -142,7 +142,9 @@ pub mod purposes {
     pub const CURSOR: Purpose = Purpose::new("calendar.cursor");
     /// The name of an event found in talk that names no UID: the set of the records it was found in.
     pub const EVIDENCE: Purpose = Purpose::new("calendar.evidence");
-    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE];
+    /// The mark an account's row keeps of the address its person is invited by.
+    pub const OWN_ADDRESS: Purpose = Purpose::new("calendar.own_address");
+    pub const ALL: &[Purpose] = &[UID, ACCOUNT, TEXT, REVIEW, CURSOR, EVIDENCE, OWN_ADDRESS];
 }
 
 /// The words a refusal of this pack can end in, and the words of its receipts.

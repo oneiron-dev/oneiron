@@ -493,6 +493,12 @@ pub(crate) fn put(call: &Call, args: EventPut) -> Result<Answer, Refusal> {
     done(&EventPutOutput { event: written.id.0, revision: written.revision, created: written.created }, written.batch)
 }
 
+/// The mark an account's row keeps of the address its person is invited by: a fingerprint of the bare address in
+/// lower case. Two spellings of one address that differ only in case have one mark.
+pub(crate) fn address_mark(address: &str) -> Id {
+    Id::of(crate::purposes::OWN_ADDRESS, &[address.to_ascii_lowercase().as_bytes()])
+}
+
 /// The passports that stand on the event, admitted or waiting, as a read tells them.
 fn passports_seen(event: &EventState) -> Vec<PassportSeen> {
     let stands = event.claims.iter().filter(|claim| claim.stands());
@@ -571,8 +577,8 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     // also when the core tells of no Owners.
     let owners = call.core.owners().unwrap_or_default();
     let accounts = call.view.scan(&kinds::ACCOUNT, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&call.cx.place)).filter_map(|(_, row)| row.read_in_form::<crate::forms::AccountRow>().ok());
-    let own_addresses: Vec<String> = accounts.filter(|account| account.attached).filter_map(|account| account.own_address).collect();
-    let own = |who: &str| owners.iter().any(|owner| owner.to_hex().eq_ignore_ascii_case(who.trim())) || address_of(who).is_some_and(|address| own_addresses.iter().any(|own| own.eq_ignore_ascii_case(address)));
+    let own_addresses: Vec<Id> = accounts.filter(|account| account.attached).filter_map(|account| account.own_address).collect();
+    let own = |who: &str| owners.iter().any(|owner| owner.to_hex().eq_ignore_ascii_case(who.trim())) || address_of(who).is_some_and(|address| own_addresses.contains(&address_mark(address)));
     let attendee_outside = attendees.iter().map(|attendee| !own(&attendee.who)).collect();
     let passports = passports_seen(&event);
     let seen = EventSeen {

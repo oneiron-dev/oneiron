@@ -73,8 +73,11 @@ kind's rule, the stored lineage row that names the event, nothing of the kind fo
 - A COST of the large bytes: an approval puts the admitted row again, so it reads the row's bytes and stages them
   again (bytes are bound only by the act that staged them); an act that read large bytes keeps no answer, so a
   repeat of a settle's call is told done with its answer not at hand.
-- A TWIN of the Wall, found and NOT mended: the account's row holds `own_address`, the address its person is invited
-  by, in a table with no reader rule that no erase reaches. A line for the lead.
+- A TWIN of the Wall, found and mended: the account's row held `own_address`, the address its person is invited by,
+  in a table with no reader rule that no erase reaches. The row keeps a MARK of it now (a fingerprint, purpose
+  `calendar.own_address`, of the bare address in lower case), and `calendar.read` tells an attendee as the vault's
+  own by that mark; the door of the attendees asserts that no row of the pack's holds the address. A mark is not
+  the address, and whoever knows an address can still test it against the mark: a line for the lead.
 
 NOT DONE in this run, each with its reason:
 - The invitation (`calendar.invite.send`; sentences 6 and 9). Mail's draft parts have landed. What stands before it:
@@ -251,11 +254,11 @@ Rules NOT carried, each with its reason:
 - Of an erased event: nothing. Its row, its claims (its passports among them), the edits of its document, its kept
   calendar text with its large bytes, its lineage and its index entries go in the erase's commit (sentence 8 reads
   the commit's receipt, then every stored row and the large bytes).
-- `calendar.account`: one row for each account, attached or detached, with its connector's name, its system's
-  name, the calendar's opaque id at the service and, when it was given, the address its person is invited by. No
-  erase reaches it; it holds no word of an event and no link or login (an attach refuses them). A detach keeps the
-  row as "detached" (a delete would come back from another machine as attached): the names in it stay until the
-  core lets a delete travel.
+- `calendar.account`: one row for each account, attached, paused or detached, with its connector's name, its
+  system's name, the calendar's opaque id at the service and, when an address was given, a MARK of the address its
+  person is invited by (a fingerprint, never the address). No erase reaches it; it holds no word of an event, no
+  address and no link or login (an attach refuses them). A detach keeps the row as "detached" (a delete would come
+  back from another machine as attached): the names in it stay until the core lets a delete travel.
 - The key of a kept text ends in a fingerprint of the system's name, not the name: a key outlives its row in the
   mark of an erase. The admitted revision's row names the ids of the claims that stand of its source (ids alone).
 - A cadence set at an account's row is a value of the core's on the machine where it was set; it holds two numbers.
