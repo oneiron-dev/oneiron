@@ -95,6 +95,8 @@ fn intent_link_key(intent: Id, slot: &Slot) -> RowKey {
 }
 
 /// The intent of a slot AT the call's place: one origin for each slot and place, so one entity (the first by its key).
+/// BOUND: one scan of every link in the vault, once per regeneration. The link's key starts with the intent's id, and
+/// that id is the core's rule of kind and origin, which `core-pack-api` does not give; a save reads its link by key.
 fn intent_of(view: &dyn View, place: &Place, slot: &Slot) -> Option<Id> {
     let links = view.scan(&kinds::INTENT_LINK, b"").into_iter().filter(|(_, row)| &row.place == place);
     links.filter_map(|(_, row)| row.read_in_form::<IntentLink>().ok()).find(|link| &link.slot == slot).map(|link| link.intent)
@@ -248,15 +250,22 @@ impl LensAdoptionBody {
             // CHOICE[adopt-key] (ADOPT-TWO-WAYS, the lead's ruling): with the key on, the proposer's own version passes
             // when it is LAYOUT-ONLY against the version live NOW, compared again here: no flag stored at the proposal
             // is trusted (the guide's mistake 9). A slot with no live version has nothing to be layout-only against.
-            let live_now = match state.live.filter(|_| own).map(|(version, ..)| checked_version(core, version)).transpose() {
+            // The key is read first: with it off the act can only be refused, so the live version is not exported
+            // and checked again (no inner call spent, and no held export waited on for a refusal).
+            let adopt = self.setting(cx, &keys::ADOPT_LAYOUT_ONLY) == Value::Bool(true);
+            let live_now = match state.live.filter(|_| own && adopt).map(|(version, ..)| checked_version(core, version)).transpose() {
                 Ok(found) => found,
                 Err(end) => return settle(end),
             };
             let layout_only = live_now.is_some_and(|(live, live_checked, _)| {
                 matches!(decide(Some((&live.actions, &live_checked)), (&file.actions, &checked)), Ok(Comparison::LayoutOnly | Comparison::Same))
             });
-            if !(own && layout_only && self.setting(cx, &keys::ADOPT_LAYOUT_ONLY) == Value::Bool(true)) {
-                let also = if own && layout_only { format!(", or this layout-only version with {} on", keys::ADOPT_LAYOUT_ONLY) } else { String::new() };
+            if !(own && layout_only) {
+                let also = if own && !adopt && state.live.is_some() {
+                    format!(", or with {} on when this version is layout-only against the live one", keys::ADOPT_LAYOUT_ONLY)
+                } else {
+                    String::new()
+                };
                 return Err(Refusal::new(words::OWN_PROPOSAL, format!("the proposer of a version (or anyone, of a version whose proposer is not known) selects it only with {} on{also}", keys::SELECT_OWN_PROPOSAL)));
             }
         }
@@ -319,8 +328,8 @@ impl LensAdoptionBody {
         let origin = [b"lensadopt.intent/".as_slice(), slot_id(&a.slot).as_bytes(), &encode(&cx.place)].concat();
         let new = NewEntity { origin, place: cx.place, label: a.slot.view.clone(), fields: Default::default(), level: level::PRIVATE, document: Some(a.text), source, written_from: Vec::new() };
         let (EntityId(entity), batch) = core.memory().put_entity(view, kind, &writer, new)?;
-        // A save of the entity the slot already names writes no link again.
-        if intent_of(view, &cx.place, &a.slot) == Some(entity) {
+        // A save of the entity the slot already names writes no link again: its link is read by its exact key.
+        if view.get(&intent_link_key(entity, &a.slot)).is_some() {
             return done(&IntentSaved { intent: entity }, batch);
         }
         let link = IntentLink { slot: a.slot.clone(), intent: entity };
