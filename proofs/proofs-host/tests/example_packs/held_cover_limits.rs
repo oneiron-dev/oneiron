@@ -99,6 +99,20 @@ fn a_draft_edited_and_edited_back_between_the_ask_and_the_yes_asks_again() {
     assert_eq!(served(&mut vault), 0, "nothing served under the first yes");
 }
 
+/// The reading's LOW 26, the walk "delete and put again at the same key": between the ask and the yes another act
+/// deletes the draft and writes it again with the same words (a new row at the same key); the send's fill bound to
+/// it asks again, and nothing is served under the first yes.
+#[test]
+fn a_draft_deleted_and_put_again_at_the_same_key_between_the_ask_and_the_yes_asks_again() {
+    let (mut vault, bea) = vault();
+    draft_and_send(&mut vault, &bea, "a gannet");
+    let _: Reply = vault.done_by(Some(bea.key), hub::DROP_DRAFT, &ask(hub::SERVE, "a gannet"), home());
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, "a gannet"), home());
+    vault.confirm_the_one_open_ask();
+    assert_eq!(vault.open_asks().len(), 1, "the fill asks again");
+    assert_eq!(served(&mut vault), 0, "nothing served under the first yes");
+}
+
 /// The door of the reading's HIGH: the draft is EDITED between the ask and the yes. The send's body then binds its
 /// fill to the new revision; the earlier yes does not carry the changed send out: a second ask, nothing served.
 #[test]
