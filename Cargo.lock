@@ -2297,6 +2297,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-commitments"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-compliance"
 version = "0.0.1"
 dependencies = [
