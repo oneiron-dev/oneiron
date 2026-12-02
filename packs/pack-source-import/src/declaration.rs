@@ -1,14 +1,15 @@
 //! The declaration of the import pack: data only; the core installs, pins and judges by it.
 
 use crate::forms::names as form;
-use crate::{EFFECT_IMPORT_ROWS, PACK, keys, kinds, port, receipts, verbs, words};
+use crate::{EFFECT_IMPORT_ROWS, JOB_RESCAN, PACK, keys, kinds, port, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -25,6 +26,9 @@ pub const PARSE_BOUNDS_DEFAULT: [(&str, i64); 4] =
 /// The default of `import.archive.entries_ask`, the old archive check's cap on declared entries.
 pub const ARCHIVE_ENTRIES_DEFAULT: i64 = 262_144;
 
+/// The default cadence of the rescan job: the old folder worker's 300 seconds.
+pub const RESCAN_EVERY_MS: u64 = 300_000;
+
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -33,6 +37,11 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_IMPORT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    // One rescan of every standing source another pack fills, once in the vault: on the home machine, and a run
+    // whose lease ran out may be taken again (a run of the same items again writes nothing twice).
+    d.jobs = vec![JobDecl::new(JOB_RESCAN, When::Setting(keys::RESCAN_EVERY)).on_the_home_machine().may_be_taken_again().under_power(JOB_RESCAN)];
+    // The Grant it asks for itself: the job, and the core's read, without which the job is shown no source.
+    d.grant_asked = GrantAsked { powers: [JOB_RESCAN, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.ports_offered = vec![PortDecl::new(port::SOURCE, form::READ_ASKED, form::ITEM_READ)
         .with(PortOperation::new(port::DESCRIBE, Reach::Inside, form::DESCRIBE_ASKED, form::DESCRIBED))
         .with(PortOperation::new(port::LIST, Reach::Inside, form::LIST_ASKED, form::LISTED))
@@ -74,6 +83,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The way back of an archive is Memory's restore, which an undo cannot name; a later run lands the items again
         // as new versions, which is no exact undo: said Unstated.
         write(verbs::BATCH_UNDO, form::BATCH_NAMED, form::UNDONE, Undo::Unstated),
+        // The job's verb. Called by hand it rescans the sources of the call's place alone. Each rescan is a run,
+        // whose way back is the undo of its batch: the job itself names none.
+        write(JOB_RESCAN, form::RESCAN_ASKED, form::RESCANNED, Undo::Unstated).calling(port::SOURCE, port::LIST).calling(port::SOURCE, port::READ),
         VerbDecl::read(verbs::PLAN, form::RUN, form::PLANNED).calling(port::SOURCE, port::LIST),
         VerbDecl::read(verbs::READ, form::READ, form::READ_ANSWER),
         VerbDecl::read(verbs::ARCHIVE_CHECK, form::UPLOAD_NAMED, form::ARCHIVE_CHECKED),
@@ -82,7 +94,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let bounds = Value::Map(PARSE_BOUNDS_DEFAULT.iter().map(|(name, n)| (name.to_string(), Value::Int(*n))).collect::<BTreeMap<_, _>>());
+    let every = Trigger::Every { period_ms: RESCAN_EVERY_MS, first: None }.to_value();
     vec![
+        KeyDecl::new(keys::RESCAN_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![JOB_RESCAN], waits_cleared: Vec::new() }),
         KeyDecl::new(keys::PARSE_BOUNDS, bounds.clone(), bounds, CompareRule::NotComparable),
         KeyDecl::new(keys::ARCHIVE_ENTRIES_ASK, Value::Int(ARCHIVE_ENTRIES_DEFAULT), Value::Int(ARCHIVE_ENTRIES_DEFAULT), CompareRule::NotComparable),
     ]

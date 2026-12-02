@@ -14,7 +14,7 @@ use core_pack_api::rows::store::{BlobHash, ByteRange, Batch, Row, RowKey};
 
 /// A document's Entity as this act's view gives it, inside the call's place; one out of reach is not there.
 fn document(act: &Act, id: Id) -> Result<(Row, EntityBody), Refusal> {
-    let found = act.view.get(&document_key(id)).filter(|row| row.kind == kinds::DOCUMENT && row.place.is_inside(&act.cx.place));
+    let found = act.view.get(&document_key(id)).filter(|row| row.kind == kinds::DOCUMENT && row.place.is_inside(&act.place));
     match found.and_then(|row| Some((row.read::<EntityBody>()?, row))) {
         Some((body, row)) => Ok((row, body)),
         None => refuse(words::NO_SUCH_DOCUMENT, "no document with that id at this place"),

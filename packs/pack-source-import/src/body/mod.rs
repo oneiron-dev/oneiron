@@ -13,7 +13,7 @@ use crate::{keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::de::DeserializeOwned;
@@ -109,6 +109,9 @@ pub(crate) struct Act<'a> {
     pub cx: &'a ActContext,
     pub view: &'a dyn View,
     pub core: &'a dyn CoreCalls,
+    /// Where this act reads and writes the pack's rows: the call's place; for the pack's own job, which is judged
+    /// for the whole vault, the place of the source it rescans (a row its view gave it in this act).
+    pub place: Place,
 }
 
 impl Act<'_> {
@@ -127,14 +130,14 @@ impl Act<'_> {
 
     /// A row of one of the pack's own tables, in its stored form by name, at the act's place.
     pub fn row<T: Serialize>(&self, key: RowKey, kind: Name, value: &T) -> Result<Draft, Refusal> {
-        Draft::in_form(key, kind.clone(), self.cx.place, value).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("a row of {kind} does not encode")))
+        Draft::in_form(key, kind.clone(), self.place, value).or_else(|_| refuse(words::INPUT_UNREADABLE, format!("a row of {kind} does not encode")))
     }
 
-    /// A row of the pack's own by its key, as this act's view gives it and inside the call's place: a row out of
+    /// A row of the pack's own by its key, as this act's view gives it and inside the act's place: a row out of
     /// reach is one that is not there.
     pub fn own<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<T> {
         let row = self.view.get(key)?;
-        if !row.place.is_inside(&self.cx.place) {
+        if !row.place.is_inside(&self.place) {
             return None;
         }
         row.read_in_form().ok()
@@ -143,7 +146,7 @@ impl Act<'_> {
     /// Every row of one of the pack's own tables under a prefix, inside the call's place, with the rest of its key.
     pub fn own_under<T: Serialize + DeserializeOwned>(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, T)> {
         let rows = self.view.scan(table, prefix).into_iter();
-        rows.filter(|(_, row)| row.place.is_inside(&self.cx.place)).filter_map(|(key, row)| Some((key[prefix.len()..].to_vec(), row.read_in_form().ok()?))).collect()
+        rows.filter(|(_, row)| row.place.is_inside(&self.place)).filter_map(|(key, row)| Some((key[prefix.len()..].to_vec(), row.read_in_form().ok()?))).collect()
     }
 
     /// The items of one source, by their id.
@@ -255,7 +258,7 @@ impl CompiledBody for ImportBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let act = Act { decl: &self.declaration, cx, view, core };
+        let act = Act { decl: &self.declaration, cx, view, core, place: cx.place };
         if name == &verbs::UPLOAD_PUT {
             act.upload_put(self.args_of(name, cx, input)?)
         } else if name == &verbs::UPLOAD_DISCARD {
@@ -266,6 +269,8 @@ impl CompiledBody for ImportBody {
             act.source_detach(self.args_of(name, cx, input)?)
         } else if name == &verbs::RUN {
             run::run(&act, self.args_of(name, cx, input)?)
+        } else if name == &crate::JOB_RESCAN {
+            run::rescan(&act)
         } else if name == &verbs::PLAN {
             run::plan(&act, self.args_of(name, cx, input)?)
         } else if name == &verbs::BATCH_UNDO {

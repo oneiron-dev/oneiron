@@ -21,7 +21,7 @@ pub mod forms;
 mod tests;
 
 pub use body::ImportBody;
-pub use declaration::{VERSION, declaration};
+pub use declaration::{RESCAN_EVERY_MS, VERSION, declaration};
 
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
@@ -67,9 +67,15 @@ pub mod keys {
     /// The bounds of the parsers (a map: `note_bytes`, `record_bytes`, `hook_log_bytes`, `title_bytes`); an item past
     /// one is left out with its reason.
     pub const PARSE_BOUNDS: Name = Name::new("import.parse.bounds");
+    /// The cadence of the rescan job.
+    pub const RESCAN_EVERY: Name = Name::new("import.rescan.every");
     /// The most entries an archive may declare before the import refuses and names this key.
     pub const ARCHIVE_ENTRIES_ASK: Name = Name::new("import.archive.entries_ask");
 }
+
+/// The job that rescans every standing source another pack fills: new lands, changed supersedes, gone retracts.
+/// Also the name of its verb: called by hand it rescans the sources of the call's place alone.
+pub const JOB_RESCAN: Name = Name::new("import.rescan");
 
 /// The port a source's adapter fills when it is another pack: `describe`, `list`, `read`.
 pub mod port {

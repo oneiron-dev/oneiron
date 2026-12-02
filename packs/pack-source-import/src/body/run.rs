@@ -5,7 +5,7 @@
 
 use super::adapters::{self, Bounds, Gathered, Given};
 use super::{Act, BatchRow, Earlier, ItemRow, SourceRow, document_key, encode, hex, item_id, item_key, refuse};
-use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Run, SourceState, Undone};
+use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -41,7 +41,10 @@ enum FromFiller {
 /// One call of the filler's entry. A filler that is not installed, is switched off or does not fill the port is
 /// `import.no_adapter`; its own refusal stands as it is.
 pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_api::base::register::Name, operation: core_pack_api::base::register::Name, request: Vec<u8>) -> Result<Result<T, HeldAct>, Refusal> {
-    match act.core.call_port(&PortCall::new(port::SOURCE, operation).filled_by(pack.clone()), &request, None) {
+    // The pack's own job names the place of the source it rescans; a person's act is at its place already.
+    let call = PortCall::new(port::SOURCE, operation).filled_by(pack.clone());
+    let call = if act.place == act.cx.place { call } else { call.at(act.place) };
+    match act.core.call_port(&call, &request, None) {
         PortAnswer::Held(held) => Ok(Err(held)),
         PortAnswer::Refused(refusal) if ["gate.not_a_filler", "pack.route_halted"].contains(&refusal.word.as_str()) => refuse(words::NO_ADAPTER, format!("the pack {pack} does not fill the port {} here", port::SOURCE)),
         other => {
@@ -110,7 +113,7 @@ fn put_document(act: &Act, item: Id, batch: Id, given: &Given) -> Result<(Id, Ba
     let form = if given.of_turns { FORM_TURNS } else { FORM_DOCUMENT };
     let new = NewEntity {
         origin: [b"import/".as_slice(), &item.to_stored(), &batch.to_stored()].concat(),
-        place: act.cx.place,
+        place: act.place,
         label: given.title.clone(),
         fields: [(FIELD_FORM.to_owned(), form.to_owned()), (FIELD_ORIGINAL.to_owned(), hex(&original.0)), (FIELD_ORIGINAL_LEN.to_owned(), given.original.len().to_string())].into(),
         level: level::PRIVATE,
@@ -194,14 +197,27 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
 
 /// `import.run`.
 pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
+    Ok(match run_at(act, args)? {
+        Ok((ran, batch)) => {
+            let word = if ran.counts.landed + ran.counts.superseded + ran.counts.retracted > 0 { receipts::LANDED } else { receipts::KNOWN };
+            Answer { output: encode(&ran), batch, ..Answer::default() }.ending_in(word)
+        }
+        Err(held) => Answer::waiting_on(held),
+    })
+}
+
+/// One run of one source at the act's place: what it answers and the batch that lands it, or the held act of a
+/// filler it waits on.
+fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal> {
     let cx = act.cx;
     let source = attached(act, args.source)?;
-    let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored()]);
+    // One batch for each act and source: the job's one act runs many sources.
+    let batch_id = Id::of(purposes::BATCH, &[&cx.act.to_stored(), &args.source.to_stored()]);
     let ledger = act.ledger(args.source);
     let mut batch = Batch::new();
     let (gathered, unchanged, upload) = match sourced(act, &source, &args, &ledger, true)? {
         Ok(sourced) => sourced,
-        Err(held) => return Ok(Answer::waiting_on(held)),
+        Err(held) => return Ok(Err(held)),
     };
     // The run takes the upload: its bytes stay only as the originals of the documents.
     if let Some(upload) = upload {
@@ -293,9 +309,35 @@ pub(crate) fn run(act: &Act, args: Run) -> Result<Answer, Refusal> {
     counts.seen = seen.len() as u32;
     let stated = BatchRow { source: args.source, by: cx.actor.id, at: cx.at, counts, complete: gathered.complete, state: BatchState::Landed };
     batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
-    let word = if counts.landed + counts.superseded + counts.retracted > 0 { receipts::LANDED } else { receipts::KNOWN };
-    let ran = Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete };
-    Ok(Answer { output: encode(&ran), batch, ..Answer::default() }.ending_in(word))
+    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete }, batch)))
+}
+
+/// The job `import.rescan`: one run of every standing source another pack fills, at the source's place, all in the
+/// job's one act. A source whose run is refused or waits on a held act of its filler is counted and writes nothing;
+/// the others land. A source a shipped adapter reads is passed over: its material is handed in.
+/// Called by hand (a person, a machine, another pack) it is no act of the pack's own: it reaches the sources that
+/// stand at the call's place alone.
+pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
+    let own = act.cx.is_own_act_of(&crate::PACK);
+    let mut out = Rescanned::default();
+    let mut batch = Batch::new();
+    for (key, row) in act.view.scan(&kinds::SOURCE, b"") {
+        let (Some(source), Ok(read)) = (Id::from_stored(&key), row.read_in_form::<SourceRow>()) else { continue };
+        if !read.standing || read.state != SourceState::Attached || !matches!(read.adapter, Adapter::Filler(_)) || (!own && row.place != act.cx.place) {
+            continue;
+        }
+        out.sources += 1;
+        let at = Act { decl: act.decl, cx: act.cx, view: act.view, core: act.core, place: row.place };
+        match run_at(&at, Run { source, upload: None, file_stem: None }) {
+            Ok(Ok((_, landed))) => {
+                batch = batch.and(landed);
+                out.ran += 1;
+            }
+            Ok(Err(_)) => out.waiting += 1,
+            Err(_) => out.refused += 1,
+        }
+    }
+    super::done(&out, batch)
 }
 
 /// `import.batch.undo`: what the batch landed is archived, what it superseded or retracted comes back from the

@@ -3,7 +3,7 @@
 use crate::fixtures::{attach, document, documents_of, elsewhere, folder, home, installed, read, run, stored_documents, turns, upload, zip_of};
 use core_pack_api::rows::store::RowKey;
 use pack_source_import::forms::{Adapter, ArchiveChecked, Attach, BatchNamed, BatchState, Counts, Format, ItemState, LeftOutWhy, Planned, Ran, Read, ReadAnswer, Run, Turn, Undone, UploadNamed};
-use pack_source_import::{declaration, keys, kinds, receipts, verbs, words};
+use pack_source_import::{JOB_RESCAN, declaration, keys, kinds, receipts, verbs, words};
 use proofs_host::{decode, done, refused};
 
 const THREE_FILES: [(&str, &[u8]); 3] = [("notes/heron.md", b"---\ntitle: The heron\n---\nA heron stands in the reeds.\n"), ("notes/otter.txt", b"An otter crosses the weir.\n"), ("plover.markdown", b"# The plover\n\nA plover runs on the shingle.\n")];
@@ -220,12 +220,17 @@ fn a_task_and_a_send_found_in_an_imported_history_are_rows_and_nothing_else_no_j
     let held = vault.tables_holding(b"The money is on its way");
     vault.reopen();
     assert!(held.is_empty(), "a tool call's arguments are landed nowhere: {held:?}");
-    // Nothing is armed and nothing leaves: no tick lands an act, and the declaration names no job, no work of its
-    // own, no request and no operation that leaves the vault.
-    let after = vault.ticks(4);
-    assert!(after.iter().all(|receipt| !receipt.verb.as_str().starts_with("import.") && !receipt.verb.as_str().starts_with("mail.")), "no act follows an import: {after:?}");
+    // Nothing is armed and nothing leaves. The pack's one job is the rescan of standing sources, which finds none
+    // here and starts no run; no other act of the pack and no send follows the import. The declaration arms no
+    // job for a row, owes no work, hears nothing, shapes no request and offers no operation that leaves the vault.
+    let after = vault.tick_after(pack_source_import::RESCAN_EVERY_MS + 1).receipts;
+    let followed: Vec<&str> = after.iter().map(|receipt| receipt.verb.as_str()).filter(|verb| (verb.starts_with("import.") && *verb != JOB_RESCAN.as_str()) || verb.starts_with("mail.")).collect();
+    assert!(followed.is_empty(), "no act follows an import: {followed:?}");
+    assert!(after.iter().any(|receipt| receipt.verb == JOB_RESCAN), "the rescan fired in that tick, and started nothing");
+    let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: None }) else { panic!("batches") };
+    assert_eq!(batches.len(), 1, "the one batch is the import's own");
     let d = declaration();
-    assert!(d.jobs.is_empty() && d.work.is_empty() && d.requests.shapes.is_empty() && d.hears.is_empty());
+    assert!(d.jobs.iter().all(|job| job.name == JOB_RESCAN && job.when != core_pack_api::decls::schedule::When::PerArming) && d.work.is_empty() && d.requests.shapes.is_empty() && d.hears.is_empty());
     assert!(d.ports_offered.iter().flat_map(|port| &port.operations).all(|operation| !operation.leaves_vault()));
     let of_the_pack: Vec<String> = vault.stored_rows().into_iter().map(|(key, _)| key.table.as_str().to_owned()).filter(|table| table.starts_with("import.")).collect();
     vault.reopen();

@@ -156,3 +156,46 @@ fn a_source_another_pack_fills_is_described_listed_and_read_through_the_port_and
     let refusal = refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Filler(Name::new("no-such-pack")), standing: false }, home()));
     assert_eq!(refusal.word, words::NO_ADAPTER);
 }
+
+/// The job: a standing source another pack fills is followed with no call by hand. New lands, changed supersedes,
+/// gone retracts; a detached source is passed over; nothing lands twice between two firings.
+#[test]
+fn the_rescan_job_follows_a_standing_source_another_pack_fills_with_no_call_by_hand_and_passes_over_a_detached_one() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for March."));
+    put(&mut vault, "minutes.txt", Some("Minutes of the dunlin committee."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let batches = |vault: &mut proofs_host::Vault| -> Vec<Counts> {
+        let ReadAnswer::Batches(mut batches) = read(vault, Read::Batches { source: Some(source) }) else { panic!("batches") };
+        batches.sort_by_key(|batch| batch.at);
+        batches.into_iter().map(|batch| batch.counts).collect()
+    };
+    let period = pack_source_import::RESCAN_EVERY_MS + 1;
+    // One firing leaves three receipts of the job's name; the act is the pack's own.
+    let fired = |vault: &mut proofs_host::Vault| -> usize {
+        let receipts = vault.tick_after(period).receipts;
+        receipts.iter().filter(|receipt| receipt.verb == pack_source_import::JOB_RESCAN && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack).count()
+    };
+    assert_eq!(fired(&mut vault), 1, "the job fires at its cadence");
+    assert!(vault.open_asks().is_empty(), "the job asks nobody");
+    assert_eq!(batches(&mut vault), [Counts { seen: 2, landed: 2, ..Counts::default() }], "the job's run landed both files");
+    assert_eq!(reads(&mut vault), 2, "the filler's entry, a write of its own, ran inside the job's act with no ask");
+    assert_eq!(crate::fixtures::stored_documents(&mut vault), ["ledger.txt", "minutes.txt"]);
+
+    put(&mut vault, "ledger.txt", Some("The curlew ledger for April."));
+    put(&mut vault, "minutes.txt", None);
+    assert_eq!(fired(&mut vault), 1);
+    assert_eq!(batches(&mut vault).last(), Some(&Counts { seen: 1, superseded: 1, retracted: 1, ..Counts::default() }));
+    // A firing with nothing changed lands nothing.
+    assert_eq!(fired(&mut vault), 1);
+    assert_eq!(batches(&mut vault).last(), Some(&Counts { seen: 1, known: 1, ..Counts::default() }));
+    assert_eq!(reads(&mut vault), 3, "three reads in all: two at first, the changed ledger once");
+    assert_eq!(crate::fixtures::stored_documents(&mut vault).len(), 3, "two first versions and the April ledger: nothing twice");
+
+    // Detached: the job passes over it.
+    let _: pack_source_import::forms::SourceStated = vault.owner(verbs::SOURCE_DETACH, &pack_source_import::forms::SourceNamed { source }, home());
+    let before = batches(&mut vault).len();
+    assert_eq!(fired(&mut vault), 1);
+    assert_eq!(batches(&mut vault).len(), before, "a detached source is not run");
+}

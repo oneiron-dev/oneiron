@@ -18,6 +18,8 @@ pub mod names {
     pub const RUN: Name = Name::new("import.form.run");
     pub const RAN: Name = Name::new("import.form.ran");
     pub const PLANNED: Name = Name::new("import.form.planned");
+    pub const RESCAN_ASKED: Name = Name::new("import.form.rescan_asked");
+    pub const RESCANNED: Name = Name::new("import.form.rescanned");
     pub const BATCH_NAMED: Name = Name::new("import.form.batch_named");
     pub const UNDONE: Name = Name::new("import.form.undone");
     pub const READ: Name = Name::new("import.form.read");
@@ -187,6 +189,17 @@ pub struct Planned {
     pub counts: Counts,
     pub left_out: Vec<LeftOut>,
     pub complete: bool,
+}
+
+/// What one firing of the job `import.rescan` answers: the standing sources another pack fills that it found, and
+/// how the run of each ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rescanned {
+    pub sources: u32,
+    pub ran: u32,
+    /// Runs that wait on a held act of the filler.
+    pub waiting: u32,
+    pub refused: u32,
 }
 
 /// `import.batch.undo`: the batch.
