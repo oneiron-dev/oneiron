@@ -1,13 +1,13 @@
 # pack-skills: notes after the first build
 
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, three runs, each the median of 3 checks, on the builders'
-machine shared with other builders, its load between 23 and 28): check after a one-line edit 0.42 s (0.39 to 0.44);
-tests, build and run, 2.98 s (2.92 to 3.03; under a heavier load an earlier three gave 3.65 to 5.61; the 18 tests
-through the base host run in 1.2 to 1.8 s); lines of Rust 5,155 (code 3,393, tests 1,762, by
+machine shared with other builders, its load between 35 and 50, after the merge of the landed base): check after a
+one-line edit 0.63 s (0.61 to 0.63; before the merge, under a load of 25, 0.42 s); tests, build and run, 3.84 s (3.69
+to 3.94; the 20 tests through the base host run in 1.8 to 2.4 s); lines of Rust 5,435 (code 3,571, tests 1,864, by
 `tools/check_budget.py`). The estimate of the brief was 8,500 lines for the whole pack; what is built stands for
-about 5,960 old lines (table below). 79 tests: 61 in `src/` (named cases and properties of the pure rules, 18 of the
-skill file's reader, the declaration, the life, the hook and the settle rule on a bench) and 18 through the Gate in
-ONE binary (`tests/real_vault/`).
+about 6,120 old lines (table below). 82 tests: 62 in `src/` (named cases and properties of the pure rules, 18 of the
+skill file's reader, the declaration, the life, the board section's window, the hook and the settle rule on a
+bench) and 20 through the Gate in ONE binary (`tests/real_vault/`).
 
 ## The gate (the brief, section 6)
 | # | sentence | state | test, or the need |
@@ -29,7 +29,10 @@ with the body switched off: sentence 6's test, by a scan of every stored row for
 a file's path and the content hash, after asserting where they sat; and the same for a version an agent saved
 through a held act (an_erase_of_a_version_an_agent_saved_through_a_held_act_leaves_no_word_of_it).
 
-Other doors proved through the base host: every move of the life in one walk, one version in use at most after each
+Other doors proved through the base host: THE BOARD'S SECTION OF FOUND SKILLS AGAINST THE REAL BOARD
+(the_real_board_builds_a_frame_whose_skills_section_shows_the_skill_in_use_that_the_turns_message_finds, with the
+board's forms compared byte for byte: the_forms_of_the_boards_port_spelt_in_this_pack_are_the_boards_own_byte_for_byte);
+every move of the life in one walk, one version in use at most after each
 (after_every_move_of_a_walk_through_the_life_the_name_has_one_version_in_use_at_most); design choice 9 on two machines
 (below); the fork law (a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands);
 the declared undos (archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evidence); the risky key of
@@ -71,7 +74,8 @@ the version's erase and not with the run's.
 | the declaration, the names, the forms, the life (`declaration.rs`, `lib.rs`, `forms.rs`, `life.rs`) | 695 | the REWRITE row: `skill/tables.rs` 81, `skill/mod.rs` 99, `skill_convert/tables.rs` 8, `skill_convert/mod.rs` 90, `oneiron-store/src/write_envelope/skill_record/` 1,577, `oneiron-verb-wire/src/skill/` 150, `oneiron-records/src/skill/` 112: 2,117 |
 | save, fork, the state after the fit, the life moves, the settle of two versions in use, the load, the hook (`body/mod.rs`, `body/write.rs`) | 700 | `skill/doors.rs` 622, `skill_hub/install_transition.rs` 269, and of the load `skill/loaded_revision.rs` 136 and the exact-load door of `skill/pack_load.rs` (about 150 of 729): about 1,180 |
 | get, list, find with the site filter and the port, loads, call (`body/read.rs`) | 191 | the read doors of `skill_hub/site.rs` (about 250 of 385) and of `skill/call.rs` (about 250 of 487, the resolve; the run is the runner's): about 500 |
-| total | 3,401 (the files' lines; the budget tool counts 3,390 as code) | about 5,960 |
+| the board's section of found skills: the port's forms spelt again, the window, the entry (`board_section.rs` 114 of code, and 38 lines of `body/read.rs`) | 152 | `context_board/capabilities.rs` 161 |
+| total | about 3,580 (the files' lines; the budget tool counts 3,571 as code) | about 6,120 |
 
 ## Rules of the old files, and where they stand
 - `skill/doors.rs`. Kept: a fork is a new version that names its parent, takes a name of its own (refused
@@ -110,6 +114,17 @@ the version's erase and not with the run's.
   read and dropped: no verb shows them. (3) The bounds the old reader lacked (a need of 1 to 512 bytes, an empty
   string refused, the counts) stand as ceilings in code, each named in its refusal.
 
+## Found by a test and mended: what the search indexes
+The core's search indexes an Entity's fields by their words. The one field of a version held the pack's bookkeeping as
+JSON, and with it English words (a role's name, the fit's analysis: "the caller does not hold"): a task's message
+with a common word found EVERY skill, in `skills.find` and on the board. The field is now that JSON in hex, one token
+no task's words meet; a skill is found by its name and its text alone (asserted in sentence 5's test and by the real
+board's frame).
+
+## The Grant the pack asks for itself
+`skills.board_section` (the entry's own power) and the core's read power: the board's rules for a filler ask a filler
+to hold `memory.read` itself, since the entry reads under the filler's own Grant. No job, no hearing entry yet.
+
 ## Choices, each marked in the code
 - `CHOICE[skills-2]`: a person's direct save or fork is in use after the fit step.
 - `CHOICE[skills-risky-keys]`: four keys are risky. Declared and read: `skills.fit.kind`,
@@ -136,9 +151,12 @@ the version's erase and not with the run's.
   rule (a version whose source is gone does not load and is marked stale only on that proof, never on a caller's word).
 - `skills.admit_on_verdict` and the heard delete of a message: one hearing entry will do both (the guide allows one);
   no kind of `experiment-loop` or `talk` is published, so nothing is declared. `skills.admit.on_verdict` is not declared.
-- The entries that fill `experiment.target`, `hubs.taker` and `board.section`: no form published (the page of
-  `context-board` holds only its change note). Built for them: the fork, the two texts of two versions
-  (`skills.get`), the target rule, the birth through the fit step.
+- The entries that fill `experiment.target` and `hubs.taker`: no form published. Built for them: the fork, the two
+  texts of two versions (`skills.get`), the target rule, the birth through the fit step.
+- Of the board's section (`context_board/capabilities.rs`): "a loaded body stays for the session" is NOT kept. The
+  request of `board.section.fill` names no run, so the entry cannot tell which loads are the session's; it answers
+  the skills the turn's message finds, on the query part, and no row on the state part. A filter of the reader's
+  layout by a class or a group shows no row here: a body is not told a writer's class or a group's members.
 - Residents (an agent's own skills and lessons beside the shared ones) and the keys `skills.load.bodies_first`,
   `skills.call.cases_kept`, `skills.from_talk.*`: no code reads them yet, so they are not declared.
 - The hook's ask through the base host: an agent's write is held by Check-in for a person, and the hook's ask is the
@@ -159,5 +177,5 @@ In full, with every form in field order, in the lead's shared page of this pack'
 named by the Setting `skills.rank.filler`; the read verbs `skills.get`, `skills.list`, `skills.find`, `skills.loads`,
 `skills.call`; the writes `skills.load`, `skills.save`, `skills.fork`, `skills.admit`, `skills.reject`,
 `skills.revert`, `skills.archive`, `skills.restore`, `skills.mark_stale`; the kinds others hear, `skills.state` and
-`skills.load_row`. An outside crate: `url` at 2.5.9, brought by the first run for a site's origins (already in the
+`skills.load_row`; and the entry `skills.board_section`, which only the core calls, through the board's port. An outside crate: `url` at 2.5.9, brought by the first run for a site's origins (already in the
 workspace's lock; no new build).
