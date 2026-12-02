@@ -13,7 +13,7 @@ no money guard of its own and offers no port that other packs fill.
   added 164 and took 48 lines under `src/` (116 net: the in-flight asks, the board's pieces, the epoch's check, the
   pins, the binds) and 248 and 16 under `tests/` (232 net).
 - `cargo check -p pack-context-folding` after a one-line edit of `src/lib.rs`: 0.72 s (runs 0.97, 0.72, 0.69).
-- `cargo test -p pack-context-folding`: 8.9 s with the build; 75 unit tests and 33 through the base host, which ran
+- `cargo test -p pack-context-folding`: 8.9 s with the build; 75 unit tests and 34 through the base host, which ran
   in 4.4 to 7.1 s on a loaded machine (load about 30); `tools/test_change.py`: 108 passed in 4.7 s.
 
 ## The three numbers of the first build (three runs of `tools/crate_seconds.sh`, the median given)
@@ -59,6 +59,8 @@ Beside the gate:
   `one_run_folds_twice_one_fold_after_the_other_the_second_epoch_past_the_first`,
   `a_run_whose_fold_ended_kept_raw_folds_again_at_its_next_ask`,
   `an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note`,
+  `after_an_erase_took_its_epoch_a_run_folds_its_span_again_at_the_next_ask` (the epoch's key names its fold's ask:
+  a span folded again is never put at a key an erase shut),
   `a_second_ask_while_a_fold_is_in_flight_waits_and_is_owed_next_and_with_no_writer_reachable_no_epoch_lands`.
 - The list of turns held to the standing epoch (mend): `an_ask_whose_turns_do_not_begin_with_the_standing_epochs_sources_or_name_none_is_refused`.
 - The pins (mend): `a_failed_turns_line_is_a_pin_the_writer_is_asked_to_keep_and_a_summary_that_drops_it_does_not_land`.
