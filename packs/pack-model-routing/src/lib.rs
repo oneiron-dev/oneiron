@@ -83,6 +83,13 @@ pub mod verbs {
     pub const SCORE: Name = Name::new("model.score");
     pub const TRANSCRIBE: Name = Name::new("model.transcribe");
     pub const SPEAK: Name = Name::new("model.speak");
+    /// `model.transcribe` and `model.speak` whose answer the Gate does not keep: the heard words and the clip of a
+    /// person are kept by no receipt. Same forms as their kept twins, same rule as [`GENERATE_UNKEPT`].
+    pub const TRANSCRIBE_UNKEPT: Name = Name::new("model.transcribe.unkept");
+    pub const SPEAK_UNKEPT: Name = Name::new("model.speak.unkept");
+    /// The kinds of call off the record: each walks with the unkept attempt verbs, so only a filler that said of
+    /// its own entry that the Gate keeps no answer of it is asked.
+    pub const UNKEPT_CALLS: [Name; 3] = [GENERATE_UNKEPT, TRANSCRIBE_UNKEPT, SPEAK_UNKEPT];
     pub const IMAGE: Name = Name::new("model.image");
     /// One attempt at one offer that is free or paid by a plan.
     pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
@@ -106,10 +113,10 @@ pub mod verbs {
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
 
-    /// The eight kinds of call and the unkept twin, each with the kind it asks a filler for.
-    pub const CALLS: [(Name, crate::forms::CallKind); 9] = {
+    /// The eight kinds of call and the three unkept twins, each with the kind it asks a filler for.
+    pub const CALLS: [(Name, crate::forms::CallKind); 11] = {
         use crate::forms::CallKind::*;
-        [(GENERATE, Generate), (GENERATE_UNKEPT, Generate), (EMBED, Embed), (RERANK, Rerank), (TAG, Tag), (SCORE, Score), (TRANSCRIBE, Transcribe), (SPEAK, Speak), (IMAGE, Image)]
+        [(GENERATE, Generate), (GENERATE_UNKEPT, Generate), (EMBED, Embed), (RERANK, Rerank), (TAG, Tag), (SCORE, Score), (TRANSCRIBE, Transcribe), (TRANSCRIBE_UNKEPT, Transcribe), (SPEAK, Speak), (SPEAK_UNKEPT, Speak), (IMAGE, Image)]
     };
 }
 

@@ -97,7 +97,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // and the attempt verbs alone declare `model.request_sent`. The same holds for `model.choose` above.
     for (name, _) in verbs::CALLS {
         let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::WALK_BOUND]);
-        call.answer_not_kept = name == verbs::GENERATE_UNKEPT;
+        call.answer_not_kept = verbs::UNKEPT_CALLS.contains(&name);
         all.push(call);
     }
     // CHOICE[two-verbs]: one attempt verb with money and one without, until a body can report its cost; and a twin

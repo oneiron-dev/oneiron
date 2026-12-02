@@ -56,7 +56,7 @@ fn only_the_attempt_verbs_reach_a_filler_and_only_the_paid_ones_hold_money_and_o
         assert_eq!(verb.ports.contains(&serve), attempt, "{} and the port's serve", verb.name);
         let paid = verb.name == verbs::ATTEMPT_PAID || verb.name == verbs::ATTEMPT_PAID_UNKEPT;
         assert_eq!(verb.money.is_some(), paid, "{} and money", verb.name);
-        let unkept = [verbs::GENERATE_UNKEPT, verbs::ATTEMPT_FREE_UNKEPT, verbs::ATTEMPT_PAID_UNKEPT].contains(&verb.name);
+        let unkept = verbs::UNKEPT_CALLS.contains(&verb.name) || [verbs::ATTEMPT_FREE_UNKEPT, verbs::ATTEMPT_PAID_UNKEPT].contains(&verb.name);
         assert_eq!(verb.answer_not_kept, unkept, "{} and its kept answer", verb.name);
     }
     // A pack's own job goes with no ask only when its verb is not one-way.

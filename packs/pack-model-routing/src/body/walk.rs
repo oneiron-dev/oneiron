@@ -64,7 +64,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let catalogue = act.catalogue();
     // An offer paid by use is not among the bound offers that can serve (the paid path is closed): every attempt of a
     // walk is one of the two verbs that hold no money.
-    let attempt_verb = if act.name == &verbs::GENERATE_UNKEPT { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
+    let attempt_verb = if verbs::UNKEPT_CALLS.contains(act.name) { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
     let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS);
     if asked.schema.is_some() && schema_attempts == 0 {
         return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("{} is 0: a call with a schema is asked of no offer", keys::SCHEMA_ATTEMPTS)));

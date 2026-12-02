@@ -698,3 +698,45 @@ fn a_raw_parameter_that_spells_a_typed_control_the_models_row_does_not_list_ends
     let served: CallAnswered = vault.owner(verbs::GENERATE, &with("response_format", r#"{"type": "text"}"#), home());
     assert_eq!(served.served.offer, offer_of("filler-a"));
 }
+
+/// The catalogue's rows put again so that every provider, model and offer also serves `kind`.
+fn serve_also(vault: &mut Vault, kind: CallKind) {
+    use pack_model_routing::forms::{Model, OfferRow, Provider, RowsChanged};
+    for mut row in rows_in_form::<Provider>(vault, &kinds::PROVIDER) {
+        row.codecs.insert(kind, "stand-in.codec".to_string());
+        let _: RowsChanged = vault.owner(verbs::PROVIDER_PUT, &row, home());
+    }
+    for mut row in rows_in_form::<Model>(vault, &kinds::MODEL) {
+        row.kinds.push(kind);
+        let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &row, home());
+    }
+    for mut row in rows_in_form::<OfferRow>(vault, &kinds::OFFER) {
+        row.kinds.push(kind);
+        let _: RowsChanged = vault.owner(verbs::OFFER_PUT, &row, home());
+    }
+}
+
+// Sentence 8 for the heard words and the clip of a person: `model.transcribe.unkept` and `model.speak.unkept` have
+// the forms of their kept twins and the rule of `model.generate.unkept`. FAIL CLOSED: before any filler has said
+// that its entry keeps no answer nothing is handed to any; after the report the filler whose answer is kept is
+// passed over, the one that keeps none serves by the unkept attempt verb, and no stored row holds the answer.
+#[test]
+fn model_transcribe_unkept_and_model_speak_unkept_are_handed_only_to_a_filler_that_keeps_no_answer_by_the_unkept_attempt_and_no_row_holds_their_answer() {
+    use core_gate::types::{Receipt, ReceiptEnd};
+    for (verb, kind) in [(verbs::TRANSCRIBE_UNKEPT, CallKind::Transcribe), (verbs::SPEAK_UNKEPT, CallKind::Speak)] {
+        let mut vault = vault_with(&[Offered { keeps_answer: true, ..offered("filler-a", serves) }, offered("filler-b", serves)]);
+        serve_also(&mut vault, kind);
+        let refusal = refused(vault.owner_answer(verb.clone(), &chat(), home()));
+        assert_eq!(refusal.word, words::NO_OFFER, "{verb} before any report: {refusal}");
+        assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
+        let answered: CallAnswered = vault.owner(verb.clone(), &chat(), home());
+        assert_eq!((answered.served.offer.clone(), answered.served.passed_over.clone()), (offer_of("filler-b"), vec![passed("filler-a", Unable::AnswerKept)]), "{verb}");
+        assert!(format!("{:?}", answered.parts).contains(ANSWER_WORDS), "{verb}: the caller was answered");
+        assert_eq!(vault.tables_holding(ANSWER_WORDS.as_bytes()), Vec::<String>::new(), "{verb}: no row holds the answer of the call off the record");
+        vault.reopen();
+        assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (0, 1), "{verb}: the filler that keeps its answer was not called");
+        let receipts: Vec<Receipt> = rows_in_form(&mut vault, &Name::new("gate.receipt"));
+        let applied = |name: &Name| receipts.iter().filter(|stored| stored.verb == *name && stored.end == ReceiptEnd::Applied).count();
+        assert_eq!((applied(&verb), applied(&verbs::ATTEMPT_FREE_UNKEPT), applied(&verbs::ATTEMPT_FREE)), (1, 1, 0), "{verb}: its attempt is the unkept one");
+    }
+}
