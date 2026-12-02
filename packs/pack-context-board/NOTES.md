@@ -2,8 +2,8 @@
 
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
 twice, load 65 and 35): `cargo check -p pack-context-board` after a one-line edit 0.77 and 0.32 s; `cargo test -p
-pack-context-board` 11.8 and 3.7 s (55 tests: 29 unit tests and properties, 26 through the base host); lines of Rust
-3,924 (2,537 of code, 1,387 of tests).
+pack-context-board` 11.8 and 3.7 s (56 tests: 29 unit tests and properties, 27 through the base host); lines of Rust
+3,953 (2,540 of code, 1,413 of tests).
 
 First build, then a mend run after a second reading (part 9). What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
@@ -72,11 +72,11 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/delta.rs` | 67 | `crates/oneiron/src/context_board/stream/frames.rs`: making a keyframe or a delta against a named base (the reader's side and the carrier's buffer are a host's) | 188 | PORT in part |
 | `src/body/assembly.rs` | 389 | the assembly of a frame for a turn (`crates/oneiron-server/src/api/context_board/board.rs`, `split.rs`, `standing.rs`, `session.rs`, `source_rows.rs`: the state part first, then the query part); the worlds section (`context_board/worlds.rs`); the check of a filler's rows (`plugin/validate.rs`, `plugin/manifest.rs`, `plugin/render.rs`) | 1,445 + 245 + 725 | PORT in part, REWRITE |
 | `src/body/kept.rs` | 152 | the kept frame and its replay (`context_board/history/`, `api/context_board/history.rs`, `chat_emit.rs`) | 2,946 | REWRITE |
-| `src/body/layout_rows.rs` | 128 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
+| `src/body/layout_rows.rs` | 129 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
-| `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 676 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
+| `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 678 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,537 of code and 1,387 of tests (533 of unit tests and properties, 854 through the base host). The
+Lines of Rust: 2,540 of code and 1,413 of tests (533 of unit tests and properties, 880 through the base host). The
 old lines the built pieces stand for: about 8,400, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
@@ -116,9 +116,9 @@ one-part `render` (see part 5, "cut until a caller exists").
   (shown in the end, or folded, collapsed or cut) and the step's turn, by Memory's move for a table row with sources.
   An erase of any one source takes the row in the same commit, with the served lines and the pin's reason. Proved for
   both, with the body switched off, by a scan of every stored row for the note's words and the pin's reason.
-- A `board.layout` row is reached by NO erase. It holds shares, section keys, state tokens (short lower-case tokens)
-  and the keys of the rows a fold keeps open: no word of content. A fold's NOTE is the agent's own words, so it is
-  refused until a layout row can go with its agent (see part 5).
+- A `board.layout` row holds shares, section keys, state tokens (short lower-case tokens) and the keys of the rows a
+  fold keeps open: no word of content. It goes with its reader's erase (below). A fold's NOTE is the agent's own
+  words and is still refused: with the row now going with its agent a next run can keep it (see part 5).
 - After a fold a frame row keeps the fingerprint of the rendered text, its turn and its token counts, and NOTHING
   ELSE (`// CHOICE[BOARD-7]`): no line, no text, no name of a section, no key of a served row. Its one source is then
   its turn: it is read by the readers of the turn and goes with the turn's erase. Proved by a scan of every stored
@@ -128,9 +128,12 @@ one-part `render` (see part 5, "cut until a caller exists").
   erase of a source takes the frame row whole; a fold drops that copy.
 - A sealed frame: none exists. The core takes a frame row with an erased source, so ruling (e) (the Owner opens a
   sealed frame) has nothing to open here.
-- OPEN: a `board.layout` row and a `board.pin` row name no row of their READER as a source, so they outlive the
-  agent they belong to (and a layout's `WhoFilter::Actor(id)` and a fold's kept keys outlive what they name), until
-  the core gives a pack the reader's own row to name as a source.
+- A `board.layout` row and a `board.pin` row GO WITH THEIR READER: both kinds declare `goes_with` the kind
+  `people.person` and both keys start with the reader's id, so the erase or the delete of that person or agent takes
+  them in the same commit (`owed::a_members_pin_and_layout_row_go_with_the_erase_of_that_member_and_another_readers_stand`).
+  The lead's ruling (g) had this as open "until the core gives the reader's own row": the core's `goes_with` gives
+  it. Still open: a layout's `WhoFilter::Actor(id)` and the keys a fold keeps open name OTHER rows, which they
+  outlive (ids, no content); and a `board.frame` row does not go with its reader, only with its sources and turn.
 - The Gate keeps the answer of a write: `board.layout.set` answers a count, `board.pin.put` and `board.pin.drop` the
   pinned row's key, `board.frame.fold` a count, `board.frame.drop` an id and a flag. `board.frame.build` answers the
   frame's text and says `answer_not_kept`; a repeat reads the kept row.
@@ -157,8 +160,8 @@ one-part `render` (see part 5, "cut until a caller exists").
   count for every pack is asked of the core (BOARD-N1). The cap holds on the board's count only.
 - The push floor for recalled lines (`board.recall.push_floor`): a key of the brief that no code reads until the
   memories section is built, so it is not declared.
-- A fold's note; and a layout row that goes with its agent on an erase (the brief's "erased with: the agent"): a pack
-  cannot name a person's row of People as a source.
+- A fold's note is still refused. The reason it was refused is gone (a layout row now goes with its agent's erase,
+  the brief's "erased with: the agent"): keeping the note is a small piece for a next run, with its erase proof.
 - A fork that starts from its parent's layout: the board is not told a run's parent (G83).
 - `board.expand` answers the kept line; "in full" beyond the served line needs a row at an earlier version (G28).
 - A peek does not show the waiting layout edits; it renders under the layout in force and applies none.

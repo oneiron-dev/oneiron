@@ -31,10 +31,11 @@ pub(crate) struct LayoutRow {
     pub applied_by: Option<Id>,
 }
 
-/// The layout row of the one the call is for, at the call's place.
+/// The layout row of the one the call is for, at the call's place: the reader, then `/`, then the fingerprint of
+/// the place. Keyed by its reader, the row goes with the erase of that person or agent.
 fn key(call: &Call<'_>) -> RowKey {
     let place = postcard::to_allocvec(&call.cx.place).expect("plain data");
-    RowKey::by_id(kinds::LAYOUT, Id::of(PURPOSE_LAYOUT, &[&call.cx.for_whom.id.to_stored(), &place]))
+    RowKey::new(kinds::LAYOUT, [call.cx.for_whom.id.to_stored().as_slice(), b"/", Id::of(PURPOSE_LAYOUT, &[&place]).to_stored().as_slice()].concat())
 }
 
 /// The reader's own layout row; `None`: the reader has set no layout, and renders under the Owner's default.

@@ -26,8 +26,10 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     // A frame and a pin name the rows they show as their sources: each is given only to a reader of all of them,
     // and an erase of a source reaches it. A layout holds keys, shares and state tokens and no word of content.
+    // A layout and a pin are keyed by the person or agent they belong to, and go with the erase of that one.
     let shown_to_readers_of_sources = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
-    d.kinds = vec![shown_to_readers_of_sources(kinds::FRAME), KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table), shown_to_readers_of_sources(kinds::PIN)];
+    let person = [Name::new("people.person")];
+    d.kinds = vec![shown_to_readers_of_sources(kinds::FRAME), KindDecl::new(kinds::LAYOUT, kinds::LAYOUT, Shape::Table).goes_with(&person), shown_to_readers_of_sources(kinds::PIN).goes_with(&person)];
     d.effects = [effects::FRAME_ROWS, effects::LAYOUT_ROWS, effects::PIN_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.ports_offered = vec![PortDecl::new(port::SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).with(PortOperation::new(port::FILL, Reach::Inside, form::SECTION_REQUEST, form::SECTION_ANSWER))];
     d.verbs = declared_verbs();

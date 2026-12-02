@@ -148,3 +148,29 @@ fn a_message_a_reason_a_batch_of_edits_and_a_fold_over_their_ceilings_are_refuse
     assert_eq!(words, ["board.input_unreadable", "board.input_unreadable", "board.layout_refused", "board.input_unreadable"]);
     assert_eq!((rows_in(&mut vault, &kinds::FRAME), rows_in(&mut vault, &kinds::PIN), rows_in(&mut vault, &kinds::LAYOUT)), (0, 0, 0));
 }
+
+/// What the board keeps FOR a reader goes with that reader: a member's pin and her layout row are keyed by her and
+/// go with the Owner's erase of her; another reader's pin and layout stand.
+#[test]
+fn a_members_pin_and_layout_row_go_with_the_erase_of_that_member_and_another_readers_stand() {
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    let mut vault = vault(&[]);
+    let seeds = note(&mut vault, "buy seeds", home());
+    let bea = vault.let_in("Bea", Some(home()));
+    let fold = LayoutEdits { edits: vec![LayoutEdit::Fold { section: "worlds".into(), note: None, keep: Vec::new() }] };
+    for who in [Some(bea.key), None] {
+        let _: Pinned = vault.done_by(who, verbs::PIN_PUT, &pin(&seeds), home());
+        let _: pack_context_board::forms::LayoutStaged = vault.done_by(who, verbs::LAYOUT_SET, &fold, home());
+    }
+    let kept = |vault: &mut proofs_host::Vault| -> (usize, usize) {
+        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| !row.body.is_empty()).map(|(key, _)| key.table).collect();
+        vault.reopen();
+        (rows.iter().filter(|table| **table == kinds::PIN).count(), rows.iter().filter(|table| **table == kinds::LAYOUT).count())
+    };
+    assert_eq!(kept(&mut vault), (2, 2), "each reader has a pin and a layout row");
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, bea.person.0), core_vault::log::log_place());
+    assert_eq!(kept(&mut vault), (1, 1), "the member's pin and layout row went with her; the Owner's stand");
+    let owners: Frame = vault.owner(verbs::FRAME_PEEK, &step("after", Part::State, None), home());
+    assert!(owners.sections.iter().any(|section| section.key == "pins" && section.lines.len() == 1), "the Owner's own pin is still shown: {owners:?}");
+}
