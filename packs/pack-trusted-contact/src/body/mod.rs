@@ -6,10 +6,11 @@ mod relation;
 
 pub use relation::relation_key;
 
+use crate::forms::{AcceptArgs, NameArgs, ProposeById, RelationRef};
 use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -43,8 +44,21 @@ impl CompiledBody for TrustBody {
             n if *n == verbs::END => relation::end(&act, args(d, name, cx, input)?),
             n if *n == verbs::LIST => relation::list(cx, view),
             n if *n == verbs::PROPOSE => notice::propose(args(d, name, cx, input)?),
-            n if *n == verbs::HEARD => notice::heard(view, input),
+            n if *n == verbs::HEARD => notice::heard(&act, input),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is no entry of the trust pack"))),
+        }
+    }
+
+    /// TRUST-N7: a frame whose arguments do not read WHOLE as the verb's input form (an old form, a text where an
+    /// id stands) is refused by the Gate before any hold, so no held row ever keeps it. The same reading as `args`.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        let Ok(frame) = postcard::from_bytes::<ActInput>(input) else { return false };
+        match verb {
+            n if *n == verbs::NAME => whole::<NameArgs>(&frame.args).is_some(),
+            n if *n == verbs::ACCEPT => whole::<AcceptArgs>(&frame.args).is_some(),
+            n if *n == verbs::END => whole::<RelationRef>(&frame.args).is_some(),
+            n if *n == verbs::PROPOSE => whole::<ProposeById>(&frame.args).is_some(),
+            _ => true,
         }
     }
 
@@ -62,9 +76,14 @@ pub(crate) fn unreadable(what: &str) -> Refusal {
 fn args<T: DeserializeOwned>(d: &Declaration, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
     let verb = d.verbs.iter().find(|verb| &verb.name == name).expect("an entry of the declaration");
     let frame = read_input(verb, &cx.place, input)?;
-    match postcard::take_from_bytes(&frame.args) {
-        Ok((value, [])) => Ok(value),
-        _ => Err(unreadable("the input")),
+    whole(&frame.args).ok_or_else(|| unreadable("the input"))
+}
+
+/// `bytes` decoded as `T` with no byte left over.
+fn whole<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Some(value),
+        _ => None,
     }
 }
 

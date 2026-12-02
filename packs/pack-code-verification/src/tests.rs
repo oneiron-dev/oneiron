@@ -50,6 +50,8 @@ fn held(green: &StatementList, candidate: &StatementList) -> Vec<String> {
 #[test]
 fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
+    // The core's own check of a declaration (the install runs it too): the fourth reading's LOW line on this test.
+    core_pack::validate(&d).expect("the core's check of the declaration");
     assert_eq!(d.pin(), declaration().pin());
     assert!(d.kinds.is_empty(), "no kind of its own");
     assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "every key is NORMAL");
@@ -186,6 +188,10 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
     let mut text = base.clone();
     text.entries[0].statement.text_digest = [9; 32];
     assert_eq!(held(&base, &text), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]);
+    // A raise to the next rung's tool carries that tool's pin, not a moved one (the fourth reading's MED line on
+    // direction.rs): property (the Rust toolchain's pin) to specification (Kani's) holds nothing; the same pin moved
+    // on one rung is held, as above.
+    assert!(held(&spec(Rung::Property, None, Some(256), &["kani::assume(x < 4)"], "rust"), &base).is_empty(), "a raise from proptest to Kani");
     let prop = |n| spec(Rung::Property, None, Some(n), &[], "p");
     assert_eq!(held(&prop(256), &prop(64)), vec![tokens::SAMPLE_COUNT_LOWERED.to_owned()]);
     assert!(held(&prop(64), &prop(256)).is_empty());
@@ -495,6 +501,9 @@ mod bench {
             let scripted = self.answers.iter().find(|(v, _)| v == verb).map(|(_, a)| a.clone());
             scripted.unwrap_or_else(|| InnerCall::Refused(Refusal::new(Name::new("bench.no_such_verb"), format!("the bench answers no {verb}"))))
         }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
         fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
             PortAnswer::Refused(Refusal::new(Name::new("bench.no_such_port"), format!("the bench answers no {}", call.port)))
         }
@@ -544,7 +553,7 @@ mod bench {
         core.answers.push((leaned::TASKS_CREATE, InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept)));
         let answer = act(&verbs::RAISE, &raise_args(Rung::Test), &core).expect("done, not refused");
         assert_eq!(answer.ends_in, Some(words::RAISED));
-        assert_eq!(postcard::from_bytes::<Started>(&answer.output), Ok(Started { task: None }));
+        assert_eq!(postcard::from_bytes::<Started>(&answer.output), Ok(Started { task: None, stood: None }));
         assert_eq!(core.args_of(&leaned::TASKS_CREATE).len(), 1);
         // A change opened before is never entered under an id this run cannot name, and is never opened again.
         let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld))], ..Scripted::default() };
@@ -587,13 +596,27 @@ mod bench {
         }
     }
 
+    /// A finding's task is taken again ONCE (the brief's section 6, sentence 6): when the task under the finding's key
+    /// and the one under the next attempt's key both stood and ENDED, the act is refused with its own word, after two
+    /// asks of `tasks.create` under two different keys, and nothing starts.
+    #[test]
+    fn a_finding_whose_two_attempts_ended_is_refused_as_taken_again_once() {
+        let ended = TaskCreated { task: id(3), state: TaskState::Failed, already_stood: true };
+        let mut core = Scripted { answers: reads(), ..Scripted::default() };
+        core.answers.push((leaned::TASKS_CREATE, InnerCall::Done(encode(&ended))));
+        assert_eq!(act(&verbs::RAISE, &raise_args(Rung::Test), &core).map_err(|r| r.word).err(), Some(words::TAKEN_AGAIN_ONCE));
+        let keys: Vec<_> = core.args_of(&leaned::TASKS_CREATE).iter().map(|a| postcard::from_bytes::<TaskCreateArgs>(a).expect("the create's args").caller_key).collect();
+        assert_eq!(keys.len(), 2, "the first attempt and the one taking it again");
+        assert_ne!(keys[0], keys[1], "the second attempt has a key of its own");
+    }
+
     /// A read of the repository that is HELD is waited on: the verb answers that it waits on that act and starts
     /// nothing. It never ends refused, which would end the held read with nobody waiting for it.
     #[test]
     fn a_verb_waits_on_a_held_read_of_the_repository_and_starts_nothing() {
         use core_pack_api::HeldAct;
         let held = HeldAct(id(50));
-        let created = TaskCreated { task: id(3), state: TaskState::Open };
+        let created = TaskCreated { task: id(3), state: TaskState::Open, already_stood: false };
         for held_verb in [leaned::QUEUE_STATUS, leaned::QUEUE_CONTRACT_OUTPUT] {
             let mut core = Scripted { answers: vec![(held_verb.clone(), InnerCall::Held(held))], ..Scripted::default() };
             core.answers.extend(reads());
@@ -610,7 +633,7 @@ mod bench {
     /// list's, never the caller's word; the task names the repository and the tree.
     #[test]
     fn a_task_verb_reads_the_repository_and_takes_the_rung_from_the_list() {
-        let created = TaskCreated { task: id(3), state: TaskState::Open };
+        let created = TaskCreated { task: id(3), state: TaskState::Open, already_stood: false };
         let core = || {
             let mut core = Scripted { answers: reads(), ..Scripted::default() };
             core.answers.push((leaned::TASKS_CREATE, InnerCall::Done(encode(&created))));
@@ -626,9 +649,10 @@ mod bench {
         assert_eq!(act(&verbs::CAMPAIGN, &CampaignArgs { repository: id(1), statement: raise_args(Rung::Test).statement, budget: "1".into() }, &unread).map_err(|r| r.word).err(), Some(words::NOT_CHECKED_HERE));
         let right = core();
         let faults = FaultArgs { repository: id(1), statement: raise_args(Rung::Test).statement, rung: Rung::Proof, fixing_commits: vec![id(11)] };
-        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULTS_TRIED));
+        assert_eq!(act(&verbs::TRY_FAULTS, &faults, &right).expect("started").ends_in, Some(words::FAULT_TRIAL_STARTED));
         assert_eq!(right.args_of(&leaned::QUEUE_STATUS), vec![encode(&id(1))], "the repository the caller named is the one read");
-        let task: TaskCreateArgs = postcard::from_bytes(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form");
+        // Sent with no caller's key, the request ends at `written_from`: the tasks pack reads it as its second form.
+        let task: pack_tasks::forms::CreateArgs = postcard::from_bytes::<pack_tasks::forms::CreateArgsSecond>(&right.args_of(&leaned::TASKS_CREATE)[0]).expect("the published form").into();
         let limits = task.brief.limits.join("\n");
         assert!(limits.contains("tried at rung 1 (test)"), "the list's rung, not the caller's: {limits}");
         assert!(limits.contains(&id(1).to_hex()) && limits.contains(&id(9).to_hex()) && limits.contains(&id(11).to_hex()), "{limits}");

@@ -1,10 +1,10 @@
-# pack-lens-adoption: notes after the fourth mend run
+# pack-lens-adoption: notes after the fifth mend run
 
-- Lines of Rust: 1,102 of code (`src/`, tests apart; 1,073 before the fourth run), 130 of unit tests, 972 of gate
-  tests (the test generator 110, the trees of the real `lens` and the check of its forms 91). The old code it stands for: 1,238 lines (table below).
+- Lines of Rust: 1,111 of code (`src/`, tests apart; 1,102 before the fifth run), 130 of unit tests, 1,097 of gate
+  tests (the try of the catalogue hearing 124, the test generator 110, the trees of the real `lens` and the check of its forms 91). The old code it stands for: 1,238 lines (table below).
 - Seconds on the builders' machine (shared, 4 jobs): the check after a one-line edit 3.6 s (fourth run, a second
-  builders' machine), `cargo test -p pack-lens-adoption` about 3.3 s of run once built, 30 tests (9 unit, 21
-  through the base host).
+  builders' machine), `cargo test -p pack-lens-adoption` about 3.3 s of run once built, 31 tests (9 unit, 22
+  through the base host; fifth run: 1.8 s for the 22 on a builders' machine).
 - Files of the core opened: none changed; one crate named, `core-pack-api`. `pack-lens` (landed) is a
   dev-dependency only.
 
@@ -28,7 +28,7 @@ field `proposer`), `Checked` (its two last fields `current_kit_version`, `curren
 | --- | --- | --- |
 | 1. select draws, clear draws the shipped file, a Member without select is refused | PASSED against the real lens, WITH THE DEFAULT KEYS: a regenerated version selected by another person who holds the select is drawn by lens (`RenderSource::Live`, that version, the same drawing as the version named; before and after a reopen); the member is refused `grant.missing_power`; on the slot (lens, about), for which the real lens ships a file, after a clear lens draws `RenderSource::Shipped` with the same tree it drew before any selection (fourth run); a slot whose pack ships no file draws the default view | `after_select_render_draws_the_selected_version_after_clear_the_shipped_file_or_the_default_view_and_a_member_without_select_is_refused` |
 | 2. layout only / reads more or other rows with the difference / unknown atom rolls back, nothing kept | PASSED against the real lens, with the default keys (the stored versions, proposer rows, slot rows and open offers are the same around each roll back; the real lens refuses the unknown atom; a candidate of a newer apps contract or of an older kit than the installed lens's rolls back) | `a_regeneration_offers_layout_only_and_reads_changed_with_the_difference_and_an_unknown_atom_rolls_back_with_nothing_kept` |
-| 3. after an upgrade the slots read stale | NOT PASSED, LADOPT-N1 | none: no hook, work or stale row is declared until the core can tell an install |
+| 3. after an upgrade the slots read stale | NOT PASSED, LADOPT-N1 (the guide's door was tried in the fifth run: the core's catalogue kind in `hears` installs, the real lens is upgraded by `pack.upgrade` and its catalogue row changes, and the entry that hears is told NOTHING: the Gate tells only a row the pack's own act's view gives, and the catalogue is a plain table with no reader rule) | `ladopt_n1_stands_an_entry_that_hears_the_cores_catalogue_kind_is_not_told_of_an_upgrade_of_lens` (it pins today's answer and turns red the day the core tells it) |
 | 4. no payer's line refused; a cap under the quote refused and the generator not called; a replay pays once | PASSED against the real lens | `a_regeneration_that_names_no_payers_line_is_refused`, `on_a_line_whose_cap_is_under_the_quoted_maximum_a_regeneration_is_refused_and_the_generator_is_not_called`, `a_replay_of_a_regeneration_pays_once` |
 | 5. a reader with no Grant at the slot's place gets no selection and no offer | PASSED against the real lens (a member of another place, and a person with no Grant at the slot's own place) | `a_reader_with_no_grant_at_the_slots_place_gets_no_selection_and_no_offer` |
 | 6. removing the pack's install removes its slot rows and its intents | NOT PASSED, LADOPT-N2 | none |
@@ -138,7 +138,11 @@ without copying a type of the core (LADOPT-N3). A caller-chosen view token is he
   `lensadopt.select`.
 - CHOICE[adopt-key]: see the rules above. No nested select; no selection under the pack's own Grant.
 - CHOICE[stale-only]: not built (LADOPT-N1). No hook, no work and no stale field is declared until the core can tell
-  an install.
+  an install. The hearing of the core's catalogue kind is declared only in the test that tries it, not in the pack.
+- BOUND: `lensadopt.regen` finds the slot's intent by one scan of every intent link in the vault (the link's key starts
+  with the intent's id, the core's rule of kind and origin, which `core-pack-api` does not give); `lensadopt.intent_save`
+  reads its link by its exact key. With `lensadopt.adopt_layout_only` off, a proposer's select reads the key first and
+  exports and checks no live version (fifth run).
 - G83: the proposer of a version is the person whose act proposed it (the proposer row), compared with the caller.
 - The regeneration's money: `Quote::Input` in the unit `lensadopt.unit.model_credit` (the frame's amount is the
   maximum), `PayerLine::Input`. The Gate holds it before the body runs; the body does nothing with money.

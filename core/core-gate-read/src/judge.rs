@@ -491,7 +491,10 @@ pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_th
 /// judgement of each, and card T13's rule for a pack's Grant, as for every act.
 fn judge_on_the_way(read: &ReadState, actor: &ProvedActor, way: &crate::types::OnTheWay, role_table: &Value, chain: &ParentChain) -> Result<Allowed, Refusal> {
     let allowed = judge_all(&way.asked, &way.power, &way.reach, &read.folded.grant, role_table, &read.folded.people, chain, read.times.authority).into_result()?;
-    packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)
+    let allowed = packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)?;
+    // The pause (S19) is asked of the Grants on the way as of the act's own.
+    not_paused(read, &allowed, chain)?;
+    Ok(allowed)
 }
 
 /// The design's A16 at a fill, for the place: the port line stands for the entry's POWER, never for a place. A
@@ -551,6 +554,7 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     )
     .into_result()?;
     let allowed = packs_grants_count(read, actor, &asked, power, &reach, &role_table, &chain, allowed)?;
+    not_paused(read, &allowed, &chain)?;
     if let Some(filler) = &filler {
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
     }
@@ -963,11 +967,7 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// Card T23, the owner's addition: once Setting says the actor may change a RISKY key, a person proved by a sign-in
 /// alone on a hosted vault is refused with People's word that asks for the Owner's key ([`more_than_a_sign_in`]).
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
-    let keys = &read.tables.keys;
-    let mark = match read.folded.rooted {
-        true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
-        false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
-    };
+    let mark = mark_of_key(read, key)?;
     let may = who_may_change_key(read, actor, power, key, mark)?;
     if mark == core_decls::setting::SetBy::Risky {
         more_than_a_sign_in(read, actor)?;
@@ -993,7 +993,55 @@ pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), 
     if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) {
         return Ok(());
     }
-    core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how)
+    let asked = core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how);
+    // Card T23-FIRST-KEY: "Fresh login enters Sudo mode you don't relogin per setting". For the one person the mode
+    // stands in for a key, its lapse is the refusal: it names what opens the mode and the Setting of its length.
+    match (asked, sudo_may_stand_in(read, actor)) {
+        (Err(_), Some(person)) => sudo_in_force_for(read, person).map(|_| ()).ok_or_else(|| {
+            Refusal::new(
+                core_checkin::words::SUDO_LAPSED,
+                "no sudo mode is in force: a fresh login (the password again, or the outside provider's login again) opens one, and so does a passkey; its length without use is the Setting checkin.sudo_idle_ms, and the Setting people.sign_in_changes_risky_settings lets a sign-in alone through",
+            )
+        }),
+        (asked, _) => asked,
+    }
+}
+
+/// Card T23-FIRST-KEY: the person whose sudo mode may stand in for a key at the door, as the fold takes its mark: an
+/// Owner proved by a sign-in alone (the call's own person, not a body's call carried through a pack) on a hosted vault,
+/// who holds no key of their own. One who holds a key, a passkey among them, uses it.
+fn sudo_may_stand_in(read: &ReadState, actor: &ProvedActor) -> Option<PersonId> {
+    let ProvedActor::Person(proved) = actor else { return None };
+    let (people, rooting) = (&read.folded.people, read.folded.rooting());
+    let stands = matches!(rooting, Rooting::Hosted { .. }) && people.keys_of(&proved.person).is_empty() && is_owner(proved.person, &read.folded.grant, people);
+    stands.then_some(proved.person)
+}
+
+/// The person's sudo mode on this machine when it is in force at the act's moment, with its idle length.
+fn sudo_in_force_for(read: &ReadState, person: PersonId) -> Option<(core_checkin::SudoRow, u64)> {
+    let idle = crate::fold::sudo_idle_ms(&read.folded.setting, &read.tables.keys);
+    core_checkin::sudo_in_force(core_checkin::read_sudo(&read.snapshot, person), read.times.authority, idle).map(|row| (row, idle))
+}
+
+/// Card T23-FIRST-KEY, for the commit of a RISKY change: the mode that let it through, when the sign-in alone did not:
+/// the person, the mode as read, and its idle length. The commit moves the mode's last use (`core_checkin::use_sudo`)
+/// and signs the mark (`core_people::acts::KIND_SUDO_MARK`) right before the change, in the same commit.
+pub fn sudo_in_place_of_a_key(read: &ReadState, actor: &ProvedActor) -> Option<(PersonId, core_checkin::SudoRow, u64)> {
+    let ProvedActor::Person(proved) = actor else { return None };
+    if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) || core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how()).is_ok() {
+        return None;
+    }
+    let person = sudo_may_stand_in(read, actor)?;
+    sudo_in_force_for(read, person).map(|(row, idle)| (person, row, idle))
+}
+
+/// The mark a Setting's key carries as this read knows it: Setting's part in a rooted vault, the stored marks otherwise.
+pub fn mark_of_key(read: &ReadState, key: &Name) -> Result<core_decls::setting::SetBy, Refusal> {
+    let keys = &read.tables.keys;
+    match read.folded.rooted {
+        true => Ok(read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by)),
+        false => core_setting::mark_in_force(&read.snapshot, keys, key),
+    }
 }
 
 /// Card T23: an OWNING act outside Grant (the vault's end, the hand-over of its root) is the Owner's own, and asks
@@ -1128,6 +1176,26 @@ pub fn wait_facts_reaching(
         statutory_request: false,
     };
     WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false }
+}
+
+/// The pause of an unused app's or agent's Grant (the owner's ruling on handing someone access, S19): a Grant the call
+/// stands under that went unused longer than `grant.agent_access_pauses_after_unused_ms` refuses the call with
+/// `grant.paused` (Grant's `access::paused`, from the Grant's last-use row) until the Owner resumes it. A person's
+/// Grant never pauses; nothing here lets through what the judgement refused.
+fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    // A build that declares no such key (a bench's own tables) pauses nothing; every build of the Gate declares it.
+    let after = match read.tables.keys.get(&key) {
+        Some(_) => int_in_force(read, &key, chain)?.map_or(Value::Absent, Value::Int),
+        None => Value::Absent,
+    };
+    for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
+        if let Some((grant, _)) = read.folded.grant.grant(&id) {
+            // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
+            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), &after, &read.folded.people, read.times.recording)?;
+        }
+    }
+    Ok(())
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {

@@ -49,9 +49,8 @@ fn declared_kinds() -> Vec<KindDecl> {
     definition.indexed = Indexed { words: true, vector: false, graph: false };
     definition.erased_with = vec![kinds::FORM, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     // The version's references: a row keyed by the version's stored id, so an erase of the version takes it. It
-    // holds no word of content (that is the entity's label, fields and document). It will name the version as its
-    // source with `put_table_row_in_batch` when the Gate opens that door (the core's page 14); until then only this
-    // body reads it, and only when the view shows the version.
+    // holds no word of content (that is the entity's label, fields and document). It names the version as its source
+    // (`put_table_row_in_batch`, the core's page 14): its readers are the version's.
     let form = KindDecl::new(kinds::FORM, kinds::FORM, Shape::Table);
     // Ids, numbers and states only: no word of a definition. Cut to the call's place by the body.
     let state = KindDecl::new(kinds::STATE, kinds::STATE, Shape::Table);

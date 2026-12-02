@@ -38,6 +38,11 @@ pub mod defaults {
     pub const WORKLOAD_OUTPUTS_MAX: i64 = 32;
     pub const REQUEST_DEVICE_CLAIMS_MAX: i64 = 8;
     pub const QUOTE_VALID_MS: i64 = 600_000;
+    /// Four cadences of the loops. A provider's delete is an operation that runs for tens of seconds: the pass after
+    /// a request still finds the box up while that delete runs, and a second request then would be a second delete
+    /// of one box. Four cadences let one delete end before the next is asked, and a delete that did not take costs
+    /// two minutes of the box's rate for each try.
+    pub const RENT_DOWN_AGAIN_AFTER_MS: i64 = 4 * LOOP_EVERY_MS as i64;
 }
 
 /// The pack's declaration.
@@ -53,6 +58,8 @@ pub fn declaration() -> Declaration {
         JobDecl::new(jobs::LOOP_SERVE, When::Setting(keys::LOOP_SERVE_EVERY)).may_be_taken_again().under_power(jobs::LOOP_SERVE),
     ];
     d.ports_offered = vec![scope_port(), rent_port(), decide_port()];
+    // One operation of its own port `gpu.rent` is filled here: `gpu.rent.up_told`.
+    d.ports_filled = vec![ports::RENT];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
         // A body cannot end a receipt in a word of its own: none is declared.
@@ -61,12 +68,12 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The work no person starts: the two loops.
-    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::BOX_UP_TOLD, verbs::BOX_REPORT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
-/// The ten kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds.
+/// The kinds: each a plain table of its own name, none indexed. An order's erase reaches its six kinds.
 fn declared_kinds() -> Vec<KindDecl> {
     kinds::ALL
         .iter()
@@ -99,6 +106,10 @@ fn rent_port() -> PortDecl {
         .with(op(ports::RENT_UP, form::RENT_UP, form::RENT_STATE))
         .with(op(ports::RENT_DOWN, form::RENT_DOWN, form::RENT_STATE))
         .with(op(ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE))
+        // Filled by this pack itself: a provider hands on the core's word on its create.
+        .with(op(ports::RENT_UP_TOLD, form::UP_TOLD, form::NOTHING))
+        // Filled by this pack itself: a provider hands on what its sweep shows.
+        .with(op(ports::RENT_REPORT, form::RENT_REPORT, form::NOTHING))
 }
 
 /// A model that may choose among the lawful options of a slot.
@@ -121,6 +132,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // An output held only on the box goes with it.
     let mut let_go = rent_port(write(verbs::BOX_LET_GO, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
     let_go.losses = vec![Loss::DataWithNoCopy];
+    // A box no row knows may hold the only copy of what ran on it: the same loss, asked the same way. In no preset.
+    let mut let_go_unknown = rent_port(write(verbs::UNKNOWN_BOX_LET_GO, form::BOX_REF, form::UNKNOWN_BOX, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
+    let_go_unknown.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.
     let mut place_loop = rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]);
@@ -133,6 +147,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::WORKLOAD_READ, form::WORKLOAD_REF, form::WORKLOAD_SEEN),
         VerbDecl::read(verbs::ORDER_READ, form::ORDER_REF, form::ORDER_SEEN),
         VerbDecl::read(verbs::ORDER_LIST, form::NOTHING, form::ORDERS_SEEN),
+        // A caller learns whether its order stands without placing one.
+        VerbDecl::read(verbs::ORDER_BY_KEY, form::CALLER_KEY, form::ORDER_FOUND),
         VerbDecl::read(verbs::MACHINE_LIST, form::NOTHING, form::MACHINES_SEEN),
         // An output's bytes are answered by a read: no answer of it is kept.
         VerbDecl::read(verbs::OUTPUT_READ, form::OUTPUT_ASK, form::OUTPUTS_SEEN),
@@ -153,6 +169,16 @@ fn declared_verbs() -> Vec<VerbDecl> {
         rent_port(VerbDecl::read(verbs::BOX_QUOTE, form::RENT_ARGS, form::BOX_QUOTE), &[ports::RENT_QUOTE]),
         rent,
         let_go,
+        // Final, as the write-off of an attempt: a box whose create's word never came is ended by the Owner's word.
+        // In no preset: the Owner's, or a Grant of his that names it.
+        write(verbs::BOX_WRITE_OFF, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &rows),
+        // The word on a create settles nothing at a provider and writes the box's row alone: it asks nobody.
+        write(verbs::BOX_UP_TOLD, form::UP_TOLD, form::NOTHING, Undo::Unstated, &rows).filling(ports::RENT, ports::RENT_UP_TOLD),
+        // A sweep's report writes the rows of the boxes no row knows, and sends nothing.
+        write(verbs::BOX_REPORT, form::RENT_REPORT, form::NOTHING, Undo::Unstated, &rows).filling(ports::RENT, ports::RENT_REPORT),
+        // In no preset: the Owner's, or a Grant of his that names it.
+        VerbDecl::read(verbs::UNKNOWN_BOX_LIST, form::NOTHING, form::UNKNOWN_BOXES),
+        let_go_unknown,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.
         write(verbs::MACHINE_CLEAR_DRAIN, form::MACHINE_REF, form::MACHINE_REF, Undo::OneWay, &rows),
         place_loop,
@@ -214,6 +240,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::WORKLOAD_OUTPUTS_MAX, WORKLOAD_OUTPUTS_MAX),
         int(keys::REQUEST_DEVICE_CLAIMS_MAX, REQUEST_DEVICE_CLAIMS_MAX),
         int(keys::QUOTE_VALID_MS, QUOTE_VALID_MS),
+        // A box that is letting go and that its provider still shows is asked to go again after this long.
+        int(keys::RENT_DOWN_AGAIN_AFTER_MS, RENT_DOWN_AGAIN_AFTER_MS),
         // RISKY: it decides what is placed, what is written unconfirmed and what a machine still starts. The old
         // key it stands for counted steps and meant two; a value under two cadences of the serving loop is read
         // as two cadences, and there is no other floor.
@@ -232,7 +260,7 @@ fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
     use verbs::*;
     vec![
-        RolePreset { role: MEMBER, powers: vec![WORKLOAD_READ, ORDER_READ, ORDER_LIST, MACHINE_LIST, OUTPUT_READ, WORKLOAD_PIN, WORKLOAD_WITHDRAW, ORDER_PLACE, ORDER_CANCEL] },
+        RolePreset { role: MEMBER, powers: vec![WORKLOAD_READ, ORDER_READ, ORDER_LIST, ORDER_BY_KEY, MACHINE_LIST, OUTPUT_READ, WORKLOAD_PIN, WORKLOAD_WITHDRAW, ORDER_PLACE, ORDER_CANCEL] },
         RolePreset { role: GUEST, powers: vec![ORDER_READ] },
     ]
 }

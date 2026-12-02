@@ -259,6 +259,9 @@ impl CoreCalls for TestCore {
         }
         InnerCall::Done(b"put".to_vec())
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None
+    }
     fn call_port(&self, call: &PortCall, request: &[u8], _bound: Option<&BoundEnvelope>) -> PortAnswer {
         if call.operation != WIRE_SEND {
             return PortAnswer::Answered(request.to_vec());

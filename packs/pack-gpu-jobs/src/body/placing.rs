@@ -200,39 +200,91 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
 }
 
 /// Every box that is neither gone nor lost: one that may be let go (the one rule of `gpu.box.let_go`) is let go
-/// with ONE request at its provider, through the port as the rent went, and is not asked again; any other is looked
-/// up: a box that was asked for and is up is written up with its resource; a box the provider took away, or has
+/// with ONE request at its provider, through the port as the rent went; any other is looked up, and a box that is
+/// letting go and that its provider still has is asked again (after the wait of `gpu.rent.down_again_after_ms`, or
+/// at once on the word `gpu.rent_delete_failed`). Of a look-up: a box that was asked for and is up is written up with its resource; a box the provider took away, or has
 /// none of under the key, is lost. What the provider cannot tell changes nothing: the box stays as it is and is
 /// asked again at the next pass. A let-go whose fill is held for an ask (a provider's entry that asks) does not
 /// stop the pass, which places the orders of the whole vault: the box is written letting go, the held request is
-/// kept by this act that ends done, and the loop does not ask a second time; the look-up of a later pass reads what
-/// became of the box.
+/// kept by this act that ends done, and the look-up of a later pass reads what became of the box; the loop asks
+/// again only as said above, each time under the same rule of asking.
 fn boxes_looked_up(call: &Call, batch: &mut Batch, now: Moment) -> Result<(), Refusal> {
     for (key, row) in call.rows::<BoxRow>(&kinds::BOX, &[]) {
         let Some(box_id) = Id::from_stored(&key) else { continue };
-        if matches!(row.state, BoxState::Gone | BoxState::Lost) {
+        // A lost box is looked at once more only when the Owner wrote it off for a word that then came as "sent":
+        // its let-go is owed.
+        if row.state == BoxState::Gone || (row.state == BoxState::Lost && !(row.let_go_owed && row.up_told == Some(true))) {
             continue;
         }
         let row_key = RowKey::by_id(kinds::BOX, box_id);
-        if row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row) {
-            let state = match super::renting::taken_down(call, box_id, &row) {
-                Ok(state) => state,
-                Err(core_pack_api::PortAnswer::Held(_)) => BoxState::LettingGo,
-                Err(_) => continue,
-            };
-            *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &BoxRow { state, ..row.clone() })?);
+        let owed = row.let_go_owed || (row.state != BoxState::LettingGo && super::renting::may_be_let_go(call, &row));
+        let after = match row.up_told {
+            // The word on the create has not come: no request to take the box down is sent and no look-up is read,
+            // since "gone" or "not there" before the create left is no proof, and the create could leave afterwards.
+            // A let-go that is due is owed on the row. A word that stays out past the offer's stale time is said in
+            // the box's state, and silence settles nothing.
+            // A create told "not confirmed" may have made a box: its provider is asked what it shows under the key,
+            // with the word left out, so that it answers on what it shows and never "gone" by silence. A box it shows
+            // is up and its create was sent: the next pass sends an owed let-go. Any other answer tells nothing, and
+            // the box stays for the Owner's write-off after the wait.
+            None if row.state == BoxState::CreateNotKnown => match call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: None }) {
+                Ok(RentState::Up { resource, machine, .. }) => BoxRow { state: BoxState::Up, resource: Some(resource), machine, up_told: Some(true), let_go_owed: owed, ..row.clone() },
+                _ => BoxRow { let_go_owed: owed, ..row.clone() },
+            },
+            None => {
+                let silent = row.rented_at.is_some_and(|at| now.0 >= at.0.saturating_add(call.window_ms()));
+                BoxRow { let_go_owed: owed, state: if silent { BoxState::UpNotTold } else { row.state }, ..row.clone() }
+            }
+            // The create was never sent: no box was made, there is nothing to take down, and the box is gone.
+            Some(false) => BoxRow { state: BoxState::Gone, let_go_owed: false, ..row.clone() },
+            Some(true) => {
+                // The word came late: the box is asked for, as it was before the silence was written.
+                let row = BoxRow { state: if matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) { BoxState::Asked } else { row.state }, ..row.clone() };
+                // One request to take the box down, counted on its row. A fill held for an ask leaves the box letting
+                // go; a request that could not be made changes nothing, and the next pass looks again.
+                let down = |row: &BoxRow| match super::renting::taken_down(call, box_id, row) {
+                    Ok(state) => Some(super::renting::down_sent(row, state, now)),
+                    Err(core_pack_api::PortAnswer::Held(_)) => Some(super::renting::down_sent(row, BoxState::LettingGo, now)),
+                    Err(_) => None,
+                };
+                if owed && row.state != BoxState::LettingGo {
+                    let Some(sent) = down(&row) else { continue };
+                    sent
+                } else {
+                    let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account, up_told: row.up_told }) else { continue };
+                    // A box that is letting go and that its provider still has is asked to go AGAIN: at once on the
+                    // provider's word that its last delete failed; after the wait of the Setting, counted from the
+                    // last request, when it shows the box up or stopped with its disk kept (a delete may still run
+                    // inside that wait). Each request is counted on the row and goes as the first went. No count of
+                    // requests settles the box: only the provider's "gone" does.
+                    let letting_go = row.state == BoxState::LettingGo;
+                    let wait_ms = call.setting_int(&keys::RENT_DOWN_AGAIN_AFTER_MS, crate::declaration::defaults::RENT_DOWN_AGAIN_AFTER_MS);
+                    let waited = row.down_at.is_none_or(|at| now.0 >= at.0.saturating_add(wait_ms));
+                    match told {
+                        RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row },
+                        RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row },
+                        RentState::Refused { word } if letting_go && word == words::RENT_DELETE_FAILED => match down(&row) {
+                            Some(sent) => sent,
+                            None => continue,
+                        },
+                        RentState::Up { .. } | RentState::TakenAway if letting_go && !waited => row,
+                        RentState::Up { .. } | RentState::TakenAway if letting_go => match down(&row) {
+                            Some(sent) => sent,
+                            None => continue,
+                        },
+                        // "Not there" once is no proof for a box whose request's outcome is not known: the request may
+                        // land later and bill to its end. Such a box is asked again until the end it was asked with
+                        // has passed.
+                        RentState::NotThere if row.state == BoxState::Asked && now < row.ends_at => row,
+                        RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row },
+                        _ => row,
+                    }
+                }
+            }
+        };
+        if after == row {
             continue;
         }
-        let Ok(told) = call.ask_port::<_, RentState>(ports::RENT, ports::RENT_LOOK_UP, &row.provider, &RentLookUp { key: box_id, account: row.account }) else { continue };
-        let after = match told {
-            RentState::Up { resource, machine, .. } if row.state == BoxState::Asked => BoxRow { state: BoxState::Up, resource: Some(resource), machine, ..row.clone() },
-            RentState::Gone { .. } => BoxRow { state: BoxState::Gone, ..row.clone() },
-            // "Not there" once is no proof for a box whose request's outcome is not known: the request may land
-            // later and bill to its end. Such a box is asked again until the end it was asked with has passed.
-            RentState::NotThere if row.state == BoxState::Asked && now < row.ends_at => continue,
-            RentState::TakenAway | RentState::NotThere | RentState::Refused { .. } => BoxRow { state: BoxState::Lost, ..row.clone() },
-            _ => continue,
-        };
         *batch = call.put_as_read(std::mem::take(batch), call.draft_beside(&row_key, row_key.clone(), &after)?);
     }
     Ok(())

@@ -272,8 +272,9 @@ pub struct ReviewBody {
     /// The critics, by their place in `critics`, whose child run `dispatch.spawn` refused: they do not run and
     /// add no finding. (A field of the first build: no stored row of an earlier form exists.)
     pub not_started: Vec<u32>,
-    /// How many findings were written for this review (a count, no content): `critic.finding.add` raises it, and a
-    /// triage whose caller is shown fewer is refused, `critic.triage.not_whole`.
+    /// How many findings were written for this review (a count, no content), as `critic.get` answers it: the count
+    /// of the review's rows of `critic.finding_id`. The stored review row keeps 0: a field raised by each finding
+    /// merges by the later stamp, and two findings written on two machines left 1.
     // `default` alone: this body also travels in `critic.get`'s postcard answer, where a skipped field breaks the read.
     #[serde(default)]
     pub findings: u32,

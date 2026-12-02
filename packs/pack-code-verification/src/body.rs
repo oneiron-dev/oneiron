@@ -9,7 +9,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -169,15 +170,24 @@ fn standing(core: &dyn CoreCalls, cx: &ActContext, repository: Id, statement: &S
 /// The one fixed sentence a task says of where its statement is read.
 pub const READ_THE_STATEMENT: &str = "read the statement through verification.list at the repository and tree the limits name, under your own sight";
 
+/// The caller's key of the task of one finding (`tasks.create`, `caller_key`): made from what names the finding, the
+/// task's fixed line (the verb and its step), the repository, the statement's file, symbol and text digest, and the
+/// rung it is worked at. A second run of the same finding names the same key and makes no second task.
+fn finding_key(line: &str, repository: Id, statement: &StatementRef, rung: Rung) -> Vec<u8> {
+    let parts: [&[u8]; 6] = [line.as_bytes(), &repository.to_stored(), statement.file.as_bytes(), statement.symbol.as_bytes(), &statement.text_digest, &[rung.number()]];
+    Id::of(core_pack_api::base::fingerprint::Purpose::new("verification.finding"), &parts).to_stored().to_vec()
+}
+
 /// A task of one statement. It holds no word of the repository (no path, no statement's name), so a repository's
 /// erase leaves none in a task: it names the list's row by its key (the repository, the tree, the list's name) and
-/// the entry by its place and text digest, and says in one fixed sentence what to do.
-fn task(line: String, objective: String, repository: Id, at: &Standing, mut limits: Vec<String>, mut read_first: Vec<String>, done_means: Vec<String>) -> TaskCreateArgs {
+/// the entry by its place and text digest, and says in one fixed sentence what to do. It is written FROM the
+/// repository's row (an erase of the repository takes it) under the caller's key of its finding.
+#[allow(clippy::too_many_arguments)]
+fn task(line: String, objective: String, repository: Id, at: &Standing, rung: Rung, mut limits: Vec<String>, mut read_first: Vec<String>, done_means: Vec<String>) -> TaskCreateArgs {
     let digest: String = at.entry.statement.text_digest.iter().map(|b| format!("{b:02x}")).collect();
     limits.push(format!("entry {} (text digest {digest}) of the list {DEFAULT_LIST_OUTPUT} of repository {} at the tree {} (green when this was asked)", at.index, repository.to_hex(), at.tree.to_hex()));
     read_first.push(READ_THE_STATEMENT.to_owned());
     TaskCreateArgs {
-        line,
         role: TaskRole::Task,
         brief: TaskBrief { objective, intent: String::new(), limits, read_first, done_means, ask_when: Vec::new() },
         parent: None,
@@ -188,6 +198,9 @@ fn task(line: String, objective: String, repository: Id, at: &Standing, mut limi
         open_to_take: None,
         watch: false,
         origin: None,
+        written_from: vec![RowKey::by_id(TABLE_ENTITY, repository)],
+        caller_key: Some(finding_key(&line, repository, &at.entry.statement, rung)),
+        line,
     }
 }
 
@@ -211,15 +224,38 @@ fn adapter_reads(s: &StatementRef) -> Result<(), Refusal> {
     }
 }
 
+/// How many times a finding whose task ended is taken again: once (the brief's section 6, sentence 6).
+const TAKEN_AGAIN_AT_MOST: u8 = 1;
+
+/// The caller's key of a finding's attempt: the first attempt's is the finding's key, a later one's is made from it
+/// and the attempt's number.
+fn attempt_key(first: &[u8], attempt: u8) -> Vec<u8> {
+    if attempt == 0 {
+        return first.to_vec();
+    }
+    Id::of(core_pack_api::base::fingerprint::Purpose::new("verification.finding_attempt"), &[first, &[attempt]]).to_stored().to_vec()
+}
+
 /// Starts one task through `tasks.create` (at the act's place) and answers its id with the receipt word. A task
-/// started before whose answer is not at hand is done, once: the same receipt word and no id.
+/// started before whose answer is not at hand is done, once: the same receipt word and no id. `tasks.create` answers
+/// a task that ALREADY STANDS under the finding's key with its state: one that has not ended is answered with
+/// `verification.finding_already_worked` and nothing starts; one that ended is followed by the next attempt's key,
+/// taken again once; a finding whose attempts all ended is refused (`verification.taken_again_once`).
 fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result<Answer, Refusal> {
-    let task = match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, args)? {
-        Nested::Held(held) => return Ok(Answer::waiting_on(held)),
-        Nested::Done(created) => Some(created.task),
-        Nested::DoneBefore => None,
-    };
-    Ok(Answer { output: encode(&Started { task }), ..Answer::default() }.ending_in(word))
+    let first = args.caller_key.clone().unwrap_or_default();
+    let mut args = args.clone();
+    for attempt in 0..=TAKEN_AGAIN_AT_MOST {
+        args.caller_key = Some(attempt_key(&first, attempt));
+        let (task, stood, ends_in) = match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, &args)? {
+            Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+            Nested::DoneBefore => (None, None, word),
+            Nested::Done(created) if !created.already_stood => (Some(created.task), None, word),
+            Nested::Done(created) if !created.state.ended() => (Some(created.task), Some(created.state), words::FINDING_ALREADY_WORKED),
+            Nested::Done(_) => continue,
+        };
+        return Ok(Answer { output: encode(&Started { task, stood }), ..Answer::default() }.ending_in(ends_in));
+    }
+    Err(Refusal::new(words::TAKEN_AGAIN_ONCE, "the finding's task ended, was taken again once, and ended again: a changed statement or another rung is another finding"))
 }
 
 /// Why a read of the queue was refused, in words: `queue.no_such_row` is a repository that is not this place's
@@ -285,7 +321,7 @@ impl VerificationBody {
             format!("the pinned checker gives `holds` at rung {} ({}) on the queue's run", to.number(), to.word()),
             "the result enters as a proposal through queue.enter; if it fails, no file changes and the result says what blocked it".to_owned(),
         ];
-        let t = task(format!("raise one statement to a {}", to.word()), format!("one statement one rung up, {} to {}", from.word(), to.word()), a.repository, &at, limits, vec![skill_of(to).to_owned()], done);
+        let t = task(format!("raise one statement to a {}", to.word()), format!("one statement one rung up, {} to {}", from.word(), to.word()), a.repository, &at, to, limits, vec![skill_of(to).to_owned()], done);
         start_task(core, &t, words::RAISED)
     }
 
@@ -302,8 +338,8 @@ impl VerificationBody {
         let mut limits = vec![format!("seeded faults: {}", setting_word(cx, &keys::BITES_SEEDED_FAULTS)), format!("tried at rung {} ({})", rung.number(), rung.word())];
         limits.extend(a.fixing_commits.iter().map(|c| format!("the parent of the fixing commit {} is always tried", c.to_hex())));
         let done = vec!["the run's verdict file, kept as a buildcache.result, carries bites (k of n caught)".to_owned()];
-        let t = task("try one statement against faults".to_owned(), "count the seeded faults the statement catches".to_owned(), a.repository, &at, limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned()], done);
-        start_task(core, &t, words::FAULTS_TRIED)
+        let t = task("try one statement against faults".to_owned(), "count the seeded faults the statement catches".to_owned(), a.repository, &at, rung, limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned()], done);
+        start_task(core, &t, words::FAULT_TRIAL_STARTED)
     }
 
     fn campaign(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -317,7 +353,7 @@ impl VerificationBody {
             "every counterexample comes back replayed as a plain test".to_owned(),
             "the grown corpus is a new blob whose digest enters .oneiron/checks.json as a change".to_owned(),
         ];
-        let t = task("fuzz one statement with fresh seeds".to_owned(), "a campaign off the merge path".to_owned(), a.repository, &at, vec![format!("budget: {}", a.budget)], Vec::new(), done);
+        let t = task("fuzz one statement with fresh seeds".to_owned(), "a campaign off the merge path".to_owned(), a.repository, &at, at.entry.rung, vec![format!("budget: {}", a.budget)], Vec::new(), done);
         start_task(core, &t, words::CAMPAIGN_STARTED)
     }
 
@@ -343,7 +379,7 @@ impl VerificationBody {
             // queue. It is `code-history`'s row: whoever holds it enters it with `queue.enter`.
             Nested::DoneBefore => return Ok(Answer { output: encode(&Kept { change: None, proposal: None }), ..Answer::default() }.ending_in(words::CHANGE_OPENED_NOT_ENTERED)),
         };
-        let enter = QueueEnterArgs { repository: a.repository, change: opened.change, base: opened.base, files: Vec::new(), symbols: Vec::new(), made_by_try: None };
+        let enter = QueueEnterArgs { repository: a.repository, change: opened.change, base: opened.base, files: Vec::new(), symbols: Vec::new(), made_by_try: None, made_by_task: None };
         match nested::<_, QueueMoved>(core, &leaned::QUEUE_ENTER, place, &enter)? {
             Nested::Held(held) => Ok(Answer::waiting_on(held)),
             Nested::Done(moved) => kept(Some(opened.change), Some(moved.proposal)),

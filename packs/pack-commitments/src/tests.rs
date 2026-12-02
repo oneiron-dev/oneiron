@@ -140,3 +140,68 @@ proptest! {
         prop_assert_eq!(next.from.0, week[0].to.0 + 1);
     }
 }
+
+/// Sentence 5's two rules of WHOSE done result keeps, judged on what `tasks.get` answers: the task is read by the
+/// real fold of `tasks` (`pack_tasks::state::state_of`), told in its published answer `TaskSeen` and decoded as
+/// this pack decodes it. On one machine the real verbs reach neither case (only the holder of the open try
+/// finishes); both come from facts of two machines that meet.
+mod whose_done_result_keeps {
+    use super::*;
+    use pack_tasks::facts::{Holder, Standing};
+    use pack_tasks::forms::{Outcome, ResultSeen as ResultTold, TaskSeen as TaskTold, TaskState};
+    use pack_tasks::state::{ResultSeen, state_of};
+    use pack_tasks::tree::Role;
+    use std::collections::BTreeSet;
+
+    fn id(word: &[u8]) -> Id {
+        Id::of(schedule::PURPOSE_OCCURRENCE, &[word])
+    }
+
+    /// The state the real fold reads, and whether this pack reads the answer as done by the holder whose accept
+    /// counts.
+    fn read_by_the_pack(standing: &Standing, result: ResultSeen) -> (TaskState, bool) {
+        let state = state_of(Role::Task, standing, std::slice::from_ref(&result), &[], &BTreeSet::new(), false);
+        let told = TaskTold { task: id(b"task"), line: String::new(), role: Role::Task, state, ready: true, parent: None, waits_on: Vec::new(), due: None, type_ref: None, owner: standing.owner, assignee: standing.assignee, holder: standing.holder.map(|h| h.by), attempt: standing.holder.map(|h| h.attempt), partner: None, open_to_take: false, watch: false, blocked_on: Vec::new(), fork: standing.fork, brief: None, result: Some(ResultTold { outcome: result.outcome, text: String::new(), attempt: result.attempt, by: result.by, behind: None, judged: None }), ask: None };
+        let bytes = postcard::to_allocvec(&told).expect("an answer encodes");
+        let seen: crate::body::jobs::TaskSeen = postcard::from_bytes(&bytes).expect("the pack reads tasks' answer");
+        (state, seen.done_by_its_holder())
+    }
+
+    fn done_by(by: Id) -> ResultSeen {
+        ResultSeen { id: id(b"result"), attempt: Some(id(b"try")), outcome: Outcome::Done, by, at: Moment(20) }
+    }
+
+    fn tried(by: Id, attempt: &[u8]) -> Holder {
+        Holder { by, attempt: id(attempt), number: 1, at: Moment(10) }
+    }
+
+    /// The holder's rule. Cy took the task and accepted it; the owner's Assigned to Ben stands over the take (the
+    /// fold closes Cy's try and still counts it), and Cy's done result, written on another machine before the two
+    /// met, closes the task: it reads as done, by Cy. The owner named Ben to do the work: Cy's result keeps nothing.
+    /// The same result by the one assigned keeps.
+    #[test]
+    fn a_done_result_by_one_who_does_not_hold_the_task_keeps_nothing_and_the_same_result_by_its_holder_keeps() {
+        let (owner, ben, cy) = (id(b"owner"), id(b"ben"), id(b"cy"));
+        let over_a_take = Standing { owner: Some(owner), assignee: Some(ben), tries: vec![tried(cy, b"try")], overruled: BTreeSet::from([id(b"try")]), ..Standing::default() };
+        assert_eq!(read_by_the_pack(&over_a_take, done_by(cy)), (TaskState::Done, false), "the fold reads Cy's counted try as done; it keeps nothing");
+        let held = Standing { owner: Some(owner), assignee: Some(ben), tries: vec![tried(ben, b"try")], ..Standing::default() };
+        assert_eq!(read_by_the_pack(&held, done_by(ben)), (TaskState::Done, true), "the result of the one assigned keeps");
+    }
+
+    /// The fork's rule: "the holder whose accept counts" is undisputed. Two Assigned facts named Ben and Cy for one
+    /// assignment (two machines): both tries count and nobody holds the task. The owner then cancelled it; the
+    /// fold reads a cancelled task as the result that landed before the cancel, and tests the cancel BEFORE the
+    /// fork (packs/pack-tasks/src/state.rs, `state_of`), so Ben's done result reads as done beside the fork. It
+    /// keeps nothing: whose accept counts is disputed. The old `fulfill_commitments_for_brief` knew one completer
+    /// of a brief and no fork; the rule carries sentence 5's "the holder whose accept counts". Resolved to Ben, the
+    /// same result keeps.
+    #[test]
+    fn a_task_cancelled_over_a_fork_reads_as_done_in_the_fold_and_keeps_nothing_while_whose_accept_counts_is_disputed() {
+        let (owner, ben, cy) = (id(b"owner"), id(b"ben"), id(b"cy"));
+        let tries = vec![tried(ben, b"try"), tried(cy, b"other try")];
+        let forked = Standing { owner: Some(owner), fork: Some((id(b"to ben"), id(b"to cy"))), tries, cancelled: true, cancelled_at: Some(Moment(30)), ..Standing::default() };
+        assert_eq!(read_by_the_pack(&forked, done_by(ben)), (TaskState::Done, false), "the fold reads it as done beside the fork; it keeps nothing");
+        let resolved = Standing { fork: None, assignee: Some(ben), ..forked };
+        assert_eq!(read_by_the_pack(&resolved, done_by(ben)), (TaskState::Done, true), "with the fork resolved to Ben, his result keeps");
+    }
+}
