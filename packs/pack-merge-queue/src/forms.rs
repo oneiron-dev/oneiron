@@ -27,6 +27,9 @@ pub mod names {
     pub const RECORDED: Name = Name::new("queue.form.recorded");
     pub const REUSE_ARGS: Name = Name::new("queue.form.reuse_args");
     pub const REUSED: Name = Name::new("queue.form.reused");
+    pub const CONTRACT_OUTPUT_ARGS: Name = Name::new("queue.form.contract_output_args");
+    /// `Option<NamedOutput>`.
+    pub const CONTRACT_OUTPUT: Name = Name::new("queue.form.contract_output");
     /// The entry of the pack's own work is handed the core's frame of the try and answers [`super::Driven`].
     pub const WORK_TRY: Name = Name::new("queue.form.work_try");
 }
@@ -343,6 +346,17 @@ pub struct Reused {
     pub source_try: Option<Id>,
 }
 
+/// `queue.contract.output`: one named output that the last check of `tree` left under `name`. It answers
+/// `Option<NamedOutput>`: `None` where the queue holds none, and where the caller is not shown the repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractOutputArgs {
+    pub repository: Id,
+    /// The id of the `code.commit` whose tree was checked.
+    pub tree: Id,
+    /// The output's name, as the check's answer named it ([`NamedOutput::name`]).
+    pub name: String,
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The stored rows. No word of content: ids, states, moments, counts. A verdict's log is large bytes of its row.
 
@@ -461,12 +475,20 @@ pub struct HoldRow {
     pub declared_at: Moment,
 }
 
-/// A row of `queue.contract`, keyed by the repository and the tree.
+/// A row of `queue.contract`: one named output of a check of one tree, keyed by the repository, then the tree and
+/// the name. The output's bytes are large bytes of this row; a later check of the same tree that names the same
+/// output replaces it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContractRow {
+pub struct ContractOutputRow {
     pub repository: Id,
     pub tree: Id,
-    /// The digest of the contract's snapshot at the tree; the snapshot is large bytes of this row.
-    pub snapshot_digest: [u8; 32],
-    pub snapshot_bytes: u64,
+    pub name: String,
+    /// The command's exit status.
+    pub status: i32,
+    /// The verdict of the check that left it.
+    pub verdict: Id,
+    /// The hash and the length of the output's bytes.
+    pub hash: [u8; 32],
+    pub bytes: u64,
+    pub at: Moment,
 }

@@ -8,7 +8,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version};
-use pack_merge_queue::forms::{CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Fence};
+use pack_merge_queue::forms::{CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Fence, NamedOutput};
 use pack_merge_queue::port;
 
 pub const PACK: Name = Name::new("checker");
@@ -32,6 +32,9 @@ pub const REMOVED_NAME: &str = "removed_public_name:stand_in.old_name";
 const RED: Name = Name::new("checker.red");
 const RAN: Name = Name::new("checker.ran");
 const ROWS: Name = Name::new("checker.rows");
+/// The one named output every check of this filler leaves, with the tree's short id after its bytes.
+pub const OUTPUT_NAME: &str = "statements";
+pub const OUTPUT: &[u8] = b"the statement list of ";
 /// The log every check of this filler leaves, with the tree's short id after it.
 pub const LOG: &[u8] = b"the log of the stand-in check of ";
 
@@ -109,7 +112,7 @@ impl CompiledBody for Checker {
             let log = [LOG, request.tree.short().as_bytes()].concat();
             let person_sees = if view.get(&RowKey::by_id(FOR_A_PERSON, request.tree)).is_some() { vec![REMOVED_NAME.to_owned()] } else { Vec::new() };
             let accepts = view.get(&RowKey::by_id(ACCEPTS, request.tree)).and_then(|row| row.read::<u32>()).unwrap_or(0);
-            let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: Vec::new(), person_sees, accepts, votes: accepts };
+            let check = CheckAnswer { tree: request.tree, inputs: request.inputs, outcome, machine: None, fence: Fence { name: "a-test-fence".into(), proved: true }, log, outputs: vec![NamedOutput { name: OUTPUT_NAME.into(), status: 0, bytes: [OUTPUT, request.tree.short().as_bytes()].concat() }], person_sees, accepts, votes: accepts };
             answer(&check, Batch::new().expect(key.clone(), expected).put(Draft::of(key, RAN, cx.place, &count)))
         } else {
             let runs: Vec<u32> = view.scan(&RAN, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read()).collect();

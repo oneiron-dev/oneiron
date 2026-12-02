@@ -5,7 +5,7 @@
 
 use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
-use crate::{base, change, id, owner, owner_answer, pointer, repository, run, status};
+use crate::{base, call_as, change, done_as, elsewhere, home, id, owner, owner_answer, pointer, repository, run, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked, Status};
@@ -479,4 +479,29 @@ fn under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accep
     let after = status(&mut vault, repository);
     assert_eq!((after.verdicts[0].accepts, after.proposals[0].state), (2, ProposalState::Green));
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
+}
+
+/// The read a filler of the port leans on: the named output a check of one tree left is kept for that tree and
+/// read back with its status and bytes by `queue.contract.output`. A reader in another place who holds the power
+/// is given none (he is not shown the repository), like a caller who asks for a name the queue does not hold; the
+/// power is in no preset.
+#[test]
+fn a_checks_named_output_is_kept_for_its_tree_and_read_back_only_by_a_caller_who_is_shown_the_repository() {
+    use crate::check_filler::{OUTPUT, OUTPUT_NAME};
+    use pack_merge_queue::forms::{ContractOutputArgs, NamedOutput};
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let read = |name: &str| ContractOutputArgs { repository, tree, name: name.into() };
+    let kept: Option<NamedOutput> = owner(&mut vault, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME));
+    assert_eq!(kept, Some(NamedOutput { name: OUTPUT_NAME.into(), status: 0, bytes: [OUTPUT, tree.short().as_bytes()].concat() }));
+    assert_eq!(owner::<_, Option<NamedOutput>>(&mut vault, verbs::CONTRACT_OUTPUT, &read("a name no check left")), None);
+    assert_eq!(owner::<_, Option<NamedOutput>>(&mut vault, verbs::CONTRACT_OUTPUT, &ContractOutputArgs { tree: base(), ..read(OUTPUT_NAME) }), None, "a tree the queue never checked");
+
+    let outsider = vault.let_in("a member of another world", Some(elsewhere()));
+    vault.give(core_pack_api::decls::grant::Holder::person(outsider.person), None, &[verbs::CONTRACT_OUTPUT], core_grant::Reach::At(elsewhere()));
+    assert_eq!(done_as::<Option<NamedOutput>>(call_as(&mut vault, &outsider.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), elsewhere())), None, "not shown the repository: no output");
+    let member = vault.let_in("a member", Some(home()));
+    refused(call_as(&mut vault, &member.key, verbs::CONTRACT_OUTPUT, &read(OUTPUT_NAME), home()));
 }

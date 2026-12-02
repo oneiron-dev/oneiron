@@ -5,13 +5,13 @@
 
 use super::leaned::{self, Called, CommitRecordArgs, CommitRecorded, POINTER_GREEN, POINTER_HEAD, PointerAdvanceArgs, PointerAdvanced};
 use super::rows::{batch_key, proposal_key};
-use super::verdicts::{LOG_BYTES_CEILING, inputs_of, put_with_log, verdict_id};
+use super::verdicts::{ITEM_BYTES_CEILING, LOG_BYTES_CEILING, OUTPUTS_CEILING, inputs_of, put_outputs, put_with_log, verdict_id};
 use super::{Act, done, encode, order, read};
 use crate::batch_split::{self, FollowedBase, FollowedBatch};
 use crate::checks::{self, BoundVerdict, OwedCheck, PathsAgree};
 use crate::declaration::{CHECKS_AT_ONCE, DRIVE_EVERY_MS, REVIEW_LAND_ON_GREEN, REVIEW_REVIEW, REVIEW_VOTES, SPECULATION_WIDTH};
 use crate::diagnosis::{self, Diagnosis, PathVerdict};
-use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
+use crate::forms::{BatchRow, BatchState, CheckAnswer, CheckOutcome, CheckPhase, CheckRequest, Decision, DriveArgs, Driven, Fence, Moved, NamedOutput, ProposalRef, ProposalRow, ProposalState, Quarantine, StagedPath, Step, VerdictRow};
 use crate::staging::{self, MASK_WIDTH, WINDOW_CEILING};
 use crate::survivors::{self, QuarantinedSource, SurvivorCaller, SurvivorFormation, SurvivorLink, SurvivorRefusal};
 use crate::{WORK_STEP, check_inputs, keys, leaned as names, port, purposes, words};
@@ -327,7 +327,7 @@ fn ask(act: &Act, batch: &BatchRow, missing: &[OwedCheck], green: Option<Id>) ->
     let mut rows = Batch::new();
     for owed in missing.iter().take(at_once) {
         match check(act, batch, owed, green)? {
-            Ok((row, log)) => rows = rows.and(put_with_log(act, &row, &log)?),
+            Ok((row, log, outputs)) => rows = rows.and(put_with_log(act, &row, &log)?).and(put_outputs(act, &row, &outputs)?),
             Err(held) => return Ok(StepEnd::WaitsOn(held, rows)),
         }
     }
@@ -336,7 +336,7 @@ fn ask(act: &Act, batch: &BatchRow, missing: &[OwedCheck], green: Option<Id>) ->
 
 /// One check of one tree, answered by the filler its item names. Whatever is not a bound answer is "could not
 /// run": never a pass, never a failure.
-fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Result<Result<(VerdictRow, Vec<u8>), HeldAct>, Refusal> {
+fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Result<Result<(VerdictRow, Vec<u8>, Vec<NamedOutput>), HeldAct>, Refusal> {
     let (filler, check) = owed.item.split_once(':').unwrap_or((&owed.item, ""));
     let could_not_run = CheckAnswer { tree: owed.tree, inputs: owed.inputs, outcome: CheckOutcome::CouldNotRun, machine: None, fence: Fence { name: String::new(), proved: false }, log: Vec::new(), outputs: Vec::new(), person_sees: Vec::new(), accepts: 0, votes: 0 };
     let review = act.text(&keys::REVIEW) == Some(REVIEW_REVIEW);
@@ -361,8 +361,8 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
             };
             match act.core.call_port(&PortCall::new(port::CHECK, port::RUN).filled_by(pack), &encode(&request), None) {
                 PortAnswer::Answered(bytes) => match read::<CheckAnswer>(&bytes, "the filler's answer") {
-                    // A verdict is bound to its tree and inputs, and its reasons to their ceilings.
-                    Ok(answer) if answer.tree == owed.tree && answer.inputs == owed.inputs && answer.person_sees.len() <= PERSON_SEES_CEILING && answer.person_sees.iter().all(|reason| reason.len() <= PERSON_SEES_CEILING) => answer,
+                    // A verdict is bound to its tree and inputs, and its reasons and named outputs to their ceilings.
+                    Ok(answer) if answer.tree == owed.tree && answer.inputs == owed.inputs && answer.person_sees.len() <= PERSON_SEES_CEILING && answer.person_sees.iter().all(|reason| reason.len() <= PERSON_SEES_CEILING) && outputs_within_ceilings(&answer.outputs) => answer,
                     _ => could_not_run,
                 },
                 PortAnswer::Held(held) => return Ok(Err(held)),
@@ -402,7 +402,11 @@ fn check(act: &Act, batch: &BatchRow, owed: &OwedCheck, green: Option<Id>) -> Re
         stands: true,
         at: act.cx.at,
     };
-    Ok(Ok((row, log)))
+    Ok(Ok((row, log, answer.outputs)))
+}
+
+fn outputs_within_ceilings(outputs: &[NamedOutput]) -> bool {
+    outputs.len() <= OUTPUTS_CEILING && outputs.iter().all(|output| !output.name.is_empty() && output.name.len() <= ITEM_BYTES_CEILING && output.bytes.len() <= LOG_BYTES_CEILING)
 }
 
 /// A staged batch: its fast checks are asked for; when every path passed it lands or waits for a person; when a

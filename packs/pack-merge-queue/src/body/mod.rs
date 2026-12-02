@@ -99,6 +99,7 @@ impl CompiledBody for QueueBody {
             n if n == &verbs::RECHECK => verdicts::recheck(&act, &args),
             n if n == &verbs::CHECK_RECORD => verdicts::record(&act, &args),
             n if n == &verbs::CHECK_REUSE => verdicts::reuse(&act, &args),
+            n if n == &verbs::CONTRACT_OUTPUT => verdicts::contract_output(&act, &args),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the merge queue has no entry {name}"))),
         }
     }

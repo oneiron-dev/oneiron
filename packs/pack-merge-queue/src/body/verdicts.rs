@@ -1,21 +1,24 @@
 //! A run records a check it ran, takes a peer's pass on identical inputs, or asks for a check again.
 
-use super::rows::verdict_key;
+use super::rows::{contract_output_key, verdict_key};
 use super::{Act, done, read, step};
 use crate::check_inputs::{self, CheckEnvironment, CheckInputs};
 use crate::declaration::{NETWORK_NONE, PEER_CHECKS_PROJECT};
-use crate::forms::{CheckOutcome, CheckPhase, Fence, RecheckArgs, Rechecked, RecordArgs, Recorded, ReuseArgs, Reused, VerdictRow};
-use crate::{keys, purposes, words};
+use crate::forms::{CheckOutcome, CheckPhase, ContractOutputArgs, ContractOutputRow, Fence, NamedOutput, RecheckArgs, Rechecked, RecordArgs, Recorded, ReuseArgs, Reused, VerdictRow};
+use crate::{keys, kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, Expected};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected};
 use std::collections::BTreeMap;
 
 /// Ceilings that keep the process alive, no policy: a check's item, its log, the names of its environment.
 pub const ITEM_BYTES_CEILING: usize = 256;
 pub const LOG_BYTES_CEILING: usize = 16 * 1024 * 1024;
 pub const ENVIRONMENT_NAMES_CEILING: usize = 1024;
+/// The most named outputs one check's answer carries; each name is under the item's ceiling, each output's bytes
+/// under the log's.
+pub const OUTPUTS_CEILING: usize = 64;
 
 /// The id of a verdict: what it judged, and whose it is: `None` for the queue's own run, else the try a caller
 /// named and that caller. The try is the caller's word (need MQ-N1), so the caller is part of the id: nobody
@@ -53,6 +56,39 @@ pub fn put_with_log(act: &Act, row: &VerdictRow, log: &[u8]) -> Result<Batch, Re
     let key = verdict_key(row.repository, row.verdict);
     let batch = act.put_verdict(row)?;
     Ok(if log.is_empty() { batch } else { batch.use_blob(key, act.core.stage_blob(log)?) })
+}
+
+/// The batch that keeps the named outputs of one check of one tree: a row of `queue.contract` for each, written
+/// from the repository's row like every row of the queue, its bytes bound to it as large bytes.
+pub fn put_outputs(act: &Act, verdict: &VerdictRow, outputs: &[NamedOutput]) -> Result<Batch, Refusal> {
+    let mut rows = Batch::new();
+    for output in outputs {
+        let key = contract_output_key(verdict.repository, verdict.tree, &output.name);
+        let hash = BlobHash::of(&output.bytes);
+        let row = ContractOutputRow { repository: verdict.repository, tree: verdict.tree, name: output.name.clone(), status: output.status, verdict: verdict.verdict, hash: hash.0, bytes: output.bytes.len() as u64, at: act.cx.at };
+        let put = act.put(kinds::CONTRACT, verdict.repository, key.clone(), &row)?;
+        rows = rows.and(if output.bytes.is_empty() { put } else { put.use_blob(key, act.core.stage_blob(&output.bytes)?) });
+    }
+    Ok(rows)
+}
+
+/// `queue.contract.output`: the named output the last check of a tree left, with its bytes. The row is read
+/// through the act's view at the act's place: a caller who is not shown the repository is given `None`, like a
+/// caller who asks for an output the queue does not hold.
+pub fn contract_output(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
+    let a: ContractOutputArgs = read(args, "the output to read")?;
+    if a.name.is_empty() || a.name.len() > ITEM_BYTES_CEILING {
+        return Err(Refusal::new(words::INPUT_UNREADABLE, format!("the output's name is over its ceiling of {ITEM_BYTES_CEILING}")));
+    }
+    let key = contract_output_key(a.repository, a.tree, &a.name);
+    let output = match act.row::<ContractOutputRow>(&key) {
+        None => None,
+        Some(row) => {
+            let bytes = if row.bytes == 0 { Vec::new() } else { act.core.read_blob(act.view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.bytes })? };
+            Some(NamedOutput { name: row.name, status: row.status, bytes })
+        }
+    };
+    Ok(done(&output, Batch::new()))
 }
 
 /// `queue.check.record`: the verdict keeps the names of the environment and one digest, and no value.

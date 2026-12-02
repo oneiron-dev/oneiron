@@ -49,7 +49,8 @@ pub mod kinds {
     pub const VERDICT: Name = Name::new("queue.verdict");
     /// A repository and the symbols one try will touch.
     pub const HOLD: Name = Name::new("queue.hold");
-    /// At one tree: the public names, the schemas and the outputs of the declared commands.
+    /// At one tree: the outputs of the declared commands, as the checks of that tree named them. (The public
+    /// names and the schemas at a tree wait for `code-history`: nothing reads a tree's files yet.)
     pub const CONTRACT: Name = Name::new("queue.contract");
 }
 
@@ -69,6 +70,8 @@ pub mod verbs {
     pub const RECHECK: Name = Name::new("queue.recheck");
     pub const CHECK_RECORD: Name = Name::new("queue.check.record");
     pub const CHECK_REUSE: Name = Name::new("queue.check.reuse");
+    /// A read: one named output that a check of one tree left, as far as the queue holds it. In no preset.
+    pub const CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
     /// The entry of the pack's own work [`super::WORK_STEP`]: only the core calls it.
     pub const STEP: Name = Name::new("queue.step");
 }
@@ -131,7 +134,7 @@ pub mod purposes {
     pub const VERDICT: Purpose = Purpose::new("queue.verdict");
     /// The one canonical digest of a check's exact inputs.
     pub const CHECK_INPUTS: Purpose = Purpose::new("queue.check_inputs");
-    /// A contract: the repository and the tree.
+    /// A named output of a contract: the tree and the output's name.
     pub const CONTRACT: Purpose = Purpose::new("queue.contract");
     pub const ALL: &[Purpose] = &[PROPOSAL, BATCH, VERDICT, CHECK_INPUTS, CONTRACT];
 }

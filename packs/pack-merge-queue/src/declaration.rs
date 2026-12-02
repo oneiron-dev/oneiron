@@ -84,6 +84,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // hold whose declarer is gone: it releases a hold whoever declared it, and its power is in no preset.
         write(verbs::HOLD_CLEAR, form::HOLD_REF, form::HOLD_MOVED, by(verbs::HOLD_DECLARE)),
         VerbDecl::read(verbs::STATUS, form::STATUS_ARGS, form::STATUS),
+        // What a filler of the port reads of another tree's check: one named output, cut to the caller's view.
+        VerbDecl::read(verbs::CONTRACT_OUTPUT, form::CONTRACT_OUTPUT_ARGS, form::CONTRACT_OUTPUT),
         // A landing is undone by a step that moves the head back to green (`DriveArgs::roll_back_to_green`): no
         // commit is deleted, and the changes are queued again.
         // CHOICE[MQ-8]: a roll-back to green is a pointer move by the queue under its own Grant, with no ask.
