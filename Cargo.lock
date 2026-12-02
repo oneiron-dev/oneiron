@@ -2682,7 +2682,10 @@ dependencies = [
 name = "pack-claim-extraction"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
  "icu_casemap",
  "icu_normalizer",
  "pack-notes",

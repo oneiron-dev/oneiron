@@ -2,3 +2,4 @@
 //! each a test named as its sentence, and the four every pack owes.
 
 mod gate;
+mod stand_ins;
