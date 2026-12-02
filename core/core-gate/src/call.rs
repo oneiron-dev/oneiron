@@ -381,7 +381,7 @@ impl Flight {
     /// an end that is no "applied" writes its word (`refused`) on that act's row (`waiting::inner_decided`).
     fn ends_the_wait(&self, view: &dyn View, refused: Option<&Name>) -> Batch {
         match &self.waited {
-            Some(waited) => waiting::inner_decided(view, &judge::held_of(self.call), refused, waited.ends()),
+            Some(waited) => waiting::inner_decided(view, &judge::held_of(self.call), refused, None, waited.ends()),
             None => Batch::new(),
         }
     }
@@ -1283,6 +1283,8 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 let word = w.inner_dropped.clone()?;
                 Some((w.inner, Refusal::new(word, "the inner act this act waited on was dropped; its receipt says why")))
             });
+            // An inner act this act waited on whose answer is not kept: handed to this run, once.
+            let handed = f.waited.as_ref().and_then(|w| Some((w.inner, w.handed.clone()?)));
             // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
             // route the act was judged on, the rows its view served so far, and the act as its commits name it.
             let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
@@ -1299,7 +1301,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory() };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, ports);
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
@@ -1501,7 +1503,16 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
                 Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
             }
         }
-        batch = waiting::inner_decided(&read.snapshot, &held.id, None, batch.expect(key.clone(), Expected::Version(*version)).delete(key));
+        // The packs' needs SUM-HELD-UNKEPT and MR-6: an answer its verb says is not kept is handed ONCE to the act
+        // that waits on this one, on that act's row, with the rows this act's request may have been made from.
+        let handed = judged.verb.answer_not_kept.then(|| waiting::Handed {
+            answer: output.clone(),
+            read: match &f.origin {
+                Origin::Nested { read, .. } => read.clone(),
+                _ => Vec::new(),
+            },
+        });
+        batch = waiting::inner_decided(&read.snapshot, &held.id, None, handed, batch.expect(key.clone(), Expected::Version(*version)).delete(key));
     }
     // LN-3, GA-7: a paid act whose effect lands inside the Store is confirmed by this very commit,
     // so its hold is settled in it (Line: "settle in the commit of the outcome"); an effect that
@@ -1656,7 +1667,7 @@ fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, batch: Batch, times: 
     let key = held_key(&held.id);
     let close = held::close_ask(&read, held, &here(gate, times)).unwrap_or_default();
     let ended = batch.and(close).expect(key.clone(), Expected::Version(*version)).delete(key);
-    (waiting::inner_decided(&read.snapshot, &held.id, Some(word), ended), true)
+    (waiting::inner_decided(&read.snapshot, &held.id, Some(word), None, ended), true)
 }
 
 /// A waiting act whose verb has left the table of verbs (its pack was removed) cannot run again. It
@@ -1675,7 +1686,7 @@ fn drop_waiting(gate: &mut Gate, inner: HeldId, row: WaitingAct, version: Id, cl
         end: ReceiptEnd::Dropped,
         word: Some(refusal.word.clone()),
         // A wait two deep: an act that waits on this one is owed its next run, with this drop's word.
-        batch: waiting::inner_decided(&gate.store.snapshot(), &judge::held_of(row.call), Some(&refusal.word), Batch::new().expect(key.clone(), Expected::Version(version)).delete(key)),
+        batch: waiting::inner_decided(&gate.store.snapshot(), &judge::held_of(row.call), Some(&refusal.word), None, Batch::new().expect(key.clone(), Expected::Version(version)).delete(key)),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear,
@@ -1833,7 +1844,7 @@ pub(crate) fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, time
         resumed: None,
         hold: None,
         clear,
-        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped }),
+        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed.map(|handed| handed.answer) }),
         notes: Vec::new(),
         from_outer: FromOuter::default(),
         heard: None,
@@ -1854,10 +1865,20 @@ pub(crate) fn drop_acts_of_rows_gone(gate: &mut Gate, times: Times) -> Result<Ve
     let word = crate::effect::words::ENVELOPE_CHANGED;
     let view = gate.store.snapshot();
     let held: Vec<HeldId> = view.scan(&crate::kinds::TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).filter(|act| !act.origin.rows_stand(&view)).map(|act| act.id).collect();
-    let waiting: Vec<HeldId> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<WaitingAct>()).filter(|act| !act.origin.rows_stand(&view)).map(|act| act.inner).collect();
+    let all_waiting: Vec<(WaitingAct, Id)> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| Some((row.read::<WaitingAct>()?, row.version()))).collect();
+    let waiting: Vec<HeldId> = all_waiting.iter().filter(|(act, _)| !act.origin.rows_stand(&view)).map(|(act, _)| act.inner).collect();
+    // An act that waits with an answer handed to it (its inner act ran): when that answer was made from a row which
+    // is erased or redacted since, the act is not run again with it; it is dropped, and the answer leaves with its row.
+    let handed_from_rows_gone: Vec<(WaitingAct, Id)> = all_waiting.into_iter().filter(|(act, _)| !waiting.contains(&act.inner) && act.handed.as_ref().is_some_and(|handed| !handed.read.iter().all(|(row, revision)| held::read_stands(&view, row, revision)))).collect();
     drop(view);
     let mut refused = None;
     let mut receipts = Vec::new();
+    for (act, version) in handed_from_rows_gone {
+        let owed = gate.store.markers(&crate::kinds::WORK_INNER_DECIDED).into_iter().filter(|marker| marker.key == act.inner.0.to_stored()).collect();
+        if let CallAnswer::Refused { receipt: Some(receipt), .. } = drop_waiting(gate, act.inner, act, version, owed, Some(nested::bound_row_changed()), times) {
+            receipts.push(receipt);
+        }
+    }
     for id in held {
         match drop_held_clearing(gate, id, word.clone(), Vec::new(), times) {
             Ok(receipt) => receipts.push(receipt),
@@ -1910,7 +1931,7 @@ pub(crate) fn drop_held_clearing(gate: &mut Gate, held: HeldId, word: Name, clea
         header,
         end: ReceiptEnd::Dropped,
         word: Some(word.clone()),
-        batch: waiting::inner_decided(&read.snapshot, &row.id, Some(&word), close.expect(key.clone(), Expected::Version(version)).delete(key)),
+        batch: waiting::inner_decided(&read.snapshot, &row.id, Some(&word), None, close.expect(key.clone(), Expected::Version(version)).delete(key)),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear,

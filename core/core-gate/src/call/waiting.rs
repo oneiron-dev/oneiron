@@ -43,6 +43,29 @@ pub struct WaitingAct {
     pub inner: HeldId,
     /// Set by the commit that dropped the inner act: the word it was dropped with.
     pub inner_dropped: Option<Name>,
+    /// The answer of the held inner act, when its verb says its answer is NOT KEPT and it ran after its ask was
+    /// answered (the packs' needs SUM-HELD-UNKEPT and MR-6): the request left, perhaps paid, and no repeat finds
+    /// its answer. Written ONCE, here, by the commit that ends the inner act; handed to this act's next run; gone
+    /// with the commit that ends this wait (the row leaves, or is written again without it). The limits: kept for
+    /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The
+    /// last field, written only when there is one: a row written before it reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "handed_if_written")]
+    pub handed: Option<Handed>,
+}
+
+/// An answer that is handed over once ([`WaitingAct::handed`]), with the rows the inner act's request may have been
+/// made from (`Origin::Nested::read`): an erase or a redaction of one of them takes the answer and the act that
+/// waits for it, as it takes a held act (`super::drop_acts_of_rows_gone`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handed {
+    pub answer: Vec<u8>,
+    pub read: Vec<(RowKey, Id)>,
+}
+
+/// The reader of the last field of a waiting row: an answer where one was written, else none (a row's form is
+/// positional, so a row written before the field ENDS where the field would begin).
+fn handed_if_written<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Handed>, D::Error> {
+    Ok(Option::<Handed>::deserialize(reader).unwrap_or_default())
 }
 
 /// What a flight that is run again carries of its row: the row's key and version (its commit ends
@@ -52,6 +75,8 @@ pub(crate) struct Waited {
     pub(super) version: Id,
     pub(super) inner: HeldId,
     pub(super) inner_dropped: Option<Name>,
+    /// The inner act's answer that is not kept, handed to this run alone ([`WaitingAct::handed`]).
+    pub(super) handed: Option<Vec<u8>>,
 }
 
 impl Waited {
@@ -102,6 +127,7 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         request: f.request,
         inner,
         inner_dropped: None,
+        handed: None,
     };
     let key = waiting_key(&inner);
     // Run again and waiting again: on the same inner act the row is written over as read; on another, the old row leaves.
@@ -145,14 +171,16 @@ fn waits_under(view: &dyn View, inner: &HeldId, outer: &CallId) -> bool {
 }
 
 /// For the commit that ends the held act `inner` (its row leaves in `batch`): when an outer act waits
-/// on it, the same commit owes the tick that act's next run, and a drop writes its word on the row.
-pub(super) fn inner_decided(view: &dyn View, inner: &HeldId, dropped: Option<&Name>, batch: Batch) -> Batch {
+/// on it, the same commit owes the tick that act's next run, a drop writes its word on the row, and an answer
+/// that is not kept is written there to be handed over once (`handed`).
+pub(super) fn inner_decided(view: &dyn View, inner: &HeldId, dropped: Option<&Name>, handed: Option<Handed>, batch: Batch) -> Batch {
     let key = waiting_key(inner);
     let Some(row) = view.get(&key) else { return batch };
     let batch = batch.owe(WORK_INNER_DECIDED, inner.0.to_stored());
-    match (dropped, row.read::<WaitingAct>()) {
-        (Some(word), Some(mut waiting)) => {
-            waiting.inner_dropped = Some(word.clone());
+    match row.read::<WaitingAct>() {
+        Some(mut waiting) if dropped.is_some() || handed.is_some() => {
+            waiting.inner_dropped = dropped.cloned();
+            waiting.handed = handed;
             batch.expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, KIND_WAITING, waiting.at, &waiting))
         }
         _ => batch,

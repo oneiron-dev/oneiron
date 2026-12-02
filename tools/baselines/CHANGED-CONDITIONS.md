@@ -261,3 +261,13 @@ a try of a pack's work, which the core tells again under the same call, keep the
   `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the fill a go lets
   run ends refused and the fill it opened ends with it, so the chain ends inside the bound (asserted: at most the
   bound, and no held fill left), where it was asserted to reach the bound exactly, one orphaned fill for each go.
+
+## The packs' needs SUM-HELD-UNKEPT and MR-6: an answer that is not kept is handed once to the act that waited (the fan-out, Dec 2026)
+
+A held inner act whose verb says its answer is not kept, run after its ask was answered, writes its answer once on
+the row of the act that waits on it; that act's next run is handed it, and the commit that ends the wait deletes it.
+
+- core-gate `call::fill_tests::g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand`: the act
+  that waited is asserted to be handed the inner act's answer at its run after the yes, where it was asserted to be
+  told "done, not at hand: NotKept". It still asserts that the inner act was applied once, and now also that the
+  waiting row is gone and the inner call's own row keeps no answer.

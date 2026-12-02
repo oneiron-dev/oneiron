@@ -89,6 +89,9 @@ pub(crate) struct GateCalls<'g> {
     outside: RefCell<Vec<OutsideRequest>>,
     /// The held inner act this outer act waited on, when it was dropped: the same call is refused with its word.
     dropped: Option<(HeldId, Refusal)>,
+    /// The held inner act this outer act waited on, when it ran and its verb keeps no answer: its answer, handed to
+    /// the same call of this run alone (`waiting::WaitingAct::handed`).
+    handed: Option<(HeldId, Vec<u8>)>,
     /// The pack whose body calls.
     pack: Name,
     /// The catalogue rows the port calls of this body were admitted on, each at the version read.
@@ -109,8 +112,8 @@ pub(crate) struct GateCalls<'g> {
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, header: PortFacts<'g>) -> GateCalls<'g> {
-        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false) }
+    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, Vec<u8>)>, header: PortFacts<'g>) -> GateCalls<'g> {
+        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), read_bytes: Cell::new(false) }
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -201,8 +204,9 @@ impl<'g> GateCalls<'g> {
             for_whom: self.for_whom,
             place: self.place,
         };
+        let inner_held = crate::judge::held_of(req.call);
         if let Some((held, refusal)) = &self.dropped
-            && crate::judge::held_of(req.call) == *held
+            && inner_held == *held
         {
             // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
             return self.inner_refused(refusal.clone());
@@ -232,6 +236,9 @@ impl<'g> GateCalls<'g> {
         let bound = above.into_iter().chain(bound).collect();
         let read = self.read_so_far(&gate);
         match run_nested(&mut gate, req, Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read }, self.of_first, from_outer, self.times) {
+            // The inner act this act waited on ran, and its verb keeps no answer: the answer written for this one
+            // hand-over is given to this same call, in this run alone.
+            (CallAnswer::Done { .. }, Some(core_pack_api::AnswerNotAtHand::NotKept), _) if self.handed.as_ref().is_some_and(|(held, _)| *held == inner_held) => InnerCall::Done(self.handed.as_ref().map(|(_, answer)| answer.clone()).unwrap_or_default()),
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
                 // The bytes go to the body; what they were made from goes to the outer act's bind and kept answer.

@@ -655,6 +655,11 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
 /// The lead's mend of need G1: an outer body that runs again after its inner act was held and decided is told
 /// when the inner act is done and its answer is not at hand, and why; it is never handed empty bytes in its
 /// place. Reason one: the inner verb's own declaration says its answer is not kept.
+/// The condition changed with the packs' needs SUM-HELD-UNKEPT and MR-6 (the chief's ruling, option A): the act
+/// that WAITED on such an inner act is handed its answer ONCE, at its next run after the yes: the request left
+/// and nobody else can ask for its answer again. After that hand-over the answer is on no row of the Gate's: the
+/// waiting row is gone, and the inner act's own call keeps none, so a repeat of the inner call is still told
+/// "done, not kept".
 #[test]
 fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -668,8 +673,28 @@ fn g1_an_inner_act_whose_verb_keeps_no_answer_is_told_as_done_and_not_at_hand() 
     let CallAnswer::Held { receipt: outer, .. } = relay(&mut gate, 2_000) else { panic!("the outer act is kept waiting") };
     let held: Vec<Receipt> = receipts_of(&gate, &PRESS_QUIET).into_iter().filter(|r| r.outer == Some(outer.call)).collect();
     go_and_tick(&mut gate, held[0].call, 2_100);
-    assert_eq!(said(relay(&mut gate, 2_300)), "the inner act is done and its answer is not at hand: NotKept");
+    assert!(said(relay(&mut gate, 2_300)).starts_with("board.press was handed \"quietly, the bell\""), "the act that waited was handed the inner act's answer at its run after the yes");
     assert_eq!(receipts_of(&gate, &PRESS_QUIET).into_iter().filter(|r| r.end == ReceiptEnd::Applied).count(), 1, "the inner act was applied once");
+    // Handed once: no row of the Gate's keeps it for a second hand-over or for a repeat.
+    let view = gate.store.snapshot();
+    assert!(view.scan(&crate::kinds::TABLE_WAITING, &[]).is_empty(), "the row that carried the answer left with the wait");
+    let inner_kept = view.get(&RowKey::by_id(crate::kinds::TABLE_CALL, held[0].call.0)).and_then(|row| row.read::<crate::commit::KeptCall>()).expect("the key of the inner call stands");
+    assert_eq!(inner_kept.answer, None, "the inner act's own row keeps no answer");
+}
+
+/// The stored form of the one hand-over: a waiting row written before the field reads as it did (no answer), and
+/// one that carries an answer reads back whole.
+#[test]
+fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
+    use crate::call::waiting::Handed;
+    use crate::call::{FrozenActor, FrozenOrigin, WaitingAct};
+    let id = |what: &[u8]| Id::of(Purpose::new("test.gate.fill"), &[what]);
+    let plain = WaitingAct { call: CallId::of(&[b"outer"]), verb: RELAY, input: b"in".to_vec(), place: home(), at: home(), actor: FrozenActor::Machine(id(b"a machine")), for_whom: None, origin: FrozenOrigin::Host, request: id(b"a request"), inner: judge::held_of(CallId::of(&[b"inner"])), inner_dropped: None, handed: None };
+    let before = postcard::to_allocvec(&(&plain.call, &plain.verb, &plain.input, &plain.place, &plain.at, &plain.actor, &plain.for_whom, &plain.origin, &plain.request, &plain.inner, &plain.inner_dropped)).expect("the row as it was written before the field");
+    assert_eq!(postcard::to_allocvec(&plain).expect("encodes"), before, "with no answer the row's bytes are the ones written before");
+    assert_eq!(postcard::from_bytes::<WaitingAct>(&before).expect("reads"), plain);
+    let carrying = WaitingAct { handed: Some(Handed { answer: b"the answer".to_vec(), read: vec![(RowKey::new(NOTE, b"a note".to_vec()), id(b"its version"))] }), ..plain };
+    assert_eq!(postcard::from_bytes::<WaitingAct>(&postcard::to_allocvec(&carrying).expect("encodes")).expect("reads"), carrying);
 }
 
 /// Reason two: the answer is kept, and the row the inner act read is gone (its own batch deleted it), so the rule of
