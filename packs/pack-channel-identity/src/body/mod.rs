@@ -30,6 +30,12 @@ pub fn address_id(platform: &str, address: &str) -> Id {
     Id::of(PURPOSE_ADDRESS, &[key.platform().as_bytes(), key.address().as_bytes()])
 }
 
+/// Whether `identity` is the id of this platform and address: a row is asked about at its provider only when it
+/// holds the address its own key is made from.
+pub(crate) fn is_its_own_rows(identity: Id, platform: &str, address: &str) -> bool {
+    address_id(platform, address) == identity
+}
+
 /// The key of an address's row: its id. One row per platform and address, so an address has one holder.
 pub fn address_key(identity: Id) -> RowKey {
     RowKey::by_id(kinds::ADDRESS, identity)
@@ -61,6 +67,13 @@ fn unreadable(what: &str) -> Refusal {
 
 fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| unreadable(what))
+}
+
+/// An answer of the port `identity.provider`. The provider's reference is the LAST field of an answer that carries
+/// one, and a filler built before it wrote none: one zero byte more reads such an answer with an empty reference,
+/// and lies past the end of every other answer.
+pub(crate) fn read_port_answer<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    decode(&[bytes, &[0]].concat(), "the provider's answer")
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
@@ -216,6 +229,7 @@ impl CompiledBody for IdentityBody {
             n if n == &verbs::RELEASE => run.release(decode(&args, "the address")?),
             n if n == &verbs::ROTATE => run.rotate(decode(&args, "the address")?),
             n if n == &verbs::SIGNAL => run.note_signal(decode(&args, "the signal")?),
+            n if n == &verbs::MAKE_TOLD => run.make_told(decode(&args, "the provider's telling")?),
             // By hand, the job's verb settles the address the caller names, inside the call's place.
             n if n == &verbs::SETTLE => run.settle(address_key(decode::<crate::forms::AddressRef>(&args, "the address")?.identity)),
             _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}"))),

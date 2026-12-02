@@ -3,6 +3,7 @@
 
 use crate::harness::*;
 use core_gate::core_body::part_a::setting as setting_verbs;
+use core_gate::host::CallAnswer;
 use core_grant::Reach;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
@@ -58,23 +59,26 @@ fn work_deals_go_to_the_agents_address() -> Value {
 #[test]
 fn after_the_rule_row_is_changed_a_send_on_the_same_thread_still_goes_under_the_old_mask() {
     let mut vault = open(Provides::AtOnce);
-    let owner = owner_id(&mut vault);
-    let account = bind(&mut vault, None, "owner@example.com");
-    let own: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(owner, "scout@example.net"));
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let (account, other) = (bind(&mut vault, None, "owner@example.com"), bind(&mut vault, None, "owner@example.org"));
+    let own: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(id_of(&scout), "scout@example.net"));
     vault.ticks(3);
     assert_eq!(address(&mut vault, None, own.identity).map(|seen| seen.state), Some(StateSeen::Bound));
     let first = thread(&mut vault, None, "the lease");
-    let chosen: Selected = call(&mut vault, None, verbs::SELECT, &select(&first, Some(Relationship::WorkDeal)));
-    assert_eq!(chosen.identity, account);
+    // The Owner pins the one of his two accounts he sends under (two live addresses of one face: he names one).
     let _: Pinned = call(&mut vault, None, verbs::PIN, &PinArgs { thread: first.clone(), identity: account });
+    let chosen: Selected = call(&mut vault, None, verbs::SELECT, &select(&first, Some(Relationship::WorkDeal)));
+    assert_eq!((chosen.identity, chosen.pinned), (account, true));
     done(vault.set(None, keys::SELECT_RULES, work_deals_go_to_the_agents_address()), &setting_verbs::SET);
     let second = thread(&mut vault, None, "the survey");
-    let on_a_new_thread: Selected = call(&mut vault, None, verbs::SELECT, &select(&second, Some(Relationship::WorkDeal)));
-    assert_eq!((on_a_new_thread.identity, on_a_new_thread.pinned), (own.identity, false), "the changed rule row is in force on a new thread");
+    let on_a_new_thread: Selected = call(&mut vault, Some(&scout), verbs::SELECT, &select(&second, Some(Relationship::WorkDeal)));
+    assert_eq!((on_a_new_thread.identity, on_a_new_thread.pinned), (own.identity, false), "the changed rule row is in force on a new thread: the agent's address speaks");
+    let for_the_owner = refusal(&mut vault, None, verbs::SELECT, &select(&second, Some(Relationship::WorkDeal)));
+    assert_eq!(for_the_owner.word, words::NONE_FITS, "the changed rule names the agent's face, and no address of that face speaks for the Owner: {for_the_owner:?}");
     let on_the_old: Selected = call(&mut vault, None, verbs::SELECT, &select(&first, Some(Relationship::WorkDeal)));
     assert_eq!((on_the_old.identity, on_the_old.pinned), (account, true), "the thread that was spoken on keeps its mask");
     // A pin of the other address is refused: only the owner's change (`identity.repin`) replaces a passport.
-    let pinned = refusal(&mut vault, None, verbs::PIN, &PinArgs { thread: first.clone(), identity: own.identity });
+    let pinned = refusal(&mut vault, None, verbs::PIN, &PinArgs { thread: first.clone(), identity: other });
     assert_eq!(pinned.word, words::THREAD_PINNED, "{pinned:?}");
     let replaced: Pinned = call(&mut vault, None, verbs::REPIN, &PinArgs { thread: first.clone(), identity: own.identity });
     assert_eq!(replaced, Pinned { identity: own.identity, state: PinState::Replaced });
@@ -117,7 +121,7 @@ fn two_machines_that_send_first_on_one_thread_with_two_addresses_leave_one_passp
 #[test]
 fn a_request_makes_one_request_at_the_provider_the_address_is_requested_then_provisioned_on_the_outcome_then_bound_an_unknown_outcome_is_looked_up_through_prove_and_after_a_close_a_reopen_and_a_tick_the_provider_was_asked_once() {
     let mut vault = open(Provides::WithNoAnswer);
-    let owner = owner_id(&mut vault);
+    let owner = id_of(&vault.let_in_agent("Scout", Some(home())));
     let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(owner, "scout@example.net"));
     assert_eq!(asked.state, StateSeen::Requested, "the provider's answer was lost: the outcome is not known");
     let state = |vault: &mut proofs_host::Vault| address(vault, None, asked.identity).map(|seen| seen.state);
@@ -249,4 +253,101 @@ fn an_address_that_speaks_for_another_person_is_never_selected_for_a_caller_and_
     assert_eq!(address_id("email", " bea@EXAMPLE.com"), account);
     let unbind = refusal(&mut vault, Some(&dee), verbs::UNBIND, &AddressRef { identity: account });
     assert_eq!(unbind.word, words::NO_SUCH_ADDRESS, "another person's account is not hers to unbind: {unbind:?}");
+}
+
+/// The port's reference: what `provision` answered is what `prove` and `release` are handed, byte for byte, after a
+/// close and a reopen. (The test provider's `prove` answers "held" only when it is handed its own reference back.)
+#[test]
+fn what_provision_answered_is_what_prove_and_release_are_handed_byte_for_byte_after_a_close_and_a_reopen() {
+    let mut vault = open(Provides::WithNoAnswer);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    let [row] = rows.as_slice() else { panic!("one address: {rows:?}") };
+    let key = row.asked_under.expect("the row says under which key the make was journalled");
+    assert!(!row.reference.is_empty() && row.reference == reference_of(key), "the reference of a make whose outcome is not known is kept as handed: {row:?}");
+    vault.close();
+    vault.reopen();
+    vault.tick_after(60_000);
+    assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Provisioned), "`prove` was handed the reference: the provider answered that it holds the address");
+    vault.tick_after(1_000);
+    assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Bound));
+    let released: Changed = call(&mut vault, None, verbs::RELEASE, &AddressRef { identity: asked.identity });
+    assert_eq!(released.state, StateSeen::HeldBack);
+    assert_eq!(released_with(&mut vault), Some(reference_of(key)), "`release` was handed the same bytes");
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    assert!(matches!(rows.as_slice(), [row] if row.provider_released && row.reference == reference_of(key)), "the row keeps the reference and says the provider gave the address back: {rows:?}");
+}
+
+/// The old rule of the mail provider's adapter, kept once at the offerer: an address of the vault's own is an
+/// agent's. The Owner asks for one for himself: refused before any filler is called. For an agent it goes on.
+#[test]
+fn an_address_of_the_vaults_own_for_the_human_who_asks_is_refused_before_any_filler_is_called() {
+    let mut vault = open(Provides::AtOnce);
+    let owner = owner_id(&mut vault);
+    let human = refusal(&mut vault, None, verbs::REQUEST, &request_for(owner, "owner@example.net"));
+    assert_eq!(human.word, words::NOT_AN_AGENTS, "{human:?}");
+    assert_eq!(provider_count(&mut vault, "provisions"), 0, "no filler was called");
+    assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "and no row was written");
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!((asked.state, provider_count(&mut vault, "provisions")), (StateSeen::Provisioned, 1));
+}
+
+/// A provider that offers no release (its server closes no account): the address is held back here all the same,
+/// and neither the row nor the receipt says that the provider gave it back.
+#[test]
+fn a_release_the_provider_does_not_offer_holds_the_address_back_here_and_neither_the_row_nor_the_receipt_says_the_provider_gave_it_back() {
+    let mut vault = open(Provides::AtOnceAndNoRelease);
+    let (scout, other) = (id_of(&vault.let_in_agent("Scout", Some(home()))), id_of(&vault.let_in_agent("Courier", Some(home()))));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    vault.ticks(3);
+    let (output, receipt) = done(vault.owner_answer(verbs::RELEASE, &AddressRef { identity: asked.identity }, home()), &verbs::RELEASE);
+    assert_eq!(proofs_host::decode::<Changed>(&output).state, StateSeen::HeldBack);
+    assert_eq!(receipt.word, Some(words::HELD_BACK_HERE), "the receipt says where the address is held back");
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    assert!(matches!(rows.as_slice(), [row] if !row.provider_released && matches!(row.life.state, AddressState::HeldBack { .. })), "{rows:?}");
+    let held = refusal(&mut vault, None, verbs::REQUEST, &request_for(other, "scout@example.net"));
+    assert_eq!(held.word, words::HELD_BACK, "the hold stands whatever the provider offers: {held:?}");
+}
+
+/// A make that made nothing: the provider's own act tells it (a fill of `identity.provider.make_told`, asked of
+/// nobody) and the requested address is no more; no person calls the entry, the Owner neither.
+#[test]
+fn a_make_the_provider_tells_made_nothing_ends_the_requested_address_and_only_the_providers_own_act_is_heard() {
+    let mut vault = open(Provides::NothingAndTellsSo);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!(asked.state, StateSeen::Requested);
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    let key = rows.first().and_then(|row| row.asked_under).expect("the row says under which key the make was journalled");
+    let not_heard = refusal(&mut vault, None, verbs::MAKE_TOLD, &MakeTold { key, made: false, reason: "unavailable".into() });
+    assert_eq!(not_heard.word, Name::new("gate.no_such_verb"), "the telling is an entry of the port: no person calls it, the Owner neither: {not_heard:?}");
+    assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Requested), "a telling that was not heard changed nothing");
+    let told = vault.tick_after(TELLS_AFTER_MS + 1_000);
+    assert!(told.refused.is_empty() && vault.open_asks().is_empty(), "the provider's own act told it, and nobody was asked: {:?}", told.refused);
+    assert_eq!(address(&mut vault, None, asked.identity), None, "the requested address that was never made is no more");
+    // The address is free again: asked for once more, a new make is journalled, under a new key.
+    let again: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    assert_eq!((again.state, provider_count(&mut vault, "provisions")), (StateSeen::Requested, 2));
+    let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
+    assert!(matches!(rows.as_slice(), [row] if row.asked_under.is_some() && row.asked_under != Some(key)), "{rows:?}");
+}
+
+/// The make is a send with no way back, and `identity.request` says so: an agent's request for an address of its
+/// own waits for the Owner, and his one yes makes one request at the provider (the provider's own send asks no
+/// second time).
+#[test]
+fn an_agents_request_waits_for_the_owner_and_his_one_yes_makes_one_request_at_the_provider() {
+    let mut vault = open(Provides::AtOnce);
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    vault.give(Holder::person(scout.person), None, &[verbs::REQUEST], Reach::Vault);
+    let CallAnswer::Held { held, .. } = vault.call_as(&scout.key, verbs::REQUEST, &request_for(id_of(&scout), "scout@example.net"), home()) else { panic!("an agent's request waits for the Owner") };
+    assert_eq!(provider_count(&mut vault, "provisions"), 0, "nothing is asked of the provider before the Owner's yes");
+    vault.answer_the_ask_of(held);
+    vault.ticks(8);
+    assert!(vault.open_asks().is_empty(), "the one yes covered the provider's own send");
+    assert_eq!(provider_count(&mut vault, "provisions"), 1);
+    let seen = address(&mut vault, None, address_id("email", "scout@example.net")).expect("the agent's address");
+    assert_eq!((seen.state, seen.speaks_for), (StateSeen::Bound, id_of(&scout)));
 }

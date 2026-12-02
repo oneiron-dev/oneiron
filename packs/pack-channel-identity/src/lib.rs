@@ -64,6 +64,8 @@ pub mod verbs {
     pub const SETTLE: Name = Name::new("identity.settle");
     /// A signal seen for an address, written by the one who saw it (a platform pack, the entry that hears).
     pub const SIGNAL: Name = Name::new("identity.signal.note");
+    /// The entry that fills [`crate::port::MAKE_TOLD`]: a provider's own act tells what became of a make.
+    pub const MAKE_TOLD: Name = Name::new("identity.make_told");
 }
 
 /// Its Setting keys.
@@ -92,6 +94,9 @@ pub mod port {
     pub const PROVE: Name = Name::new("identity.provider.prove");
     pub const RELEASE: Name = Name::new("identity.provider.release");
     pub const SIGNALS: Name = Name::new("identity.provider.signals");
+    /// The one operation the identity pack fills ITSELF: a provider's own act (the outcome entry of its make)
+    /// tells what became of a make it journalled. A fill inside a pack's own work is asked of nobody.
+    pub const MAKE_TOLD: Name = Name::new("identity.provider.make_told");
 }
 
 /// The effects its writes reach. Unguarded: rows of its own change; a request to a vendor is the filler's.
@@ -125,10 +130,14 @@ pub mod words {
     pub const NOT_LIVE: Name = Name::new("identity.not_live");
     /// The provider answered that it could not do it.
     pub const PROVIDER_FAILED: Name = Name::new("identity.provider_failed");
+    /// An address of the vault's own is asked for an agent; this one would speak for a human (who binds an account).
+    pub const NOT_AN_AGENTS: Name = Name::new("identity.not_an_agents");
+    /// The row does not hold the address its own key is made from: nothing is asked of a provider for it.
+    pub const NOT_ITS_ROWS: Name = Name::new("identity.address_not_its_rows");
     pub const UNREADABLE: Name = Name::new("identity.unreadable");
     pub const NO_SUCH_ENTRY: Name = Name::new("identity.no_such_entry");
     pub const ERRORS: &[Name] =
-        &[NONE_FITS, HELD_BACK, ADDRESS_TAKEN, NO_SUCH_ADDRESS, NOT_OFFERED, NO_SUCH_STEP, THREAD_PINNED, NOT_LIVE, PROVIDER_FAILED, UNREADABLE, NO_SUCH_ENTRY];
+        &[NONE_FITS, HELD_BACK, ADDRESS_TAKEN, NO_SUCH_ADDRESS, NOT_OFFERED, NO_SUCH_STEP, THREAD_PINNED, NOT_LIVE, PROVIDER_FAILED, NOT_AN_AGENTS, NOT_ITS_ROWS, UNREADABLE, NO_SUCH_ENTRY];
 
     pub const REQUESTED: Name = Name::new("identity.requested");
     pub const PROVISIONED: Name = Name::new("identity.provisioned");
@@ -136,6 +145,10 @@ pub mod words {
     pub const UNBOUND: Name = Name::new("identity.unbound");
     pub const ROTATED: Name = Name::new("identity.rotated");
     pub const HELD_BACK_NOW: Name = Name::new("identity.held_back_now");
+    /// Held back in the vault alone: the provider offers no release, and its account still stands there.
+    pub const HELD_BACK_HERE: Name = Name::new("identity.held_back_here");
+    /// A requested address whose make made nothing is no more.
+    pub const NOT_MADE: Name = Name::new("identity.not_made");
     pub const PINNED: Name = Name::new("identity.pinned");
-    pub const RECEIPTS: &[Name] = &[REQUESTED, PROVISIONED, BOUND, UNBOUND, ROTATED, HELD_BACK_NOW, PINNED];
+    pub const RECEIPTS: &[Name] = &[REQUESTED, PROVISIONED, BOUND, UNBOUND, ROTATED, HELD_BACK_NOW, HELD_BACK_HERE, NOT_MADE, PINNED];
 }

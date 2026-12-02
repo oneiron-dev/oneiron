@@ -24,12 +24,13 @@ fn holding(vault: &mut proofs_host::Vault, words: &[u8]) -> Vec<String> {
 #[test]
 fn an_erase_of_a_thread_removes_its_passport_and_an_erase_of_an_address_after_its_hold_removes_its_signals_with_the_packs_body_switched_off() {
     let mut vault = open(Provides::AtOnce);
-    let owner = owner_id(&mut vault);
+    let owner = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let account = bind(&mut vault, None, "heron@example.com");
     done(vault.set_signed(None, keys::RELEASE_HOLD, Value::Int(1)), &setting_verbs::SET);
     let own: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(owner, "kingfisher@example.net"));
     vault.ticks(3);
     let thread = thread(&mut vault, None, "the weir");
-    let _: Pinned = call(&mut vault, None, verbs::PIN, &PinArgs { thread: thread.clone(), identity: own.identity });
+    let _: Pinned = call(&mut vault, None, verbs::PIN, &PinArgs { thread: thread.clone(), identity: account });
     let _: SignalNoted = call(&mut vault, None, verbs::SIGNAL, &SignalArgs { identity: own.identity, sort: SignalSort::Delivery, about: RowKey::new(Name::new("tests.delivery"), vec![1]) });
     let _: Changed = call(&mut vault, None, verbs::RELEASE, &AddressRef { identity: own.identity });
     vault.tick_after(5_000);
@@ -44,7 +45,7 @@ fn an_erase_of_a_thread_removes_its_passport_and_an_erase_of_an_address_after_it
     vault.erase_confirmed(&address_key(own.identity), home());
     vault.ticks_and_refusals(4);
     assert!(stored::<SignalRow>(&mut vault, &kinds::SIGNAL).is_empty(), "the address's erase took its signals");
-    assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty());
+    assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).iter().all(|row| row.address != "kingfisher@example.net"), "the erased address has no row");
     let after = holding(&mut vault, b"kingfisher@example.net");
     assert!(!after.iter().any(|table| table.starts_with("identity.")), "no row of the pack holds the address: {after:?}");
     assert_eq!(after, Vec::<String>::new(), "no stored row holds the erased address");

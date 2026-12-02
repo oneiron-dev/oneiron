@@ -38,6 +38,7 @@ pub mod names {
     pub const RELEASED: Name = Name::new("identity.form.released");
     pub const SIGNALS_REQUEST: Name = Name::new("identity.form.signals_request");
     pub const SIGNALS_SEEN: Name = Name::new("identity.form.signals_seen");
+    pub const MAKE_TOLD: Name = Name::new("identity.form.make_told");
 }
 
 /// `identity.select`: who speaks on this thread at this platform. `relationship` is what the thread is about,
@@ -251,26 +252,33 @@ pub struct ProvisionRequest {
 }
 
 /// What `provision` answers. `login`: the handle of the login the provider put into the keystore for it.
+/// `reference`: the provider's own reference to what it made or asked for (its instance, its account's id), the
+/// last field of the variant, always written (empty: none). The identity pack keeps the bytes on the address's row
+/// as handed, never reads them, and hands them back at every `prove` and `release` of that address. They hold NO
+/// SECRET: a provider that puts one there breaks the port's rule.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Provisioned {
-    Held { login: Option<Id> },
+    Held { login: Option<Id>, reference: Vec<u8> },
     Leaving,
-    Unknown,
+    Unknown { reference: Vec<u8> },
     Failed { reason: String },
 }
 
-/// `prove`: is this address held, by the key it was asked under.
+/// `prove`: is this address held, by the key it was asked under. `reference`: what `provision` or an earlier
+/// `prove` answered for it, byte for byte (empty: none was kept).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProveRequest {
     pub key: Id,
     pub identity: Id,
     pub platform: Name,
     pub address: String,
+    pub reference: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Proved {
-    Held { login: Option<Id> },
+    /// `reference`: as in [`Provisioned::Held`]; kept on the row in place of the one handed in.
+    Held { login: Option<Id>, reference: Vec<u8> },
     /// Only where the provider documents it as proof that the request never arrived.
     NotHeld,
     CannotTell,
@@ -285,6 +293,8 @@ pub struct ReleaseRequest {
     pub platform: Name,
     pub address: String,
     pub hold_until: Option<Moment>,
+    /// The provider's own reference, as kept on the address's row (empty: none).
+    pub reference: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +326,17 @@ pub struct SignalsSeen {
     pub signals: Vec<SignalIn>,
 }
 
+/// `identity.provider.make_told`: a provider tells what became of the make it journalled under `key` (the `key`
+/// of its `ProvisionRequest`). Only the own act of the pack that provides the address is heard. `made: false`:
+/// nothing was made. `made: true` proves nothing: `prove` is asked at once. `reason` is one word of the provider's
+/// (its error type); it is kept in no row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MakeTold {
+    pub key: Id,
+    pub made: bool,
+    pub reason: String,
+}
+
 // ---- The bodies of its rows (stored by name, so a field can be added with a default). ----
 
 /// The body of an `identity.address` row.
@@ -338,6 +359,14 @@ pub struct AddressRow {
     pub asked_under: Option<Id>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_mode: Option<Name>,
+    /// The provider's own reference to the address, as `provision` or `prove` answered it: kept as handed, never
+    /// read here, handed back at every `prove` and `release`. No secret is in it (the port's rule).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference: Vec<u8>,
+    /// True once the provider answered a release as done. A released address whose provider offers no release is
+    /// held back here all the same, and this stays false: the account still stands at the provider.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_released: bool,
 }
 
 /// The body of an `identity.passport` row.

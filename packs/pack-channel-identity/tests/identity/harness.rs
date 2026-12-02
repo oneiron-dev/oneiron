@@ -1,6 +1,9 @@
 //! The set-up the tests share: a rooted vault with the identity pack, the notes pack (a note stands for a thread:
 //! any row the caller is shown) and the test provider, a small pack that fills `identity.provider` and counts in
-//! rows of its own how often it was asked to make or release an address.
+//! rows of its own how often it was asked to make or release an address. It answers as the mailbox provider's
+//! names page says a filler does: its make is a send with no way back, it answers a reference of its own (its
+//! instance and its account, no secret), its `prove` answers "held" only when it is handed that reference back,
+//! and in one mode it offers no release (a read entry that refuses with `identity.not_offered`).
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -9,7 +12,9 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Undo, VerbDecl, Version};
 use pack_channel_identity::forms::{names as form, *};
 use pack_channel_identity::{address_id, port, verbs};
 use proofs_host::{Build, LetIn, Vault};
@@ -29,6 +34,21 @@ pub enum Provides {
     AtOnce,
     /// It makes the address and its answer is lost on the way: `prove` then says it is held.
     WithNoAnswer,
+    /// It holds the address at once and offers no release: its server closes no account.
+    AtOnceAndNoRelease,
+    /// Its make makes nothing, and its own act says so later (`identity.provider.make_told`).
+    NothingAndTellsSo,
+}
+
+/// The provider's own job, armed for one make that made nothing: it tells the identity pack.
+const TELL: Name = Name::new("mailboxes.tell");
+/// After how long the provider knows that its make made nothing.
+pub const TELLS_AFTER_MS: u64 = 5_000;
+
+/// The provider's reference to what it made under a request's key: its instance and its account. No secret, and
+/// no word of the address.
+pub fn reference_of(key: Id) -> Vec<u8> {
+    format!("mailboxes.example.net/account-{}", key.short()).into_bytes()
 }
 
 /// The row the provider keeps per request key: the handle of the login it made for the address.
@@ -54,14 +74,22 @@ pub fn provider(provides: Provides) -> (Declaration, Provider) {
     d.kinds = vec![KindDecl::new(MADE, MADE, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
     let entry = |last: &str| Name::parse(&format!("mailboxes.{last}")).expect("a name under the pack's own");
-    let write = |last: &str, input, output, operation| VerbDecl::write(entry(last), input, output, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(port::PROVIDER, operation);
+    // A mailbox made has no way back: the make is a send, one-way, as the mailbox provider declares its own.
+    let make = VerbDecl::write(entry("provision"), form::PROVISION_REQUEST, form::PROVISIONED, classes::OUTBOUND_SEND, Undo::OneWay, &[EFFECT]).filling(port::PROVIDER, port::PROVISION);
+    let release = if provides == Provides::AtOnceAndNoRelease {
+        VerbDecl::read(entry("release"), form::RELEASE_REQUEST, form::RELEASED).filling(port::PROVIDER, port::RELEASE)
+    } else {
+        VerbDecl::write(entry("release"), form::RELEASE_REQUEST, form::RELEASED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).filling(port::PROVIDER, port::RELEASE)
+    };
     d.verbs = vec![
         VerbDecl::read(entry("describe"), form::NOTHING, form::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
-        write("provision", form::PROVISION_REQUEST, form::PROVISIONED, port::PROVISION),
+        make,
         VerbDecl::read(entry("prove"), form::PROVE_REQUEST, form::PROVED).filling(port::PROVIDER, port::PROVE),
-        write("release", form::RELEASE_REQUEST, form::RELEASED, port::RELEASE),
+        release,
         VerbDecl::read(entry("signals"), form::SIGNALS_REQUEST, form::SIGNALS_SEEN).filling(port::PROVIDER, port::SIGNALS),
+        VerbDecl::write(TELL, form::ARMED, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).calling(port::PROVIDER, port::MAKE_TOLD),
     ];
+    d.jobs = vec![JobDecl::new(TELL, When::PerArming).at_its_subject().under_power(TELL)];
     d.ports_filled = vec![port::PROVIDER];
     d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();
     d.words.error_words = vec![UNREADABLE];
@@ -85,27 +113,51 @@ impl CompiledBody for Provider {
         self.0.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(UNREADABLE, format!("the request of {name} does not read as the port's form"));
+        // Its own job: the make under this key made nothing, and it tells the identity pack so.
+        if name == &TELL {
+            let key = Id::from_stored(&core_pack_api::armed_about(input)?.key).ok_or_else(unreadable)?;
+            let told = MakeTold { key, made: false, reason: "unavailable".into() };
+            // As a provider's outcome entry does it: a fill of the identity pack's own operation, inside its own act.
+            let to = PortCall::new(port::PROVIDER, port::MAKE_TOLD).filled_by(pack_channel_identity::PACK);
+            return match core.call_port(&to, &postcard::to_allocvec(&told).expect("plain data"), None) {
+                PortAnswer::Refused(refusal) => Err(refusal),
+                PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                _ => Ok(Answer::default()),
+            };
+        }
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         match name.as_str() {
             "mailboxes.describe" => out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: false, price_minor: None, currency: None }, Batch::new()),
             "mailboxes.provision" => {
                 let asked: ProvisionRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-                let login = login_handle(&asked.address);
+                let (login, reference) = (login_handle(&asked.address), reference_of(asked.key));
                 // Under a key it holds a row for it makes nothing again and answers from that row.
                 if view.get(&made_key(asked.key)).is_some() {
-                    return out(&Provisioned::Held { login: Some(login) }, Batch::new());
+                    return out(&Provisioned::Held { login: Some(login), reference }, Batch::new());
                 }
                 let batch = counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login)));
-                out(&if self.1 == Provides::AtOnce { Provisioned::Held { login: Some(login) } } else { Provisioned::Unknown }, batch)
+                match self.1 {
+                    Provides::AtOnce | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
+                    Provides::WithNoAnswer => out(&Provisioned::Unknown { reference }, batch),
+                    Provides::NothingAndTellsSo => Ok(Answer { output: postcard::to_allocvec(&Provisioned::Unknown { reference }).expect("plain data"), batch, ..Answer::default() }.arming(TELL, made_key(asked.key), Moment(cx.at.0 + TELLS_AFTER_MS))),
+                }
             }
             "mailboxes.prove" => {
                 let asked: ProveRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-                let made = view.get(&made_key(asked.key)).and_then(|row| row.read::<Id>());
-                out(&made.map_or(Proved::CannotTell, |login| Proved::Held { login: Some(login) }), Batch::new())
+                let made = view.get(&made_key(asked.key)).and_then(|row| row.read::<Id>()).filter(|_| self.1 != Provides::NothingAndTellsSo);
+                // Held only for the account it is handed the reference of: an empty or another reference proves nothing.
+                let its_own = asked.reference == reference_of(asked.key);
+                out(&made.filter(|_| its_own).map_or(Proved::CannotTell, |login| Proved::Held { login: Some(login), reference: asked.reference }), Batch::new())
             }
-            "mailboxes.release" => out(&Released::Done, counted(view, cx, "releases", Batch::new())),
+            "mailboxes.release" if self.1 == Provides::AtOnceAndNoRelease => Err(Refusal::new(Name::new("identity.not_offered"), "this server closes no account")),
+            "mailboxes.release" => {
+                let asked: ReleaseRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+                // What it was handed, kept for the test to compare with what it answered at the make.
+                let handed = count_key("released_with");
+                out(&Released::Done, counted(view, cx, "releases", Batch::new().put(Draft::of(handed, MADE, cx.place, &asked.reference))))
+            }
             _ => out(&SignalsSeen { signals: Vec::new() }, Batch::new()),
         }
     }
@@ -195,6 +247,13 @@ pub fn stored<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) 
     let rows = vault.stored_rows();
     vault.reopen();
     rows.into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
+}
+
+/// The reference the provider was handed at its last release.
+pub fn released_with(vault: &mut Vault) -> Option<Vec<u8>> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().find(|(key, _)| key == &count_key("released_with")).and_then(|(_, row)| row.read::<Vec<u8>>())
 }
 
 /// How often the provider was asked to make (`provisions`) or to release (`releases`) an address.

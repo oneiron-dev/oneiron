@@ -1,15 +1,16 @@
 //! The life of an address: bound and unbound (an account a person has), requested, settled, rotated and released
 //! (an address of the vault's own, through the pack that provides it), and the signals seen for it.
 
-use super::{Run, address_id, address_key, decode, done, encode, normal, refuse, secs, signal_key, unreadable};
+use super::{Run, address_id, address_key, done, encode, is_its_own_rows, normal, refuse, secs, signal_key, unreadable};
 use crate::address_life::{AddressLife, AddressShape, AddressState, AddressStep, AuthMode, FulfilmentLane, HoldWindow, LifeRefusal, hold_until};
 use crate::assignment::{AssignmentRefusal, KeyHolder, check_claim};
-use crate::forms::{AddressRef, AddressRow, BindArgs, Changed, Described, ProveRequest, Proved, ProvisionRequest, Provisioned, ReleaseRequest, Released, RequestArgs, SignalArgs, SignalNoted, SignalRow, StateSeen};
+use crate::forms::{AddressRef, AddressRow, BindArgs, Changed, Described, MakeTold, ProveRequest, Proved, ProvisionRequest, Provisioned, ReleaseRequest, Released, RequestArgs, SignalArgs, SignalNoted, SignalRow, StateSeen};
 use crate::selection::Face;
 use crate::{keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
@@ -20,6 +21,10 @@ fn life_refusal(refusal: LifeRefusal) -> Refusal {
     let word = if matches!(refusal, LifeRefusal::NotForDelegated) { words::NOT_OFFERED } else { words::NO_SUCH_STEP };
     refuse(word, format!("the address does not take that step: {}", refusal.word()))
 }
+
+/// The most bytes of a provider's own reference that a row keeps. A ceiling that keeps a row small, no policy:
+/// a provider's reference names its instance and its account.
+const REFERENCE_CEILING: usize = 4096;
 
 /// What a port call of the provider gave: its answer, or the held act this act waits on.
 enum Asked<T> {
@@ -33,7 +38,7 @@ impl Run<'_> {
     /// One call of the pack that provides this kind of address.
     fn ask<T: serde::de::DeserializeOwned>(&self, provider: &Name, operation: Name, request: &[u8]) -> Result<Asked<T>, Refusal> {
         match self.core.call_port(&PortCall::new(port::PROVIDER, operation).filled_by(provider.clone()), request, None) {
-            PortAnswer::Answered(bytes) => Ok(Asked::Answered(decode(&bytes, "the provider's answer")?)),
+            PortAnswer::Answered(bytes) => Ok(Asked::Answered(super::read_port_answer(&bytes)?)),
             PortAnswer::Held(held) => Ok(Asked::Waits(Answer::waiting_on(held))),
             PortAnswer::DoneNotAtHand(_) => Ok(Asked::NotAtHand),
             other => Err(other.answered().err().unwrap_or_else(|| unreadable("the port's answer"))),
@@ -45,6 +50,45 @@ impl Run<'_> {
         let key = address_key(identity);
         let draft = Draft::in_form(key.clone(), kinds::ADDRESS, place, row).map_err(|_| unreadable("the address row"))?;
         Ok(Batch::new().expect(key, was.map_or(Expected::Absent, |row| Expected::Version(row.version()))).put(draft))
+    }
+
+    /// The old rule of the mail provider's adapter, kept ONCE here for every provider: an address of the vault's
+    /// own is an agent's. A body is told the class of the act's own writer and of nobody else: an address that
+    /// would speak for the human who acts is refused, before anything is asked of a provider.
+    // NEED[CHID-N1]: the kind (human or agent) of ANOTHER person is told to no body; such a binding goes unproved.
+    fn check_an_agents(&self, speaks_for: Id) -> Result<(), Refusal> {
+        match self.core.memory().writer() {
+            Some(Writer { id, class: WriterClass::Human }) if id == speaks_for => {
+                Err(refuse(words::NOT_AN_AGENTS, format!("an address of the vault's own speaks for an agent; a person binds an account they have ({})", verbs::BIND)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A provider is asked about a row only when the row holds the address its own key is made from: a row that
+    /// arrived holding another address is data, not proof.
+    fn check_its_own_rows(identity: Id, row: &AddressRow) -> Result<(), Refusal> {
+        if is_its_own_rows(identity, row.platform.as_str(), &row.address) {
+            return Ok(());
+        }
+        Err(refuse(words::NOT_ITS_ROWS, "the row does not hold the address its key is made from: nothing is asked of a provider for it"))
+    }
+
+    /// The request to make the address of a row, under `key`: the one `provision` for that key.
+    fn provision_request(identity: Id, row: &AddressRow, key: Id) -> Result<ProvisionRequest, Refusal> {
+        Self::check_its_own_rows(identity, row)?;
+        Ok(ProvisionRequest { key, identity, platform: row.platform.clone(), address: row.address.clone(), shape: row.life.shape, speaks_for: row.speaks_for })
+    }
+
+    /// The provider's reference is kept as handed, in place of the one the row held; an empty one changes nothing.
+    fn keep_reference(row: &mut AddressRow, reference: Vec<u8>) -> Result<(), Refusal> {
+        if reference.len() > REFERENCE_CEILING {
+            return Err(refuse(words::PROVIDER_FAILED, format!("the provider's reference is over the ceiling of {REFERENCE_CEILING} bytes")));
+        }
+        if !reference.is_empty() {
+            row.reference = reference;
+        }
+        Ok(())
     }
 
     fn changed(identity: Id, row: &AddressRow) -> Changed {
@@ -87,7 +131,7 @@ impl Run<'_> {
         let life = born.step(AddressStep::Bind(FulfilmentLane::Manual), at, window).and_then(|life| life.step(AddressStep::Fulfil, at, window)).map_err(life_refusal)?;
         // The mode its sends start at is the Setting's value at the binding.
         let start_mode = self.cx.settings.get(&keys::DELEGATED_START_MODE).and_then(Value::as_name).cloned().unwrap_or(crate::declaration::START_MODE_ALWAYS_ASK);
-        let row = AddressRow { platform: args.platform, address: key.address().to_owned(), face: Face::OwnerAccount, speaks_for: self.cx.for_whom.id, facet: args.facet, login: Some(args.login), provider: None, life, asked_under: None, start_mode: Some(start_mode) };
+        let row = AddressRow { platform: args.platform, address: key.address().to_owned(), face: Face::OwnerAccount, speaks_for: self.cx.for_whom.id, facet: args.facet, login: Some(args.login), provider: None, life, asked_under: None, start_mode: Some(start_mode), reference: Vec::new(), provider_released: false };
         let batch = self.put_address(identity, self.cx.place, was.as_ref(), &row)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::BOUND))
     }
@@ -118,10 +162,14 @@ impl Run<'_> {
         let identity = address_id(key.platform(), key.address());
         let life = AddressLife::requested(args.shape, secs(self.cx));
         let (was, standing) = self.check_free(identity, args.speaks_for, &life)?;
-        // The address is this person's already, asked for or live: nothing is asked of the provider again.
+        // The address is this person's already, asked for or live: no second `provision`. A make that was
+        // journalled under a key and is still open is looked up through `prove` now (the job, armed for this moment).
         if let Some(standing) = standing {
-            return done(&Self::changed(identity, &standing), Answer::default());
+            let open_here = standing.asked_under.is_some() && was.as_ref().is_some_and(|row| row.place.is_inside(&self.cx.place));
+            let answer = if open_here { Answer::default().arming(verbs::SETTLE, address_key(identity), self.cx.at) } else { Answer::default() };
+            return done(&Self::changed(identity, &standing), answer);
         }
+        self.check_an_agents(args.speaks_for)?;
         // What the provider gives, before any request for an address is made of it.
         let described: Described = match self.ask(&args.provider, port::DESCRIBE, &[])? {
             Asked::Answered(described) => described,
@@ -131,34 +179,69 @@ impl Run<'_> {
         if described.platform != args.platform || !described.shapes.contains(&args.shape) {
             return Err(refuse(words::NOT_OFFERED, "the provider does not give this kind of address"));
         }
-        let asked = ProvisionRequest { key: self.cx.act, identity, platform: args.platform.clone(), address: key.address().to_owned(), shape: args.shape, speaks_for: args.speaks_for };
-        let mut row = AddressRow { platform: args.platform, address: key.address().to_owned(), face: args.face, speaks_for: args.speaks_for, facet: args.facet, login: None, provider: Some(args.provider.clone()), life, asked_under: Some(self.cx.act), start_mode: None };
+        // The make is journalled under this act's id: the row says so until its outcome is known.
+        let mut row = AddressRow { platform: args.platform, address: key.address().to_owned(), face: args.face, speaks_for: args.speaks_for, facet: args.facet, login: None, provider: Some(args.provider.clone()), life, asked_under: Some(self.cx.act), start_mode: None, reference: Vec::new(), provider_released: false };
+        let asked = Self::provision_request(identity, &row, self.cx.act)?;
         let outcome = match self.ask::<Provisioned>(&args.provider, port::PROVISION, &encode(&asked))? {
             Asked::Answered(outcome) => outcome,
             Asked::Waits(answer) => return Ok(answer),
             // Asked in an earlier run of this act: the outcome is not known here, and `prove` is asked for it.
-            Asked::NotAtHand => Provisioned::Unknown,
+            Asked::NotAtHand => Provisioned::Unknown { reference: Vec::new() },
         };
+        let later = Moment(self.cx.at.0.saturating_add(self.int(&keys::SETTLE_AFTER_MS)));
         let (word, due) = match outcome {
             Provisioned::Failed { reason } => return Err(refuse(words::PROVIDER_FAILED, format!("the provider did not make the address: {}", one_word(&reason)))),
             // The outcome is known: the provider holds the address. It is given to its person at the next firing.
-            Provisioned::Held { login } => {
-                self.provisioned(&mut row, login)?;
+            Provisioned::Held { login, reference } => {
+                self.provisioned(&mut row, login, reference)?;
                 (words::PROVISIONED, self.cx.at)
             }
-            // Not known yet: the row stays requested and the provider's `prove` is asked later. No second request.
-            Provisioned::Leaving | Provisioned::Unknown => (words::REQUESTED, Moment(self.cx.at.0.saturating_add(self.int(&keys::SETTLE_AFTER_MS)))),
+            // Not known yet: the row stays requested and the provider's `prove` is asked later, with the
+            // reference the provider gave for what it asked for. No second request.
+            Provisioned::Unknown { reference } => {
+                Self::keep_reference(&mut row, reference)?;
+                (words::REQUESTED, later)
+            }
+            Provisioned::Leaving => (words::REQUESTED, later),
         };
         let batch = self.put_address(identity, self.cx.place, was.as_ref(), &row)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.arming(verbs::SETTLE, address_key(identity), due).ending_in(word))
     }
 
     /// The provider holds the address: requested becomes provisioned, and the row names its login's handle.
-    fn provisioned(&self, row: &mut AddressRow, login: Option<Id>) -> Result<(), Refusal> {
+    fn provisioned(&self, row: &mut AddressRow, login: Option<Id>, reference: Vec<u8>) -> Result<(), Refusal> {
         row.life = row.life.step(AddressStep::Bind(FulfilmentLane::Api), secs(self.cx), HoldWindow { min_secs: 0, max_secs: None }).map_err(life_refusal)?;
         row.login = login;
         row.asked_under = None;
-        Ok(())
+        Self::keep_reference(row, reference)
+    }
+
+    /// The make under the row's key made nothing: a requested address that was never made holds nothing and its
+    /// row goes; a rotation that never arrived leaves the address as live as it was.
+    fn not_made(&self, identity: Id, was: &Row, mut row: AddressRow) -> Result<(Changed, Answer), Refusal> {
+        let key = address_key(identity);
+        if row.life.state == AddressState::Requested {
+            let batch = Batch::new().expect(key.clone(), Expected::Version(was.version())).delete(key);
+            return Ok((Changed { identity, state: StateSeen::Ended, held_back_until: None }, Answer { batch, ..Answer::default() }.ending_in(words::NOT_MADE)));
+        }
+        row.life = row.life.step(AddressStep::Fulfil, secs(self.cx), HoldWindow { min_secs: 0, max_secs: None }).map_err(life_refusal)?;
+        row.asked_under = None;
+        let batch = self.put_address(identity, was.place, Some(was), &row)?;
+        Ok((Self::changed(identity, &row), Answer { batch, ..Answer::default() }))
+    }
+
+    /// The entry of `identity.provider.make_told`: the provider's own act tells what became of the make it
+    /// journalled under a key. Heard only from the pack that provides the address, in an act of its own: anyone
+    /// else is told that no address waits. "Made" is a word and proves nothing: the provider's `prove` is asked.
+    pub(super) fn make_told(&self, told: MakeTold) -> Result<Answer, Refusal> {
+        let not_there = || refuse(words::NO_SUCH_ADDRESS, "no address waits for a make under that key here");
+        let waits = self.addresses().into_iter().find(|(_, row)| row.asked_under == Some(told.key) && row.provider.as_ref().is_some_and(|provider| self.cx.is_own_act_of(provider)));
+        let (identity, _) = waits.ok_or_else(not_there)?;
+        let (was, row) = self.address(identity).ok_or_else(not_there)?;
+        if told.made {
+            return Ok(Answer::default().arming(verbs::SETTLE, address_key(identity), self.cx.at));
+        }
+        Ok(self.not_made(identity, &was, row)?.1)
     }
 
     /// `identity.settle`, the job armed for one address: a provisioned (or rotating) address becomes bound; a
@@ -175,32 +258,31 @@ impl Run<'_> {
                 answer = answer.ending_in(words::BOUND);
             }
             (AddressState::Requested | AddressState::Rotating, Some(asked_under), Some(provider)) => {
-                let request = ProveRequest { key: asked_under, identity, platform: row.platform.clone(), address: row.address.clone() };
+                Self::check_its_own_rows(identity, &row)?;
+                let request = ProveRequest { key: asked_under, identity, platform: row.platform.clone(), address: row.address.clone(), reference: row.reference.clone() };
                 let proved = match self.ask::<Proved>(&provider, port::PROVE, &encode(&request))? {
                     Asked::Answered(proved) => proved,
                     Asked::Waits(answer) => return Ok(answer),
                     Asked::NotAtHand => Proved::CannotTell,
                 };
                 match proved {
-                    Proved::Held { login } if row.life.state == AddressState::Requested => {
-                        self.provisioned(&mut row, login)?;
-                        answer = answer.arming(verbs::SETTLE, key.clone(), self.cx.at).ending_in(words::PROVISIONED);
+                    Proved::Held { login, reference } if row.life.state == AddressState::Requested => {
+                        self.provisioned(&mut row, login, reference)?;
+                        // The next firing gives it to its person. A moment after this firing's own: an arming for
+                        // the very moment this firing was due at would not fire again.
+                        answer = answer.arming(verbs::SETTLE, key.clone(), Moment(self.cx.at.0.saturating_add(1))).ending_in(words::PROVISIONED);
                     }
-                    Proved::Held { login } => {
+                    Proved::Held { login, reference } => {
                         row.life = row.life.step(AddressStep::Fulfil, at, window).map_err(life_refusal)?;
                         (row.login, row.asked_under) = (login.or(row.login), None);
+                        Self::keep_reference(&mut row, reference)?;
                         answer = answer.ending_in(words::ROTATED);
                     }
                     Proved::StillLeaving => return done(&Self::changed(identity, &row), answer.arming(verbs::SETTLE, key, Moment(self.cx.at.0.saturating_add(self.int(&keys::SETTLE_AFTER_MS))))),
-                    // Proof that the request never arrived: a requested address that was never made holds nothing
-                    // and its row goes; a rotation that never arrived leaves the address as live as it was.
-                    Proved::NotHeld if row.life.state == AddressState::Requested => {
-                        let batch = Batch::new().expect(key.clone(), Expected::Version(was.version())).delete(key);
-                        return done(&Changed { identity, state: StateSeen::Ended, held_back_until: None }, Answer { batch, ..answer });
-                    }
+                    // Proof that the request never arrived.
                     Proved::NotHeld => {
-                        row.life = row.life.step(AddressStep::Fulfil, at, window).map_err(life_refusal)?;
-                        row.asked_under = None;
+                        let (changed, answer) = self.not_made(identity, &was, row)?;
+                        return done(&changed, answer);
                     }
                     // Nobody can tell: the row rests as it is, and a person asks again (`identity.settle` by hand).
                     Proved::CannotTell => return done(&Self::changed(identity, &row), answer),
@@ -226,16 +308,23 @@ impl Run<'_> {
         }
         row.life = row.life.step(AddressStep::Release, at, window).and_then(|life| life.step(AddressStep::HoldBack { until }, at, window)).map_err(life_refusal)?;
         row.asked_under = None;
+        let mut word = words::HELD_BACK_NOW;
         if let Some(provider) = row.provider.clone() {
-            let request = ReleaseRequest { key: self.cx.act, identity: args.identity, platform: row.platform.clone(), address: row.address.clone(), hold_until: Some(Moment(until.saturating_mul(1000))) };
-            match self.ask::<Released>(&provider, port::RELEASE, &encode(&request))? {
-                Asked::Answered(Released::Failed { reason }) => return Err(refuse(words::PROVIDER_FAILED, format!("the provider did not release the address: {}", one_word(&reason)))),
-                Asked::Waits(answer) => return Ok(answer),
-                Asked::Answered(Released::Done | Released::Leaving) | Asked::NotAtHand => {}
+            Self::check_its_own_rows(args.identity, &row)?;
+            let request = ReleaseRequest { key: self.cx.act, identity: args.identity, platform: row.platform.clone(), address: row.address.clone(), hold_until: Some(Moment(until.saturating_mul(1000))), reference: row.reference.clone() };
+            match self.ask::<Released>(&provider, port::RELEASE, &encode(&request)) {
+                Ok(Asked::Answered(Released::Failed { reason })) => return Err(refuse(words::PROVIDER_FAILED, format!("the provider did not release the address: {}", one_word(&reason)))),
+                Ok(Asked::Waits(answer)) => return Ok(answer),
+                Ok(Asked::Answered(Released::Done)) => row.provider_released = true,
+                Ok(Asked::Answered(Released::Leaving) | Asked::NotAtHand) => {}
+                // The provider offers no release (it closes no account): the address is held back here all the
+                // same, and neither the row nor the receipt says that the provider gave it back.
+                Err(refusal) if refusal.word == words::NOT_OFFERED => word = words::HELD_BACK_HERE,
+                Err(refusal) => return Err(refusal),
             }
         }
         let batch = self.put_address(args.identity, was.place, Some(&was), &row)?;
-        done(&Self::changed(args.identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::HELD_BACK_NOW))
+        done(&Self::changed(args.identity, &row), Answer { batch, ..Answer::default() }.ending_in(word))
     }
 
     /// `identity.rotate`: a new account behind a live address of the vault's own, asked of its provider once.
@@ -250,16 +339,21 @@ impl Run<'_> {
             Asked::Waits(answer) => return Ok(answer),
             _ => return Err(refuse(words::NOT_OFFERED, "the provider does not rotate an address")),
         }
-        let asked = ProvisionRequest { key: self.cx.act, identity: args.identity, platform: row.platform.clone(), address: row.address.clone(), shape: row.life.shape, speaks_for: row.speaks_for };
+        let asked = Self::provision_request(args.identity, &row, self.cx.act)?;
         row.asked_under = Some(self.cx.act);
         let due = match self.ask::<Provisioned>(&provider, port::PROVISION, &encode(&asked))? {
             Asked::Answered(Provisioned::Failed { reason }) => return Err(refuse(words::PROVIDER_FAILED, format!("the provider did not rotate the address: {}", one_word(&reason)))),
             Asked::Waits(answer) => return Ok(answer),
-            Asked::Answered(Provisioned::Held { login }) => {
+            Asked::Answered(Provisioned::Held { login, reference }) => {
                 (row.login, row.asked_under) = (login.or(row.login), None);
+                Self::keep_reference(&mut row, reference)?;
                 self.cx.at
             }
-            Asked::Answered(Provisioned::Leaving | Provisioned::Unknown) | Asked::NotAtHand => Moment(self.cx.at.0.saturating_add(self.int(&keys::SETTLE_AFTER_MS))),
+            Asked::Answered(Provisioned::Unknown { reference }) => {
+                Self::keep_reference(&mut row, reference)?;
+                Moment(self.cx.at.0.saturating_add(self.int(&keys::SETTLE_AFTER_MS)))
+            }
+            Asked::Answered(Provisioned::Leaving) | Asked::NotAtHand => Moment(self.cx.at.0.saturating_add(self.int(&keys::SETTLE_AFTER_MS))),
         };
         let batch = self.put_address(args.identity, was.place, Some(&was), &row)?;
         done(&Self::changed(args.identity, &row), Answer { batch, ..Answer::default() }.arming(verbs::SETTLE, address_key(args.identity), due).ending_in(words::ROTATED))

@@ -39,9 +39,10 @@ pub fn declaration() -> Declaration {
     // The one job: armed for one requested address, it asks the provider's `prove` and settles the row.
     d.jobs = vec![JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE)];
     d.ports_offered = vec![provider_port()];
+    d.ports_filled = vec![port::PROVIDER];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     // The Grant it asks for itself: its job, the read its job needs, and the provider's `prove` it calls there.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::MAKE_TOLD, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -71,18 +72,25 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::REPIN, form::PIN_ARGS, form::PINNED, work.clone(), Undo::ByVerb { verb: verbs::REPIN }, &[effects::PASSPORT_ROWS]),
         VerbDecl::write(verbs::BIND, form::BIND_ARGS, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::UNBIND }, &rows),
         VerbDecl::write(verbs::UNBIND, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::BIND }, &rows),
-        VerbDecl::write(verbs::REQUEST, form::REQUEST_ARGS, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::RELEASE }, &asked)
+        // A request leaves the vault through the pack that provides the address, and what a provider makes (a
+        // mailbox, a number) may have no way back: the class and the undo are the strictest of what a filler does,
+        // so one yes of the Owner's covers the filler's own send and no other is asked.
+        VerbDecl::write(verbs::REQUEST, form::REQUEST_ARGS, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked)
             .calling(port::PROVIDER, port::DESCRIBE)
             .calling(port::PROVIDER, port::PROVISION),
         // Inside the hold the last holder asks for the address again; after it the address may be another's.
         VerbDecl::write(verbs::RELEASE, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::ByVerbWithin { verb: verbs::REQUEST, window: keys::RELEASE_HOLD }, &asked)
             .calling(port::PROVIDER, port::RELEASE),
-        VerbDecl::write(verbs::ROTATE, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::Unstated, &asked)
+        VerbDecl::write(verbs::ROTATE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked)
             .calling(port::PROVIDER, port::DESCRIBE)
             .calling(port::PROVIDER, port::PROVISION),
         // The job's verb: a row is settled from the provider's answer and can be settled again; no way back is named.
         VerbDecl::write(verbs::SETTLE, form::ARMED, form::CHANGED, work.clone(), Undo::Unstated, &rows).calling(port::PROVIDER, port::PROVE),
-        VerbDecl::write(verbs::SIGNAL, form::SIGNAL_ARGS, form::SIGNAL_NOTED, work, Undo::Unstated, &[effects::SIGNAL_ROWS]),
+        VerbDecl::write(verbs::SIGNAL, form::SIGNAL_ARGS, form::SIGNAL_NOTED, work.clone(), Undo::Unstated, &[effects::SIGNAL_ROWS]),
+        // A provider's own act tells what became of its make: rows of this pack change, nothing leaves. It is the
+        // entry of an operation of the pack's own port, so a provider's outcome entry reaches it as a fill, with
+        // no ask (a nested call of a verb from another pack's own act would be held for one).
+        VerbDecl::write(verbs::MAKE_TOLD, form::MAKE_TOLD, form::NOTHING, work, Undo::Unstated, &rows).filling(port::PROVIDER, port::MAKE_TOLD),
     ]
 }
 
@@ -94,6 +102,7 @@ fn provider_port() -> PortDecl {
         .with(PortOperation::new(port::PROVE, Reach::Inside, form::PROVE_REQUEST, form::PROVED))
         .with(PortOperation::new(port::RELEASE, Reach::Inside, form::RELEASE_REQUEST, form::RELEASED))
         .with(PortOperation::new(port::SIGNALS, Reach::Inside, form::SIGNALS_REQUEST, form::SIGNALS_SEEN))
+        .with(PortOperation::new(port::MAKE_TOLD, Reach::Inside, form::MAKE_TOLD, form::NOTHING))
 }
 
 fn int_map(entries: &[(&str, u64)]) -> Value {
