@@ -518,28 +518,27 @@ fn switch_calendar(vault: &mut Vault, verb: core_pack_api::base::register::Name)
 }
 
 /// HIGH 6 of the second reading: a read of `calendar` that gave no answer is no "no meeting". The event is moved
-/// while calendar is switched off when the hearing runs: the hearing refuses nothing (its stretch goes on) and hands
-/// the event to `meetings.reconcile`, refused `meetings.calendar_no_answer` and tried again by the core after calendar
-/// is switched on. NOT PASSED (MEET-N7) for "the timer follows the move then": a work's act may name no place outside
-/// the one it was judged at, so its read at the heard row's place is refused by the core and the watch stays.
+/// while calendar is switched off when the hearing runs: the hearing is refused, `meetings.calendar_no_answer`, so
+/// nothing of the stretch is acknowledged or written; calendar switched on, the core tells the stretch again and the
+/// timer follows the move.
 #[test]
-fn a_move_heard_while_calendar_gives_no_answer_is_handed_to_work_tried_again() {
+fn a_move_heard_while_calendar_gives_no_answer_is_told_again_and_followed_once_calendar_answers() {
     let mut vault = vault();
     let event = meeting(&mut vault, "uid-unanswered", 3 * HOUR, &["ada@example.com"]);
     let old_start = watch_of(&mut vault, event).expect("watched").start_ms;
+    let new_start = (vault.now() / 1_000 + 5 * HOUR) * 1_000;
     assert_eq!(put_event(&mut vault, "uid-unanswered", 5 * HOUR, &["ada@example.com"]), event, "one UID is one event");
     switch_calendar(&mut vault, core_pack::verbs::SWITCH_OFF);
-    let (receipts, refusals) = vault.ticks_and_refusals(3);
-    assert!(receipts.iter().any(|r| r.verb == jobs::HEARD && r.end == ReceiptEnd::Applied), "the hearing ends applied");
-    let no_answer = |refusals: &[core_pack_api::base::register::Refusal]| refusals.iter().filter(|r| r.word == words::CALENDAR_NO_ANSWER).count();
-    assert!(no_answer(&refusals) >= 1, "the event is handed to the work, which says no answer: {refusals:?}");
+    let (_, refusals) = vault.ticks_and_refusals(3);
+    assert!(refusals.iter().any(|r| r.word == words::CALENDAR_NO_ANSWER), "the hearing is refused: {refusals:?}");
     assert!(refusals.iter().all(|r| r.word == words::CALENDAR_NO_ANSWER || r.word.as_str() == "store.feed_gap"), "nothing else is refused: {refusals:?}");
-    assert_eq!(watch_of(&mut vault, event).expect("watched").start_ms, old_start, "no answer confirms nothing: the watch stands");
+    assert_eq!(watch_of(&mut vault, event).expect("watched").start_ms, old_start, "no answer: nothing is acknowledged or written");
     switch_calendar(&mut vault, core_pack::verbs::SWITCH_ON);
-    // Past the core's first back-off of refused work (one minute), then ticks.
     vault.machine.later(2 * MINUTE * 1_000);
     let (_, later) = vault.ticks_and_refusals(3);
-    assert!(no_answer(&later) >= 1, "the core tries the work again: {later:?}");
+    assert!(later.iter().all(|r| r.word.as_str() == "store.feed_gap"), "calendar answers: nothing is refused: {later:?}");
+    let watch = watch_of(&mut vault, event).expect("watched");
+    assert_eq!((watch.start_ms, watch.brief_due_ms.is_some()), (new_start, true), "the timer follows the move: {watch:?}");
 }
 
 /// HIGH 6 of the second reading, the firings: the question's firing whose read of calendar gives no answer is not

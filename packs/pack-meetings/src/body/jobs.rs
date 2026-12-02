@@ -4,9 +4,9 @@
 
 use super::reads::span_secs;
 use super::writes::cancel_earned;
-use super::{EventRead, MeetingsBody, derived_source, done, encode, facts_of, outcomes, own_claims, own_firing, read_event, read_event_as, read_watch, unreadable, watch_key, writer};
+use super::{EventRead, MeetingsBody, derived_source, done, facts_of, outcomes, own_claims, own_firing, read_event, read_event_as, read_watch, watch_key, writer};
 use crate::calendar_forms::{EventSeen, Occurrences, OccurrencesQuery};
-use crate::forms::{AskDone, BriefDelivered, Reconcile, Watched, WatchRow};
+use crate::forms::{AskDone, BriefDelivered, Watched, WatchRow};
 use crate::meeting_test::EventFacts;
 use crate::meeting_test;
 use crate::{calendar, jobs, keys, kinds, ladder, receipts, words};
@@ -16,7 +16,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, ArmMove, CoreCalls, HeardChanges, HeardHow, InnerCall, WorkTry, armed_about};
+use core_pack_api::{ActContext, ActInput, Answer, ArmMove, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 
 /// How long a firing waits for `calendar.read` to answer again: the core's own first back-off of refused work (page
 /// 12: one minute after try 1).
@@ -211,69 +211,62 @@ impl MeetingsBody {
     /// The entry that hears `calendar`'s changes that can make or unmake a meeting (the event, an attendee, its time
     /// kind, its status): each event is read again through `calendar.read` AT THE HEARD ROW'S PLACE (page 15, C-9)
     /// and watched again there (a new time arms the jobs again); a heard explicit cancel said before the start writes
-    /// `cancelled_pre_start`, citing the status claim. An erase takes the watch row with the event (`goes_with`). An
-    /// event whose read gave NO ANSWER (or whose reconciliation was refused) is handed to `meetings.reconcile`, work
-    /// keyed by the event and this act, tried again until calendar answers; calendar's own refusal confirms it.
+    /// `cancelled_pre_start`, citing the status claim. An erase takes the watch row with the event (`goes_with`). A
+    /// read that gave NO ANSWER refuses the hearing, `meetings.calendar_no_answer`: a change it could not read is not
+    /// acknowledged, so nothing of the stretch is (the guide's mistake 13: one refusal stops the whole stretch) and
+    /// the core tells it again. Calendar's own refusal confirms there is nothing to watch.
     pub(super) fn heard(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         // Each event once, at the place of the first heard row about it, with the status claims heard about it.
-        let mut events: Vec<Reconcile> = Vec::new();
+        let mut events: Vec<HeardEvent> = Vec::new();
         for change in heard.changes.iter().filter(|c| !matches!(c.how, HeardHow::Erased | HeardHow::Archived)) {
             let event = if change.kind == calendar::EVENT { Id::from_stored(&change.key.key) } else { claim_of_key(&change.key).map(|(EntityId(e), _)| e) };
             let (Some(event), Some(row)) = (event, view.get(&change.key)) else { continue };
             let status = (change.kind == calendar::STATUS).then(|| change.key.clone());
             match events.iter_mut().find(|r| r.event == event) {
                 Some(seen) => seen.cancels.extend(status),
-                None => events.push(Reconcile { event, place: row.place, cancels: status.into_iter().collect() }),
+                None => events.push(HeardEvent { event, place: row.place, cancels: status.into_iter().collect() }),
             }
         }
         let mut answer = done(&(events.len() as u32), Batch::new());
-        for work in events {
-            match self.reconciled(cx, view, core, &work) {
-                Ok(Some((batch, arms))) => {
-                    answer.batch = std::mem::take(&mut answer.batch).and(batch);
-                    answer.arms.extend(arms);
-                }
-                Ok(None) | Err(_) => {
-                    let key = [work.event.to_stored().as_slice(), cx.act.to_stored().as_slice()].concat();
-                    answer = answer.enqueuing(jobs::RECONCILE, &key, encode(&work));
-                }
-            }
+        for heard in events {
+            let (batch, arms) = self.reconciled(cx, view, core, &heard)?.ok_or_else(|| {
+                Refusal::new(words::CALENDAR_NO_ANSWER, "calendar.read gave no answer about a heard event: nothing of the stretch is acknowledged; it is told again")
+            })?;
+            answer.batch = std::mem::take(&mut answer.batch).and(batch);
+            answer.arms.extend(arms);
         }
         Ok(answer)
     }
 
-    /// `meetings.reconcile`, the work of one event the hearing could not finish: done when calendar answered (the
-    /// event, or its own refusal); refused `meetings.calendar_no_answer` when it gave none, which the core tries again
-    /// with its own back-off (page 12). MEET-N7: a work's act may name no place outside the one it was judged at, so
-    /// the read at the heard row's place is refused by the core today and the try never ends done. Only the core
-    /// calls it.
-    pub(super) fn reconcile(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let work: Reconcile = postcard::from_bytes(&WorkTry::read(input)?.bytes).map_err(|_| unreadable("the bytes of meetings.reconcile"))?;
-        let (batch, arms) = self.reconciled(cx, view, core, &work)?.ok_or_else(|| Refusal::new(words::CALENDAR_NO_ANSWER, "calendar.read gave no answer; tried again"))?;
-        Ok(Answer { arms, ..done(&1u32, batch) })
-    }
-
-    /// One event read again and watched again at the heard row's place, with the heard cancel stated; `None` when
-    /// `calendar.read` gave no answer, nothing to write when calendar's own refusal says it is not there.
-    fn reconciled(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, work: &Reconcile) -> Result<Option<(Batch, Vec<ArmMove>)>, Refusal> {
-        let seen = match read_event_as(core, work.event, Some(work.place)) {
+    /// One heard event read again and watched again at the heard row's place, with the heard cancel stated; `None`
+    /// when `calendar.read` gave no answer, nothing to write when calendar's own refusal says it is not there.
+    fn reconciled(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, heard: &HeardEvent) -> Result<Option<(Batch, Vec<ArmMove>)>, Refusal> {
+        let seen = match read_event_as(core, heard.event, Some(heard.place)) {
             EventRead::Seen(seen) => *seen,
             EventRead::Absent => return Ok(Some((Batch::new(), Vec::new()))),
             EventRead::NoAnswer => return Ok(None),
         };
-        let claims = own_claims(cx, view, core, work.event);
-        let (_, mut batch, arms) = self.watch_moves(cx, view, &seen, work.place, facts_of(&seen, &claims))?;
+        let claims = own_claims(cx, view, core, heard.event);
+        // A watch that does not write in its form is passed over, as before this mend.
+        let Ok((_, mut batch, arms)) = self.watch_moves(cx, view, &seen, heard.place, facts_of(&seen, &claims)) else { return Ok(Some((Batch::new(), Vec::new()))) };
         let start = span_secs(&seen).0;
-        let earned = work.cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, work.event, start).ok().map(|value| (key.clone(), value)));
+        let earned = heard.cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, heard.event, start).ok().map(|value| (key.clone(), value)));
         // A lifecycle cancel goes over silence or an older unknown only; machine evidence an Owner's answer stands
         // over is kept beside it by `meetings.outcome.record`, and the head reads the Owner first.
         if let Some((key, value)) = earned.filter(|(_, value)| ladder::lifecycle_may_state(&outcomes(&claims), value)) {
-            let stated = self.state_outcome(cx, view, core, work.event, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, work.place)?;
+            let stated = self.state_outcome(cx, view, core, heard.event, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, heard.place)?;
             batch = batch.and(stated.batch);
         }
         Ok(Some((batch, arms)))
     }
+}
+
+/// One event of a heard stretch: the place of the first heard row about it and the status claims heard about it.
+struct HeardEvent {
+    event: Id,
+    place: Place,
+    cancels: Vec<RowKey>,
 }
 
 /// The zone's offset at the event's start, in minutes east of UTC, from `calendar.occurrences` in the event's own

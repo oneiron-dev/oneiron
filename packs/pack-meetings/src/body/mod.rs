@@ -85,7 +85,6 @@ impl CompiledBody for MeetingsBody {
             n if n == &job::BRIEF_DELIVER => self.deliver(cx, view, input, core),
             n if n == &job::OUTCOME_ASK => self.ask(cx, view, input, core),
             n if n == &job::HEARD => self.heard(cx, view, input, core),
-            n if n == &job::RECONCILE => self.reconcile(cx, view, input, core),
             other => Err(no_such_entry(other)),
         }
     }

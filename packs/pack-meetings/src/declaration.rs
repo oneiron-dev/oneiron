@@ -10,7 +10,7 @@ use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -67,10 +67,6 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = declared_jobs();
-    // A reconciliation the hearing could not finish (no answer of `calendar.read`) is work of its own, taken again
-    // by itself on its word, with the core's back-off: one refusal of the hearing would stop the whole stretch (the
-    // guide's mistake 13).
-    d.work = vec![WorkDecl::new(jobs::RECONCILE).may_be_taken_again(&[words::CALENDAR_NO_ANSWER])];
     // Every kind of `calendar` whose change can make or unmake a meeting: a new time arms the jobs again, an
     // attendee or a time kind changes the test, a cancel before the start writes `cancelled_pre_start` (G2: only
     // changes after the install are told).
@@ -79,7 +75,7 @@ pub fn declaration() -> Declaration {
     // The Grant it asks for itself: its two jobs and its hearing, the read that shows them the rows, Memory's write
     // of a claim and a record, and `calendar.read`. Nothing that sends.
     d.grant_asked = GrantAsked {
-        powers: [jobs::BRIEF_DELIVER, jobs::OUTCOME_ASK, jobs::HEARD, jobs::RECONCILE, powers::READ, powers::WORK, calendar::READ, calendar::OCCURRENCES].into_iter().collect(),
+        powers: [jobs::BRIEF_DELIVER, jobs::OUTCOME_ASK, jobs::HEARD, powers::READ, powers::WORK, calendar::READ, calendar::OCCURRENCES].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -128,8 +124,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(jobs::OUTCOME_ASK, form::CORE_FRAME, form::ASK_DONE, Undo::Unstated),
         // The entry that hears: only the core calls it.
         VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::HEARD, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
-        // The entry of the work of a reconciliation: only the core calls it.
-        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(jobs::RECONCILE, form::CORE_FRAME, form::COUNT, STANDING_GRANT_WORK, Undo::Unstated, &fx) },
     ]
 }
 
