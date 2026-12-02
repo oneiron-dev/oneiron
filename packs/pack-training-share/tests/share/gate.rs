@@ -32,6 +32,8 @@ fn with_share_on_off_nothing_is_assembled_an_admin_cannot_turn_it_on_and_the_own
     owner_turns_it_on(&mut vault);
     let status: Status = vault.owner(verbs::STATUS, &(), home());
     assert!(status.on && status.line.is_some(), "the Owner can");
+    let owner = vault.owner_person();
+    assert_eq!(status.set_by, vec![Holder::person(owner)], "the status names the Owner who set it, not the admin");
     let on: Assembled = vault.owner(verbs::ASSEMBLE, &(), home());
     assert_ne!(on.word, words::OFF, "the job's act reads the value the Owner set");
 }

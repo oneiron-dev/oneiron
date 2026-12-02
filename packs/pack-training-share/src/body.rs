@@ -213,11 +213,13 @@ impl ShareBody {
         Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..seen(&row) })
     }
 
-    /// `share.status`: any person in the vault sees that training is on and what it means; no batch, no removal.
-    fn status(&self, cx: &ActContext) -> Result<Answer, Refusal> {
+    /// `share.status`: any person in the vault sees that training is on, who set it (the signers the vault's own rows
+    /// name; nobody where no signed act decided it) and what it means; no batch, no removal.
+    fn status(&self, cx: &ActContext, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let on = self.on(cx);
         let member_may_leave = self.setting(cx, &keys::MEMBER_MAY_LEAVE) == Value::Bool(true);
-        Ok(answer(&Status { on, line: on.then(|| STATUS_LINE.to_string()), member_may_leave }))
+        let set_by = if on { core.setting_origin(&keys::ON).map(|o| o.acts.iter().map(|a| a.who).collect()).unwrap_or_default() } else { Vec::new() };
+        Ok(answer(&Status { on, line: on.then(|| STATUS_LINE.to_string()), member_may_leave, set_by }))
     }
 }
 
@@ -248,7 +250,7 @@ impl CompiledBody for ShareBody {
         } else if *n == verbs::WITHDRAW {
             self.withdraw(cx, view, core, self.args(n, cx, input)?)
         } else if *n == verbs::STATUS {
-            self.status(cx)
+            self.status(cx, core)
         } else {
             Err(no_such_entry(name))
         }

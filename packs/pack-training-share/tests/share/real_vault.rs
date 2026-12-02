@@ -14,7 +14,7 @@ fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     assert_eq!(job_words(&report).len(), 1, "the installed pack's job ran once: {report:?}");
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     let status: Status = vault.owner(verbs::STATUS, &(), home());
-    assert_eq!(status, Status { on: false, line: None, member_may_leave: false });
+    assert_eq!(status, Status { on: false, line: None, member_may_leave: false, set_by: vec![] });
     assert_eq!(pack_rows(&mut vault), 0, "off, nothing is assembled");
 }
 

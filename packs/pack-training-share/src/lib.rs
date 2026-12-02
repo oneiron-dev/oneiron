@@ -178,7 +178,7 @@ pub mod words {
 }
 
 /// The line members see.
-pub const STATUS_LINE: &str = "Training is on. Set by the admin. Questions? Ask the admin.";
+pub const STATUS_LINE: &str = "Training is on. Questions? Ask the admin.";
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> ShareBody {

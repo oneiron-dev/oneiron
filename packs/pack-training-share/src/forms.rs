@@ -276,4 +276,7 @@ pub struct Status {
     pub line: Option<String>,
     /// Whether each person may leave on their own (`share.member.may_leave`).
     pub member_may_leave: bool,
+    /// Who set training on, as the vault's own rows say it: the signers of the act(s) that decided `share.on`
+    /// (the core's `setting_origin`). Empty where no signed act decided it: the line then names nobody.
+    pub set_by: Vec<core_pack_api::decls::grant::Holder>,
 }
