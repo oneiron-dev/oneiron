@@ -385,6 +385,26 @@ mod wire_shapes {
         assert_eq!(wire::withdrawals_request(&act, std::slice::from_ref(&code)), frames[2]);
     }
 
+    /// The intake's descriptor and receipt pages are taken only in the shape the old contract checks
+    /// (`piece_check.rs`): the earlier fixtures (`ab`, codes `c1`, signature `00`) are refused.
+    #[test]
+    fn a_descriptor_and_a_receipt_page_are_taken_only_in_the_intakes_shape() {
+        let keys = |blake: &str, receipt_keys: &str| -> TrainingKeys { serde_json::from_str(&format!(r#"{{"generation":3,"recipient":"stand-in-recipient-0001","recipient_blake3":"{blake}","receipt_keys":{receipt_keys}}}"#)).unwrap() };
+        let blake = "cd".repeat(32);
+        assert!(wire::keys_are_valid(&keys(&blake, r#"["stand-in-receipt-key-0001"]"#)));
+        assert!(wire::keys_are_valid(&keys(&blake, r#"["stand-in-receipt-key-0002","stand-in-receipt-key-0001"]"#)));
+        assert!(!wire::keys_are_valid(&keys("ab", r#"["stand-in-receipt-key-0001"]"#)), "a short digest");
+        assert!(!wire::keys_are_valid(&keys(&blake, r#"["k1","k2","k3"]"#)), "more than the current key and the one before");
+        assert!(!wire::keys_are_valid(&keys(&blake, "[]")));
+        assert!(!wire::page_is_valid(&serde_json::from_str(PAGE).unwrap()), "codes c1, c2 and signature 00");
+        let (code, sig) = ("12".repeat(32), "34".repeat(64));
+        let receipt = |rev: u64, about: &str| format!(r#"{{"body":{{"code":"{about}","revision":{rev},"state":"accepted","at":1}},"signature":"{sig}"}}"#);
+        let page = |receipts: Vec<String>| -> ReceiptPage { serde_json::from_str(&format!(r#"{{"entries":[{{"code":"{code}","receipts":[{}],"more":false}}]}}"#, receipts.join(","))).unwrap() };
+        assert!(wire::page_is_valid(&page(vec![receipt(1, &code), receipt(2, &code)])));
+        assert!(!wire::page_is_valid(&page(vec![receipt(2, &code), receipt(2, &code)])), "revisions do not rise");
+        assert!(!wire::page_is_valid(&page(vec![receipt(1, &"56".repeat(32))])), "a receipt about another code");
+    }
+
     /// A withdrawal names only codes the intake takes (old `piece_check.rs`): 64 lower-case hex, none twice.
     #[test]
     fn a_withdrawal_names_only_codes_the_intake_takes() {

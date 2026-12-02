@@ -178,12 +178,36 @@ pub fn receipts_request(codes: &[(String, u64)]) -> RequestFrame {
 /// The length of a code in lower-case hex (the old contract's `DIGEST_HEX`).
 pub const CODE_HEX: usize = 64;
 
+/// `chars` lower-case hex characters (the old contract's `check_hex`).
+fn is_hex(text: &str, chars: usize) -> bool {
+    text.len() == chars && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Whether the codes of one request are what the intake takes, as old
 /// `crates/oneiron-vault-contract/src/lib/conversation_training/piece_check.rs` checks a batch's withdrawals: each 64
 /// lower-case hex characters, none named twice.
 pub fn codes_are_valid(codes: &[String]) -> bool {
     let mut seen = std::collections::BTreeSet::new();
-    codes.iter().all(|c| c.len() == CODE_HEX && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && seen.insert(c.as_str()))
+    codes.iter().all(|c| is_hex(c, CODE_HEX) && seen.insert(c.as_str()))
+}
+
+/// The descriptor's shape as the old contract checks it (`TrainingKeysV1::validate`): `recipient_blake3` 64 hex, a
+/// recipient, the current receipt key and at most the one before it. Whether the keys are keys is Secret's (SHARE-SEAL).
+pub fn keys_are_valid(keys: &TrainingKeys) -> bool {
+    is_hex(&keys.recipient_blake3, CODE_HEX) && !keys.recipient.is_empty() && matches!(keys.receipt_keys.len(), 1 | 2) && keys.receipt_keys.iter().all(|k| !k.is_empty())
+}
+
+/// A receipt page's shape as the old contract checks it (`PieceReceiptPageV1::validate`): every code 64 hex and
+/// answered once, every receipt about its entry's code with a 128-hex signature, each entry's receipts rising by
+/// revision. Whether the signature is the intake's is Secret's (SHARE-SEAL): a page of the right shape proves nothing.
+pub fn page_is_valid(page: &ReceiptPage) -> bool {
+    let mut codes = std::collections::BTreeSet::new();
+    page.entries.iter().all(|entry| {
+        is_hex(&entry.code, CODE_HEX)
+            && codes.insert(entry.code.as_str())
+            && entry.receipts.iter().all(|r| r.body.code == entry.code && is_hex(&r.signature, 2 * CODE_HEX))
+            && entry.receipts.windows(2).all(|w| w[0].body.revision < w[1].body.revision)
+    })
 }
 
 /// The multipart boundary of a batch: drawn from the act, so a repeat of the act sends the same bytes.

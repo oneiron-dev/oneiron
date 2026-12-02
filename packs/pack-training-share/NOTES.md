@@ -86,8 +86,9 @@ source; no other row of the pack names a source.
   stand-in service on loopback is written: no request can leave before SHARE-SEAL (a send) or G5 (a withdrawal's
   codes). The next run builds it from those two files (paging, partial answers, refusals of bad codes and signatures).
 - A withdrawal's codes are checked as the old intake checks a batch's withdrawals (64 lower-case hex, none twice):
-  otherwise `share.code_invalid` and nothing is sent. The receipt page's own checks (one entry per code, receipts
-  about their entry's code, rising revisions, 128-hex signatures) are not ported yet: no live path reads a page.
+  otherwise `share.code_invalid` and nothing is sent. The descriptor's and the receipt page's shape checks of the
+  same file are ported (`wire::keys_are_valid`, `wire::page_is_valid`); no live path reads either before SHARE-SEAL,
+  and a page of the right shape proves nothing until its signatures are checked.
 - A post-send withdrawal by source is refused (`share.not_in_batch`): it needs the pieces' sources, which wait for
   `talk` and G5.
 - The kinds of `talk` are not heard yet (`d.hears` would name kinds no installed pack declares).
