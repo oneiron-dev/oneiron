@@ -84,8 +84,18 @@ fn item_key(request: Id, item: u32) -> RowKey {
     under(kinds::ITEM, request, b"/item/", &item.to_be_bytes())
 }
 
-fn sealed_key(request: Id, item: u32) -> RowKey {
-    under(kinds::SEALED, request, b"/sealed/", &item.to_be_bytes())
+/// The sealed copies of one item, oldest first: under the request, the item, then the sequence of the sealing event.
+fn sealed_prefix(request: Id, item: u32) -> Vec<u8> {
+    [request.to_stored().as_slice(), b"/sealed/", &item.to_be_bytes(), b"/"].concat()
+}
+
+fn sealed_key(request: Id, item: u32, event: u64) -> RowKey {
+    RowKey::new(kinds::SEALED, [sealed_prefix(request, item).as_slice(), &event.to_be_bytes()].concat())
+}
+
+/// The key of one piece of seal work: the request, and for a reseal the event that asked for it.
+fn seal_work(request: Id, reseal: Option<u64>) -> Vec<u8> {
+    [request.to_stored().as_slice(), &reseal.map_or(Vec::new(), |event| event.to_be_bytes().to_vec())].concat()
 }
 
 /// The row of one signature image: under its request, then its recipient, then the stored id its reference spells.
@@ -242,8 +252,24 @@ impl EsignBody {
         }
         let batch = request.append(cx, EsignEvent::Sent, Batch::new())?;
         request.row.frozen = frozen;
-        let (key, due) = (request.request_key(), Moment(request.state.document.expires_at.saturating_mul(1_000)));
-        Ok(request.done(batch)?.arming(verbs::EXPIRE, key, due))
+        let (id, key, due) = (request.id, request.request_key(), Moment(request.state.document.expires_at.saturating_mul(1_000)));
+        // A request with only copies and viewers owes its seal at once: no signer is invented (the old fix 9607).
+        let owed = request.state.ready_to_seal();
+        let answer = request.done(batch)?.arming(verbs::EXPIRE, key, due);
+        Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &seal_work(id, None), Vec::new()) } else { answer })
+    }
+
+    /// `esign.reseal`: a sealed request owes one more seal, from the frozen original; one at a time.
+    fn reseal(&self, cx: &ActContext, view: &dyn View, args: RequestRef) -> Result<Answer, Refusal> {
+        let mut request = Loaded::read(cx, view, args.request)?;
+        if request.state.reseal_pending {
+            return Err(refusal(words::REQUEST_INVALID, "reseal already pending"));
+        }
+        let asked = EsignEvent::ResealRequested { owner: cx.actor.id.to_hex(), authority: format!("act:{}", cx.act.to_hex()) };
+        let event = request.events.len() as u64;
+        let batch = request.append(cx, asked, Batch::new())?;
+        let id = request.id;
+        Ok(request.done(batch)?.enqueuing(verbs::SEAL_STEP, &seal_work(id, Some(event)), Vec::new()))
     }
 
     /// `esign.extend`: the window moves, and the expiry is armed for its new end.
@@ -313,7 +339,7 @@ impl EsignBody {
         let mut answer = request.done(batch)?;
         answer.output = encode(&SignOutput { state: shown, step });
         // The seal is owed work, never written inline: the same request is one piece of work.
-        Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &id.to_stored(), Vec::new()) } else { answer })
+        Ok(if owed { answer.enqueuing(verbs::SEAL_STEP, &seal_work(id, None), Vec::new()) } else { answer })
     }
 
     /// `esign.signature.put`: the recipient and the turn are judged BEFORE the bytes are decoded; the image is then
@@ -342,7 +368,7 @@ impl EsignBody {
     // CHOICE[SIGN-5]: no sweep looks for missed seals: the work the last answer owed is tried again.
     fn seal_step(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
         let handed = WorkTry::read(input)?;
-        let id = Id::from_stored(&handed.key).ok_or_else(|| unreadable("the key of the seal work"))?;
+        let id = handed.key.get(..33).and_then(Id::from_stored).ok_or_else(|| unreadable("the key of the seal work"))?;
         let again = || {
             let after_ms = cx.settings.get(&keys::SEAL_RETRY_MS).and_then(|value| value.as_int()).unwrap_or(SEAL_RETRY_MS).max(1) as u64;
             Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }))
@@ -362,6 +388,8 @@ impl EsignBody {
         let rejected = request.state.rejection.is_some();
         let evidence_lines: Vec<String> = request.events.iter().map(|row| format!("{} {} {} {}", row.sequence, row.at, row.event.receipt_word(), row.actor.actor)).collect();
         let chain_head = request.events.last().map_or([0; 32], event_hash);
+        // The copies of this seal are keyed by the sequence its event will have: an older copy is never written over.
+        let event = request.events.len() as u64;
         let (mut batch, mut hashes, mut profiles) = (Batch::new(), Vec::new(), Vec::new());
         for item in 0..request.state.document.items.len() as u32 {
             let key = item_key(id, item);
@@ -403,9 +431,9 @@ impl EsignBody {
                 return again();
             }
             let hash = core.stage_blob(&sealed.bytes)?;
-            let row = SealedRow { item, hash: hash.0, len: sealed.bytes.len() as u64, achieved: sealed.achieved, rejected };
-            let key = sealed_key(id, item);
-            batch = batch.put(Draft::in_form(key.clone(), kinds::SEALED, request.place, &row).map_err(|_| unreadable("a sealed copy's row"))?).use_blob(key, hash);
+            let row = SealedRow { item, event, hash: hash.0, len: sealed.bytes.len() as u64, achieved: sealed.achieved, rejected };
+            let key = sealed_key(id, item, event);
+            batch = batch.expect(key.clone(), Expected::Absent).put(Draft::in_form(key.clone(), kinds::SEALED, request.place, &row).map_err(|_| unreadable("a sealed copy's row"))?).use_blob(key, hash);
             hashes.push(hash.0);
             profiles.push(encode(&(sealed.requested, sealed.achieved, sealed.degraded)));
         }
@@ -441,7 +469,7 @@ impl EsignBody {
             state: request.shown(),
             recipients: request.state.recipients.iter().map(|(id, state)| (id.clone(), state.clone())).collect(),
             values: request.state.signatures.values().cloned().collect(),
-            sealed: sealed.map(|row| SealedShown { item: row.item, hash: row.hash, len: row.len, achieved: row.achieved, rejected: row.rejected }).collect(),
+            sealed: sealed.map(|row| SealedShown { item: row.item, event: row.event, hash: row.hash, len: row.len, achieved: row.achieved, rejected: row.rejected }).collect(),
             document: request.state.document,
             events: request.events,
         };
@@ -457,17 +485,20 @@ impl EsignBody {
     }
 
     /// The sealed copy of one item of a request the caller reaches: its row and its key.
-    fn sealed_row(&self, cx: &ActContext, view: &dyn View, request: Id, item: u32) -> Result<(RowKey, SealedRow), Refusal> {
+    fn sealed_row(&self, cx: &ActContext, view: &dyn View, request: Id, item: u32, event: Option<u64>) -> Result<(RowKey, SealedRow), Refusal> {
         let gone = || refusal(words::NO_SUCH_REQUEST, "no sealed copy of that item at this place");
-        let key = sealed_key(request, item);
-        let row = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+        let found = match event {
+            Some(event) => view.get(&sealed_key(request, item, event)).map(|row| (sealed_key(request, item, event), row)),
+            None => view.scan(&kinds::SEALED, &sealed_prefix(request, item)).pop().map(|(key, row)| (RowKey::new(kinds::SEALED, key), row)),
+        };
+        let (key, row) = found.filter(|(_, row)| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
         Ok((key, row.read_in_form().map_err(|_| unreadable("a sealed copy's row"))?))
     }
 
     /// `esign.verify`: the report of the pack that fills the port, on the sealed copy as it is stored.
     fn verify(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRef) -> Result<Answer, Refusal> {
         let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
-        let (key, row) = self.sealed_row(cx, view, args.request, args.item)?;
+        let (key, row) = self.sealed_row(cx, view, args.request, args.item, args.event)?;
         let pdf = core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.len })?;
         let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler);
         let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(|refused| match refused.word.as_str() {
@@ -479,7 +510,7 @@ impl EsignBody {
     }
 
     fn read_sealed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SealedRange) -> Result<Answer, Refusal> {
-        let (key, row) = self.sealed_row(cx, view, args.request, args.item)?;
+        let (key, row) = self.sealed_row(cx, view, args.request, args.item, args.event)?;
         Ok(Answer { output: core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
     }
 }
@@ -502,6 +533,7 @@ impl CompiledBody for EsignBody {
             n if n == &verbs::SEND => self.send(cx, view, decode(&args, "the request")?),
             n if n == &verbs::EXTEND => self.extend(cx, view, decode(&args, "the new window")?),
             n if n == &verbs::VOID => self.void(cx, view, decode(&args, "the void")?),
+            n if n == &verbs::RESEAL => self.reseal(cx, view, decode(&args, "the request")?),
             n if n == &verbs::SIGN => self.sign(cx, view, core, decode(&args, "the sign act")?),
             n if n == &verbs::SIGNATURE_PUT => self.put_signature(cx, view, core, decode(&args, "the signature image")?),
             n if n == &verbs::EXPIRE => self.expire(cx, view, input, &args),

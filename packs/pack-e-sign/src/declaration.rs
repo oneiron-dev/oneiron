@@ -28,7 +28,7 @@ pub fn declaration() -> Declaration {
     // Armed for one request at the end of its window, as the pack's own act at the request's place.
     d.jobs = vec![JobDecl::new(verbs::EXPIRE, When::PerArming).at_its_subject().under_power(verbs::EXPIRE)];
     // The seal is work the last answer owes: tried again without a person until a sealed copy verifies.
-    d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[words::SEAL_NOT_MADE])];
+    d.work = vec![WorkDecl::new(verbs::SEAL_STEP).may_be_taken_again(&[])];
     d.words = Words { purposes: crate::purposes::NAMES.to_vec(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     // The Grant the pack asks for itself: the seal work and the expiry job, and not `esign.send`.
     d.grant_asked = GrantAsked { powers: [verbs::SEAL_STEP, verbs::EXPIRE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
@@ -72,6 +72,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::SEND, form::REQUEST_REF, form::REQUEST_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::VOID }, &[EFFECT_ROWS, EFFECT_SENT_OUTSIDE]),
         write(verbs::EXTEND, form::EXTEND_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::EXTEND }),
         write(verbs::VOID, form::VOID_ARGS, form::REQUEST_STATE, Undo::OneWay),
+        // CHOICE[SIGN-9]: a reseal needs the Owner's power (no role holds it) and no further ask. It adds a version
+        // and takes none away: no verb takes the request for it back.
+        write(verbs::RESEAL, form::REQUEST_REF, form::REQUEST_STATE, Undo::Unstated),
         write(verbs::SIGN, form::SIGN_ARGS, form::SIGN_OUTPUT, Undo::OneWay),
         // An image stays with its request: no verb takes one back.
         write(verbs::SIGNATURE_PUT, form::SIGNATURE_ARGS, form::SIGNATURE_PUT, Undo::Unstated),

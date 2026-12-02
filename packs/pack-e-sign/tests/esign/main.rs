@@ -104,7 +104,7 @@ fn send_document(vault: &mut Vault, document: EsignDocument) -> Id {
     let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
     assert_eq!(drafted.status, Status::Draft);
     let state: RequestState = vault.owner(verbs::SEND, &RequestRef { request: drafted.request }, home());
-    assert_eq!(state.status, Status::Pending);
+    assert!(matches!(state.status, Status::Pending | Status::AwaitingSeal), "a sent request waits for its signers or its seal: {state:?}");
     drafted.request
 }
 
@@ -144,11 +144,11 @@ fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_a
     assert_eq!(words_of(&after), ["drafted", "sent", "viewed", "field_saved", "reviewed", "signed", "completed"]);
     let [copy] = after.sealed.as_slice() else { panic!("one sealed copy of the one item: {:?}", after.sealed) };
     // The sealed version stands beside the original: it begins with the frozen bytes and none is written over.
-    let bytes: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, from: 0, len: copy.len }, home()), &verbs::SEALED_READ).0;
+    let bytes: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, event: None, from: 0, len: copy.len }, home()), &verbs::SEALED_READ).0;
     assert!(bytes.starts_with(ORIGINAL) && bytes[ORIGINAL.len()..].starts_with(SEAL_MARK));
     // The row, the event and the status were one commit: the event's sequence is the row's count less one.
     assert_eq!(after.state.events, 7);
-    let verified: VerifyAnswer = vault.owner(verbs::VERIFY, &ItemRef { request, item: 0 }, home());
+    let verified: VerifyAnswer = vault.owner(verbs::VERIFY, &ItemRef { request, item: 0, event: None }, home());
     assert!(matches!(verified, VerifyAnswer::Verified(report) if report.verdict == SealVerdict::Passed));
 }
 
@@ -181,7 +181,7 @@ fn with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_h
     signs(&mut vault, &mia, request, "mia");
     vault.ticks_and_refusals(3);
     assert_eq!(shown(&mut vault, request).state.status, Status::AwaitingSeal);
-    let verify = refused(vault.owner_answer(verbs::VERIFY, &ItemRef { request, item: 0 }, home()));
+    let verify = refused(vault.owner_answer(verbs::VERIFY, &ItemRef { request, item: 0, event: None }, home()));
     assert_eq!(verify.word, words::NO_SEALER_HERE);
 }
 
@@ -416,7 +416,53 @@ fn a_signature_image_is_decoded_written_again_and_bound_to_its_recipient_before_
     vault.ticks(4);
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Completed);
-    let bytes: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, from: 0, len: after.sealed[0].len }, home()), &verbs::SEALED_READ).0;
+    let bytes: Vec<u8> = done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, event: None, from: 0, len: after.sealed[0].len }, home()), &verbs::SEALED_READ).0;
     let appended = String::from_utf8_lossy(&bytes[ORIGINAL.len()..]).to_string();
     assert!(appended.contains("2 fields, 2 signature images"), "the sealer was handed both images as PNG: {appended}");
+}
+
+#[test]
+fn a_request_with_only_copies_is_sealed_after_the_send_and_no_signer_is_invented() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, GOOD);
+    let mia = vault.let_in("Mia", Some(home()));
+    let mut document = document(&vault, false, &[("mia", &mia)], 3_600);
+    document.recipients[0].role = RecipientRole::Cc;
+    document.fields.clear();
+    let request = send_document(&mut vault, document);
+    vault.ticks(4);
+    let after = shown(&mut vault, request);
+    assert_eq!((after.state.status, words_of(&after)), (Status::Completed, vec!["drafted", "sent", "completed"]));
+}
+
+#[test]
+fn esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over() {
+    let mut vault = vault();
+    name_the_sealer(&mut vault, GOOD);
+    let mia = vault.let_in("Mia", Some(home()));
+    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
+    // Only a sealed request is sealed again.
+    let early = refused(vault.owner_answer(verbs::RESEAL, &RequestRef { request }, home()));
+    assert_eq!((early.word, early.why.as_str()), (words::REQUEST_INVALID, "reseal needs owner authorization and a sealed outcome"));
+    signs(&mut vault, &mia, request, "mia");
+    vault.ticks(4);
+    let [first] = shown(&mut vault, request).sealed.clone().try_into().expect("one sealed copy");
+    let read = |vault: &mut Vault, event: Option<u64>, len: u64| -> Vec<u8> { done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, event, from: 0, len }, home()), &verbs::SEALED_READ).0 };
+    let first_bytes = read(&mut vault, None, first.len);
+    // The power is an Owner's: no role holds it.
+    assert_eq!(refused(vault.call_as(&mia.key, verbs::RESEAL, &RequestRef { request }, home())).word.as_str(), "grant.missing_power");
+    let asked: RequestState = vault.owner(verbs::RESEAL, &RequestRef { request }, home());
+    assert_eq!(asked.status, Status::Completed);
+    let twice = refused(vault.owner_answer(verbs::RESEAL, &RequestRef { request }, home()));
+    assert_eq!(twice.why, "reseal already pending");
+    vault.ticks(4);
+    assert!(vault.open_asks().is_empty(), "a reseal asks nobody further");
+    let after = shown(&mut vault, request);
+    let [older, newer] = after.sealed.clone().try_into().expect("two sealed copies of the one item");
+    assert_eq!(older, first, "the older copy's row is as it was");
+    assert!(newer.event > older.event && newer.hash != older.hash);
+    assert_eq!(read(&mut vault, Some(older.event), older.len), first_bytes, "the older copy's bytes are as they were");
+    let newest = read(&mut vault, None, newer.len);
+    assert!(newest.starts_with(ORIGINAL) && newest != first_bytes, "the newest copy is made from the frozen original");
+    assert_eq!(words_of(&after)[6..], ["completed", "reseal_requested", "completed"]);
 }

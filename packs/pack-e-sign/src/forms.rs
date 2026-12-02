@@ -142,6 +142,8 @@ pub struct SignOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedShown {
     pub item: u32,
+    /// The sequence of the event that sealed it: a reseal adds a copy with a later one.
+    pub event: u64,
     pub hash: [u8; 32],
     pub len: u64,
     pub achieved: SealProfile,
@@ -170,11 +172,12 @@ pub struct Listed {
     pub requests: Vec<RequestState>,
 }
 
-/// One item of a request: `esign.verify`.
+/// One sealed copy of one item of a request (`esign.verify`): the copy its `event` sealed, or the newest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRef {
     pub request: Id,
     pub item: u32,
+    pub event: Option<u64>,
 }
 
 /// `esign.sealed.read`: a stretch of one sealed copy; the answer is the bytes.
@@ -182,6 +185,8 @@ pub struct ItemRef {
 pub struct SealedRange {
     pub request: Id,
     pub item: u32,
+    /// The copy this event sealed; none: the newest.
+    pub event: Option<u64>,
     pub from: u64,
     pub len: u64,
 }
@@ -211,6 +216,7 @@ pub struct ItemRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedRow {
     pub item: u32,
+    pub event: u64,
     pub hash: [u8; 32],
     pub len: u64,
     pub achieved: SealProfile,

@@ -89,6 +89,8 @@ pub mod verbs {
     pub const SEND: Name = Name::new("esign.send");
     pub const EXTEND: Name = Name::new("esign.extend");
     pub const VOID: Name = Name::new("esign.void");
+    /// A new sealed version of a sealed request, from the frozen original; the older one stays. An Owner's power.
+    pub const RESEAL: Name = Name::new("esign.reseal");
     /// A person of the vault who is a recipient signs in their own name.
     pub const SIGN: Name = Name::new("esign.sign");
     /// A recipient's signature image, bound to that recipient before a field may name it.
