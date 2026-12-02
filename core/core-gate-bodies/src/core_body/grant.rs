@@ -146,6 +146,7 @@ pub(super) fn not_the_owner_role(role: &Option<Name>) -> Result<(), Refusal> {
 fn give(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let g: Give = args(&GIVE, input)?;
     not_the_owner_role(&g.role)?;
+    let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
     let reach = g.reach;
     grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &reach)
 }
@@ -162,7 +163,26 @@ fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
         line_maxima: BTreeMap::new(),
         widens: None,
     };
+    let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
     grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &a.reach)
+}
+
+/// S19, the end chosen at the give (Grant's `access::end_at_give`): a NEW Grant's end left to the vault is written
+/// here from the values in force of `grant.person_access_ends_after_ms` and `grant.delegate_ends_after_ms`, into the
+/// act's payload, so every machine folds the same end. A WIDENING keeps the end of the Grant it widens unless its giver
+/// wrote one (MED 9 of the second reading of c-grant-2): a Grant given before the key was set keeps no end. Not for
+/// `grant.make_owner`: an Owner holds the vault with no end.
+fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
+    use core_decls::grant::EndChoice;
+    let left_to_the_vault = matches!(g.kind, GrantKind::Ordinary | GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default });
+    if let Some(old) = g.widens {
+        let kept = facts.folded.grant.grant(&old).map(|(grant, _)| grant.kind).filter(|_| left_to_the_vault);
+        return Ok(kept.unwrap_or(g.kind));
+    }
+    let at = crate::core_body::part_a::setting::read_at(view, cx, facts)?;
+    let in_force = |key| core_setting::value_in_force(view, &facts.tables.keys, key, &at).map(|v| v.value).unwrap_or(Value::Absent);
+    let (person, delegate) = (in_force(&core_decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS), in_force(&core_decls::grant::keys::DELEGATE_ENDS_AFTER_MS));
+    Ok(core_grant::access::end_at_give(g.kind, &g.holder, &person, &delegate, cx.at))
 }
 
 /// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's

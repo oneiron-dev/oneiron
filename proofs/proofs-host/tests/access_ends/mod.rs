@@ -75,3 +75,30 @@ fn a_persons_ordinary_grant_with_an_end_binds_at_that_end() {
     let after = vault.call_as(&ben.key, SHOW, &(), vault_place());
     assert!(matches!(after, CallAnswer::Refused { .. }), "the end the giver wrote binds: {after:?}");
 }
+
+/// Hunk 8 of Grant's GATE-LINES (S19-PERSON and S19-DELEGATE), through the door: the end a give leaves to the vault
+/// is written at the give from the Setting in force. With `grant.person_access_ends_after_ms` set to 30 days a
+/// person's ordinary Grant reads on day 29 and is refused on day 30; a Delegate whose end is left to the vault ends
+/// at the default 90 days.
+#[test]
+fn the_end_a_give_leaves_to_the_vault_is_the_setting_in_force_at_the_give() {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = Vault::open(Build::default());
+    let (ben, dana) = (vault.let_in("Ben", None), vault.let_in("Dana", None));
+    let set = vault.set(None, core_pack_api::decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Int((30 * DAY_MS) as i64));
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
+    let reads = |vault: &mut Vault, who: &proofs_host::LetIn| matches!(vault.call_as(&who.key, SHOW, &(), vault_place()), CallAnswer::Done { .. });
+    let ordinary = Give::new(Holder::person(ben.person), None, BTreeSet::from([powers::READ]), Reach::Vault, GrantKind::Ordinary);
+    let delegate = Give::new(Holder::person(dana.person), None, BTreeSet::from([powers::READ]), Reach::Vault, GrantKind::DelegateEnding { end: EndChoice::Default });
+    for give in [ordinary, delegate] {
+        let answer = vault.owner_answer(GIVE, &give, vault_place());
+        vault.done_or_confirmed(answer, &GIVE);
+    }
+    vault.tick_after(29 * DAY_MS);
+    assert!(reads(&mut vault, &ben) && reads(&mut vault, &dana), "both read on day 29");
+    vault.tick_after(DAY_MS);
+    assert!(!reads(&mut vault, &ben), "the person's Grant ends at the 30 days in force at the give");
+    assert!(reads(&mut vault, &dana), "the Delegate's runs on");
+    vault.tick_after(60 * DAY_MS);
+    assert!(!reads(&mut vault, &dana), "the Delegate's ends at the default 90 days");
+}

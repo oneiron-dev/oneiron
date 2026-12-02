@@ -846,6 +846,14 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
 
 // PORTED FROM crates/oneiron/src/authority/support_grant.rs and crates/oneiron/src/authority/support_admission.rs (a support Grant is an Owner's give and ends at its deadline; a host credential gives no Owner power, GR19).
 fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, people: &PeoplePart) -> Result<(), Refusal> {
+    // MED 7 of the second reading of c-grant-2: an end left to the vault is resolved at the give and never folds as
+    // "no end".
+    if matches!(kind, GrantKind::OrdinaryEnding { end: EndChoice::Default } | GrantKind::DelegateEnding { end: EndChoice::Default }) {
+        return Err(refuse(
+            words::END_NOT_ALLOWED,
+            "an end left to the vault is written at the give, from grant.person_access_ends_after_ms or grant.delegate_ends_after_ms",
+        ));
+    }
     if let Some(ends) = kind.ends()
         && ends <= at
     {
@@ -951,9 +959,19 @@ fn give(
         parent = parent.or(basis.grant());
         merge_min(&mut giver_maxima, m);
     }
+    let mut bases = vec![parent];
     for power in role_powers.iter().chain(p.powers.iter()) {
-        let (_, m) = holds(&giver, power, &p.reach, &auth, table, people, chain, d.at, true).map_err(lacks(power))?;
+        let (basis, m) = holds(&giver, power, &p.reach, &auth, table, people, chain, d.at, true).map_err(lacks(power))?;
+        bases.push(basis.grant());
         merge_min(&mut giver_maxima, m);
+    }
+    // MED 8 of the second reading of c-grant-2: a Grant given under a Grant that ends ends no later than it, as a
+    // Delegate's parent bounds it; with no such end the giver's Grants bound nothing.
+    let bound = bases.into_iter().flatten().filter_map(|g| auth.grant(&g).and_then(|(grant, _)| grant.kind.ends())).min();
+    if let Some(bound) = bound
+        && p.kind.ends().is_none_or(|ends| ends > bound)
+    {
+        return Err(refuse(words::END_NOT_ALLOWED, "a Grant given under a Grant that ends ends no later than it"));
     }
     for (line, most) in &giver_maxima {
         if p.line_maxima.get(line).is_none_or(|m| m > most) {
