@@ -8,7 +8,8 @@
 //! Every row it writes is a row of a derived table of its own, written with the rows of Memory's it was
 //! made from: an erase of the reviewed row reaches the review, its findings, the triage made from them
 //! and the outcome of that triage, with this body switched off. (The brief names the finding, the triage
-//! and the outcome as records of Memory's; that form is not built yet: NOTES.md, "NOT done".)
+//! and the outcome as records of Memory's; the kinds are tables until CRIT-DERIVED-SOURCE is open through
+//! the Gate: NOTES.md, "The kinds as records".)
 
 mod body;
 mod declaration;
