@@ -1,0 +1,137 @@
+//! The forms of the port `identity.provider`, spelt again from the names of the pack `identity`
+//! (`packs/pack-channel-identity/src/forms.rs`): postcard, fields in the order written there, an enum by the
+//! index of its variant. A test compares one request and one answer of each operation byte for byte.
+// NAMES[channel-identity]: the pack `identity` has not landed on `rebuild`; these are the forms of its names file.
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use serde::{Deserialize, Serialize};
+
+/// The port, its operations and the names of its forms.
+pub mod port {
+    use super::Name;
+    pub const PROVIDER: Name = Name::new("identity.provider");
+    pub const DESCRIBE: Name = Name::new("identity.provider.describe");
+    pub const PROVISION: Name = Name::new("identity.provider.provision");
+    pub const PROVE: Name = Name::new("identity.provider.prove");
+    pub const RELEASE: Name = Name::new("identity.provider.release");
+    pub const SIGNALS: Name = Name::new("identity.provider.signals");
+    pub const NOTHING: Name = Name::new("identity.form.nothing");
+    pub const DESCRIBED: Name = Name::new("identity.form.described");
+    pub const PROVISION_REQUEST: Name = Name::new("identity.form.provision_request");
+    pub const PROVISIONED: Name = Name::new("identity.form.provisioned");
+    pub const PROVE_REQUEST: Name = Name::new("identity.form.prove_request");
+    pub const PROVED: Name = Name::new("identity.form.proved");
+    pub const RELEASE_REQUEST: Name = Name::new("identity.form.release_request");
+    pub const RELEASED: Name = Name::new("identity.form.released");
+    pub const SIGNALS_REQUEST: Name = Name::new("identity.form.signals_request");
+    pub const SIGNALS_SEEN: Name = Name::new("identity.form.signals_seen");
+    /// The port's word for a step its provider does not give: the answer of every operation while no server is named.
+    pub const NOT_OFFERED: Name = Name::new("identity.not_offered");
+}
+
+/// The form names of the server port: the core's request frame and the far side's answer.
+pub mod wire_forms {
+    use super::Name;
+    pub const REQUEST_FRAME: Name = Name::new("nativemail.form.request_frame");
+    pub const FAR_ANSWER: Name = Name::new("nativemail.form.far_answer");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AddressShape {
+    OwnAddress,
+    OwnHandle,
+    SharedPresence,
+    Delegated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Described {
+    pub platform: Name,
+    pub shapes: Vec<AddressShape>,
+    pub rotates: bool,
+    pub price_minor: Option<u64>,
+    pub currency: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvisionRequest {
+    pub key: Id,
+    pub identity: Id,
+    pub platform: Name,
+    pub address: String,
+    pub shape: AddressShape,
+    pub speaks_for: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Provisioned {
+    Held { login: Option<Id> },
+    Leaving,
+    Unknown,
+    Failed { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProveRequest {
+    pub key: Id,
+    pub identity: Id,
+    pub platform: Name,
+    pub address: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Proved {
+    Held { login: Option<Id> },
+    NotHeld,
+    CannotTell,
+    StillLeaving,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseRequest {
+    pub key: Id,
+    pub identity: Id,
+    pub platform: Name,
+    pub address: String,
+    pub hold_until: Option<Moment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Released {
+    Done,
+    Leaving,
+    Failed { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignalsRequest {
+    pub identity: Id,
+    pub platform: Name,
+    pub address: String,
+    pub since: Option<Moment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignalSort {
+    Delivery,
+    Bounce,
+    Complaint,
+    Reply,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignalIn {
+    pub sort: SignalSort,
+    pub id: String,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignalsSeen {
+    pub signals: Vec<SignalIn>,
+}
+
+/// The platform every address of this pack is on.
+pub const PLATFORM_EMAIL: Name = Name::new("email");

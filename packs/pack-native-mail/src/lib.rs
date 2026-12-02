@@ -1,0 +1,74 @@
+//! The vault's own mail service (`nativemail`): a mailbox is made, read back and closed on a mail server the
+//! vault names, and what the server knows of an address is told. It fills ONE port, `identity.provider`, which
+//! the pack `identity` offers; it keeps no row, offers no verb of its own and runs no job. The fetch and the
+//! submission of mail on that server are `mail`'s (the brief, section 8).
+//!
+//! Names: every name the pack declares is a constant here.
+
+pub mod body;
+pub mod declaration;
+pub mod forms;
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::{NativeMail, body};
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+
+/// The pack's name.
+pub const PACK: Name = Name::new("nativemail");
+
+/// The pack's one Setting key.
+pub mod keys {
+    use super::Name;
+    /// The mail server the pack's requests go to: a host name, default empty. With it empty the pack offers no
+    /// address. RISKY: the broker places the server's key into requests to the host this key names.
+    pub const SERVER: Name = Name::new("nativemail.server");
+}
+
+/// The entries that fill `identity.provider`: one per operation.
+pub mod entries {
+    use super::Name;
+    pub const DESCRIBE: Name = Name::new("nativemail.describe");
+    pub const PROVISION: Name = Name::new("nativemail.provision");
+    pub const PROVE: Name = Name::new("nativemail.prove");
+    pub const RELEASE: Name = Name::new("nativemail.release");
+    pub const SIGNALS: Name = Name::new("nativemail.signals");
+}
+
+/// The effects the two write entries declare: a mailbox made, a mailbox closed. Neither is a row of the vault.
+pub mod effects {
+    use super::Name;
+    pub const MAILBOX_MADE: Name = Name::new("nativemail.mailbox_made");
+    pub const MAILBOX_CLOSED: Name = Name::new("nativemail.mailbox_closed");
+}
+
+/// The port the server's requests leave through. The base host fills it; no pack calls it.
+pub mod server_port {
+    use super::Name;
+    pub const PORT: Name = Name::new("nativemail.server_api");
+    /// A read of the server: the session, and every JMAP get and query.
+    pub const READ: Name = Name::new("nativemail.server_api.read");
+    /// The make of an account: an effect, asked about by the read-back when its answer is lost.
+    pub const MAKE: Name = Name::new("nativemail.server_api.make");
+    /// The close of an account (disabled, never deleted).
+    pub const CLOSE: Name = Name::new("nativemail.server_api.close");
+}
+
+/// Purposes of the ids this pack makes.
+pub mod purposes {
+    use super::Purpose;
+    /// The handle of the server's kept login, and of its account at the server: made from the server's host.
+    pub const SERVER_LOGIN: Purpose = Purpose::new("nativemail.server_login");
+    pub const ALL: &[Purpose] = &[SERVER_LOGIN];
+}
+
+/// The handle of the kept login (the server's key) the Owner binds for the server at `server`: the broker places
+/// the value at the send. The pack never holds it. Another tool makes the same id the same way.
+pub fn server_login(server: &str) -> Id {
+    Id::of(purposes::SERVER_LOGIN, &[server.trim().to_ascii_lowercase().as_bytes()])
+}
