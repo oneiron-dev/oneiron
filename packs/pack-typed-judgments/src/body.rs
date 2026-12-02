@@ -2,7 +2,7 @@
 
 use crate::declaration::{DEFAULT_RUNGS, FIT_PAIRS_ENOUGH, declaration};
 use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, RungSeated, RungsSeated};
-use crate::model_forms::{self, Bind, CallKind, OffersAsked, OffersShown};
+use crate::model_forms::{self, Bind, CallKind, OffersAsked};
 use crate::values::Rung;
 use crate::{PACK, fit, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -103,7 +103,7 @@ impl JudgeBody {
                     let asked = OffersAsked { bind: Bind::Role(role.clone()), kind: CallKind::Score };
                     let frame = ActInput { args: encode(&asked), ..ActInput::default() };
                     let seated = match core.call_verb(&model_forms::names::OFFERS, &encode(&frame)) {
-                        InnerCall::Done(bytes) => postcard::from_bytes::<OffersShown>(&bytes).is_ok_and(|s| !s.able.is_empty()),
+                        InnerCall::Done(bytes) => model_forms::able_offers(&bytes).is_some_and(|able| !able.is_empty()),
                         _ => false,
                     };
                     RungSeated { rung, role: Some(role), seated }

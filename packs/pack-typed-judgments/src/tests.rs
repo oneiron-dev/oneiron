@@ -525,6 +525,8 @@ fn the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them() 
     same::<ours::CallAsked, theirs::CallAsked>(&generate, "model.generate's request");
     let offers = ours::OffersAsked { bind: ours::Bind::Role("judge.rung.large".into()), kind: ours::CallKind::Score };
     same::<ours::OffersAsked, theirs::OffersAsked>(&offers, "model.offers' request");
+    let by_purpose = ours::OffersAsked { bind: ours::Bind::Purpose("extraction".into()), kind: ours::CallKind::Generate };
+    same::<ours::OffersAsked, theirs::OffersAsked>(&by_purpose, "model.offers' request by purpose");
     // The answers, as that pack writes them.
     let failure = theirs::Failure { class: theirs::FailureClass::Timeout, retry_after_secs: Some(3), resets_at: vec![7], spent: Some(theirs::SpentKind::Credit), detail: "stage".into() };
     let served = theirs::ServedBy { offer: "o".into(), model: "m".into(), locality: theirs::Locality::OnDevice, passed_over: vec![theirs::PassedOver { offer: "x".into(), why: theirs::Unable::PaidNotCarried }], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: Some("m-echo".into()) };
@@ -537,11 +539,23 @@ fn the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them() 
     let bytes = same::<theirs::CallAnswered, ours::CallAnswered>(&answered, "model.score's and model.generate's answer");
     let ours_answered: ours::CallAnswered = postcard::from_bytes(&bytes).unwrap();
     assert_eq!((ours_answered.served.model_answered.as_deref(), ours_answered.partial.map(|f| f.class)), (Some("m-echo"), Some(ours::FailureClass::Timeout)));
+    // An answer stopped at the token cap, with its usage, served by a third party's offer.
+    let usage = theirs::Usage { input: theirs::InputUsage { total: 9, cache_read: 2, cache_write: 1 }, output: theirs::OutputUsage { total: 5, text: 3, reasoning: 2 } };
+    let at_cap = theirs::CallAnswered {
+        parts: vec![],
+        finish: theirs::Finish::Length,
+        usage: Some(usage),
+        served: theirs::ServedBy { offer: "o".into(), model: "m".into(), locality: theirs::Locality::ThirdParty, passed_over: vec![], cost: None, attempt: Id::of(T, &[b"attempt"]), model_answered: None },
+        partial: None,
+    };
+    let bytes = same::<theirs::CallAnswered, ours::CallAnswered>(&at_cap, "an answer at the token cap");
+    let ours_at_cap: ours::CallAnswered = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!((ours_at_cap.finish, ours_at_cap.served.locality, ours_at_cap.usage.map(|u| u.output.reasoning)), (ours::Finish::Length, ours::Locality::ThirdParty, Some(2)));
     // `model.offers` of a role bound to a paid offer and to one that keeps answers only: both refusals read, and the
     // rung reads "not seated" (no offer able), not a form that does not decode.
     let shown = theirs::OffersShown {
         role: "judge.rung.large".into(),
-        able: vec![],
+        able: vec![theirs::OfferAble { offer: "plan".into(), model: "m".into(), provider: "p".into(), locality: theirs::Locality::OwnServer, paid: theirs::PaidBy::Plan }],
         unable: vec![
             theirs::PassedOver { offer: "paid".into(), why: theirs::Unable::PaidNotCarried },
             theirs::PassedOver { offer: "kept".into(), why: theirs::Unable::AnswerKept },
@@ -551,7 +565,27 @@ fn the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them() 
     let bytes = same::<theirs::OffersShown, ours::OffersShown>(&shown, "model.offers' answer");
     let ours_shown: ours::OffersShown = postcard::from_bytes(&bytes).unwrap();
     assert_eq!(ours_shown.unable.iter().map(|p| p.why.clone()).take(2).collect::<Vec<_>>(), [ours::Unable::PaidNotCarried, ours::Unable::AnswerKept]);
-    assert!(ours_shown.able.is_empty(), "judge.rungs reads this rung as not seated");
+    let able = ours::OfferAble { offer: "plan".into(), model: "m".into(), provider: "p".into(), locality: ours::Locality::OwnServer, paid: ours::PaidBy::Plan };
+    assert_eq!(ours_shown.able, [able.clone()]);
+    assert_eq!(ours::able_offers(&bytes), Some(vec![able]), "judge.rungs reads this rung as seated");
+}
+
+/// model-routing's published names (its commit b28203ca): an offer marked as an outside agent is passed over with the
+/// eleventh reason `Unable::OutsideAgent`. An answer of `model.offers` that holds it beside an able offer seats the
+/// rung on the able one; so does an answer with a reason added after this copy (a twelfth), which `OffersShown` whole
+/// does not read: `judge.rungs` reads the able offers only, never the whole list of offers passed over.
+#[test]
+fn an_offer_passed_over_for_a_reason_this_copy_cannot_read_hides_no_able_offer() {
+    use crate::model_forms::*;
+    let able = OfferAble { offer: "able".into(), model: "m".into(), provider: "p".into(), locality: Locality::OnDevice, paid: PaidBy::Free };
+    let shown = OffersShown { role: "judge.rung.large".into(), able: vec![able.clone()], unable: vec![PassedOver { offer: "agent".into(), why: Unable::OutsideAgent }] };
+    let mut bytes = postcard::to_allocvec(&shown).unwrap();
+    assert_eq!(bytes.last(), Some(&10), "OutsideAgent is the eleventh variant, index 10");
+    assert_eq!(able_offers(&bytes), Some(vec![able.clone()]), "seated on the able offer");
+    *bytes.last_mut().unwrap() = 11;
+    assert!(postcard::from_bytes::<OffersShown>(&bytes).is_err(), "the whole answer does not read");
+    assert_eq!(able_offers(&bytes), Some(vec![able]), "still seated on the able offer");
+    assert_eq!(able_offers(&[0xff]), None, "an answer that does not read seats nothing");
 }
 
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
