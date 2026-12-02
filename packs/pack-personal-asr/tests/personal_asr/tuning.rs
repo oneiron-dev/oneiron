@@ -249,3 +249,96 @@ fn s2_another_member_who_binds_their_role_to_this_packs_offer_is_never_served_by
     let theirs: AdaptersListed = proofs_host::decode(&done(vault.call_as(&member.key, verbs::ADAPTERS_LIST, &(), place()), &verbs::ADAPTERS_LIST).0);
     assert!(theirs.adapters.is_empty(), "the member reads none of the Owner's adapters or numbers");
 }
+
+/// How many requests the other filler was handed for `model`, read from its stored rows; the vault is opened again.
+fn asked_of(vault: &mut Vault, model: &str) -> u64 {
+    let rows = rows_in(vault, &other_offer::ASKED);
+    rows.iter().filter(|(key, _)| key.key == model.as_bytes()).filter_map(|(_, row)| row.read::<u64>()).sum()
+}
+
+/// A teacher offer of the hub for the role `asr_teacher`, filled by the other filler: outside (a provider with a
+/// host), or on this machine (no host; the hub's report reads it).
+fn a_teacher(vault: &mut Vault, here: bool) -> String {
+    use pack_model_routing::forms::{CacheWindows, CallKind, Locality, Model, Offer, PaidBy, Prices, Provider, RowsChanged};
+    use std::collections::BTreeMap;
+    let name = if here { "teacher-here" } else { "teacher-outside" };
+    let provider = Provider {
+        name: name.into(),
+        filler: other_offer::PACK,
+        locality: if here { Locality::OnDevice } else { Locality::ThirdParty },
+        host: (!here).then(|| "teacher.example.com".to_string()),
+        base_path: String::new(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Transcribe, "local".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let model = Model { id: format!("family/{name}"), kinds: vec![CallKind::Transcribe], takes_images: false, takes_audio: true, context_tokens: 0, max_output_tokens: 0, prices: Prices::default(), descriptions: ["a teacher".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
+    let wire = if here { other_offer::TEACHER_HERE } else { other_offer::MODEL };
+    let offer = Offer { name: format!("offer-{name}"), model: model.id.clone(), provider: name.into(), wire_model: wire.into(), kinds: vec![CallKind::Transcribe], paid: PaidBy::Free };
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &provider, place());
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, place());
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer, place());
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place());
+    offer.name
+}
+
+fn bind_teachers(vault: &mut Vault, offers: &[&str]) {
+    let roles = Value::Map(std::collections::BTreeMap::from([("asr_teacher".to_string(), Value::List(offers.iter().map(|o| Value::Text((*o).into())).collect()))]));
+    let answer = vault.set(None, pack_model_routing::keys::ROLES, roles);
+    vault.done_or_confirmed(answer, &super::SET);
+}
+
+/// The Owner says yes to each ask that opens, one at a time, through the core's door: how many he answered.
+fn yes_to_every_ask(vault: &mut Vault) -> usize {
+    let mut answered = 0;
+    while !vault.open_asks().is_empty() && answered < 4 {
+        vault.confirm_the_one_open_ask();
+        answered += 1;
+    }
+    answered
+}
+
+fn labels_by(vault: &mut Vault) -> Vec<pack_personal_asr::rows::LabelBy> {
+    let listed: pack_personal_asr::forms::ClipsListed = vault.owner(verbs::CLIPS_LIST, &(), place());
+    listed.clips.into_iter().filter_map(|c| c.label.map(|(by, _)| by)).collect()
+}
+
+#[test]
+fn s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_unless_the_owner_set_asr_teacher_outside() {
+    use pack_personal_asr::rows::LabelBy;
+    let mut vault = serving();
+    let outside = a_teacher(&mut vault, false);
+    bind_teachers(&mut vault, &[&outside]);
+    let _ = super::kept(super::keep(&mut vault, None, "teach-1"));
+    // Only an outside teacher is bound: no request is made to it, and the clip waits unlabelled.
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    assert_eq!(asked_of(&mut vault, other_offer::MODEL), 0, "no request to the outside teacher");
+    assert!(labels_by(&mut vault).is_empty());
+    let listed: pack_personal_asr::forms::ClipsListed = vault.owner(verbs::CLIPS_LIST, &(), place());
+    assert_eq!(listed.unlabelled, 1, "the clip waits unlabelled, and the list says so");
+    assert!(vault.open_asks().is_empty(), "nobody is asked to send it anywhere");
+    // A teacher on this machine, bound AFTER the outside one: it is the one asked. The pack's own job reaches the
+    // hub's one-way attempt, so the Owner is asked once, and his yes lets it go.
+    let here = a_teacher(&mut vault, true);
+    bind_teachers(&mut vault, &[&outside, &here]);
+    vault.tick_after(3_600_000);
+    assert_eq!(yes_to_every_ask(&mut vault), 2, "the attempt, then its fill: asked twice in one firing (LEAD line ASR-ASKS)");
+    assert_eq!((asked_of(&mut vault, other_offer::TEACHER_HERE), asked_of(&mut vault, other_offer::MODEL)), (1, 0));
+    assert_eq!(labels_by(&mut vault), vec![LabelBy::TeacherOnDevice]);
+    // The Owner's risky key lets the outside teacher label when it is the only one.
+    bind_teachers(&mut vault, &[&outside]);
+    let answer = vault.set(None, keys::TEACHER_OUTSIDE, Value::Bool(true));
+    vault.done_or_confirmed(answer, &super::SET);
+    let _ = super::kept(super::keep(&mut vault, None, "teach-2"));
+    vault.tick_after(3_600_000);
+    yes_to_every_ask(&mut vault);
+    assert_eq!(asked_of(&mut vault, other_offer::MODEL), 1, "asked once, under the Owner's key");
+    let mut by = labels_by(&mut vault);
+    by.sort_by_key(|b| *b as u8);
+    assert_eq!(by, vec![LabelBy::TeacherOnDevice, LabelBy::TeacherOutside]);
+}

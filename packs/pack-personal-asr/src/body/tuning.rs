@@ -8,7 +8,7 @@ use crate::forms::{DecodeAsked, Decoded, JobDone, RunRef, RunSeen, TuneAsked};
 use crate::gpu_forms::{self, Limits, OrderClass, OrderOutcome, OrderRef, OrderSeenHead, OrderState, OutputAsk, OutputsSeen, PlaceArgs, Wait, Wishes};
 use crate::rows::{self, AdapterRow, AdapterState, ClipRow, LabelBy, LabelRow, Numbers, RunEnd, RunRow, Split};
 use crate::scoring::{self, Pair};
-use crate::slot_forms::{Bind, CallAnsweredHead, CallAsked, Locality, Message, Part, Role};
+use crate::slot_forms::{AttemptAnsweredHead, AttemptAsked, Bind, CallAsked, CallKind, Locality, Message, OfferAble, OffersAsked, OffersShownHead, Part, Role, SlotAnswer};
 use crate::{keys, kinds, other, ports, verbs, words};
 use base64::Engine;
 use core_pack_api::base::fingerprint::Id;
@@ -265,13 +265,25 @@ impl AsrBody {
         Ok(Runtime::Answered(RunEnd::Candidate { version }))
     }
 
-    /// The job `asr.label.owed`: a teacher's label for each clip with none, through the hub's `model.transcribe`
-    /// bound to `asr.teacher.role`. A label served off this machine is kept only under `asr.teacher.outside`.
+    /// The job `asr.label.owed`: a teacher's label for each clip with none. The teacher is the first offer of the
+    /// role `asr.teacher.role` that runs on this machine (the hub's `model.offers` says where each runs), asked by a
+    /// direct `model.attempt.free` at that offer and no other: the clip goes to no other route. An offer that does
+    /// not run here is asked only under `asr.teacher.outside`. With none, the clips wait unlabelled and the job says so.
     pub(super) fn label_owed(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let () = self.args(&verbs::LABEL_OWED, cx, input)?;
         let outside = self.flag(cx, &keys::TEACHER_OUTSIDE);
-        let role = self.text(cx, &keys::TEACHER_ROLE);
+        let bind = Bind::Role(self.text(cx, &keys::TEACHER_ROLE));
         let mut done = JobDone::default();
+        let able: Vec<OfferAble> = match inner(core, &other::OFFERS, args_of(&OffersAsked { bind: bind.clone(), kind: CallKind::Transcribe })) {
+            Inner::Done(bytes) => postcard::take_from_bytes::<OffersShownHead>(&bytes).map(|(head, _)| head.able).unwrap_or_default(),
+            Inner::Held(held) => return Ok(Answer::waiting_on(held)),
+            Inner::Not(_) => Vec::new(),
+        };
+        let Some(teacher) = able.iter().find(|o| o.locality == Locality::OnDevice).or_else(|| able.first().filter(|_| outside)) else {
+            done.waiting.push(words::NO_LOCAL_TEACHER.as_str().to_string());
+            return Ok(answer(&done, Batch::new()));
+        };
+        let by = if teacher.locality == Locality::OnDevice { LabelBy::TeacherOnDevice } else { LabelBy::TeacherOutside };
         let mut batch = Batch::new();
         for person in self.people(view, &kinds::CLIP, cx) {
             let (clips, labels) = self.clips_and_labels(view, person, cx);
@@ -280,8 +292,8 @@ impl AsrBody {
                     Ok(bytes) => base64::engine::general_purpose::STANDARD.encode(bytes),
                     Err(_) => continue,
                 };
-                let asked = CallAsked {
-                    bind: Bind::Role(role.clone()),
+                let call = CallAsked {
+                    bind: bind.clone(),
                     messages: vec![Message { role: Role::User, parts: vec![Part::Audio { media_type: clip.media_type.clone(), data: audio }] }],
                     tools: Vec::new(),
                     params: BTreeMap::new(),
@@ -290,32 +302,27 @@ impl AsrBody {
                     nobody_waits: true,
                     voice: None,
                 };
-                // A call that may be held names the hub's fill turn of this place (the hub's page, section 0a) and
-                // the clip whose bytes go into the request.
-                let fill_turn = RowKey::new(other::FILL_TURN, postcard::to_allocvec(&cx.place).expect("plain data"));
-                let call = ActInput { binds: vec![fill_turn, key.clone()], ..args_of(&asked) };
-                let head: CallAnsweredHead = match inner(core, &other::TRANSCRIBE, call) {
-                    Inner::Done(bytes) => match postcard::take_from_bytes(&bytes) {
-                        Ok((head, _)) => head,
-                        Err(_) => continue,
-                    },
+                // The attempt is bound to the offer's own row (a change of the offer during a hold ends it, nothing
+                // sent); the job waits on it when it is held. It does not name the clip in `binds`: the hub's view does
+                // not give a row of this pack's table, and the Gate refuses such a call (`gate.named_row_not_seen`;
+                // need ASR-N4).
+                let asked = AttemptAsked { offer: teacher.offer.clone(), kind: CallKind::Transcribe, call, ends_when_held: false };
+                let attempt = args_of(&asked);
+                let served = match inner(core, &other::ATTEMPT_FREE, attempt) {
+                    Inner::Done(bytes) => postcard::take_from_bytes::<AttemptAnsweredHead>(&bytes).map(|(head, _)| head).ok(),
                     Inner::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
-                    Inner::Not(_) => {
-                        done.waiting.push(words::NO_LOCAL_TEACHER.as_str().to_string());
-                        break;
+                    Inner::Not(refusal) => {
+                        done.waiting.push(refusal.word.as_str().to_string());
+                        None
                     }
                 };
-                let by = match head.locality {
-                    Locality::OnDevice => LabelBy::TeacherOnDevice,
-                    _ if outside => LabelBy::TeacherOutside,
-                    _ => {
-                        done.waiting.push(words::NO_LOCAL_TEACHER.as_str().to_string());
-                        continue;
-                    }
-                };
-                let text = head.parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
-                let row = LabelRow { clip: clip.clip, text, by, at: cx.at };
-                batch = batch.put(draft(rows::label_key(person, clip.clip), kinds::LABEL, cx, &row));
+                let Some(AttemptAnsweredHead { answer: SlotAnswer::Served { parts, .. }, locality, .. }) = served else { continue };
+                // Served elsewhere than the offer said: no label is kept from it.
+                if locality != teacher.locality {
+                    continue;
+                }
+                let text = parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
+                batch = batch.put(draft(rows::label_key(person, clip.clip), kinds::LABEL, cx, &LabelRow { clip: clip.clip, text, by, at: cx.at }));
                 done.written += 1;
             }
         }

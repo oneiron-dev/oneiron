@@ -249,6 +249,54 @@ pub enum Locality {
     ThirdParty,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaidBy {
+    Use,
+    Plan,
+    Free,
+}
+
+/// The input of `model.offers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersAsked {
+    pub bind: Bind,
+    pub kind: CallKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferAble {
+    pub offer: String,
+    pub model: String,
+    pub provider: String,
+    pub locality: Locality,
+    pub paid: PaidBy,
+}
+
+/// The head of the hub's `OffersShown`: the role and the offers able to serve it, in the order a walk tries them.
+/// Read with `postcard::take_from_bytes`; the offers passed over after them are not read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersShownHead {
+    pub role: String,
+    pub able: Vec<OfferAble>,
+}
+
+/// The input of `model.attempt.free`: one attempt at the offer it names, and no other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptAsked {
+    pub offer: String,
+    pub kind: CallKind,
+    pub call: CallAsked,
+    pub ends_when_held: bool,
+}
+
+/// The head of the answer of `model.attempt.free`: the filler's answer, then the model and where it was served.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptAnsweredHead {
+    pub answer: SlotAnswer,
+    pub model: String,
+    pub locality: Locality,
+}
+
 /// The head of the hub's `CallAnswered`: the parts, the finish, the usage, then the first three fields of
 /// `ServedBy`. Read with `postcard::take_from_bytes`, the rest (the offers passed over) is not read: the teacher
 /// needs the text and where it was served.

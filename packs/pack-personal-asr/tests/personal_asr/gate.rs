@@ -154,16 +154,4 @@ fn the_way_back_with_no_adapter_in_force_says_there_is_no_earlier_version() {
     let _ = InForce { version: 0, before: None };
 }
 
-#[test]
-fn s9_with_no_local_teacher_the_clips_wait_unlabelled_and_the_pack_says_so() {
-    let mut vault = installed();
-    set_own(&mut vault, None, pack_personal_asr::keys::RETAIN_AUDIO, Value::Bool(true));
-    let _ = kept(keep(&mut vault, None, "unlabelled"));
-    // The label job fires at its cadence: no offer is bound to the teacher's role, so no label is made.
-    vault.tick_after(3_600_000);
-    vault.ticks(2);
-    let mine = listed(vault.owner_answer(verbs::CLIPS_LIST, &(), place()));
-    assert_eq!((mine.unlabelled, mine.clips.len()), (1, 1), "the clip waits unlabelled and the list says so");
-    assert!(rows_in(&mut vault, &kinds::LABEL).is_empty(), "no label row");
-}
 

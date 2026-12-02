@@ -94,6 +94,9 @@ pub mod other {
     pub const SLOT_SERVE: Name = Name::new("model.slot.serve");
     pub const SLOT_DESCRIBE: Name = Name::new("model.slot.describe");
     pub const TRANSCRIBE: Name = Name::new("model.transcribe");
+    /// The offers able to serve a role, each with where it runs; and one attempt at one named offer.
+    pub const OFFERS: Name = Name::new("model.offers");
+    pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
     /// The hub's fill turn of a place: named in `ActInput::binds` by a call that may be held (its section 0a).
     pub const FILL_TURN: Name = Name::new("model.fill");
     // NAMES[gpu-jobs]: one order a run, its read and its outputs.
