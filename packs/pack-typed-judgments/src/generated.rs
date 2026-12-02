@@ -103,6 +103,10 @@ fn weights_of(entry: Option<&Value>, labels: &[&str]) -> Option<(Vec<f64>, f64)>
 /// How the reply of `model.generate` reads for `question` at `rung`.
 pub fn read_generated(question: &DecisionQuestion, rung: Rung, answered: &CallAnswered) -> Read {
     let pin = ProviderPin { rung, model: answered.served.model.clone(), version: answered.served.offer.clone() };
+    // A reply answered in part is a failed call (as `rung_read::read_scores`).
+    if answered.partial.is_some() {
+        return Read::Errored { pin: Some(pin) };
+    }
     if answered.finish == Finish::Length {
         return Read::TokenCap { pin };
     }
