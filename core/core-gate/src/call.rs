@@ -52,6 +52,8 @@ mod bound_fill_tests;
 #[cfg(test)]
 mod secret_scan_tests;
 #[cfg(test)]
+mod act_seed_tests;
+#[cfg(test)]
 mod read_rows_tests;
 #[cfg(test)]
 pub(crate) mod bytes_tests;
@@ -401,10 +403,11 @@ impl Flight {
     }
 
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes. The one its waiting row kept when
-    /// it runs again; for an act a body called, one made from the calling act's seed and this call; else a fresh
+    /// it runs again, or the one a refusal of an earlier run under the same call id kept (c-gate-16b's MED 13); for
+    /// an act a body called, one made from the calling act's seed and this call; else a fresh
     /// draw of the host's source. The caller of the act names none of them.
     fn random_seed(&self, gate: &Gate) -> [u8; 32] {
-        if let Some(kept) = self.waited.as_ref().and_then(|w| w.random) {
+        if let Some(kept) = self.waited.as_ref().and_then(|w| w.random).or_else(|| kept_seed(&gate.store.snapshot(), &self.call)) {
             return kept;
         }
         match self.from_outer.random {
@@ -488,6 +491,9 @@ pub(crate) struct FromOuter {
     pub(crate) random: Option<[u8; 32]>,
     /// The run the act whose body called this one belongs to (need CRIT-RUN-ACTOR; [`Flight::run_of_act`]).
     pub(crate) run: Option<core_pack_api::ActRun>,
+    /// The seed of this act's own random bytes, once its body is run ([`Flight::random_seed`]): a refusal after the
+    /// body keeps it with the call id ([`seed_kept`]).
+    pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -1487,6 +1493,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
+            f.from_outer.drawn.set(Some(random));
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run);
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
@@ -1728,6 +1735,10 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
     let handed = judged.verb.answer_not_kept.then(|| waiting::Handed::of(output.clone(), &f.origin, &read.snapshot, &out.served, &out.read_inside, &out.sources, out.read_bytes));
     let mut batch = body.and(grants_used).and(erased).and(armed).and(out.bound).and(spent).and(pins(&read, &allowed)).and(served).and(f.ends_the_wait(&read.snapshot, None, handed.clone())).and(measurement::row(f, place, &notes, allowed_pattern.as_ref(), &out.served, &out.read_inside, keeps));
+    // c-gate-16b's MED 13: the seed an earlier refusal kept for this call is spent with the act that lands.
+    if kept_seed(&read.snapshot, &f.call).is_some() {
+        batch = batch.delete(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0));
+    }
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -1835,13 +1846,29 @@ fn stale(gate: &mut Gate, f: &Flight, plan: &CommitPlan, refusal: Refusal, times
     let refusal = Refusal::new(crate::words::STALE, format!("the vault changed under the act; call it again ({})", refusal.why));
     let receipt = match commit::receipt_only(plan, crate::words::STALE) {
         Ok(mut only) => {
-            only.batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&crate::words::STALE), None));
+            only.batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&crate::words::STALE), None)).and(seed_kept(f, plan.header.place));
             only.clear = f.cleared_by_a_refusal();
             land_refusal(gate, f, only, times)
         }
         Err(_) => None,
     };
     CallAnswer::Refused { refusal, receipt }
+}
+
+/// c-gate-16b's MED 13: the row that keeps the seed of an act whose body ran, for a refusal's commit, keyed by the
+/// call: run again under the same call id, the act draws the same bytes, so what its first run made from them (an
+/// inner act that landed, a link's token) is made the same. Nothing when the body did not run. The row is the
+/// Gate's own: no view of a body or a reader gives it.
+fn seed_kept(f: &Flight, place: Place) -> Batch {
+    match f.from_outer.drawn.get() {
+        Some(seed) => Batch::new().put(core_rows::store::Draft::of(RowKey::by_id(crate::kinds::TABLE_ACT_SEED, f.call.0), crate::kinds::KIND_ACT_SEED, place, &seed)),
+        None => Batch::new(),
+    }
+}
+
+/// The seed a refusal kept for this call ([`seed_kept`]).
+fn kept_seed(view: &dyn View, call: &CallId) -> Option<[u8; 32]> {
+    view.get(&RowKey::by_id(crate::kinds::TABLE_ACT_SEED, call.0))?.read()
 }
 
 /// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
@@ -1869,7 +1896,7 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     let place = judged.map_or(f.place, |j| j.input.place);
     let under = judged.map(Judged::under).unwrap_or_default();
     let allowed_pattern = if f.notes.is_empty() { None } else { pattern_scan_allows(&gate.read_state(times)) };
-    let batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None)).and(measurement::row(f, place, &f.notes, allowed_pattern.as_ref(), &[], &[], false));
+    let batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None)).and(measurement::row(f, place, &f.notes, allowed_pattern.as_ref(), &[], &[], false)).and(seed_kept(f, place));
     let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, stage, batch, times);
     let plan = CommitPlan {
         header: f.header(place, under),
