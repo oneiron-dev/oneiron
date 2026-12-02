@@ -62,3 +62,31 @@ fn a_reader_of_the_callers_place_not_shown_the_event_reads_no_recorded_outcome()
         assert!(row.is_none(), "no outcome by its key");
     }
 }
+
+/// The twin of the record's place (the last run's line M7-1, `meetings.watch` at body/jobs.rs 35): the watch row is
+/// written at the EVENT's place, the place the hearing writes the same key at, never at the caller's. The Owner's
+/// watch called at a started project inside the event's place is refused by the Gate (`gate.outside_the_place`)
+/// before anything is written; called at the event's place it stands there, the hearing finds that one row, and a
+/// reader of the project who is not shown the event reads no watch.
+#[test]
+fn a_watch_is_written_at_the_events_place_and_a_reader_of_the_callers_place_reads_none() {
+    let mut vault = vault();
+    let inner = vault.start_project("inner", home().world);
+    let event = put_event(&mut vault, "uid-watch-place", 2 * HOUR, &["attendee-a@example.org"]);
+    let watch = EventRef { event };
+    assert_eq!(refused(vault.owner_answer(verbs::WATCH, &watch, inner)).word.as_str(), "gate.outside_the_place", "not written where he called");
+    assert!(rows_of_kind(&mut vault, &kinds::WATCH).is_empty(), "nothing written");
+    let _: pack_meetings::forms::Watched = vault.owner(verbs::WATCH, &watch, home());
+    vault.ticks(2);
+    let watches = rows_of_kind(&mut vault, &kinds::WATCH);
+    assert_eq!(watches.len(), 1, "the hearing finds the one watch row: {watches:?}");
+    assert!(watches.iter().all(|(_, row)| row.place == home()), "at the event's place");
+    let reader = vault.let_in("reader", None);
+    vault.give(Holder::person(reader.person), None, &[powers::READ], core_grant::Reach::At(inner));
+    let shown: Option<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_ROW, &RowKey::by_id(TABLE_ENTITY, event), inner);
+    assert!(shown.is_none(), "the reader is not shown the event");
+    let by_kind: Vec<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_BY_KIND, &KindSelection { kind: kinds::WATCH, limit: 0 }, inner);
+    assert!(by_kind.is_empty(), "no watch by its kind");
+    let row: Option<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_ROW, &watches[0].0, inner);
+    assert!(row.is_none(), "no watch by its key");
+}
