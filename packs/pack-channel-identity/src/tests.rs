@@ -32,34 +32,72 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 /// The bytes of the port's answers, as the mailbox provider's names page spells them: `Unknown` is variant 2, then
-/// the reference's length and bytes; `Proved::Held` is variant 0, then the login (0: none), then the reference.
+/// the reference's length and bytes; `Proved::Held` is variant 0, then the login (0: none), then the reference. An
+/// answer is read in this exact form: one cut short (a "held" with no reference) reads as nothing.
 #[test]
-fn the_ports_answers_carry_the_providers_reference_last_and_an_answer_written_before_it_reads_with_none() {
-    use crate::body::read_answer_with_reference;
+fn the_ports_answers_carry_the_providers_reference_last_and_an_answer_cut_short_before_it_does_not_read() {
     use crate::forms::{Proved, Provisioned};
     let reference = b"mail.example.net/a1".to_vec();
     let framed = |variant: &[u8]| [variant, &[19], reference.as_slice()].concat();
     assert_eq!(postcard::to_allocvec(&Provisioned::Unknown { reference: reference.clone() }).unwrap(), framed(&[2]));
     assert_eq!(postcard::to_allocvec(&Provisioned::Held { login: None, reference: reference.clone() }).unwrap(), framed(&[0, 0]));
     assert_eq!(postcard::to_allocvec(&Proved::Held { login: None, reference: reference.clone() }).unwrap(), framed(&[0, 0]));
-    assert_eq!(read_answer_with_reference::<Proved>(&framed(&[0, 0])), Ok(Proved::Held { login: None, reference: reference.clone() }));
-    // An empty reference is one zero byte, always written; an answer of a filler built before the field has none.
-    assert_eq!(postcard::to_allocvec(&Provisioned::Unknown { reference: Vec::new() }).unwrap(), [2, 0]);
-    assert_eq!(read_answer_with_reference::<Provisioned>(&[2]), Ok(Provisioned::Unknown { reference: Vec::new() }));
-    assert_eq!(read_answer_with_reference::<Provisioned>(&[0, 0]), Ok(Provisioned::Held { login: None, reference: Vec::new() }));
-    assert_eq!(read_answer_with_reference::<Proved>(&[0, 0]), Ok(Proved::Held { login: None, reference: Vec::new() }));
-    assert_eq!((read_answer_with_reference::<Provisioned>(&[1]), read_answer_with_reference::<Proved>(&[2])), (Ok(Provisioned::Leaving), Ok(Proved::CannotTell)));
-    assert_eq!(read_answer_with_reference::<Provisioned>(&[9]).map_err(|refusal| refusal.word), Err(words::UNREADABLE));
+    assert_eq!(postcard::from_bytes::<Proved>(&framed(&[0, 0])), Ok(Proved::Held { login: None, reference: reference.clone() }));
+    assert_eq!(postcard::to_allocvec(&Provisioned::Unknown { reference: Vec::new() }).unwrap(), [2, 0], "an empty reference is one zero byte, always written");
+    assert!(postcard::from_bytes::<Proved>(&[0, 0]).is_err() && postcard::from_bytes::<Provisioned>(&[0, 0]).is_err(), "a held with no reference is cut short");
+    assert!(postcard::from_bytes::<Proved>(&[0, 0, 1]).is_err(), "a reference of one byte whose byte is missing is cut short");
+    assert!(postcard::from_bytes::<Provisioned>(&[2]).is_err() && postcard::from_bytes::<Provisioned>(&[9]).is_err());
 }
 
-/// A provider is asked about a row only when the row holds the address its own key is made from, in any spelling
-/// of the same address (the old adapter's "address does not match the identity's own").
+/// A provider is asked about a row only when the row holds the address its own key is made from: an account's id
+/// is made from its text in any spelling, the id of an address of the vault's own from its holder and the key it
+/// was born under, never from its text. Another holder's giving of the same text is another id.
 #[test]
 fn a_row_is_its_own_only_when_it_holds_the_address_its_key_is_made_from() {
+    use crate::address_life::{AddressLife, AddressShape};
     use crate::body::is_its_own_rows;
-    let identity = address_id("email", "scout@example.net");
-    assert!(is_its_own_rows(identity, "email", "scout@example.net") && is_its_own_rows(identity, "email", " scout@EXAMPLE.net "));
-    assert!(!is_its_own_rows(identity, "email", "scout@example.org") && !is_its_own_rows(identity, "sms", "scout@example.net"));
+    use crate::forms::AddressRow;
+    use crate::selection::Face;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    let id = |of: &str| Id::of(Purpose::new("tests.identity"), &[of.as_bytes()]);
+    let (scout, courier, key) = (id("scout"), id("courier"), id("a request"));
+    let row = |shape, address: &str, speaks_for, born_under| AddressRow { platform: Name::new("email"), address: address.into(), face: Face::AgentNamedAddress, speaks_for, facet: None, login: None, provider: None, life: AddressLife::requested(shape, 0), asked_under: None, start_mode: None, reference: Vec::new(), provider_released: false, asked: false, reads: 0, no_make: false, assignment: None, born_under };
+    let account = address_id("email", " scout@EXAMPLE.net ");
+    assert!(is_its_own_rows(account, &row(AddressShape::Delegated, "scout@example.net", scout, None)));
+    assert!(!is_its_own_rows(account, &row(AddressShape::Delegated, "scout@example.org", scout, None)));
+    let own = own_address_id(scout, key);
+    assert!(is_its_own_rows(own, &row(AddressShape::OwnAddress, "anything@example.net", scout, Some(key))), "the text is no part of the id");
+    assert!(!is_its_own_rows(own, &row(AddressShape::OwnAddress, "anything@example.net", courier, Some(key))), "another holder under the same key is another id");
+    assert!(!is_its_own_rows(account, &row(AddressShape::OwnAddress, "scout@example.net", scout, None)), "an address of the vault's own is never keyed by its text");
+    assert_ne!(own_address_id(scout, key), own_address_id(courier, key));
+    assert_ne!(make_key(own, key), make_key(own_address_id(courier, key), key), "two addresses never share a make's key");
+    assert_eq!(derived_local_part(own).len(), 5 + 32, "`mail-` and 32 hex digits");
+}
+
+/// The declaration says what is true: a pin names no way back (no verb takes a passport away), a release is
+/// one-way with its losses named, the job's verb and the two tellings are reached by no call by hand, and no role
+/// is given the read at large or a signal's write but the admin's read.
+#[test]
+fn the_declaration_names_no_undo_that_undoes_nothing_and_no_role_notes_a_signal() {
+    use core_pack_api::decls::grant::roles;
+    use core_pack_api::decls::setting::Loss;
+    use core_pack_api::{Access, Callers, Undo};
+    let decl = declaration();
+    let verb = |name: &Name| decl.verbs.iter().find(|verb| &verb.name == name).expect("a declared verb");
+    let undo = |name: &Name| match &verb(name).access {
+        Access::Write { undo, .. } => undo.clone(),
+        Access::Read => panic!("{name} is a write"),
+    };
+    assert_eq!((undo(&verbs::PIN), undo(&verbs::RELEASE)), (Undo::Unstated, Undo::OneWay));
+    assert_eq!(verb(&verbs::RELEASE).losses, [Loss::DataWithNoCopy, Loss::SecretLeaving]);
+    for only_the_core in [verbs::SIGNAL, verbs::MAKE_TOLD] {
+        assert_eq!(verb(&only_the_core).callers, Callers::CoreOnly, "{only_the_core}");
+    }
+    for preset in &decl.words.role_presets {
+        assert!(!preset.powers.contains(&verbs::SIGNAL) && !preset.powers.contains(&verbs::SETTLE), "{}", preset.role);
+        assert_eq!(preset.powers.contains(&verbs::READ), preset.role == roles::ADMIN, "{}: the read at large is the admin's", preset.role);
+        assert!(preset.powers.contains(&verbs::READ_OWN), "{}", preset.role);
+    }
 }
 
 mod properties {

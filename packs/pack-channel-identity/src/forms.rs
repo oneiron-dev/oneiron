@@ -23,6 +23,7 @@ pub mod names {
     pub const PINNED: Name = Name::new("identity.form.pinned");
     pub const BIND_ARGS: Name = Name::new("identity.form.bind_args");
     pub const REQUEST_ARGS: Name = Name::new("identity.form.request_args");
+    pub const RESERVE_ARGS: Name = Name::new("identity.form.reserve_args");
     pub const ADDRESS_REF: Name = Name::new("identity.form.address_ref");
     pub const CHANGED: Name = Name::new("identity.form.changed");
     pub const SIGNAL_ARGS: Name = Name::new("identity.form.signal_args");
@@ -97,9 +98,22 @@ pub enum StateSeen {
     Released,
     HeldBack,
     Ended,
+    /// A make was asked and the provider cannot tell yet what became of it: its `prove` is read again.
+    Unresolved,
+    /// The make made nothing: the row holds nothing and is never opened again.
+    NotMade,
 }
 
 impl StateSeen {
+    /// The state a reader is told for a row: its life, and what its make came to.
+    pub fn of_row(row: &AddressRow) -> StateSeen {
+        match row.life.state {
+            AddressState::Requested if row.no_make => StateSeen::NotMade,
+            AddressState::Requested if row.asked && row.reads > 0 => StateSeen::Unresolved,
+            state => StateSeen::of(state),
+        }
+    }
+
     pub fn of(state: AddressState) -> StateSeen {
         match state {
             AddressState::Requested => StateSeen::Requested,
@@ -186,6 +200,9 @@ pub struct BindArgs {
 }
 
 /// `identity.request`: an address of the vault's own, asked of the pack that fills the port for its kind.
+/// `address`: the whole address (`name@example.net`) for a provider that makes the name it is asked for; the
+/// DOMAIN ALONE (`example.net`, no `@`) for a provider that derives the local part from the address's id: the
+/// row's address is then [`crate::derived_local_part`] of the id, `@`, the domain.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestArgs {
     pub provider: Name,
@@ -198,7 +215,15 @@ pub struct RequestArgs {
     pub facet: Option<Id>,
 }
 
-/// The input of `identity.unbind`, `identity.release` and `identity.rotate`.
+/// `identity.reserve`: the request, and the key its address's id and its make's key are made from (the id of the
+/// act of `identity.request`; a caller by hand names one of their own).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReserveArgs {
+    pub request: RequestArgs,
+    pub key: Id,
+}
+
+/// The input of `identity.unbind`, `identity.release` and `identity.make`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressRef {
     pub identity: Id,
@@ -228,8 +253,10 @@ pub struct SignalNoted {
 
 // ---- The port `identity.provider`: data both sides decode. ----
 
-/// `describe` answers: the platform, the shapes of address the provider gives, whether it can rotate one, and
-/// its price for one period in the smallest unit of `currency` (none: no price).
+/// `describe` answers: the platform, the shapes of address the provider gives, and its price for one period in
+/// the smallest unit of `currency` (none: no price). `rotates` is read by nobody (no operation of the port puts a
+/// new account behind an address: a new address is requested and the old one released); it keeps its place in
+/// the form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Described {
     pub platform: Name,
@@ -239,8 +266,8 @@ pub struct Described {
     pub currency: Option<String>,
 }
 
-/// `provision`: make this address. `key` is the act id of `identity.request` (or of a rotate): provision under
-/// it once; `prove` finds by it.
+/// `provision`: make this address. `key` is the make's own key ([`crate::make_key`]): provision under it once;
+/// `prove` finds by it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvisionRequest {
     pub key: Id,
@@ -367,6 +394,26 @@ pub struct AddressRow {
     /// held back here all the same, and this stays false: the account still stands at the provider.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provider_released: bool,
+    /// True once the provider's `provision` was asked under `asked_under`: from then on only `prove` is asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// How often `prove` answered that it cannot tell, for the make that is open.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reads: u32,
+    /// True for good once the make made nothing: the row holds nothing and no step opens it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_make: bool,
+    /// The id of this giving of the address to its holder: a passport pins it, and it never changes while the
+    /// holder keeps the address. For an address of the vault's own it is the row's own id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Id>,
+    /// The key the id of an address of the vault's own is made from, with the one it speaks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born_under: Option<Id>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The body of an `identity.passport` row.
@@ -377,6 +424,10 @@ pub struct PassportRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facet: Option<Id>,
     pub pinned_at: Moment,
+    /// The giving of the address that was pinned ([`AddressRow::assignment`]): a passport whose address was
+    /// given to another since chooses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Id>,
 }
 
 /// The body of an `identity.signal` row.

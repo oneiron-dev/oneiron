@@ -20,23 +20,47 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const PURPOSE_ADDRESS: Purpose = Purpose::new("identity.address_id");
+const PURPOSE_OWN_ADDRESS: Purpose = Purpose::new("identity.own_address_id");
+const PURPOSE_MAKE: Purpose = Purpose::new("identity.make_key");
 const PURPOSE_PASSPORT: Purpose = Purpose::new("identity.passport_key");
 const PURPOSE_SIGNAL: Purpose = Purpose::new("identity.signal_key");
 
-/// The id of an address: the fingerprint of its platform and address in their normal form. Another pack makes
-/// the same id from the same two texts.
+/// The id of an account a person binds: the fingerprint of its platform and address in their normal form.
+/// Another pack makes the same id from the same two texts.
 pub fn address_id(platform: &str, address: &str) -> Id {
     let key = AddressKey::of(platform, address);
     Id::of(PURPOSE_ADDRESS, &[key.platform().as_bytes(), key.address().as_bytes()])
 }
 
-/// Whether `identity` is the id of this platform and address: a row is asked about at its provider only when it
-/// holds the address its own key is made from.
-pub(crate) fn is_its_own_rows(identity: Id, platform: &str, address: &str) -> bool {
-    address_id(platform, address) == identity
+/// The id of an address of the vault's own: the fingerprint of who it speaks for and of the key it was asked
+/// under, never of its text. It is the id of that giving of the address: another holder's is another id.
+pub fn own_address_id(speaks_for: Id, key: Id) -> Id {
+    Id::of(PURPOSE_OWN_ADDRESS, &[speaks_for.as_bytes(), key.as_bytes()])
 }
 
-/// The key of an address's row: its id. One row per platform and address, so an address has one holder.
+/// The key one make of an address is asked under at its provider: of the address's id and the asking act's key,
+/// so no two addresses share one and a make after a release is another make.
+pub fn make_key(identity: Id, key: Id) -> Id {
+    Id::of(PURPOSE_MAKE, &[identity.as_bytes(), key.as_bytes()])
+}
+
+/// The local part a provider derives for an address it is asked to make without a name: `mail-` and the first
+/// 16 bytes of the address's id in hex (the rule the mailbox provider's page publishes; 32 hex digits stay
+/// inside the 64 bytes of a local part).
+pub fn derived_local_part(identity: Id) -> String {
+    format!("mail-{}", core_pack_api::base::hex::encode(&identity.as_bytes()[..16]))
+}
+
+/// Whether the row holds the address its own key is made from: an account's id from its text, an address of the
+/// vault's own from its holder and the key it was born under. A provider is asked about no other row.
+pub(crate) fn is_its_own_rows(identity: Id, row: &AddressRow) -> bool {
+    match row.born_under {
+        Some(key) if row.life.shape.is_vault_held() => own_address_id(row.speaks_for, key) == identity,
+        _ => !row.life.shape.is_vault_held() && address_id(row.platform.as_str(), &row.address) == identity,
+    }
+}
+
+/// The key of an address's row: its id.
 pub fn address_key(identity: Id) -> RowKey {
     RowKey::by_id(kinds::ADDRESS, identity)
 }
@@ -67,13 +91,6 @@ fn unreadable(what: &str) -> Refusal {
 
 fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| unreadable(what))
-}
-
-/// An answer of `provision` or of `prove`. The provider's reference is the LAST field of the variants that carry
-/// one, and a filler built before it wrote none: one zero byte more reads such an answer with an empty reference,
-/// and lies past the end of every other variant. No other answer of the port is read so.
-pub(crate) fn read_answer_with_reference<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
-    decode(&[bytes, &[0]].concat(), "the provider's answer")
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
@@ -141,13 +158,15 @@ impl Run<'_> {
         self.address(identity).ok_or_else(|| refuse(words::NO_SUCH_ADDRESS, "no address stands under that id here"))
     }
 
+    /// Every address row the view gives, wherever it stands.
+    fn every_address(&self) -> Vec<(Id, Row, AddressRow)> {
+        let rows = self.view.scan(&kinds::ADDRESS, &[]);
+        rows.into_iter().filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read_in_form::<AddressRow>().ok()?, row))).map(|(id, body, row)| (id, row, body)).collect()
+    }
+
     /// Every address inside the call's place.
     fn addresses(&self) -> Vec<(Id, AddressRow)> {
-        let rows = self.view.scan(&kinds::ADDRESS, &[]);
-        rows.into_iter()
-            .filter(|(_, row)| row.place.is_inside(&self.cx.place))
-            .filter_map(|(key, row)| Some((Id::from_stored(&key)?, row.read_in_form::<AddressRow>().ok()?)))
-            .collect()
+        self.every_address().into_iter().filter(|(_, row, _)| row.place.is_inside(&self.cx.place)).map(|(id, _, body)| (id, body)).collect()
     }
 
     /// The passport of a thread, when this reader is shown it (the view gives it to who reads the thread).
@@ -212,26 +231,30 @@ impl CompiledBody for IdentityBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let run = Run { decl: &self.0, cx, view, core };
-        // The job's verb: a firing carries the core's frame of the row it is about; a call by hand its own args.
-        if name == &verbs::SETTLE && cx.is_own_act_of(&crate::PACK) {
+        // The job's verb: run only as the pack's own act, with the core's frame of the row its firing is about.
+        // A call by hand, whoever holds the power, is told that there is no such entry.
+        if name == &verbs::SETTLE {
+            if !cx.is_own_act_of(&crate::PACK) {
+                return Err(refuse(words::NO_SUCH_ENTRY, format!("{name} is the pack's own job: no call by hand reaches it")));
+            }
             return run.settle(core_pack_api::armed_about(input)?);
         }
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}")))?;
         let args = read_input(verb, &cx.place, input)?.args;
         match name {
             n if n == &verbs::SELECT => run.select(decode(&args, "the selection")?),
-            n if n == &verbs::READ => run.read(decode(&args, "the read")?),
+            n if n == &verbs::READ => run.read(decode(&args, "the read")?, false),
+            n if n == &verbs::READ_OWN => run.read(decode(&args, "the read")?, true),
             n if n == &verbs::PIN => run.pin(decode(&args, "the pin")?, false),
             n if n == &verbs::REPIN => run.pin(decode(&args, "the pin")?, true),
             n if n == &verbs::BIND => run.bind(decode(&args, "the binding")?),
             n if n == &verbs::UNBIND => run.unbind(decode(&args, "the address")?),
             n if n == &verbs::REQUEST => run.request(decode(&args, "the request")?),
+            n if n == &verbs::RESERVE => run.reserve(decode(&args, "the reservation")?),
+            n if n == &verbs::MAKE => run.make(decode(&args, "the address")?),
             n if n == &verbs::RELEASE => run.release(decode(&args, "the address")?),
-            n if n == &verbs::ROTATE => run.rotate(decode(&args, "the address")?),
             n if n == &verbs::SIGNAL => run.note_signal(decode(&args, "the signal")?),
             n if n == &verbs::MAKE_TOLD => run.make_told(decode(&args, "the provider's telling")?),
-            // By hand, the job's verb settles the address the caller names, inside the call's place.
-            n if n == &verbs::SETTLE => run.settle(address_key(decode::<crate::forms::AddressRef>(&args, "the address")?.identity)),
             _ => Err(refuse(words::NO_SUCH_ENTRY, format!("the identity pack has no entry {name}"))),
         }
     }

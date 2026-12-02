@@ -1,6 +1,7 @@
 //! Which address speaks on a thread, the thread's passport, and the reads.
 
 use super::{Run, address_id, done, normal, passport_key, refuse, secs};
+use crate::address_life::Inbound;
 use crate::assignment::{KeyHolder, route_inbound};
 use crate::forms::{AddressRow, AddressSeen, PassportRow, PassportSeen, PinArgs, PinState, Pinned, ReadAnswer, ReadArgs, SelectArgs, Selected, SignalSeen, StateSeen};
 use crate::rule_rows::rules_from_value;
@@ -42,7 +43,7 @@ impl Run<'_> {
             speaks_for: row.speaks_for,
             facet: row.facet,
             provider: row.provider.clone(),
-            state: StateSeen::of(row.life.state),
+            state: StateSeen::of_row(row),
             held_back_until,
             standing: self.standing(identity, None),
             start_mode: row.start_mode.clone(),
@@ -57,7 +58,14 @@ impl Run<'_> {
         let rows: Vec<(Id, AddressRow)> = self.addresses().into_iter().filter(|(_, row)| row.platform == args.platform && row.speaks_for == self.cx.for_whom.id).collect();
         let candidates: Vec<Candidate<Id>> = rows.iter().map(|(id, row)| Candidate { address: *id, face: row.face, active: Self::may_speak(row) }).collect();
         let passport = self.passport(&args.thread).map(|(_, passport)| passport);
-        let pin = passport.as_ref().map(|passport| ThreadPin { thread: passport_key(&args.thread).key.iter().map(|byte| format!("{byte:02x}")).collect(), address: passport.identity, facet: passport.facet });
+        // A passport pins one giving of an address. When the address was given to another since (an account
+        // unbound and bound by someone else), the passport chooses nothing and nobody speaks under it.
+        if let Some(passport) = &passport
+            && rows.iter().any(|(id, row)| *id == passport.identity && row.assignment != passport.assignment)
+        {
+            return Err(refuse(words::NONE_FITS, "the thread's passport names an address that was given to another since: nobody speaks under it"));
+        }
+        let pin = passport.as_ref().map(|passport| ThreadPin { thread: core_pack_api::base::hex::encode(&passport_key(&args.thread).key), address: passport.identity, facet: passport.facet });
         let chosen = match (&pin, args.relationship) {
             (Some(pin), _) => select_address::<Id>(&[], crate::selection::Relationship::WorkDeal, &[], &candidates, Some(pin)).map_err(selection_refusal)?,
             (None, Some(relationship)) => {
@@ -68,15 +76,8 @@ impl Run<'_> {
                 let rules = compile_rules(&set).map_err(selection_refusal)?;
                 select_address(&rules, relationship, &[], &candidates, None).map_err(selection_refusal)?
             }
-            // No relationship named: the one live address speaks. Two are a refusal, never a pick.
-            (None, None) => {
-                let mut live = candidates.iter().filter(|candidate| candidate.active);
-                match (live.next(), live.next()) {
-                    (Some(one), None) => crate::selection::Selected { address: one.address, facet: None, face: one.face, rule: None },
-                    (None, _) => return Err(refuse(words::NONE_FITS, "no live address of this platform speaks for this person here")),
-                    _ => return Err(refuse(words::NONE_FITS, "two live addresses could speak and the call names no relationship: none is picked")),
-                }
-            }
+            // No passport and no relationship named: the rule rows cannot be read, and no face is picked past them.
+            (None, None) => return Err(refuse(words::NONE_FITS, "the thread has no passport and the call names no relationship: no rule row can choose a face")),
         };
         let row = rows.iter().find(|(id, _)| *id == chosen.address).map(|(_, row)| row).ok_or_else(|| refuse(words::NONE_FITS, "the chosen address is not there"))?;
         let facet = if pin.is_some() { chosen.facet } else { row.facet };
@@ -99,34 +100,39 @@ impl Run<'_> {
         let key = passport_key(&args.thread);
         let standing = self.passport(&args.thread);
         let (expected, state) = match &standing {
-            Some((_, passport)) if passport.identity == args.identity => return done(&Pinned { identity: args.identity, state: PinState::Kept }, Answer::default()),
+            Some((_, passport)) if passport.identity == args.identity && passport.assignment == address.assignment => return done(&Pinned { identity: args.identity, state: PinState::Kept }, Answer::default()),
             Some((_, passport)) if !replace => return Err(refuse(words::THREAD_PINNED, format!("the thread's passport names another address ({}); only the owner's change replaces it", passport.identity.short()))),
             Some((row, _)) => (Expected::Version(row.version()), PinState::Replaced),
             None => (Expected::Absent, PinState::Written),
         };
-        let passport = PassportRow { thread: args.thread.clone(), identity: args.identity, facet: address.facet, pinned_at: self.cx.at };
+        let passport = PassportRow { thread: args.thread.clone(), identity: args.identity, facet: address.facet, pinned_at: self.cx.at, assignment: address.assignment };
         let draft = Draft::in_form(key.clone(), kinds::PASSPORT, self.cx.place, &passport).map_err(|_| super::unreadable("the passport"))?;
         // The thread's row is the passport's source: a thread this act is not shown is refused by Memory.
         let batch = self.core.memory().put_table_row(self.view, self.kind(&kinds::PASSPORT), &self.writer(), draft, &[args.thread])?;
         done(&Pinned { identity: args.identity, state }, Answer { batch: Batch::new().expect(key, expected).and(batch), ..Answer::default() }.ending_in(words::PINNED))
     }
 
-    /// `identity.read`.
-    pub(super) fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
+    /// `identity.read`, and `identity.read.own` (`own`): the same reads, cut to the addresses that speak for the
+    /// person the act is for. An address out of the reader's reach, in the place or outside it, is not there.
+    pub(super) fn read(&self, args: ReadArgs, own: bool) -> Result<Answer, Refusal> {
+        let reach = |row: &AddressRow| !own || row.speaks_for == self.cx.for_whom.id;
+        let one = |identity: Id| self.address(identity).filter(|(_, row)| reach(row));
         let answer = match args {
-            ReadArgs::Addresses => ReadAnswer::Addresses(self.addresses().iter().map(|(id, row)| self.seen(*id, row)).collect()),
-            ReadArgs::Address { identity } => ReadAnswer::Addresses(self.address(identity).iter().map(|(_, row)| self.seen(identity, row)).collect()),
+            ReadArgs::Addresses => ReadAnswer::Addresses(self.addresses().iter().filter(|(_, row)| reach(row)).map(|(id, row)| self.seen(*id, row)).collect()),
+            ReadArgs::Address { identity } => ReadAnswer::Addresses(one(identity).iter().map(|(_, row)| self.seen(identity, row)).collect()),
             ReadArgs::Signals { identity } => {
-                let shown = self.address(identity).is_some();
+                let shown = one(identity).is_some();
                 ReadAnswer::Signals(if shown { self.signals(identity).into_iter().map(|signal| SignalSeen { sort: signal.sort, at: signal.at }).collect() } else { Vec::new() })
             }
             ReadArgs::Passport { thread } => ReadAnswer::Passport(self.passport(&thread).map(|(_, passport)| PassportSeen { thread: passport.thread, identity: passport.identity, facet: passport.facet, pinned_at: passport.pinned_at })),
             // Who is handed what arrives: the live holder, and inside its hold the holder it was released from.
+            // An address that is asked for or provisioned is not routable yet (the life's own reading).
             ReadArgs::Route { platform, address } => {
                 let key = normal(&platform, &address)?;
-                let holder = self.address(address_id(key.platform(), key.address())).map(|(_, row)| KeyHolder { id: row.speaks_for, life: row.life, erased: false });
-                let held = holder.as_ref().is_some_and(|holder| crate::assignment::holds_key(&holder.life, secs(self.cx)));
-                ReadAnswer::Route(if held { route_inbound(holder.as_ref(), None) } else { None })
+                let holds = |row: &AddressRow| !row.no_make && crate::assignment::holds_key(&row.life, secs(self.cx)) && row.life.inbound() != Inbound::NotYetRoutable;
+                let holder = self.addresses().into_iter().find(|(_, row)| row.platform.as_str() == key.platform() && row.address == key.address() && holds(row) && reach(row));
+                let holder = holder.map(|(_, row)| KeyHolder { id: row.speaks_for, life: row.life, erased: false });
+                ReadAnswer::Route(route_inbound(holder.as_ref(), None))
             }
         };
         done(&answer, Answer::default())

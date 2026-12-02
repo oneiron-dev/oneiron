@@ -22,7 +22,7 @@ pub mod standing;
 #[cfg(test)]
 mod tests;
 
-pub use body::{IdentityBody, address_id, address_key, passport_key};
+pub use body::{IdentityBody, address_id, address_key, derived_local_part, make_key, own_address_id, passport_key};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -50,19 +50,26 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const SELECT: Name = Name::new("identity.select");
+    /// Every address inside the call's place. In the admin's preset; a member reads their own ([`READ_OWN`]).
     pub const READ: Name = Name::new("identity.read");
+    /// The same reads, answered only for the addresses that speak for the person the act is for.
+    pub const READ_OWN: Name = Name::new("identity.read.own");
     /// The passport of a thread, at the first send: it never changes one that stands.
     pub const PIN: Name = Name::new("identity.pin");
     /// The owner's change of a thread's passport. In no role's preset.
     pub const REPIN: Name = Name::new("identity.repin");
     pub const BIND: Name = Name::new("identity.bind");
     pub const UNBIND: Name = Name::new("identity.unbind");
+    /// An address of the vault's own: [`RESERVE`], then [`MAKE`], each an act of its own inside this one.
     pub const REQUEST: Name = Name::new("identity.request");
+    /// The row `requested` of an address of the vault's own, committed before any provider is asked to make it.
+    pub const RESERVE: Name = Name::new("identity.reserve");
+    /// The one `provision` of a reserved address, asked from its committed row.
+    pub const MAKE: Name = Name::new("identity.make");
     pub const RELEASE: Name = Name::new("identity.release");
-    pub const ROTATE: Name = Name::new("identity.rotate");
     /// The job armed for one requested address: it asks the provider's `prove` and settles the row.
     pub const SETTLE: Name = Name::new("identity.settle");
-    /// A signal seen for an address, written by the one who saw it (a platform pack, the entry that hears).
+    /// The entry that fills [`crate::port::SIGNAL_TOLD`]: the address's own provider tells a signal it saw.
     pub const SIGNAL: Name = Name::new("identity.signal.note");
     /// The entry that fills [`crate::port::MAKE_TOLD`]: a provider's own act tells what became of a make.
     pub const MAKE_TOLD: Name = Name::new("identity.make_told");
@@ -83,9 +90,11 @@ pub mod keys {
     pub const STANDING_WARMUP: Name = Name::new("identity.standing.warmup");
     /// After how long a request with no known outcome is looked up through the provider's `prove`.
     pub const SETTLE_AFTER_MS: Name = Name::new("identity.settle.after_ms");
+    /// How often the provider's `prove` is asked for one make while it answers that it cannot tell.
+    pub const SETTLE_READS: Name = Name::new("identity.settle.reads");
 }
 
-/// The port a provider of addresses fills, and its five operations. Every one answers inside the vault.
+/// The port a provider of addresses fills, and its operations. Every one answers inside the vault.
 pub mod port {
     use core_pack_api::base::register::Name;
     pub const PROVIDER: Name = Name::new("identity.provider");
@@ -97,6 +106,9 @@ pub mod port {
     /// The one operation the identity pack fills ITSELF: a provider's own act (the outcome entry of its make)
     /// tells what became of a make it journalled. A fill inside a pack's own work is asked of nobody.
     pub const MAKE_TOLD: Name = Name::new("identity.provider.make_told");
+    /// Filled by the identity pack as well: the own act of the pack that provides an address tells one signal
+    /// (a delivery, a bounce, a complaint, a reply) it saw for it. No person's call reaches the entry.
+    pub const SIGNAL_TOLD: Name = Name::new("identity.provider.signal_told");
 }
 
 /// The effects its writes reach. Unguarded: rows of its own change; a request to a vendor is the filler's.
@@ -134,21 +146,28 @@ pub mod words {
     pub const NOT_AN_AGENTS: Name = Name::new("identity.not_an_agents");
     /// The row does not hold the address its own key is made from: nothing is asked of a provider for it.
     pub const NOT_ITS_ROWS: Name = Name::new("identity.address_not_its_rows");
+    /// The provider names a price and no hold of the payer's can be bound to it yet: nothing is asked of it.
+    pub const PRICED_MAKE: Name = Name::new("identity.priced_make_has_no_hold");
+    /// A make of the address is open: it is settled (or told as not made) before the address is released.
+    pub const MAKE_UNRESOLVED: Name = Name::new("identity.make_unresolved");
     pub const UNREADABLE: Name = Name::new("identity.unreadable");
     pub const NO_SUCH_ENTRY: Name = Name::new("identity.no_such_entry");
-    pub const ERRORS: &[Name] =
-        &[NONE_FITS, HELD_BACK, ADDRESS_TAKEN, NO_SUCH_ADDRESS, NOT_OFFERED, NO_SUCH_STEP, THREAD_PINNED, NOT_LIVE, PROVIDER_FAILED, NOT_AN_AGENTS, NOT_ITS_ROWS, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[
+        NONE_FITS, HELD_BACK, ADDRESS_TAKEN, NO_SUCH_ADDRESS, NOT_OFFERED, NO_SUCH_STEP, THREAD_PINNED, NOT_LIVE, PROVIDER_FAILED, NOT_AN_AGENTS, NOT_ITS_ROWS, PRICED_MAKE, MAKE_UNRESOLVED, UNREADABLE,
+        NO_SUCH_ENTRY,
+    ];
 
     pub const REQUESTED: Name = Name::new("identity.requested");
     pub const PROVISIONED: Name = Name::new("identity.provisioned");
     pub const BOUND: Name = Name::new("identity.bound");
     pub const UNBOUND: Name = Name::new("identity.unbound");
-    pub const ROTATED: Name = Name::new("identity.rotated");
+    /// A make whose outcome the provider cannot tell yet: the address is shown as unresolved.
+    pub const UNRESOLVED: Name = Name::new("identity.unresolved");
     pub const HELD_BACK_NOW: Name = Name::new("identity.held_back_now");
     /// Held back in the vault alone: the provider offers no release, and its account still stands there.
     pub const HELD_BACK_HERE: Name = Name::new("identity.held_back_here");
-    /// A requested address whose make made nothing is no more.
+    /// The make of a requested address made nothing: its row says so for good, and holds nothing.
     pub const NOT_MADE: Name = Name::new("identity.not_made");
     pub const PINNED: Name = Name::new("identity.pinned");
-    pub const RECEIPTS: &[Name] = &[REQUESTED, PROVISIONED, BOUND, UNBOUND, ROTATED, HELD_BACK_NOW, HELD_BACK_HERE, NOT_MADE, PINNED];
+    pub const RECEIPTS: &[Name] = &[REQUESTED, PROVISIONED, BOUND, UNBOUND, UNRESOLVED, HELD_BACK_NOW, HELD_BACK_HERE, NOT_MADE, PINNED];
 }

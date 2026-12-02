@@ -3,7 +3,8 @@
 //! rows of its own how often it was asked to make or release an address. It answers as the mailbox provider's
 //! names page says a filler does: its make is a send with no way back, it answers a reference of its own (its
 //! instance and its account, no secret), its `prove` answers "held" only when it is handed that reference back,
-//! and in one mode it offers no release (a read entry that refuses with `identity.not_offered`).
+//! and in one mode it offers no release (a read entry that refuses with `identity.not_offered`). It takes the name
+//! it is asked for (the mailbox provider itself derives the local part: that door is `real_filler.rs`).
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -34,8 +35,12 @@ pub enum Provides {
     AtOnce,
     /// It makes the address and its answer is lost on the way: `prove` then says it is held.
     WithNoAnswer,
-    /// It holds the address at once and can put a new account behind it.
-    AtOnceAndRotates,
+    /// It names a price for an address.
+    Priced,
+    /// Its make's answer is lost and its `prove` can never tell what became of it.
+    NeverTells,
+    /// It makes the address and answers bytes that are not the port's form.
+    AnswersUnreadably,
     /// It holds the address at once and offers no release: its server closes no account.
     AtOnceAndNoRelease,
     /// Its make makes nothing, and its own act says so later (`identity.provider.make_told`).
@@ -46,6 +51,10 @@ pub enum Provides {
 
 /// The provider's own job, armed for one make whose answer nobody got: it tells the identity pack what became of it.
 const TELL: Name = Name::new("mailboxes.tell");
+/// The provider is shown one signal for an address (as its server's report would show it): it keeps it in a row
+/// and its own job tells the identity pack.
+pub const SAW: Name = Name::new("mailboxes.saw");
+const TELL_SIGNAL: Name = Name::new("mailboxes.tell_signal");
 /// After how long the provider knows that its make made nothing.
 pub const TELLS_AFTER_MS: u64 = 5_000;
 
@@ -92,8 +101,10 @@ pub fn provider(provides: Provides) -> (Declaration, Provider) {
         release,
         VerbDecl::read(entry("signals"), form::SIGNALS_REQUEST, form::SIGNALS_SEEN).filling(port::PROVIDER, port::SIGNALS),
         VerbDecl::write(TELL, form::ARMED, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).calling(port::PROVIDER, port::MAKE_TOLD),
+        VerbDecl::write(SAW, form::SIGNAL_ARGS, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]),
+        VerbDecl::write(TELL_SIGNAL, form::ARMED, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT]).calling(port::PROVIDER, port::SIGNAL_TOLD),
     ];
-    d.jobs = vec![JobDecl::new(TELL, When::PerArming).at_its_subject().under_power(TELL)];
+    d.jobs = vec![JobDecl::new(TELL, When::PerArming).at_its_subject().under_power(TELL), JobDecl::new(TELL_SIGNAL, When::PerArming).at_its_subject().under_power(TELL_SIGNAL)];
     d.ports_filled = vec![port::PROVIDER];
     d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).collect();
     d.words.error_words = vec![UNREADABLE];
@@ -184,9 +195,27 @@ impl CompiledBody for Provider {
         if name == &TELL {
             return tell(core, input, self.1 == Provides::LaterAndTellsSo);
         }
+        // Its own job: it tells the identity pack the signal it keeps in the row the firing is about.
+        if name == &TELL_SIGNAL {
+            let seen: SignalArgs = view.get(&core_pack_api::armed_about(input)?).and_then(|row| row.read()).ok_or_else(unreadable)?;
+            let to = PortCall::new(port::PROVIDER, port::SIGNAL_TOLD).filled_by(pack_channel_identity::PACK);
+            return match core.call_port(&to, &postcard::to_allocvec(&seen).expect("plain data"), None) {
+                PortAnswer::Refused(refusal) => Err(refusal),
+                PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                _ => Ok(Answer::default()),
+            };
+        }
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         match name.as_str() {
-            "mailboxes.describe" => out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: self.1 == Provides::AtOnceAndRotates, price_minor: None, currency: None }, Batch::new()),
+            "mailboxes.saw" => {
+                let seen: SignalArgs = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+                let row = RowKey::new(MADE, [b"saw/".as_slice(), &request].concat());
+                Ok(Answer { batch: Batch::new().put(Draft::of(row.clone(), MADE, cx.place, &seen)), ..Answer::default() }.arming(TELL_SIGNAL, row, cx.at))
+            }
+            "mailboxes.describe" => {
+                let price = (self.1 == Provides::Priced).then_some(500);
+                out(&Described { platform: EMAIL, shapes: vec![AddressShape::OwnAddress], rotates: false, price_minor: price, currency: price.map(|_| "EUR".to_owned()) }, Batch::new())
+            }
             "mailboxes.provision" => {
                 let asked: ProvisionRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
                 let (login, reference) = (login_handle(&asked.address), reference_of(asked.key));
@@ -196,14 +225,16 @@ impl CompiledBody for Provider {
                 }
                 let batch = counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login)));
                 match self.1 {
-                    Provides::AtOnce | Provides::AtOnceAndRotates | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
-                    Provides::WithNoAnswer => out(&Provisioned::Unknown { reference }, batch),
+                    Provides::AtOnce | Provides::Priced | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
+                    Provides::WithNoAnswer | Provides::NeverTells => out(&Provisioned::Unknown { reference }, batch),
+                    // Variant 0 (`Held`), a login that is none, and a reference said to be nine bytes long with none after it.
+                    Provides::AnswersUnreadably => Ok(Answer { output: vec![0, 0, 9], batch, ..Answer::default() }),
                     Provides::NothingAndTellsSo | Provides::LaterAndTellsSo => Ok(Answer { output: postcard::to_allocvec(&Provisioned::Unknown { reference }).expect("plain data"), batch, ..Answer::default() }.arming(TELL, made_key(asked.key), Moment(cx.at.0 + TELLS_AFTER_MS))),
                 }
             }
             "mailboxes.prove" => {
                 let asked: ProveRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-                let made = view.get(&made_key(asked.key)).and_then(|row| row.read::<Id>()).filter(|_| self.1 != Provides::NothingAndTellsSo);
+                let made = view.get(&made_key(asked.key)).and_then(|row| row.read::<Id>()).filter(|_| self.1 != Provides::NothingAndTellsSo && self.1 != Provides::NeverTells);
                 // Held only for the account it is handed the reference of: an empty or another reference proves nothing.
                 let its_own = asked.reference == reference_of(asked.key);
                 out(&made.filter(|_| its_own).map_or(Proved::CannotTell, |login| Proved::Held { login: Some(login), reference: asked.reference }), Batch::new())
@@ -215,7 +246,8 @@ impl CompiledBody for Provider {
                 let handed = count_key("released_with");
                 out(&Released::Done, counted(view, cx, "releases", Batch::new().put(Draft::of(handed, MADE, cx.place, &asked.reference))))
             }
-            _ => out(&SignalsSeen { signals: Vec::new() }, Batch::new()),
+            "mailboxes.signals" => out(&SignalsSeen { signals: Vec::new() }, Batch::new()),
+            _ => Err(unreadable()),
         }
     }
 
@@ -373,12 +405,31 @@ pub fn request_for(speaks_for: Id, address: &str) -> RequestArgs {
     RequestArgs { provider: PROVIDER, platform: EMAIL, address: address.into(), shape: AddressShape::OwnAddress, face: Face::AgentNamedAddress, speaks_for, facet: None }
 }
 
-/// One address as `identity.read` gives it to `who` at home.
+/// The read verb `who` holds at home: the Owner's read of every address, anyone else's read of their own.
+pub fn read_verb(who: Option<&LetIn>) -> Name {
+    if who.is_some() { verbs::READ_OWN } else { verbs::READ }
+}
+
+/// One address as `identity.read` (the Owner) or `identity.read.own` (anyone else) gives it to `who` at home.
 pub fn address(vault: &mut Vault, who: Option<&LetIn>, identity: Id) -> Option<AddressSeen> {
-    match call(vault, who, verbs::READ, &ReadArgs::Address { identity }) {
+    match call(vault, who, read_verb(who), &ReadArgs::Address { identity }) {
         ReadAnswer::Addresses(mut rows) => rows.pop(),
         other => panic!("an address is answered as addresses: {other:?}"),
     }
+}
+
+/// Every address `who` is given at home.
+pub fn addresses(vault: &mut Vault, who: Option<&LetIn>) -> Vec<AddressSeen> {
+    match call(vault, who, read_verb(who), &ReadArgs::Addresses) {
+        ReadAnswer::Addresses(rows) => rows,
+        other => panic!("addresses are answered as addresses: {other:?}"),
+    }
+}
+
+/// The provider is shown one signal for an address; its own job tells the identity pack at the next tick.
+pub fn provider_saw(vault: &mut Vault, identity: Id, sort: SignalSort, n: u8) {
+    let seen = SignalArgs { identity, sort, about: RowKey::new(Name::new("tests.delivery"), vec![n]) };
+    proofs_host::done(vault.owner_answer(SAW, &seen, home()), &SAW);
 }
 
 pub fn select(thread: &RowKey, relationship: Option<Relationship>) -> SelectArgs {

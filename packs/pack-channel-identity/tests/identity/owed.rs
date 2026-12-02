@@ -4,9 +4,7 @@
 
 use crate::harness::*;
 use core_gate::core_body::part_a::setting as setting_verbs;
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::RowKey;
 use pack_channel_identity::forms::*;
 use pack_channel_identity::{PACK, address_key, keys, kinds, verbs};
 use proofs_host::done;
@@ -31,7 +29,8 @@ fn an_erase_of_a_thread_removes_its_passport_and_an_erase_of_an_address_after_it
     vault.ticks(3);
     let thread = thread(&mut vault, None, "the weir");
     let _: Pinned = call(&mut vault, None, verbs::PIN, &PinArgs { thread: thread.clone(), identity: account });
-    let _: SignalNoted = call(&mut vault, None, verbs::SIGNAL, &SignalArgs { identity: own.identity, sort: SignalSort::Delivery, about: RowKey::new(Name::new("tests.delivery"), vec![1]) });
+    provider_saw(&mut vault, own.identity, SignalSort::Delivery, 1);
+    vault.tick_after(1_000);
     let _: Changed = call(&mut vault, None, verbs::RELEASE, &AddressRef { identity: own.identity });
     vault.tick_after(5_000);
     // Where the rows and the address's text sit before the erase: the checks below can see them.

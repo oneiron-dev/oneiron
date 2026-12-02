@@ -13,7 +13,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -25,6 +25,8 @@ pub const RELEASE_HOLD_SECS: i64 = 7_776_000;
 pub const START_MODE_ALWAYS_ASK: Name = Name::new("always_ask");
 /// After how long a request with no known outcome is looked up: one minute.
 pub const SETTLE_AFTER_MS: i64 = 60_000;
+/// How often the provider's `prove` is asked for one make while it cannot tell: ten reads, a minute apart.
+pub const SETTLE_READS: i64 = 10;
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -42,8 +44,9 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![provider_port()];
     d.ports_filled = vec![port::PROVIDER];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
-    // The Grant it asks for itself: its job, the read its job needs, and the provider's `prove` it calls there.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::MAKE_TOLD, powers::READ].into_iter().collect() };
+    // The Grant it asks for itself: its job, the read its job needs, and the entries its port's tellings reach.
+    // `identity.request` calls the pack's own `reserve` and `make` as acts inside it: the pack is a holder on their way.
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::MAKE_TOLD, verbs::SIGNAL, verbs::RESERVE, verbs::MAKE, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -66,38 +69,43 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [effects::ADDRESS_ROWS];
     let asked = [effects::ADDRESS_ROWS, effects::PROVISION];
     let work = classes::REVERSIBLE_WORK;
+    // An address given back to its provider is an account closed there: what it held is gone and what arrives
+    // later may reach whoever is given the address next. One-way, and no fresh provision undoes it.
+    let mut release = VerbDecl::write(verbs::RELEASE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked).calling(port::PROVIDER, port::RELEASE);
+    release.losses = vec![Loss::DataWithNoCopy, Loss::SecretLeaving];
     vec![
         VerbDecl::read(verbs::SELECT, form::SELECT_ARGS, form::SELECTED),
         VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER),
-        // The first pin of a thread never changes a passport that stands; the owner's change (`repin`) writes the
-        // one row again, and a second repin puts the first address back.
-        VerbDecl::write(verbs::PIN, form::PIN_ARGS, form::PINNED, work.clone(), Undo::ByVerb { verb: verbs::REPIN }, &[effects::PASSPORT_ROWS]),
+        VerbDecl::read(verbs::READ_OWN, form::READ_ARGS, form::READ_ANSWER),
+        // The first pin of a thread never changes a passport that stands, and no verb takes a passport away
+        // again: its way back is not stated. The owner's change (`repin`) writes the one row again, and a second
+        // repin puts the first address back.
+        VerbDecl::write(verbs::PIN, form::PIN_ARGS, form::PINNED, work.clone(), Undo::Unstated, &[effects::PASSPORT_ROWS]),
         VerbDecl::write(verbs::REPIN, form::PIN_ARGS, form::PINNED, work.clone(), Undo::ByVerb { verb: verbs::REPIN }, &[effects::PASSPORT_ROWS]),
         VerbDecl::write(verbs::BIND, form::BIND_ARGS, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::UNBIND }, &rows),
         VerbDecl::write(verbs::UNBIND, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::ByVerb { verb: verbs::BIND }, &rows),
         // A request leaves the vault through the pack that provides the address, and what a provider makes (a
         // mailbox, a number) may have no way back: the class and the undo are the strictest of what a filler does,
-        // so one yes of the Owner's covers the filler's own send and no other is asked.
-        VerbDecl::write(verbs::REQUEST, form::REQUEST_ARGS, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked)
-            .calling(port::PROVIDER, port::DESCRIBE)
-            .calling(port::PROVIDER, port::PROVISION),
-        // Inside the hold the last holder asks for the address again; after it the address may be another's.
-        VerbDecl::write(verbs::RELEASE, form::ADDRESS_REF, form::CHANGED, work.clone(), Undo::ByVerbWithin { verb: verbs::REQUEST, window: keys::RELEASE_HOLD }, &asked)
-            .calling(port::PROVIDER, port::RELEASE),
-        VerbDecl::write(verbs::ROTATE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked)
-            .calling(port::PROVIDER, port::DESCRIBE)
-            .calling(port::PROVIDER, port::PROVISION),
-        // The job's verb: a row is settled from the provider's answer and can be settled again; no way back is named.
+        // so one yes of the Owner's covers the make and the filler's own send, and no other is asked.
+        VerbDecl::write(verbs::REQUEST, form::REQUEST_ARGS, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked),
+        // The reservation is a row of the pack's own and asks a provider only what it gives (a read): its way
+        // back is not stated (a reserved row that is never made stays as it is).
+        VerbDecl::write(verbs::RESERVE, form::RESERVE_ARGS, form::CHANGED, work.clone(), Undo::Unstated, &rows).calling(port::PROVIDER, port::DESCRIBE),
+        VerbDecl::write(verbs::MAKE, form::ADDRESS_REF, form::CHANGED, classes::OUTBOUND_SEND, Undo::OneWay, &asked).calling(port::PROVIDER, port::PROVISION),
+        release,
+        // The job's verb, with the one input a firing carries. In no role's preset, and the body runs it only as
+        // the pack's own act (a verb only the core calls is refused its own job's firing: need CHID-N5). A row is
+        // settled from the provider's answer and can be settled again; no way back is named.
         VerbDecl::write(verbs::SETTLE, form::ARMED, form::CHANGED, work.clone(), Undo::Unstated, &rows).calling(port::PROVIDER, port::PROVE),
-        VerbDecl::write(verbs::SIGNAL, form::SIGNAL_ARGS, form::SIGNAL_NOTED, work.clone(), Undo::Unstated, &[effects::SIGNAL_ROWS]),
-        // A provider's own act tells what became of its make: rows of this pack change, nothing leaves. It is the
-        // entry of an operation of the pack's own port, so a provider's outcome entry reaches it as a fill, with
-        // no ask (a nested call of a verb from another pack's own act would be held for one).
+        // A provider's own act tells what it saw or what became of its make: rows of this pack change, nothing
+        // leaves. Each is the entry of an operation of the pack's own port, so a provider's own act reaches it
+        // as a fill, with no ask, and no person's call reaches it at all.
+        VerbDecl::write(verbs::SIGNAL, form::SIGNAL_ARGS, form::SIGNAL_NOTED, work.clone(), Undo::Unstated, &[effects::SIGNAL_ROWS]).filling(port::PROVIDER, port::SIGNAL_TOLD),
         VerbDecl::write(verbs::MAKE_TOLD, form::MAKE_TOLD, form::NOTHING, work, Undo::Unstated, &rows).filling(port::PROVIDER, port::MAKE_TOLD),
     ]
 }
 
-/// The port: five operations, each answered inside the vault by the pack that provides this kind of address.
+/// The port: its operations, each answered inside the vault by the pack that provides this kind of address.
 fn provider_port() -> PortDecl {
     PortDecl::new(port::PROVIDER, form::PROVISION_REQUEST, form::PROVISIONED)
         .with(PortOperation::new(port::DESCRIBE, Reach::Inside, form::NOTHING, form::DESCRIBED))
@@ -106,6 +114,7 @@ fn provider_port() -> PortDecl {
         .with(PortOperation::new(port::RELEASE, Reach::Inside, form::RELEASE_REQUEST, form::RELEASED))
         .with(PortOperation::new(port::SIGNALS, Reach::Inside, form::SIGNALS_REQUEST, form::SIGNALS_SEEN))
         .with(PortOperation::new(port::MAKE_TOLD, Reach::Inside, form::MAKE_TOLD, form::NOTHING))
+        .with(PortOperation::new(port::SIGNAL_TOLD, Reach::Inside, form::SIGNAL_ARGS, form::SIGNAL_NOTED))
 }
 
 fn int_map(entries: &[(&str, u64)]) -> Value {
@@ -148,19 +157,20 @@ fn declared_keys() -> Vec<KeyDecl> {
     let warmup = warmup_value(Warmup::DEFAULT);
     let standing_warmup = KeyDecl::new(keys::STANDING_WARMUP, warmup.clone(), warmup, CompareRule::NotComparable).at(&vault);
     let settle_after = KeyDecl::new(keys::SETTLE_AFTER_MS, Value::Int(SETTLE_AFTER_MS), Value::Int(SETTLE_AFTER_MS), CompareRule::NotComparable).at(&vault);
-    vec![select_rules, hold, start, standing_marks, standing_warmup, settle_after]
+    // A bound on the reads of one unknown outcome, not a policy: past it a person asks the read again.
+    let settle_reads = KeyDecl::new(keys::SETTLE_READS, Value::Int(SETTLE_READS), Value::Int(SETTLE_READS), CompareRule::NotComparable).at(&vault);
+    vec![select_rules, hold, start, standing_marks, standing_warmup, settle_after, settle_reads]
 }
 
-/// The Owner holds every verb by his role. An admin manages addresses; a member reads, selects, pins and binds an
-/// account of their own; a delegate (an agent) reads and selects.
+/// The Owner holds every verb by his role. An admin reads every address of the place and manages them; a member
+/// reads their own, selects, pins and binds an account of their own; a delegate (an agent) reads its own and
+/// selects. No role notes a signal: only an address's own provider tells one.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::READ, verbs::SELECT];
-    let own = [verbs::PIN, verbs::BIND, verbs::UNBIND, verbs::SIGNAL];
-    let manage = [verbs::REQUEST, verbs::RELEASE, verbs::ROTATE];
+    let own = [verbs::READ_OWN, verbs::SELECT, verbs::PIN, verbs::BIND, verbs::UNBIND];
+    let manage = [verbs::READ, verbs::REQUEST, verbs::RESERVE, verbs::MAKE, verbs::RELEASE];
     vec![
-        RolePreset { role: roles::ADMIN, powers: reads.iter().chain(&own).chain(&manage).cloned().collect() },
-        RolePreset { role: roles::MEMBER, powers: reads.iter().chain(&own).cloned().collect() },
-        RolePreset { role: roles::DELEGATE, powers: reads.to_vec() },
+        RolePreset { role: roles::ADMIN, powers: own.iter().chain(&manage).cloned().collect() },
+        RolePreset { role: roles::MEMBER, powers: own.to_vec() },
+        RolePreset { role: roles::DELEGATE, powers: vec![verbs::READ_OWN, verbs::SELECT] },
     ]
 }
-
