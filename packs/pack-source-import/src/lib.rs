@@ -1,4 +1,10 @@
-//! Import from outside sources: the parts that take values and give values, ported ahead of the pack's spine.
+//! The **import** pack: material made outside the vault (an export of another tool's history, a folder of text
+//! files, a dropped transcript) comes in as evidence: once for each id the source gave an item, at the importer's
+//! place, and a batch can be undone.
+//!
+//! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
+//! body). Every name the pack declares is a constant of this file. The decoders and parsers are the pure modules
+//! below (values in, values out; `PORTED.md` says which old file each stands for); the body calls them.
 
 pub mod archive_precheck;
 pub mod history;
@@ -6,3 +12,152 @@ pub mod ingest_error;
 pub mod normalized;
 pub mod note_markdown;
 pub mod speech_steps;
+
+mod body;
+mod declaration;
+pub mod forms;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::ImportBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::fingerprint::Purpose;
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("import");
+
+/// Its kinds of row. Each plain kind is a table of its own, of the same name.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A file handed in, as large bytes, until a run or a discard takes it. No word of it is in the row.
+    pub const UPLOAD: Name = Name::new("import.upload");
+    /// Where material comes from: the adapter, whether it stays attached, its state.
+    pub const SOURCE: Name = Name::new("import.source");
+    /// One run of an import: its source, its counts, its state.
+    pub const BATCH: Name = Name::new("import.batch");
+    /// One item of a source, by the source's own id for it: the hash of its content, the row it became, its state.
+    /// It stays after an erase of that row, with the hash and no content, so that an erased item does not land again.
+    pub const ITEM: Name = Name::new("import.item");
+    /// What an item became: an Entity with a text document, its original as large bytes. It is source content.
+    pub const DOCUMENT: Name = Name::new("import.document");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const UPLOAD_PUT: Name = Name::new("import.upload.put");
+    pub const UPLOAD_DISCARD: Name = Name::new("import.upload.discard");
+    pub const SOURCE_ATTACH: Name = Name::new("import.source.attach");
+    pub const SOURCE_DETACH: Name = Name::new("import.source.detach");
+    pub const RUN: Name = Name::new("import.run");
+    pub const BATCH_UNDO: Name = Name::new("import.batch.undo");
+    pub const READ: Name = Name::new("import.read");
+    /// The check of an archive before a byte of it is inflated, for a pack that reads an archive itself.
+    pub const ARCHIVE_CHECK: Name = Name::new("import.archive.check");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The bounds of the parsers (a map: `note_bytes`, `record_bytes`, `hook_log_bytes`, `title_bytes`); an item past
+    /// one is left out with its reason.
+    pub const PARSE_BOUNDS: Name = Name::new("import.parse.bounds");
+    /// The most entries an archive may declare before the import refuses and names this key.
+    pub const ARCHIVE_ENTRIES_ASK: Name = Name::new("import.archive.entries_ask");
+}
+
+/// The port a source's adapter fills when it is another pack: `describe`, `list`, `read`.
+pub mod port {
+    use core_pack_api::base::register::Name;
+    pub const SOURCE: Name = Name::new("import.source");
+    pub const DESCRIBE: Name = Name::new("describe");
+    pub const LIST: Name = Name::new("list");
+    pub const READ: Name = Name::new("read");
+}
+
+/// The one effect its writes reach: rows of the import change. Unguarded.
+pub const EFFECT_IMPORT_ROWS: Name = Name::new("import.import_rows");
+
+/// The purposes of its ids.
+pub mod purposes {
+    use super::Purpose;
+    pub const UPLOAD: Purpose = Purpose::new("import.upload");
+    pub const SOURCE: Purpose = Purpose::new("import.source");
+    pub const BATCH: Purpose = Purpose::new("import.batch");
+    /// The key of an item: the source and the source's own id of it.
+    pub const ITEM_KEY: Purpose = Purpose::new("import.item_key");
+    /// The origin of a document: its item's key and which version of the item it is.
+    pub const DOCUMENT: Purpose = Purpose::new("import.document");
+}
+
+/// The words a receipt of this pack ends in.
+pub mod receipts {
+    use core_pack_api::base::register::Name;
+    /// A run that landed, superseded or retracted at least one item.
+    pub const LANDED: Name = Name::new("import.landed");
+    /// A run that found nothing new: every item was known.
+    pub const KNOWN: Name = Name::new("import.known");
+    /// A batch was undone.
+    pub const UNDONE: Name = Name::new("import.undone");
+
+    pub const ALL: &[Name] = &[LANDED, KNOWN, UNDONE];
+}
+
+/// The words a refusal of this pack can end in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const INPUT_UNREADABLE: Name = Name::new("import.input_unreadable");
+    pub const NO_SUCH_ENTRY: Name = Name::new("import.no_such_entry");
+    pub const NO_SUCH_UPLOAD: Name = Name::new("import.no_such_upload");
+    pub const NO_SUCH_SOURCE: Name = Name::new("import.no_such_source");
+    pub const NO_SUCH_BATCH: Name = Name::new("import.no_such_batch");
+    pub const NO_SUCH_DOCUMENT: Name = Name::new("import.no_such_document");
+    /// The source is detached: attach it again before a run.
+    pub const SOURCE_DETACHED: Name = Name::new("import.source_detached");
+    /// The source's adapter cannot read what was handed in (no upload for a shipped adapter; a filler that is not
+    /// installed).
+    pub const NO_ADAPTER: Name = Name::new("import.no_adapter");
+    /// An archive that holds a link, a device, a pipe or a socket, a path that leaves it, or entries that overlap.
+    pub const UNSAFE_ARCHIVE: Name = Name::new("import.unsafe_archive");
+    /// The bytes are not an archive this pack reads.
+    pub const NOT_AN_ARCHIVE: Name = Name::new("import.not_an_archive");
+    /// An archive declares more entries than `import.archive.entries_ask`.
+    pub const ARCHIVE_ENTRIES_OVER: Name = Name::new("import.archive_entries_over");
+    /// The source could not be read to its end: nothing is retracted on such a read.
+    pub const READ_INCOMPLETE: Name = Name::new("import.read_incomplete");
+    /// The export does not read as its format.
+    pub const EXPORT_UNREADABLE: Name = Name::new("import.export_unreadable");
+    /// A ceiling in code on the bytes, the entries or the decoded size handed in.
+    pub const OVER_CEILING: Name = Name::new("import.over_ceiling");
+    /// A PDF: its reader is not carried in this build.
+    pub const PDF_NOT_CARRIED: Name = Name::new("import.pdf_not_carried");
+    /// The batch was undone before.
+    pub const BATCH_UNDONE_BEFORE: Name = Name::new("import.batch_undone_before");
+
+    pub const ALL: &[Name] = &[
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+        NO_SUCH_UPLOAD,
+        NO_SUCH_SOURCE,
+        NO_SUCH_BATCH,
+        NO_SUCH_DOCUMENT,
+        SOURCE_DETACHED,
+        NO_ADAPTER,
+        UNSAFE_ARCHIVE,
+        NOT_AN_ARCHIVE,
+        ARCHIVE_ENTRIES_OVER,
+        READ_INCOMPLETE,
+        EXPORT_UNREADABLE,
+        OVER_CEILING,
+        PDF_NOT_CARRIED,
+        BATCH_UNDONE_BEFORE,
+    ];
+}
+
+/// The compiled body a host adds beside [`declaration`].
+pub fn body() -> ImportBody {
+    ImportBody::new()
+}
