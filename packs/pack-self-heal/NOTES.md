@@ -1,10 +1,11 @@
 # pack-self-heal (`heal`): notes of the first build and its first mend run
 
-- SMALL CODE: the first build's spine was 1,409 lines of Rust; the first mend run added 348 and removed 205 lines of
-  code (net 143: the records and later rows, the recurrence walk, the live-try check; twelve keys out), and the
-  ported `rules.rs` was split in two (no line added). By `wc -l` (comments in) the spine stands at 2,026 lines and the
-  tests at 821; with the six pure modules ported before it the crate holds about 3,200 lines of code for the old
-  self-heal's 18,253 (14,218 after the dropped and the other packs' files; about 3,900 of them tests).
+- SMALL CODE: the first build's spine was 1,409 lines of Rust; the first mend run added 435 and removed 205 lines of
+  code (net 230: the records and later rows, a finding about an actor kept under that actor, the recurrence walk, the
+  live-try check; twelve keys out), and the ported `rules.rs` was split in two (no line added). By `wc -l` (comments
+  in) the spine stands at about 2,110 lines and the tests at about 830; with the six pure modules ported before it the
+  crate holds about 3,300 lines of code for the old self-heal's 18,253 (14,218 after the dropped and the other packs'
+  files; about 3,900 of them tests).
 - GOOD FOR CI: see `HAND-IN.md` of the run for the seconds of `tools/crate_seconds.sh pack-self-heal` on the builders'
   machine; the tests under `tests/` are ONE binary (`tests/heal`).
 - UNTANGLED: one normal dependency of the core, `core-pack-api`; `pack-tasks` is a dev-dependency only.
