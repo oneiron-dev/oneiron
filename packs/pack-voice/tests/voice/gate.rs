@@ -168,10 +168,12 @@ fn with_a_rule_of_egress_policy_in_force_a_verdict_stop_cuts_the_reply_with_voic
     set(&mut vault, Name::new("egress.patterns"), Value::List(vec![Value::Map(pattern)]));
     let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
     let (answered, receipt) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
-    let first = &REPLY_WORDS[..REPLY_WORDS.find(" The second").expect("two sentences")];
-    assert_eq!(answered.parts.len(), 3, "{:?}", answered.parts);
-    assert!(matches!(&answered.parts[1], PartOut::Sound { epoch: 1, sound } if sound.pcm == handed_out(first)), "the clause the rule lets through is spoken");
-    assert_eq!(answered.parts[2], PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT });
+    assert_eq!(answered.parts, [PartOut::Heard { text: HEARD_WORDS.to_string() }, PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }], "no sound of the stopped reply is handed out");
     assert_eq!(receipt.word, Some(receipt_words::CUT_BY_VERDICT), "the receipt ends in voice.cut_by_verdict");
-    assert_eq!(asked(&mut vault).iter().filter(|asked| asked.kind == CallKind::Speak).count(), 1, "the stopped clause reached no speech call");
+    assert_eq!(asked(&mut vault).iter().map(|asked| asked.kind).collect::<Vec<_>>(), [CallKind::Transcribe, CallKind::Generate], "the stopped reply reached no speech call");
+    // The same vault with the pattern taken away: the same question is answered in sound.
+    set(&mut vault, Name::new("egress.patterns"), Value::List(Vec::new()));
+    let (spoken, receipt) = part(&mut vault, Some(answered.state), 2_000, utterance(), &[]);
+    assert_eq!(spoken.parts.iter().filter(|out| matches!(out, PartOut::Sound { .. })).count(), 2, "{:?}", spoken.parts.len());
+    assert_eq!(receipt.word, None);
 }

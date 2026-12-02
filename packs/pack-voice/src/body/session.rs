@@ -16,7 +16,6 @@ use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
 use crate::forms::{CallStart, PartIn, PartOut, SessionPart, SessionParts, read_exactly, roster_of};
 use crate::heard::{HeardLedger, heard_note};
 use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
-use crate::render_buffer::RenderBuffer;
 use crate::speakable::pieces;
 use crate::speech_answer::{HeardWords, heard_words};
 use crate::stop_plan::{StopPlan, StopStep};
@@ -62,6 +61,14 @@ struct ReplyOut {
 struct OwedTurn {
     text: String,
     complete: bool,
+}
+
+/// What the pack `egress-policy` said of one clause.
+enum Judged {
+    Deliver,
+    Stop,
+    /// That pack is not installed: no rule of it can be in force, and no further clause is asked about.
+    NoRuleCanStand,
 }
 
 /// What one part gives out, and the word its receipt ends in.
@@ -302,51 +309,44 @@ impl At<'_> {
         };
         let max_bytes = self.settings().clause_max_bytes()?;
         let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None };
-        let render_refused = |why| part_refused(format!("the render refused the reply's text: {why:?}"));
-        let mut render = RenderBuffer::default();
-        render.start(epoch).map_err(render_refused)?;
-        // The text is sent on as clauses, in the cadence of the Settings; a clause leaves the render's buffer
-        // when it was sent. A long clause is split at the send into pieces of at most `voice.clause.max_bytes`,
-        // in order, and none is refused.
+        // The text is sent on as clauses, in the cadence of the Settings. A long clause is split at the send into
+        // pieces of at most `voice.clause.max_bytes`, in order, and none is refused.
         let mut cutter = ClauseCutter::new(self.settings().cadence()?);
         let mut clauses = cutter.text(&written);
         clauses.extend(cutter.done());
-        let mut verdict_stopped = false;
-        'clauses: for text in clauses {
-            render.text(epoch, &text).map_err(render_refused)?;
-            let Some(clause) = render.flush(epoch).map_err(render_refused)? else { continue };
-            for piece in pieces(&clause.text, max_bytes) {
-                // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook.
-                match self.may_be_said(piece)? {
-                    Step::Went(true) => {}
-                    Step::Went(false) => {
-                        verdict_stopped = true;
-                        break 'clauses;
+        let said: Vec<&str> = clauses.iter().flat_map(|clause| pieces(clause, max_bytes)).collect();
+        // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook. Every clause is judged
+        // before any is spoken: all the sound of a reply is handed out by this one act, so a reply a rule stops
+        // says nothing and reaches no speech call (the old stream could have played the clauses before the
+        // stopped one; a detection only narrows).
+        for piece in &said {
+            match self.may_be_said(piece)? {
+                Step::Went(Judged::Deliver) => {}
+                Step::Went(Judged::NoRuleCanStand) => break,
+                Step::Went(Judged::Stop) => {
+                    state.floor.reply_text_done(epoch);
+                    reply.played = Some(0);
+                    state.reply = Some(reply);
+                    if let Some(plan) = state.floor.verdict_stops(epoch, true) {
+                        self.stopped(state, plan, run);
                     }
-                    Step::Waits(held) => return Ok(Some(held)),
+                    return Ok(None);
                 }
-                let sound = match self.speak(piece, voice.as_deref())? {
-                    Step::Went(sound) => sound,
-                    Step::Waits(held) => return Ok(Some(held)),
-                };
-                let submission = reply.ledger.clause(piece.to_string()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
-                reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
-                run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
+                Step::Waits(held) => return Ok(Some(held)),
             }
-            render.clause_sent(clause.submission);
         }
-        if !verdict_stopped {
-            render.end(epoch).map_err(render_refused)?;
+        for piece in said {
+            let sound = match self.speak(piece, voice.as_deref())? {
+                Step::Went(sound) => sound,
+                Step::Waits(held) => return Ok(Some(held)),
+            };
+            let submission = reply.ledger.clause(piece.to_string()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
+            reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
+            run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
         }
         state.floor.reply_text_done(epoch);
         state.reply = Some(reply);
-        if verdict_stopped {
-            if let Some(plan) = state.floor.verdict_stops(epoch, true) {
-                self.stopped(state, plan, run);
-            }
-        } else {
-            run.out.push(PartOut::ReplyRendered { epoch });
-        }
+        run.out.push(PartOut::ReplyRendered { epoch });
         Ok(None)
     }
 
@@ -405,15 +405,14 @@ impl At<'_> {
         })
     }
 
-    /// Whether a clause may be said, by the verdict of the pack `egress-policy`. With that pack not installed no
-    /// rule can be in force and the clause is said.
-    fn may_be_said(&self, text: &str) -> Result<Step<bool>, Refusal> {
+    /// Whether a clause may be said, by the verdict of the pack `egress-policy`.
+    fn may_be_said(&self, text: &str) -> Result<Step<Judged>, Refusal> {
         // NAMES[egress-policy]: `egress.judge`. `about` is the row of the turn being rendered, which is the pack
         // `talk`'s and is not written yet: none is handed in, and a rule that routes to help is refused by it.
         match self.call::<_, Verdict>(&names::EGRESS_JUDGE, &JudgeArgs { text: text.to_string(), about: None })? {
-            Inner::Done(verdict) => Ok(Step::Went(verdict.deliver)),
+            Inner::Done(verdict) => Ok(Step::Went(if verdict.deliver { Judged::Deliver } else { Judged::Stop })),
             Inner::Held(held) => Ok(Step::Waits(held)),
-            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(true)),
+            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(Judged::NoRuleCanStand)),
             Inner::Refused(refusal) => Err(refused(&names::EGRESS_JUDGE, &refusal)),
         }
     }
