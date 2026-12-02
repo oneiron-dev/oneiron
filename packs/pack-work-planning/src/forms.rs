@@ -306,7 +306,7 @@ pub struct TeamStarted {
     pub already_stood: bool,
 }
 
-/// `plan.team.vote`: the caller, a member of the team, votes for one member's submission.
+/// `plan.team.vote`: the caller, a member of a team of the shape vote or its lead, votes for one member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoteArgs {
     pub task: Id,
@@ -342,8 +342,8 @@ pub struct BallotPut {
 pub struct RecordArgs {
     pub task: Id,
     pub team: Id,
-    /// The member picked; `None`: the count of the votes picks (the most votes; a tie goes to the member whose
-    /// id sorts first).
+    /// The member picked; `None`: the count of the votes picks, once every member has voted (the most votes; a
+    /// tie goes to the member whose id sorts first).
     pub pick: Option<Id>,
     /// A market's verdict: the score, per mille.
     pub score: Option<u32>,
@@ -419,8 +419,9 @@ pub struct TeamSeen {
     pub started_by: Id,
     pub started_at: Moment,
     pub ballots: Vec<BallotSeen>,
-    /// The votes counted for each member voted for, by member id.
-    pub count: Vec<(Id, u32)>,
+    /// The votes counted for each member voted for, by member id. `None`: the tally is unknown, because a member
+    /// has not voted yet (never zero, never carried over).
+    pub count: Option<Vec<(Id, u32)>>,
     /// The pick the award follows (in a market: the referee's).
     pub pick: Option<Id>,
 }

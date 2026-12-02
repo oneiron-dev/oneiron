@@ -6,6 +6,7 @@ use super::plan::task_key;
 use super::{Act, done, encode, refuse};
 use crate::forms::{BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
 use crate::market::{charge_share, shares_of};
+use crate::team_observations::tally_choices;
 use crate::team_shape::CoordinationPattern;
 use crate::{ceilings, keys, kinds, purposes, receipts, words};
 use core_pack_api::Answer;
@@ -142,10 +143,10 @@ impl Act<'_> {
         Ok(done(&TeamStarted { team, already_stood: false }, batch)?.ending_in(receipts::TEAM_STARTED))
     }
 
-    /// The team for a member's ballot: the caller is one of its members and no pick stands.
-    fn open_team_of_a_member(&self, task: Id, team: Id) -> Result<Team, Refusal> {
+    /// The team for a ballot: the caller is one of its members (or, for a vote, its lead) and no pick stands.
+    fn open_team_of_a_member(&self, task: Id, team: Id, or_its_lead: bool) -> Result<Team, Refusal> {
         let team = self.load_team(task, team)?;
-        if !team.row.members.contains(&self.me()) {
+        if !team.row.members.contains(&self.me()) && !(or_its_lead && team.row.lead == self.me()) {
             return Err(refuse(words::NOT_OF_THE_TEAM, "the caller is no member of the team"));
         }
         if team.row.referee.is_none() && self.ballots(&team).iter().any(|ballot| ballot.row.sort == BallotSort::Pick) {
@@ -154,9 +155,13 @@ impl Act<'_> {
         Ok(team)
     }
 
-    /// `plan.team.vote`: one vote for each member; a new vote of the same member stands in place of the one before.
+    /// `plan.team.vote`: one vote for each member and for the lead, in a team of the shape vote; a new vote of the
+    /// same voter stands in place of the one before. The voter is the proved caller, never a field of the input.
     pub fn team_vote(&self, args: VoteArgs) -> Result<Answer, Refusal> {
-        let team = self.open_team_of_a_member(args.task, args.team)?;
+        let team = self.open_team_of_a_member(args.task, args.team, true)?;
+        if team.row.pattern != CoordinationPattern::Vote.as_str() {
+            return Err(refuse(words::TEAM_MALFORMED, "a vote is taken in a team of the shape vote"));
+        }
         if !team.row.members.contains(&args.choice) {
             return Err(refuse(words::NOT_OF_THE_TEAM, "the member voted for is no member of the team"));
         }
@@ -171,7 +176,7 @@ impl Act<'_> {
     /// them. The words are a record written from the task; the ballot holds its id. A later submission of the
     /// same member stands in place of the one before, whose record is kept.
     pub fn team_submit(&self, args: SubmitArgs) -> Result<Answer, Refusal> {
-        let team = self.open_team_of_a_member(args.task, args.team)?;
+        let team = self.open_team_of_a_member(args.task, args.team, false)?;
         self.reference("the harness", &args.harness)?;
         self.reference("the model", &args.model)?;
         if args.result.trim().is_empty() {
@@ -211,7 +216,7 @@ impl Act<'_> {
         if team.row.lead != self.me() {
             return Err(refuse(words::NOT_OF_THE_TEAM, "only the team's lead records its pick"));
         }
-        let count = count_of(ballots);
+        let count = count_of(team, ballots);
         if let Some(stands) = ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Pick) {
             // The pick is written once: the same record again answers it; another pick is refused.
             return if args.pick.is_none_or(|pick| pick == stands.row.member) {
@@ -223,8 +228,8 @@ impl Act<'_> {
         let pick = match args.pick {
             Some(pick) if team.row.members.contains(&pick) => pick,
             Some(_) => return Err(refuse(words::NOT_OF_THE_TEAM, "the member picked is no member of the team")),
-            // The most votes; of members with the same count, the one whose id sorts first.
-            None => count.iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0))).map(|(member, _)| *member).ok_or_else(|| refuse(words::NOTHING_TO_PICK, "the team has no vote and the record names no pick"))?,
+            // The most votes of a tally that is known; of members with the same count, the one whose id sorts first.
+            None => count.as_ref().and_then(|count| count.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(member, _)| *member)).ok_or_else(|| refuse(words::NOTHING_TO_PICK, "a member has not voted yet, so the tally is unknown, and the record names no pick"))?,
         };
         let ballot = ballot_id(team.row.team, BallotSort::Pick, &[]);
         let row = BallotRow { task: team.row.task, team: team.row.team, ballot, sort: BallotSort::Pick, member: pick, record: None, harness: String::new(), model: String::new(), bid: None, score: None, charged: None };
@@ -285,7 +290,7 @@ impl Act<'_> {
             Some(terms) => award_of(terms, &ballots),
             None => ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Pick).map(|ballot| ballot.row.member),
         };
-        let count = count_of(&ballots).into_iter().collect();
+        let count = count_of(&team, &ballots).map(|count| count.into_iter().collect());
         let seen = ballots
             .into_iter()
             .map(|Ballot { row, by, at }| {
@@ -298,17 +303,23 @@ impl Act<'_> {
     }
 }
 
-/// The votes counted for each member voted for.
-fn count_of(ballots: &[Ballot]) -> BTreeMap<Id, u32> {
-    let mut count = BTreeMap::new();
-    for ballot in ballots.iter().filter(|ballot| ballot.row.sort == BallotSort::Vote) {
-        *count.entry(ballot.row.member).or_insert(0u32) += 1;
+/// The votes counted for each member voted for, by the old tally's rule: a complete set of explicit choices, or
+/// nothing. The tally is unknown (`None`) while a member has not voted: never zero, never carried over. The lead's
+/// vote counts when it was cast.
+fn count_of(team: &Team, ballots: &[Ballot]) -> Option<BTreeMap<Id, u32>> {
+    let choice_of = |voter: Id| ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Vote && ballot.by == voter).map(|ballot| ballot.row.member.to_hex());
+    let mut voters: Vec<Id> = team.row.members.clone();
+    if choice_of(team.row.lead).is_some() {
+        voters.push(team.row.lead);
     }
-    count
+    let cast: Vec<(String, Option<String>)> = voters.into_iter().map(|voter| (voter.to_hex(), choice_of(voter))).collect();
+    let participants: Vec<(Option<&str>, Option<&str>)> = cast.iter().map(|(voter, choice)| (Some(voter.as_str()), choice.as_deref())).collect();
+    let tally = tally_choices(&participants)?;
+    Some(team.row.members.iter().filter_map(|member| tally.get(&member.to_hex()).map(|votes| (*member, *votes))).collect())
 }
 
-fn votes_for(count: &BTreeMap<Id, u32>, member: Id) -> u32 {
-    count.get(&member).copied().unwrap_or(0)
+fn votes_for(count: &Option<BTreeMap<Id, u32>>, member: Id) -> u32 {
+    count.as_ref().and_then(|count| count.get(&member).copied()).unwrap_or(0)
 }
 
 /// A verdict counts only when the market's own referee wrote it.

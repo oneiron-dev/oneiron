@@ -147,9 +147,13 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     for (member, what) in [(&ann, "the name amber"), (&bo, "the name russet"), (&cy, "the name pippin")] {
         submit(&mut plans, member, task, team, what);
     }
-    for (voter, choice) in [(&ann, &bo), (&bo, &bo), (&cy, &ann)] {
+    for (voter, choice) in [(&ann, &bo), (&bo, &bo)] {
         let _: BallotPut = plans.done(Some(voter), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: choice.id });
     }
+    // While a member has not voted the tally is unknown, never a count of what came in so far.
+    assert_eq!(team_seen(&mut plans, task, team).count, None);
+    assert_eq!(plans.refused(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: None, score: None, charged: None, digest: None }).word, words::NOTHING_TO_PICK);
+    let _: BallotPut = plans.done(Some(&cy), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
     let open = team_seen(&mut plans, task, team);
     let votes: Vec<(Id, Id)> = open.ballots.iter().filter(|ballot| ballot.sort == BallotSort::Vote).map(|ballot| (ballot.by, ballot.member)).collect();
     assert_eq!(votes.len(), 3, "three members, three ballots");
@@ -158,7 +162,7 @@ fn a_vote_by_three_members_gives_three_ballots_one_count_and_one_pick_and_the_lo
     }
     let mut count = vec![(ann.id, 1u32), (bo.id, 2u32)];
     count.sort();
-    assert_eq!((open.count.clone(), open.pick), (count, None), "one count, read from the ballots; no pick yet");
+    assert_eq!((open.count.clone(), open.pick), (Some(count), None), "one count, read from the ballots; no pick yet");
     let outsider = plans.member("Dee", Some(project()));
     assert_eq!(plans.refused(Some(&outsider), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: bo.id }).word, words::NOT_OF_THE_TEAM);
     assert_eq!(plans.refused(Some(&ann), verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(ann.id), score: None, charged: None, digest: None }).word, words::NOT_OF_THE_TEAM, "only the lead records the pick");
@@ -287,8 +291,10 @@ fn erasing_the_goals_task_erases_the_plan_and_its_launch_rows_and_erasing_a_task
     let team = team_of(&mut plans, task, "vote", &[&ann, &bo, &cy], None).team;
     submit(&mut plans, &ann, task, team, "the name amber");
     let _: BallotPut = plans.done(Some(&bo), verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
+    // The lead of a vote may vote too.
+    let _: BallotPut = plans.done(None, verbs::TEAM_VOTE, &VoteArgs { task, team, choice: ann.id });
     let _: Recorded = plans.done(None, verbs::TEAM_RECORD, &RecordArgs { task, team, pick: Some(bo.id), score: None, charged: None, digest: None });
-    assert_eq!((plans.rows_of("plan.team"), plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (1, 3, 1), "a team, a submission (archived), a vote and a pick");
+    assert_eq!((plans.rows_of("plan.team"), plans.rows_of("plan.ballot"), plans.rows_of("plan.submission")), (1, 4, 1), "a team, a submission (archived), two votes and a pick");
     assert!(plans.holding(b"the name amber").contains(&"memory.record (plan.submission)".to_owned()));
     plans.vault.erase(&task_row(task), project());
     assert!(plans.holding(b"the name amber").is_empty(), "the archived submission's words went with the task");
