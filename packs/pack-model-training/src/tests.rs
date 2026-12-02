@@ -63,9 +63,10 @@ fn the_same_base_files_in_another_order_give_the_same_spec() {
         checkpoint: None,
         replaced: None,
         sets: Vec::new(),
+        probes: None,
     };
     use crate::body::TrainBody;
-    assert_eq!(TrainBody::spec_of(&run, &base, "lora-small"), TrainBody::spec_of(&run, &reordered, "lora-small"));
+    assert_eq!(TrainBody::spec_of(&run, &base, "lora-small", None), TrainBody::spec_of(&run, &reordered, "lora-small", None));
 }
 
 /// The lead's group C, line 3 (gpu-jobs' names page, "An order of the scope `train.scope.trainer`"): the trainer's
@@ -92,8 +93,9 @@ fn the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_p
         checkpoint: None,
         replaced: None,
         sets: vec![id(b"training record"), id(b"held-out record")],
+        probes: None,
     };
-    let spec = crate::body::TrainBody::spec_of(&run, &base, "lora-small");
+    let spec = crate::body::TrainBody::spec_of(&run, &base, "lora-small", None);
     let writes = vec![(crate::forms::FileKind::Weights, "adapter_model.safetensors".to_string()), (crate::forms::FileKind::AdapterConfig, "adapter_config.json".to_string())];
     let pin = crate::body::TrainBody::workload_of(&run, spec, &base, "lora-small", crate::forms::gpu::Request { threads: 0, memory_mib: 0, disk_mib: 0, devices: Vec::new(), tools: Vec::new(), whole_machine: false }, &writes);
     assert_eq!(pin.outputs, vec!["adapter_model.safetensors".to_string(), "adapter_config.json".to_string()], "the recipe's files, not the base's");

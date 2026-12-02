@@ -31,6 +31,12 @@ fn vault_with(d: core_pack_api::Declaration, body: connector::Connector) -> Vaul
 
 pub(crate) use crate::base::base;
 
+/// The pack's own probes of a run: the harness, its settings, and each probe by its id and the hash of its input.
+pub(crate) fn probes() -> pack_model_training::forms::ProbePlan {
+    let case = pack_model_training::forms::ProbeCase { id: "probe-1".into(), input: core_pack_api::rows::store::BlobHash::of(b"the probe's tokens") };
+    pack_model_training::forms::ProbePlan { harness: "harness/eval@7".into(), settings: b"temperature=0".to_vec(), cases: vec![case] }
+}
+
 fn started(vault: &mut Vault) -> RunOutcome {
     let rows = notes(vault, 12, "rows to train on");
     started_from(vault, rows)
@@ -38,7 +44,7 @@ fn started(vault: &mut Vault) -> RunOutcome {
 
 fn started_from(vault: &mut Vault, rows: Vec<core_pack_api::rows::store::RowKey>) -> RunOutcome {
     let cut = prepare(vault, rows);
-    let args = StartOutsideArgs { run: cut.run, base: crate::base::kept_base(vault), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: cut.run, base: crate::base::kept_base(vault), recipe: "lora-small".into(), filler: connector::PACK, probes: crate::take::probes() };
     let answer = vault.owner_answer(verbs::START_OUTSIDE, &args, home());
     if let CallAnswer::Done { output, .. } = answer {
         return proofs_host::decode(&output);
@@ -119,7 +125,7 @@ fn a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_o
     vault.never_ask_for_reversible_work();
     let prepare = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "chat".into() }, rows, held_out_permille: 300 };
     let prepared: pack_model_training::forms::Prepared = proofs_host::decode(&proofs_host::done(vault.call_as(&member.key, verbs::PREPARE, &prepare, home()), &verbs::PREPARE).0);
-    let args = StartOutsideArgs { run: prepared.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: prepared.run, base: crate::base::kept_base(&mut vault), recipe: "lora-small".into(), filler: connector::PACK, probes: crate::take::probes() };
     let answer = vault.call_as(&member.key, verbs::START_OUTSIDE, &args, home());
     assert!(matches!(answer, CallAnswer::Held { .. }), "a member's send asks: {answer:?}");
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: prepared.run }, home());
@@ -136,7 +142,7 @@ fn a_service_that_cannot_tell_leaves_the_run_sent_unconfirmed_and_no_second_star
     assert_eq!(run.state, RunState::SentUnconfirmed { key: run.run });
     let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
     assert_eq!((seen.row.state, seen.row.runs_on), (RunState::SentUnconfirmed { key: run.run }, pack_model_training::forms::RunsOn::Outside { filler: connector::PACK }), "the stored row pins the binding");
-    let again = StartOutsideArgs { run: run.run, base: base(), recipe: "another recipe".into(), filler: connector::PACK };
+    let again = StartOutsideArgs { run: run.run, base: base(), recipe: "another recipe".into(), filler: connector::PACK, probes: crate::take::probes() };
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &again, home())).word, words::WRONG_STATE);
     assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 1, "the service was asked to train once");
     let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
@@ -218,7 +224,7 @@ fn a_start_after_an_erase_of_a_cut_row_is_refused_train_part_gone_and_nothing_is
     let cut = prepare(&mut vault, rows);
     vault.erase(&marked, home());
     vault.reopen();
-    let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK };
+    let args = StartOutsideArgs { run: cut.run, base: base(), recipe: "lora-small".into(), filler: connector::PACK, probes: crate::take::probes() };
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &args, home())).word, words::PART_GONE);
     assert_eq!(trains.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing reached the service");
 }
@@ -294,4 +300,18 @@ fn a_run_sent_out_that_cannot_be_settled_is_given_up_by_the_owner_and_then_disca
     let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run: run.run }, home());
     vault.done_or_confirmed(answer, &verbs::DISCARD);
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::READ, &RunRef { run: run.run }, home())).word, words::NO_SUCH_RUN);
+}
+
+/// HIGH 6's half: the probes are the pack's, pinned in the run's spec at the dispatch (old `connector.rs` lines 126
+/// to 173: the report must cover exactly the plan's probes). A report with one probe the pack did not pin fails the
+/// custody, and nothing is fetched.
+#[test]
+fn a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing() {
+    let (mut vault, _) = open_with_service(Faults { invented_probe: true, ..Faults::default() });
+    let run = started(&mut vault);
+    let seen: pack_model_training::forms::RunSeen = vault.owner(verbs::READ, &RunRef { run: run.run }, home());
+    assert_eq!(seen.row.probes, Some(probes()), "the plan is pinned with the run");
+    let taken: RunOutcome = vault.owner(verbs::TAKE, &RunRef { run: run.run }, home());
+    assert_eq!(taken.state, RunState::CustodyFailed { word: words::CUSTODY_FAILED });
+    assert!(vault.tables_holding(b"a base model").iter().all(|t| !t.starts_with("train.run")), "nothing is kept beside the run");
 }

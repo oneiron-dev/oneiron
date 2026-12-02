@@ -318,6 +318,23 @@ pub fn probes_matched(reference: &[ProbeRead], export: &[ProbeRead], tolerance: 
 /// The trainer's probe report holds (old `training_pack/connector.rs` lines 145 to 165): at least one probe, each
 /// named once, every logit difference finite and not below zero, and no probe whose argmax flipped between the
 /// checkpoint and its export.
+/// The pack's probe plan as a start names it: a harness pinned at an immutable revision, each probe once by a name.
+pub fn probe_plan_well_formed(plan: &crate::forms::ProbePlan) -> Result<(), String> {
+    source_immutable(&plan.harness)?;
+    let ids: BTreeSet<&str> = plan.cases.iter().map(|c| c.id.as_str()).collect();
+    if plan.cases.is_empty() || ids.len() != plan.cases.len() || !ids.iter().all(|id| name_shaped(id)) {
+        return Err("a probe plan names at least one probe, each once, by a name".into());
+    }
+    Ok(())
+}
+
+/// The report covers exactly the pinned probes (old `check_export`'s `probe_coverage_matches`): none left out, none
+/// the pack did not pin, none twice.
+pub fn probe_report_covers(plan: &crate::forms::ProbePlan, probes: &[crate::forms::ProbeOutcome]) -> bool {
+    let pinned: BTreeSet<&str> = plan.cases.iter().map(|c| c.id.as_str()).collect();
+    probes.len() == pinned.len() && probes.iter().map(|p| p.probe.as_str()).collect::<BTreeSet<_>>() == pinned
+}
+
 pub fn probe_report_holds(probes: &[crate::forms::ProbeOutcome]) -> bool {
     let mut names = BTreeSet::new();
     !probes.is_empty()

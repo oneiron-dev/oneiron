@@ -58,7 +58,7 @@ impl TrainBody {
     /// The take of one run: its batch and the state it ends in. A run still running answers its state unchanged.
     fn take_run(&self, core: &dyn CoreCalls, run: Id, row: &Row, mut body: RunRow) -> Result<(Batch, RunState), Refusal> {
         let polled = match (&body.state, &body.runs_on) {
-            (RunState::SentOut { key } | RunState::SentUnconfirmed { key } | RunState::Dispatching { key, .. }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler)?,
+            (RunState::SentOut { key } | RunState::SentUnconfirmed { key } | RunState::Dispatching { key, .. }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler, body.probes.as_ref())?,
             (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(core, *order)?,
             (RunState::Returned | RunState::KeptUnproved | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),
@@ -109,7 +109,7 @@ impl TrainBody {
     }
 
     /// Asks the service what became of the run; when it ended, fetches every file in stretches.
-    fn poll_outside(&self, core: &dyn CoreCalls, key: Id, spec: Id, filler: &Name) -> Result<Polled, Refusal> {
+    fn poll_outside(&self, core: &dyn CoreCalls, key: Id, spec: Id, filler: &Name, pinned: Option<&crate::forms::ProbePlan>) -> Result<Polled, Refusal> {
         // Poll and fetch are reads: they answer while the body runs (the contract's `PortAnswer::answered`).
         let ask = |op: Name, bytes: Vec<u8>| core.call_port(&PortCall::new(ports::COMPUTE, op).filled_by(filler.clone()), &bytes, None).answered();
         let state: ComputeState = decode(&ask(ports::COMPUTE_POLL, postcard::to_allocvec(&ComputeKey { key, spec }).expect("encodes"))?, "the service's state")?;
@@ -118,9 +118,9 @@ impl TrainBody {
                 if !pure::measures_finite(&measures) {
                     return refuse(words::NOT_FINITE, "the service's measures are not finite");
                 }
-                // An end for another run or spec, or a probe report that does not hold, fails the custody before a
-                // byte is fetched (old `connector.rs` lines 126 to 173).
-                if (ended_key, ended_spec) != (key, spec) || !pure::probe_report_holds(&probes) {
+                // An end for another run or spec, or a probe report that does not hold or does not cover exactly the
+                // pack's pinned probes, fails the custody before a byte is fetched (old `connector.rs` 126 to 173).
+                if (ended_key, ended_spec) != (key, spec) || !pure::probe_report_holds(&probes) || !pinned.is_some_and(|plan| pure::probe_report_covers(plan, &probes)) {
                     return Ok(Polled::Unfit);
                 }
                 (files, timeline.as_ref().is_none_or(|t| t.validate().is_ok()))

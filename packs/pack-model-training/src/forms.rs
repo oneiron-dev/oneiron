@@ -198,6 +198,26 @@ pub struct StartOutsideArgs {
     pub base: CheckpointPin,
     pub recipe: String,
     pub filler: Name,
+    /// The pack's probes of the run: the service's report must cover exactly these.
+    pub probes: ProbePlan,
+}
+
+/// The pack's own probes of a run (old `TrainingPlan`'s `harness`, `settings` and `probes`): pinned with the run
+/// and in its spec at the dispatch; the service's report must cover exactly these.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbePlan {
+    /// The harness that reads the probes, `<repository>@<revision>`.
+    pub harness: String,
+    /// The harness's settings, as its own bytes.
+    pub settings: Vec<u8>,
+    pub cases: Vec<ProbeCase>,
+}
+
+/// One probe: its id and the hash of its input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeCase {
+    pub id: String,
+    pub input: BlobHash,
 }
 
 /// `train.pin_dispatch` (reached from the pack's own starts): the binding a start commits, in an act of its own,
@@ -211,6 +231,8 @@ pub struct PinDispatchArgs {
     pub recipe: String,
     /// A run here: the workload pinned at `gpu-jobs` for it.
     pub workload: Option<Id>,
+    /// The pack's probes of a run sent outside.
+    pub probes: Option<ProbePlan>,
 }
 
 /// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the Owner's
@@ -245,6 +267,11 @@ pub struct RunRow {
     /// The records of the set's two parts (training, then held-out); a part an erase took is gone from Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<Id>,
+    /// The pack's probes, pinned at the dispatch outside (in the spec as well). Always written (`None` too): the
+    /// row is stored by name, but `train.read` answers it inside `RunSeen` by position, where a skipped field
+    /// would shift `score`.
+    #[serde(default)]
+    pub probes: Option<ProbePlan>,
 }
 
 /// `train.read`'s answer.
@@ -291,6 +318,8 @@ pub struct ComputeAsk {
     pub training: PartPin,
     pub base: CheckpointPin,
     pub recipe: String,
+    /// The pack's probes: the report at the end covers exactly these.
+    pub probes: ProbePlan,
 }
 
 /// Operation `poll`: by the key and the spec's hash.

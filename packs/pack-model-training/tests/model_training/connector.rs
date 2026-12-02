@@ -43,6 +43,8 @@ pub struct Faults {
     pub failed_on_train: bool,
     /// The service's probe report says one probe's argmax flipped between the checkpoint and its export.
     pub flipped_probe: bool,
+    /// The service's probe report adds a probe the pack never pinned.
+    pub invented_probe: bool,
     /// The service answers `Ended` for another spec than the one asked about.
     pub other_spec: bool,
     /// The end's manifest names `tokenizer.json` twice.
@@ -148,7 +150,10 @@ impl CompiledBody for Connector {
                     pins.push(pins[1].clone());
                 }
                 let spec = if self.faults.other_spec { core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("trainshop.spec"), &[b"another"]) } else { asked.spec };
-                let probes = vec![ProbeOutcome { probe: "probe-1".into(), training_argmax: 3, export_argmax: if self.faults.flipped_probe { 4 } else { 3 }, max_logit_difference: 0.001 }];
+                let mut probes = vec![ProbeOutcome { probe: "probe-1".into(), training_argmax: 3, export_argmax: if self.faults.flipped_probe { 4 } else { 3 }, max_logit_difference: 0.001 }];
+                if self.faults.invented_probe {
+                    probes.push(ProbeOutcome { probe: "probe-of-its-own".into(), training_argmax: 1, export_argmax: 1, max_logit_difference: 0.0 });
+                }
                 ComputeState::Ended { files: pins, measures: vec![Measure { name: "loss".into(), value: 0.25 }], timeline, key: asked.key, spec, probes }
             };
             postcard::to_allocvec(&state).expect("a state encodes")

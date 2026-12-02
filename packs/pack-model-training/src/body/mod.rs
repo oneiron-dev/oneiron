@@ -294,16 +294,19 @@ impl TrainBody {
             checkpoint: None,
             replaced: None,
             sets,
+            probes: None,
         };
         let draft = Draft::in_form(run_key(run), kinds::RUN, cx.place, &body).expect("a run row encodes");
         let left_out = cut.left_out.into_iter().collect();
         done(&Prepared { run, training, held_out, exact_overlaps: cut.exact_overlaps, left_out }, batch.put(draft))
     }
 
-    /// The spec handed to the compute: the training part's hash, the base pin and the recipe. Never the held-out part.
-    /// The base is named by its digest (its files sorted by name): the caller's order of the files changes nothing.
-    pub(crate) fn spec_of(body: &RunRow, base: &crate::forms::CheckpointPin, recipe: &str) -> Id {
-        Id::of(pure::PURPOSE_SPEC, &[&body.training.hash.0, &pure::checkpoint_digest(base).to_stored(), recipe.as_bytes()])
+    /// The spec handed to the compute: the training part's hash, the base pin, the recipe and the pack's probes (their
+    /// inputs, the harness, its settings: a service's end echoes the spec, so it answers for those). Never the
+    /// held-out part. The base is named by its digest (its files sorted by name): their order changes nothing.
+    pub(crate) fn spec_of(body: &RunRow, base: &crate::forms::CheckpointPin, recipe: &str, probes: Option<&crate::forms::ProbePlan>) -> Id {
+        let probes = probes.map(|p| postcard::to_allocvec(p).expect("a probe plan encodes")).unwrap_or_default();
+        Id::of(pure::PURPOSE_SPEC, &[&body.training.hash.0, &pure::checkpoint_digest(base).to_stored(), recipe.as_bytes(), &probes])
     }
 
     /// `train.pin_dispatch`: commits a start's binding (where the run runs, the base, the recipe, the spec, the key)
@@ -317,10 +320,11 @@ impl TrainBody {
         if body.state != RunState::Prepared {
             return refuse(words::WRONG_STATE, "only a prepared run is pinned for a dispatch");
         }
-        body.spec = Some(Self::spec_of(&body, &args.base, &args.recipe));
+        body.spec = Some(Self::spec_of(&body, &args.base, &args.recipe, args.probes.as_ref()));
         body.runs_on = args.runs_on;
         body.base = Some(args.base);
         body.recipe = args.recipe;
+        body.probes = args.probes;
         body.state = RunState::Dispatching { key: args.run, workload: args.workload };
         self.outcome(args.run, &row, body)
     }
@@ -344,10 +348,11 @@ impl TrainBody {
             InnerCall::Held(held) => return Ok(Err(Answer::waiting_on(held))),
             InnerCall::Refused(refusal) => return Err(refusal),
         }
-        body.spec = Some(Self::spec_of(body, &args.base, &args.recipe));
+        body.spec = Some(Self::spec_of(body, &args.base, &args.recipe, args.probes.as_ref()));
         body.runs_on = args.runs_on;
         body.base = Some(args.base);
         body.recipe = args.recipe;
+        body.probes = args.probes;
         body.state = RunState::Dispatching { key: run, workload: args.workload };
         Ok(Ok(()))
     }
@@ -429,13 +434,13 @@ impl TrainBody {
             RunState::Prepared => {
                 self.startable(view, core, &body, &args.base, &args.recipe)?;
                 pure::writes_well_formed(&args.writes).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
-                let spec = Self::spec_of(&body, &args.base, &args.recipe);
+                let spec = Self::spec_of(&body, &args.base, &args.recipe, None);
                 let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &Self::workload_of(&body, spec, &args.base, &args.recipe, args.request, &args.writes)) {
                     InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
                     InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),
                 };
-                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Here, base: args.base, recipe: args.recipe, workload: Some(workload.workload) };
+                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Here, base: args.base, recipe: args.recipe, workload: Some(workload.workload), probes: None };
                 if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
                     return Ok(wait);
                 }
@@ -461,7 +466,8 @@ impl TrainBody {
         match (&body.state, &body.runs_on) {
             (RunState::Prepared, _) => {
                 self.startable(view, core, &body, &args.base, &args.recipe)?;
-                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Outside { filler: args.filler }, base: args.base, recipe: args.recipe, workload: None };
+                pure::probe_plan_well_formed(&args.probes).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Outside { filler: args.filler }, base: args.base, recipe: args.recipe, workload: None, probes: Some(args.probes) };
                 if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
                     return Ok(wait);
                 }
@@ -486,8 +492,8 @@ impl TrainBody {
             _ => return refuse(words::WRONG_STATE, "only a prepared run starts, and a run dispatching outside is settled"),
         }
         let RunsOn::Outside { filler } = body.runs_on.clone() else { return refuse(words::WRONG_STATE, "the run is pinned to run here") };
-        let (Some(spec), Some(base)) = (body.spec, body.base.clone()) else { return refuse(words::WRONG_STATE, "the run's binding is not pinned") };
-        let ask = ComputeAsk { key: args.run, spec, training: body.training.clone(), base, recipe: body.recipe.clone() };
+        let (Some(spec), Some(base), Some(probes)) = (body.spec, body.base.clone(), body.probes.clone()) else { return refuse(words::WRONG_STATE, "the run's binding is not pinned") };
+        let ask = ComputeAsk { key: args.run, spec, training: body.training.clone(), base, recipe: body.recipe.clone(), probes };
         let call = PortCall::new(ports::COMPUTE, ports::COMPUTE_TRAIN).filled_by(filler);
         let state: Option<ComputeState> = match core.call_port(&call, &postcard::to_allocvec(&ask).expect("encodes"), None) {
             core_pack_api::PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).ok(),
