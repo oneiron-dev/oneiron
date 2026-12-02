@@ -49,6 +49,16 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let cancelled = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[])).is_some();
         if let Some((n, placement)) = last_placement {
             match call.attempts(id).into_iter().find(|(m, _)| *m == n).map(|(_, attempt)| attempt) {
+                // A cancel is the way out of an attempt no machine's launch stands behind: it ends as stopped and
+                // the order closes, so nothing is placed again; a key that runs under it after all is one no open
+                // order knows, and its machine's next pass stops it.
+                Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed && attempt.launch_not_asked && cancelled => {
+                    let end = End { cause: words::STOPPED, occupied_ms: 0, exit: None, checkpoint: None };
+                    let ended = AttemptRow { phase: AttemptPhase::Ended, end: Some(end), ..attempt };
+                    batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &ended)?);
+                    close(call, &mut batch, &mut report, id, OrderStateRow { state: OrderState::Cancelled, ..state })?;
+                    continue;
+                }
                 // An unconfirmed end: the order waits for it, and no attempt is placed again.
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
                     let blocked = vec![Blocker { word: words::ATTEMPT_UNCONFIRMED, machine: Some(attempt.machine), key: Some(keys::WRITE_OFF_WAIT_MS), clears_at: None }];
@@ -56,7 +66,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     report.waiting += 1;
                     continue;
                 }
-                Some(attempt) => match attempt.end {
+                Some(attempt) => match attempt.end.clone() {
                     // Attempt n ended: the after rule says what follows, once. A cancelled order has nothing to follow.
                     // (An attempt that was unconfirmed and whose end the scope told after all is attempt n as well.)
                     Some(end) if (state.state == (OrderState::Placed { n }) || waits_unconfirmed(&state.state)) && !cancelled => {
@@ -84,18 +94,25 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         if waits_unconfirmed(&state.state) {
                             write_state(call, &mut batch, id, OrderStateRow { state: OrderState::Placed { n }, ..state })?;
                         }
+                        // An open attempt on a machine whose offer is old: its machine does not look it up, so the
+                        // placing side writes it unconfirmed. The Owner can then write it off; the machine, back,
+                        // takes the state its scope tells.
+                        if offers.iter().find(|(machine, _)| *machine == attempt.machine).is_none_or(|(_, offer)| fit::window_passed(offer.seen_at, now, window_ms)) {
+                            let row = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(now), ..attempt };
+                            batch = batch.put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), numbered(kinds::ATTEMPT, id, n), &row)?);
+                        }
                         count(&order);
                         continue;
                     }
                 },
-                // Placed and not yet taken by its machine: the attempt is open. A placement no machine took in its
-                // start window is taken back: its attempt ends at zero seconds, written only while no machine wrote
-                // one, and the next pass reads that end as any other (the after rule, or the cancel that waited).
+                // Placed and not yet taken by its machine: the attempt is open. After the start window the placing
+                // side writes it UNCONFIRMED, only while no machine wrote one: it has no word of the machine, which
+                // may have launched the key and not yet brought its row. "Never started" is the serving machine's
+                // word alone; until then the order waits, and a cancel or the Owner's write-off is its way out.
                 None => {
                     if fit::window_passed(placement.at, now, window_ms) {
                         let attempt_key = numbered(kinds::ATTEMPT, id, n);
-                        let end = End { cause: words::START_WINDOW_PASSED, occupied_ms: 0, exit: None, checkpoint: None };
-                        let row = AttemptRow { phase: AttemptPhase::Ended, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: None, started_at: now, end: Some(end), unconfirmed_since: None };
+                        let row = super::serving::launch_not_asked(&placement, n, now);
                         batch = batch.expect(attempt_key.clone(), Expected::Absent).put(call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?);
                     }
                     count(&order);

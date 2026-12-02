@@ -52,6 +52,8 @@ fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
 /// The attempt row of a state the scope answered, or `None` when the state leaves the row as it is.
 fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64) -> AttemptRow {
     let (phase, end, cutoff_at) = match state {
+        // A stop the scope took is not taken back by a look-up that still says running: the attempt stays stopping.
+        ScopeState::Running { .. } if attempt.phase == AttemptPhase::Stopping => (AttemptPhase::Stopping, None, attempt.cutoff_at),
         ScopeState::Running { cutoff_at } => (AttemptPhase::Running, None, *cutoff_at),
         ScopeState::Stopping => (AttemptPhase::Stopping, None, attempt.cutoff_at),
         ScopeState::Ended { end, .. } => (AttemptPhase::Ended, Some(end.clone()), attempt.cutoff_at),
@@ -59,11 +61,22 @@ fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64
         // The attempt stays asked and is looked up again through its start window. After it, as for a running
         // attempt the scope does not know or cannot tell of, it is unconfirmed: never launched again by itself,
         // whatever its pin says of a retry, and looked up at every pass until the scope can tell.
+        // This machine's own word on a key whose launch it never asked: it does not hold the key, so nothing started.
+        // Old: the close `StartWindowPassed` came only after the node's own status "absent" on a dispatch its journal
+        // never took (`gpu_execution_node/issuer/connector/sends.rs`, `status_absent`).
+        ScopeState::NotKnown if attempt.launch_not_asked => (AttemptPhase::Ended, Some(ended_at_zero(words::START_WINDOW_PASSED)), attempt.cutoff_at),
         ScopeState::NotKnown if attempt.phase == AttemptPhase::Asked && !fit::window_passed(attempt.started_at, now, window_ms) => (AttemptPhase::Asked, None, attempt.cutoff_at),
         ScopeState::NotKnown | ScopeState::CannotTell => (AttemptPhase::Unconfirmed, None, attempt.cutoff_at),
     };
     let unconfirmed_since = (phase == AttemptPhase::Unconfirmed).then(|| attempt.unconfirmed_since.unwrap_or(now));
-    AttemptRow { phase, end, cutoff_at, unconfirmed_since, ..attempt.clone() }
+    // The scope answered: the look-up errs no more, and a key it holds was launched, whoever wrote the row.
+    AttemptRow { phase, end, cutoff_at, unconfirmed_since, launch_not_asked: attempt.launch_not_asked && phase == AttemptPhase::Unconfirmed, lookup_erred_since: None, ..attempt.clone() }
+}
+
+/// The row of an attempt no machine's launch stands behind, as either side writes it once the start window of its
+/// placement has passed: unconfirmed, never "never started". Only the serving machine's scope can say that.
+pub(super) fn launch_not_asked(placement: &PlacementRow, n: u16, now: Moment) -> AttemptRow {
+    AttemptRow { phase: AttemptPhase::Unconfirmed, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: None, started_at: now, end: None, unconfirmed_since: Some(now), launch_not_asked: true, lookup_erred_since: None, output_owed_since: None }
 }
 
 /// The reasons inside a launch that clear by trying again: the attempt never started. Any other reason is a pin
@@ -107,7 +120,7 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     if offer.facts.machine != placement.machine {
         return Err(refuse(words::NOT_THIS_MACHINE, "the placement names another machine"));
     }
-    let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None };
+    let attempt = AttemptRow { phase: AttemptPhase::Asked, key: placement.key, machine: placement.machine, try_number: u32::from(n), cutoff_at: order.cutoff_ms.map(|ms| Moment(call.cx.at.0.saturating_add(ms))), started_at: call.cx.at, end: None, unconfirmed_since: None, launch_not_asked: false, lookup_erred_since: None, output_owed_since: None };
     let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
     let blocked = fit::fit(&order, &pinned.pin, placement.machine, offer, call.cx.at);
     // The pin is checked again before a machine takes it: the row another machine wrote is data, not proof. It must
@@ -117,8 +130,14 @@ fn launched(call: &Call, id: Id, n: u16, placement: &PlacementRow, filler: &Name
     let attempt = if cancelled {
         AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::STOPPED)), ..attempt }
     } else if fit::window_passed(placement.at, call.cx.at, window_ms(call)) {
-        // The placing side takes such a placement back by the same stamp and the same key: both write this end.
-        AttemptRow { phase: AttemptPhase::Ended, end: Some(ended_at_zero(words::START_WINDOW_PASSED)), ..attempt }
+        // The start window passed: nothing is launched any more. "Never started" is this machine's own word, its
+        // scope's "I do not hold this key". A key the scope holds (a launch whose attempt row was never committed),
+        // or cannot tell of, leaves the attempt unconfirmed: the look-up of the next pass takes the scope's state.
+        let unconfirmed = launch_not_asked(placement, n, call.cx.at);
+        match call.ask_port::<_, ScopeState>(ports::SCOPE, ports::SCOPE_LOOK_UP, filler, &ScopeKey { key: placement.key }) {
+            Ok(ScopeState::NotKnown) => settled(&unconfirmed, &ScopeState::NotKnown, call.cx.at, window_ms(call)),
+            _ => unconfirmed,
+        }
     } else if offer.execution != Name::new("on") {
         // This machine runs no work while its own Setting `gpu.machine.execution` is not `on`, whatever the placing
         // side read: the attempt ends at zero seconds, and the order is back among the waiting with its reason.
@@ -254,11 +273,22 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             continue;
         }
         // Every attempt with no end is looked up at every pass, an unconfirmed one too: the scope may tell again.
-        // A look-up that errs says nothing of the workload: the row stays as it is and is asked again next pass.
+        // A look-up that errs says nothing of the workload, and is asked again next pass. Once it has erred for
+        // longer than the window the attempt is unconfirmed, so that the Owner can write it off.
         let state: ScopeState = match call.ask_port(ports::SCOPE, ports::SCOPE_LOOK_UP, &filler, &ScopeKey { key: attempt.key }) {
             Ok(state) => state,
             Err(PortAnswer::Held(held)) => return Ok(Answer::waiting_on(held)),
-            Err(_) => continue,
+            Err(_) => {
+                let since = attempt.lookup_erred_since.unwrap_or(call.cx.at);
+                let mut after = AttemptRow { lookup_erred_since: Some(since), ..attempt.clone() };
+                if attempt.phase != AttemptPhase::Unconfirmed && fit::window_passed(since, call.cx.at, window_ms(call)) {
+                    after = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(call.cx.at), ..after };
+                }
+                if after != attempt {
+                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
+                }
+                continue;
+            }
         };
         let cancelled = call.row::<CancelRow>(&super::part(kinds::CANCEL, id, &[])).is_some();
         // A running attempt with a cutoff: the checkpoint signals and the warning that became due since the last
@@ -277,12 +307,17 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 let _ = call.core.call_port(&PortCall::new(ports::SCOPE, ports::SCOPE_SIGNAL).filled_by(filler.clone()), &encode(&ScopeSignal { key: attempt.key, signal }), None);
             }
         }
-        if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) && attempt.phase != AttemptPhase::Stopping {
-            // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement.
+        if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) {
+            // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement. A stop
+            // is safe to repeat: it is asked at every pass while the scope says running, and counted once.
             match stopped(call, &attempt, &filler) {
                 Ok(Ok(after)) => {
-                    batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
-                    report.stopped.push((id, n));
+                    if attempt.phase != AttemptPhase::Stopping {
+                        report.stopped.push((id, n));
+                    }
+                    if after != attempt {
+                        batch = batch.put(call.draft_beside(&order_key, attempt_key, &after)?);
+                    }
                 }
                 Ok(Err(waits)) => return Ok(waits),
                 Err(_) => {}
@@ -374,7 +409,7 @@ mod tests {
 
     fn asked_at(started_at: u64) -> AttemptRow {
         let id = Id::of(Purpose::new("gpu.test_attempt"), &[b"one"]);
-        AttemptRow { phase: AttemptPhase::Asked, key: id, machine: id, try_number: 1, cutoff_at: None, started_at: Moment(started_at), end: None, unconfirmed_since: None }
+        AttemptRow { phase: AttemptPhase::Asked, key: id, machine: id, try_number: 1, cutoff_at: None, started_at: Moment(started_at), end: None, unconfirmed_since: None, launch_not_asked: false, lookup_erred_since: None, output_owed_since: None }
     }
 
     /// The guide's mistake 8: "not known" once is no proof that a launch never started. Inside the start window the
@@ -391,5 +426,27 @@ mod tests {
         assert_eq!(still, after, "the moment it was first found unconfirmed stays");
         let told = settled(&after, &ScopeState::Running { cutoff_at: None }, Moment(124_000), window);
         assert_eq!((told.phase, told.unconfirmed_since), (AttemptPhase::Running, None), "the scope can tell again");
+    }
+
+    /// "Never started" is the serving machine's own word, and only on a key whose launch it never asked: the old
+    /// close `StartWindowPassed` after the node's status "absent" on a dispatch its journal never took. A key the
+    /// scope holds after all was launched: the attempt runs, and is no longer one whose launch was not asked.
+    #[test]
+    fn an_attempt_whose_launch_was_never_asked_ends_never_started_only_on_the_scopes_word_that_it_does_not_hold_the_key() {
+        let row = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(Moment(70_000)), launch_not_asked: true, ..asked_at(70_000) };
+        let absent = settled(&row, &ScopeState::NotKnown, Moment(100_000), 60_000);
+        assert_eq!((absent.phase, absent.end.map(|end| (end.cause, end.occupied_ms))), (AttemptPhase::Ended, Some((words::START_WINDOW_PASSED, 0))));
+        assert_eq!(settled(&row, &ScopeState::CannotTell, Moment(100_000), 60_000), row, "a scope that cannot tell proves nothing");
+        let held = settled(&row, &ScopeState::Running { cutoff_at: None }, Moment(100_000), 60_000);
+        assert_eq!((held.phase, held.launch_not_asked, held.unconfirmed_since), (AttemptPhase::Running, false, None), "the scope holds the key: it was launched");
+        let asked = AttemptRow { phase: AttemptPhase::Unconfirmed, unconfirmed_since: Some(Moment(70_000)), ..asked_at(1_000) };
+        assert_eq!(settled(&asked, &ScopeState::NotKnown, Moment(100_000), 60_000).phase, AttemptPhase::Unconfirmed, "a launch that was asked is never read as never started");
+    }
+
+    /// A stop the scope took is not taken back by a look-up that still says running: the phase does not flip.
+    #[test]
+    fn an_attempt_that_is_stopping_stays_stopping_while_the_scope_still_says_running() {
+        let stopping = AttemptRow { phase: AttemptPhase::Stopping, ..asked_at(1_000) };
+        assert_eq!(settled(&stopping, &ScopeState::Running { cutoff_at: None }, Moment(31_000), 60_000), stopping);
     }
 }

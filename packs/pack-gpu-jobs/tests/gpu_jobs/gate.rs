@@ -496,7 +496,7 @@ fn an_unconfirmed_attempt_is_looked_up_again_at_each_pass_and_ends_once_the_scop
 }
 
 #[test]
-fn nothing_is_placed_on_a_machine_whose_offer_is_older_than_the_setting_allows_and_a_placement_no_machine_takes_is_taken_back() {
+fn nothing_is_placed_on_a_machine_whose_offer_is_older_than_the_setting_allows_and_a_placement_no_machine_took_ends_never_started_only_on_that_machines_own_word() {
     let mut vault = vault();
     serving(&mut vault);
     passes(&mut vault, 1);
@@ -507,19 +507,27 @@ fn nothing_is_placed_on_a_machine_whose_offer_is_older_than_the_setting_allows_a
     passes(&mut vault, 1);
     let read = seen(&mut vault, order);
     assert_eq!((read.state.state.clone(), read.attempts.len()), (OrderState::Placed { n: 1 }, 0), "placed on the last offer, taken by no machine: {read:?}");
-    // The start window passes: the placement is taken back at zero seconds, and nothing more is placed on the
-    // machine that went away. The reason names the Setting.
+    // The start window passes. The placing side has no word of the machine: the attempt is unconfirmed, with no
+    // end, and the order waits for it. It is not placed again.
     passes(&mut vault, 4);
     let read = seen(&mut vault, order);
-    assert_eq!(read.attempts.iter().map(|(_, attempt)| attempt.end.as_ref().map(|end| (end.cause.clone(), end.occupied_ms))).collect::<Vec<_>>(), vec![Some((words::START_WINDOW_PASSED, 0))], "the placement no machine took ended at zero seconds: {read:?}");
-    let OrderState::Open { blocked, .. } = &read.state.state else { panic!("the order waits for a machine: {:?}", read.state) };
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| (attempt.phase, attempt.end.clone())).collect::<Vec<_>>(), vec![(AttemptPhase::Unconfirmed, None)], "without the machine's word the attempt has no end: {read:?}");
+    let OrderState::Open { blocked, .. } = &read.state.state else { panic!("the order waits for its attempt: {:?}", read.state) };
+    assert!(blocked.iter().any(|reason| reason.word == words::ATTEMPT_UNCONFIRMED), "the order waits for the unconfirmed attempt: {blocked:?}");
+    assert_eq!(read.placements.len(), 1, "and it is not placed again");
+    // Another order, placed now: nothing is placed on a machine whose offer is old. The reason names the Setting.
+    let second = placed(&mut vault);
+    passes(&mut vault, 1);
+    let OrderState::Open { blocked, .. } = seen(&mut vault, second).state.state else { panic!("the second order waits for a machine") };
     assert!(blocked.iter().any(|reason| reason.word == words::MACHINE_NOT_READY && reason.key.as_ref().map(Name::as_str) == Some("gpu.offer.stale_after_ms")), "a machine whose offer is old is not ready: {blocked:?}");
-    assert_eq!(read.placements.len(), 1, "nothing is placed on a machine that went away");
     assert!(runs(&mut vault).is_empty(), "and nothing was launched");
-    // The machine comes back: its offer is new, and the order runs as attempt two.
+    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: second, why: words::STOPPED }, home());
+    // The machine comes back. Its own pass says that its scope does not hold the key: only now does attempt one end
+    // as never started, at zero seconds, and the after rule places attempt two, which runs.
     set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
-    passes(&mut vault, 3);
+    passes(&mut vault, 5);
     let read = seen(&mut vault, order);
+    assert_eq!(read.attempts[0].1.end.as_ref().map(|end| (end.cause.clone(), end.occupied_ms)), Some((words::START_WINDOW_PASSED, 0)), "the machine's own word ended attempt one: {read:?}");
     assert_eq!(read.attempts.last().map(|(n, attempt)| (*n, attempt.phase)), Some((2, AttemptPhase::Running)), "back, the machine takes attempt two: {read:?}");
     assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "one launch at the scope");
 }
@@ -542,25 +550,38 @@ fn a_stop_the_scope_refuses_leaves_that_attempt_as_it_is_and_the_pass_goes_on_to
 }
 
 #[test]
-fn a_key_that_still_runs_under_an_attempt_the_placing_side_took_back_is_stopped_when_its_machine_is_back() {
+fn a_workload_its_machine_launched_while_cut_off_for_longer_than_the_start_window_runs_on_as_one_launch_and_its_order_is_not_placed_again() {
     let mut vault = vault();
     serving(&mut vault);
     passes(&mut vault, 1);
-    // The machine goes away from the vault (its loop writes nothing more) after it was offered, and the order is
-    // placed on its last offer. On the machine the workload did start: its scope is told so here, by its own entry.
+    // The machine is cut off from the vault (its loop writes nothing more) after it was offered. An order of a
+    // workload that is NOT safe to run twice is placed on its last offer. On the machine the workload did start:
+    // its scope is told so here, by its own entry; no attempt row reaches the vault.
     set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(String::new()));
-    let order = placed(&mut vault);
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &WorkloadPin { retry_safe: false, ..pin(NETWORK_NONE) }, home());
+    let OrderOutcome { order, .. } = vault.owner(verbs::ORDER_PLACE, &order_of(workload), home());
     passes(&mut vault, 1);
-    let read = seen(&mut vault, order);
-    let started: ScopeState = vault.owner(scope_filler::STARTS, &ScopeKey { key: read.placements[0].1.key }, vault_place());
-    assert!(matches!(started, ScopeState::Running { .. }), "the workload runs on the machine that is away");
-    // The start window passes: the placing side takes the placement back. The machine comes back.
+    let key = seen(&mut vault, order).placements[0].1.key;
+    let started: ScopeState = vault.owner(scope_filler::STARTS, &ScopeKey { key }, vault_place());
+    assert!(matches!(started, ScopeState::Running { .. }), "the workload runs on the machine that is cut off");
+    // The start window passes with no attempt row in the vault. The placing side has no word of the machine: the
+    // attempt is unconfirmed, never "never started", and nothing is placed a second time.
     passes(&mut vault, 4);
-    assert_eq!(seen(&mut vault, order).attempts[0].1.end.as_ref().map(|end| end.cause.clone()), Some(words::START_WINDOW_PASSED));
+    let read = seen(&mut vault, order);
+    assert_eq!(read.attempts.iter().map(|(_, attempt)| (attempt.phase, attempt.end.clone())).collect::<Vec<_>>(), vec![(AttemptPhase::Unconfirmed, None)], "no end without the machine's word: {read:?}");
+    assert_eq!(read.placements.len(), 1, "the order is not placed again while its attempt is unconfirmed");
+    // The machine is back: its scope holds the key, so the attempt runs. ONE launch of the key, not stopped mid-run.
     set(&mut vault, keys::SCOPE_FILLED_BY, Value::Text(FILLER.into()));
-    passes(&mut vault, 2);
-    let first = runs(&mut vault).into_iter().find(|run| matches!(&run.state, ScopeState::Ended { end, .. } if end.cause == words::STOPPED));
-    assert!(first.is_some(), "the key that ran under the attempt that was taken back is stopped at the scope: {:?}", runs(&mut vault));
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.state.state.clone(), read.placements.len(), read.attempts[0].1.phase), (OrderState::Placed { n: 1 }, 1, AttemptPhase::Running), "the attempt its machine started runs on: {read:?}");
+    assert!(matches!(runs(&mut vault).as_slice(), [Run { state: ScopeState::Running { .. }, asked: 1, .. }]), "one launch of the key, and it still runs: {:?}", runs(&mut vault));
+    // It ends by itself: the order is done on its one attempt.
+    done(vault.owner_answer(FINISH, &Finish { key, exit: 0, occupied_ms: 1_000, outputs: Vec::new() }, vault_place()), &FINISH);
+    passes(&mut vault, 3);
+    let read = seen(&mut vault, order);
+    assert_eq!((read.state.state.clone(), read.placements.len()), (OrderState::Done, 1), "done on the one attempt: {read:?}");
+    assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1], "and the key was launched once");
 }
 
 #[test]

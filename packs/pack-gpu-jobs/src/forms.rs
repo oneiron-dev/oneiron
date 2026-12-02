@@ -313,6 +313,17 @@ pub struct AttemptRow {
     pub end: Option<End>,
     /// The moment the attempt's end was first found unconfirmed: the wait before a write-off counts from it.
     pub unconfirmed_since: Option<Moment>,
+    /// No machine's launch stands behind this row: its start window passed with no attempt row, and the row was
+    /// written unconfirmed. Only for such a row is the serving machine's "I do not hold this key" the word that
+    /// nothing started. Old: a dispatch the node's journal never took (`journaled` of `issuer/connector/sends.rs`).
+    #[serde(default)]
+    pub launch_not_asked: bool,
+    /// The moment since which every look-up of the key at the scope erred; `None` after one that answered.
+    #[serde(default)]
+    pub lookup_erred_since: Option<Moment>,
+    /// The moment since which the scope tells the end and an output is not home; `None` while none is owed.
+    #[serde(default)]
+    pub output_owed_since: Option<Moment>,
 }
 
 /// A `gpu.output` row; its bytes are large bytes bound to the row.
