@@ -69,6 +69,9 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 - Conversations an owner set aside (`excluded_conversations.rs`): not carried; there is no such row in the new form
   yet (one line for the lead when one is named).
 - A call that does not wait (G41); the route and payer of the call (G109); a paid call (MW-1).
+- Several rows with no tags in ONE call: each is one reading; when a later one is held, the act waits, and when it
+  runs again the readings made before the hold answer `DoneNotAtHand` (their answers were kept nowhere, so that an
+  erase reaches them), so those rows answer `NotRead`. A caller whose reading may be held asks one row at a time.
 - Candidates from a document's segments: no document kind is heard or named (`source-import` brings documents in,
   no names); the ported `document_segments` waits, and `extract.docs.segments_per_read` with it.
 - The sieve's thirteen policy numbers (`dreamer_wake/sieve/policy.rs`, interests and confidences) are not ported:
