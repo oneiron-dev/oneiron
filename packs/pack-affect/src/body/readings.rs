@@ -1,14 +1,13 @@
 //! Readings by hand (`affect.annotate`, `affect.annotate.remove`; old `affect/annotation_as.rs`,
 //! `affect/consolidation/entity_vad.rs`) and the one reading of a turn the other verbs use.
 
-use super::{AffectBody, done, refuse, writer};
+use super::{AffectBody, Stop, done, refuse, writer};
 use crate::forms::{AnnotateArgs, AnnotateOutput, RemoveArgs, RemoveOutput, Vad, VadRow};
 use crate::sums::{Reading, out_of_range};
 use crate::tagging_forms::{Freshness, ReadArgs as TagReadArgs, ReadOutput as TagReadOutput};
 use crate::{kinds, tagging, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
@@ -69,8 +68,9 @@ impl AffectBody {
 
 /// The one reading of a turn that this act is shown. A reading by hand first (the old door read the annotation
 /// before the tagger's saved mood): the caller's OWN when they gave one, else the newest by any writer the act
-/// is shown; else the tagger's observation through `tag.read`. `None` when the turn is not shown or carries none.
-pub fn reading_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey) -> Result<Option<Reading>, Refusal> {
+/// is shown; else the tagger's observation through `tag.read` ([`tag_answer`]). `None` when the turn is not shown
+/// or carries none; a held `tag.read` stops the act, which waits on it.
+pub fn reading_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey) -> Result<Option<Reading>, Stop> {
     let Some(place) = view.get(turn).map(|row| row.place) else { return Ok(None) };
     let by_hand = view
         .scan(&kinds::VAD, &vad_prefix(turn))
@@ -78,21 +78,25 @@ pub fn reading_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: 
         .filter_map(|(_, row)| row.read_in_form::<VadRow>().ok())
         .filter(|row| row.target == *turn && out_of_range(&row.vad).is_none())
         .max_by_key(|row| (row.written_by == cx.actor.id, row.written_at, row.written_by));
-    match by_hand {
-        Some(row) => Ok(Some(Reading { vad: row.vad, stale: false, at: row.written_at })),
-        None => tag_read(core, place, turn),
+    if let Some(row) = by_hand {
+        return Ok(Some(Reading { vad: row.vad, stale: false, at: row.written_at }));
     }
+    // NAMES[tagging]: `tag.read` takes its place from the frame; the turn's own place is named.
+    let args = postcard::to_allocvec(&TagReadArgs { turns: vec![turn.clone()] }).expect("plain data");
+    tag_answer(core.call_verb(&tagging::READ, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()), turn)
 }
 
-/// The tagger's reading of this turn through `tag.read`, called at the turn's place (NAMES[tagging]: its place is
-/// read from the frame); `None` for a turn with no mood.
-fn tag_read(core: &dyn CoreCalls, place: Place, turn: &RowKey) -> Result<Option<Reading>, Refusal> {
-    let args = postcard::to_allocvec(&TagReadArgs { turns: vec![turn.clone()] }).expect("plain data");
-    let bytes = match core.call_verb(&tagging::READ, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
+/// The tagger's reading of `turn` from what a call of `tag.read` answered. Three answers are told apart (shared
+/// core page 13, line 7): DONE reads the turn's entry (none, or a mood off the scale: no reading); HELD stops the act,
+/// which waits on the read; done and NOT AT HAND is refused `affect.reading_not_at_hand`, and nothing is rated from
+/// it. A REFUSED read (the caller holds no `tag.read`, or no tagger is on this machine) shows no reading, as a turn
+/// the caller may not read.
+pub(crate) fn tag_answer(call: InnerCall, turn: &RowKey) -> Result<Option<Reading>, Stop> {
+    let bytes = match call {
         InnerCall::Done(bytes) => bytes,
-        // A refused read (the caller holds no `tag.read`, or no tagger is on this machine) shows no reading, as a
-        // turn the caller may not read; a read is never held.
-        _ => return Ok(None),
+        InnerCall::Held(held) => return Err(Stop::Waits(held)),
+        InnerCall::DoneNotAtHand(why) => return Err(refuse(words::READING_NOT_AT_HAND, format!("the answer of tag.read is not at hand ({why:?})")).into()),
+        InnerCall::Refused(_) => return Ok(None),
     };
     let out: TagReadOutput = postcard::from_bytes(&bytes).map_err(|_| refuse(words::INPUT_UNREADABLE, "the answer of tag.read".into()))?;
     Ok(out.turns.into_iter().find(|t| t.turn == *turn).and_then(|t| {
