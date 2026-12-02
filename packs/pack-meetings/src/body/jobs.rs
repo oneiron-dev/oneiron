@@ -173,13 +173,13 @@ impl MeetingsBody {
             return rest(true);
         }
         let asks = watch.asks + 1;
-        // The first ask arms the morning's; the second arms the rest, one catch-up window later.
+        // The first ask arms the morning's; the second arms the rest, `meetings.outcome.rested_keep_secs` later.
         let next = if asks == 1 {
-            let hour = u8::try_from(self.int(cx, &keys::OUTCOME_RE_ASK_LOCAL_HOUR).min(23)).unwrap_or(9);
+            let hour = u8::try_from(self.int(cx, &keys::OUTCOME_RE_ASK_LOCAL_HOUR)).unwrap_or(9);
             let offset = offset_minutes(core, &seen, row.place);
             ladder::re_ask_secs(now, hour, |_| offset)
         } else {
-            now.saturating_add(catch_up)
+            now.saturating_add(self.int(cx, &keys::OUTCOME_RESTED_KEEP_SECS))
         };
         let asked = WatchRow { asks, ..watch.clone() };
         let answer = done(&quiet(true, false), put_watch(&key, row.place, &asked)?).ending_in(receipts::ASKED);

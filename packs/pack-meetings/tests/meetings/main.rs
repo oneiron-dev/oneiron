@@ -345,6 +345,29 @@ fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_cl
     assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
 }
 
+/// A claim that lands PROPOSED settles nothing and disarms nothing, and the answer says so: an agent under the
+/// Owner's Grant of the role `delegate` (and `calendar.read`) records a cancel beside the Owner's `unknown`, held for
+/// his yes; its claim lands proposed: the receipt ends in `meetings.proposed` and the head stays the Owner's.
+#[test]
+fn an_outcome_that_lands_proposed_settles_nothing_and_says_proposed() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-proposed", 2 * HOUR, &["ada@example.com"]);
+    let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Unknown }, home());
+    let agent = vault.let_in_agent("agent", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::DELEGATE), &[calendar_stand_in::READ], core_grant::Reach::At(home()));
+    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event }, home());
+    let status = status_claim(&mut vault, event);
+    let answer = vault.call_as(&agent.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
+    // The agent's write is held for the Owner's yes (its class asks under the default policy); he says yes.
+    let CallAnswer::Held { held, .. } = answer else { panic!("held for the Owner's yes: {answer:?}") };
+    vault.answer_the_ask_of(held);
+    let receipts = vault.ticks(4);
+    let recorded: Vec<_> = receipts.iter().filter(|r| r.verb == verbs::OUTCOME_RECORD).map(|r| (r.end.clone(), r.word.clone())).collect();
+    assert_eq!(recorded, vec![(ReceiptEnd::Applied, Some(receipts::PROPOSED))], "the answer says proposed, not earned");
+    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(read.head, Outcome::Unknown, "the head is still the Owner's");
+}
+
 /// A job's verb called by anyone but the pack's own firing is refused FIRST, by one word, before any lookup: the
 /// Owner's call by hand of either job is refused alike for a watched meeting's key and for a key of no watch.
 #[test]

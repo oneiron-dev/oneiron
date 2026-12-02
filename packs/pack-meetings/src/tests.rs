@@ -1,7 +1,6 @@
 //! The pure parts and the declaration: every rule a ported file kept is a property or a case here.
 
 use crate::brief::{Item, Section, assemble, take_words, word_count};
-use crate::declaration::defaults;
 use crate::forms::{Basis, Evidence, MeetingReason, Outcome, OutcomeValue};
 use crate::calendar_forms::{AttendeeSaid, EventSeen, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
 use crate::meeting_test::{brief_eligible, facts, reasons};
@@ -20,6 +19,20 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
     core_pack::validate(&d).expect("the meetings pack's declaration validates");
     assert_eq!(d.pin(), declaration().pin());
+}
+
+/// A value the key's declaration cannot refuse (an hour over 23, a negative number of seconds) reads as the key's
+/// default, never as a schedule of its own (old `calendar/prep/setting_keys.rs` refused them).
+#[test]
+fn an_invalid_value_of_a_whole_number_key_reads_as_its_default() {
+    let hour = crate::declaration::most_of(&keys::OUTCOME_RE_ASK_LOCAL_HOUR);
+    assert_eq!(crate::setting_secs(Some(30), 9, hour), 9, "an hour over 23");
+    assert_eq!(crate::setting_secs(Some(-1), 9, hour), 9, "a negative hour");
+    assert_eq!(crate::setting_secs(Some(23), 9, hour), 23);
+    assert_eq!(crate::setting_secs(Some(0), 9, hour), 0, "midnight is an hour");
+    let secs = crate::declaration::most_of(&keys::OUTCOME_CATCH_UP_SECS);
+    assert_eq!(crate::setting_secs(Some(-5), 86_400, secs), 86_400, "a negative catch-up");
+    assert_eq!(crate::setting_secs(None, 86_400, secs), 86_400);
 }
 
 /// The owner's answer and the opt-in are the Owner's alone: no role preset of the pack holds them.
@@ -41,8 +54,10 @@ fn every_key_is_normal_and_holds_todays_number() {
     assert_eq!(int(keys::OUTCOME_GRACE_SECS), Some(1_800), "the manifest's grace");
     assert_eq!(int(keys::OUTCOME_CATCH_UP_SECS), Some(86_400), "CHECK_IN_CATCH_UP_SECS");
     assert_eq!(int(keys::OUTCOME_RE_ASK_LOCAL_HOUR), Some(9), "CHECK_IN_RE_ASK_LOCAL_HOUR");
+    assert_eq!(int(keys::OUTCOME_RESTED_KEEP_SECS), Some(86_400), "the rest after the re-ask has a key of its own");
+    let switch = d.keys.iter().find(|k| k.name == keys::BRIEF_EXTERNAL_ONLY).and_then(|k| k.default.as_bool());
+    assert_eq!(switch, Some(true), "the registered switch is on");
     assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal), "ruling (a): no key is risky");
-    assert_eq!(defaults::BRIEF_EXTERNAL_ONLY, true);
 }
 
 fn outcome() -> impl Strategy<Value = Outcome> {

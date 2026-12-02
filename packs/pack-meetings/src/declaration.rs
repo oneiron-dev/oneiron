@@ -29,6 +29,22 @@ pub mod defaults {
     pub const OUTCOME_CATCH_UP_SECS: i64 = 86_400;
     /// `CHECK_IN_RE_ASK_LOCAL_HOUR` (`calendar/prep/wake.rs`): 9 in the morning.
     pub const OUTCOME_RE_ASK_LOCAL_HOUR: i64 = 9;
+    /// How long the question rests open after the morning's re-ask before it rests `unknown`: one day, as the
+    /// catch-up's (`calendar/inbox_card.rs` kept the rested card a day).
+    pub const OUTCOME_RESTED_KEEP_SECS: i64 = 86_400;
+}
+
+/// The most a whole-number key may hold: the re-ask hour is 0 to 23 (old `calendar/prep/setting_keys.rs` 19 to 33,
+/// 53 to 71 refused other values); every other key has no top.
+pub fn most_of(key: &Name) -> u64 {
+    if key == &keys::OUTCOME_RE_ASK_LOCAL_HOUR { 23 } else { u64::MAX }
+}
+
+/// A whole-number Setting as the jobs read it: a key's declaration cannot say a range, so a value that is absent,
+/// negative or above `most` reads as the key's default; it never becomes a working schedule of its own.
+pub fn setting_secs(set: Option<i64>, default: i64, most: u64) -> u64 {
+    let fits = |n: i64| u64::try_from(n).ok().filter(|n| *n <= most);
+    set.and_then(fits).or_else(|| fits(default)).unwrap_or(0)
 }
 
 /// The text for models that says what the pack is for.
@@ -115,6 +131,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::OUTCOME_GRACE_SECS, defaults::OUTCOME_GRACE_SECS),
         int(keys::OUTCOME_CATCH_UP_SECS, defaults::OUTCOME_CATCH_UP_SECS),
         int(keys::OUTCOME_RE_ASK_LOCAL_HOUR, defaults::OUTCOME_RE_ASK_LOCAL_HOUR),
+        int(keys::OUTCOME_RESTED_KEEP_SECS, defaults::OUTCOME_RESTED_KEEP_SECS),
     ]
 }
 

@@ -18,7 +18,7 @@ pub mod meeting_test;
 mod tests;
 
 pub use body::MeetingsBody;
-pub use declaration::{VERSION, declaration};
+pub use declaration::{VERSION, declaration, setting_secs};
 
 use core_pack_api::base::register::Name;
 
@@ -114,8 +114,11 @@ pub mod keys {
     pub const OUTCOME_GRACE_SECS: Name = Name::new("meetings.outcome.grace_secs");
     /// A late ask still runs inside this window after the end plus the grace; then the outcome rests `unknown`.
     pub const OUTCOME_CATCH_UP_SECS: Name = Name::new("meetings.outcome.catch_up_secs");
-    /// The hour of the next morning, in the event's own zone, at which the question is raised once more (0 to 23).
+    /// The hour of the next morning, in the event's own zone, at which the question is raised once more (0 to 23;
+    /// another value reads as the default, 9).
     pub const OUTCOME_RE_ASK_LOCAL_HOUR: Name = Name::new("meetings.outcome.re_ask_local_hour");
+    /// Seconds the question rests open after the morning's re-ask before it rests `unknown`.
+    pub const OUTCOME_RESTED_KEEP_SECS: Name = Name::new("meetings.outcome.rested_keep_secs");
 }
 
 /// The effects its writes reach. Unguarded: the guard before a send is the class of the approve verb.
