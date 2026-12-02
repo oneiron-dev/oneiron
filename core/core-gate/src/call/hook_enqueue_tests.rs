@@ -154,6 +154,36 @@ impl CompiledBody for TallyCopiesTheReadBody {
     }
 }
 
+/// [`TallyAfterReadBody`] whose hook puts in the work's bytes how many Memory records its view shows it.
+struct TallyCountsRecordsBody;
+
+impl CompiledBody for TallyCountsRecordsBody {
+    fn pin(&self) -> Pin {
+        tally_after_read().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        TallyBody.call(name, cx, view, input, core)
+    }
+    fn hook(&self, _: &Name, _: &ActContext, view: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        let shown = view.scan(&core_memory::shapes::KIND_RECORD, b"").len();
+        Ok(vec![HookOutcome::Enqueue { verb: COUNT, input: shown.to_string().into_bytes() }])
+    }
+}
+
+/// A hook after a READ that may enqueue is shown no reader's row by its view: the Owner keeps a Memory record his
+/// read could be served, and the hook, reading by its own view, finds none to put in the pack's work.
+#[test]
+fn a_hook_after_a_read_that_may_enqueue_is_shown_no_memory_row_by_its_view() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed_with(&dir, tally_after_read(), Arc::new(TallyCountsRecordsBody));
+    let record = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "the Owner's own".into(), fields: Default::default(), source: core_rows::memory::Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"record 1".to_vec() };
+    crate::g1::done(crate::g1::call(&mut gate, "a record", "memory.put_record", &record, home(), at(1_500)));
+    crate::g1::done(write(&mut gate, "first", "the first entry", 2_000));
+    crate::g1::done(crate::g1::call(&mut gate, "read", READ.as_str(), &(), home(), at(2_050)));
+    let queued = core_run::pack_work_queued(&gate.store.snapshot());
+    assert_eq!(queued.iter().map(|(_, _, row)| row.bytes().to_vec()).collect::<Vec<_>>(), vec![b"0".to_vec()], "the work is made, and holds no count of a record the hook was shown");
+}
+
 /// MED 15 of the reading of c-gate-16: a hook after a READ that may enqueue is handed no result, so the read's
 /// answer, made under the READER's sights, never reaches the pack's work, where an erase of a row the read served
 /// would not follow it. The work is still made: the hook has the read's input and its own pack's view.

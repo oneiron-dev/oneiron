@@ -120,6 +120,14 @@ fn view_for(read: &ReadState, judged: &Judged, owner: &Name) -> NarrowedView {
     NarrowedView::new(read, BodyOf::Pack(owner.clone()), caller, others)
 }
 
+/// The view of a hook after a READ that may enqueue: its one reader sees nothing, so it gives no Memory row and no
+/// row of another pack's, and no byte the read was served can reach the pack's work through it (work keeps no
+/// sources: an erase would not follow them). It gives the pack's own plain rows of a kind with no reader rule, as
+/// every view of the pack's body does.
+fn view_seeing_no_reader(read: &ReadState, judged: &Judged, owner: &Name) -> NarrowedView {
+    NarrowedView::new(read, BodyOf::Pack(owner.clone()), Reader::Value(ScopeValue::nothing(judged.actor.holder().id, judged.times.authority)), Vec::new())
+}
+
 fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry, point: &HookPoint) -> Result<Option<Vec<HookOutcome>>, Refusal> {
     let Some(body) = body_here(gate, read, &hook.owner) else { return Ok(None) };
     let view = view_for(read, judged, &hook.owner);
@@ -225,11 +233,13 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
         let end = match body_here(gate, &read, &hook.owner) {
             None => HookEnd::CouldNotStart { why: "the hook's body is not on this machine".into() },
             Some(body) => {
-                // MED 15 of the reading of c-gate-16: after a READ, a hook that may enqueue is handed no result. The
-                // answer was made under the reader's sights, and work keeps no sources: an erase would not follow it.
+                // After a READ, a hook that may enqueue is handed no result and a view that shows it no reader's row:
+                // the answer and the rows were served under the reader's sights, and work keeps no sources, so an
+                // erase would not follow them into the work.
                 let may_carry = judged.verb.is_write() || !hook.decl.outcomes.contains(&core_pack_api::OutcomeKind::Enqueue);
                 let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: may_carry.then(|| point.bytes.clone()) };
-                match context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view_for(&read, judged, &hook.owner), &seen)) {
+                let view = if may_carry { view_for(&read, judged, &hook.owner) } else { view_seeing_no_reader(&read, judged, &hook.owner) };
+                match context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen)) {
                     Ok(outcomes) => HookEnd::Returned(outcomes),
                     Err(refusal) => HookEnd::Failed { why: refusal.to_string() },
                 }
