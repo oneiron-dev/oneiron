@@ -64,6 +64,7 @@ impl MeetingsBody {
             brief: prior.as_ref().filter(|_| same_start).and_then(|w| w.brief),
             asks: prior.as_ref().filter(|_| same_end).map_or(0, |w| w.asks),
             settled: prior.as_ref().filter(|_| same_end).is_some_and(|w| w.settled),
+            re_ask_due_ms: prior.as_ref().filter(|_| same_end).and_then(|w| w.re_ask_due_ms),
         };
         let mut arms = Vec::new();
         let lead = self.int(cx, &keys::BRIEF_LEAD_SECS);
@@ -168,20 +169,24 @@ impl MeetingsBody {
         if !watch.settled && watch.asks == 0 && cx.at.0 < first_due_ms {
             return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key, Moment(first_due_ms)));
         }
+        // The lapse from the first moment holds only while no ask was made: a re-ask's tries and their catch-up window
+        // count from the re-ask's own moment (the second reading of meetings-5, MED at jobs.rs 183).
+        let due_ms = if watch.asks == 0 { first_due_ms } else { watch.re_ask_due_ms.unwrap_or(first_due_ms) };
+        let due = due_ms / 1_000;
         let now = cx.at.0 / 1_000;
         let catch_up = self.int(cx, &keys::OUTCOME_CATCH_UP_SECS);
         let rest = |rested| -> Result<Answer, Refusal> {
             let settled = WatchRow { settled: true, ..watch.clone() };
             Ok(done(&quiet(false, rested), put_watch(&key, row.place, &settled)?))
         };
-        let firing = if watch.settled { Ok(None) } else { self.firing_holds(cx, view, core, &row, &watch, first_due_ms, false) };
+        let firing = if watch.settled { Ok(None) } else { self.firing_holds(cx, view, core, &row, &watch, due_ms, false) };
         let seen = match firing {
             Ok(Some(seen)) => seen,
             Ok(None) => return Ok(done(&quiet(false, false), Batch::new())),
             // No answer confirms nothing: tried again on the core's ladder of refused work until the catch-up window
             // after the question's first moment has ended; then the question rests unknown, no ask open, no try left.
-            Err(NoAnswer) if ladder::ask_lapsed(first_due, catch_up, now) => return rest(true),
-            Err(NoAnswer) => return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key.clone(), Moment(ladder::retry_at_ms(first_due_ms, cx.at.0)))),
+            Err(NoAnswer) if ladder::ask_lapsed(due, catch_up, now) => return rest(true),
+            Err(NoAnswer) => return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key.clone(), Moment(ladder::retry_at_ms(due_ms, cx.at.0)))),
         };
         if !outcomes(&own_claims(cx, view, core, &seen)).is_empty() {
             return rest(false);
@@ -198,7 +203,8 @@ impl MeetingsBody {
         } else {
             now.saturating_add(self.int(cx, &keys::OUTCOME_RESTED_KEEP_SECS))
         };
-        let asked = WatchRow { asks, ..watch.clone() };
+        let re_ask_due_ms = if asks == 1 { Some(next.saturating_mul(1_000)) } else { watch.re_ask_due_ms };
+        let asked = WatchRow { asks, re_ask_due_ms, ..watch.clone() };
         let answer = done(&quiet(true, false), put_watch(&key, row.place, &asked)?).ending_in(receipts::ASKED);
         Ok(answer.arming(jobs::OUTCOME_ASK, key, Moment(next.saturating_mul(1_000))))
     }

@@ -314,6 +314,9 @@ pub struct WatchRow {
     /// No ask is left open: an outcome was earned or answered, or the question rested.
     #[serde(default)]
     pub settled: bool,
+    /// The morning re-ask's own moment, armed by the first ask: its tries and their window count from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub re_ask_due_ms: Option<u64>,
 }
 
 /// The state of one follow-up (the row `meetings.follow_up_state`): ids and a state, no word.

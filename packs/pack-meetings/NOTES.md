@@ -93,6 +93,11 @@ What Memory's stamp tells of a claim's writer, and what it does not (the third r
   filed by the lead). Nor does it tell whether a person's accept changed the writer of a claim the pack's job wrote
   (every such claim lands proposed today, MEET-N1: no test has a believed one).
 
+The re-ask's lapse (the second reading of meetings-5, MED at jobs.rs 183): the lapse from the first moment holds only
+while no ask was made; the first ask keeps the morning re-ask's own moment on the watch (`re_ask_due_ms`), and the
+re-ask's tries on the core's ladder and their catch-up window count from it
+(`a_re_ask_whose_read_is_refused_once_is_tried_again_and_asked_a_second_time`, red before: the question rested).
+
 Doors proved by the second mend run (the second reading's HIGH lines, each test red before its mend):
 - a claim counts by Memory's stamp, never by the words of its value: a member with `memory.write` states a believed
   `meetings.opt_in` and an "owner's" `meetings.outcome` through Memory's generic door; neither makes a meeting, arms,

@@ -710,6 +710,38 @@ fn a_question_with_no_answer_of_calendar_backs_off_and_rests_unknown_when_the_ca
     assert_eq!(read.head, Outcome::Unknown, "it rests unknown");
 }
 
+/// The second reading of meetings-5, MED at jobs.rs 183 (old `calendar/prep/wake.rs`, the morning re-ask): a meeting
+/// that ended before 08:30 local, the first ask late (calendar gave no answer for two hours after its moment), and one
+/// refused read at the morning's re-ask, which comes after the catch-up window of the FIRST moment has ended: the
+/// re-ask's tries count from its own moment, so the question is tried again and asked a second time.
+#[test]
+fn a_re_ask_whose_read_is_refused_once_is_tried_again_and_asked_a_second_time() {
+    let mut vault = vault();
+    let now = vault.now() / 1_000;
+    let start = (now / 86_400 + 1) * 86_400 + 6 * HOUR;
+    let event = meeting(&mut vault, "uid-re-ask", start - now, &["attendee-a@example.org"]);
+    let due_ms = watch_of(&mut vault, event).expect("watched").end_ms + 30 * MINUTE * 1_000;
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_OFF);
+    let mut receipts = vault.tick_after(due_ms - vault.now() + 1_000).receipts;
+    receipts.extend(vault.tick_after(2 * HOUR * 1_000).receipts);
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_ON);
+    receipts.extend(vault.tick_after(HOUR * 1_000).receipts);
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "the first ask, late");
+    let re_ask_ms = (start / 86_400 + 1) * 86_400 * 1_000 + 9 * HOUR * 1_000;
+    assert!(re_ask_ms > due_ms + 86_400 * 1_000, "the re-ask comes after the first moment's catch-up window");
+    vault.tick_after(re_ask_ms - vault.now() - MINUTE * 1_000);
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_OFF);
+    let mut again = vault.tick_after(2 * MINUTE * 1_000).receipts;
+    assert_eq!(fired(&again, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "the re-ask's read is refused: nothing asked yet");
+    assert!(watch_of(&mut vault, event).is_some_and(|w| !w.settled && w.asks == 1), "and the question does not rest");
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_ON);
+    again.extend(vault.tick_after(5 * MINUTE * 1_000).receipts);
+    again.extend(vault.ticks(2));
+    assert_eq!(fired(&again, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "tried again and asked a second time");
+    assert_eq!(watch_of(&mut vault, event).map(|w| w.asks), Some(2));
+}
+
 /// The HALF line of the third reading on jobs.rs 208 (old `calendar/ingest/admission/host_cancel.rs` 366 to 394, the
 /// imported cancel as machine evidence, and `calendar/outcome/conditional.rs` 189 to 215): a cancel said before the
 /// start and heard after the Owner's "held" is kept beside his answer, as `meetings.outcome.record` keeps it; the
