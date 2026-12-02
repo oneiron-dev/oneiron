@@ -113,8 +113,8 @@ fn speaker(core: &dyn CoreCalls, place: Place, key: &RowKey, thread: &Thread) ->
 }
 
 /// The thread at `key`, as this act's view gives it, with THE THREAD'S OWN PLACE: the place its row sits at. A
-/// row that is not a thread, is not shown or sits outside the call's place, and a thread whose binding row is not
-/// there (it was unbound), answers as a thread that is not bound.
+/// row that is not a thread, is not shown or sits outside the call's place, and a thread whose binding row says
+/// unbound or is not there, answers as a thread that is not bound.
 /// Everything a send reads and writes is cut to the thread's own place, not to the call's: a call judged at a
 /// place that holds two rooms does not carry a turn of one room into the thread of the other.
 /// The third answer is the version of the binding row as this act reads it: what a send's fill is bound to and
