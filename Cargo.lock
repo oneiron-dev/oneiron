@@ -2527,6 +2527,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-critic-review"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-line",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-entity-resolution"
 version = "0.0.1"
 dependencies = [
