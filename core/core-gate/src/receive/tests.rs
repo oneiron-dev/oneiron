@@ -76,7 +76,7 @@ fn compiled(with_pack: bool) -> Vec<Declaration> {
 /// The vault's first person and the key that speaks for him, kept in A's keystore (start A: the
 /// owner's key roots the vault and is bound to the first person).
 pub(super) struct Owner {
-    first: PersonId,
+    pub(super) first: PersonId,
     key: KeyHandle,
 }
 
@@ -85,7 +85,7 @@ impl Owner {
         let who = Holder::person(self.first);
         ActHeader { call: CallId(id(call)), verb: Name::new("gate.test_write"), actor: who, for_whom: who, place: log::log_place(), under: Vec::new(), origin: Origin::Host, proved: None }
     }
-    fn writes(&self, at: u64) -> WriteContext {
+    pub(super) fn writes(&self, at: u64) -> WriteContext {
         WriteContext { writer: Writer { id: self.first.0, class: WriterClass::Human }, at: Moment(at) }
     }
 }
@@ -311,7 +311,7 @@ pub(super) fn decoded(units: &[Vec<u8>]) -> Vec<Unit> {
     units.iter().map(|u| core_replica::decode(u).expect("a unit this build sent")).collect()
 }
 
-fn sync(x: &mut Gate, y: &mut Gate, at: u64) -> Exchanged {
+pub(super) fn sync(x: &mut Gate, y: &mut Gate, at: u64) -> Exchanged {
     let done = exchange_until_quiet(x, y, t(at), 8);
     let last = done.reports.last().map(|(a, b)| (a.taken, b.taken, a.refused.clone(), b.refused.clone()));
     assert!(done.quiet, "the exchange comes to rest: {last:?}");

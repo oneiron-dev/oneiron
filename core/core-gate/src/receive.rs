@@ -45,6 +45,8 @@ mod send;
 mod tests;
 #[cfg(test)]
 mod tests_round3;
+#[cfg(test)]
+mod tests_erased_person;
 
 use crate::fold::{self, FoldOutcome};
 use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
@@ -475,6 +477,12 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
         }
         let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
+        // CK23 where the erase of a person ARRIVES: Check-in's rows of that person here (asks, mode rows, the sudo
+        // row that stays on this machine, erase entries) go in the same commit, as on the machine that ran the body.
+        if let Some(person) = erased_person(gate, unit) {
+            let gone = core_checkin::erase_person(&*r, person);
+            r.lay(Vec::new(), gone);
+        }
         report.taken += 1;
         if rebuild {
             // The tables are built again before the next unit is judged (step 2, 4.5 step 5).
@@ -482,6 +490,22 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
         }
         return;
     }
+}
+
+/// The person whose row an arriving erase mark erases (a mark unit, or Memory's mark row carried as a row): a row of
+/// Memory's entities keyed by an id People's fold knows as a person. Check-in's erase of a person is idempotent, so
+/// the machine that ran the body loses nothing.
+fn erased_person(gate: &Gate, unit: &Unit) -> Option<core_people::PersonId> {
+    let mark = match unit {
+        Unit::EraseMark(mark) => mark.clone(),
+        Unit::Row(c) if c.key.table == core_memory::shapes::TABLE_MARK && matches!(c.row.read::<core_memory::Mark>(), Some(core_memory::Mark::Erased { .. })) => {
+            core_replica::MarkUnit::new(c.key.clone(), c.row.clone())
+        }
+        _ => return None,
+    };
+    let key = mark.marked().filter(|key| key.table == core_rows::memory::TABLE_ENTITY)?;
+    let person = core_people::PersonId(Id::from_stored(&key.key)?);
+    gate.folded.people.kind(&person).is_some().then_some(person)
 }
 
 /// Replica's answer for one unit on the run's view, with the two things the Gate adds: a
