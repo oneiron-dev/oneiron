@@ -255,11 +255,12 @@ fn unquote(value: &str) -> String {
 }
 
 /// A `Content-Type` or `Content-Disposition` value: its first word, lowercased, and its parameters by lowercased
-/// name, RFC 2231 continuations joined and their charsets read.
+/// name, RFC 2231 continuations joined and their charsets read. `extended` names the parameters read from RFC 2231.
 #[derive(Debug, Clone, Default)]
 struct Parameterized {
     value: String,
     params: Vec<(String, String)>,
+    extended: Vec<String>,
 }
 
 impl Parameterized {
@@ -303,11 +304,19 @@ impl Parameterized {
             }
             params.push((group[0].0.clone(), decode_charset(&bytes, charset)));
         }
-        Self { value, params }
+        let extended = extended.chunk_by(|l, r| l.0 == r.0).map(|group| group[0].0.clone()).collect();
+        Self { value, params, extended }
     }
 
     fn param(&self, name: &str) -> Option<&str> {
         self.params.iter().find(|(held, _)| held == name).map(|(_, value)| value.as_str())
+    }
+
+    /// A parameter as text: an RFC 2231 value as it decodes (RFC 2047 words have no place in it, RFC 2047 5), any
+    /// other with its encoded words decoded, as mail clients write a name.
+    fn text_param(&self, name: &str) -> Option<String> {
+        let value = self.param(name)?;
+        Some(if self.extended.iter().any(|held| held == name) { value.to_owned() } else { decode_words(value.as_bytes()) })
     }
 }
 
@@ -333,7 +342,7 @@ impl<'m> MimePart<'m> {
         let content_type = field_text(&fields, "content-type")
             .map(|value| Parameterized::parse(&value))
             .filter(|parsed| parsed.value.contains('/'))
-            .unwrap_or_else(|| Parameterized { value: "text/plain".to_owned(), params: Vec::new() });
+            .unwrap_or_else(|| Parameterized { value: "text/plain".to_owned(), params: Vec::new(), extended: Vec::new() });
         let transfer = field_text(&fields, "content-transfer-encoding").map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
         let body = &bytes[body_start.min(bytes.len())..];
         let mut part = Self { part_id, fields, content_type, transfer, body, children: Vec::new() };
@@ -479,6 +488,15 @@ impl<'m> MimeMessage<'m> {
         out
     }
 
+    /// The first `text/calendar` part: its `method` in capitals and its bytes as the sender wrote them. (A calendar
+    /// part with no file name is neither text nor an attachment of [`Self::body`].)
+    pub fn calendar(&self) -> Option<(String, Vec<u8>)> {
+        fn find<'p, 'm>(part: &'p MimePart<'m>) -> Option<&'p MimePart<'m>> {
+            if part.is_multipart() { part.children.iter().find_map(|child| find(child)) } else { (part.content_type.value == "text/calendar").then_some(part) }
+        }
+        find(&self.root).map(|part| (part.content_type.param("method").map(|method| method.to_ascii_uppercase()).unwrap_or_default(), part.decoded()))
+    }
+
     /// One part's bytes, by its part id.
     pub fn part_bytes(&self, part_id: &str) -> Option<Vec<u8>> {
         fn find<'p, 'm>(part: &'p MimePart<'m>, id: &str) -> Option<&'p MimePart<'m>> {
@@ -496,9 +514,8 @@ fn collect(part: &MimePart<'_>, out: &mut MimeBody) {
     let disposition = field_text(&part.fields, "content-disposition").map(|value| Parameterized::parse(&value));
     let filename = disposition
         .as_ref()
-        .and_then(|d| d.param("filename"))
-        .or_else(|| part.content_type.param("name"))
-        .map(|name| decode_words(name.as_bytes()))
+        .and_then(|d| d.text_param("filename"))
+        .or_else(|| part.content_type.text_param("name"))
         .filter(|name| !name.trim().is_empty());
     let attached = disposition.as_ref().is_some_and(|d| d.value == "attachment");
     let media_type = part.content_type.value.as_str();

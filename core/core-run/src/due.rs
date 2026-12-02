@@ -9,15 +9,15 @@
 //! scheduled work at any other time; when it would not let the core try again, the occurrence is
 //! over (`Finish`) and a person asks again.
 
-use crate::executor::{Home, machine_in};
+use crate::executor::{Home, machine_in, renewed_or_taken_again};
 use crate::record::journal_says_started;
 use crate::rows::{
     Executor, Holder, NewWork, StartedUnder, TriedAgain, TryRow, TryStatus, WorkKind, WorkOutcome, WorkRow, in_form,
-    journal_key, load_work, open_draft, read_try, read_work, state_of, try_draft, try_key, work_draft,
+    journal_key, load_work, open_draft, read_try, read_work, try_draft, try_key, work_draft,
 };
 use crate::tries::{claim_in_memory, first_try, new_try, start_in_memory};
 use crate::{
-    ClosedAs, EXECUTOR_LIFE, EndHow, ExecutorMove, ExecutorState, Here, KIND_JOURNAL, TRY_LIFE, TryId, TryMove, TryState,
+    ClosedAs, EndHow, Here, KIND_JOURNAL, TRY_LIFE, TryId, TryMove, TryState,
     WorkId, this_copy, words,
 };
 use core_base::fingerprint::Id;
@@ -268,17 +268,7 @@ fn fired_again(
     let Some(old) = row.executor().filter(|e| e.machine == here.machine) else {
         return Err(Refusal::new(words::NOT_THE_EXECUTOR, "only the executor's machine makes tries of the work"));
     };
-    let lease_end = Moment(here.now.0.saturating_add(start.lease_ms));
-    let executor = match state_of(Some(old), here.now) {
-        ExecutorState::Held => {
-            EXECUTOR_LIFE.go(ExecutorState::Held, ExecutorMove::Renew, ExecutorState::Held)?;
-            Executor { lease_end: old.lease_end.max(lease_end), ..old }
-        }
-        state => {
-            EXECUTOR_LIFE.go(state, ExecutorMove::TakeAgain, ExecutorState::Held)?;
-            Executor { fence: old.fence + 1, lease_end, ..old }
-        }
-    };
+    let executor = renewed_or_taken_again(&row, old, here, start.lease_ms)?;
     row.executor = Some(executor);
     TRY_LIFE.go(latest.state, TryMove::NextTry, TryState::Ready)?;
     let mut tr = new_try(&mut row, executor, here, Some(latest.id));

@@ -174,6 +174,12 @@ impl Gate {
             }
         }
         flush(self, &mut run, &cx, &mut report, ask);
+        // SKILL-N3: the role table the Gate judges by is read again from the rows as they now stand. A fold step
+        // reads it, but a row taken in without one (the default a copy that joined gets) left the one read before:
+        // a member held no power of a pack's role preset there until the next open.
+        if report.taken > 0 {
+            self.folded.refresh_role_table(&self.store.snapshot(), &self.tables.keys);
+        }
         // A pick of the home that arrived and makes this machine the home makes the jobs wanted
         // once in the vault due here (step 3, 1.12: "arm | The Gate, in the commit that makes the
         // job due"; TRIAL[gate-jb-7]).

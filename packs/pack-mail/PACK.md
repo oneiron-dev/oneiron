@@ -12,6 +12,11 @@ A person's mail accounts, copied into the vault so that mail can be found, read,
   A message lists its attachments by name, type and length; `mail.attachment.read` fetches one when you open it.
 - `mail.draft.put` writes a draft (each change is a new revision); `mail.draft.read` shows it; `mail.draft.discard`
   drops it.
+- `mail.draft.put_parts` gives a draft its parts, as its next revision: one calendar invitation (a request, a
+  cancellation or a reply) and up to 8 files, 1 MiB each and 2 MiB together. `mail.draft.read_parts` shows them.
+  A draft written again with `mail.draft.put` keeps its parts; `mail.draft.read` names them (method, file names,
+  types, sizes), and an approval surface shows them from there. A part made from a note or message goes when that
+  is erased, and the draft does not leave without putting its parts again.
 - `mail.message.send` sends one revision of a draft to the recipients you name. The person is asked before it leaves,
   every time, unless they said otherwise. A send that changed after it was approved does not leave.
 - `mail.archive.import` brings in a mail archive (mbox) the host hands over.

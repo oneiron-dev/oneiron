@@ -12,7 +12,7 @@ use crate::{
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
-use core_grant::{GrantPart, Reach};
+use core_grant::{GrantPart, Reach, ReachRule};
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::marks::erase_case;
 use core_rows::memory::{WriteContext, Writer, WriterClass};
