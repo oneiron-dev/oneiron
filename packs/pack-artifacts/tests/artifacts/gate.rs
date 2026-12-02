@@ -165,3 +165,88 @@ fn a_publish_to_one_named_person_is_held_as_an_outbound_send_until_admitted_that
     assert_eq!(read_whole(&mut vault, &file, Some(1)).bytes, b"the plan, as published", "an unpublish removes the pointer and no bytes");
     assert!(vault.stored_rows().iter().all(|(key, _)| key.table != tables::POINTER), "no pointer row stays");
 }
+
+/// The Owner's own publish of one version at the tier of the place's members: by the shipped table it goes with no
+/// ask, and where it is held for his own confirm he confirms it.
+fn publish_for_the_place(vault: &mut Vault, file: Id, version: u64) {
+    let publish = Publish { artifact: file_key(file), version, pointer: Pointer::Published, tier: Some(Tier::PlaceMembers) };
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(file, version)], ..frame_of(&publish) }, home());
+    vault.done_or_confirmed(published, &verbs::PUBLISH);
+}
+
+/// Sentence 6.
+#[test]
+fn after_a_close_a_reopen_and_a_tick_the_pointer_names_the_same_version_and_a_repoint_that_expects_the_old_value_lands_once() {
+    let mut vault = vault();
+    let (file, first) = uploaded(&mut vault, None, "first draft");
+    uploaded(&mut vault, Some(first.file), "second draft");
+    publish_for_the_place(&mut vault, first.file, 1);
+    vault.close();
+    vault.reopen();
+    vault.ticks(2);
+    let served: BytesRead = vault.owner(verbs::SERVE, &serve_of(&file), home());
+    assert_eq!((served.version, served.bytes.as_slice()), (1, b"first draft".as_slice()), "the pointer names the same version after the reopen");
+
+    let repoint = Repoint { artifact: file.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
+    let moved = vault.owner_frame(verbs::REPOINT, ActInput { binds: vec![version_key(first.file, 2)], ..frame_of(&repoint) }, home());
+    vault.done_or_confirmed(moved, &verbs::REPOINT);
+    // A second caller who read the pointer at version 1 and asks for the same move: it does not land again.
+    let late = vault.let_in("Late", Some(home()));
+    vault.give(Holder::person(late.person), None, &[verbs::REPOINT], Reach::At(home()));
+    let again = vault.call(Some(late.key), verbs::REPOINT, ActInput { binds: vec![version_key(first.file, 2)], ..frame_of(&repoint) }, home());
+    let refused_or_held = match again {
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            let (receipts, _) = vault.ticks_and_refusals(8);
+            receipts.into_iter().find(|receipt| receipt.verb == verbs::REPOINT && receipt.actor.person_id() == Some(late.person.0)).and_then(|receipt| receipt.word)
+        }
+        other => Some(word(other)),
+    };
+    assert_eq!(refused_or_held, Some(words::POINTER_MOVED), "the pointer no longer names the version expected");
+    let served: BytesRead = vault.owner(verbs::SERVE, &serve_of(&file), home());
+    assert_eq!((served.version, served.bytes.as_slice()), (2, b"second draft".as_slice()));
+    let pointers = vault.stored_rows().into_iter().filter(|(key, _)| key.table == tables::POINTER).count();
+    assert_eq!(pointers, 1, "one pointer, moved once");
+}
+
+/// Sentence 7.
+#[test]
+fn a_reader_who_may_not_read_the_artifacts_place_gets_nothing_from_the_list_the_versions_the_read_and_the_threads_and_a_private_pointer_is_served_to_its_owner_alone() {
+    let mut vault = vault();
+    let (file, up) = uploaded(&mut vault, None, &format!("{HERON}\n"));
+    let at = locator_of(&mut vault, &file, 1, HERON);
+    let _: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at }, text: "a comment for the place".into() }, home());
+    let private = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![version_key(up.file, 1)], ..frame_of(&private) }, home());
+    vault.done_or_confirmed(published, &verbs::PUBLISH);
+
+    let (asked, version, read, list) = (ArtifactAsked { artifact: file.clone() }, VersionAsked { artifact: file.clone(), version: 1 }, ReadAsked { artifact: file.clone(), version: None, from: 0, len: None }, ListAsked { after: None, count: 10 });
+    // The things are there for a reader of the place: Ned, a member at the artifact's place.
+    let ned = vault.let_in("Ned", Some(home()));
+    assert_eq!(vault.done_by::<_, Vec<FileSeen>>(Some(ned.key), verbs::LIST, &list, home()).len(), 1);
+    assert_eq!(vault.done_by::<_, Vec<VersionSeen>>(Some(ned.key), verbs::VERSIONS, &asked, home()).len(), 1);
+    assert_eq!(vault.done_by::<_, Vec<ThreadSeen>>(Some(ned.key), verbs::THREADS, &asked, home())[0].comments[0].text, "a comment for the place");
+    assert_eq!(vault.done_by::<_, BytesRead>(Some(ned.key), verbs::READ, &read, home()).bytes, format!("{HERON}\n").into_bytes());
+
+    // Gus holds no Grant; Mia holds the pack's powers at another place.
+    let (gus, mia) = (vault.let_in("Gus", None), vault.let_in("Mia", Some(elsewhere())));
+    let missing_power = Name::new("grant.missing_power");
+    for key in [&gus.key, &mia.key] {
+        assert_eq!(word(vault.call_as(key, verbs::LIST, &list, home())), missing_power);
+        assert_eq!(word(vault.call_as(key, verbs::VERSIONS, &asked, home())), missing_power);
+        assert_eq!(word(vault.call_as(key, verbs::READ, &read, home())), missing_power);
+        assert_eq!(word(vault.call_as(key, verbs::UNITS, &version, home())), missing_power);
+        assert_eq!(word(vault.call_as(key, verbs::THREADS, &asked, home())), missing_power);
+        assert_eq!(word(vault.call_as(key, verbs::SERVE, &serve_of(&file), home())), missing_power);
+    }
+    assert_eq!(vault.done_by::<_, Vec<FileSeen>>(Some(mia.key), verbs::LIST, &list, elsewhere()), Vec::new(), "with the power at her own place she lists no file of this one");
+    assert_eq!(word(vault.call_as(&mia.key, verbs::VERSIONS, &asked, elsewhere())), words::NO_SUCH_ARTIFACT);
+    assert_eq!(word(vault.call_as(&mia.key, verbs::READ, &read, elsewhere())), words::NO_SUCH_ARTIFACT);
+    assert_eq!(word(vault.call_as(&mia.key, verbs::UNITS, &version, elsewhere())), words::NO_SUCH_ARTIFACT);
+    assert_eq!(word(vault.call_as(&mia.key, verbs::THREADS, &asked, elsewhere())), words::NO_SUCH_ARTIFACT);
+    assert_eq!(word(vault.call_as(&mia.key, verbs::SERVE, &serve_of(&file), elsewhere())), words::NOT_PUBLISHED);
+
+    // The private pointer: its owner is served; a reader of the place who is not its owner is not.
+    assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve_of(&file), home()).bytes, format!("{HERON}\n").into_bytes());
+    assert_eq!(word(vault.call_as(&ned.key, verbs::SERVE, &serve_of(&file), home())), words::NOT_PUBLISHED, "a private pointer is served to its owner alone");
+}

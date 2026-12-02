@@ -49,8 +49,8 @@ fn not_published() -> Refusal {
 }
 
 impl Act<'_> {
-    /// The pointer's row as it stands inside the act's place. The table has no reader rule, so the cut to the place
-    /// is made here, once: a pointer out of reach is a pointer that is not there. The tier is judged by the serve.
+    /// The pointer's row as this act is shown it, inside the act's place: a pointer out of reach is a pointer that
+    /// is not there. The tier is judged by the serve.
     fn pointer(&self, artifact: &RowKey, pointer: Pointer) -> Option<(PointerRow, Row)> {
         let row = self.view.get(&pointer_key(artifact, pointer)).filter(|row| row.kind == kinds::POINTER && row.place.is_inside(&self.cx.place))?;
         Some((row.read_in_form().ok()?, row))
@@ -90,7 +90,10 @@ impl Act<'_> {
         let key = pointer_key(artifact, pointer);
         let body = PointerRow { version, hash, bytes, name: file.name, media_type: file.media_type, tier, publisher, named };
         let draft = Draft::in_form(key.clone(), kinds::POINTER, row.place, &body).map_err(|_| refuse(words::UNREADABLE, "a row of this pack does not take its form"))?;
-        Ok(Batch::new().put(draft).use_blob(key, hash))
+        // Written from the artifact, as every row that hangs on one: it is read by the artifact's readers and goes
+        // with the artifact, whatever its kind.
+        let written = self.core.memory().put_table_row(self.view, self.kind(&kinds::POINTER), &self.writer().0, draft, std::slice::from_ref(artifact))?;
+        Ok(written.use_blob(key, hash))
     }
 
     /// `artifacts.publish`: the pointer names the version, for the tier's readers. The Gate judged the send and
