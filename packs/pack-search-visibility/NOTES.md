@@ -56,6 +56,9 @@ files; none of the owner's content) to explain its rows after a removal, as the 
   `skills.save`, handing it the file's text (that is what the stand-in's test does).
 - Gate sentences 2 (second half), 3, 4, 5 and 6 as far as they need `web-access` or `skills`: those packs have not
   landed. When they do, each is a door through the base host in one vault: the agent fetches, keeps and writes a note.
+- The note's half of sentences 4 and 5 with `notes` alone (landed): not written. It would prove `notes`' own promises
+  (a note read back, hidden from a member with no power, erased), not this pack's; this pack's side, that it holds
+  no row, is proved. It joins the door of sentence 3 when `web-access` lands.
 - No standing check of where the product ranks (a job, a saved query, a watch): the brief leaves it to a design
   (section 9).
 
