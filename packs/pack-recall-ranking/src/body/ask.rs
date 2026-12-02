@@ -10,7 +10,7 @@ use crate::evidence_floors::{ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_S
 use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served, Signal, Why};
 use crate::match_rank::{MatchRow, ScorePart, matched_by_question, rank_unmatched_below_matches};
 use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effort_and_deadline};
-use crate::time_score::{AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, score_by_time};
+use crate::time_score::{ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, proximity_weights, score_by_time, sort_time_scores};
 use crate::{purposes, words};
 use crate::blend_signals::recency;
 use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
@@ -237,26 +237,28 @@ fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wa
     }
 }
 
-/// The rows of Memory's three content tables written inside the window on the learned clock, scored by their
-/// nearness to it (the old read by time's sigmoid, at the default sigma).
+/// The rows of Memory's three content tables written inside the window on the learned clock, scored as the old read
+/// by time scores them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end
+/// (`proximity_weights`), ties by the distance from the window's middle, then by key; the best `limit` are kept.
+/// Every row inside the window is read: a read ordered by time, nearest first, is not a read of the core (G11).
 fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u64>, until_ms: Option<u64>, now_ms: u64, kinds: &[core_pack_api::base::register::Name], wants: &dyn Fn(&Row) -> bool, limit: usize) -> Vec<(RowKey, Row, f32)> {
-    let filter = Filter { kinds: Vec::new(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
-    let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.unwrap_or(now_ms) / 1000);
-    let scoring = TimeScoring { clock: AnchorClock::Learned, anchor, learned_anchor: anchor, sigma: DEFAULT_SIGMA_SECS, now: now_ms / 1000, temporal_floor: TEMPORAL_FLOOR, recency_decay_tau_secs: RECENCY_DECAY_TAU_SECS, alpha: 1.0 };
-    let mut hits = Vec::new();
+    let filter = Filter { kinds: kinds.to_vec(), inside: None, written: Window { from: from_ms.map(Moment), until: until_ms.map(Moment) } };
+    let now = now_ms / 1000;
+    let anchor = (from_ms.unwrap_or(0) / 1000, until_ms.map_or(now, |until| until / 1000));
+    let (alpha, _) = proximity_weights(now, anchor.1, ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS);
+    let scoring = TimeScoring { clock: AnchorClock::Learned, anchor, learned_anchor: anchor, sigma: DEFAULT_SIGMA_SECS, now, temporal_floor: TEMPORAL_FLOOR, recency_decay_tau_secs: RECENCY_DECAY_TAU_SECS, alpha };
+    let mut rows: BTreeMap<RowKey, Row> = BTreeMap::new();
+    let mut scores = Vec::new();
     for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
-        // Every row the filter gives lies inside the window and scores the same, so the read is cut at `limit` in
-        // key order, as the sort below would cut it: a wide window reads no more than the list's depth per table.
-        let filter = Filter { kinds: kinds.to_vec(), ..filter.clone() };
-        for seen in core.memory().read_rows(view, &table, &filter, limit).into_iter().filter(|seen| wants(&seen.row)) {
+        for seen in core.memory().read_rows(view, &table, &filter, 0).into_iter().filter(|seen| wants(&seen.row)) {
             let learned = seen.row.stamp.when.0 / 1000;
-            let score = score_by_time(0_u8, RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring).score;
-            hits.push((seen.key, seen.row, score));
+            scores.push(score_by_time(seen.key.clone(), RowClocks { occurred_start: learned, occurred_end: learned, learned_at: learned }, &scoring));
+            rows.insert(seen.key, seen.row);
         }
     }
-    hits.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    hits.truncate(limit);
-    hits
+    sort_time_scores(&mut scores);
+    scores.truncate(limit);
+    scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
 }
 
 /// A served row: its key, version, kind, place, sources and words as the reader is given them.

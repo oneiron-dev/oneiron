@@ -43,8 +43,9 @@ claim through the base host: `gate::a_claim_of_an_ephemeral_class_ranks_below_a_
 3. The word read and the vector read through `plain_search`, apart, so each keeps its own raw score; each asked again
    with twice the limit while it came back full and the kinds asked for left too few (#10363: a row of another kind
    never fills the list). The list depth is `recall.fusion.list_depth`.
-4. A window on the learned clock: `read_rows` with `Filter::written` and the kinds asked for, cut at the list's
-   depth per table (every row inside the window scores the same), each row scored by `time_score::score_by_time`.
+4. A window on the learned clock: `read_rows` with `Filter::written` and the kinds asked for, each row scored as the
+   old read by time scores it (`alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end),
+   the best at the list's depth kept. Every row in the window is read: a read ordered by time is G11.
    Any other clock, and the anchor of now: named as not made (G11).
 5. The floors before the blend, by the old `reply_abstains` whole: a malformed question, or vector scores all under
    their space's and kind's floors with no word hit (or a uniformly mediocre list), abstain (`abstained`, no row). A row found only by the vector

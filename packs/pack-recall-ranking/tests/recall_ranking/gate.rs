@@ -41,7 +41,7 @@ fn s1_recall_ask_at_light_effort_returns_the_rows_that_bear_on_a_question_in_ord
 }
 
 /// A window the caller names on the learned clock is read whole by the core (`Filter::written`): every row written
-/// in it is a candidate the question matched by time, and a row written outside it is not.
+/// in it is a candidate the question matched by time, the later first, and a row written outside it is not.
 #[test]
 fn a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full() {
     use pack_recall_ranking::forms::{Clock, TimeWindow};
@@ -51,10 +51,13 @@ fn a_window_on_the_learned_clock_serves_the_rows_written_in_it_marked_full() {
     let from = vault.stored_rows().iter().map(|(_, row)| row.stamp.when.0).max().unwrap_or(0) + 1;
     vault.reopen();
     let late = record(&mut vault, "r2", "a late note");
+    vault.tick_after(10_000);
+    let later = record(&mut vault, "r3", "a later note");
     let window = TimeWindow { from_ms: Some(from), until_ms: None, clock: Clock::Learned };
     let reply = ask(&mut vault, &AskArgs { window: Some(window), kinds: vec![core_memory::shapes::KIND_RECORD], ..light("") });
     assert_eq!(reply.mark, Mark::Full, "every read of the plan was made: {:?}", reply.why);
-    assert_eq!(reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>(), vec![&late], "the row written in the window, and not the earlier one");
+    assert_eq!(reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>(), vec![&later, &late], "the rows written in the window, the later first (the read by time weighs recency), and not the earlier one");
+    assert!(reply.rows[0].score > reply.rows[1].score, "by score, not by the order of their keys: {:?}", reply.rows);
 }
 
 /// Sentence 2. A row a second reader may not read does not appear for her, and her scores, counts and order equal
