@@ -1,5 +1,8 @@
-# pack-commitments: notes after the fourth mend run (the run after the landing)
+# pack-commitments: notes after the sixth run (a mend on the landed pack)
 
+- The sixth run: +37 lines of code (88 added, 51 taken out: the heard entry hears `tasks.fact` and judges a keep
+  again) and +92 of tests; `cargo check -p pack-commitments` after a one-line edit 0.37 s; the pack's tests through
+  `test_change.py`: build 0.2 s, run 1.1 s, 56 pass (on the builders' machine). The figures below are the fourth run's.
 - Lines of Rust: 1,801 of code (tests apart) and 1,386 of tests, against 6,235 old lines (5,714 ported or rewritten, 521
   dropped). The example pack `tasks` of the test set-up (273 lines) is deleted: the tests run against the real pack.
 - `cargo check -p pack-commitments` after a one-line edit: 0.33 s, 0.34 s and 0.29 s; the pack's tests through
@@ -83,6 +86,15 @@ deleted (the sixth run): `whose_done_result_keeps::a_done_result_by_one_who_does
   ledger allowed one that is not his own (C-10, met). Tests:
   `a_task_linked_by_the_one_who_owes_and_finished_by_another_keeps_and_a_task_nobody_of_the_two_linked_keeps_nothing`,
   `a_link_by_one_who_neither_owes_the_promise_nor_is_owed_it_is_refused_and_the_one_who_owes_and_the_one_owed_link`.
+- A WATCHER KEEPS (a stated choice, the lead's call). A watcher task has no holder and no assignee; `tasks`' own job
+  writes its result at its due time and the fold reads it as the owner's done. With no holder to differ from, the
+  holder's rule passes it: a promise a party links to a watcher reads as kept at the watcher's due time, also one an
+  agent owes (a keep by hand is refused to an agent). The link is the guard, as for every task.
+- THE MOMENT reads every result row of the task, also one set aside or one that closes nothing (a try's failed
+  result); the fold's closing result skips both. On one machine no result is written after the closing done, so they
+  agree; with rows merged from another machine a later non-closing row makes the pack judge late (and, since the
+  sixth run, judge an older keep as set aside). The mend wants `tasks` to publish the closing result's moment in
+  `ResultSeen` (a line for the lead, not filed as a need of the core).
 
 ## Who can end what is owed: every path, walked for the one who owes
 
