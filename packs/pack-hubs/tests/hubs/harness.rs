@@ -3,7 +3,7 @@
 //! (the marketplace, the advisory service).
 
 use crate::market::{self, Shelf};
-use crate::saver;
+use crate::{keeper, saver};
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -59,6 +59,14 @@ pub fn definition_files(instructions: &str) -> Vec<PackageFile> {
     vec![PackageFile { path: "definition.bin".into(), content: postcard::to_allocvec(&definition).expect("plain data") }]
 }
 
+/// A definition that may use more than [`definition_files`]'s: its bound names a verb, where that one names none.
+pub fn wider_definition_files(instructions: &str) -> Vec<PackageFile> {
+    use pack_agent_definitions::forms::Definition;
+    let mut definition: Definition = postcard::from_bytes(&definition_files(instructions)[0].content).expect("the definition");
+    definition.bound.verbs = vec![Name::new("notes.put")];
+    vec![PackageFile { path: "definition.bin".into(), content: postcard::to_allocvec(&definition).expect("plain data") }]
+}
+
 pub fn hash_of(files: &[PackageFile]) -> String {
     pack_hubs::package_tree::tree_hash(files.iter().map(|file| (file.path.as_str(), file.content.as_slice()))).expect("a tree")
 }
@@ -68,6 +76,8 @@ pub struct Vault {
     pub shelf: Shelf,
     pub market: Service,
     pub advisory: Service,
+    /// Every call of the recording taker's entry.
+    pub kept: keeper::Calls,
 }
 
 impl Deref for Vault {
@@ -84,7 +94,7 @@ impl DerefMut for Vault {
 }
 
 impl Vault {
-    /// A rooted vault with the four packs installed by the core's verb and one tick each: no step by hand. The
+    /// A rooted vault with the five packs installed by the core's verb and one tick each: no step by hand. The
     /// advisory stand-in answers as the advisory service's batch query does: one result per query, in order, a
     /// result with `vulns` (each an `id` and a `modified` time) or an empty object.
     pub fn installed() -> Vault {
@@ -93,20 +103,23 @@ impl Vault {
         let advisory = Service::start(vec![Route::new("POST", "/v1/querybatch", |_| Answer::new(200, r#"{"results":[{"vulns":[{"id":"GHSA-jf85-cpcp-j695","modified":"2024-02-16T08:18:21Z"}]}]}"#))]);
         let (market_decl, market_body) = market::market();
         let (saver_decl, saver_body) = saver::saver();
+        let kept = keeper::Calls::default();
+        let (keeper_decl, keeper_body) = keeper::keeper(&kept);
         let agents = pack_agent_definitions::declaration();
         let build = Build::default()
             .with_pack(declaration(), body())
             .with_pack(market_decl.clone(), market_body)
             .with_pack(saver_decl.clone(), saver_body)
+            .with_pack(keeper_decl.clone(), keeper_body)
             .with_pack(agents.clone(), pack_agent_definitions::body())
             .reaching(market::HOST_A, &market_service)
             .reaching(market::HOST_B, &market_service)
             .reaching(ADVISORY_HOST, &advisory);
         let mut vault = proofs_host::Vault::open(build);
-        for declaration in [declaration(), market_decl, saver_decl, agents] {
+        for declaration in [declaration(), market_decl, saver_decl, keeper_decl, agents] {
             vault.install(&declaration);
         }
-        Vault { vault, shelf, market: market_service, advisory }
+        Vault { vault, shelf, market: market_service, advisory, kept }
     }
 
     /// The marketplace holds this package under this ref.
@@ -146,6 +159,17 @@ impl Vault {
         self.owner::<_, HubDone>(verbs::REF_SET, &set, home());
         self.fetch(hub, ref_string);
         done(self.take_from(hub, ref_string, &hash, home()), &verbs::TAKE);
+        (hub, hash)
+    }
+
+    /// The same, and the Owner switches the taken definition ON by the taker's own verb: a version in use.
+    pub fn definition_active(&mut self, ref_string: &str) -> (Id, String) {
+        use pack_agent_definitions::forms::SwitchArgs;
+        let (hub, hash) = self.definition_in_use(ref_string);
+        let definition = self.definitions().remove(0).newest.definition;
+        let on = self.owner_answer(pack_agent_definitions::verbs::SET_ON, &SwitchArgs { definition }, home());
+        self.done_or_confirmed(on, &pack_agent_definitions::verbs::SET_ON);
+        assert!(self.definitions()[0].on, "the definition that was taken is in use");
         (hub, hash)
     }
 

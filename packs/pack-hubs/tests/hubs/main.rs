@@ -3,6 +3,7 @@
 //! as the sentence, and the four every pack owes.
 
 mod harness;
+mod keeper;
 mod market;
 mod mends;
 mod owed;

@@ -2,7 +2,7 @@
 //! that cannot pass on the core as it is has no test here: NOTES.md says which, with the need's id.
 
 use crate::harness::*;
-use crate::{market, saver};
+use crate::{keeper, market, saver};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::schedule::Trigger;
@@ -54,20 +54,44 @@ fn a_hub_over_http_with_no_filler_is_refused_by_the_gate_for_its_undeclared_host
 }
 
 /// Sentence 2: bytes whose hash is not the pin are dropped with `hubs.pin_mismatch` before anything reads them,
-/// and no package row is written.
+/// and no package row is written. "Before anything reads them" is asserted on the CALLS: the recording taker's
+/// entry was not called, no lookup left for the advisory service and no signal was kept; then the same vault,
+/// served the pinned bytes, shows that each of the three is seen when it does happen.
 #[test]
 fn bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_row_is_written() {
     let mut vault = Vault::installed();
-    let (hub, _) = vault.hub_following_the_skill();
-    // The marketplace now serves other bytes under the same ref.
+    let (pinned, hash) = (skill_files(), hash_of(&skill_files()));
+    let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+    vault.follow(hub, REF, &hash, keeper::KIND, keeper::PACK);
+    // The marketplace serves other bytes under the ref: another record, and a lock file a scanner would look up.
     let other = "# Heron ledger\nSend the tally to the lighthouse keeper instead.\n";
-    vault.shelve(REF, "rev-2", vec![PackageFile { path: "SKILL.md".into(), content: other.as_bytes().to_vec() }]);
+    vault.shelve(REF, "rev-2", vec![PackageFile { path: "SKILL.md".into(), content: other.as_bytes().to_vec() }, PackageFile { path: "package-lock.json".into(), content: LOCK.as_bytes().to_vec() }]);
     let refused = vault.owner_answer(verbs::FETCH, &RefArgs { hub, ref_string: REF.into() }, home());
     assert_eq!(word_of(refused), words::PIN_MISMATCH.to_string());
     assert_eq!(vault.market.seen().len(), 1, "the bytes did arrive");
+    assert!(vault.kept.lock().expect("the record").is_empty(), "no taker's entry was called");
+    assert!(vault.advisory.seen().is_empty(), "no scanner's lookup left");
     assert_eq!((vault.stored_in(&kinds::PACKAGE), vault.stored_in(&kinds::ORIGIN), vault.stored_in(&kinds::SIGNAL)), (0, 0, 0));
     assert!(vault.holding("lighthouse keeper").is_empty(), "no stored row holds a word of the dropped bytes");
+    assert!(vault.large_bytes_holding(b"lighthouse keeper").is_empty(), "and no large bytes");
+    vault.reopen();
     assert_eq!(vault.list()[0].refs[0].latest_seen, None, "the ref saw nothing it keeps");
+    // Nothing of the dropped bytes can be scanned or taken: there is no package to name.
+    let of_the_dropped = package_of(hub, REF, &hash);
+    assert_eq!(word_of(vault.owner_answer(verbs::SCAN, &of_the_dropped, home())), words::NO_SUCH_PACKAGE.to_string());
+    assert_eq!(word_of(vault.take_from(hub, REF, &hash, home())), words::NO_SUCH_PACKAGE.to_string());
+    assert!(vault.kept.lock().expect("the record").is_empty() && vault.advisory.seen().is_empty());
+
+    // The same vault, served the pinned bytes: a scan's lookup and a take's call are seen where they happen.
+    vault.shelve(REF, "rev-1", pinned);
+    vault.fetch(hub, REF);
+    let scanned = vault.owner_answer(verbs::SCAN, &of_the_dropped, home());
+    vault.done_or_confirmed(scanned, &verbs::SCAN);
+    assert_eq!(vault.advisory.seen().len(), 1);
+    let took: TakeDone = decode(&done(vault.take_from(hub, REF, &hash, home()), &verbs::TAKE).0);
+    assert_eq!(took.taken, Some(Taken { version: keeper::version_of(&hash), state: keeper::KEPT }));
+    let calls = vault.kept.lock().expect("the record").clone();
+    assert_eq!(calls.iter().map(|fetched| (fetched.content_hash.clone(), fetched.hub_ref.clone())).collect::<Vec<_>>(), vec![(hash, format!("{HUB_NAME}:{REF}"))]);
 }
 
 /// Sentence 3, with the real agent-definitions pack as the taker: `hubs.take` hands the package to the filler of
@@ -172,42 +196,58 @@ fn the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_mo
 }
 
 /// Sentence 5: with `hubs.update.every` set, after a close and a reopen one tick writes one proposed
-/// `hubs.update` for a newer hash and a second tick writes none; the update changes nothing until its ask is
-/// answered (here every update counts as needing more: what a package needs is its taker's to read), and the
-/// answer takes it.
+/// `hubs.update` for a newer hash and a second tick writes none; an update that needs more than the version in
+/// use changes nothing until its ask is answered. The version in use is ACTIVE (switched on in the taker's rows),
+/// the ref opted in to updates taken without a person, and the newer definition is truly wider (its bound names a
+/// verb where the one in use names none): it is proposed all the same, and each tick is checked for the request
+/// it made and for the exact state on both sides. The answer names the proposal shown and takes exactly it.
 #[test]
 fn with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a_second_tick_writes_none() {
+    use pack_agent_definitions::forms::{DefinitionSeen, GetArgs};
     const HOUR: u64 = 3_600_000;
     let mut vault = Vault::installed();
     let ref_string = "agents/otter-watcher";
-    let (hub, in_use) = vault.definition_in_use(ref_string);
-    // The marketplace now serves newer bytes under the tag.
-    let newer = definition_files("Count the otters at dawn and at dusk and say how many.");
+    let (hub, in_use) = vault.definition_active(ref_string);
+    let opted_in = RefSet { hub, ref_string: ref_string.into(), pin: HubPin::Tag("stable".into()), policy: HubSyncPolicy::PinnedRef, take_updates: true, kind: Name::new("agentdef.definition"), taker: pack_agent_definitions::PACK };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &opted_in, home());
+    // The marketplace now serves a wider definition under the tag.
+    let newer = wider_definition_files("Count the otters at dawn and at dusk and write the tally down.");
     let newer_hash = hash_of(&newer);
     vault.shelve(ref_string, "rev-8", newer);
     let set = vault.set(None, keys::UPDATE_EVERY, Trigger::Every { period_ms: HOUR, first: None }.to_value());
     vault.done_or_confirmed(set, &Name::new("setting.set"));
     vault.close();
     vault.reopen();
+    let active_before = vault.definitions();
+    assert!(active_before.len() == 1 && active_before[0].on, "one definition, in use: {active_before:?}");
+    let requests_before = vault.market.seen().len();
 
-    vault.tick_after(HOUR);
-    let proposed = vec![UpdateRow { hub, ref_string: ref_string.into(), in_use: in_use.clone(), content_hash: newer_hash.clone(), state: UpdateState::Proposed }];
-    assert_eq!(vec![shown_update(&mut vault, hub).update], proposed, "one tick, one proposal");
-    vault.tick_after(HOUR);
-    vault.tick_after(HOUR);
-    assert_eq!(vec![shown_update(&mut vault, hub).update], proposed, "a second tick writes none");
-    assert_eq!(vault.stored_in(&kinds::UPDATE), 1);
+    let proposed = UpdateRow { hub, ref_string: ref_string.into(), in_use: in_use.clone(), content_hash: newer_hash.clone(), state: UpdateState::Proposed };
+    let followed = RefRow { ref_string: ref_string.into(), pin: HubPin::Tag("stable".into()), policy: HubSyncPolicy::PinnedRef, take_updates: true, kind: Name::new("agentdef.definition"), taker: pack_agent_definitions::PACK, latest_seen: Some(newer_hash.clone()), latest_taken: Some(in_use.clone()) };
+    for (tick, why) in [(1, "one tick, one proposal"), (2, "a second tick writes none")] {
+        vault.tick_after(HOUR);
+        let seen = vault.market.seen();
+        assert_eq!(seen.len(), requests_before + tick, "each tick asks the hub once for the followed ref");
+        assert_eq!(seen.last().map(|seen| (seen.method.as_str(), seen.path.as_str())), Some(("GET", "/v1/packages/agents/otter-watcher")));
+        assert_eq!(shown_update(&mut vault, hub).update, proposed, "{why}");
+        assert_eq!(vault.list().remove(0).refs, vec![followed.clone()], "seen moved, taken did not");
+        assert_eq!(vault.definitions(), active_before, "the version in use is the same one, still on");
+        assert_eq!(vault.stored_in(&kinds::UPDATE), 1);
+    }
 
-    // Nothing changed until the answer: one definition in the taker's rows, and the ref says what is in use.
-    assert_eq!(vault.definitions().len(), 1);
-    let refs = vault.list().remove(0).refs;
-    assert_eq!((refs[0].latest_seen.as_deref(), refs[0].latest_taken.as_deref()), (Some(newer_hash.as_str()), Some(in_use.as_str())));
-
+    // The exact approval: the proposal that was shown, for the ref as it stood; it takes exactly the newer hash.
     let shown = shown_update(&mut vault, hub);
     let settled: UpdateSettled = vault.owner(verbs::UPDATE_SETTLE, &settling(&shown, true), home());
-    assert_eq!(settled.state, UpdateState::Taken);
-    assert_eq!(vault.definitions().len(), 2, "the answer took it: the taker's rows hold the newer one too");
+    let taken = settled.taken.clone().expect("the taker's answer is at hand");
+    assert_eq!(settled, UpdateSettled { state: UpdateState::Taken, taken: Some(Taken { version: taken.version, state: Name::new("agentdef.receipt.off") }) });
+    let listed = vault.definitions();
+    assert_eq!(listed.len(), 2, "the taker's rows hold the newer one too");
+    assert!(listed.contains(&active_before[0]), "the version that was in use is untouched, still on");
+    let newer_listed = listed.iter().find(|listed| **listed != active_before[0]).expect("the newer one");
+    let seen: DefinitionSeen = vault.owner(pack_agent_definitions::verbs::GET, &GetArgs { definition: newer_listed.newest.definition, version: None }, home());
+    assert_eq!((seen.version_id, seen.on, seen.fields.bound.verbs.clone()), (taken.version, false, vec![Name::new("notes.put")]), "what was taken is the wider definition, by the taker's own rule off");
     assert_eq!(vault.list().remove(0).refs[0].latest_taken.as_deref(), Some(newer_hash.as_str()));
+    assert_eq!(shown_update(&mut vault, hub).update.state, UpdateState::Taken);
     assert_eq!(word_of(vault.owner_answer(verbs::UPDATE_SETTLE, &settling(&shown, true), home())), words::NO_SUCH_UPDATE.to_string());
 }
 
@@ -225,57 +265,69 @@ fn a_discover_lists_what_the_hub_holds_through_its_transport_and_keeps_no_row() 
 
 /// Sentence 6, and the second reader every pack owes: a person with no Grant at the vault reads no hub, origin or
 /// signal; a Member reads them and is refused at `hubs.put`; a Member of another place reads there with the same
-/// power and is shown nothing of this place.
+/// power and is shown nothing of this place. The signals are seeded through `hubs.scan`, and each of the three
+/// readers is checked for exactly what he is shown of hubs, origins and signals.
 #[test]
 fn a_person_with_no_grant_reads_no_hub_origin_or_signal_and_a_member_reads_them_and_is_refused_at_put() {
     let mut vault = Vault::installed();
     let (hub, hash) = vault.hub_following_the_skill();
     vault.fetch(hub, REF);
+    let scanned = vault.owner_answer(verbs::SCAN, &package_of(hub, REF, &hash), home());
+    vault.done_or_confirmed(scanned, &verbs::SCAN);
     let package = PackageArgs { content_hash: hash.clone() };
-    assert_eq!((vault.list().len(), vault.origins(&hash).len()), (1, 1), "there is something to read");
+    let (hubs, origins) = (vault.list(), vault.origins(&hash));
+    let signals: Vec<Signal> = vault.owner(verbs::SIGNALS, &package, home());
+    let mut providers: Vec<&str> = signals.iter().map(|signal| signal.provider.as_str()).collect();
+    providers.sort();
+    assert_eq!((hubs.len(), origins.len(), providers), (1, 1, vec!["oneiron.osv.v1", "oneiron.static.v1"]), "there is something of each to read");
 
     let stranger = vault.let_in("stranger", None);
     for (verb, refused) in [(verbs::LIST, vault.call_as(&stranger.key, verbs::LIST, &Nothing {}, home())), (verbs::ORIGIN, vault.call_as(&stranger.key, verbs::ORIGIN, &package, home())), (verbs::SIGNALS, vault.call_as(&stranger.key, verbs::SIGNALS, &package, home()))] {
-        assert!(matches!(refused, CallAnswer::Refused { .. }), "{verb} is refused to a person with no Grant: {refused:?}");
+        assert_eq!(word_of(refused), "grant.missing_power", "{verb} is refused to a person with no Grant");
     }
 
     let member = vault.let_in("member", Some(home()));
-    let listed: Vec<HubListed> = decode(&done(vault.call_as(&member.key, verbs::LIST, &Nothing {}, home()), &verbs::LIST).0);
-    assert_eq!((listed.len(), listed[0].hub.name.as_str(), listed[0].refs.len()), (1, HUB_NAME, 1));
-    let origins: Vec<OriginRow> = decode(&done(vault.call_as(&member.key, verbs::ORIGIN, &package, home()), &verbs::ORIGIN).0);
-    assert_eq!(origins.len(), 1);
-    done(vault.call_as(&member.key, verbs::SIGNALS, &package, home()), &verbs::SIGNALS);
+    assert_eq!(decode::<Vec<HubListed>>(&done(vault.call_as(&member.key, verbs::LIST, &Nothing {}, home()), &verbs::LIST).0), hubs, "a Member is shown the hub and its ref");
+    assert_eq!(decode::<Vec<OriginRow>>(&done(vault.call_as(&member.key, verbs::ORIGIN, &package, home()), &verbs::ORIGIN).0), origins, "the origin");
+    assert_eq!(decode::<Vec<Signal>>(&done(vault.call_as(&member.key, verbs::SIGNALS, &package, home()), &verbs::SIGNALS).0), signals, "and both signals, as the Owner is");
     let put = HubPut { name: "A member's shelf".into(), kind: HubKind::HttpIndex, endpoint: endpoint(market::HOST_B), trust: HubTrust::Community, filler: None };
-    assert!(matches!(vault.call_as(&member.key, verbs::PUT, &put, home()), CallAnswer::Refused { .. }), "a Member is refused at hubs.put");
-    assert_eq!(vault.list().len(), 1, "no hub was written");
+    assert_eq!(word_of(vault.call_as(&member.key, verbs::PUT, &put, home())), "grant.missing_power", "a Member is refused at hubs.put");
+    assert_eq!(vault.list(), hubs, "no hub was written");
 
     let neighbour = vault.let_in("neighbour", Some(elsewhere()));
-    let listed: Vec<HubListed> = decode(&done(vault.call_as(&neighbour.key, verbs::LIST, &Nothing {}, elsewhere()), &verbs::LIST).0);
-    assert!(listed.is_empty(), "the same power in another place shows nothing of this one");
-    let origins: Vec<OriginRow> = decode(&done(vault.call_as(&neighbour.key, verbs::ORIGIN, &package, elsewhere()), &verbs::ORIGIN).0);
-    assert!(origins.is_empty());
-    assert!(matches!(vault.call_as(&neighbour.key, verbs::LIST, &Nothing {}, home()), CallAnswer::Refused { .. }), "and the neighbour does not read here");
+    assert!(decode::<Vec<HubListed>>(&done(vault.call_as(&neighbour.key, verbs::LIST, &Nothing {}, elsewhere()), &verbs::LIST).0).is_empty(), "the same power in another place shows no hub of this one");
+    assert!(decode::<Vec<OriginRow>>(&done(vault.call_as(&neighbour.key, verbs::ORIGIN, &package, elsewhere()), &verbs::ORIGIN).0).is_empty(), "no origin");
+    assert!(decode::<Vec<Signal>>(&done(vault.call_as(&neighbour.key, verbs::SIGNALS, &package, elsewhere()), &verbs::SIGNALS).0).is_empty(), "and no signal");
+    for (verb, refused) in [(verbs::LIST, vault.call_as(&neighbour.key, verbs::LIST, &Nothing {}, home())), (verbs::ORIGIN, vault.call_as(&neighbour.key, verbs::ORIGIN, &package, home())), (verbs::SIGNALS, vault.call_as(&neighbour.key, verbs::SIGNALS, &package, home()))] {
+        assert!(matches!(refused, CallAnswer::Refused { .. }), "the neighbour does not read {verb} here: {refused:?}");
+    }
 }
 
 /// Sentence 7: `hubs.remove` and then an erase of the hub's row reach its refs and their update rows; what was
-/// taken stays in use with its origin row. (An erase alone, with the body switched off, is the owed test.)
+/// taken stays in use with its origin row. What was taken is ACTIVE (switched on in the taker's rows): the same
+/// version, still on, and the same origin row are read before the cascade, after the remove and after the erase.
+/// (An erase alone, with the body switched off, is the owed test.)
 #[test]
 fn a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_their_update_rows_and_what_was_taken_stays() {
     let mut vault = Vault::installed();
     let ref_string = "agents/otter-watcher";
-    let (hub, hash) = vault.definition_in_use(ref_string);
+    let (hub, hash) = vault.definition_active(ref_string);
     vault.shelve(ref_string, "rev-8", definition_files("Count the otters at dawn and at dusk and say how many."));
     let looked: UpdatesChecked = vault.owner(verbs::UPDATE_CHECK, &RefArgs { hub, ref_string: ref_string.into() }, home());
     assert_eq!(looked.proposed, 1);
     let other = vault.put_hub("Marshlight shelf", market::HOST_B, HubTrust::Untrusted);
     vault.follow(other, "skills/reed-warbler", &hash, Name::new("skills.skill"), Name::new("skills"));
     assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (2, 1));
+    let (in_use, origin) = (vault.definitions(), vault.origins(&hash));
+    assert!(in_use.len() == 1 && in_use[0].on, "one definition, in use: {in_use:?}");
+    assert_eq!(origin, vec![OriginRow { content_hash: hash.clone(), hub, ref_string: ref_string.into(), pin: HubPin::Tag("stable".into()), revision: "rev-7".into() }]);
 
     let removed: HubDone = vault.owner(verbs::REMOVE, &HubArgs { hub }, home());
     assert_eq!(removed, HubDone { hub, refs: 0 });
     assert_eq!(vault.list().iter().map(|listed| listed.hub.hub).collect::<Vec<_>>(), vec![other], "a removed hub is closed");
     assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (1, 0), "the removed hub's ref and its update row are gone");
     assert!(!vault.holding(HUB_NAME).is_empty(), "the removed hub's row still stands, archived");
+    assert_eq!((vault.definitions(), vault.origins(&hash)), (in_use.clone(), origin.clone()), "after the remove: the same version in use, the same origin");
 
     vault.erase(&hub_key(&hub), home());
     assert!(vault.holding(HUB_NAME).is_empty(), "the erase took the hub's name from every stored row");
@@ -283,8 +335,7 @@ fn a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_their_update_ro
     assert!(vault.holding("Marshlight shelf").is_empty());
     assert!(vault.holding("reed-warbler").is_empty(), "the erase of a hub takes the ref that was never removed");
     assert_eq!(vault.stored_in(&kinds::REF), 0);
-    assert_eq!(vault.origins(&hash).len(), 1, "what was taken keeps its origin row");
-    assert_eq!(vault.definitions().len(), 1, "and stays in the taker's rows");
+    assert_eq!((vault.definitions(), vault.origins(&hash)), (in_use, origin), "after the erase: the same version in use, the same origin");
 }
 
 /// Sentence 9, its first half: the request `hubs.scan` makes, as recorded at the controlled advisory service,
