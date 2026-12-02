@@ -341,6 +341,10 @@ fn s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_unless_th
     let mut by = labels_by(&mut vault);
     by.sort_by_key(|b| *b as u8);
     assert_eq!(by, vec![LabelBy::TeacherOnDevice, LabelBy::TeacherOutside]);
+    // The teacher's transcripts stand in this pack's label rows alone: no kept answer of the hub's attempt holds them.
+    let holding = vault.tables_holding(other_offer::WORDS.as_bytes());
+    assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("asr.label ")), "{holding:?}");
+    vault.reopen();
 }
 
 #[test]

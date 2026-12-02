@@ -96,7 +96,9 @@ pub mod other {
     pub const TRANSCRIBE: Name = Name::new("model.transcribe");
     /// The offers able to serve a role, each with where it runs; and one attempt at one named offer.
     pub const OFFERS: Name = Name::new("model.offers");
-    pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
+    /// The hub's attempt OFF THE RECORD: the Gate keeps no answer of it, so the teacher's transcript of a clip stays
+    /// in no kept answer past an erase.
+    pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     /// The hub's fill turn of a place: named in `ActInput::binds` by a call that may be held (its section 0a).
     pub const FILL_TURN: Name = Name::new("model.fill");
     // NAMES[gpu-jobs]: one order a run, its read and its outputs.

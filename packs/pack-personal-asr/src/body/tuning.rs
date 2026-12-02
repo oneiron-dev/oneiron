@@ -169,6 +169,8 @@ impl AsrBody {
             };
             let asked = DecodeAsked { base: base.to_string(), media_type: clip.media_type.clone(), audio, adapter, hotwords: vocabulary.to_vec(), hotword_score: None };
             match self.call_runtime::<Decoded>(cx, core, ports::RUNTIME_DECODE, &postcard::to_allocvec(&asked).expect("plain data")) {
+                // The measure compares words two by two: a decoded text over the label's ceiling is not measured.
+                Runtime::Answered(d) if d.text.len() > crate::body::clips::LABEL_BYTES => return Runtime::Not(words::BAD_CLIP.as_str().to_string()),
                 Runtime::Answered(d) => decoded.push(d.text),
                 Runtime::Held(held) => return Runtime::Held(held),
                 Runtime::Not(word) => return Runtime::Not(word),
@@ -271,7 +273,8 @@ impl AsrBody {
 
     /// The job `asr.label.owed`: a teacher's label for each clip with none. The teacher is the first offer of the
     /// role `asr.teacher.role` that runs on this machine (the hub's `model.offers` says where each runs), asked by a
-    /// direct `model.attempt.free` at that offer and no other: the clip goes to no other route. An offer that does
+    /// direct `model.attempt.free.unkept` at that offer and no other: the clip goes to no other route, and no kept
+    /// answer holds the transcript (the teacher's filler must have said its entry keeps none). An offer that does
     /// not run here is asked only under `asr.teacher.outside`. With none, the clips wait unlabelled and the job says so.
     pub(super) fn label_owed(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let () = self.args(&verbs::LABEL_OWED, cx, input)?;
@@ -312,7 +315,7 @@ impl AsrBody {
                 // need ASR-N4).
                 let asked = AttemptAsked { offer: teacher.offer.clone(), kind: CallKind::Transcribe, call, ends_when_held: false };
                 let attempt = args_of(&asked);
-                let served = match inner(core, &other::ATTEMPT_FREE, attempt) {
+                let served = match inner(core, &other::ATTEMPT_FREE_UNKEPT, attempt) {
                     Inner::Done(bytes) => postcard::take_from_bytes::<AttemptAnsweredHead>(&bytes).map(|(head, _)| head).ok(),
                     Inner::Held(held) => return Ok(Answer { batch, ..Answer::waiting_on(held) }),
                     Inner::Not(refusal) => {
@@ -326,6 +329,10 @@ impl AsrBody {
                     continue;
                 }
                 let text = parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
+                if text.len() > crate::body::clips::LABEL_BYTES {
+                    done.waiting.push(words::BAD_CLIP.as_str().to_string());
+                    continue;
+                }
                 batch = batch.put(draft(rows::label_key(person, clip.clip), kinds::LABEL, at, &LabelRow { clip: clip.clip, text, by, at: cx.at }));
                 done.written += 1;
             }

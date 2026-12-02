@@ -12,6 +12,10 @@ use core_pack_api::{ActContext, Answer, CoreCalls};
 /// The longest media type and microphone tag a clip row holds, in bytes.
 const TAG_BYTES: usize = 64;
 
+/// The longest label a clip holds, in bytes: a ceiling that keeps the measure (words compared two by two) bounded,
+/// set far above a dictated clip's words. A person's correction over it is refused; a teacher's is not kept.
+pub(crate) const LABEL_BYTES: usize = 16_384;
+
 /// A microphone's tag: 1 to 64 bytes of lower-case letters, digits, `-` and `_` (a tag, never a sentence).
 fn tag_admitted(tag: &str) -> bool {
     !tag.is_empty() && tag.len() <= TAG_BYTES && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -69,6 +73,9 @@ impl AsrBody {
     pub(super) fn clip_correct(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let ClipCorrectArgs { clip, text } = self.args(&verbs::CLIP_CORRECT, cx, input)?;
         let person = person(cx)?;
+        if text.len() > LABEL_BYTES {
+            return Err(Refusal::new(words::BAD_CLIP, "a label is at most 16,384 bytes (LABEL_BYTES)"));
+        }
         let clip_key = rows::clip_key(person, clip);
         row_of::<ClipRow>(view, &clip_key, cx).ok_or_else(|| Refusal::new(words::NO_SUCH_CLIP, "no clip of that id stands for this person here"))?;
         let key = rows::label_key(person, clip);
