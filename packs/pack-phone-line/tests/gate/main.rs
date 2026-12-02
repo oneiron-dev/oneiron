@@ -37,9 +37,11 @@ fn open() -> (Vault, LetIn, Id) {
     let build = Build::default()
         .with_pack(pack_channel_identity::declaration(), pack_channel_identity::body())
         .with_pack(numbers_declaration.clone(), numbers)
+        .with_pack(pack_channels::declaration(), pack_channels::body())
         .with_pack(pack_phone_line::declaration(), pack_phone_line::body());
     let mut vault = Vault::open(build);
     vault.install(&pack_channel_identity::declaration());
+    vault.install(&pack_channels::declaration());
     vault.install(&numbers_declaration);
     vault.install(&pack_phone_line::declaration());
     let agent = vault.let_in_agent("Line agent", Some(home()));
@@ -212,5 +214,29 @@ fn sentence_7_part_a_number_asked_of_this_pack_is_not_made_while_the_rent_has_no
     let answer = vault.owner_answer(pack_channel_identity::verbs::REQUEST, &request, home());
     let refusal = refused(answer);
     assert_eq!(refusal.word, words::RENT_HAS_NO_HOLD, "{refusal:?}");
-    let _ = entries::PROVIDER_PROVISION;
+    // The refused request leaves no row of that number.
+    let all = pack_channel_identity::forms::ReadArgs::Addresses;
+    let pack_channel_identity::forms::ReadAnswer::Addresses(rows) = vault.owner(pack_channel_identity::verbs::READ, &all, home()) else { panic!("addresses") };
+    assert!(rows.iter().all(|row| row.address != "+15550101"), "{rows:?}");
+    // The same three steps called one by one: the reservation and the opening stand, the make is refused, and the
+    // reservation is given up: this pack's `prove` answers `NotHeld` (it asked the bridge for nothing under any key).
+    use pack_channel_identity::forms::{AddressRef, ReserveArgs, StateSeen};
+    let reserved: Changed = vault.owner(pack_channel_identity::verbs::RESERVE, &ReserveArgs { request, key: Id::of(Purpose::new("phone.test"), &[b"reserve"]) }, home());
+    let at = AddressRef { identity: reserved.identity };
+    let _: Changed = vault.owner(pack_channel_identity::verbs::OPEN_MAKE, &at, home());
+    assert_eq!(refused(vault.owner_answer(pack_channel_identity::verbs::MAKE, &at, home())).word, words::RENT_HAS_NO_HOLD);
+    let withdrawn: Changed = vault.owner(pack_channel_identity::verbs::WITHDRAW, &at, home());
+    assert_eq!(withdrawn.state, StateSeen::NotMade, "the make was opened and this provider proves nothing is held");
+    let _ = entries::PROVIDER_PROVE;
+}
+
+/// The port `channels.platform`: `channels` reads what the medium "call" carries from this pack, and it carries no
+/// word, so no call out is sent through it (a call out is NOT built: G105, G73, the bridge's request undocumented).
+#[test]
+fn the_medium_call_is_described_to_channels_and_carries_no_word() {
+    let (mut vault, _agent, _line) = open();
+    let asked = pack_channels::forms::ReadArgs::Carried { platform: pack_phone_line::PACK };
+    let pack_channels::forms::ReadAnswer::Carried(described) = vault.owner(pack_channels::verbs::READ, &asked, home()) else { panic!("what a platform carries") };
+    assert_eq!((described.platform, described.pushes, described.words.len()), (pack_phone_line::PACK, true, 0));
+    let _ = entries::PLATFORM_DESCRIBE;
 }

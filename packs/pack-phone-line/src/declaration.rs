@@ -82,7 +82,9 @@ fn port_entries() -> Vec<VerbDecl> {
     ]
 }
 
-/// The four keys (the brief, section 2; ruling (a)): the line's switch and its reach are RISKY, the other two NORMAL.
+/// Three keys of the brief's four (section 2; ruling (a)): the line's switch and its reach are RISKY, the recording's
+/// announcement NORMAL. `phone.transcript` is not declared until its reader is built: `voice.session`'s start has no
+/// field that says "keep no turns" (NAMES-GAP[voice]; `voice` reads its own `voice.transcripts.keep`).
 /// They sit at the places the act of a call is judged at (the line's place; a key at one identity is G80).
 fn line_keys() -> Vec<KeyDecl> {
     let places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
@@ -90,7 +92,6 @@ fn line_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(keys::LINE_ON, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&places).risky(),
         KeyDecl::new(keys::REACH, caller_history.clone(), caller_history, CompareRule::NotComparable).at(&places).risky(),
-        KeyDecl::new(keys::TRANSCRIPT, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&places),
         KeyDecl::new(keys::RECORDING, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&places),
     ]
 }
