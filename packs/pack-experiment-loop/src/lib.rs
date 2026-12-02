@@ -57,6 +57,8 @@ pub mod kinds {
     pub const EXPOSURE: Name = Name::new("experiment.exposure");
     /// One verdict: a candidate hash against an incumbent hash on one revision of the goal.
     pub const VERDICT: Name = Name::new("experiment.verdict");
+    /// A step of the job that waits for a person's yes: the job opens no second ask for it.
+    pub const WAITING: Name = Name::new("experiment.waiting");
     /// A pick between a candidate and the incumbent on a trade-off, and who made it: keyed under the goal, whose
     /// preference a person's pick becomes.
     pub const PICK: Name = Name::new("experiment.pick");

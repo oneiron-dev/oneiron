@@ -130,6 +130,24 @@ pub struct PickRow {
     pub approved: bool,
 }
 
+/// A step of the job that was held for a person's yes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitingStep {
+    Expose,
+    Confirm,
+    Tradeoff,
+}
+
+/// The mark the job leaves when a nested step of its own was held: while the row the step is about stands at this
+/// version, the job opens no second ask for the step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingRow {
+    pub step: WaitingStep,
+    /// The version of the candidate's row (of the verdict's, for a trade-off) when the step was asked.
+    pub about: Id,
+    pub at: Moment,
+}
+
 fn bytes_of<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
@@ -210,6 +228,18 @@ pub fn case_key(cohort: Id, source: &RowKey) -> RowKey {
 
 pub fn exposure_key(cohort: Id, campaign: Id, candidate: &VersionHash) -> RowKey {
     under(kinds::EXPOSURE, cohort, &[EXPOSURES, &campaign.to_stored(), candidate])
+}
+
+pub const WAITINGS: &[u8] = b"/waiting/";
+
+/// The mark of a serving's step, under the cohort it serves.
+pub fn waiting_serving_key(cohort: Id, campaign: Id, candidate: &VersionHash, step: WaitingStep) -> RowKey {
+    under(kinds::WAITING, cohort, &[WAITINGS, &campaign.to_stored(), candidate, &bytes_of(&step)])
+}
+
+/// The mark of a trade-off's step, under the campaign of its verdict.
+pub fn waiting_tradeoff_key(campaign: Id, verdict: Id) -> RowKey {
+    under(kinds::WAITING, campaign, &[WAITINGS, &verdict.to_stored()])
 }
 
 pub fn family_key(thing: &RowKey, family: Id) -> RowKey {

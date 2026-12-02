@@ -325,3 +325,23 @@ fn the_job_takes_a_verdict_tradeoff_with_no_pick_to_the_ladder_and_the_owners_ar
     let settled: TradeoffSettled = bed.vault.owner(verbs::TRADEOFF, &VerdictRef { campaign: opened.campaign, verdict: verdict.verdict }, home());
     assert_eq!(settled, TradeoffSettled::Asked { ask }, "the ask the job made stands");
 }
+
+/// A step of the job that waits for the Owner's yes is asked once: later firings open no second ask for it while
+/// the candidate stands as it is, for the exposure and for the confirm alike.
+#[test]
+fn under_the_default_asking_policy_later_firings_open_no_second_ask_for_a_step_that_waits() {
+    let mut bed = bed_asking(true);
+    let (candidate, _, _) = a_ready_candidate_the_job_was_fired_for(&mut bed);
+    let asks_after_a_firing = |bed: &mut Bed| {
+        bed.vault.tick_after(HOUR_MS);
+        bed.vault.open_asks().len()
+    };
+    assert_eq!((bed.vault.open_asks().len(), asks_after_a_firing(&mut bed), asks_after_a_firing(&mut bed)), (1, 1, 1), "one ask for the exposure, whatever fires");
+    bed.vault.confirm_the_one_open_ask();
+    assert_eq!((asks_after_a_firing(&mut bed), asks_after_a_firing(&mut bed)), (1, 1), "one ask for the confirm's first run, whatever fires");
+    assert_eq!((bed.rows_in(&kinds::EXPOSURE), bed.rows_in(&kinds::VERDICT)), (1, 0));
+    for _ in 0..4 {
+        bed.vault.confirm_the_one_open_ask();
+    }
+    assert_eq!((bed.verdicts(candidate).len(), bed.vault.open_asks().len()), (1, 0), "the held confirm ran to its verdict under the four yeses");
+}

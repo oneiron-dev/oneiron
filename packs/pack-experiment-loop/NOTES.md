@@ -11,11 +11,11 @@ writes a verdict for one candidate hash, one incumbent hash and one revision of 
 
 ## What is built
 
-Twenty verbs on the ported rules: `experiment.open`, `close`, `fork`, `weave` (through the port
+Twenty verbs on the ported rules, nine kinds: `experiment.open`, `close`, `fork`, `weave` (through the port
 `experiment.target`, operations `make` and `compare`), `cases.author`, `cases.seal`, `cases.retire`, `cases.get`,
 `measure` (operation `run`; the axis port `experiment.axis`), `ready`, `prune`, `mark_invalid`, `expose`, `confirm`,
 `verdict.void`, `verdict.get`, `select`, `tradeoff` (a preference of the goal, then one `tasks.ask` to the Owners),
-`pick.record`, and the job `experiment.advance`. Eight kinds, all plain
+`pick.record`, and the job `experiment.advance`. The kinds are all plain
 tables of the pack: ids, hashes, counts, states and moments; no word of a case, of a candidate or of an output.
 
 ## The gate, sentence by sentence (the brief's section 6)
@@ -38,7 +38,9 @@ and tick (sentence 3); the second reader
 the erase with the body switched off (sentence 8 and
 `owed::with_the_body_switched_off_an_erase_of_the_goal_takes_the_campaign_its_candidates_and_its_verdicts`).
 
-Also proved: the asking policy a new vault starts with
+Also proved: a step of the job that waits is asked once, whatever fires
+(`owed::under_the_default_asking_policy_later_firings_open_no_second_ask_for_a_step_that_waits`); the asking policy
+a new vault starts with
 (`owed::under_the_default_asking_policy_the_jobs_exposure_and_each_run_of_a_filler_that_names_no_undo_wait_for_the_owners_yes_and_the_verdict_follows_the_last`);
 a held call names its rows
 (`owed::a_candidate_that_changed_between_the_jobs_ask_and_the_owners_yes_is_not_exposed_under_that_yes_and_the_next_firing_asks_again`);
@@ -75,6 +77,8 @@ proposed test of the brief's added designs, where the mechanism exists
 - A pick is written from the goal and goes with it; it does not go with a campaign (it is the goal's preference).
 - The ask of a trade-off is a row of the pack `tasks`: its text is the same fixed sentence for every verdict and
   names no candidate, no axis and no case. It stays until its asker withdraws it or `tasks` removes it.
+- `experiment.waiting` (the mark of a step of the job that was held: a step, a row's version, a moment) goes with
+  its cohort or its campaign.
 - `experiment.family` stays on purpose: two fingerprints and a purpose. A family whose held-out cases were erased
   must not come back as development cases.
 - No row of the pack holds a word of a case, of a candidate or of an output; the ids of erased rows stay in the
@@ -108,6 +112,10 @@ proposed test of the brief's added designs, where the mechanism exists
 - A person's `experiment.confirm` scores the cases that person's view gives; the verdict keeps the count it was
   scored on (`scored`). The pack's own act reads every case its Grant reaches.
 - Nothing is bound with an envelope at a fill: a filler's entry that is held is waited on.
+- A step of the job that was held leaves a mark, and the job opens no second ask for it while the candidate's row
+  (the verdict's, for a trade-off) stands at the version it had. So after a "no", or after an ask nobody answered,
+  the job does not ask again for that step until the row changes; a holder of the power calls the verb by hand.
+  Without the mark every hourly firing opened one more ask for the same step (measured: 1, 2, 3 open asks).
 
 ## Old rules of the tree of runs and of the cohort: kept, and changed by the design
 
