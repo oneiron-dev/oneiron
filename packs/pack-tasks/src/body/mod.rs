@@ -112,7 +112,11 @@ impl TasksBody {
         match name {
             // The first published form of the arguments of a create, an ask and a list or a tree ends before the
             // field added at its end: it still reads.
-            v if v == &verbs::CREATE => act.create(self.args(name, cx, input).or_else(|_| self.args::<crate::forms::CreateArgsFirst>(name, cx, input).map(Into::into))?),
+            v if v == &verbs::CREATE => act.create(
+                self.args(name, cx, input)
+                    .or_else(|_| self.args::<crate::forms::CreateArgsSecond>(name, cx, input).map(Into::into))
+                    .or_else(|_| self.args::<crate::forms::CreateArgsFirst>(name, cx, input).map(Into::into))?,
+            ),
             v if v == &verbs::ASSIGN => act.assign(v, args!()),
             v if v == &verbs::REASSIGN => act.reassign(v, args!()),
             v if v == &verbs::ACCEPT => act.accept(v, args!(), false),
