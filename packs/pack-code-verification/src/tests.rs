@@ -1,5 +1,7 @@
 //! The pure parts and the declaration.
 
+mod scanner;
+
 use crate::adapters;
 use crate::audit;
 use crate::body::{ListRead, judge_request, listing};
@@ -66,7 +68,7 @@ fn arb_list() -> impl Strategy<Value = StatementList> {
     prop::collection::vec(arb_entry(), 0..6).prop_map(|mut entries| {
         let mut seen = std::collections::BTreeSet::new();
         entries.retain(|e| seen.insert(e.statement.symbol.clone()));
-        StatementList { entries }
+        StatementList { unread_files: Vec::new(), entries }
     })
 }
 
@@ -86,6 +88,7 @@ fn mirror(d: &Difference) -> Difference {
         Difference::AssumptionAdded(a) => Difference::AssumptionRemoved(a),
         Difference::AssumptionRemoved(a) => Difference::AssumptionAdded(a),
         Difference::PinMoved => Difference::PinMoved,
+        Difference::FileNotRead => Difference::FileNotRead,
     }
 }
 
@@ -154,7 +157,7 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
         e.samples = samples;
         e.assumptions = assumptions.iter().map(|a| (*a).to_owned()).collect();
         e.checker_pin = pin.into();
-        StatementList { entries: vec![e] }
+        StatementList { unread_files: Vec::new(), entries: vec![e] }
     };
     let base = spec(Rung::Specification, Some(8), None, &["kani::assume(x < 4)"], "p");
     let cases = [
@@ -183,12 +186,12 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
 #[test]
 fn a_list_with_a_statement_twice_or_over_a_ceiling_does_not_read() {
     let e = entry("a.rs", "x", Rung::Test);
-    let twice = StatementList { entries: vec![e.clone(), e.clone()] };
+    let twice = StatementList { unread_files: Vec::new(), entries: vec![e.clone(), e.clone()] };
     assert!(matches!(read_list(&encode(&twice)), Err(ListUnreadable::StatementTwice { .. })));
     let mut long = e.clone();
     long.statement.symbol = "s".repeat(direction::TEXT_BYTES_AT_MOST + 1);
-    assert_eq!(read_list(&encode(&StatementList { entries: vec![long] })), Err(ListUnreadable::TextTooLong));
-    let mut bytes = encode(&StatementList { entries: vec![e] });
+    assert_eq!(read_list(&encode(&StatementList { unread_files: Vec::new(), entries: vec![long] })), Err(ListUnreadable::TextTooLong));
+    let mut bytes = encode(&StatementList { unread_files: Vec::new(), entries: vec![e] });
     bytes.push(0);
     assert_eq!(read_list(&bytes), Err(ListUnreadable::TrailingBytes));
 }
@@ -214,12 +217,12 @@ fn request(green: Option<Id>) -> CheckRequest {
 
 #[test]
 fn the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement() {
-    let green = StatementList { entries: vec![entry("a.rs", "law", Rung::Proof)] };
+    let green = StatementList { unread_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Proof)] };
     let mut lowered = green.clone();
     lowered.entries[0].rung = Rung::Property;
     let mut added = green.clone();
     added.entries.push(entry("a.rs", "new_law", Rung::Property));
-    let read_with = |cand: StatementList| move |tree: Id, _: &str| ListRead::Read(if tree == id(9) { StatementList { entries: vec![entry("a.rs", "law", Rung::Proof)] } } else { cand.clone() });
+    let read_with = |cand: StatementList| move |tree: Id, _: &str| ListRead::Read(if tree == id(9) { StatementList { unread_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Proof)] } } else { cand.clone() });
     let a = judge_request(&request(Some(id(9))), all(), read_with(lowered));
     assert_eq!((a.outcome, a.person_sees.clone()), (CheckOutcome::Pass, vec![tokens::RUNG_LOWERED.to_owned()]));
     assert_eq!((a.tree, a.inputs), (id(2), id(4)), "the verdict names its tree and inputs");
@@ -235,23 +238,44 @@ fn the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement() 
     assert_eq!((d.outcome, d.person_sees), (CheckOutcome::Pass, Vec::<String>::new()), "with no green every statement is new");
 }
 
-/// The first candidates after a repository adopts the check can pass: green's tree has no list, so the candidate's
-/// list is the baseline, nothing is held, the log says "adopted here", and the list is answered as the output the
-/// queue keeps for this tree (green's list of the next candidate). A candidate with no list is a run that could
-/// not run.
+/// The first candidate after a repository adopts the check can pass: green names no tree (`request.green` is
+/// `None`), so the candidate's list is the baseline, nothing is held, the log says "adopted here", and the list is
+/// answered as the output the queue keeps for this tree (green's list of the next candidate). A green that EXISTS
+/// and holds no list under the check's name (a renamed check, a check that kept no output) is no adoption: it is
+/// held for a person with its own token, last. A candidate with no list is a run that could not run.
 #[test]
-fn a_first_list_is_the_baseline_and_nothing_is_held_against_an_absent_list() {
-    let list = StatementList { entries: vec![entry("a.rs", "law", Rung::Property)] };
-    let first = judge_request(&request(Some(id(9))), all(), |tree, _| if tree == id(9) { ListRead::Absent } else { ListRead::Read(list.clone()) });
+fn only_a_first_list_is_adopted_with_nothing_held_and_a_green_with_no_list_is_held() {
+    let list = StatementList { unread_files: Vec::new(), entries: vec![entry("a.rs", "law", Rung::Property)] };
+    let first = judge_request(&request(None), all(), |_, _| ListRead::Read(list.clone()));
     assert_eq!((first.outcome, first.person_sees.clone()), (CheckOutcome::Pass, Vec::<String>::new()));
     assert!(String::from_utf8_lossy(&first.log).starts_with("adopted here"), "{:?}", String::from_utf8_lossy(&first.log));
     assert_eq!(first.outputs, vec![NamedOutput { name: "statements".into(), status: 0, bytes: encode(&list) }], "the baseline is kept under the steady name");
-    // The next candidate is judged against that kept list: a removed statement is held.
+    // Green exists and holds nothing under the name: held for a person, its token last, the list still kept.
+    let renamed = judge_request(&request(Some(id(9))), all(), |tree, _| if tree == id(9) { ListRead::Absent } else { ListRead::Read(StatementList::default()) });
+    assert_eq!((renamed.outcome, renamed.person_sees.clone()), (CheckOutcome::Pass, vec![tokens::GREEN_HAS_NO_LIST.to_owned()]));
+    let narrowed = judge_request(&request(Some(id(9))), Vec::new(), |tree, _| if tree == id(9) { ListRead::Absent } else { ListRead::Read(list.clone()) });
+    assert_eq!(narrowed.person_sees, vec![tokens::GREEN_HAS_NO_LIST.to_owned()], "held whatever the Setting lists");
+    // The next candidate is judged against the kept list: a removed statement is held.
     let kept = read_list(&first.outputs[0].bytes).expect("the kept output reads as a list");
     let next = judge_request(&request(Some(id(9))), all(), |tree, _| ListRead::Read(if tree == id(9) { kept.clone() } else { StatementList::default() }));
     assert_eq!((next.outcome, next.person_sees), (CheckOutcome::Pass, vec![tokens::STATEMENT_REMOVED.to_owned()]));
     let none = judge_request(&request(Some(id(9))), all(), |_, _| ListRead::Absent);
     assert_eq!((none.outcome, none.outputs.len()), (CheckOutcome::CouldNotRun, 0), "a candidate with no list could not run");
+}
+
+/// `verification.person_sees` that does not read as a list of the seven tokens (an item that is no text, a word
+/// that is none of them, a value of another kind) reads as the default, all seven: never the loosest end.
+#[test]
+fn a_person_sees_value_that_does_not_read_is_all_seven() {
+    use core_pack_api::decls::setting::Value;
+    let seven: Vec<String> = tokens::WEAKENING.iter().map(|t| (*t).to_owned()).collect();
+    let text = |t: &str| Value::Text(t.to_owned());
+    for bad in [Value::List(vec![text("statement-removed")]), Value::List(vec![text(tokens::RUNG_LOWERED), Value::Bool(true)]), Value::Bool(false)] {
+        assert_eq!(crate::body::person_sees(Some(&bad)), seven, "{bad:?}");
+    }
+    assert_eq!(crate::body::person_sees(None), seven);
+    let narrow = Value::List(vec![text(tokens::RUNG_LOWERED)]);
+    assert_eq!(crate::body::person_sees(Some(&narrow)), vec![tokens::RUNG_LOWERED.to_owned()], "a value that reads is the owner's choice");
 }
 
 #[test]
@@ -364,7 +388,7 @@ fn a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words() {
 
 #[test]
 fn a_statement_with_no_run_reads_not_checked_on_this_tree() {
-    let list = StatementList { entries: vec![entry("src/a.rs", "law", Rung::Property)] };
+    let list = StatementList { unread_files: Vec::new(), entries: vec![entry("src/a.rs", "law", Rung::Property)] };
     let out = listing(&list, &VerdictFile::default(), true);
     assert_eq!((out[0].sentence.as_str(), out[0].verdict, out[0].next), (sentence::NOT_CHECKED, None, Next::RunTheCheck));
     let mut file = VerdictFile::default();

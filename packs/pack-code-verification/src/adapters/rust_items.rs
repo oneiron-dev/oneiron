@@ -28,19 +28,162 @@ fn name_after<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
 }
 
 /// True for an attribute that makes a function a test of the runner: `#[test]`, and an attribute whose path ends in
-/// `test` (`#[tokio::test]`, `#[tokio::test(flavor = ..)]`, `#[rstest]`). `#[cfg(test)]` is none.
+/// `test` (`#[tokio::test]`, `#[tokio::test(flavor = ..)]`, `#[rstest]`, `#[test_case(..)]`). `#[cfg(test)]` is none.
 fn is_test_attribute(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("#[") else { return false };
     let path = rest.split(['(', ']']).next().unwrap_or("").trim();
-    path.ends_with("test")
+    path.ends_with("test") || path.ends_with("test_case")
 }
 
 fn count(line: &str, open: &[u8], close: &[u8]) -> i64 {
     line.bytes().fold(0i64, |d, b| if open.contains(&b) { d + 1 } else if close.contains(&b) { d - 1 } else { d })
 }
 
-fn braces(line: &str) -> i64 {
-    count(line, b"{", b"}")
+/// A literal or a comment left open at a line's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Literal {
+    Text,
+    /// A raw string, with the count of its hashes.
+    Raw(usize),
+}
+
+/// What the scanner carries from one line to the next: an open string (plain or raw) and the depth of nested block
+/// comments. Nobody brings a grammar crate (the chief's ruling, GRAMMARS): this is the whole lexer the brace count
+/// needs.
+#[derive(Default)]
+struct Lexer {
+    literal: Option<Literal>,
+    comment_depth: u32,
+}
+
+impl Lexer {
+    /// The line with the text of every string, char literal and comment put out as blanks: what stays is code. A
+    /// brace, a `fn` or an attribute inside a literal or a comment is then never read.
+    fn code(&mut self, line: &str) -> String {
+        let c: Vec<char> = line.chars().collect();
+        let mut out = String::with_capacity(line.len());
+        let mut i = 0;
+        let blank = |out: &mut String, n: usize| out.extend(std::iter::repeat_n(' ', n));
+        while i < c.len() {
+            let at = |k: usize| c.get(i + k).copied();
+            if self.comment_depth > 0 {
+                if at(0) == Some('/') && at(1) == Some('*') {
+                    self.comment_depth += 1;
+                    (i, out) = (i + 2, out + "  ");
+                } else if at(0) == Some('*') && at(1) == Some('/') {
+                    self.comment_depth -= 1;
+                    (i, out) = (i + 2, out + "  ");
+                } else {
+                    (i, out) = (i + 1, out + " ");
+                }
+                continue;
+            }
+            match self.literal {
+                Some(Literal::Text) => {
+                    let n = if at(0) == Some('\\') { 2 } else { 1 };
+                    if at(0) == Some('"') {
+                        self.literal = None;
+                    }
+                    blank(&mut out, n.min(c.len() - i));
+                    i += n;
+                    continue;
+                }
+                Some(Literal::Raw(hashes)) => {
+                    if at(0) == Some('"') && (1..=hashes).all(|k| at(k) == Some('#')) {
+                        self.literal = None;
+                        blank(&mut out, 1 + hashes);
+                        i += 1 + hashes;
+                    } else {
+                        blank(&mut out, 1);
+                        i += 1;
+                    }
+                    continue;
+                }
+                None => {}
+            }
+            let word_before = i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_');
+            match (at(0), at(1)) {
+                (Some('/'), Some('/')) => {
+                    blank(&mut out, c.len() - i);
+                    break;
+                }
+                (Some('/'), Some('*')) => {
+                    self.comment_depth = 1;
+                    (i, out) = (i + 2, out + "  ");
+                }
+                (Some('"'), _) => {
+                    self.literal = Some(Literal::Text);
+                    (i, out) = (i + 1, out + " ");
+                }
+                // `r"`, `r#"`, `br##"`: a raw string; the `b` before it is a word character and so is never read.
+                (Some('r'), Some('"' | '#')) if !word_before || (i == 1 || !c[i - 2].is_alphanumeric()) && c[i - 1] == 'b' => {
+                    let hashes = c[i + 1..].iter().take_while(|h| **h == '#').count();
+                    if c.get(i + 1 + hashes) == Some(&'"') {
+                        self.literal = Some(Literal::Raw(hashes));
+                        blank(&mut out, 2 + hashes);
+                        i += 2 + hashes;
+                    } else {
+                        (i, out) = (i + 1, out + "r");
+                    }
+                }
+                // A char literal (`'{'`, `'\''`, `'\u{7b}'`); a lifetime (`'a`, `'static`) is code.
+                (Some('\''), Some('\\')) => {
+                    let close = c[i + 3.min(c.len() - i)..].iter().position(|q| *q == '\'').map_or(c.len(), |p| i + 3 + p + 1);
+                    blank(&mut out, close.min(c.len()) - i);
+                    i = close;
+                }
+                (Some('\''), Some(_)) if at(2) == Some('\'') => {
+                    blank(&mut out, 3);
+                    i += 3;
+                }
+                (Some(ch), _) => {
+                    out.push(ch);
+                    i += 1;
+                }
+                (None, _) => break,
+            }
+        }
+        out
+    }
+
+    /// True when the file ended inside a string or a comment.
+    fn left_open(&self) -> bool {
+        self.literal.is_some() || self.comment_depth > 0
+    }
+}
+
+/// The depth after a line of code and the deepest it reached inside the line (a function on one line opens and
+/// closes its body there).
+fn depth_after(depth: i64, code: &str) -> (i64, i64) {
+    code.bytes().fold((depth, depth), |(d, peak), b| match b {
+        b'{' => (d + 1, peak.max(d + 1)),
+        b'}' => (d - 1, peak),
+        _ => (d, peak),
+    })
+}
+
+/// The files a `mod name;` line may name, from the file it stands in and the inline modules around it: both the
+/// crate-root and the module-file layouts, so the header covers more files, never fewer. `#[path = ".."]` names the
+/// file outright.
+fn files_named(path: &str, inline: &[&str], name: &str, header_raw: &str) -> Vec<String> {
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".rs");
+    let join = |a: &str, b: &str| if a.is_empty() { b.to_owned() } else { format!("{a}/{b}") };
+    let attribute_path = header_raw.split_once("#[path").and_then(|(_, r)| r.split('"').nth(1));
+    let mut out = Vec::new();
+    for base in [dir.to_owned(), join(dir, stem)] {
+        let base = inline.iter().fold(base, |b, m| join(&b, m));
+        match attribute_path {
+            Some(p) => out.push(join(&base, p)),
+            None => out.extend([join(&base, &format!("{name}.rs")), join(&base, &format!("{name}/mod.rs"))]),
+        }
+    }
+    if let Some(p) = attribute_path {
+        out.push(join(dir, p));
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// A statement being read: its entry, the depth it opened at, whether its body opened, its text.
@@ -79,30 +222,67 @@ fn push_line(text: &mut String, raw: &str) {
     text.push('\n');
 }
 
-pub(super) fn list(path: &str, text: &str) -> Vec<ListedEntry> {
+/// What one file lists, and what its `mod name;` lines hand to the files they name.
+pub(super) struct FileListing {
+    pub(super) entries: Vec<ListedEntry>,
+    /// For each `mod name;` line with a header: the files it may name, and the text that then stands above every
+    /// statement of them (the header, the `cfg` of the modules and of the file around the line, the line itself).
+    pub(super) named: Vec<(Vec<String>, String)>,
+}
+
+/// The end of the attribute the code starts with (after its closing bracket), or `None` when it goes on.
+fn attribute_end(code: &str) -> Option<usize> {
+    let mut d = 0i64;
+    for (i, b) in code.bytes().enumerate() {
+        d += match b {
+            b'[' | b'(' => 1,
+            b']' | b')' => -1,
+            _ => 0,
+        };
+        if d == 0 && b == b']' {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+/// The statements of one file. `inherited` is the text the `mod name;` lines naming this file hand it.
+/// `None`: the file does not read: it ends inside a statement, a string, a comment or an attribute, or a brace
+/// closes what never opened. It then lists nothing, and the list says the file was not read: never "equal".
+pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListing> {
     let mut found = Vec::new();
+    let mut named = Vec::new();
     let mut depth: i64 = 0;
-    // The file's own inner attributes that hold a `cfg`: they stand above every statement of the file.
-    let mut file_proves = String::new();
+    let mut lexer = Lexer::default();
+    // The text the naming `mod` lines hand down and the file's own inner attributes that hold a `cfg`: they stand
+    // above every statement of the file.
+    let mut file_proves = inherited.to_owned();
     let mut scopes: Vec<Scope> = Vec::new();
     let mut header = Header::default();
     let mut open: Option<Open> = None;
+    let finish = |mut done: Open, found: &mut Vec<ListedEntry>| {
+        done.entry.statement.text_digest = super::text_digest(&done.text);
+        done.entry.assumptions.sort();
+        done.entry.assumptions.dedup();
+        found.push(done.entry);
+    };
     for (n, raw) in text.lines().enumerate() {
-        let line = raw.trim();
+        let code = lexer.code(raw);
+        let mut line = code.trim();
         if open.is_none() {
+            let mut attribute_here = false;
             if header.attribute_open > 0 {
                 push_line(&mut header.text, raw);
                 header.attribute_open += count(line, b"[(", b"])");
-            } else if line.starts_with("#![") {
-                // An inner attribute: of the `proptest!` block (its configuration), of the module or of the file.
-                match scopes.last_mut() {
-                    Some(s) if s.name.is_none() || line.contains("cfg") => push_line(&mut s.proves, raw),
-                    None if line.contains("cfg") => push_line(&mut file_proves, raw),
-                    _ => {}
+                attribute_here = true;
+                line = "";
+            }
+            // Outer attributes, each read whole; what follows them on the line (`#[test] fn x() {`) is read on.
+            while header.attribute_open == 0 && line.starts_with("#[") {
+                if !attribute_here {
+                    push_line(&mut header.text, raw);
+                    attribute_here = true;
                 }
-            } else if line.starts_with("#[") {
-                push_line(&mut header.text, raw);
-                header.attribute_open = count(line, b"[(", b"])").max(0);
                 if is_test_attribute(line) {
                     header.rung.get_or_insert(Rung::Test);
                 } else if line.starts_with("#[kani::proof") {
@@ -111,6 +291,23 @@ pub(super) fn list(path: &str, text: &str) -> Vec<ListedEntry> {
                     header.bound = Some(b);
                 } else if let Some(s) = kani::stub(line) {
                     header.stubs.push(s);
+                }
+                match attribute_end(line) {
+                    Some(end) => line = line[end..].trim(),
+                    None => {
+                        header.attribute_open = count(line, b"[(", b"])").max(1);
+                        line = "";
+                    }
+                }
+            }
+            if attribute_here && line.is_empty() {
+                // The line was attributes only.
+            } else if line.starts_with("#![") {
+                // An inner attribute: of the `proptest!` block (its configuration), of the module or of the file.
+                match scopes.last_mut() {
+                    Some(s) if s.name.is_none() || line.contains("cfg") => push_line(&mut s.proves, raw),
+                    None if line.contains("cfg") => push_line(&mut file_proves, raw),
+                    _ => {}
                 }
             } else if let Some(name) = fn_name(line) {
                 // Inside `proptest! { }` every function is a property, its own `#[test]` attribute included.
@@ -133,14 +330,27 @@ pub(super) fn list(path: &str, text: &str) -> Vec<ListedEntry> {
                     text.push_str(&head.text);
                     open = Some(Open { entry: e, depth, opened: false, text, kani });
                 }
-            } else if let Some(name) = name_after(line, "mod ").filter(|_| line.contains('{')) {
+            } else if let Some(name) = name_after(line, "mod ") {
                 let head = std::mem::take(&mut header);
-                let proves = if head.text.contains("cfg") { head.text + raw + "\n" } else { String::new() };
-                scopes.push(Scope { depth, name: Some(name.to_owned()), proves, cases: None });
+                if line.contains('{') {
+                    let proves = if head.text.contains("cfg") { head.text + raw + "\n" } else { String::new() };
+                    scopes.push(Scope { depth, name: Some(name.to_owned()), proves, cases: None });
+                } else {
+                    // `mod name;`: its header stands above every statement of the file it names.
+                    let mut text = file_proves.clone();
+                    scopes.iter().for_each(|s| text.push_str(&s.proves));
+                    if !(text.is_empty() && head.text.is_empty()) {
+                        let inline: Vec<&str> = scopes.iter().filter_map(|s| s.name.as_deref()).collect();
+                        let files = files_named(path, &inline, name, &head.text);
+                        named.push((files, text + &head.text + raw + "\n"));
+                    }
+                }
             } else if line.starts_with("proptest!") && line.contains('{') {
-                header = Header::default();
-                scopes.push(Scope { depth, name: None, proves: String::new(), cases: None });
-            } else if line.is_empty() || line.starts_with("//") {
+                // Every attribute above the block stands above each property in it.
+                let head = std::mem::take(&mut header);
+                scopes.push(Scope { depth, name: None, proves: head.text + raw + "\n", cases: None });
+            } else if line.is_empty() {
+                // A blank line or a comment.
                 if !header.text.is_empty() {
                     push_line(&mut header.text, raw);
                 }
@@ -155,18 +365,18 @@ pub(super) fn list(path: &str, text: &str) -> Vec<ListedEntry> {
         if let Some(o) = open.as_mut() {
             push_line(&mut o.text, raw);
             if o.kani {
-                o.entry.assumptions.extend(kani::assumptions(line));
+                o.entry.assumptions.extend(kani::assumptions(&code));
             }
         }
-        depth += braces(line);
+        let peak;
+        (depth, peak) = depth_after(depth, &code);
+        if depth < 0 {
+            return None;
+        }
         if let Some(o) = open.as_mut() {
-            o.opened |= depth > o.depth;
+            o.opened |= peak > o.depth;
             if o.opened && depth <= o.depth {
-                let mut done = open.take().expect("open");
-                done.entry.statement.text_digest = super::text_digest(&done.text);
-                done.entry.assumptions.sort();
-                done.entry.assumptions.dedup();
-                found.push(done.entry);
+                finish(open.take().expect("open"), &mut found);
             }
         }
         // A scope ends where the depth comes back to the one it opened at.
@@ -174,5 +384,12 @@ pub(super) fn list(path: &str, text: &str) -> Vec<ListedEntry> {
             scopes.pop();
         }
     }
-    found
+    if lexer.left_open() || depth != 0 || header.attribute_open > 0 {
+        return None;
+    }
+    // A statement whose body never opened (a declaration with no body) still stands: it is flushed, never dropped.
+    if let Some(o) = open.take() {
+        finish(o, &mut found);
+    }
+    Some(FileListing { entries: found, named })
 }

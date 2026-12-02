@@ -78,6 +78,15 @@ pub mod tokens {
     /// Every weakening difference, the default of `verification.person_sees`.
     pub const WEAKENING: [&str; 7] =
         [STATEMENT_REMOVED, STATEMENT_TEXT_CHANGED, RUNG_LOWERED, BOUND_LOWERED, SAMPLE_COUNT_LOWERED, ASSUMPTION_ADDED, CHECKER_PIN_MOVED];
+    /// A file of either list was not read (its count of braces, strings or comments does not close): what it
+    /// proves cannot be compared, so a person is asked.
+    pub const FILE_NOT_READ: &str = "file_not_read";
+    /// Green's tree exists and holds no list under the check's name (a check renamed, a green whose check kept no
+    /// output): not a first adoption, so a person is asked.
+    pub const GREEN_HAS_NO_LIST: &str = "green_has_no_list";
+    /// Held whatever `verification.person_sees` holds, last in `person_sees`, in this order: the reader could not
+    /// tell, and it never answers "equal". They are no value of the Setting.
+    pub const HELD_ALWAYS: [&str; 2] = [FILE_NOT_READ, GREEN_HAS_NO_LIST];
 }
 
 /// The words of its receipts and refusals.

@@ -1,0 +1,159 @@
+//! The reader of Rust files: a header above a `proptest!` block or a `mod name;` line, braces inside literals and
+//! comments, a function on one line, and a file whose count cannot close (the second reading's HIGH line and its
+//! first MED line).
+
+use super::{all, id, pins, request};
+use crate::adapters;
+use crate::body::{ListRead, judge_request};
+use crate::direction::{Difference, differences};
+use crate::forms::StatementList;
+use crate::tokens;
+use proptest::prelude::*;
+
+fn list_of(files: &[(&str, &str)]) -> StatementList {
+    let files: Vec<(String, String)> = files.iter().map(|(p, t)| ((*p).to_owned(), (*t).to_owned())).collect();
+    adapters::list(&files, &pins())
+}
+
+/// What the filler's judge holds for a person when green's list is `green` and the candidate's `candidate`.
+fn judged(green: &StatementList, candidate: &StatementList) -> Vec<String> {
+    judge_request(&request(Some(id(9))), all(), |tree, _| ListRead::Read(if tree == id(9) { green.clone() } else { candidate.clone() })).person_sees
+}
+
+fn text_changed() -> Vec<String> {
+    vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]
+}
+
+const BLOCK: &str = "proptest! {\n    #[test]\n    fn parse_never_panics(b in any::<Vec<u8>>()) {\n        let _ = parse(&b);\n    }\n    #[test]\n    fn encode_round_trips(b in any::<Vec<u8>>()) {\n        assert_eq!(decode(&encode(&b)), b);\n    }\n}\n";
+
+/// An attribute above a `proptest! {` block stands above every property in it: `#[cfg(any())]` there compiles
+/// each of them out, so each one's digest changes and the judge holds the candidate for a person.
+#[test]
+fn an_attribute_above_a_proptest_block_changes_each_propertys_digest_and_is_held() {
+    let green = list_of(&[("tests/props.rs", BLOCK)]);
+    assert_eq!(green.entries.len(), 2);
+    for above in ["#[cfg(any())]\n", "#[cfg(feature = \"never\")]\n", "#[ignore]\n"] {
+        let candidate = list_of(&[("tests/props.rs", &format!("{above}{BLOCK}"))]);
+        assert_eq!(candidate.entries.len(), 2, "{above}");
+        let found = differences(&green, &candidate);
+        assert_eq!(found.iter().filter(|f| f.difference == Difference::TextChanged).count(), 2, "{above}: each property");
+        assert_eq!(judged(&green, &candidate), text_changed(), "{above}");
+    }
+}
+
+const CHILD: &str = "#[test]\nfn decodes_one_frame() {\n    assert_eq!(decode(b\"\\x01\"), 1);\n}\nmod inner;\n";
+const GRANDCHILD: &str = "#[test]\nfn rejects_a_long_frame() {\n    assert!(decode(&[0; 99]).is_err());\n}\n";
+
+/// The header of `mod name;` (its attributes, the `cfg` of the modules around it) stands above every statement of
+/// the file it names, and of the files that file names in turn.
+#[test]
+fn an_attribute_above_a_mod_line_changes_the_digests_of_the_named_files_statements() {
+    let tree = |lib: &str| list_of(&[("src/lib.rs", lib), ("src/frame.rs", CHILD), ("src/frame/inner.rs", GRANDCHILD)]);
+    let green = tree("mod frame;\n");
+    assert_eq!(green.entries.len(), 2);
+    assert!(green.unread_files.is_empty());
+    for lib in ["#[cfg(any())]\nmod frame;\n", "#[cfg(feature = \"never\")]\npub mod frame;\n", "#[cfg(any())]\nmod outer {\n    mod frame;\n}\n"] {
+        let candidate = tree(lib);
+        let changed = differences(&green, &candidate).into_iter().filter(|f| f.difference == Difference::TextChanged).count();
+        if lib.contains("outer") {
+            // `src/outer/frame.rs` is not in this tree: the files that are keep their digests.
+            assert_eq!(changed, 0, "{lib}");
+            let moved = list_of(&[("src/lib.rs", lib), ("src/outer/frame.rs", CHILD)]);
+            let before = list_of(&[("src/lib.rs", "mod outer {\n    mod frame;\n}\n"), ("src/outer/frame.rs", CHILD)]);
+            assert_eq!(judged(&before, &moved), text_changed(), "the cfg of the inline module around the line");
+        } else {
+            assert_eq!(changed, 2, "{lib}: the named file's statement and the one its own `mod inner;` names");
+            assert_eq!(judged(&green, &candidate), text_changed(), "{lib}");
+        }
+    }
+}
+
+/// Braces inside strings (raw ones with hashes too), char literals, line comments and nested block comments are not
+/// counted: the statement ends at its own closing brace, so an assertion after them is inside its digest.
+#[test]
+fn braces_inside_literals_and_comments_do_not_end_a_statement() {
+    let body = |n: u8| {
+        format!(
+            "#[test]\nfn closes_late() {{\n    let a = \"}}\";\n    let b = '}}';\n    let c = '{{';\n    // }}\n    /* /* }} */ }} */\n    let d = r##\"}} \"# }}\"##;\n    let e = b'}}';\n    let f = '\\'';\n    assert_eq!(a.len(), {n});\n}}\n#[test]\nfn after() {{\n    assert!(true);\n}}\n"
+        )
+    };
+    let (green, candidate) = (list_of(&[("tests/t.rs", &body(1))]), list_of(&[("tests/t.rs", &body(2))]));
+    let names: Vec<&str> = green.entries.iter().map(|e| e.statement.symbol.as_str()).collect();
+    assert_eq!(names, ["closes_late", "after"]);
+    assert!(green.unread_files.is_empty());
+    assert_eq!(judged(&green, &candidate), text_changed());
+}
+
+/// A function on one line is a statement, and it does not swallow the next one; the last statement of a file is
+/// never dropped.
+#[test]
+fn a_function_on_one_line_is_a_statement_and_the_last_one_stands() {
+    let text = "#[test]\nfn empty() {}\n#[test] fn inline() { assert!(ok()); }\n#[test]\nfn last() {\n    assert!(true);\n}";
+    let list = list_of(&[("tests/t.rs", text)]);
+    let names: Vec<&str> = list.entries.iter().map(|e| e.statement.symbol.as_str()).collect();
+    assert_eq!(names, ["empty", "inline", "last"]);
+    let changed = list_of(&[("tests/t.rs", &text.replace("assert!(ok())", "assert!(true)"))]);
+    assert_eq!(judged(&list, &changed), text_changed());
+}
+
+/// A file whose count cannot close (it ends inside a statement, a string or a comment) is NOT READ: no statements,
+/// the list names the file, and the judge holds it for a person even against the very same list and whatever the
+/// Setting lists: never "equal lists".
+#[test]
+fn a_file_whose_count_cannot_close_is_not_read_and_is_held() {
+    let open_ends = [
+        "#[test]\nfn never_closes() {\n    assert!(true);\n",
+        "#[test]\nfn t() {\n    let s = \"never ends;\n}\n",
+        "#[test]\nfn t() {\n    assert!(true);\n}\n/* never ends\n",
+        "#[test]\nfn t() {\n    let s = r#\"never \"ends;\n}\n",
+        "}\n#[test]\nfn t() {\n}\n",
+    ];
+    let fine = list_of(&[("tests/t.rs", "#[test]\nfn t() {\n    assert!(true);\n}\n")]);
+    for text in open_ends {
+        let list = list_of(&[("tests/t.rs", text), ("tests/u.rs", "#[test]\nfn u() {}\n")]);
+        assert_eq!(list.unread_files, ["tests/t.rs"], "{text:?}");
+        assert_eq!(list.entries.iter().map(|e| e.statement.symbol.as_str()).collect::<Vec<_>>(), ["u"], "{text:?}: the other file reads");
+        assert_eq!(judged(&list, &list), vec![tokens::FILE_NOT_READ.to_owned()], "{text:?}: never equal");
+        let narrowed = judge_request(&request(Some(id(9))), Vec::new(), |_, _| ListRead::Read(list.clone()));
+        assert_eq!(narrowed.person_sees, vec![tokens::FILE_NOT_READ.to_owned()], "held whatever the Setting lists");
+        assert!(judged(&fine, &list).ends_with(&[tokens::FILE_NOT_READ.to_owned()]), "last in its list");
+    }
+}
+
+/// Lines a test's body may hold: braces inside strings, raw strings, chars and comments, and balanced code.
+fn body_line() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "let a = \"}\";",
+        "let a = \"{\";",
+        "let a = \"\\\"}\";",
+        "let a = r#\"}\"#;",
+        "let a = r##\"{ \"# }\"##;",
+        "let a = '}';",
+        "let a = '{';",
+        "let a = '\\'';",
+        "let a = b'}';",
+        "let a = '\\u{7d}';",
+        "// }",
+        "// {",
+        "/* } */",
+        "/* /* { */ } */",
+        "{ let b = 2; }",
+        "let f = |x: &'static str| x;",
+        "",
+    ])
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    /// For any text put inside a test's body, a change of an assertion after it changes the test's digest, and the
+    /// test after it is still its own statement.
+    #[test]
+    fn a_change_after_any_body_text_changes_the_digest(lines in prop::collection::vec(body_line(), 0..12)) {
+        let file = |n: u8| format!("#[test]\nfn holds() {{\n    {}\n    assert_eq!(v, {n});\n}}\n#[test]\nfn next() {{\n    assert!(w);\n}}\n", lines.join("\n    "));
+        let (green, candidate) = (list_of(&[("tests/t.rs", &file(1))]), list_of(&[("tests/t.rs", &file(2))]));
+        prop_assert!(green.unread_files.is_empty());
+        prop_assert_eq!(green.entries.len(), 2);
+        prop_assert_ne!(green.entries[0].statement.text_digest, candidate.entries[0].statement.text_digest);
+        prop_assert_eq!(green.entries[1].statement.text_digest, candidate.entries[1].statement.text_digest);
+    }
+}

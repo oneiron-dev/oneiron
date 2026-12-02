@@ -125,6 +125,10 @@ pub struct ListedEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StatementList {
     pub entries: Vec<ListedEntry>,
+    /// The files the adapter could not read (their count of braces, strings or comments does not close): they list
+    /// nothing, and every list that names one is held for a person (`tokens::FILE_NOT_READ`), never "equal".
+    /// Always written: a list in the form before this field does not read, which is `CouldNotRun`, never a pass.
+    pub unread_files: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

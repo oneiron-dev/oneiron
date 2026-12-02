@@ -4,8 +4,10 @@
 //! proptest, cargo-fuzz and Kani first). The program `oneiron-verify-adapter` that runs them inside a checker's
 //! image (`list`, `run`, `replay`) is not built: it runs only under `sandbox-runner` (G23).
 //!
-//! The reading is line by line, one pass, with a count of braces; a brace inside a string or a comment is counted
-//! too (a statement's end may then be read late: its text digest covers more, never less).
+//! The reading is line by line, one pass, with a count of braces outside strings (raw ones too), char literals
+//! and comments (nested block comments too). A file whose count cannot close (it ends inside a statement, a string,
+//! a comment or an attribute) is NOT READ: it lists nothing and the list names it (`unread_files`), so two lists are
+//! never "equal" over a file nobody read, and the judge holds it for a person.
 
 pub mod cargo_fuzz;
 pub mod kani;
@@ -16,6 +18,7 @@ mod rust_items;
 
 use crate::forms::{ListedEntry, StatementList, StatementRef};
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use std::collections::BTreeMap;
 
 /// The purpose of a statement's text digest: the core's one hash over the text as the file holds it.
 pub const PURPOSE_STATEMENT_TEXT: Purpose = Purpose::new("verification.statement_text");
@@ -51,10 +54,18 @@ pub struct ToolPins {
     pub kani: String,
 }
 
+/// How many times the headers of `mod name;` lines are handed down: deeper module trees, or a `#[path]` loop, leave
+/// the files still changing at the end unread.
+pub const MODULE_DEPTH_AT_MOST: usize = 64;
+
 /// The statement list of a tree: every file of a tool's own form, read by each adapter; a file over the ceiling
 /// is not read (and so lists nothing), files past the count ceiling neither. Sorted by file and line.
+/// The header of a `mod name;` line (its attributes, the `cfg` around it) stands above every statement of the file
+/// it names, as an attribute above a function does: the files are read again until what they hand down is steady.
 pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
     let mut entries = Vec::new();
+    let mut unread_files = Vec::new();
+    let mut rust: Vec<(&str, &str)> = Vec::new();
     for (path, text) in files.iter().take(FILES_AT_MOST) {
         if text.len() > FILE_BYTES_AT_MOST || !reads(path) {
             continue;
@@ -62,7 +73,36 @@ pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
         if cargo_fuzz::is_fuzz_target_path(path) {
             entries.extend(cargo_fuzz::list(path, text));
         } else {
-            entries.extend(rust_items::list(path, text));
+            rust.push((path, text));
+        }
+    }
+    let mut inherited: BTreeMap<String, String> = BTreeMap::new();
+    let mut listed: BTreeMap<&str, (String, Option<rust_items::FileListing>)> = BTreeMap::new();
+    let mut steady = false;
+    for _ in 0..MODULE_DEPTH_AT_MOST {
+        for (path, text) in &rust {
+            let given = inherited.get(*path).cloned().unwrap_or_default();
+            if listed.get(path).is_none_or(|(had, _)| *had != given) {
+                let read = rust_items::list(path, text, &given);
+                listed.insert(path, (given, read));
+            }
+        }
+        let mut handed: BTreeMap<String, String> = BTreeMap::new();
+        for (_, read) in listed.values() {
+            for (named, text) in read.iter().flat_map(|r| &r.named) {
+                named.iter().for_each(|f| handed.entry(f.clone()).or_default().push_str(text));
+            }
+        }
+        steady = handed == inherited;
+        inherited = handed;
+        if steady {
+            break;
+        }
+    }
+    for (path, (given, read)) in listed {
+        match read {
+            Some(r) if steady || inherited.get(path).cloned().unwrap_or_default() == given => entries.extend(r.entries),
+            _ => unread_files.push(path.to_owned()),
         }
     }
     for e in &mut entries {
@@ -76,7 +116,7 @@ pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
         e.checker_pin.clone_from(pin);
     }
     entries.sort_by(|a, b| (&a.statement.file, a.statement.line).cmp(&(&b.statement.file, b.statement.line)));
-    StatementList { entries: fold_twins(entries) }
+    StatementList { entries: fold_twins(entries), unread_files }
 }
 
 /// Two functions of one path in one file (two `cfg` arms of one test) are ONE statement: the list never holds an

@@ -82,11 +82,19 @@ fn nested<A: Serialize, T: DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, 
     }
 }
 
-fn text_list(cx: &ActContext, key: &Name, default: &[&str]) -> Vec<String> {
-    match cx.settings.get(key) {
-        Some(Value::List(items)) => items.iter().filter_map(|v| if let Value::Text(t) = v { Some(t.clone()) } else { None }).collect(),
-        _ => default.iter().map(|t| (*t).to_owned()).collect(),
+/// `verification.person_sees` as it holds: a list of the seven tokens. A value that does not read so (an item
+/// that is no text, or a word that is none of the seven) reads as the default, all seven: the strictest end
+/// (the pack's own rule for the key), never the loosest.
+pub fn person_sees(value: Option<&Value>) -> Vec<String> {
+    let token = |v: &Value| match v {
+        Value::Text(t) if tokens::WEAKENING.contains(&t.as_str()) => Some(t.clone()),
+        _ => None,
+    };
+    match value {
+        Some(Value::List(items)) => items.iter().map(token).collect::<Option<Vec<_>>>(),
+        _ => None,
     }
+    .unwrap_or_else(|| tokens::WEAKENING.iter().map(|t| (*t).to_owned()).collect())
 }
 
 fn setting_word(cx: &ActContext, key: &Name) -> String {
@@ -336,7 +344,7 @@ impl VerificationBody {
         // names, section 1); the place is the queue's act's, judged before this ran.
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable("the frame"))?.args;
         let request: CheckRequest = postcard::from_bytes(&args).map_err(|_| unreadable("the check request"))?;
-        let person_sees = text_list(cx, &keys::PERSON_SEES, &tokens::WEAKENING);
+        let person_sees = person_sees(cx.settings.get(&keys::PERSON_SEES));
         let answer = judge_request(&request, person_sees, |tree, name| read_list_of(core, Some(cx.place), request.repository, tree, name));
         Ok(Answer { output: encode(&answer), ..Answer::default() })
     }
@@ -398,16 +406,22 @@ pub enum ListRead {
     Unreadable(String),
 }
 
-/// What the log says when green's tree has no list: the first list of a repository is its baseline.
-pub const ADOPTED_HERE: &str = "adopted here: green's tree has no statement list, so the candidate's list is the baseline and nothing is held against an absent list";
+/// What the log says when green names no tree: the first list of a repository is its baseline.
+pub const ADOPTED_HERE: &str = "adopted here: green names no tree, so the candidate's list is the baseline and nothing is held against an absent list";
+
+/// What the log says when green's tree exists and holds no list under the check's name.
+pub const GREEN_HAS_NO_LIST: &str = "green's tree holds no statement list under this check's name (a check renamed, or a check that kept no output): a person is asked";
 
 /// The filler's judgement of one request (pure but for `read`, which reads one tree's list). The same request gives
 /// the same answer, and the entry starts no work, so a request asked again starts nothing a second time.
 /// - a read that waits: `NoVerdict` (the queue asks again at its next step);
 /// - a read that was refused, a list that does not read, and a candidate's tree with no list (the adapter's `list`
 ///   did not run on it): `CouldNotRun` (never a pass, never a red; it waits for `queue.recheck`);
-/// - green names no tree, or green's tree has NO list (the repository adopts the check with this candidate): the
-///   candidate's list is the baseline, `Pass`, nothing held, and the log says "adopted here";
+/// - green names no tree (`request.green` is `None`: the repository adopts the check with this candidate): the
+///   candidate's list is the baseline, `Pass`, nothing held (but a file it could not read), and the log says
+///   "adopted here". That is the ONLY adoption with nothing held;
+/// - green's tree exists and has NO list under the name (a renamed check, a green whose check kept no output):
+///   `Pass` with `tokens::GREEN_HAS_NO_LIST` last in `person_sees`: a person is asked;
 /// - else `Pass`, with `person_sees` naming each weakening difference the Setting lists. A weakening is held for a
 ///   person, never a red.
 /// Every `Pass` answers the candidate's list in `outputs` under the same name, so that the queue keeps it for this
@@ -434,8 +448,13 @@ pub fn judge_request(request: &CheckRequest, person_sees: Vec<String>, read: imp
         ListRead::Unreadable(why) => return ended(CheckOutcome::CouldNotRun, why),
     };
     let kept = vec![NamedOutput { name: name.to_owned(), status: 0, bytes: encode(&candidate) }];
+    let against_none = || direction::held_for_person(&direction::differences(&StatementList::default(), &candidate), &person_sees);
     let green = match request.green.map(|tree| read(tree, name)) {
-        None | Some(ListRead::Absent) => return answer(CheckOutcome::Pass, ADOPTED_HERE.to_owned(), Vec::new(), kept),
+        None => return answer(CheckOutcome::Pass, ADOPTED_HERE.to_owned(), against_none(), kept),
+        Some(ListRead::Absent) => {
+            let held = against_none().into_iter().chain([tokens::GREEN_HAS_NO_LIST.to_owned()]).collect();
+            return answer(CheckOutcome::Pass, GREEN_HAS_NO_LIST.to_owned(), held, kept);
+        }
         Some(ListRead::Read(list)) => list,
         Some(ListRead::Waits(why)) => return ended(CheckOutcome::NoVerdict, why),
         Some(ListRead::Unreadable(why)) => return ended(CheckOutcome::CouldNotRun, why),

@@ -35,6 +35,8 @@ pub enum Difference {
     AssumptionAdded(String),
     AssumptionRemoved(String),
     PinMoved,
+    /// The file was not read in one of the two lists (its identity has no symbol).
+    FileNotRead,
 }
 
 impl Difference {
@@ -52,6 +54,7 @@ impl Difference {
             Difference::SamplesLowered => Some(tokens::SAMPLE_COUNT_LOWERED),
             Difference::AssumptionAdded(_) => Some(tokens::ASSUMPTION_ADDED),
             Difference::PinMoved => Some(tokens::CHECKER_PIN_MOVED),
+            Difference::FileNotRead => Some(tokens::FILE_NOT_READ),
             Difference::Added | Difference::RungRaised { .. } | Difference::BoundRaised | Difference::SamplesRaised | Difference::AssumptionRemoved(_) => None,
         }
     }
@@ -84,8 +87,11 @@ pub fn read_list(bytes: &[u8]) -> Result<StatementList, ListUnreadable> {
     if !rest.is_empty() {
         return Err(ListUnreadable::TrailingBytes);
     }
-    if list.entries.len() > STATEMENTS_AT_MOST {
+    if list.entries.len().max(list.unread_files.len()) > STATEMENTS_AT_MOST {
         return Err(ListUnreadable::TooManyStatements);
+    }
+    if list.unread_files.iter().any(|f| f.len() > TEXT_BYTES_AT_MOST) {
+        return Err(ListUnreadable::TextTooLong);
     }
     let mut seen = BTreeSet::new();
     for e in &list.entries {
@@ -172,14 +178,18 @@ pub fn differences(green: &StatementList, candidate: &StatementList) -> Vec<Foun
         }
         found.extend(here.into_iter().map(|difference| Found { file: id.0.to_owned(), symbol: id.1.to_owned(), difference }));
     }
+    let unread: BTreeSet<&String> = green.unread_files.iter().chain(&candidate.unread_files).collect();
+    found.extend(unread.into_iter().map(|file| Found { file: file.clone(), symbol: String::new(), difference: Difference::FileNotRead }));
     found.sort();
     found
 }
 
 /// The reasons a person must see the change: the token of every weakening difference that `person_sees` lists,
-/// once each, sorted. A strengthening difference is never held, whatever the list holds.
+/// once each, sorted; then each token of `tokens::HELD_ALWAYS` found, whatever `person_sees` lists, last. A
+/// strengthening difference is never held, whatever the list holds.
 pub fn held_for_person(found: &[Found], person_sees: &[String]) -> Vec<String> {
     let listed: BTreeSet<&str> = person_sees.iter().map(String::as_str).collect();
-    let held: BTreeSet<&str> = found.iter().filter_map(|f| f.difference.token()).filter(|t| listed.contains(t)).collect();
-    held.into_iter().map(str::to_owned).collect()
+    let tokens: BTreeSet<&str> = found.iter().filter_map(|f| f.difference.token()).collect();
+    let chosen = tokens.iter().filter(|t| listed.contains(*t) && !tokens::HELD_ALWAYS.contains(*t));
+    chosen.chain(tokens::HELD_ALWAYS.iter().filter(|t| tokens.contains(*t))).map(|t| (*t).to_owned()).collect()
 }
