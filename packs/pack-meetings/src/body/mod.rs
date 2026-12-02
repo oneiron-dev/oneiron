@@ -6,7 +6,7 @@ mod reads;
 mod writes;
 
 use crate::calendar_forms::EventSeen;
-use crate::forms::{EventRef, OutcomeValue, WatchRow};
+use crate::forms::{Basis, EventRef, OutcomeValue, WatchRow};
 use crate::meeting_test::{self, EventFacts};
 use crate::{PACK, calendar, declaration, jobs as job, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -133,16 +133,56 @@ fn read_event(core: &dyn CoreCalls, event: Id, place: Option<Place>) -> Result<E
 }
 
 /// The pack's OWN claims about `event` (its outcomes and opt-ins) that the act's view gives and that are believed at
-/// the act's moment. The event's facts are what `calendar.read` answers: no claim of another pack is read here.
+/// the act's moment, read by the event's own key prefix (a claim's key starts with its subject: page 14's paged read,
+/// no scan of the claim table). The event's facts are what `calendar.read` answers: no claim of another pack is read.
+/// A claim counts by what Memory says of its writer, never by words in its value ([`stamped_as_its_kind_asks`]).
 fn own_claims(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, event: Id) -> Vec<Believed> {
+    let owners = core.owners().unwrap_or_default();
+    let filter = Filter { kinds: vec![kinds::OUTCOME, kinds::OPT_IN], ..Filter::default() };
     core.memory()
-        .read_rows(view, &TABLE_CLAIM, &Filter { kinds: vec![kinds::OUTCOME, kinds::OPT_IN], ..Filter::default() }, 0)
+        .read_rows_after(view, &TABLE_CLAIM, &filter, &event.to_stored(), None, 0)
         .into_iter()
         .filter_map(|seen| {
             let claim = seen.row.read::<ClaimBody>()?;
-            (claim.subject == EntityId(event) && claim.believed_at(cx.at)).then_some(Believed { key: seen.key, claim })
+            let counts = claim.subject == EntityId(event) && claim.believed_at(cx.at) && stamped_as_its_kind_asks(cx, view, core, &seen.key, &claim, &owners);
+            counts.then_some(Believed { key: seen.key, claim })
         })
         .collect()
+}
+
+/// An Owner's own hand: Memory's stamp says a person wrote it, and that person is an Owner.
+fn owners_hand(claim: &ClaimBody, owners: &[Id]) -> bool {
+    claim.writer.class == WriterClass::Human && owners.contains(&claim.writer.id)
+}
+
+/// The publisher's kind of write of a `calendar.status` claim: an import or a tool's output not from a person's or an
+/// agent's hand, or an Owner in person (calendar's own cancel, basis `owner`). A member's or an agent's hand is none.
+pub(crate) fn publisher_stamp(claim: &ClaimBody, owners: &[Id]) -> bool {
+    let machine = !matches!(claim.writer.class, WriterClass::Human | WriterClass::Agent) && matches!(claim.source, Source::Imported | Source::ToolOutput);
+    machine || owners_hand(claim, owners)
+}
+
+/// Whether a claim of this pack counts, by Memory's stamp (HIGH 1 of the second reading; the core's side, which pack's
+/// verb stated it, is CLAIM-KIND-DOOR): an opt-in and an owner's answer only from an Owner's own hand; a machine's
+/// outcome only while one of its sources the view shows is a believed `calendar.status` claim about the event with the
+/// publisher's stamp.
+fn stamped_as_its_kind_asks(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, claim: &ClaimBody, owners: &[Id]) -> bool {
+    if claim.predicate == kinds::OPT_IN {
+        return owners_hand(claim, owners);
+    }
+    match OutcomeValue::decode(&claim.value).map(|v| v.basis) {
+        Some(Basis::OwnerAttested) => owners_hand(claim, owners),
+        Some(Basis::Machine) => core.memory().sources_of(view, key).is_some_and(|sources| {
+            sources.shown.iter().any(|source| {
+                core.memory()
+                    .read_row(view, source)
+                    .filter(|row| row.kind == calendar::STATUS)
+                    .and_then(|row| row.read::<ClaimBody>())
+                    .is_some_and(|status| status.subject == claim.subject && status.believed_at(cx.at) && publisher_stamp(&status, owners))
+            })
+        }),
+        None => false,
+    }
 }
 
 /// The facts of the event: `calendar.read`'s answer and the opt-in in force.

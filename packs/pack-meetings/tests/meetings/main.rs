@@ -291,6 +291,7 @@ fn a_machines_outcome_is_earned_only_by_a_row_that_is_evidence_of_it_about_this_
 fn a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft() {
     let mut vault = vault();
     let event = meeting(&mut vault, "uid-member", MINUTE, &["ada@example.com"]);
+    vault.tick_after(2 * HOUR * 1_000);
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home());
     let member = vault.let_in("member", Some(home()));
     for verb in [verbs::OUTCOME_READ, verbs::BRIEF_RENDER, verbs::IS_MEETING] {
@@ -309,6 +310,7 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
     let event = put_event(&mut vault, "uid-erase", MINUTE, &["ada@example.com"]);
     vault.ticks(2);
     let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &OptIn { event, wanted: true }, home());
+    vault.tick_after(2 * HOUR * 1_000);
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::NoShow }, home());
     let ours = |vault: &mut Vault| -> usize {
         scan(vault)
@@ -373,27 +375,40 @@ fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_cl
     assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
 }
 
-/// A claim that lands PROPOSED settles nothing and disarms nothing, and the answer says so: an agent under the
-/// Owner's Grant of the role `delegate` (and `calendar.read`) records a cancel beside the Owner's `unknown`, held for
-/// his yes; its claim lands proposed: the receipt ends in `meetings.proposed` and the head stays the Owner's.
+/// A claim that lands PROPOSED settles nothing (MEET-N1: the pack's own job is an outside writer), and the cited status
+/// is written once (HIGH 8 of the second reading, old `calendar/outcome/conditional.rs` 219 to 245): the Owner answers
+/// `unknown`, the event is moved later and cancelled before its new start; the hearing states `cancelled_pre_start`
+/// over his OLDER unknown (before the mend his answer vetoed it), the claim lands proposed and the head stays his; an
+/// agent's record of the same status, held for his yes and run, is refused by Memory as the same claim.
 #[test]
-fn an_outcome_that_lands_proposed_settles_nothing_and_says_proposed() {
+fn an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_written_once() {
     let mut vault = vault();
-    let event = meeting(&mut vault, "uid-proposed", 2 * HOUR, &["ada@example.com"]);
+    let event = meeting(&mut vault, "uid-proposed", MINUTE, &["ada@example.com"]);
+    vault.tick_after(2 * HOUR * 1_000);
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Unknown }, home());
-    let agent = vault.let_in_agent("agent", Some(home()));
-    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::DELEGATE), &[calendar_stand_in::READ], core_grant::Reach::At(home()));
+    assert_eq!(put_event(&mut vault, "uid-proposed", 2 * HOUR, &["ada@example.com"]), event, "one UID is one event");
+    vault.ticks(2);
     cancel(&mut vault, calendar_stand_in::CANCEL, event);
-    let status = status_claim(&mut vault, event);
-    let answer = vault.call_as(&agent.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
-    // The agent's write is held for the Owner's yes (its class asks under the default policy); he says yes.
-    let CallAnswer::Held { held, .. } = answer else { panic!("held for the Owner's yes: {answer:?}") };
-    vault.answer_the_ask_of(held);
-    let receipts = vault.ticks(4);
-    let recorded: Vec<_> = receipts.iter().filter(|r| r.verb == verbs::OUTCOME_RECORD).map(|r| (r.end.clone(), r.word.clone())).collect();
-    assert_eq!(recorded, vec![(ReceiptEnd::Applied, Some(receipts::PROPOSED))], "the answer says proposed, not earned");
+    vault.ticks(3);
+    let cancels: Vec<ClaimBody> = rows_of_kind(&mut vault, &kinds::OUTCOME)
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<ClaimBody>())
+        .filter(|c| c.subject.0 == event && c.value.starts_with("cancelled_pre_start;"))
+        .collect();
+    assert_eq!(cancels.len(), 1, "the hearing states the cancel over the Owner's older unknown");
+    assert!(!cancels[0].believed_at(core_pack_api::rows::scope::Moment(vault.now())), "it lands proposed");
     let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!(read.head, Outcome::Unknown, "the head is still the Owner's");
+    let agent = vault.let_in_agent("agent", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::DELEGATE), &[calendar_stand_in::READ], core_grant::Reach::At(home()));
+    let status = status_claim(&mut vault, event);
+    let answer = vault.call_as(&agent.key, verbs::OUTCOME_RECORD, &OutcomeEvidence { event, evidence: Evidence::CancelReceived, sources: vec![status] }, home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("held for the Owner's yes: {answer:?}") };
+    vault.answer_the_ask_of(held);
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "memory.row_exists"), "the same status is written once: {refusals:?}");
+    let again = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event && c.value.starts_with("cancelled_pre_start;")).count();
+    assert_eq!(again, 1, "one claim for one cited status");
 }
 
 /// A job's verb called by anyone but the pack's own firing is refused FIRST, by one word, before any lookup: the
@@ -412,4 +427,87 @@ fn a_call_by_hand_of_the_jobs_is_refused_alike_for_a_watched_key_and_for_none() 
     }
     let watch = watch_of(&mut vault, event).expect("watched");
     assert_eq!((watch.asks, watch.brief), (0, None), "nothing was counted or delivered");
+}
+
+/// HIGH 1 of the second reading (Memory's stamp, not the words of a value): a member who holds `memory.write` at the
+/// event's place states, through Memory's generic `memory.state_claim`, a believed `meetings.opt_in` and a
+/// `meetings.outcome` whose value says it is the Owner's: the event is no meeting, nothing is armed by the first,
+/// and the second is no head and stops no ask. Which pack's verb stated a claim the stamp cannot tell: CLAIM-KIND-DOOR.
+#[test]
+fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask() {
+    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    use core_pack_api::rows::scope::{Window, level};
+    let mut vault = vault();
+    let lone = put_event(&mut vault, "uid-forged-opt-in", 2 * HOUR, &["ada@example.com"]);
+    let event = meeting(&mut vault, "uid-forged-answer", MINUTE, &["ada@example.com"]);
+    let member = vault.let_in("member", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), Some(core_pack_api::decls::grant::roles::MEMBER), &[core_pack_api::decls::grant::powers::WORK], core_grant::Reach::At(home()));
+    let forged = |subject: Id, kind: core_pack_api::base::register::Name, value: String, origin: &str| StateClaimInput {
+        kind: kind.clone(),
+        subject: EntityId(subject),
+        predicate: kind,
+        value,
+        holds: Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.as_bytes().to_vec(),
+    };
+    let framed = |input: &StateClaimInput| core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(input).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let opt_in = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(lone, kinds::OPT_IN, "on".into(), "forged-opt-in")), home());
+    assert!(matches!(opt_in, CallAnswer::Done { .. }), "the generic door takes the member's claim: {opt_in:?}");
+    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: lone }, home());
+    assert!(!seen.meeting, "a member's opt-in makes no meeting: {seen:?}");
+    let _: pack_meetings::forms::Watched = vault.owner(verbs::WATCH, &EventRef { event: lone }, home());
+    assert!(watch_of(&mut vault, lone).is_none(), "and arms no watch");
+    let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
+    let held = pack_meetings::forms::OutcomeValue { outcome: Outcome::Held, basis: pack_meetings::forms::Basis::OwnerAttested, recorded_at: vault.now() / 1_000 };
+    let answer = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(event, kinds::OUTCOME, held.encode(), "forged-answer")), home());
+    assert!(matches!(answer, CallAnswer::Done { .. }), "the generic door takes the member's claim: {answer:?}");
+    let mut receipts = vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "the forged answer stops no ask");
+    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!((read.head, read.head_claim), (Outcome::Unknown, None), "and is no head");
+}
+
+/// HIGH 5 of the second reading (old `calendar/meeting/mod.rs`, `CalendarCheckInDue`): the Owner's answer is
+/// refused a second before the end plus the grace and taken at it; a later correction stays open.
+#[test]
+fn the_owners_answer_is_refused_before_the_end_plus_the_grace_and_taken_from_it() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-answer-bound", MINUTE, &["ada@example.com"]);
+    let due_ms = watch_of(&mut vault, event).expect("watched").end_ms + 30 * MINUTE * 1_000;
+    vault.tick_after(due_ms - 1_000 - vault.now());
+    let early = refused(vault.owner_answer(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home()));
+    assert_eq!(early.word, words::NOT_ANSWERABLE, "a second before the end plus the grace");
+    vault.tick_after(due_ms.saturating_sub(vault.now()));
+    let held: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home());
+    assert_eq!((held.head, held.believed), (Outcome::Held, true), "taken at the end plus the grace");
+    vault.tick_after(24 * HOUR * 1_000);
+    let corrected: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::NoShow }, home());
+    assert_eq!(corrected.head, Outcome::NoShow, "a correction a day later stays open");
+}
+
+/// HIGH 7 of the second reading: the grace is raised after the question was armed. The firing at the old moment is
+/// early under today's grace: it asks nothing and is not used up, but arms again for the new moment, where it asks.
+/// NOT PASSED (MEET-N6) for the arms following a change of the key at once: nothing lets a pack hear a Setting's change
+/// and arm its per-row jobs again; the re-arm at the firing is what is proved.
+#[test]
+fn a_question_armed_before_the_grace_was_raised_fires_at_the_new_moment_not_the_old() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-grace-raised", MINUTE, &["ada@example.com"]);
+    let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
+    let set = vault.set(None, pack_meetings::keys::OUTCOME_GRACE_SECS, core_pack_api::decls::setting::Value::Int(3 * HOUR as i64));
+    assert!(matches!(set, CallAnswer::Done { .. }), "the Owner raises the grace: {set:?}");
+    let mut receipts = vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "nothing is asked at the old moment");
+    let watch = watch_of(&mut vault, event).expect("watched");
+    assert!(!watch.settled && watch.asks == 0, "the early firing used nothing up: {watch:?}");
+    receipts.extend(vault.tick_after(end_ms + 3 * HOUR * 1_000 - vault.now() + 1_000).receipts);
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "asked at the end plus the grace in force");
 }

@@ -1,10 +1,10 @@
 //! The writes of a claim on `calendar`'s event: a machine's outcome, the owner's answer, the opt-in. Each is
 //! stated with Memory's move at the call's place, about an event the act's view shows (`calendar.read` answers it).
 
-use super::{MeetingsBody, done, facts_of, outcomes, own_claims, owner_in_person, read_event, read_watch, watch_key, writer};
+use super::{MeetingsBody, done, event_key, facts_of, no_such_event, outcomes, own_claims, owner_in_person, publisher_stamp, read_event, read_watch, watch_key, writer};
 use crate::body::reads::span_secs;
 use crate::forms::{Basis, Evidence, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeStated, OutcomeValue, WatchRow, opt_in_value};
-use crate::{calendar, jobs, kinds, ladder, meeting_test, receipts, words};
+use crate::{calendar, jobs, keys, kinds, ladder, meeting_test, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, NewClaim, Source, Stake};
@@ -17,8 +17,9 @@ use core_pack_api::{ActContext, Answer, CoreCalls};
 const EXPLICIT_CANCEL: [&str; 3] = ["imported_cancel", "owner", "booking"];
 
 /// What one cited row earns for `event` (start `start_secs`): only a believed `calendar.status` claim about the
-/// event, `cancelled` on an explicit basis, earns `cancelled_pre_start`, when its own proved moment (the claim's
-/// `;<UNIX seconds>`, MEET-N5) is before the start. Any other row is refused by a word of its own.
+/// event with the publisher's stamp (an import, a tool's output or an Owner in person; never a member's hand through
+/// Memory's generic door), `cancelled` on an explicit basis, earns `cancelled_pre_start`, when its own proved moment
+/// (the claim's `;<UNIX seconds>`, MEET-N5) is before the start. Any other row is refused by a word of its own.
 pub(super) fn cancel_earned(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, event: Id, start_secs: u64) -> Result<OutcomeValue, Refusal> {
     let not_evidence = |why: &str| Refusal::new(words::NOT_EVIDENCE, why.to_string());
     let claim = core
@@ -26,8 +27,8 @@ pub(super) fn cancel_earned(cx: &ActContext, view: &dyn View, core: &dyn CoreCal
         .read_row(view, key)
         .filter(|row| row.kind == calendar::STATUS)
         .and_then(|row| row.read::<ClaimBody>())
-        .filter(|claim| claim.subject == EntityId(event) && claim.believed_at(cx.at))
-        .ok_or_else(|| not_evidence("the cited row is no believed calendar.status claim about this event"))?;
+        .filter(|claim| claim.subject == EntityId(event) && claim.believed_at(cx.at) && publisher_stamp(claim, &core.owners().unwrap_or_default()))
+        .ok_or_else(|| not_evidence("the cited row is no believed calendar.status claim about this event in the publisher's hand"))?;
     let mut parts = claim.value.split(';');
     let (state, basis, said) = (parts.next(), parts.next().unwrap_or_default(), parts.next().and_then(|s| s.parse::<u64>().ok()));
     let said = said.filter(|_| state == Some("cancelled") && EXPLICIT_CANCEL.contains(&basis)).ok_or_else(|| not_evidence("only an explicit cancel is evidence; an absence after an import is none"))?;
@@ -58,8 +59,10 @@ impl MeetingsBody {
     }
 
     /// The owner's answer: owner-attested, it stands over every machine claim; his newest answer withdraws his earlier
-    /// ones. Only an Owner in person answers, only for a meeting that is not cancelled, and only held, no show or
-    /// unknown (a cancel is the evidence's path).
+    /// ones. Only an Owner in person answers, only for a meeting that is not cancelled, only from the end plus the grace
+    /// in force (the check-in is due then: old `calendar/meeting/mod.rs`, `CalendarCheckInDue`; a later correction
+    /// stays open), and only held, no show or unknown (a cancel is the evidence's path). The answer names the event as
+    /// its source and is written at the event's place, so it is shown to whoever is shown the event and no one else.
     pub(super) fn outcome_answer(&self, cx: &ActContext, view: &dyn View, args: OutcomeAnswer, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         owner_in_person(cx, core)?;
         let seen = read_event(core, args.event, None)?;
@@ -68,12 +71,16 @@ impl MeetingsBody {
         if !meeting || args.outcome == Outcome::CancelledPreStart {
             return Err(Refusal::new(words::NOT_ANSWERABLE, "an answer is held, no show or unknown, for a meeting that is not cancelled"));
         }
+        if cx.at.0 / 1_000 < ladder::ask_due_secs(end, self.int(cx, &keys::OUTCOME_GRACE_SECS)) {
+            return Err(Refusal::new(words::NOT_ANSWERABLE, "the meeting is answered from its end plus the grace (meetings.outcome.grace_secs)"));
+        }
         let value = OutcomeValue { outcome: args.outcome, basis: Basis::OwnerAttested, recorded_at: cx.at.0 / 1_000 };
-        self.state_outcome(cx, view, core, args.event, value, Vec::new(), Source::UserStated, receipts::ANSWERED, cx.place)
+        let place = event_place(view, args.event)?;
+        self.state_outcome(cx, view, core, args.event, value, vec![event_key(args.event)], Source::UserStated, receipts::ANSWERED, place)
     }
 
-    /// States one outcome claim about `event` at `place`. A claim from evidence has ONE origin for its event and its
-    /// first cited row, whatever the call. An owner's answer withdraws his earlier live answers in the same batch. A
+    /// States one outcome claim about `event` at `place`, citing `sources`. A claim from evidence has ONE origin for
+    /// its event and its first cited row, whatever the call; an owner's answer has its act's. An owner's answer withdraws his earlier live answers in the same batch. A
     /// claim that lands PROPOSED settles nothing and disarms nothing, and the answer ends in `meetings.proposed`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn state_outcome(
@@ -88,7 +95,7 @@ impl MeetingsBody {
         word: Name,
         place: Place,
     ) -> Result<Answer, Refusal> {
-        let origin = match sources.first() {
+        let origin = match sources.first().filter(|_| value.basis == Basis::Machine) {
             Some(cited) => [b"evidence/".as_slice(), event.to_stored().as_slice(), cited.key.as_slice()].concat(),
             None => cx.act.to_stored().to_vec(),
         };
@@ -132,23 +139,29 @@ impl MeetingsBody {
     pub(super) fn opt_in(&self, cx: &ActContext, view: &dyn View, args: OptIn, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         owner_in_person(cx, core)?;
         let seen = read_event(core, args.event, None)?;
+        let place = event_place(view, args.event)?;
         let new = NewClaim {
             subject: EntityId(args.event),
             predicate: kinds::OPT_IN,
             value: opt_in_value(args.wanted).to_string(),
             holds: Window::ALWAYS,
-            place: cx.place,
+            place,
             source: Source::UserStated,
             stake: Stake::Ordinary,
             level: level::PRIVATE,
-            written_from: Vec::new(),
+            written_from: vec![event_key(args.event)],
             origin: cx.act.to_stored().to_vec(),
         };
         let (ClaimId(claim), batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &writer(cx, core)?, new)?;
         let facts = meeting_test::EventFacts { opted_in: args.wanted, ..facts_of(&seen, &[]) };
-        let (_, watch_batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
+        let (_, watch_batch, arms) = self.watch_moves(cx, view, &seen, place, facts)?;
         Ok(Answer { arms, ..done(&OptInStated { event: args.event, claim }, batch.and(watch_batch)) })
     }
+}
+
+/// The place the event's row is shown at: the pack's claims about it are written there, citing it.
+fn event_place(view: &dyn View, event: Id) -> Result<Place, Refusal> {
+    view.get(&event_key(event)).map(|row| row.place).ok_or_else(no_such_event)
 }
 
 /// Whether the claim `claim` the batch states is believed at `at` (read back from the batch Memory made).

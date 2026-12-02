@@ -38,6 +38,10 @@ impl MeetingsBody {
     /// event). `None`: nothing to say. The attendees as said are its lines (a promise tied to the event is no name of
     /// `commitments`; the threads wait for `// NAMES[recall-ranking]`).
     pub(super) fn rendered(&self, cx: &ActContext, seen: &EventSeen) -> Option<(brief::Assembled, Vec<RowKey>)> {
+        if seen.proposed {
+            // An import not yet approved: its attendees are the review's projection, not a word to brief from.
+            return None;
+        }
         let line = |who: &str| Item {
             section: Section::AttendeeThread,
             observed_at: 0,

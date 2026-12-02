@@ -227,3 +227,36 @@ fn the_question_is_due_only_for_a_meeting_not_cancelled_with_no_outcome() {
     assert_eq!(ladder::brief_due_secs(100, 2_700), None, "a moment before the epoch is none");
     assert!(ladder::ask_lapsed(100, 10, 111) && !ladder::ask_lapsed(100, 10, 110));
 }
+
+/// HIGH 9 of the second reading: `calendar.read`'s `proposed` is the review's projection of an import not yet
+/// approved: such an event is no meeting and gets no brief, opted in or not, with external only off or on; the same
+/// event approved is one.
+#[test]
+fn a_proposed_event_is_no_meeting_and_gets_no_brief_until_it_is_approved() {
+    let mut event = seen(TimeKindSaid::Zoned, &["ada@example.org"], StatusSaid::Confirmed);
+    event.proposed = true;
+    let proposed = facts(&event, true);
+    assert!(reasons(&proposed, 100, 200).is_empty(), "a proposed event is no meeting");
+    assert!(!brief_eligible(&proposed, 100, 200, false) && !brief_eligible(&proposed, 100, 200, true), "and gets no brief");
+    event.proposed = false;
+    assert_eq!(reasons(&facts(&event, true), 100, 200), vec![MeetingReason::OptedIn], "approved, it is one");
+}
+
+/// HIGH 8 of the second reading, PORT of old `calendar/outcome/conditional.rs` 219 to 245 with no expected head: a
+/// heard lifecycle cancel is stated over silence or an OLDER unknown (the Owner's or a machine's), never over a held
+/// or a no show, a newer claim, or the same cancel already there (the cited status is written once).
+#[test]
+fn a_heard_cancel_goes_over_silence_or_an_older_unknown_only() {
+    let cancel = OutcomeValue { outcome: Outcome::CancelledPreStart, basis: Basis::Machine, recorded_at: 50 };
+    let claim = |outcome, basis, recorded_at| vec![(id(1), OutcomeValue { outcome, basis, recorded_at })];
+    assert!(ladder::lifecycle_may_state(&[], &cancel), "over silence");
+    assert!(ladder::lifecycle_may_state(&claim(Outcome::Unknown, Basis::OwnerAttested, 40), &cancel), "over the Owner's older unknown");
+    assert!(ladder::lifecycle_may_state(&claim(Outcome::Unknown, Basis::Machine, 50), &cancel), "over an unknown of the same moment");
+    assert!(!ladder::lifecycle_may_state(&claim(Outcome::Unknown, Basis::OwnerAttested, 60), &cancel), "not over a newer unknown");
+    for outcome in [Outcome::Held, Outcome::NoShow] {
+        for basis in [Basis::Machine, Basis::OwnerAttested] {
+            assert!(!ladder::lifecycle_may_state(&claim(outcome, basis, 10), &cancel), "{outcome:?} by {basis:?} never loses");
+        }
+    }
+    assert!(!ladder::lifecycle_may_state(&claim(Outcome::CancelledPreStart, Basis::Machine, 50), &cancel), "the same cancel is written once");
+}

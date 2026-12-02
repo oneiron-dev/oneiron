@@ -46,6 +46,14 @@ pub fn after_answer(claims: &[(Id, OutcomeValue)], answer: (Id, OutcomeValue)) -
     claims.iter().copied().filter(|(_, value)| value.basis != Basis::OwnerAttested).chain([answer]).collect()
 }
 
+/// Whether a lifecycle outcome heard from the publisher (a cancel said before the start) is stated beside the live
+/// claims (PORT of old `calendar/outcome/conditional.rs` 219 to 245, `record_lifecycle_outcome_in_txn` with no
+/// expected head): over silence or an OLDER `unknown` only. A claim of the same value already there (the cited status
+/// is written once), a held or no show (they never lose), any other outcome, or a claim newer than it keeps it out.
+pub fn lifecycle_may_state(claims: &[(Id, OutcomeValue)], value: &OutcomeValue) -> bool {
+    claims.iter().all(|(_, live)| live.outcome == Outcome::Unknown && live.recorded_at <= value.recorded_at)
+}
+
 /// What the head reads as: silence is `unknown` (`project_event_outcome`).
 pub fn head_outcome(claims: &[(Id, OutcomeValue)]) -> Outcome {
     head(claims).map_or(Outcome::Unknown, |(_, value)| value.outcome)

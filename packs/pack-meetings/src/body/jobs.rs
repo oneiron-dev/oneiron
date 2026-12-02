@@ -110,9 +110,15 @@ impl MeetingsBody {
         let key = armed_about(input)?;
         let (row, watch) = self.armed_watch(view, &key)?;
         let nothing = done(&BriefDelivered { event: watch.event, brief: None, words: 0 }, Batch::new());
-        let due_ms = watch.brief_due_ms.unwrap_or(u64::MAX);
-        if watch.brief.is_some() || cx.at.0 >= watch.start_ms {
+        if watch.brief.is_some() || cx.at.0 >= watch.start_ms || watch.brief_due_ms.is_none() {
             return Ok(nothing);
+        }
+        // The moment under the lead in force today: a firing early under it (the lead was cut after the arming) arms
+        // again for that moment and is not used up.
+        let lead = self.int(cx, &keys::BRIEF_LEAD_SECS);
+        let due_ms = ladder::brief_due_secs(watch.start_ms / 1_000, lead).map_or(0, |due| due.saturating_mul(1_000));
+        if cx.at.0 < due_ms {
+            return Ok(nothing.arming(jobs::BRIEF_DELIVER, key, Moment(due_ms)));
         }
         let Some(seen) = self.firing_holds(cx, view, core, &row, &watch, due_ms, true) else { return Ok(nothing) };
         let Some((assembled, cited)) = self.rendered(cx, &seen) else { return Ok(nothing) };
@@ -143,6 +149,12 @@ impl MeetingsBody {
         let event = watch.event;
         let quiet = |asked, rested| AskDone { event, asked, rested };
         let first_due = ladder::ask_due_secs(watch.end_ms / 1_000, self.int(cx, &keys::OUTCOME_GRACE_SECS));
+        // A first firing early under the grace in force today (the grace was raised after the arming) is not used up:
+        // it arms again for the right moment and writes nothing.
+        let first_due_ms = first_due.saturating_mul(1_000);
+        if !watch.settled && watch.asks == 0 && cx.at.0 < first_due_ms {
+            return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key, Moment(first_due_ms)));
+        }
         let firing = (!watch.settled).then(|| self.firing_holds(cx, view, core, &row, &watch, first_due.saturating_mul(1_000), false)).flatten();
         let Some(seen) = firing else { return Ok(done(&quiet(false, false), Batch::new())) };
         let now = cx.at.0 / 1_000;
@@ -205,7 +217,9 @@ impl MeetingsBody {
             arms.extend(moved_arms);
             let start = span_secs(&seen).0;
             let earned = cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, event, start).ok().map(|value| (key.clone(), value)));
-            if let Some((key, value)) = earned.filter(|_| outcomes(&claims).is_empty()) {
+            // A lifecycle cancel goes over silence or an older unknown only; machine evidence an Owner's answer
+            // stands over is kept beside it by `meetings.outcome.record`, and the head reads the Owner first.
+            if let Some((key, value)) = earned.filter(|(_, value)| ladder::lifecycle_may_state(&outcomes(&claims), value)) {
                 let stated = self.state_outcome(cx, view, core, event, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, place)?;
                 batch = batch.and(stated.batch);
             }

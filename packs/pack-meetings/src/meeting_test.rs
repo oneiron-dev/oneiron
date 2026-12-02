@@ -9,6 +9,8 @@
 //! - a campaign tied to the event (`// NAMES[crm]`: not built, nothing read) and a promise tied to it (the names
 //!   of `commitments` tie a promise to a task, never to an event) make no meeting in this build;
 //! - the owner's opt-in arms it; the newest `meetings.opt_in` claim is the one in force;
+//! - an event `calendar.read` says is `proposed` (an import not yet approved: its time and its attendees are the
+//!   review's projection, not the vault's belief) is no meeting and gets no brief: nothing is armed, stored or said;
 //! - the brief: an external attendee arms it alone; else only the opt-in, or the key `meetings.brief.external_only`
 //!   off (then every event that can be a meeting, as the old policy had it).
 
@@ -24,6 +26,8 @@ pub struct EventFacts {
     /// The attendees shown not to be the vault's own.
     pub external: u32,
     pub opted_in: bool,
+    /// `calendar.read` gave the review's projection of an import not yet approved.
+    pub proposed: bool,
 }
 
 /// MEET-N4: an attendee is external only when `calendar.read` shows it is not the vault's own (its account's own
@@ -39,12 +43,14 @@ pub fn facts(seen: &EventSeen, opted_in: bool) -> EventFacts {
         timed: matches!(seen.time_kind, TimeKindSaid::Absolute | TimeKindSaid::Zoned),
         external: u32::try_from(seen.attendees.iter().filter(|a| shown_external(a)).count()).unwrap_or(u32::MAX),
         opted_in,
+        proposed: seen.proposed,
     }
 }
 
-/// Whether the event can be a meeting at all: not cancelled, timed, an end not before a start after the epoch.
+/// Whether the event can be a meeting at all: approved (not proposed), not cancelled, timed, an end not before a
+/// start after the epoch.
 pub fn can_be_a_meeting(facts: &EventFacts, start_secs: u64, end_secs: u64) -> bool {
-    !facts.cancelled && facts.timed && start_secs != 0 && end_secs >= start_secs
+    !facts.proposed && !facts.cancelled && facts.timed && start_secs != 0 && end_secs >= start_secs
 }
 
 /// The reasons an event is a meeting (`is_meeting_class`); empty for none.
