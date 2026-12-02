@@ -346,6 +346,31 @@ fn after_the_owed_board_fold_the_board_refuses_the_folded_turns_frame_and_no_sec
     assert_eq!(beyond.word.as_str(), "board.beyond_fold", "the board refuses the folded turn's frame: {beyond}");
 }
 
+/// The board folds at most 256 turns a call (shared/names/context-board.md): an epoch over 257 turns sends its owed
+/// `board.frame.fold` in pieces, one try each, and every folded turn's kept frame is folded, the last piece's too.
+#[test]
+fn an_epoch_over_257_turns_folds_the_kept_frame_of_every_folded_turn_in_pieces_of_at_most_256() {
+    use pack_context_board::forms as board;
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let texts: Vec<String> = (0..259).map(|turn| format!("turn {turn}: watered and weeded the heirloom tomato beds and noted how each seedling grew")).collect();
+    let turns = log(&mut vault, &texts.iter().map(String::as_str).collect::<Vec<_>>(), home());
+    let _ = crate::set_up::marked(&mut vault, &crate::set_up::mark(&turns, 258, 258, None, "the newest turn", 259), home());
+    let mut frames = Vec::new();
+    for at in [0usize, 256] {
+        let step = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("fold.real_vault_test"), &[b"step", &at.to_be_bytes()]);
+        let of_turn = board::BuildArgs { run: run(), step, turn: Some(turns[at].clone()), part: board::Part::State, message: None, budget_tokens: None, base: None, filler: Some(pack_context_folding::PACK) };
+        let kept: board::Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &of_turn, home());
+        frames.push(kept.frame.expect("a kept frame"));
+    }
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(8);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 256)], "one epoch of 257 turns");
+    for frame in frames {
+        let beyond = proofs_host::refused(vault.owner_answer(pack_context_board::verbs::FRAME_READ, &board::FrameRef { run: run(), frame }, home()));
+        assert_eq!(beyond.word.as_str(), "board.beyond_fold", "the board refuses the folded turn's frame: {beyond}");
+    }
+}
+
 #[test]
 fn the_hub_forms_this_pack_spells_again_read_the_bytes_of_the_hubs_own_crate() {
     use pack_context_folding::model_forms as ours;

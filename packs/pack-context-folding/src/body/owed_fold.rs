@@ -151,10 +151,12 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // A fold that ends unlanded answers its asks and owes the one that waited, from where it began.
     let give_up = |word| answered_and_next(call, &order, order.from, Answer::default().then(NextMove::GiveUp { word }));
     // A span that has its epoch is never written again (old `compaction/tables.rs`: no second epoch for a span);
-    // what is left of the work is the board's fold. A try after a held board fold is handed no `left`.
+    // what is left of the work is the board's fold, piece by piece. A try after a held board fold is handed no
+    // `left` and starts again at the first piece: the board passes over a frame it folded already.
     let landed = run_rows(call, order.run).stubs.iter().any(|(_, row)| row.epoch.as_ref().is_some_and(|epoch| (epoch.from, epoch.through) == (order.from, order.through)));
-    if landed || tried.left.as_deref() == Some(BOARD_STEP) {
-        return board_fold(call, &order, span);
+    let board_from = tried.left.as_deref().and_then(|left| left.strip_prefix(BOARD_STEP)).map(|rest| <[u8; 8]>::try_from(rest).map_or(0, u64::from_be_bytes));
+    if landed || board_from.is_some() {
+        return board_fold(call, &order, span, board_from.unwrap_or(0));
     }
     let mut texts = Vec::with_capacity(span.len());
     for (turn, version) in span.iter().zip(&order.versions) {
@@ -254,11 +256,20 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
 /// What a landed fold leaves for the next try of its work: the owed call of the board's fold.
 const BOARD_STEP: &[u8] = b"board.frame.fold";
 
-/// The owed call: the board folds the reader's kept frames of the folded turns (`board.frame.fold`). Held for a
-/// person when this pack's own work calls it (the board's G10): the try waits on it, and the next try finds it.
-fn board_fold(call: &Call<'_>, order: &WriteOrder, span: &[RowKey]) -> Result<Answer, Refusal> {
-    let args = FoldArgs { reader: order.reader, run: order.run, turns: span.to_vec() };
+/// The most turns one `board.frame.fold` takes: the board's own bound (shared/names/context-board.md, "At most 256
+/// turns"; a longer list is refused whole).
+const BOARD_PIECE: usize = 256;
+
+/// The owed call: the board folds the reader's kept frames of the folded turns (`board.frame.fold`), one piece of
+/// at most [`BOARD_PIECE`] turns a try, from the turn `from` of the span; the next piece's start is what the try
+/// leaves. Held for a person when this pack's own work calls it (the board's G10): the try waits on it, and the
+/// next try finds it.
+fn board_fold(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], from: u64) -> Result<Answer, Refusal> {
+    let start = usize::try_from(from).unwrap_or(usize::MAX).min(span.len());
+    let end = start.saturating_add(BOARD_PIECE).min(span.len());
+    let args = FoldArgs { reader: order.reader, run: order.run, turns: span[start..end].to_vec() };
     match call.core.call_verb(&board::FRAME_FOLD, &ActInput { args: output(&args), ..ActInput::default() }.encode()) {
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) if end < span.len() => Ok(Answer::default().then(NextMove::TryAgainAfter { after_ms: 0, left: [BOARD_STEP, &(end as u64).to_be_bytes()].concat() })),
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
         InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
         InnerCall::Refused(_) => Ok(Answer::default().then(NextMove::GiveUp { word: words::BOARD_NOT_FOLDED })),
