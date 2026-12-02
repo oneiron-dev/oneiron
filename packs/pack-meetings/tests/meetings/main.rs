@@ -644,3 +644,31 @@ fn calendars_published_answer_with_attendees_reads_field_for_field_in_the_packs_
     assert_eq!(triples, said_triples, "every attendee, field for field");
     assert_eq!((read.meeting_link, read.status, read.status_basis, read.proposed), (said.meeting_link, said.status, said.status_basis, said.proposed), "the fields after the list");
 }
+
+/// The third reading's MED on jobs.rs 178: a question whose read of calendar gets no answer tries again on the core's
+/// ladder of refused work (page 12 of the core's news: a minute after the first try, doubling, an hour at most), not
+/// every minute; once the catch-up window after its moment has ended it rests unknown, with no ask open and no try
+/// left.
+#[test]
+fn a_question_with_no_answer_of_calendar_backs_off_and_rests_unknown_when_the_catch_up_window_ends() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-back-off", MINUTE, &["ada@example.com"]);
+    let due_ms = watch_of(&mut vault, event).expect("watched").end_ms + 30 * MINUTE * 1_000;
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_OFF);
+    let tries = |receipts: &[Receipt]| receipts.iter().filter(|r| r.verb == jobs::OUTCOME_ASK && r.actor.kind == HolderKind::Pack).count();
+    let mut receipts = vault.tick_after(due_ms - vault.now() + 1_000).receipts;
+    for _ in 0..30 {
+        receipts.extend(vault.tick_after(MINUTE * 1_000).receipts);
+    }
+    assert!((4..=6).contains(&tries(&receipts)), "half an hour with no answer: a minute, then doubling, not every minute: {} tries", tries(&receipts));
+    vault.tick_after(due_ms + 86_400 * 1_000 - vault.now() + 1_000);
+    vault.ticks(2);
+    let watch = watch_of(&mut vault, event).expect("watched");
+    assert!(watch.settled && watch.asks == 0, "the catch-up window ended: the question rests and nothing was asked: {watch:?}");
+    switch_calendar(&mut vault, core_pack::verbs::SWITCH_ON);
+    let mut after = vault.tick_after(2 * HOUR * 1_000).receipts;
+    after.extend(vault.ticks(2));
+    assert_eq!(tries(&after), 0, "no try is left once calendar answers");
+    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(read.head, Outcome::Unknown, "it rests unknown");
+}

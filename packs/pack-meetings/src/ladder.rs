@@ -87,6 +87,17 @@ pub fn ask_due_secs(end_secs: u64, grace_secs: u64) -> u64 {
     end_secs.saturating_add(grace_secs)
 }
 
+/// The first wait of a firing whose read of calendar got no answer, and the longest: the core's ladder of refused
+/// work (page 12 of the core's news: one minute after the first try, doubling, one hour at most).
+pub const RETRY_FIRST_MS: u64 = 60_000;
+pub const RETRY_MOST_MS: u64 = 3_600_000;
+
+/// The moment such a firing tries again, counted from the moment it was first due, so no count is stored: a try at
+/// `due + 60·(2ⁿ − 1)` seconds waits `60·2ⁿ` seconds, an hour at most.
+pub fn retry_at_ms(due_ms: u64, now_ms: u64) -> u64 {
+    now_ms.saturating_add(now_ms.saturating_sub(due_ms).saturating_add(RETRY_FIRST_MS).clamp(RETRY_FIRST_MS, RETRY_MOST_MS))
+}
+
 /// A late ask still runs inside the catch-up window after its moment; after it the question rests.
 pub fn ask_lapsed(due_secs: u64, catch_up_secs: u64, now_secs: u64) -> bool {
     now_secs > due_secs.saturating_add(catch_up_secs)

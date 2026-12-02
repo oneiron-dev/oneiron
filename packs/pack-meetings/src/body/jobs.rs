@@ -18,10 +18,6 @@ use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, ArmMove, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 
-/// How long a firing waits for `calendar.read` to answer again: the core's own first back-off of refused work (page
-/// 12: one minute after try 1).
-const TRY_AGAIN_MS: u64 = 60_000;
-
 /// A firing's read of the event gave no answer: the firing is not used up, it arms again.
 pub(super) struct NoAnswer;
 
@@ -135,7 +131,8 @@ impl MeetingsBody {
         let seen = match self.firing_holds(cx, view, core, &row, &watch, due_ms, true) {
             Ok(Some(seen)) => seen,
             Ok(None) => return Ok(nothing),
-            Err(NoAnswer) => return Ok(nothing.arming(jobs::BRIEF_DELIVER, key, Moment(cx.at.0.saturating_add(TRY_AGAIN_MS)))),
+            // No answer: tried again on the core's ladder of refused work while the meeting has not started.
+            Err(NoAnswer) => return Ok(nothing.arming(jobs::BRIEF_DELIVER, key, Moment(ladder::retry_at_ms(due_ms, cx.at.0)))),
         };
         let Some((assembled, cited)) = self.rendered(cx, view, core, &seen) else { return Ok(nothing) };
         let written = writer(cx, core)?;
@@ -171,17 +168,20 @@ impl MeetingsBody {
         if !watch.settled && watch.asks == 0 && cx.at.0 < first_due_ms {
             return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key, Moment(first_due_ms)));
         }
-        let firing = if watch.settled { Ok(None) } else { self.firing_holds(cx, view, core, &row, &watch, first_due_ms, false) };
-        let seen = match firing {
-            Ok(Some(seen)) => seen,
-            Ok(None) => return Ok(done(&quiet(false, false), Batch::new())),
-            Err(NoAnswer) => return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key, Moment(cx.at.0.saturating_add(TRY_AGAIN_MS)))),
-        };
         let now = cx.at.0 / 1_000;
         let catch_up = self.int(cx, &keys::OUTCOME_CATCH_UP_SECS);
         let rest = |rested| -> Result<Answer, Refusal> {
             let settled = WatchRow { settled: true, ..watch.clone() };
             Ok(done(&quiet(false, rested), put_watch(&key, row.place, &settled)?))
+        };
+        let firing = if watch.settled { Ok(None) } else { self.firing_holds(cx, view, core, &row, &watch, first_due_ms, false) };
+        let seen = match firing {
+            Ok(Some(seen)) => seen,
+            Ok(None) => return Ok(done(&quiet(false, false), Batch::new())),
+            // No answer confirms nothing: tried again on the core's ladder of refused work until the catch-up window
+            // after the question's first moment has ended; then the question rests unknown, no ask open, no try left.
+            Err(NoAnswer) if ladder::ask_lapsed(first_due, catch_up, now) => return rest(true),
+            Err(NoAnswer) => return Ok(done(&quiet(false, false), Batch::new()).arming(jobs::OUTCOME_ASK, key.clone(), Moment(ladder::retry_at_ms(first_due_ms, cx.at.0)))),
         };
         if !outcomes(&own_claims(cx, view, core, &seen)).is_empty() {
             return rest(false);
@@ -248,8 +248,8 @@ impl MeetingsBody {
             EventRead::NoAnswer => return Ok(None),
         };
         let claims = own_claims(cx, view, core, &seen);
-        // A watch that does not write in its form is passed over, as before this mend.
-        let Ok((_, mut batch, arms)) = self.watch_moves(cx, view, &seen, heard.place, facts_of(&seen, &claims)) else { return Ok(Some((Batch::new(), Vec::new()))) };
+        // A watch that does not write in its form is no answer either: the hearing is refused by its word and told again.
+        let (_, mut batch, arms) = self.watch_moves(cx, view, &seen, heard.place, facts_of(&seen, &claims))?;
         let start = span_secs(&seen).0;
         let earned = heard.cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, heard.event, start).ok().map(|value| (key.clone(), value)));
         // A lifecycle cancel goes over silence or an older unknown only; machine evidence an Owner's answer stands
