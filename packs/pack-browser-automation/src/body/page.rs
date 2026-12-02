@@ -9,7 +9,7 @@
 use super::seat::{control_words, listed_at, origin_mark};
 use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
-use crate::forms::driver::{CLASS_NONE, DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
+use crate::forms::driver::{CLASS_NONE, OPERAND_BYTES_CEILING, RECORDED_STEPS_AT_MOST, DriverAct, DriverFailure, EffectReceipt, Frozen, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
 use crate::forms::{Act, ActArgs, FillArgs, ITEM_ATTRIBUTE_BYTES_CEILING, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, PressStep, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
@@ -604,11 +604,28 @@ fn rendered_of(page: RenderedPage) -> Rendered {
 }
 
 /// `browser.recorded.read`: the recorder's trail, read as the contract's form and written again (nothing the
-/// contract does not name is handed on), for the pack `workflow-replay`.
+/// contract does not name is handed on), for the pack `workflow-replay`. Each step carries its act's operands,
+/// bounded. A typed text is handed on only where the recorder marks no secret AND the one classifier reads none in
+/// it under the control's role and name; else the step says that a secret was typed, and never its text.
 pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
-    let trail: RecordedTrail = read_json(&read_driver(core, ports::DRIVER_RECORDED, PATH_RECORDED, vec![("seat", args.seat.to_hex())])?)?;
+    let mut trail: RecordedTrail = read_json(&read_driver(core, ports::DRIVER_RECORDED, PATH_RECORDED, vec![("seat", args.seat.to_hex())])?)?;
+    if trail.steps.len() > RECORDED_STEPS_AT_MOST {
+        return Err(too_large("the recorder's trail (its steps)"));
+    }
+    for step in &mut trail.steps {
+        if [&step.target_role, &step.target_locator, &step.option, &step.text].into_iter().flatten().any(|operand| operand.len() > OPERAND_BYTES_CEILING) {
+            return Err(too_large("an operand of a recorded step"));
+        }
+        let Some(text) = step.text.take() else { continue };
+        let field = Row { target: String::new(), locator: step.target_locator.clone().unwrap_or_default(), role: step.target_role.clone().unwrap_or_default(), name: step.receipt.target_name.clone().unwrap_or_default(), value: None, states: Vec::new(), depth: 0, href: None, level: None, datetimes: Vec::new(), unavailable: Vec::new(), secret: None, quote: None, item_id: None, item_from: None };
+        if step.secret_typed || masked(&text) || typed_secret_kind(&field, &text).map_err(|_| too_large("a typed text of a recorded step"))?.is_some() {
+            step.secret_typed = true;
+        } else {
+            step.text = Some(text);
+        }
+    }
     done(&Recorded { trail: serde_json::to_vec(&trail).expect("plain data") }, Batch::new())
 }
 

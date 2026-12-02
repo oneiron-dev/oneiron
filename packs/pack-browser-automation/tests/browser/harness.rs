@@ -81,6 +81,8 @@ pub struct Guest {
     pub second_page_of_another_capture: bool,
     /// How many of its answers carried the cookie it keeps.
     pub cookie_carried: usize,
+    /// The recorder's trail: the receipt of every effect with its act's operands beside it.
+    pub recorded: Vec<Value>,
 }
 
 fn row(target: &str, role: &str, name: &str, value: Option<&str>) -> Value {
@@ -119,7 +121,7 @@ impl Guest {
             mail,
             message,
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, page_rows: None, second_page_of_another_capture: false, cookie_carried: 0 }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, page_rows: None, second_page_of_another_capture: false, cookie_carried: 0, recorded: Vec::new() }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
@@ -235,6 +237,18 @@ impl Guest {
             receipt["screenshot"] = Value::from(image);
         }
         self.receipts.push(receipt.clone());
+        // The recorder keeps the act's operands beside the receipt: the control's role and locator, the option
+        // chosen, the text typed (this stand-in's page takes typed text only in fields that are no secret).
+        let mut recorded = receipt.clone();
+        if let Some(row) = target.as_deref().and_then(|target| self.rows.iter().find(|row| row["ref"] == target)) {
+            (recorded["target_role"], recorded["target_locator"]) = (row["role"].clone(), row["locator"].clone());
+        }
+        for operand in ["option", "text"] {
+            if !asked["input"][operand].is_null() {
+                recorded[operand] = asked["input"][operand].clone();
+            }
+        }
+        self.recorded.push(recorded);
         Answer::new(200, self.observation(Some(receipt)).to_string())
     }
 }
@@ -294,7 +308,7 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
             Answer::new(200, json!({ "url": address, "title": "Heron count", "text": text, "links": [format!("{SITE}/next")] }).to_string())
         })),
         Route::new("GET", "/recorded", with(guest, |guest, _| {
-            let steps: Vec<Value> = guest.receipts.clone().into_iter().map(|receipt| guest.with_cookie(receipt)).collect();
+            let steps: Vec<Value> = guest.recorded.clone().into_iter().map(|step| guest.with_cookie(step)).collect();
             Answer::new(200, guest.with_cookie(json!({ "steps": steps })).to_string())
         })),
     ]

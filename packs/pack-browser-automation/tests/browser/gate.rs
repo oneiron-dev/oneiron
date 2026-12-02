@@ -953,3 +953,36 @@ fn the_owner_lists_a_control_as_pay_and_a_members_later_listing_of_no_class_does
     list(&mut vault, Some(member), Some("browser.send"));
     assert_eq!(press(&mut vault), Some(verbs::PRESS_SEND), "a member's listing raises it");
 }
+
+/// What the pack `workflow-replay` asked of the recorded trail: each step carries its act's operands (the control's
+/// role and locator, the option chosen, the text typed), from which a replay is drafted. The text typed into a
+/// secret field, and text that reads as a secret wherever it was typed, is never in the trail, whatever the
+/// recorder kept: the step says that a secret was typed.
+#[test]
+fn the_recorded_trail_carries_each_acts_operands_and_never_the_text_of_a_typed_secret() {
+    use serde_json::{Value as Json, json};
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    for act in [Act::Click { target: "e1".into() }, Act::Type { target: "e2".into(), text: "bob@example.org".into(), clear: true }, Act::Select { target: "e2".into(), option: "one".into() }] {
+        started(vault.act(None, seat, act), &verbs::ACT);
+        vault.ticks(4);
+    }
+    // A recorder that kept as readable text what a person typed into the password field, and a card number typed
+    // into a plain field.
+    for (seq, name, locator, text) in [(4, "Password", "loc-e3", PASSWORD), (5, "Email", "loc-e2", CARD)] {
+        let step = json!({ "seq": seq, "verb": "type", "url": format!("{SITE}/account"), "title": "Account", "target_name": name, "target_role": "textbox", "target_locator": locator, "text": text });
+        vault.guest.lock().expect("the guest").recorded.push(step);
+    }
+    let recorded: pack_browser_automation::forms::Recorded = vault.done_by(None, verbs::RECORDED_READ, &SeatRef { seat }, home());
+    let trail: Json = serde_json::from_slice(&recorded.trail).expect("the trail is JSON");
+    let steps = trail["steps"].as_array().expect("the trail's steps");
+    assert_eq!(steps.len(), 5, "{trail}");
+    assert_eq!((&steps[0]["verb"], &steps[0]["target_name"], &steps[0]["target_role"], &steps[0]["target_locator"]), (&json!("click"), &json!("Help"), &json!("link"), &json!("loc-e1")));
+    assert_eq!((&steps[1]["text"], &steps[1]["target_locator"], &steps[1]["secret_typed"]), (&json!("bob@example.org"), &json!("loc-e2"), &Json::Null));
+    assert_eq!((&steps[2]["verb"], &steps[2]["option"]), (&json!("select"), &json!("one")));
+    for secret in &steps[3..] {
+        assert_eq!((&secret["text"], &secret["secret_typed"]), (&Json::Null, &json!(true)), "a typed secret leaves a mark and no text: {secret}");
+    }
+    let whole = String::from_utf8_lossy(&recorded.trail);
+    assert!(!whole.contains(PASSWORD) && !whole.contains(CARD), "no text of a typed secret is handed on");
+}

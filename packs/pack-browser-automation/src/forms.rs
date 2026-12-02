@@ -323,9 +323,10 @@ pub struct Steps {
     pub steps: Vec<StepSeen>,
 }
 
-/// `browser.recorded.read`: the recorder's trail, as the JSON of `driver::RecordedTrail` (`{"steps":[receipt, ..]}`,
-/// each receipt with the fields of `driver::EffectReceipt`). The client reads the driver's answer as that form and
-/// writes it again: a field the contract does not have is not handed on.
+/// `browser.recorded.read`: the recorder's trail, as the JSON of `driver::RecordedTrail` (`{"steps":[step, ..]}`,
+/// each step with the fields of `driver::EffectReceipt` and, beside them, the operands of `driver::RecordedStep`).
+/// The client reads the driver's answer as that form and writes it again: a field the contract does not have is
+/// not handed on, and the text of a typed secret is never handed on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Recorded {
     pub trail: Vec<u8>,
@@ -593,12 +594,43 @@ pub mod driver {
         pub bytes: u64,
     }
 
-    /// What the driver's recorder kept of a seat: the receipts of its effects, oldest first. The client reads the
-    /// recorder's answer as this form and hands on these fields and no other.
+    /// The longest operand of a recorded step (a role, a locator, an option, a typed text), in bytes, and the most
+    /// steps of one trail. Both are set high: they keep the process alive and are no policy. A trail past either
+    /// is refused whole (`browser.too_large`).
+    pub const OPERAND_BYTES_CEILING: usize = 16_384;
+    pub const RECORDED_STEPS_AT_MOST: usize = 4_096;
+
+    /// One step of the recorder's trail: the receipt of the effect and, beside its fields, the act's OPERANDS, from
+    /// which a replay is drafted. Only the recorder's trail carries operands; the receipt of an act does not.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RecordedStep {
+        #[serde(flatten)]
+        pub receipt: EffectReceipt,
+        /// The role of the control the act touched (`Row::role`); absent where the act named no row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub target_role: Option<String>,
+        /// The control's semantic locator (`Row::locator`): what a replay stores and resolves on the page then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub target_locator: Option<String>,
+        /// The option a select chose.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub option: Option<String>,
+        /// The text a type typed, ONLY where the field was neither masked nor a secret: the driver's recorder
+        /// leaves it out of such a field, and the client leaves it out again wherever `secret_typed` is set or
+        /// the one classifier reads the text as a secret under the control's role and name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub text: Option<String>,
+        /// A secret was typed: its text is never in the trail.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub secret_typed: bool,
+    }
+
+    /// What the driver's recorder kept of a seat: its effects, oldest first. The client reads the recorder's
+    /// answer as this form and hands on these fields and no other.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
     pub struct RecordedTrail {
         #[serde(default)]
-        pub steps: Vec<EffectReceipt>,
+        pub steps: Vec<RecordedStep>,
     }
 
     /// A failure of the driver: one of the old stable codes (`BrowserError::code` in the old `lib.rs`) and a line.
