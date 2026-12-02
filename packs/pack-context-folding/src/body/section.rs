@@ -1,5 +1,7 @@
-//! The entry that fills the board's section FOLDS: the reader's pending marks and folds at the call's place, by
-//! key, with their handles and spans. No summary text and no note: the board shows the handles.
+//! The entry that fills the board's section FOLDS: the reader's pending marks and folds at the call's place, with
+//! their handles and spans. No summary text and no note: the board shows the handles. Each line is about the first
+//! turn of its span (a row of the log the board reads again through the caller's view: the board is shown no row
+//! of this pack's own tables), so a reader who may not read that turn gets no line.
 
 use super::ledger_rows::{PendingRow, StubRow};
 use super::{Call, output};
@@ -9,6 +11,7 @@ use crate::kinds;
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Row, RowKey};
+
 
 fn line(key: RowKey, fold: u64, from: u64, through: u64, state: &str) -> TypedRow {
     let text = |label: &str, value: String| Cell { label: label.into(), value: CellValue::Text(value) };
@@ -20,15 +23,19 @@ pub(crate) fn fill(call: &Call<'_>, request: SectionRequest) -> Result<Answer, R
     let reader = call.cx.for_whom.id;
     let own = |row: &Row| row.place.is_inside(&call.cx.place) && row.stamp.who == reader;
     let mut rows = Vec::new();
-    for (key, row) in call.view.scan(&kinds::PENDING, &[]) {
+    for (_, row) in call.view.scan(&kinds::PENDING, &[]) {
         if let (true, Ok(pending)) = (own(&row) && row.kind == kinds::PENDING, row.read_in_form::<PendingRow>()) {
-            rows.push(line(RowKey::new(kinds::PENDING, key), pending.mark.fold, pending.mark.from, pending.mark.through, "pending"));
+            if let Some(first) = pending.sources.first() {
+                rows.push(line(first.clone(), pending.mark.fold, pending.mark.from, pending.mark.through, "pending"));
+            }
         }
     }
-    for (key, row) in call.view.scan(&kinds::STUB, &[]) {
+    for (_, row) in call.view.scan(&kinds::STUB, &[]) {
         if let (true, Ok(stub)) = (own(&row) && row.kind == kinds::STUB, row.read_in_form::<StubRow>()) {
             let state = if stub.unfolds.is_empty() { "folded" } else { "unfolded" };
-            rows.push(line(RowKey::new(kinds::STUB, key), stub.record.fold, stub.record.from, stub.record.through, state));
+            if let Some(first) = stub.sources.first() {
+                rows.push(line(first.clone(), stub.record.fold, stub.record.from, stub.record.through, state));
+            }
         }
     }
     let count = |state: &str| rows.iter().filter(|row| matches!(&row.cells[2].value, CellValue::Text(value) if value == state)).count() as u64;
