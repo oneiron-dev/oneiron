@@ -54,6 +54,7 @@ mod delete_of_another_notions_row;
 mod large_bytes_on_two_machines;
 mod setting_at_a_row;
 mod setting_reads_beside_the_act;
+mod setting_at_the_open_on_two_machines;
 mod sealed_formats;
 mod sealed_edit_then_erase;
 mod document_with_a_hidden_edit;
