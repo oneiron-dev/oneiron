@@ -39,9 +39,14 @@ fn put(act: &Act, human: Writer, key: &RowKey, relation: &Relation) -> Result<An
     Ok(done(&RelationAnswer { relation: key.clone(), version: relation.version, state: relation.state }, batch))
 }
 
-/// Naming, accepting and ending are a HUMAN party's own acts: the writer the Gate proved for this act is a human
-/// and is the actor (an agent that holds a Member's powers, the pack's own job, a machine: `trust.not_a_human`).
+/// Naming, accepting and ending are a HUMAN party's own acts, made by their own call: an act another pack's body
+/// called is refused `trust.called_by_a_body` (a nested act carries the human of the outer act, with args the body
+/// chose); then the writer the Gate proved is a human and is the actor (an agent that holds a Member's powers, the
+/// pack's own job, a machine: `trust.not_a_human`).
 fn human(act: &Act) -> Result<Writer, Refusal> {
+    if act.core.called_by_a_body() {
+        return Err(Refusal::new(words::CALLED_BY_A_BODY, "a person names, accepts and ends a trusted contact by their own call, not through another pack"));
+    }
     match act.core.memory().writer() {
         Some(writer) if writer.class == WriterClass::Human && writer.id == act.cx.actor.id => Ok(writer),
         _ => Err(Refusal::new(words::NOT_A_HUMAN, "a trusted contact is named, accepted and ended by a person themselves")),
@@ -77,7 +82,11 @@ pub fn name(act: &Act, args: NameArgs) -> Result<Answer, Refusal> {
     a_valid_contact(view, args.contact)?;
     let key = relation_key(human.id, args.contact);
     let prior = own_row::<Relation>(cx, view, &key)?;
-    let version = prior.map_or(1, |(_, prior)| prior.version.saturating_add(1));
+    // A new naming takes a NEW version (old lines 212 to 214): an acceptance of an earlier one is told apart.
+    let version = match prior {
+        None => 1,
+        Some((_, prior)) => prior.version.checked_add(1).ok_or_else(|| Refusal::new(words::NO_NEXT_VERSION, "this relation has no next version"))?,
+    };
     let relation = Relation { person: human.id, contact: args.contact, reach: args.reach, version, state: RelationState::Named, ended_by: None, changed_at: cx.at };
     put(act, human, &key, &relation)
 }
@@ -90,7 +99,8 @@ pub fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     if !args.adult {
         return Err(Refusal::new(words::NOT_AN_ADULT, "a trusted contact says they are an adult"));
     }
-    let Some((_, mut relation)) = own_row::<Relation>(cx, view, &args.relation)?.filter(|(_, r)| party_of(cx, r) == Some(Party::Contact)) else {
+    let key = relation_key(args.relation.person, args.relation.contact);
+    let Some((_, mut relation)) = own_row::<Relation>(cx, view, &key)?.filter(|(_, r)| party_of(cx, r) == Some(Party::Contact)) else {
         return Err(Refusal::new(words::NO_SUCH_RELATION, "no one named this caller a trusted contact here"));
     };
     if relation.version != args.version || relation.state == RelationState::Ended {
@@ -98,7 +108,7 @@ pub fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     }
     relation.state = RelationState::Live;
     relation.changed_at = cx.at;
-    put(act, human, &args.relation, &relation)
+    put(act, human, &key, &relation)
 }
 
 /// Which party of `relation` the PROVED actor is, acting for themselves; `None` for anyone else, whatever person
@@ -115,20 +125,23 @@ fn party_of(cx: &ActContext, relation: &Relation) -> Option<Party> {
     }
 }
 
-/// Either party, as the proved human, ends the relation (old lines 262 to 293); ending again changes nothing.
+/// Either party, as the proved human, ends the relation (old lines 262 to 293); ending again writes nothing and
+/// answers the state that stands (old lines 282 to 285).
 pub fn end(act: &Act, args: RelationRef) -> Result<Answer, Refusal> {
     let (cx, view) = (act.cx, act.view);
     let human = human(act)?;
-    let found = own_row::<Relation>(cx, view, &args.relation)?;
+    let key = relation_key(args.person, args.contact);
+    let found = own_row::<Relation>(cx, view, &key)?;
     let Some((mut relation, by)) = found.and_then(|(_, r)| party_of(cx, &r).map(|by| (r, by))) else {
         return Err(Refusal::new(words::NO_SUCH_RELATION, "only the person or their contact ends a relation"));
     };
-    if relation.state != RelationState::Ended {
-        relation.state = RelationState::Ended;
-        relation.ended_by = Some(by);
-        relation.changed_at = cx.at;
+    if relation.state == RelationState::Ended {
+        return Ok(done(&RelationAnswer { relation: key, version: relation.version, state: relation.state }, Batch::new()));
     }
-    put(act, human, &args.relation, &relation)
+    relation.state = RelationState::Ended;
+    relation.ended_by = Some(by);
+    relation.changed_at = cx.at;
+    put(act, human, &key, &relation)
 }
 
 /// The proved actor's own relations at the call's place: those they are the person or the contact of.

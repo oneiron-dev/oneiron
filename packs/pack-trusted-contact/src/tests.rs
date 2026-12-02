@@ -47,11 +47,23 @@ proptest! {
 #[test]
 fn sent_is_only_a_delivered_outcome_and_only_a_failure_is_tried_again() {
     use DeliveryState::*;
-    for state in [Waiting, Sending, Delivered, Failed, Unknown, Cancelled, Held, Suppressed] {
+    for state in [Sending, Delivered, Failed, Unknown, Cancelled, Held, Suppressed] {
         assert_eq!(notice_state_of(state) == NoticeState::Sent, state == Delivered, "{state:?}");
         assert_eq!(notice_state_of(state) == NoticeState::NotDelivered, state == Failed, "{state:?}");
     }
     assert_eq!((notice_state_of(Suppressed), notice_state_of(Cancelled), notice_state_of(Unknown)), (NoticeState::Withdrawn, NoticeState::Withdrawn, NoticeState::Uncertain));
+}
+
+/// MED send_rules.rs:14: the copy reads the PUBLISHED bytes of `channels.delivery`'s state (shared names of
+/// `channels`, variants 0 to 6) as the same variant, and writes each back to the same byte.
+#[test]
+fn the_delivery_state_reads_the_published_bytes_of_each_variant() {
+    use DeliveryState::*;
+    for (byte, state) in [Sending, Delivered, Failed, Unknown, Cancelled, Held, Suppressed].into_iter().enumerate() {
+        assert_eq!(postcard::from_bytes::<DeliveryState>(&[byte as u8]).expect("a published variant"), state);
+        assert_eq!(postcard::to_allocvec(&state).expect("plain data"), vec![byte as u8]);
+    }
+    assert!(postcard::from_bytes::<DeliveryState>(&[7]).is_err(), "no eighth variant");
 }
 
 proptest! {

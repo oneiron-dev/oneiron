@@ -92,11 +92,15 @@ pub mod words {
     pub const NOT_THE_NAMING_SHOWN: Name = Name::new("trust.not_the_naming_shown");
     /// A contact says they are an adult; an acceptance without it is refused.
     pub const NOT_AN_ADULT: Name = Name::new("trust.not_an_adult");
+    /// Naming, accepting and ending were called by another pack's body: a person agrees by their own call only.
+    pub const CALLED_BY_A_BODY: Name = Name::new("trust.called_by_a_body");
+    /// A naming again would pass the last version a relation can carry.
+    pub const NO_NEXT_VERSION: Name = Name::new("trust.no_next_version");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("trust.no_such_entry");
     /// `trust.propose` is closed: a message is judged by its ref, and no call hands `egress.judge` a ref today.
     pub const PROPOSE_CLOSED: Name = Name::new("trust.propose_closed");
-    pub const ALL: &[Name] = &[UNREADABLE, NOT_ANOTHER_PERSON, NO_SUCH_CONTACT, NOT_A_HUMAN, REACH_NOT_CHECKED, NO_SUCH_RELATION, NOT_THE_NAMING_SHOWN, NOT_AN_ADULT, NO_SUCH_ENTRY, PROPOSE_CLOSED];
+    pub const ALL: &[Name] = &[UNREADABLE, NOT_ANOTHER_PERSON, NO_SUCH_CONTACT, NOT_A_HUMAN, REACH_NOT_CHECKED, NO_SUCH_RELATION, NOT_THE_NAMING_SHOWN, NOT_AN_ADULT, CALLED_BY_A_BODY, NO_NEXT_VERSION, NO_SUCH_ENTRY, PROPOSE_CLOSED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

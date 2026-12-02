@@ -11,8 +11,11 @@ pub mod names {
     use core_pack_api::base::register::Name;
     /// CHANGED: the reach is a typed id (`trust.form.name_args` held a row key a caller filled).
     pub const NAME_BY_IDS: Name = Name::new("trust.form.name_by_ids");
-    pub const ACCEPT_ARGS: Name = Name::new("trust.form.accept_args");
-    pub const RELATION_REF: Name = Name::new("trust.form.relation_ref");
+    /// CHANGED: the relation by the two parties' ids, the version a `u64` (`trust.form.accept_args` held a row key
+    /// whose bytes a caller filled, and a `u32`).
+    pub const ACCEPT_BY_IDS: Name = Name::new("trust.form.accept_by_ids");
+    /// CHANGED: the relation by the two parties' ids (`trust.form.relation_ref` held a row key a caller filled).
+    pub const RELATION_BY_IDS: Name = Name::new("trust.form.relation_by_ids");
     pub const RELATION_ANSWER: Name = Name::new("trust.form.relation_answer");
     pub const NOTHING: Name = Name::new("trust.form.nothing");
     pub const RELATIONS: Name = Name::new("trust.form.relations");
@@ -30,26 +33,29 @@ pub struct NameArgs {
     pub reach: Option<Id>,
 }
 
-/// `trust.accept`: the relation and the exact version the contact was shown, and their own word that they are an
-/// adult.
+/// `trust.accept` (`trust.form.accept_by_ids`): the relation by its two parties' ids, the exact version the
+/// contact was shown, and their own word that they are an adult. Ids, a number and a flag: a frame that decodes
+/// holds no text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptArgs {
-    pub relation: RowKey,
-    pub version: u32,
+    pub relation: RelationRef,
+    pub version: u64,
     pub adult: bool,
 }
 
-/// `trust.end`: the relation to end.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `trust.end` (`trust.form.relation_by_ids`): the relation to end, by the ids of its person and its contact
+/// (its key is [`crate::relation_key`] of the two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationRef {
-    pub relation: RowKey,
+    pub person: Id,
+    pub contact: Id,
 }
 
 /// What `trust.name`, `trust.accept` and `trust.end` answer: ids and a state, no word.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationAnswer {
     pub relation: RowKey,
-    pub version: u32,
+    pub version: u64,
     pub state: RelationState,
 }
 
@@ -74,7 +80,8 @@ pub struct Relation {
     /// The id of the `channels.thread` row the two agreed; a new one is a new version and needs a new acceptance.
     /// `None` until a reach can be checked (`trust.reach_not_checked`).
     pub reach: Option<Id>,
-    pub version: u32,
+    /// 1 at the first naming; each naming again takes the next (old lines 212 to 214, a `u64`).
+    pub version: u64,
     pub state: RelationState,
     /// Who ended it, once ended.
     pub ended_by: Option<Party>,

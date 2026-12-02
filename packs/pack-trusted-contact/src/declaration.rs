@@ -23,8 +23,8 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     // A relation: keyed under its person and written from its contact's row; read by whoever reaches its place AND
-    // reads the contact's row (fewer readers than anyone in the place; "the two parties and nobody else" is no rule
-    // of the core: TRUST-N1), and taken by an erase of either party.
+    // reads the contact's row. That is WIDER than its two parties: a member at that place who is shown the contact
+    // is given the row (a rule of the two parties alone waits for TRUST-N1, G95). Taken by an erase of either party.
     d.kinds = vec![KindDecl::new(kinds::RELATION, kinds::RELATION, Shape::Table).read_by(ReaderRule::ReadersOfSources).goes_with(&[others::PERSON, others::CONTACT])];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
@@ -56,7 +56,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let propose = VerbDecl::read(verbs::PROPOSE, form::PROPOSE_BY_ID, form::NOTHING);
     // The entry that hears is the core's alone and never held; it writes nothing while the send is closed.
     let heard = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::read(verbs::HEARD, form::NOTHING, form::NOTHING) };
-    vec![write(verbs::NAME, form::NAME_BY_IDS), write(verbs::ACCEPT, form::ACCEPT_ARGS), write(verbs::END, form::RELATION_REF), VerbDecl::read(verbs::LIST, form::NOTHING, form::RELATIONS), propose, heard]
+    vec![write(verbs::NAME, form::NAME_BY_IDS), write(verbs::ACCEPT, form::ACCEPT_BY_IDS), write(verbs::END, form::RELATION_BY_IDS), VerbDecl::read(verbs::LIST, form::NOTHING, form::RELATIONS), propose, heard]
 }
 
 /// Member and Guest name, end and list (for themselves: a relation sits at the caller's own place); an agent serving

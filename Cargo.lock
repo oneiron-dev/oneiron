@@ -2995,7 +2995,6 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-people",
- "core-store",
  "core-vault",
  "pack-egress-policy",
  "postcard",

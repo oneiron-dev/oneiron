@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 /// The least wait before a notice proved not delivered is tried again: the 60 seconds of old `retry_edge.rs`.
 pub const RETRY_AFTER_SECONDS: u64 = 60;
 
-/// `channels`' delivery state (shared/names/channels.md, `channels.delivery`), field by field.
+/// `channels`' delivery state as published (`channels.delivery`, variants 0 to 6 in this order; `Waiting` is
+/// gone): a copy in another order reads a real `Failed` as `Delivered`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeliveryState {
-    Waiting,
     Sending,
     Delivered,
     Failed,
@@ -41,7 +41,7 @@ pub fn notice_state_of(delivery: DeliveryState) -> NoticeState {
         DeliveryState::Failed => NoticeState::NotDelivered,
         DeliveryState::Suppressed | DeliveryState::Cancelled => NoticeState::Withdrawn,
         DeliveryState::Unknown => NoticeState::Uncertain,
-        DeliveryState::Waiting | DeliveryState::Sending | DeliveryState::Held => NoticeState::Going,
+        DeliveryState::Sending | DeliveryState::Held => NoticeState::Going,
     }
 }
 

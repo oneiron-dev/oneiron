@@ -18,7 +18,6 @@ core-pack = { workspace = true }
 core-gate = { workspace = true }
 core-people = { workspace = true }
 core-vault = { workspace = true }
-core-store = { workspace = true }
 proofs-host = { workspace = true }
 pack-egress-policy = { path = "../pack-egress-policy" }
 proptest = { workspace = true }

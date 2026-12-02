@@ -7,10 +7,14 @@ one fixed line in the contact's language, no transcript, no quote, no topic.
   vault who is in). Naming again is the next version; the contact must accept it again. A reach (the id of a thread
   the two of you agreed) is refused today, `trust.reach_not_checked`: nothing can yet check that the thread is the
   contact's.
-- `trust.accept`: the contact accepts that exact version and says they are an adult.
-- `trust.end`: either party ends the relation.
-- `trust.list`: your own relations.
-- Naming, accepting and ending are a person's own acts: an agent is refused, `trust.not_a_human`.
+- `trust.accept`: the contact accepts that exact version and says they are an adult (the relation by the two
+  people's ids).
+- `trust.end`: either party ends the relation (by the two people's ids).
+- `trust.list`: the relations you are a party of. The row itself is read by whoever reaches its place AND is
+  shown the contact: that can be a member who is neither party. It is not private to the two of you today.
+- Naming, accepting and ending are a person's own acts, by their own call: an agent is refused,
+  `trust.not_a_human`, and a call another pack's verb makes for you is refused, `trust.called_by_a_body`.
+- A frame the Owner is asked to confirm is kept whole by the core while it waits, and today after the answer too.
 - No act undoes another: ending withdraws an agreement, and a fresh naming is a NEW agreement that needs a new
   acceptance. The old acceptance is not revived.
 - `trust.propose`: an agent with the person would hand in the id of one message, never its words. CLOSED TODAY: it

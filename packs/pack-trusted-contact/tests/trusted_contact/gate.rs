@@ -84,33 +84,37 @@ fn the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_e
     let level = core_vault::log::log_place();
     let person = vault.let_in("person-a", Some(level));
     let contact = vault.let_in("contact-b", Some(level));
+    // The power to accept comes by the core's own verb `grant.give`, as the Owner's act (the set-up's `give`).
     vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(level));
     vault.never_ask_for_reversible_work();
+    let ids = RelationRef { person: person.person.0, contact: contact.person.0 };
     let named = done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
-    let live = done_by(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, level);
+    let live = done_by(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level);
     assert_eq!((live.version, live.state), (1, RelationState::Live));
     let again = done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
     assert_eq!((again.relation.clone(), again.version, again.state), (named.relation.clone(), 2, RelationState::Named));
-    let stale = refused(vault.call_signed(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, level));
+    let stale = refused(vault.call_signed(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level));
     assert_eq!(stale.word.as_str(), "trust.not_the_naming_shown");
-    let minor = refused(vault.call_signed(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 2, adult: false }, level));
+    let minor = refused(vault.call_signed(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 2, adult: false }, level));
     assert_eq!(minor.word.as_str(), "trust.not_an_adult");
-    let ended = done_by(&mut vault, &contact, verbs::END, &RelationRef { relation: named.relation.clone() }, level);
+    let ended = done_by(&mut vault, &contact, verbs::END, &ids, level);
     assert_eq!(ended.state, RelationState::Ended);
     let stored = relations_stored(&mut vault);
     assert_eq!(stored.iter().map(|(k, r)| (k.clone(), r.version, r.state, r.ended_by)).collect::<Vec<_>>(), vec![(named.relation, 2, RelationState::Ended, Some(Party::Contact))]);
 }
 
-/// TRUST-N1, today's answer: a contact let in at another place than the person's is not given the relation (its
-/// source, the contact's own row, sits at the vault's level): the contact's accept, held by the shipped policy and
-/// said yes to, ends `trust.no_such_relation`.
+/// TRUST-N1, today's answer: a contact who is not shown their own row (it sits at the vault's level, above the
+/// place they were let in at) is not given the relation, though the call is made at the SAME place as the naming:
+/// the contact's accept, held by the shipped policy and said yes to, ends `trust.no_such_relation`. (A call from a
+/// genuinely different place is not tested here.) The power to accept comes by `grant.give`, the Owner's act.
 #[test]
-fn today_a_contact_at_another_place_is_not_given_the_relation_and_cannot_accept_it() {
+fn today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it() {
     let mut vault = vault();
     let contact = vault.let_in("contact-b", Some(home()));
     vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(home()));
-    let named = name(&mut vault, contact.person.0);
-    let words = refused_after_the_yes(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: named.relation, version: 1, adult: true }, home());
+    name(&mut vault, contact.person.0);
+    let owner = vault.owner_person().0;
+    let words = refused_after_the_yes(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: RelationRef { person: owner, contact: contact.person.0 }, version: 1, adult: true }, home());
     assert_eq!(words, vec!["trust.no_such_relation".to_string()]);
 }
 
@@ -123,12 +127,14 @@ fn a_signed_agent_with_the_members_powers_is_refused_at_name_accept_and_end() {
     let level = core_vault::log::log_place();
     let contact = vault.let_in("contact-b", Some(home())).person.0;
     let agent = vault.let_in_agent("agent-d", Some(level));
+    // The power to accept comes by the core's own verb `grant.give`, as the Owner's act (the set-up's `give`).
     vault.give(Holder::person(agent.person), None, &[verbs::ACCEPT], Reach::At(level));
     let named: RelationAnswer = vault.owner(verbs::NAME, &NameArgs { contact, reach: None }, level);
+    let ids = RelationRef { person: vault.owner_person().0, contact };
     let words = [
         refused_after_the_yes(&mut vault, &agent, verbs::NAME, &NameArgs { contact, reach: None }, level),
-        refused_after_the_yes(&mut vault, &agent, verbs::ACCEPT, &AcceptArgs { relation: named.relation.clone(), version: 1, adult: true }, level),
-        refused_after_the_yes(&mut vault, &agent, verbs::END, &RelationRef { relation: named.relation.clone() }, level),
+        refused_after_the_yes(&mut vault, &agent, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level),
+        refused_after_the_yes(&mut vault, &agent, verbs::END, &ids, level),
     ];
     assert_eq!(words, [(); 3].map(|_| vec!["trust.not_a_human".to_string()]));
     let stored = relations_stored(&mut vault);
@@ -200,19 +206,20 @@ fn close_reopen_and_tick_list_the_same_relation_once_at_its_version() {
     assert_eq!(listed.relations.iter().map(|(k, r)| (k.clone(), r.version)).collect::<Vec<_>>(), vec![(named.relation, 1)]);
 }
 
-/// Sentence 6, in part: a member in the same place who is neither party is LISTED no relation and his end is
-/// refused; a member elsewhere is refused at the Grant. The row stands as the person left it. (Whether the VIEW
-/// withholds the row from him is not asserted: TRUST-N1.)
+/// Sentence 6, the list's answer only: a member in the same place who is neither party is LISTED no relation and
+/// his end is refused; a member elsewhere is refused at the Grant. The row stands as the person left it. (The VIEW
+/// does not withhold the row from a nonparty who is shown the contact: TRUST-N1, NOTES.md.)
 #[test]
 fn a_member_who_is_neither_party_is_listed_none_and_his_end_is_refused() {
     let mut vault = vault();
     let contact = vault.let_in("contact-b", Some(home())).person.0;
     let member = vault.let_in("nonparty-c", Some(home()));
     let other = vault.let_in("a member elsewhere", Some(Place::whole_world(id("elsewhere"))));
-    let named = name(&mut vault, contact);
+    name(&mut vault, contact);
     let listed: Relations = decode(&done(vault.call_signed(&member.key, verbs::LIST, &(), home()), &verbs::LIST).0);
     assert!(listed.relations.is_empty());
-    let refusal = refused(vault.call_signed(&member.key, verbs::END, &RelationRef { relation: named.relation.clone() }, home()));
+    let ids = RelationRef { person: vault.owner_person().0, contact };
+    let refusal = refused(vault.call_signed(&member.key, verbs::END, &ids, home()));
     assert_eq!(refusal.word.as_str(), "trust.no_such_relation");
     let refusal = refused(vault.call_signed(&other.key, verbs::LIST, &(), home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power");
@@ -236,6 +243,7 @@ fn a_stale_propose_frame_with_a_text_is_refused_and_nothing_holds_the_text() {
     assert_eq!(refused(vault.owner_answer(verbs::PROPOSE, &stale, home())).word.as_str(), "trust.unreadable");
     assert_eq!(refused(vault.owner_answer(verbs::PROPOSE, &ProposeById { message: id("a message") }, home())).word.as_str(), "trust.propose_closed");
     let agent = vault.let_in_agent("agent-d", None);
+    // The Delegate's powers come by the core's own verb `grant.give`, as the Owner's act (the set-up's `give`).
     vault.give(Holder::person(agent.person), Some(core_pack_api::decls::grant::roles::DELEGATE), &[], Reach::At(home()));
     assert_eq!(refused(vault.call_signed(&agent.key, verbs::PROPOSE, &stale, home())).word.as_str(), "trust.unreadable");
     assert_eq!(vault.open_asks().len(), 0, "no ask is open: a read is never held");
@@ -292,7 +300,7 @@ fn a_person_who_is_not_the_owner_names_lists_and_ends_their_own_relation() {
     assert_eq!(listed.relations.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), vec![named.relation.clone()]);
     let listed: Relations = decode(&done(vault.call_signed(&contact.key, verbs::LIST, &(), home()), &verbs::LIST).0);
     assert!(listed.relations.is_empty(), "the contact does not reach the person's place: TRUST-N1");
-    let ended = done_by(&mut vault, &person, verbs::END, &RelationRef { relation: named.relation }, level);
+    let ended = done_by(&mut vault, &person, verbs::END, &RelationRef { person: person.person.0, contact: contact.person.0 }, level);
     assert_eq!(ended.state, RelationState::Ended);
 }
 
@@ -312,4 +320,85 @@ fn the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte() {
         let ours: HelpRow = postcard::from_bytes(&bytes).expect("the stored form reads as trust's copy");
         assert_eq!(postcard::to_allocvec(&ours).expect("plain data"), bytes);
     }
+}
+
+/// A vault as [`vault`], with proofs-host's calling pack installed beside: its verb `caller.call`, called by a
+/// person, calls `verb` nested with the args it was handed, as that person.
+fn vault_with_a_body_that_calls(verb: Name) -> Vault {
+    let (caller, caller_body) = proofs_host::calling_pack::calling(verb);
+    let build = Build::default().with_pack(pack_egress_policy::declaration(), pack_egress_policy::body());
+    let mut vault = Vault::open(build.with_pack(declaration(), body()).with_pack(caller.clone(), caller_body));
+    vault.install(&pack_egress_policy::declaration());
+    vault.install(&declaration());
+    vault.install(&caller);
+    vault
+}
+
+/// What `who`'s call of `caller.call` answered: the word the nested trust verb was refused with.
+fn refused_through_a_body<T: Serialize>(vault: &mut Vault, who: &LetIn, args: &T, place: Place) -> Option<String> {
+    let called: proofs_host::calling_pack::Called = decode(&done(vault.call_signed(&who.key, proofs_host::calling_pack::CALL, args, place), &proofs_host::calling_pack::CALL).0);
+    called.refused
+}
+
+/// HIGH relation.rs:44: a person agrees by their own call, never through another pack's verb. Two humans at the
+/// vault's level hold every Grant needed (given by `grant.give`, the Owner's act) under "reversible work never
+/// asks". Made directly, the name, the accept and the end pass; the SAME calls made by a body in that human's act
+/// (`caller.call` calling the trust verb with the args it was handed) are each refused `trust.called_by_a_body`,
+/// and the relation each would have changed is stored as it stood.
+#[test]
+fn a_name_an_accept_and_an_end_that_a_body_calls_in_a_humans_act_are_refused_and_change_no_relation() {
+    let level = core_vault::log::log_place();
+    for verb in [verbs::NAME, verbs::ACCEPT, verbs::END] {
+        let mut vault = vault_with_a_body_that_calls(verb.clone());
+        let (person, other) = (vault.let_in("person-a", Some(level)), vault.let_in("person-e", Some(level)));
+        let contact = vault.let_in("contact-b", Some(level));
+        for who in [&person, &other, &contact] {
+            vault.give(Holder::person(who.person), None, &[verbs::ACCEPT, proofs_host::calling_pack::CALL], Reach::At(level));
+        }
+        vault.never_ask_for_reversible_work();
+        let (direct, nested) = (RelationRef { person: person.person.0, contact: contact.person.0 }, RelationRef { person: other.person.0, contact: contact.person.0 });
+        let word = if verb == verbs::NAME {
+            done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
+            refused_through_a_body(&mut vault, &other, &NameArgs { contact: contact.person.0, reach: None }, level)
+        } else {
+            done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
+            done_by(&mut vault, &other, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
+            if verb == verbs::ACCEPT {
+                let accept = |relation| AcceptArgs { relation, version: 1, adult: true };
+                assert_eq!(done_by(&mut vault, &contact, verbs::ACCEPT, &accept(direct), level).state, RelationState::Live);
+                refused_through_a_body(&mut vault, &contact, &accept(nested), level)
+            } else {
+                assert_eq!(done_by(&mut vault, &person, verbs::END, &direct, level).state, RelationState::Ended);
+                refused_through_a_body(&mut vault, &other, &nested, level)
+            }
+        };
+        assert_eq!(word.as_deref(), Some("trust.called_by_a_body"), "{verb}");
+        let nested_key = pack_trusted_contact::relation_key(nested.person, nested.contact);
+        let stood = relations_stored(&mut vault).into_iter().find(|(key, _)| *key == nested_key).map(|(_, r)| (r.version, r.state));
+        let expected = if verb == verbs::NAME { None } else { Some((1, RelationState::Named)) };
+        assert_eq!(stood, expected, "{verb}: the relation the body's call names stands as it was");
+    }
+}
+
+/// HIGH body/mod.rs:62, TODAY'S TRUTH (to be turned round with TRUST-N7): an agent's stale `trust.name` frame that
+/// carries a text where the reach stands is HELD for the Owner's confirm before the body can read it, and WHILE
+/// the ask is open the Gate's held row is the only stored row that holds the text. After the Owner's yes the act
+/// ends `trust.unreadable`; no row of the pack holds the text, and the Gate's held row STILL does (TRUST-N7).
+#[test]
+fn today_an_agents_stale_name_frame_with_a_text_is_held_whole_until_its_ask_is_answered() {
+    let mut vault = vault();
+    let level = core_vault::log::log_place();
+    let contact = vault.let_in("contact-b", Some(home())).person.0;
+    let agent = vault.let_in_agent("agent-d", Some(level));
+    const MARKER: &[u8] = b"stand-in held reach marker 3f2a: reach me at someone@example.com";
+    let stale = NameArgsWithARowKey { contact, thread: RowKey::new(Name::new("memory.record"), MARKER.to_vec()) };
+    let CallAnswer::Held { held, .. } = vault.call_as(&agent.key, verbs::NAME, &stale, level) else { panic!("the agent's name is held for its ask") };
+    let holding = vault.tables_holding(MARKER);
+    assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("gate.")), "TODAY (TRUST-N7): only the Gate's held row keeps the text: {holding:?}");
+    vault.reopen();
+    vault.answer_the_ask_of(held);
+    let words: Vec<String> = vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word.to_string()).collect();
+    assert_eq!(words, vec!["trust.unreadable".to_string()]);
+    let after = vault.tables_holding(MARKER);
+    assert!(!after.is_empty() && after.iter().all(|table| table.starts_with("gate.")), "TODAY (TRUST-N7): after the answer only the Gate's held row keeps the text: {after:?}");
 }
