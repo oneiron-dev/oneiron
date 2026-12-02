@@ -2,11 +2,11 @@
 
 ## Mend run 5, the third mend: the push, the invitation, the owner's sync ruling (the newest lines)
 
-Numbers on the builders' machine at the last commit of code of this run (shared, load 18 to 24): `cargo check -p
-pack-calendar` after a warm one-line edit 0.61, 0.66 and 0.68 s; `cargo test -p pack-calendar` by the wall clock 3.2
-and 3.4 s for 103 tests: 40 in the crate, 63 through the base host. The crate holds 9,045 lines of Rust under `src/`
-apart from its two test files (the run before left 8,216: 921 added, 92 taken away) and about 2,800 lines of tests
-(the run before left 2,073).
+Numbers on the builders' machine at the last commit of code of this run (shared, load 22 to 31): `cargo check -p
+pack-calendar` after a warm one-line edit 0.53, 0.58 and 0.78 s; `cargo test -p pack-calendar` by the wall clock 3.2
+and 3.5 s for 105 tests: 40 in the crate, 65 through the base host. The crate holds 9,125 lines of Rust under `src/`
+apart from its two test files (the run before left 8,216: 1,012 added, 103 taken away) and 2,922 lines of tests
+(the run before left 2,073: 886 added, 37 taken away).
 
 What it built and mended, each with a door that failed before its mend unless said otherwise:
 - THE THIRD READING'S HIGH LINE (a wider place's whole view ended the events of a place inside it). A pull's sweep
@@ -69,6 +69,20 @@ What it built and mended, each with a door that failed before its mend unless sa
 - The core's claim door (a pack's Claim kind is kept from the core's generic claim verbs): two doors that stated a
   passport through Memory's own verb are turned round to the core's refusal, and a member's generic statement of
   the pack's status claim is refused (`mends::a_passport_labelled_an_import_and_a_members_status_claim_...`).
+- The second reading's line 25 (the cursor, tombstones, ETags; `body/wire.rs`, `body/import.rs`). The pull sends the
+  cursor the last whole batch left. The kept text of an event names the resource it came as and the service's
+  revision of it (`SourceTextRow::seen_as`, at the END of the row's form); from those rows the pull knows what it
+  holds (`import::resources_held`: one scan of the pack's table of kept texts for each pull). A resource the listing
+  names at the revision the vault holds, with nothing of the system waiting on its event, is not fetched again and
+  counts as carried, unchanged. The events a listing from a cursor says are gone are ended by the sweep's own rule,
+  each on its basis as the old code had it (`ingest/admission.rs`, `sweep_resource`): an event whose resource the
+  service says is GONE (a tombstone) is the source's own report of a cancel, basis "imported cancel", which a later
+  live revision does not end (old `admission/recurrence.rs`: a live revision ends an absence's cancel and no other);
+  an event the vault holds under a resource whose new text no longer carries it is an omission, basis "absent". An
+  absence forgets the resource, so the event seen again is fetched. A cursor the service no longer knows is dropped,
+  nothing is read as changed or gone, and the next pull lists the calendar whole. The cursor moves only with a batch
+  in which every resource asked for came, as before. SAID PLAINLY: the first commit of this line ended a tombstone
+  as an absence, built before the old file was read; the commit after it corrects it.
 - The second reading's line 28, its other half: what is kept of a calendar text for an event is the calendar's
   opening lines, the zones the event's own lines name, the event's own lines and the closing line, each byte for
   byte: it reads alone, with the zone rules its time was said under.
@@ -83,12 +97,11 @@ are this pack's; `body/invite.rs` (138 lines) for `invite/admission.rs`, `mime.r
 `publication.rs` (621 lines) with mail's draft and send in the place of the old ledger.
 
 NOT DONE in this run, each with its reason:
-- The second reading's line 25 (the stored cursor is sent, tombstones and ETags are honoured): SIZED AND LEFT WHOLE.
-  With a cursor every later listing is a delta, so absence is told by the listing's `gone` and no longer by a
-  whole view: it needs a row for each resource of an account (its event and its revision, written from the event)
-  to name the event of a tombstone and to skip a resource whose revision is unchanged; the sweep's rule for one
-  event as a function both callers use; a stand-in that keeps what it listed under each token; and about fifteen
-  counts in the existing doors that a delta changes. A piece of its own.
+- Of line 25: the dating of a cancel by the source's first report (the old passport's `cancelled_since`, and the
+  cancel a pull held back while a write was in flight) is not kept; the tombstone of a resource the vault itself
+  WROTE (a pushed event's resource deleted at the service) ends nothing here, where the old code cancelled an event
+  that no inbound source carried; a listing the service cut short (the old wire's status 507) has no word in the
+  port's forms; the scan of the kept texts for each pull is a cost a row for each resource would take away.
 - Line 31 (where the pull's job fires; the cursor in the shared row): NEEDS THE CORE (CAL-N5). A body is told
   nothing of its machine; an armed job fires where its arming act ran, and a job for the home machine armed
   elsewhere never fires.
@@ -344,8 +357,9 @@ Rules NOT carried, each with its reason:
 - `admission.rs` line 469, "claims owned by other sources are untouched": CARRIED since mend run 4 for the claims (an
   approval closes only its own source's admitted facts). The event's row has one name and one span: where two
   systems carry one event, the revision settled last says those.
-- `admission.rs` lines 215 to 260, a provider's tombstones: the port's listing has `gone`, and no pull reads it
-  (every pull asks a whole view). The dating of a cancel by the source's first report (`cancelled_since`) is not kept.
+- `admission.rs` lines 215 to 260, a provider's tombstones: CARRIED since mend run 5 (a listing from the stored
+  cursor; a tombstone ends its event on the basis of the source's cancel). The dating of a cancel by the source's
+  first report (`cancelled_since`) is not kept.
 - `absence_sweep.rs`, `only_uids` (a sweep that names some UIDs) and the pack-source branch: no caller of this
   build names UIDs; the old "pack calendar source" is a connector pack now.
 - `recurrence.rs`, "a recurrence exception has no master": CARRIED since mend run 4. Such an occurrence makes no
@@ -401,8 +415,8 @@ Rules NOT carried, each with its reason:
   occurrence's own hours). A caller reads `civil` for those; `calendar.titles` carries the same list.
 - A window whose first second lies after its last is refused (`calendar.bad_value`); the old read ordered such a
   range and answered it.
-- Every pull fetches every listed resource; the listing's revisions (ETags) are not compared yet. The import's
-  passport then finds what is unchanged, so nothing is written twice, but the connector is asked for more.
+- Since mend run 5 a pull fetches only the resources whose revision (ETag) the vault does not hold; a resource on
+  whose event a revision or an absence of the system waits is fetched whatever its revision.
 - An event sealed by its owner: every row is written at the private level; a sealed level is not offered (CLIP-N4).
 - `calendar.successor`: the claim is named and read; no verb writes one (`series/reseed.rs` is ported, not called).
 - The count of attendees of one put and the bytes of a summary or a description have no ceiling of the pack's own.
@@ -421,7 +435,10 @@ collection lists its own members alone and a collection the service does not hol
 a resource with no text is listed and not handed over (a fetch that came short), and one under `/unlisted/` is
 handed over though no listing names it: the two ways a connector's answer can differ from its listing, which a
 pull checks. It speaks no HTTP and
-holds no login. Since mend run 5 it also fills `put` and `look_up`, as the old CalDAV wire read them (old
+holds no login. Since mend run 5 a collection under `/sync/` keeps sync tokens, as the old CalDAV wire read them
+(old `calendar_host/caldav.rs`, the `sync-collection` report): its listing names a token; asked with a token it
+lists what changed since and what is gone; a token older than its last two states ends `Changed`. Every other
+collection is listed whole and names no token. It also fills `put` and `look_up`, as the old CalDAV wire read them (old
 `crates/oneiron-server/src/calendar_host/caldav.rs`, `put_vevent` and `receipt`): a put that names no resource goes
 with "only if none is there" to a name made from the UID and ends `Changed` (a 412) when the collection holds the
 UID already; a put that names a resource carries the revision it was read at and ends `Changed` when the resource
