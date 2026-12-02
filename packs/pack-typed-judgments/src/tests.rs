@@ -92,9 +92,11 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
 /// The Grant the pack asks for itself names only what its body uses: the job's own verb. The body reads no row of
 /// another pack (the labelled answers wait for the read verb of `standing-questions`), so no read power of the core.
 #[test]
-fn the_grant_the_pack_asks_names_only_its_jobs_verb_and_no_read_power_of_the_core() {
-    let powers: Vec<_> = declaration().grant_asked.powers.into_iter().collect();
-    assert_eq!(powers, vec![crate::JOB_FIT_RUN]);
+fn the_grant_the_pack_asks_names_its_jobs_verb_and_the_hubs_verbs_it_calls_and_no_read_power_of_the_core() {
+    use pack_model_routing::verbs as hub;
+    let powers: std::collections::BTreeSet<_> = declaration().grant_asked.powers.into_iter().collect();
+    let named = [crate::JOB_FIT_RUN, hub::OFFERS, hub::SCORE, hub::GENERATE, hub::BIND, hub::ATTEMPT_FREE];
+    assert_eq!(powers, named.into_iter().collect(), "no paid attempt (MW-1), no twin off the record, no read power of the core");
 }
 
 /// Old `R/tests.rs` `provenance_and_invalid_provider_output_fail_before_queue_or_receipt` and the copied validators.

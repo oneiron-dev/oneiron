@@ -17,6 +17,9 @@ pub mod names {
     pub const SCORE: Name = Name::new("model.score");
     pub const GENERATE: Name = Name::new("model.generate");
     pub const OFFERS: Name = Name::new("model.offers");
+    /// The hub's own verbs its walk calls inside a call of this pack (its names, part 2): the pack's Grant names them.
+    pub const BIND: Name = Name::new("model.bind");
+    pub const ATTEMPT_FREE: Name = Name::new("model.attempt.free");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
