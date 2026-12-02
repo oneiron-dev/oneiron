@@ -229,7 +229,8 @@ impl Catalogue {
             return Some(Unable::Retired);
         }
         if provider.host.is_none() {
-            let ready = self.here.get(&provider.filler).is_some_and(|here| here.models.iter().any(|model| model.model == row.wire_model && model.ready));
+            // Ready for THIS kind of call: a model its filler serves here for other kinds only is not ready for it.
+            let ready = self.here.get(&provider.filler).is_some_and(|here| here.models.iter().any(|model| model.model == row.wire_model && model.ready && model.kinds.contains(&kind)));
             if !ready {
                 return Some(Unable::NotReadyHere);
             }

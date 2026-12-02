@@ -822,3 +822,21 @@ fn a_served_call_names_the_model_admitted_and_beside_it_the_model_the_provider_s
     assert_eq!(answered.partial.map(|failure| failure.class), Some(FailureClass::RateLimited));
     assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "a part that failed starts no rest of the offer");
 }
+
+// "Ready here" is for a kind of call (old `models/discovered.rs`): a model its filler reports for Generate only is
+// not ready for an Embed call, though its provider's row names a codec for it.
+#[test]
+fn an_offer_on_this_machine_is_not_ready_for_a_kind_of_call_its_fillers_report_does_not_list_for_the_model() {
+    use pack_model_routing::forms::{CacheWindows, Model, Offer, Prices, Provider, RowsChanged};
+    let mut vault = one_offer_on_this_machine(serves);
+    let both = vec![CallKind::Generate, CallKind::Embed];
+    let codecs = both.iter().map(|kind| (*kind, "local".to_string())).collect();
+    let provider = Provider { name: "filler-a".to_string(), filler: Name::new("filler-a"), locality: Locality::ThirdParty, host: None, base_path: "/v1".to_string(), login: None, codecs, requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, raw_controls: Vec::new(), max_output_tokens: 0 };
+    let model = Model { id: "family/filler-a".to_string(), kinds: both.clone(), takes_images: false, takes_audio: false, context_tokens: MODEL_CONTEXT_TOKENS, max_output_tokens: MODEL_MAX_OUTPUT_TOKENS, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
+    let offer = Offer { name: offer_of("filler-a"), model: model.id.clone(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: both, paid: PaidBy::Free };
+    let puts: [RowsChanged; 3] = [vault.owner(verbs::PROVIDER_PUT, &provider, home()), vault.owner(verbs::MODEL_PUT, &model, home()), vault.owner(verbs::OFFER_PUT, &offer, home())];
+    assert!(puts.iter().all(|put| put.put == 1));
+    let shown = |vault: &mut Vault, kind: CallKind| -> OffersShown { vault.owner(verbs::OFFERS, &OffersAsked { bind: Bind::Role("chat".to_string()), kind }, home()) };
+    assert_eq!(shown(&mut vault, CallKind::Embed).unable, vec![passed("filler-a", Unable::NotReadyHere)], "the report lists the model for Generate only");
+    assert_eq!(shown(&mut vault, CallKind::Generate).able.len(), 1, "and for Generate it is ready");
+}

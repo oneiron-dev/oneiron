@@ -141,10 +141,22 @@ fn kinds(field: &str, kinds: &[CallKind]) -> Result<(), FactFault> {
     Ok(())
 }
 
-/// `YYYY-MM-DD` in digits.
+/// `YYYY-MM-DD` in digits, and a day the calendar has: a month of 1 to 12, a day of that month in that year.
 fn is_day(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() == 10 && bytes.iter().enumerate().all(|(at, byte)| if at == 4 || at == 7 { *byte == b'-' } else { byte.is_ascii_digit() })
+    if bytes.len() != 10 || !bytes.iter().enumerate().all(|(at, byte)| if at == 4 || at == 7 { *byte == b'-' } else { byte.is_ascii_digit() }) {
+        return false;
+    }
+    let number = |from: usize, to: usize| text[from..to].parse::<u32>().unwrap_or(0);
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(leap),
+        _ => 0,
+    };
+    (1..=days).contains(&day)
 }
 
 /// The description of a model at a rank, 0 the shortest; a rank it does not have gives the nearest shorter one.
@@ -274,6 +286,11 @@ mod tests {
         assert!(check_model(&scored).is_err(), "one source scores a benchmark once");
         scored.scores = vec![score("a", "2026-1-2")];
         assert!(check_model(&scored).is_err());
+        // A day the calendar does not have is no date, whatever its shape; the 29th of February is one in a leap year.
+        for (date, is_a_day) in [("2026-99-01", false), ("2026-00-10", false), ("2026-04-31", false), ("2026-02-29", false), ("2024-02-29", true), ("2026-12-31", true)] {
+            scored.scores = vec![score("a", date)];
+            assert_eq!(check_model(&scored).is_ok(), is_a_day, "{date}");
+        }
     }
 
     #[test]

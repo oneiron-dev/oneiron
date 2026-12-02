@@ -6,8 +6,8 @@
   old code this pack stands for is 51,413 lines, of which 13,423 are dropped and 18,930 belong to two other packs.
 - `cargo check -p pack-model-routing` after a one-line edit: about 6 s under load 40 (0.74 s at the second run's tip,
   under less load); the test build after an edit of the body: about 10 s.
-- `cargo test -p pack-model-routing`: 119 tests (84 of the crate, 35 through the base host in one binary); the door
-  tests run in 5 to 11 s under load. `tools/test_change.py`: 119 passed, 0 failed, 0 ignored in 12.3 s.
+- `cargo test -p pack-model-routing`: 120 tests (84 of the crate, 36 through the base host in one binary); the door
+  tests run in 4 to 11 s under load. `tools/test_change.py`: see the hand-in.
 
 ## How this branch was built
 The spine (the declaration, the forms, the body, the tests through the base host) and the nine pure modules
@@ -106,7 +106,12 @@ reader gives it:
   `gate::a_served_call_names_the_model_admitted_and_beside_it_...`). (5) `Provider::max_output_tokens` to
   `ModelLimits::provider_max_output_tokens`.
 - MED 33 (the key at 0), MED 22 and the earlier reading's PORT 8 (the model that answered), LOW 38 (a fixture's
-  name), LOW 40 (the schedule's `DAY_MS`): mended. `AfterAnswer::Remove` is `AfterAnswer::Recovered`.
+  name), LOW 40 (the schedule's `DAY_MS`), LOW 41 (a score's date is a day the calendar has): mended. MED 19 in part:
+  "ready here" is for the KIND of call the filler's report lists for the model
+  (`gate::an_offer_on_this_machine_is_not_ready_for_a_kind_of_call_...`). `AfterAnswer::Remove` is
+  `AfterAnswer::Recovered`.
+- TWO TESTS WERE RUN AGAINST THE BODY WITH THEIR MEND TAKEN OUT, and failed as they must: the held filler's test
+  with the fill turn left unchanged (the Owner's yes ran the fill), and the erased offer's test with no bound row.
 - TAKEN OUT: the test `a_walk_binds_once_...and_a_refusal_that_is_not_the_lines_is_handed_back_as_it_is...`: a walk
   no longer meets `gate.nested_act_held`; its place is taken by the test of the held filler above.
 
@@ -120,7 +125,7 @@ Second reading (its line number):
 - 16, PORT 2, the locality ceiling of a role (FIX 5366): not built; it belongs with attested routes (G35).
 - 17, PORT 3, score snapshots and evidence: `model.model.put` still replaces all scores.
 - 18, PORT 4, the tag's typed forms: `model.tag` is a generic call.
-- 19, PORT 5, a report's `kinds` and age are not read for "ready here"; one report a machine needs MR-1.
+- 19, PORT 5, the rest: a report's age is not read for "ready here" (its kinds are); one report a machine needs MR-1.
 - 20, PORT 6, one mark for a spent account: still at most 64 sibling rows.
 - 21, PORT 7, an enforced deadline in the transport and a parked resume: a body cannot wait.
 - 23, PORT 10, a frozen quote and a settlement: MW-1.
@@ -143,7 +148,7 @@ wait until a reset (as 21); the first shown part (as 15); the locality ceiling (
 tag's forms (as 18); health kept apart from limits in one row (PORT 6); cache warmth (as 24); the model pack's reader
 (as 25); the keys' compare rules and the wait-clearing hook of `model.roles` (as 30, 31); `model.choose` is no typed
 decision of the core (G9); a refusal of an inner act is not replayed for a walk that runs again.
-LOW lines open: 39 (the entry list test compares two lists), 41 (a score's date is checked by its shape), 42 and 43
+LOW lines open: 39 (the entry list test compares two lists), 42 and 43
 (`with_probe_out`, `after_cancelled`, `quote`, `token_ratio`, `cache_usage`, `cache_warmth` have no caller), 44 (the
 hub name's ceiling is 200, the old one 256).
 
