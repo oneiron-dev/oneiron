@@ -34,33 +34,56 @@ fn an_erase_of_an_intent_after_a_regeneration_leaves_no_word_of_it_in_any_stored
     assert!(holding.is_empty(), "rows that still hold the intent's words: {holding:?}");
 }
 
+const HELD_WORDS: &[u8] = b"zebra-quartz lantern intent";
+
+/// A member saves an intent of [`HELD_WORDS`] and regenerates with a filler whose entry is held for the Owner: the
+/// regeneration waits, and the Gate's held row keeps the fill's request, the intent's words.
+fn a_members_held_regeneration(vault: &mut Vault) -> (LetIn, LineId, Id) {
+    let member = vault.let_in("member", Some(home()));
+    let unit = proofs_host::Unit::new(proofs_host::UnitClass::Credit, pack_lens_adoption::UNIT_MODEL_CREDIT);
+    let line = vault.open_line_with_cap(member.person, unit, home(), 1_000);
+    generator_set(vault, slot(), Some(generator::SENDING_PACK));
+    let text = std::str::from_utf8(HELD_WORDS).expect("text").to_string();
+    let saved: IntentSaved = decode(&done(vault.call(Some(member.key), verbs::INTENT_SAVE, at(&IntentArgs { slot: slot(), text }), home()), &verbs::INTENT_SAVE).0);
+    let held = vault.call(Some(member.key), verbs::REGEN, paid(Some(line), Some(100)), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "the member's regeneration is held with its filler: {held:?}");
+    let kept = vault.tables_holding(HELD_WORDS);
+    vault.reopen();
+    assert!(kept.iter().any(|table| table.starts_with("gate.held")), "the held fill keeps its request, the intent's words: {kept:?}");
+    (member, line, saved.intent)
+}
+
 /// The generator's request holds the intent's words and is bound to the intent's row: a member's regeneration
 /// whose filler is held for the Owner, then the erase of the intent. No stored row keeps the words, the Owner's yes
 /// afterwards calls no generator and pays nothing, and no version is made.
 #[test]
 fn an_erase_of_the_intent_while_a_members_regeneration_is_held_takes_the_words_and_the_owners_yes_then_pays_nothing() {
     let mut vault = vault();
-    let member = vault.let_in("member", Some(home()));
-    let unit = proofs_host::Unit::new(proofs_host::UnitClass::Credit, pack_lens_adoption::UNIT_MODEL_CREDIT);
-    let line = vault.open_line_with_cap(member.person, unit, home(), 1_000);
-    generator_set(&mut vault, slot(), Some(generator::SENDING_PACK));
-    let words = b"zebra-quartz lantern intent";
-    let text = std::str::from_utf8(words).expect("text").to_string();
-    let saved: IntentSaved = decode(&done(vault.call(Some(member.key), verbs::INTENT_SAVE, at(&IntentArgs { slot: slot(), text }), home()), &verbs::INTENT_SAVE).0);
-    let held = vault.call(Some(member.key), verbs::REGEN, paid(Some(line), Some(100)), home());
-    assert!(matches!(held, CallAnswer::Held { .. }), "the member's regeneration is held with its filler: {held:?}");
-    let kept = vault.tables_holding(words);
-    vault.reopen();
-    assert!(kept.iter().any(|table| table.starts_with("gate.held")), "the held fill keeps its request, the intent's words: {kept:?}");
-    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, saved.intent), home());
+    let (_, line, intent) = a_members_held_regeneration(&mut vault);
+    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, intent), home());
     vault.ticks_and_refusals(8);
-    let kept = vault.tables_holding(words);
+    let kept = vault.tables_holding(HELD_WORDS);
     vault.reopen();
     assert_eq!(kept, Vec::<String>::new(), "no stored row keeps the erased intent's words");
     vault.confirm_every_open_ask();
     assert_eq!(generator_calls(&mut vault, &generator::SENDING_PACK), 0, "the Owner's yes after the erase calls no generator");
     assert_eq!(spent(&mut vault, line), (0, 0), "nothing is held and nothing is paid");
     assert_eq!((versions_in_lens(&mut vault), offers(&mut vault).offers.len()), (0, 0), "no version, no offer");
+}
+
+/// The twin, a CHANGE of the intent while the fill is held: the member saves other words, then the Owner says yes.
+/// The held fill is not resumed with the words it was asked with: no generator is called and nothing is paid.
+#[test]
+fn a_change_of_the_intent_while_a_members_regeneration_is_held_ends_the_fill_and_the_owners_yes_calls_no_generator() {
+    let mut vault = vault();
+    let (member, line, _) = a_members_held_regeneration(&mut vault);
+    done(vault.call(Some(member.key), verbs::INTENT_SAVE, at(&IntentArgs { slot: slot(), text: "another layout".into() }), home()), &verbs::INTENT_SAVE);
+    vault.confirm_every_open_ask();
+    let kept = vault.tables_holding(HELD_WORDS);
+    vault.reopen();
+    assert!(!kept.iter().any(|table| table.starts_with("gate.")), "the Gate keeps the first words no longer: {kept:?}");
+    assert_eq!(generator_calls(&mut vault, &generator::SENDING_PACK), 0, "the fill asked with the first words is not sent");
+    assert_eq!(spent(&mut vault, line), (0, 0), "nothing is held and nothing is paid");
 }
 
 #[test]
