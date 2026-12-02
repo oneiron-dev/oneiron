@@ -168,10 +168,13 @@ fn the_kept_text_of_an_imported_event_carries_the_calendars_opening_lines_and_th
 }
 
 /// The second reading's line 25: a pull goes on from the cursor the last whole batch left. From it the service
-/// lists what changed and what is gone: only a changed resource is fetched, and the event of a resource that is
-/// gone is ended on the basis "absent" (a tombstone is no cancel said by the organiser). A cursor the service no
-/// longer knows is dropped and nothing is read as changed or gone; the next pull lists the calendar whole, fetches
-/// only a resource whose revision the vault does not hold (the ETags are honoured), and the event seen again is live.
+/// lists what changed and what is gone: only a changed resource is fetched, and the event of a resource the service
+/// says is gone is cancelled on the basis of the SOURCE'S OWN CANCEL (old `ingest/admission.rs`: a provider's
+/// tombstone is the source's report of the UID cancelled; an omission from a whole view is "absent"). A cursor the
+/// service no longer knows is dropped and nothing is read as changed or gone; the next pull lists the calendar
+/// whole and fetches only a resource whose revision the vault does not hold (the ETags are honoured). The event
+/// whose resource is there again has its passport live again, and the source's cancel stands (the old rule: a
+/// live revision ends an absence's cancel and no other).
 #[test]
 fn a_pull_goes_on_from_its_stored_cursor_fetches_only_what_changed_ends_what_is_gone_and_lists_whole_again_when_the_service_no_longer_knows_the_cursor() {
     use pack_calendar::forms::StatusBasis;
@@ -190,7 +193,8 @@ fn a_pull_goes_on_from_its_stored_cursor_fetches_only_what_changed_ends_what_is_
     let delta = pull(&mut vault, account);
     assert_eq!((delta.listed, delta.fetched, delta.import.updated, delta.import.cancelled, delta.import.unchanged), (1, 1, 1, 1, 0), "{delta:?}");
     let gone = read(&mut vault, event_of(LOST));
-    assert_eq!((gone.status, gone.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedAbsence)), "a tombstone ends the event by absence: {gone:?}");
+    assert_eq!((gone.status, gone.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)), "a tombstone is the source's own cancel: {gone:?}");
+    assert!(gone.passports.len() == 1 && !gone.passports[0].present, "and its passport says the system no longer carries it: {gone:?}");
     assert_eq!(read(&mut vault, event_of(KEPT)).summary, "event kept-0001@example.com as of b");
     assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-2"));
     // The service forgets the token (three states later; the lost event is back in the last): the cursor is dropped
@@ -203,11 +207,13 @@ fn a_pull_goes_on_from_its_stored_cursor_fetches_only_what_changed_ends_what_is_
     assert_eq!((unknown.listed, unknown.fetched, unknown.import.clone()), (0, 0, Default::default()), "{unknown:?}");
     assert_eq!(cursor(&mut vault), None, "a cursor the service no longer knows is dropped");
     assert_eq!(read(&mut vault, event_of(LOST)).status, StatusSaid::Cancelled);
-    // The next pull lists the calendar whole: the resource at the revision the vault holds is not fetched again,
-    // and the event seen again is fetched and is live.
+    // The next pull lists the calendar whole: the resource at the revision the vault holds is not fetched again;
+    // the resource that is there again is fetched, its passport is live again, and the source's cancel stands.
     let whole = pull(&mut vault, account);
     assert_eq!((whole.listed, whole.fetched, whole.import.unchanged, whole.import.updated, whole.import.cancelled), (2, 1, 1, 1, 0), "{whole:?}");
-    assert_eq!(read(&mut vault, event_of(LOST)).status, StatusSaid::Confirmed);
+    let again = read(&mut vault, event_of(LOST));
+    assert!(again.passports.len() == 1 && again.passports[0].present && again.passports[0].admitted, "{again:?}");
+    assert_eq!((again.status, again.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedCancel)), "a live revision ends an absence's cancel and no other: {again:?}");
     assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-5"));
 }
 

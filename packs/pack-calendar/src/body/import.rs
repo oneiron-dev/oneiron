@@ -260,12 +260,17 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
 
 /// What a pull's listing says of the events it does not hand over: those of resources it names at the revision the
 /// vault holds (they are carried by the system, unchanged, and were not fetched), and those the vault holds under a
-/// resource that is gone since the listing's cursor, or under a resource whose new text no longer carries them
-/// (they are ended by absence, as an event a whole view omits is; one the import carries is passed over).
+/// resource that is gone since the listing's cursor, or under a resource whose new text no longer carries them.
+/// Each of the last two is ended as the sweep of a whole view ends an event (one the import carries is passed
+/// over), on its own basis (old `ingest/admission.rs`, `sweep_resource`): an event whose resource the service
+/// says is GONE (a tombstone) is the source's own report of a cancel, basis "imported cancel", which a later live
+/// revision does not end; an event that is merely no longer carried is an omission, basis "absent".
 #[derive(Default)]
 pub(crate) struct Listed {
     pub unchanged: BTreeSet<EntityId>,
     pub gone: Vec<EntityId>,
+    /// Those of `gone` whose resource the service says is gone.
+    pub tombstoned: BTreeSet<EntityId>,
 }
 
 /// The resources of `system` that the vault holds a text of at the call's place, admitted or waiting: each with
@@ -412,9 +417,9 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         output.proposed += u32::from(settles.is_none());
     }
     {
-        // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent"; and so is
-        // the event of a resource that a listing from a cursor says is gone (old `ingest/admission.rs`, a provider's
-        // tombstone: the system no longer holds it; it is no cancel said by the organiser).
+        // CAL-I5: what a whole view of the system no longer carries is ended here on the basis "absent". The events a
+        // listing from a cursor says are gone are ended by the same rule, a tombstone on the basis of the source's
+        // own cancel (`Listed`).
         let swept = if whole_view { load_all_with(call, &mut claims) } else { listed.gone.iter().filter_map(|id| load(call, *id, &mut claims)).collect() };
         for event in swept {
             // Only an event whose row sits AT the call's place (the pulled account's own) is this view's to end: an
@@ -444,7 +449,8 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
                 let cancelled_already = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled));
                 state.push(Fact::Passport(PassportValue { present: false, seen_at: now, ..value.clone() }));
                 if !carried_elsewhere && !cancelled_already {
-                    state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis: CalendarStatusBasis::ImportedAbsence, recorded_at: now }));
+                    let basis = if listed.tombstoned.contains(&event.id) { CalendarStatusBasis::ImportedCancel } else { CalendarStatusBasis::ImportedAbsence };
+                    state.push(Fact::Status(CalendarStatusValue { status: CalendarStatus::Cancelled, basis, recorded_at: now }));
                 }
             }
             let ended = state.len() == 2;
