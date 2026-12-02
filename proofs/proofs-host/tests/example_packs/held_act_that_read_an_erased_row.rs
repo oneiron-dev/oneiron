@@ -141,6 +141,29 @@ fn the_kept_answer_of_a_write_that_read_an_erased_page_leaves_with_the_erase() {
     assert!(calls_after >= calls_before, "the keys of the calls stay: only the kept answer left");
 }
 
+/// The fan-out's ruling REDACTION-SWEEP, for what the Gate keeps of an act that is DONE: "the same sweep an erase
+/// does". Bea's quote of a page is done at once and its answer, kept for a repeat, holds the page's words. The
+/// Owner redacts the page: after the ticks no row of the Gate's holds the words the redaction took out, and the
+/// row of the call is still there, so a repeat starts no second act.
+#[test]
+fn the_kept_answer_of_a_write_that_read_a_page_leaves_with_its_redaction() {
+    let (mut vault, bea) = vault(Encodes::Reading);
+    let page: Id = vault.done_by(Some(bea.key), library::verbs::ADD_PAGE, &PageArgs { text: "the owl said zebra-quartz".into() }, home());
+    let done = vault.call_as(&bea.key, verbs::QUOTE_PAGE, &page, home());
+    assert!(matches!(done, CallAnswer::Done { .. }), "the quote is done at once: {done:?}");
+    let of_the_gate = |vault: &mut Vault| -> Vec<String> { vault.tables_holding(WORDS).into_iter().filter(|table| table.starts_with("gate.")).collect() };
+    assert!(of_the_gate(&mut vault).iter().any(|table| table.starts_with("gate.call")), "the answer kept for a repeat holds the page's words");
+    let calls_before = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_CALL).count();
+    vault.reopen();
+    redact(&mut vault, page);
+    vault.ticks_and_refusals(8);
+    let kept = of_the_gate(&mut vault);
+    let calls_after = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_CALL).count();
+    vault.reopen();
+    assert_eq!(kept, Vec::<String>::new(), "no row of the Gate's keeps the words the redaction took out");
+    assert!(calls_after >= calls_before, "the keys of the calls stay: only the kept answer left");
+}
+
 /// An answer that is not kept is handed once to the act that waited (the packs' need SUM-HELD-UNKEPT), and an erase
 /// reaches that hand-over too. Bea's quote of a page waits on a send whose verb keeps no answer. The Owner says yes
 /// to the send and erases the page before the next tick. After the ticks no table holds the page's words: not the
