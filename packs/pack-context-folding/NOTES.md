@@ -26,8 +26,7 @@ a stand-in filler of its port `model.slot` that answers as a writer does, bound 
 | 3 | a turn changed while the writer runs: refused as stale, nothing lands, the log whole | PART: a turn ERASED before the work runs ends it `fold.source_gone` and nothing lands; a turn EDITED: the fixture has no edit verb (waits for the pack talk); the landing's batch expects each turn's version, not proved by a test | `a_turn_of_the_span_erased_before_the_work_runs_ends_it_with_fold_source_gone_and_nothing_lands` |
 | 4 | after a close, a reopen and a tick the window names the same epoch, no second epoch for the span | PASSED | `after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_second_epoch_stands_for_the_span` |
 | 4 | `fold.idle.rebuild` at its cadence wrote only return estimates | PASSED | `fold_idle_rebuild_at_its_cadence_writes_only_return_estimates` |
-| 5 | a reader who may not read one turn gets neither the epoch nor its stub; that reader's window holds the raw turns | PASSED | `a_reader_who_may_not_read_one_turn_of_the_span_is_not_shown_the_epoch_and_reads_the_raw_turns`, `a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns` |
-| 5 | ... nor a hit on its words | NOT PASSED: not tried (no search verb is called by these tests; the epoch is an entity of Memory's under its view) | |
+| 5 | a reader who may not read one turn gets neither the epoch nor a hit on its words; that reader's window holds the raw turns | PASSED (the core's own `memory.search` finds the epoch for the Owner and gives the reader no hit) | `a_reader_who_may_not_read_one_turn_of_the_span_gets_neither_the_epoch_nor_a_hit_on_its_words_and_reads_the_raw_turns`, `a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns` |
 | 6 | an erase of one covered turn removes the epoch's words and the stub's text in that commit | PASSED | `fold_write_lands_the_epoch_...` (its last part), `an_erase_of_one_covered_turn_removes_the_stubs_text_in_that_commit` |
 | 6 | ... the epoch's number and watermark remain | NOT PASSED: the erase takes the whole epoch and stub rows, the number and span with them; a row with no content that keeps them is the next run's | |
 | 7 | after `fold.tries` failed summaries no further call is made, the raw window stays with `fold.kept_raw`, nothing dropped | PASSED with a free writer | `after_fold_tries_failed_summaries_no_further_call_is_made_the_raw_window_stays_with_fold_kept_raw_and_nothing_is_dropped` |
@@ -55,8 +54,9 @@ Beside the gate:
   the reader the ask was for.
 - A try reads every turn again at its version (gone: `fold.source_gone`; changed: `fold.stale_request`), calls
   `model.generate.unkept` bound by the role `compaction` (its answer is kept nowhere: an erase leaves no summary in a
-  kept answer), checks the reply with the ported `summary_checks` (one byte a token, ruling (e)), and lands the epoch
-  and the stub of its span in one batch; the ask goes with it. A failed reply is tried again, naming the check the
+  kept answer) with the agent's note of its asks, checks the reply with the ported `summary_checks` (one byte a token,
+  ruling (e)), and lands the epoch and the stub of its span in one batch; the ask goes with it. The summary's one copy
+  is the epoch's document: the stub renders from it through the reader's view. A failed reply is tried again, naming the check the
   try before failed and its own number (a try's inner call is named by the work and the request: a same request
   would find the earlier call), up to `fold.tries`; then `fold.kept_raw`. The next try makes the owed call of
   `board.frame.fold`; a try that finds its span's epoch landed writes no second one.
@@ -65,8 +65,8 @@ Beside the gate:
   "reversible work never asks" the call is made in the first try. Under the default policy: NOT PASSED, H2D-AT-THE-TOP.
 - The work's writer is the pack (class Outside): Memory lets it label content only as the answer of something outside
   (`ToolOutput`). "Generated, under the run's person" is need G101.
-- Not read yet: the pins, the agent's note and the packets (the request carries none of them), the writer's home and
-  self-model (`writer_home` is ported and not called), `fold.writer` beyond `auto`, the margin law's measurements.
+- Not read yet: the pins and the packets (the request carries neither), the writer's home and self-model
+  (`writer_home` is ported and not called), `fold.writer` beyond `auto`, the margin law's measurements.
 
 ## Old lines (old repository at fc850abbb26)
 | piece | old lines | new |
@@ -92,7 +92,9 @@ The spine is 1,706 lines (of them 100 are the board's forms and 100 the hub's ca
   id. No content. The writer's call is `model.generate.unkept`: its answer is kept in no row.
 
 ## Not done, each with its reason
-- The epoch's number and watermark after an erase (a content-free row that keeps them): the next run's.
+- The epoch's number and watermark after an erase (a content-free row that keeps them): the next run's. Care: such a
+  row must not make a reader who is merely not SHOWN the epoch read the span as folded (sentence 5); the core does
+  not yet tell an erased row from an unseen one for a reader outside its place (page 18 of the core).
 - Folding the pending whole-turn marks at a breakpoint (old `applicable`); the reason of a failed fold written on the
   marks and the ask (old `refuse_pending`); `fold.unmark` while a work is in flight (`fold.already_started` is said
   only of a landed stub).
