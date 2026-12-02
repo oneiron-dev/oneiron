@@ -2977,10 +2977,12 @@ dependencies = [
 name = "pack-trusted-contact"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack",
  "core-pack-api",
  "core-store",
  "core-vault",
+ "pack-egress-policy",
  "postcard",
  "proofs-host",
  "proptest",

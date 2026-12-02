@@ -2,7 +2,6 @@
 //! leans on, copied field by field from their published names (a pack's crate cannot name another's).
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -10,24 +9,25 @@ use serde::{Deserialize, Serialize};
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
-    pub const NAME_ARGS: Name = Name::new("trust.form.name_args");
+    /// CHANGED: the reach is a typed id (`trust.form.name_args` held a row key a caller filled).
+    pub const NAME_BY_IDS: Name = Name::new("trust.form.name_by_ids");
     pub const ACCEPT_ARGS: Name = Name::new("trust.form.accept_args");
     pub const RELATION_REF: Name = Name::new("trust.form.relation_ref");
     pub const RELATION_ANSWER: Name = Name::new("trust.form.relation_answer");
     pub const NOTHING: Name = Name::new("trust.form.nothing");
     pub const RELATIONS: Name = Name::new("trust.form.relations");
-    pub const PROPOSE_ARGS: Name = Name::new("trust.form.propose_args");
-    pub const PROPOSED: Name = Name::new("trust.form.proposed");
-    pub const NOTICE_ANSWER: Name = Name::new("trust.form.notice_answer");
-    pub const HEARD_COUNT: Name = Name::new("trust.form.heard_count");
+    /// CHANGED: ids only (`trust.form.propose_args` held a row key whose bytes a caller filled).
+    pub const PROPOSE_BY_ID: Name = Name::new("trust.form.propose_by_id");
 }
 
-/// `trust.name`: the contact (a contact of Memory, or a person of the vault, by id) and the reach the two agreed:
-/// a `channels.thread` row (the platform and the address are that row's). Called at the person's own place.
+/// `trust.name` (`trust.form.name_by_ids`): the contact (a contact of Memory, or a human person who is in the
+/// vault, by id) and the reach the two agreed: the id of a `channels.thread` row, fixed in size, never bytes a
+/// caller fills. A reach is refused `trust.reach_not_checked` until a published read binds that thread to the
+/// contact. Called at the person's own place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NameArgs {
     pub contact: Id,
-    pub thread: RowKey,
+    pub reach: Option<Id>,
 }
 
 /// `trust.accept`: the relation and the exact version the contact was shown, and their own word that they are an
@@ -59,25 +59,11 @@ pub struct Relations {
     pub relations: Vec<(RowKey, Relation)>,
 }
 
-/// `trust.propose`: the REF of the message an agent with the person would show (the row its words are in). No
-/// text and no verdict: a frame of this verb that a hold keeps holds no word of the message.
+/// `trust.propose` (`trust.form.propose_by_id`): the id of the message an agent with the person would show, and
+/// nothing else. It is a READ that refuses `trust.propose_closed`: no hold keeps its frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposeArgs {
-    pub about: RowKey,
-}
-
-/// What `trust.propose` answers: the policy's word and the `egress.help` row it wrote, if any.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Proposed {
-    pub word: Name,
-    pub help: Option<RowKey>,
-}
-
-/// What `trust.notify` and `trust.settle` answer: the notice and its state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoticeAnswer {
-    pub notice: RowKey,
-    pub state: NoticeState,
+pub struct ProposeById {
+    pub message: Id,
 }
 
 /// The stored row of `trust.relation`, at the person's place. Written in the stored form by name.
@@ -85,8 +71,9 @@ pub struct NoticeAnswer {
 pub struct Relation {
     pub person: Id,
     pub contact: Id,
-    /// The `channels.thread` row the two agreed; a new one is a new version and needs a new acceptance.
-    pub thread: RowKey,
+    /// The id of the `channels.thread` row the two agreed; a new one is a new version and needs a new acceptance.
+    /// `None` until a reach can be checked (`trust.reach_not_checked`).
+    pub reach: Option<Id>,
     pub version: u32,
     pub state: RelationState,
     /// Who ended it, once ended.
@@ -109,38 +96,6 @@ pub enum Party {
     Contact,
 }
 
-/// The stored row of `trust.notice`: refs and a state; no text field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Notice {
-    pub relation: RowKey,
-    pub version: u32,
-    /// The `egress.help` row it rests on.
-    pub help: RowKey,
-    pub state: NoticeState,
-    /// The `channels.delivery` row of its send, once `channels.send` answered.
-    pub delivery: Option<RowKey>,
-    pub changed_at: Moment,
-    /// The turn its fixed words were posted as (the key `channels.read` finds the delivery by).
-    pub turn: Option<RowKey>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NoticeState {
-    Staged,
-    Going,
-    Sent,
-    Uncertain,
-    NotDelivered,
-    Withdrawn,
-}
-
-impl NoticeState {
-    /// A notice in this state stands for its naming: another route to help makes no second one.
-    pub fn is_pending(self) -> bool {
-        matches!(self, NoticeState::Staged | NoticeState::Going | NoticeState::Uncertain | NoticeState::NotDelivered)
-    }
-}
-
 // ---- egress-policy (shared/names/egress-policy.md) ----
 
 /// `egress.help`'s stored form, read with `read_in_form`.
@@ -156,149 +111,4 @@ pub struct HelpRow {
 pub enum Tier {
     Concern,
     Imminent,
-}
-
-// ---- channels (shared/names/channels.md) ----
-
-/// `channels.form.send_args`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SendArgs {
-    pub word: String,
-    pub thread: RowKey,
-    pub turn: RowKey,
-    pub about: Option<RowKey>,
-    pub mark: Option<String>,
-    pub take_back: bool,
-}
-
-/// `channels.form.sent`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Sent {
-    pub delivery: RowKey,
-    pub state: DeliveryState,
-    pub service_id: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeliveryState {
-    Waiting,
-    Sending,
-    Delivered,
-    Failed,
-    Unknown,
-    Cancelled,
-    Held,
-    Suppressed,
-}
-
-/// `channels.delivery`'s stored form, read with `read_in_form`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Delivery {
-    pub turn: RowKey,
-    pub thread: RowKey,
-    pub identity: Id,
-    pub platform: Name,
-    pub word: String,
-    pub state: DeliveryState,
-    pub service_id: Option<String>,
-    pub reason: Option<String>,
-    pub sender: Id,
-    pub made_at: Moment,
-    pub changed_at: Moment,
-    pub about: Option<RowKey>,
-}
-
-/// `channels.read`'s input: only the variants this pack asks, at their published indexes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChannelsRead {
-    Threads,
-    Deliveries { turn: RowKey },
-}
-
-/// `channels.read`'s answer: only the variant this pack reads (index 1); any other is unreadable here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChannelsReadAnswer {
-    Threads(Vec<(RowKey, ChannelsThread)>),
-    Deliveries(Vec<(RowKey, Delivery)>),
-}
-
-/// `channels.thread`'s form.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelsThread {
-    pub platform: Name,
-    pub outside: String,
-    pub identity: Id,
-    pub from: String,
-}
-
-// ---- persona (shared/names/persona.md) ----
-
-/// `persona.form.expression_get_args`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExpressionGetArgs {
-    pub subject: Id,
-}
-
-/// `persona.form.expression_set`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExpressionSet {
-    pub live: Vec<ExpressionLive>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExpressionLive {
-    pub value: ExpressionValue,
-    pub said_by: SaidBy,
-    pub claim: RowKey,
-    pub since: Moment,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExpressionValue {
-    Language(String),
-    Register(Register),
-    Formality(Formality),
-    Style(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Register {
-    Casual,
-    Neutral,
-    Formal,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Formality {
-    None,
-    Teineigo,
-    Sonkeigo,
-    Kenjogo,
-    Adaptive,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SaidBy {
-    Stated,
-    Observed,
-    Inferred,
-}
-
-// ---- talk ----
-
-// NAMES[talk]: `talk` has published no names and is not built; this form is spelt from `briefs/talk.md`, section 2
-// (`talk.turn.post`: the thread, the head the writer read, the message answered, the parts). Replace it field by
-// field when `shared/names/talk.md` appears.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnPost {
-    pub thread: RowKey,
-    pub head: Option<RowKey>,
-    pub answers: Option<RowKey>,
-    pub parts: Vec<String>,
-}
-
-// NAMES[talk]: the answer of `talk.turn.post`, as above.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnPosted {
-    pub turn: RowKey,
 }
