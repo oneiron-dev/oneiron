@@ -101,6 +101,35 @@ fn a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_
     assert_eq!(signals.iter().map(|signal| signal.provider.as_str()).collect::<Vec<_>>(), vec!["oneiron.static.pack.v1"]);
 }
 
+/// Sentence 3, "as the caller": an Admin who is not the Owner takes; the taker's rows say that this person saved
+/// the version, at the place of the call, and the version is the one the take answered.
+#[test]
+fn a_take_by_an_admin_lands_in_the_takers_rows_as_that_caller_at_the_place_of_the_call() {
+    use core_pack_api::ActInput;
+    use core_pack_api::decls::grant::{Holder, Reach, roles};
+    use pack_agent_definitions::forms::{DefinitionSeen, GetArgs};
+    let mut vault = Vault::installed();
+    let files = definition_files("Count the otters at dusk and say how many.");
+    let (ref_string, hash) = ("agents/otter-watcher", hash_of(&files));
+    vault.shelve(ref_string, "rev-7", files);
+    let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+    vault.follow(hub, ref_string, &hash, Name::new("agentdef.definition"), pack_agent_definitions::PACK);
+    vault.fetch(hub, ref_string);
+    let admin = vault.let_in("admin", Some(home()));
+    let admin_holder = Holder::person(admin.person);
+    vault.give(admin_holder.clone(), Some(roles::ADMIN), &[], Reach::At(home()));
+
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&PackageArgs { content_hash: hash.clone() }).expect("plain data"), binds: vec![pack_hubs::package_key(&hash)], ..ActInput::default() };
+    let took: TakeDone = decode(&done(vault.call(Some(admin.key.clone()), verbs::TAKE, frame, home()), &verbs::TAKE).0);
+    let taken = took.taken.expect("the taker's answer is at hand");
+
+    let definition = vault.definitions().remove(0).newest.definition;
+    let seen: DefinitionSeen = vault.owner(pack_agent_definitions::verbs::GET, &GetArgs { definition, version: None }, home());
+    assert_eq!(seen.saved_by, admin_holder.id, "the taker's row names the caller of the take, not the hubs pack and not the Owner");
+    assert_ne!(seen.saved_by, Holder::person(vault.owner_person()).id);
+    assert_eq!((seen.place, seen.version_id, seen.on), (home(), taken.version, false));
+}
+
 /// `hubs.scan.on_take` off: a take scans nothing and writes no signal.
 #[test]
 fn with_the_scan_before_a_take_switched_off_a_take_writes_no_signal() {

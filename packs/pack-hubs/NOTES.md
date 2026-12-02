@@ -1,7 +1,7 @@
 # pack-hubs: notes of the first build
 
 `cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.78 s (0.40 to 0.52 in eight of nine runs). `cargo test
--p pack-hubs`: 2.9 to 3.9 s (57 unit tests, 18 doors through the base host). Lines of Rust: 5,009, of which code 3,291 and tests 1,718. Measured on the
+-p pack-hubs`: 2.9 to 3.9 s (57 unit tests, 19 doors through the base host). Lines of Rust: 5,040, of which code 3,291 and tests 1,749. Measured on the
 builders' machine with `tools/crate_seconds.sh pack-hubs`, nine times, while other builds ran (its load went from
 20 to 90). Files opened outside
 the crate: about 90 (the rules, the guide, the brief, three names pages, fifteen pages of the core's news, the
@@ -14,7 +14,7 @@ the old repository).
 | --- | --- | --- | --- |
 | 1 | a hub over HTTP, a ref with a pin; `hubs.fetch` through the broker keeps one package and one origin row; the request's host is the endpoint of the hub's row | NOT PASSED for the pack's own index over HTTP: G19 | Built, and refused by the Gate today: `a_hub_over_http_with_no_filler_is_refused_by_the_gate_for_its_undeclared_host_and_nothing_leaves` (`gate.read_outside_not_a_read`). Its flow is proved against a stand-in of the core's calls (seven unit tests, `tests::index_over_http`): every request names the host of the hub's row. The same sentence PASSES through a filled transport: `a_fetch_of_a_pinned_ref_keeps_one_package_and_one_origin_row_and_asks_the_host_of_the_hubs_row` |
 | 2 | bytes whose hash is not the pin are dropped with `hubs.pin_mismatch` before anything reads them; no package row | PASSED (through a filled transport) | `bytes_whose_hash_is_not_the_pin_are_dropped_with_pin_mismatch_and_no_package_row_is_written` |
-| 3 | `hubs.take` of a clean text skill hands it to the filler of `hubs.taker` as the caller; in use in `skills` after the fit step; its origin names hub and ref; nothing the hub says changes that state | NOT PASSED for a skill: waits for the pack `skills` (it declares no entry for `hubs.taker` yet) | PASSED for an agent definition against the REAL `agent-definitions` pack: `a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_and_ref` (a verified hub's definition lands off, by the taker's rule) |
+| 3 | `hubs.take` of a clean text skill hands it to the filler of `hubs.taker` as the caller; in use in `skills` after the fit step; its origin names hub and ref; nothing the hub says changes that state | NOT PASSED for a skill: waits for the pack `skills` (it declares no entry for `hubs.taker` yet) | PASSED for an agent definition against the REAL `agent-definitions` pack: `a_take_hands_the_package_to_the_filler_of_the_taker_and_its_origin_names_hub_and_ref` (a verified hub's definition lands off, by the taker's rule) and `a_take_by_an_admin_lands_in_the_takers_rows_as_that_caller_at_the_place_of_the_call` ("as the caller": the taker's row names the Admin who took, at the place of the call) |
 | 4 | the same bytes through a second hub: no second package, one more origin row | PASSED | `the_same_bytes_fetched_through_a_second_hub_make_no_second_package_and_one_more_origin_row` |
 | 5 | with `hubs.update.every` set, after a close and a reopen one tick writes one proposed `hubs.update` and a second tick none; an update that needs more changes nothing until its ask is answered | PASSED, in the stricter form: EVERY update counts as needing more (see "Not done", the taker's needs) | `with_the_cadence_set_one_tick_after_a_reopen_writes_one_proposed_update_and_a_second_tick_writes_none` |
 | 6 | a person with no Grant reads no hub, origin or signal; a Member reads them and is refused at `hubs.put` | PASSED | `a_person_with_no_grant_reads_no_hub_origin_or_signal_and_a_member_reads_them_and_is_refused_at_put` (also: the same power in another place shows nothing of this one) |
@@ -45,7 +45,7 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 721 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
 | the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 490 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
-| its sentences in a real vault | REWRITE | 0 | 815 lines of tests under `tests/hubs/` | 18 doors |
+| its sentences in a real vault | REWRITE | 0 | 846 lines of tests under `tests/hubs/` | 19 doors |
 | Sum | | 8,269 | 3,291 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
