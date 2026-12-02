@@ -57,6 +57,9 @@ fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> 
 }
 
 /// The test pack's cancel or absence of the event.
+/// The core's word for a claim of a pack's kind taken by the core's generic verbs (need CLAIM-KIND-DOOR, landed).
+const PACKS_KIND: &str = "gate.row_of_a_packs_kind";
+
 fn cancel(vault: &mut Vault, verb: core_pack_api::base::register::Name, event: Id) {
     let _: EventPutOutput = vault.owner(verb, &EventRef { event }, home());
 }
@@ -427,10 +430,10 @@ fn a_call_by_hand_of_the_jobs_is_refused_alike_for_a_watched_key_and_for_none() 
     assert_eq!((watch.asks, watch.brief), (0, None), "nothing was counted or delivered");
 }
 
-/// HIGH 1 of the second reading (Memory's stamp, not the words of a value): a member who holds `memory.write` at the
-/// event's place states, through Memory's generic `memory.state_claim`, a believed `meetings.opt_in` and a
-/// `meetings.outcome` whose value says it is the Owner's: the event is no meeting, nothing is armed by the first,
-/// and the second is no head and stops no ask. Which pack's verb stated a claim the stamp cannot tell: CLAIM-KIND-DOOR.
+/// HIGH 1 of the second reading, a door since CLAIM-KIND-DOOR landed: a member who holds `memory.write` at the
+/// event's place tries, through Memory's generic `memory.state_claim`, a `meetings.opt_in` and `meetings.outcome`
+/// claims whose values say they are the Owner's or the machine's: the core refuses each `gate.row_of_a_packs_kind`,
+/// the event is no meeting, nothing is armed, no head is made and the ask goes as before.
 #[test]
 fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask() {
     use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
@@ -455,7 +458,7 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     };
     let framed = |input: &StateClaimInput| core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(input).expect("plain data"), ..core_pack_api::ActInput::default() };
     let opt_in = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(lone, kinds::OPT_IN, "on".into(), "forged-opt-in", Vec::new())), home());
-    assert!(matches!(opt_in, CallAnswer::Done { .. }), "the generic door takes the member's claim: {opt_in:?}");
+    assert_eq!(refused(opt_in).word.as_str(), PACKS_KIND, "the core's door refuses the member's opt-in");
     let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: lone }, home());
     assert!(!seen.meeting, "a member's opt-in makes no meeting: {seen:?}");
     let _: pack_meetings::forms::Watched = vault.owner(verbs::WATCH, &EventRef { event: lone }, home());
@@ -463,7 +466,7 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
     let held = pack_meetings::forms::OutcomeValue { outcome: Outcome::Held, basis: pack_meetings::forms::Basis::OwnerAttested, recorded_at: vault.now() / 1_000 };
     let answer = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(event, kinds::OUTCOME, held.encode(), "forged-answer", Vec::new())), home());
-    assert!(matches!(answer, CallAnswer::Done { .. }), "the generic door takes the member's claim: {answer:?}");
+    assert_eq!(refused(answer).word.as_str(), PACKS_KIND, "the core's door refuses the member's answer");
     // The machine's basis forged (HIGH 2 of the third reading): held, and a cancel before the start, each citing the
     // event's believed CONFIRMED status in the Owner's hand.
     let _: EventPutOutput = vault.owner(calendar_stand_in::CONFIRMED, &EventRef { event }, home());
@@ -471,7 +474,7 @@ fn a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_a
     for (outcome, origin) in [(Outcome::Held, "forged-machine-held"), (Outcome::CancelledPreStart, "forged-machine-cancel")] {
         let value = pack_meetings::forms::OutcomeValue { outcome, basis: pack_meetings::forms::Basis::Machine, recorded_at: vault.now() / 1_000 };
         let machine = vault.call(Some(member.key.clone()), STATE_CLAIM, framed(&forged(event, kinds::OUTCOME, value.encode(), origin, vec![confirmed.clone()])), home());
-        assert!(matches!(machine, CallAnswer::Done { .. }), "the generic door takes the member's machine claim: {machine:?}");
+        assert_eq!(refused(machine).word.as_str(), PACKS_KIND, "the core's door refuses the member's machine claim");
     }
     let mut receipts = vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
     receipts.extend(vault.ticks(2));
@@ -758,14 +761,15 @@ fn a_record_by_a_writer_whose_claim_counts_at_no_head_is_refused_before_anything
     assert_eq!(rows_of_kind(&mut vault, &kinds::OUTCOME).len(), 1, "the hearing states the cancel");
 }
 
-/// The hearing is not jammed (fourth mend, step 2; the third mend's reading, HIGH at body/jobs.rs 261): a member with
-/// `memory.write` states, through Memory's generic `memory.state_claim`, a believed claim at the id the hearing will
-/// state for calendar's cancel (the same subject, kind and origin). The cancel is heard: the hearing ends done once
-/// and is not told again, states nothing and keeps no word of the member's row, the head is not the member's claim,
-/// and the watch and the ask go as the cancel makes them.
+/// The hearing's id cannot be taken by the core's verbs (the second reading of meetings-5, HIGH at body/jobs.rs 268;
+/// a door since CLAIM-KIND-DOOR landed): a member with `memory.write` tries, through Memory's generic
+/// `memory.state_claim`, a claim at the id the hearing will state for calendar's cancel (the same subject, kind and
+/// origin): the core refuses it `gate.row_of_a_packs_kind`. The hearing then states the cancel, its claim is the head,
+/// and the Owner's own `memory.archive` of that claim is refused with the same word: no row at the hearing's id can
+/// be made unseen by a person through the core's verbs, and the head stays.
 #[test]
-fn a_row_standing_at_the_hearings_claim_id_leaves_the_hearing_done_once_with_nothing_stated() {
-    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+fn the_core_refuses_a_claim_at_the_hearings_id_and_an_archive_of_the_hearings_claim() {
+    use core_gate::core_body::part_a::memory::{ARCHIVE, STATE_CLAIM, StateClaimInput};
     use core_pack_api::rows::memory::{EntityId, Source, Stake};
     use core_pack_api::rows::scope::{Window, level};
     let mut vault = vault();
@@ -788,20 +792,20 @@ fn a_row_standing_at_the_hearings_claim_id_leaves_the_hearing_done_once_with_not
         origin: [b"evidence/".as_slice(), event.to_stored().as_slice(), status.key.as_slice()].concat(),
     };
     let framed = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&squat).expect("plain data"), ..core_pack_api::ActInput::default() };
-    assert!(matches!(vault.call(Some(member.key.clone()), STATE_CLAIM, framed, home()), CallAnswer::Done { .. }), "the generic door takes the member's claim");
+    assert_eq!(refused(vault.call(Some(member.key.clone()), STATE_CLAIM, framed, home())).word.as_str(), PACKS_KIND, "the core's door refuses the member's claim");
     let (receipts, refusals) = vault.ticks_and_refusals(4);
     assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "the hearing is not refused: {refusals:?}");
-    let heard = |receipts: &[Receipt]| receipts.iter().filter(|r| r.verb == jobs::HEARD).map(|r| r.end == ReceiptEnd::Applied).collect::<Vec<_>>();
-    assert!(!heard(&receipts).is_empty() && heard(&receipts).iter().all(|done| *done), "every hearing ends done, none refused");
-    let outcomes: Vec<ClaimBody> = rows_of_kind(&mut vault, &kinds::OUTCOME).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).collect();
-    assert_eq!(outcomes.len(), 1, "the hearing stated nothing: {outcomes:?}");
-    assert_eq!(outcomes[0].value, value.encode(), "the member's row is as he wrote it");
-    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
-    assert_eq!((read.head, read.head_claim), (Outcome::Unknown, None), "the head is not the member's claim");
-    let mut later = vault.tick_after(4 * HOUR * 1_000).receipts;
-    later.extend(vault.ticks(2));
-    assert_eq!(fired(&later, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "no question for a cancelled meeting, as with the hearing's own claim");
-    assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
-    assert!(heard(&later).is_empty(), "the stretch is not told again");
+    assert!(receipts.iter().any(|r| r.verb == jobs::HEARD && r.end == ReceiptEnd::Applied), "the hearing ends done");
+    let outcomes = rows_of_kind(&mut vault, &kinds::OUTCOME);
+    assert_eq!(outcomes.len(), 1, "the hearing states the cancel: {outcomes:?}");
+    let (claim, row) = outcomes.into_iter().next().expect("one");
+    assert_eq!(row.read::<ClaimBody>().and_then(|c| pack_meetings::forms::OutcomeValue::decode(&c.value)).map(|v| v.outcome), Some(Outcome::CancelledPreStart), "the hearing's own value, not the member's");
+    let archive = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&claim).expect("plain data"), ..core_pack_api::ActInput::default() };
+    // MEET-N1 for a calendar account nobody admitted: the hearing's claim lands proposed and is not yet the head.
+    let before: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(refused(vault.call(None, ARCHIVE, archive, home())).word.as_str(), PACKS_KIND, "the core's door refuses the Owner's archive");
+    let after: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(after, before, "the head stays");
+    assert_eq!(rows_of_kind(&mut vault, &kinds::OUTCOME), vec![(claim, row)], "the hearing's claim stands as it was stated, not archived");
 }
 

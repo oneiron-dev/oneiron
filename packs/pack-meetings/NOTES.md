@@ -80,8 +80,9 @@ What Memory's stamp tells of a claim's writer, and what it does not (the third r
 Doors proved by the second mend run (the second reading's HIGH lines, each test red before its mend):
 - a claim counts by Memory's stamp, never by the words of its value: a member with `memory.write` states a believed
   `meetings.opt_in` and an "owner's" `meetings.outcome` through Memory's generic door; neither makes a meeting, arms,
-  heads or stops the ask (`a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask`). Which
-  PACK's verb stated a claim the stamp cannot tell: NOT PASSED with CLAIM-KIND-DOOR (the lead filed it);
+  heads or stops the ask (`a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask`). Since
+  CLAIM-KIND-DOOR landed (landing 58) that test is a door of the core: each of the member's claims is refused
+  `gate.row_of_a_packs_kind`;
 - the Owner's answer is refused a second before the end plus the grace, taken at it, corrected a day later
   (`the_owners_answer_is_refused_before_the_end_plus_the_grace_and_taken_from_it`);
 - a question armed before the grace was raised is not used up at the old moment and asks at the new one
@@ -164,14 +165,19 @@ each of its lines as its sources: the erase of either takes it, and a line whose
 The watch row holds ids, times and counts: no word. Nothing of this pack stays.
 
 ## Not done, each with its reason
-- The fourth mend run (the third mend's reading, HIGH at body/jobs.rs 261): when a row already stands at the id the
-  hearing would state for a heard cancel (a member's claim through Memory's generic `memory.state_claim` with the same
-  origin, or the pack's own proposed claim, MEET-N1), the hearing states nothing, keeps no word of that row, leaves the
-  head as it is and acknowledges the change (test
-  `a_row_standing_at_the_hearings_claim_id_leaves_the_hearing_done_once_with_nothing_stated`). The cancel the pack
-  earned is then LOST for that event until the core tells which verb stated a claim (CLAIM-KIND-DOOR). The same status
-  heard twice has no test: an archive and a restore of the status claim is not told to the hearing in this build, and
-  no other route was found in the run; the code path is the same match.
+- The hearing's claim id (the second reading of meetings-5, HIGH at body/jobs.rs 268). Since CLAIM-KIND-DOOR landed,
+  NO PERSON can make a row stand at that id through the core's verbs: `memory.state_claim` of a `meetings.` kind and
+  `memory.archive` of a `meetings.outcome` claim are refused `gate.row_of_a_packs_kind`, the Owner included (test
+  `the_core_refuses_a_claim_at_the_hearings_id_and_an_archive_of_the_hearings_claim`). What a person can still reach:
+  `memory.restore` and an entity's delete pass the core's claim door (page 22, OPEN), but a restore needs an archived
+  claim no person can now make, and a deleted or erased claim is passed over by the hearing (`memory.row_deleted`,
+  `memory.row_erased`, `memory.not_shown`). What stays OPEN is only a row of the PACK'S OWN at the id that the hearing's
+  view does not give (a claim the pack's own verb or job stated and then archived, or one at a band the hearing's
+  readers are not admitted to): Memory's `state_claim` expects the id Absent in the act's view and the commit refuses
+  it as stale, outside the body, so the stretch is told again. That is the need TAKEN-ID-NOT-GIVEN (filed by the lead):
+  nothing is built round it.
+- The same status heard twice has no test: an archive and a restore of the status claim is not told to the hearing in
+  this build, and no other route was found; the code path is the same match.
 - The follow-up (draft, discard, approve; the kind `meetings.follow_up`; `meetings.drafted`): NOT STARTED
   (NAMES[source-import], MW-1).
 - `meetings.brief.withdraw`: takes back a notice (G84), which does not exist; not declared.
