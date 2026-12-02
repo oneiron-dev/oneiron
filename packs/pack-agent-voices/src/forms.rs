@@ -162,6 +162,8 @@ pub enum TargetLooked {
     Stands { state: TargetState, crossed: Vec<IntakeRow> },
     /// The provider documents it holds no voice made by the pointer's act: the make failed and the pointer is gone.
     Failed,
+    /// No pointer stands: its last drop, with the end told of its delete so far.
+    Dropped { dropped: TargetDropped },
 }
 
 /// `agentvoice.target.drop`: the pointer to drop.
@@ -171,13 +173,16 @@ pub struct TargetDrop {
     pub provider: Name,
 }
 
-/// What `agentvoice.target.drop` answers: whether the provider's copy was asked to go (a make the provider documents
-/// it holds none of leaves nothing to delete), and what the filler answered (`deleted`; none: its answer is not at
-/// hand).
+/// What `agentvoice.target.drop` answers, and a look at the pointer's last drop: whether the provider's copy was asked
+/// to go (a make the provider documents it holds none of leaves nothing to delete), and its end in three states:
+/// `Some(true)` deleted, `Some(false)` not deleted (told, `word` says why), `None` not known yet (the delete leaves
+/// after the commit and no end is told) or nothing was asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetDropped {
     pub asked_provider: bool,
     pub deleted: Option<bool>,
+    /// The provider's or the core's word when told not deleted; empty otherwise.
+    pub word: String,
 }
 
 /// `agentvoice.voice_for`: the voice a call to speak at `provider` gets. `clip_each_call`: the offer takes the clips
@@ -249,12 +254,34 @@ pub struct CloneDelete {
     pub provider: Name,
     pub route: ProviderRoute,
     pub provider_voice_id: String,
+    /// The drop's act id: the filler tells the delete's end under it (`agentvoice.cloner.told`).
+    pub act: Id,
 }
 
-/// What `agentvoice.cloner.delete` answers.
+/// What `agentvoice.cloner.delete` answers: `true`, the provider deleted it and the filler knows it inside the act;
+/// `false`, not known inside the act (its request leaves after the commit): the end comes by `agentvoice.cloner.told`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneDeleted {
     pub deleted: bool,
+}
+
+/// Which request of the filler a told end is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToldOf {
+    Made,
+    Deleted,
+}
+
+/// `agentvoice.cloner.told`: the end of a filler's make or delete that left after its act's commit, told from the
+/// filler's own outcome entry. `act`: the make's act (`CloneMake::act`) or the drop's (`CloneDelete::act`).
+/// `word`: when not done, the provider's or the core's word (a name, bounded); empty when done. No answer bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneTold {
+    pub act: Id,
+    pub what: ToldOf,
+    pub done: bool,
+    pub provider_voice_id: Option<String>,
+    pub word: String,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -293,4 +320,15 @@ pub struct TargetRow {
     /// Whether the make sent the voice's generated packs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_generated: bool,
+}
+
+/// A row of `agentvoice.target_drop`: a pointer's last drop that sent a delete, kept under the pointer's key so a
+/// later look shows the end told of it. It holds no voice label and no person: the filler, the act, the end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropRow {
+    pub filler: Name,
+    pub act: Id,
+    pub deleted: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub word: String,
 }

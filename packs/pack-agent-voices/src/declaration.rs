@@ -33,6 +33,9 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::DESIGNED_REF, kinds::DESIGNED_REF, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(kinds::TARGET, kinds::TARGET, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::DESIGNED_TARGET, kinds::DESIGNED_TARGET, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        // A last drop holds no voice label and no person (the filler, the drop's act, the end told of it): a plain
+        // table, so the filler's own act that tells its end is shown it.
+        KindDecl::new(kinds::TARGET_DROP, kinds::TARGET_DROP, Shape::Table),
     ];
     d.effects = vec![
         EffectDecl { name: effects::REF_ROWS, guarded: false },
@@ -43,8 +46,13 @@ pub fn declaration() -> Declaration {
         PortDecl::new(port::CLONER, port::FORM_MAKE_REQUEST, port::FORM_MADE)
             .with(PortOperation::new(port::MAKE, Reach::Inside, port::FORM_MAKE_REQUEST, port::FORM_MADE))
             .with(PortOperation::new(port::LOOK, Reach::Inside, port::FORM_LOOK_REQUEST, port::FORM_SEEN))
-            .with(PortOperation::new(port::DELETE, Reach::Inside, port::FORM_DELETE_REQUEST, port::FORM_DELETED)),
+            .with(PortOperation::new(port::DELETE, Reach::Inside, port::FORM_DELETE_REQUEST, port::FORM_DELETED))
+            .with(PortOperation::new(port::TOLD, Reach::Inside, port::FORM_TOLD_REQUEST, port::FORM_NOTHING)),
     ];
+    // The told end is this pack's own operation: a filler calls it, this pack's entry fills it under this pack's own
+    // Grant (the power of the entry that fills, as a filling pack asks it).
+    d.ports_filled = vec![port::CLONER];
+    d.grant_asked.powers = [verbs::TARGET_TOLD].into_iter().collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -66,9 +74,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let look = VerbDecl::write(verbs::TARGET_LOOK, form::TARGET_LOOK, form::TARGET_LOOKED, classes::REVERSIBLE_WORK, Undo::Unstated, &[effects::TARGET_ROWS]).calling(port::CLONER, port::LOOK);
     let mut remove = VerbDecl::write(verbs::REF_REMOVE, form::REF_REMOVE, form::REF_REMOVED, classes::DELETE_ITEMS, Undo::OneWay, &refs);
     remove.losses = vec![Loss::DataWithNoCopy];
-    let drop = VerbDecl::write(verbs::TARGET_DROP, form::TARGET_DROP, form::TARGET_DROPPED, classes::DELETE_ITEMS, Undo::OneWay, &at_provider)
+    // The Owner's own drop clears a pointer no provider can tell of: it asks as a delete of data with no copy asks.
+    let mut drop = VerbDecl::write(verbs::TARGET_DROP, form::TARGET_DROP, form::TARGET_DROPPED, classes::DELETE_ITEMS, Undo::OneWay, &at_provider)
         .calling(port::CLONER, port::LOOK)
         .calling(port::CLONER, port::DELETE);
+    drop.losses = vec![Loss::DataWithNoCopy];
+    // The told end writes only the end on the row as read and asks nobody: a filler's outcome entry calls it.
+    let told = VerbDecl::write(verbs::TARGET_TOLD, port::FORM_TOLD_REQUEST, port::FORM_NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[effects::TARGET_ROWS]).filling(port::CLONER, port::TOLD);
     vec![
         VerbDecl::write(verbs::REF_ADD, form::REF_ADD, form::REF_ADDED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::REF_REMOVE }, &refs),
         remove,
@@ -76,6 +88,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         look,
         drop,
         VerbDecl::read(verbs::VOICE_FOR, form::VOICE_FOR, form::VOICE_GIVEN),
+        told,
     ]
 }
 

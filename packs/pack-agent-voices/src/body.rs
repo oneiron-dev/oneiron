@@ -7,6 +7,7 @@ use crate::{PACK, declaration, intake, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
 use serde::Serialize;
@@ -111,6 +112,22 @@ fn no_such_target() -> Refusal {
     Refusal::new(words::NO_SUCH_TARGET, "no pointer for this voice at this provider here")
 }
 
+/// The longest word a told end may carry: a provider's word is a name, not content.
+const TOLD_WORD_BYTES: usize = 128;
+
+/// A told word is a name: at most [`TOLD_WORD_BYTES`] of letters, digits and `. _ - :`.
+fn is_a_word(word: &str) -> bool {
+    word.len() <= TOLD_WORD_BYTES && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
+}
+
+/// The first row of these tables, shown at the call's place, that reads as `T` and passes `waits`.
+fn first_waiting<T: Serialize + DeserializeOwned>(view: &dyn View, cx: &ActContext, tables: &[Name], waits: impl Fn(&T) -> bool) -> Option<(RowKey, Row, T)> {
+    tables.iter().flat_map(|table| view.scan(table, b"").into_iter().map(move |(key, row)| (RowKey::new(table.clone(), key), row))).find_map(|(key, row)| {
+        let value: T = row.read_in_form().ok().filter(|value| row.place.is_inside(&cx.place) && waits(value))?;
+        Some((key, row, value))
+    })
+}
+
 impl AgentVoicesBody {
     /// The batch that puts a pointer: in the table of a voice made from captured packs when it names a person. It
     /// expects the row as this act read it (`over`: none, or that row), so two acts that make the same pointer at
@@ -118,8 +135,10 @@ impl AgentVoicesBody {
     fn put_target(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, target: &TargetRow, over: Option<&Row>) -> Result<Batch, Refusal> {
         let sources: Vec<RowKey> = target.persons.iter().map(|person| RowKey::by_id(TABLE_ENTITY, *person)).collect();
         let table = if sources.is_empty() { kinds::DESIGNED_TARGET } else { kinds::TARGET };
-        let key = target_key(&table, &cx.place, &target.voice, &target.provider);
-        let draft = Draft::in_form(key.clone(), table.clone(), cx.place, target).map_err(|_| unreadable("the pointer row"))?;
+        // A pointer stays at its own place, whatever place the act that settles it was judged at.
+        let place: Place = over.map_or(cx.place, |row| row.place);
+        let key = target_key(&table, &place, &target.voice, &target.provider);
+        let draft = Draft::in_form(key.clone(), table.clone(), place, target).map_err(|_| unreadable("the pointer row"))?;
         let expected = over.map_or(Expected::Absent, |row| Expected::Version(row.version()));
         Ok(core.memory().put_table_row(view, self.kind(&table), &writer(cx, core), draft, &sources)?.expect(key, expected))
     }
@@ -226,7 +245,12 @@ impl AgentVoicesBody {
     /// settle the row by it. A make the provider documents it holds none of failed: the pointer goes in this batch.
     fn target_look(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let look: TargetLook = decode(args, "the pointer to look at")?;
-        let (key, row) = target_of(view, cx, &look.voice, &look.provider).ok_or_else(no_such_target)?;
+        // No pointer stands: its last drop answers, with the end told of its delete so far.
+        let Some((key, row)) = target_of(view, cx, &look.voice, &look.provider) else {
+            let last = shown(view, cx, &target_key(&kinds::TARGET_DROP, &cx.place, &look.voice, &look.provider)).ok_or_else(no_such_target)?;
+            let last: DropRow = read_row(&last, "the pointer's last drop")?;
+            return answer(&TargetLooked::Dropped { dropped: TargetDropped { asked_provider: true, deleted: last.deleted, word: last.word } }, Batch::new());
+        };
         let target: TargetRow = read_row(&row, "the stored pointer")?;
         if target.state == TargetState::Verified {
             return answer(&TargetLooked::Stands { state: target.state, crossed: Vec::new() }, Batch::new());
@@ -251,24 +275,69 @@ impl AgentVoicesBody {
         // A pointer still making names no id yet: the provider is asked by the make's act id first, so a copy it made
         // is deleted too. Only a make it documents it holds none of is dropped without a delete; an answer that does
         // not tell keeps the pointer, the one handle to a copy the provider may hold.
+        let nothing_sent = TargetDropped { asked_provider: false, deleted: None, word: String::new() };
         let provider_voice_id = match &target.provider_voice_id {
             Some(id) => id.clone(),
             None => match self.seen_at_provider(core, &target)? {
                 CloneSeen::Made { provider_voice_id, .. } => provider_voice_id,
-                CloneSeen::NotThere => return answer(&TargetDropped { asked_provider: false, deleted: None }, Batch::new().delete(key)),
+                CloneSeen::NotThere => return answer(&nothing_sent, Batch::new().delete(key)),
+                // A make never told and never seen: the Owner's own word clears it, nothing sent (the verb asks as a
+                // delete of data with no copy asks under the mode). Anyone else is refused and the pointer stays.
+                CloneSeen::CannotTell if cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body() => return answer(&nothing_sent, Batch::new().delete(key)),
                 CloneSeen::CannotTell => {
-                    return Err(Refusal::new(words::CANNOT_TELL, format!("the provider does not tell whether it holds this pointer's voice: the pointer stays; {} it later", verbs::TARGET_LOOK)));
+                    return Err(Refusal::new(words::CANNOT_TELL, format!("the provider does not tell whether it holds this pointer's voice: the pointer stays; {} it later, or an Owner's own drop clears it", verbs::TARGET_LOOK)));
                 }
             },
         };
-        let to = PortCall::new(port::CLONER, port::DELETE).filled_by(target.filler);
-        let deleted = match core.call_port(&to, &encode(&CloneDelete { provider: target.provider, route: target.route, provider_voice_id }), None) {
-            PortAnswer::Answered(bytes) => Some(decode::<CloneDeleted>(&bytes, "the filler's answer")?.deleted),
+        let to = PortCall::new(port::CLONER, port::DELETE).filled_by(target.filler.clone());
+        let deleted = match core.call_port(&to, &encode(&CloneDelete { provider: target.provider, route: target.route, provider_voice_id, act: cx.act }), None) {
+            // `false` is "not known inside the act": the filler tells the end by `agentvoice.cloner.told`.
+            PortAnswer::Answered(bytes) => decode::<CloneDeleted>(&bytes, "the filler's answer")?.deleted.then_some(true),
             PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
             PortAnswer::DoneNotAtHand(_) => None,
             other => return Err(other.answered().err().unwrap_or_else(|| unreadable("the filler's answer"))),
         };
-        answer(&TargetDropped { asked_provider: true, deleted }, Batch::new().delete(key))
+        // The pointer goes; its last drop stays under its key, waiting for the end the filler tells.
+        let last_key = target_key(&kinds::TARGET_DROP, &cx.place, &drop.voice, &drop.provider);
+        let over = shown(view, cx, &last_key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let last = DropRow { filler: target.filler, act: cx.act, deleted, word: String::new() };
+        let draft = Draft::in_form(last_key.clone(), kinds::TARGET_DROP, cx.place, &last).map_err(|_| unreadable("the last drop"))?;
+        let batch = Batch::new().put(draft).expect(last_key, over).delete(key);
+        answer(&TargetDropped { asked_provider: true, deleted, word: String::new() }, batch)
+    }
+
+    /// `agentvoice.cloner.told`, filled here: the end of a make or a delete that left after its act's commit, told by
+    /// the pointer's filler from an act of its own. It is heard only for a row that waits for exactly that word; any
+    /// other told changes nothing. It writes the end on the row as read, and nothing else.
+    fn target_told(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let told: CloneTold = decode(args, "the told end")?;
+        if !is_a_word(&told.word) || (told.done && !told.word.is_empty()) {
+            return Err(unreadable("the told word (a name of at most 128 bytes, empty when done)"));
+        }
+        match told.what {
+            ToldOf::Made => {
+                let waits = |target: &TargetRow| target.made_by_act == told.act && target.provider_voice_id.is_none() && target.state == TargetState::Making && cx.is_own_act_of(&target.filler);
+                let Some((key, row, target)) = first_waiting(view, cx, &kinds::TARGET_TABLES, waits) else { return answer(&(), Batch::new()) };
+                if !told.done {
+                    // The make failed after its commit: the pointer goes, and the voice can be made again.
+                    return answer(&(), Batch::new().delete(key.clone()).expect(key, Expected::Version(row.version())));
+                }
+                // Settled by the rule a look's answer is settled by: the id present, with no NUL, under the ceiling.
+                let made = CloneMade { provider_voice_id: told.provider_voice_id, state: TargetState::Making };
+                if made.provider_voice_id.is_none() {
+                    return Err(unreadable("a make told done names the provider's id"));
+                }
+                let state = bank::settled(&made)?;
+                answer(&(), self.put_target(cx, view, core, &TargetRow { provider_voice_id: made.provider_voice_id, state, ..target }, Some(&row))?)
+            }
+            ToldOf::Deleted => {
+                let waits = |last: &DropRow| last.act == told.act && last.deleted.is_none() && cx.is_own_act_of(&last.filler);
+                let Some((key, row, last)) = first_waiting(view, cx, &[kinds::TARGET_DROP], waits) else { return answer(&(), Batch::new()) };
+                let last = DropRow { deleted: Some(told.done), word: told.word, ..last };
+                let draft = Draft::in_form(key.clone(), kinds::TARGET_DROP, row.place, &last).map_err(|_| unreadable("the last drop"))?;
+                answer(&(), Batch::new().put(draft).expect(key, Expected::Version(row.version())))
+            }
+        }
     }
 
     fn voice_for(&self, cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Answer, Refusal> {
@@ -324,6 +393,7 @@ impl CompiledBody for AgentVoicesBody {
             n if n == &verbs::TARGET_MAKE => self.target_make(cx, view, &args, core),
             n if n == &verbs::TARGET_LOOK => self.target_look(cx, view, &args, core),
             n if n == &verbs::TARGET_DROP => self.target_drop(cx, view, &args, core),
+            n if n == &verbs::TARGET_TOLD => self.target_told(cx, view, &args, core),
             _ => self.voice_for(cx, view, &args),
         }
     }
