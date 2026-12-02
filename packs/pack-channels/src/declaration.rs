@@ -78,6 +78,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         .calling(port::PLATFORM, port::DESCRIBE)
         .calling(port::PLATFORM, port::ENCODE);
     send.place = PlaceFrom::Input;
+    // The frame names who the send reaches; the body refuses a frame that is not exactly the thread's contacts.
+    send.reads_recipients = true;
     send.losses = vec![Loss::SecretLeaving];
     // A settlement records what the platform answered: no verb takes it back.
     let settle = work(verbs::SETTLE, form::NOTHING, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::LOOKUP);

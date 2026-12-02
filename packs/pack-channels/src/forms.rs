@@ -243,7 +243,9 @@ pub enum LookedUp {
 // The verbs
 // ---------------------------------------------------------------------------------------------------------------
 
-/// The input of `channels.send`. The place of the act is the frame's (`ActInput::place`): the thread's place.
+/// The input of `channels.send`. The place of the act is the frame's (`ActInput::place`): the thread's place, or
+/// one that holds it. The frame names the recipients (`ActInput::recipients`): exactly the thread's contacts, each
+/// with the role `To`; any other list is refused with `channels.recipients_differ`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendArgs {
     /// One word of the vocabulary.
@@ -395,6 +397,8 @@ pub struct BindArgs {
     pub identity: Id,
     /// That identity's own address at the platform.
     pub from: String,
+    /// The addresses at the platform of the people in the conversation: who a send into this thread reaches.
+    pub contacts: Vec<String>,
 }
 
 /// The body of a `channels.thread` record, and the output of `channels.thread.bind` beside its key.
@@ -404,6 +408,10 @@ pub struct Thread {
     pub outside: String,
     pub identity: Id,
     pub from: String,
+    /// The addresses at the platform of the people in the conversation, sorted, each once. A send into the thread
+    /// names exactly these in its frame (`ActInput::recipients`, role `To`): the true audience, as this row holds
+    /// it, is what the Gate judges the send for.
+    pub contacts: Vec<String>,
 }
 
 /// The output of `channels.thread.bind`.

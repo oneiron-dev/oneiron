@@ -89,12 +89,12 @@ mod properties {
         /// A thread reads back from its record's fields as it was bound, whatever its conversation's id and its
         /// address hold; a record with a field missing is no thread.
         #[test]
-        fn a_thread_reads_back_from_its_records_fields_as_it_was_bound(outside in "\\PC{1,40}", from in "\\PC{1,40}", seed in any::<[u8; 8]>(), dropped in 0usize..4) {
-            let thread = Thread { platform: Name::new("platform-a"), outside, identity: Id::of(Purpose::new("channels.test"), &[&seed]), from };
+        fn a_thread_reads_back_from_its_records_fields_as_it_was_bound(outside in "\\PC{1,40}", from in "\\PC{1,40}", contacts in proptest::collection::vec("[a-z0-9@.]{1,20}", 0..4), seed in any::<[u8; 8]>(), dropped in 0usize..5) {
+            let thread = Thread { platform: Name::new("platform-a"), outside, identity: Id::of(Purpose::new("channels.test"), &[&seed]), from, contacts };
             let fields = fields_of(&thread);
             prop_assert_eq!(thread_of(&fields), Some(thread));
             let mut short = fields.clone();
-            let gone = short.keys().nth(dropped).cloned().expect("four fields");
+            let gone = short.keys().nth(dropped).cloned().expect("five fields");
             short.remove(&gone);
             prop_assert_eq!(thread_of(&short), None);
         }

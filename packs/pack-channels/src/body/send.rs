@@ -16,7 +16,8 @@ use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, PortAnswer, armed_about};
+use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, PortAnswer, Recipient, RecipientRole, armed_about};
+use std::collections::BTreeSet;
 
 /// The Gate's word for a fill whose bound row is gone or changed.
 const ENVELOPE_CHANGED: &str = "gate.envelope_changed";
@@ -60,6 +61,20 @@ fn turn_at(place: &Place, view: &dyn View, key: &RowKey) -> Result<(String, Id),
     let none = || Refusal::new(words::NO_SUCH_TURN, "no turn stands in the thread's place under that key for this reader");
     let row = view.get(key).filter(|row| key.table == TABLE_RECORD && row.place.is_inside(place)).ok_or_else(none)?;
     Ok((row.read::<RecordBody>().ok_or_else(none)?.text, row.version()))
+}
+
+/// The Gate judged this act for the recipients its frame names. A send into a thread reaches the thread's contacts
+/// and nobody else, so a frame is taken only when it names exactly them, each once, with the role `To`: a frame
+/// that leaves a contact out, adds an address or names none would have the act judged for another audience than
+/// the one the words reach. The refusal counts and names no address.
+fn audience_is_the_threads(thread: &Thread, recipients: &[Recipient]) -> Result<(), Refusal> {
+    let named: BTreeSet<&str> = recipients.iter().filter(|recipient| recipient.role == RecipientRole::To).map(|recipient| recipient.address.as_str()).collect();
+    let contacts: BTreeSet<&str> = thread.contacts.iter().map(String::as_str).collect();
+    if named == contacts && named.len() == recipients.len() {
+        return Ok(());
+    }
+    let (added, left_out) = (recipients.len() - named.intersection(&contacts).count(), contacts.difference(&named).count());
+    Err(Refusal::new(words::RECIPIENTS_DIFFER, format!("the frame's recipients are not the thread's contacts: {added} named that the thread does not hold (or twice, or under another role than To), {left_out} of the thread's left out; name exactly the thread's contacts, as channels.read gives them")))
 }
 
 /// The service's id of the message the turn at `about` became in this thread: the id of the newest delivery of
@@ -153,13 +168,14 @@ fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, del
 }
 
 /// `channels.send`.
-pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs) -> Result<Answer, Refusal> {
+pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SendArgs, recipients: &[Recipient]) -> Result<Answer, Refusal> {
     if args.word.is_empty() || args.word.len() > MAX_WORD_BYTES || args.mark.as_ref().is_some_and(|mark| mark.len() > MAX_MARK_BYTES) {
         return Err(unreadable("the word or the mark of the send"));
     }
     // An act stays where it was judged. The thread's own place is resolved first, and the turn (and below,
     // the message a word is about) is cut to it.
     let (thread, place) = thread_at(cx, view, &args.thread)?;
+    audience_is_the_threads(&thread, recipients)?;
     turn_at(&place, view, &args.turn)?;
     // A word the platform does not carry is refused with the words it offers, before anything is written.
     let described = describe(core, &thread.platform)?;

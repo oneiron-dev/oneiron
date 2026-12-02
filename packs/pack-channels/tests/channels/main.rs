@@ -72,13 +72,22 @@ pub fn identity() -> Id {
 
 /// A thread bound by the Owner at `place` to the conversation `outside` of `pack`.
 pub fn a_thread(vault: &mut Vault, pack: &str, outside: &str, place: Place) -> RowKey {
-    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { platform: name(pack), outside: outside.to_string(), identity: identity(), from: "agent@platform.example".to_string() }, place);
+    let bound: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { platform: name(pack), outside: outside.to_string(), identity: identity(), from: "agent@platform.example".to_string(), contacts: vec![CONTACT.to_string()] }, place);
     bound.thread
 }
 
-/// The frame of a verb that reads its place from the input.
+/// The one contact of every test thread: an address at an example domain.
+pub const CONTACT: &str = "contact@platform.example";
+
+/// The frame of a send at `place` that names the test thread's one contact: the true audience.
 pub fn frame_at<T: Serialize>(args: &T, place: Place) -> ActInput {
-    ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+    frame_naming(args, place, &[CONTACT])
+}
+
+/// The frame of a send at `place` that names these addresses as its recipients.
+pub fn frame_naming<T: Serialize>(args: &T, place: Place, to: &[&str]) -> ActInput {
+    let recipients = to.iter().map(|address| core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: address.to_string() }).collect();
+    ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), recipients, ..ActInput::default() }
 }
 
 pub fn send_args(word: &str, thread: &RowKey, turn: &RowKey) -> SendArgs {

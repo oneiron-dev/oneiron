@@ -151,12 +151,14 @@ pub mod words {
     pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
     /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment. Declared with the reaction.
     pub const REACTION_OUT_OF_SKEW: Name = Name::new("channels.reaction_out_of_skew");
+    /// The recipients the send's frame names are not exactly the thread's contacts.
+    pub const RECIPIENTS_DIFFER: Name = Name::new("channels.recipients_differ");
     /// An input, a row or a filler's answer does not read as its form.
     pub const UNREADABLE: Name = Name::new("channels.unreadable");
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

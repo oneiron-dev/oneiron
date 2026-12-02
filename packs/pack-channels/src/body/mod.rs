@@ -17,7 +17,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordBody, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Recipient, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -39,6 +39,13 @@ impl ChannelsBody {
     fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         decode(&read_input(decl, &cx.place, input)?.args, "the arguments")
+    }
+
+    /// The verb's own form with the recipients its frame names.
+    fn args_and_recipients<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<(T, Vec<Recipient>), Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let read = read_input(decl, &cx.place, input)?;
+        Ok((decode(&read.args, "the arguments")?, read.recipients))
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
@@ -134,7 +141,8 @@ impl CompiledBody for ChannelsBody {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &verbs::SEND {
-            send::send(self, cx, view, core, self.args(name, cx, input)?)
+            let (args, recipients) = self.args_and_recipients(name, cx, input)?;
+            send::send(self, cx, view, core, args, &recipients)
         } else if name == &verbs::SETTLE {
             send::settle(self, cx, view, core, input)
         } else if name == &verbs::THREAD_BIND {

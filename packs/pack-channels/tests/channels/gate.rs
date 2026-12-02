@@ -143,7 +143,7 @@ fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_yes() {
     let put: pack_notes::forms::PutOutput = vault.done_by(Some(bea.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, home());
     let turn = record_key(RecordId(put.note));
     // A member's binding names no undo, so it is asked too: the Owner says yes, and the thread stands.
-    let bind = vault.call_as(&bea.key, verbs::THREAD_BIND, &BindArgs { platform: name("test-platform"), outside: "chat-42".to_string(), identity: identity(), from: "agent@platform.example".to_string() }, home());
+    let bind = vault.call_as(&bea.key, verbs::THREAD_BIND, &BindArgs { platform: name("test-platform"), outside: "chat-42".to_string(), identity: identity(), from: "agent@platform.example".to_string(), contacts: vec![CONTACT.to_string()] }, home());
     vault.done_or_confirmed(bind, &verbs::THREAD_BIND);
     let pack_channels::forms::ReadAnswer::Threads(threads) = vault.done_by(Some(bea.key), verbs::READ, &pack_channels::forms::ReadArgs::Threads, home()) else { panic!("threads") };
     let bound = Bound { thread: threads[0].0.clone() };
@@ -218,4 +218,24 @@ fn no_send_waits_in_a_row_of_the_pack_and_a_release_or_a_cancel_by_hand_finds_no
         assert_eq!(refusal.word.as_str(), "gate.no_such_verb", "{gone} by hand is refused: {refusal}");
     }
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "one request, and no second one by a release called by hand");
+}
+
+/// The lead's ruling 3 on the second reading (HIGH 4): `channels.send` reads its recipients from the frame, and the
+/// body takes only a frame that names exactly the thread's contacts as its row holds them. A frame that names
+/// nobody, another address, one more or the same one twice is refused with `channels.recipients_differ` before the
+/// platform is asked anything; the frame with the true audience leaves once.
+#[test]
+fn a_send_whose_frame_names_other_recipients_than_the_threads_contacts_is_refused_before_the_platform_is_called() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let args = send_args("send", &thread, &turn);
+    for wrong in [&[][..], &["someone-else@platform.example"][..], &[CONTACT, "someone-else@platform.example"][..], &[CONTACT, CONTACT][..]] {
+        let refusal = refused(vault.owner_frame(verbs::SEND, frame_naming(&args, home(), wrong), home()));
+        assert_eq!(refusal.word, words::RECIPIENTS_DIFFER, "{wrong:?}: {refusal}");
+        assert!(!refusal.why.contains("someone-else"), "the refusal names no address: {refusal}");
+    }
+    assert!(taken(&mut vault, "test-platform").is_empty() && deliveries(&mut vault).is_empty(), "nothing was sent or written");
+    vault.reopen();
+    assert_eq!(send_under(&mut vault, "one send", &args).state, DeliveryState::Delivered, "the frame that names the thread's contacts leaves");
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1);
 }
