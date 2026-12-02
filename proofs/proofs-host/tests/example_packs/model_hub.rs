@@ -245,6 +245,8 @@ pub mod hub {
         d.body = BodyForm::Compiled;
         d.effects = vec![EffectDecl { name: SENT, guarded: false }, EffectDecl { name: ROWS, guarded: false }];
         d.kinds = vec![KindDecl::new(ORDERS, ORDERS, Shape::Table), KindDecl::new(CARRIED_OUT, CARRIED_OUT, Shape::Table), KindDecl::new(DRAFTS, DRAFTS, Shape::Table)];
+        // A pack of another's may name the draft's row in a held call of the hub's verb (need MR-11); no other kind.
+        d.named_by_callers = vec![DRAFTS];
         d.jobs = vec![core_pack_api::decls::schedule::JobDecl::new(LOOP, core_pack_api::decls::schedule::When::PerArming).at_its_subject().under_power(core_pack_api::decls::grant::powers::WORK)];
         d.ports_offered = vec![PortDecl::new(SLOT, FORM_ASK, FORM_REPLY).with(PortOperation::new(SERVE, Reach::Inside, FORM_ASK, FORM_REPLY))];
         let one_way = |name: Name, class: Name| VerbDecl::write(name, FORM_ASK, FORM_REPLY, class, Undo::OneWay, &[SENT]);
