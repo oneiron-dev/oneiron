@@ -143,8 +143,8 @@ Linear's page cursor) and `linear.account` (a login handle) hold no content of p
 - From the second reading, MED: the task's snapshot compare (old `engine.rs` 175 to 212, 352 to 358), the delivery's
   raw-body digest and ignored record (G5), provenance paging by (time, event key),
   the kept answer of a replayed push, the cursor across an interrupted page, a held move of `tasks`, a 429's
-  `Retry-After` (SHARE-REFUSAL-BODY, CHAN-R6), an outcome "not confirmed" (final at the Gate), the scoped Admin's
-  reset of the cursor at a reconnect, an issue identifier that changes, priority both ways, an unassigned issue, the mapping edit's intent key,
+  `Retry-After` (SHARE-REFUSAL-BODY, CHAN-R6), an outcome "not confirmed" (final at the Gate), the reset of the
+  cursor at a reconnect, an issue identifier that changes, priority both ways, an unassigned issue, the mapping edit's intent key,
   the class of `linear.apply` (a ruling is asked), the unbind's watermark. LOW: the unused `Inbound.operation` and `LinkRow.last_direction`.
 
 ## Names others lean on
