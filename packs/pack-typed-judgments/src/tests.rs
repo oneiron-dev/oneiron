@@ -89,14 +89,15 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
 }
 
-/// The Grant the pack asks for itself names only what its body uses: the job's own verb. The body reads no row of
-/// another pack (the labelled answers wait for the read verb of `standing-questions`), so no read power of the core.
+/// The Grant the pack asks for itself names only what its body uses: the job's own verb, the read `standq.labels` of
+/// the real `standing-questions` with the core's read power (without it the job's scope has no sight and the read is
+/// served empty: every fit deleted), and the hub's verbs its body calls.
 #[test]
-fn the_grant_the_pack_asks_names_its_jobs_verb_and_the_hubs_verbs_it_calls_and_no_read_power_of_the_core() {
+fn the_grant_the_pack_asks_names_its_jobs_verb_the_labels_read_with_the_cores_read_and_the_hubs_verbs() {
     use pack_model_routing::verbs as hub;
     let powers: std::collections::BTreeSet<_> = declaration().grant_asked.powers.into_iter().collect();
-    let named = [crate::JOB_FIT_RUN, hub::OFFERS, hub::SCORE, hub::GENERATE, hub::BIND, hub::ATTEMPT_FREE];
-    assert_eq!(powers, named.into_iter().collect(), "no paid attempt (MW-1), no twin off the record, no read power of the core");
+    let named = [crate::JOB_FIT_RUN, pack_standing_questions::verbs::LABELS, core_pack_api::decls::grant::powers::READ, hub::OFFERS, hub::SCORE, hub::GENERATE, hub::BIND, hub::ATTEMPT_FREE];
+    assert_eq!(powers, named.into_iter().collect(), "no paid attempt (MW-1), no twin off the record");
 }
 
 /// Old `R/tests.rs` `provenance_and_invalid_provider_output_fail_before_queue_or_receipt` and the copied validators.
@@ -852,7 +853,7 @@ proptest! {
 mod on_rows {
     use super::{T, labelled};
     use crate::body::{JudgeBody, LabelsRead};
-    use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer};
+    use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsShown};
     use crate::{PACK, kinds};
     use core_pack_api::ActContext;
     use core_pack_api::base::fingerprint::Id;
@@ -1054,19 +1055,20 @@ mod on_rows {
         rows.seed("home", 0, 60);
         rows.run(&body, pack_holder(&PACK), "the vault", 5);
         assert_eq!(rows.fits().len(), 1);
-        let empty = |_: &[u8]| Some(Vec::new());
+        let page = |next: Option<Vec<u8>>| InnerCall::Done(postcard::to_allocvec(&LabelsShown { labels: Vec::new(), next }).unwrap());
         let not_served = [
             InnerCall::Refused(Refusal::new(Name::new("gate.power_missing"), "the job holds no read power")),
             InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld),
             InnerCall::Done(vec![0xff]),
+            // A page that names itself as the next: the cursor does not move on, and the read would never end.
+            page(Some(vec![1])),
         ];
         for (i, call) in not_served.iter().enumerate() {
-            let decode = |b: &[u8]| if b == [0xff] { None } else { Some(Vec::new()) };
-            let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 6 + i as u64, LabelsRead::of(call, decode));
+            let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 6 + i as u64, LabelsRead::paged(|_| call.clone()));
             assert_eq!((run, word), (FitsRun::default(), Some(words::LABELS_NOT_SERVED)), "{call:?}");
             assert_eq!(rows.fits().len(), 1, "{call:?} deletes no fit");
         }
-        let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 9, LabelsRead::of(&InnerCall::Done(vec![]), empty));
+        let (run, word) = rows.run_labels(&body, pack_holder(&PACK), "the vault", 10, LabelsRead::paged(|_| page(None)));
         assert_eq!((run.removed, word), (1, None), "a read served with no label deletes the fit");
     }
 
