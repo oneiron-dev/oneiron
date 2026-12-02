@@ -1089,7 +1089,7 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     let told = gate.told_held.remove(&call) && !told_again_by_the_core;
     let ended_refused = match &answer {
         CallAnswer::Held { .. } | CallAnswer::Done { .. } => false,
-        // A resumed act that is refused stays held (`refuse`): it has not ended.
+        // A resumed act that the vault refuses stays held (`refuse`): it has not ended.
         CallAnswer::Refused { .. } => read_held(&gate.store.snapshot(), &judge::held_of(call)).is_none(),
     };
     if ended_refused && (told || waited) {
@@ -1749,7 +1749,7 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     let place = judged.map_or(f.place, |j| j.input.place);
     let under = judged.map(Judged::under).unwrap_or_default();
     let batch = give_back(gate, f, times).and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None)).and(measurement::row(f, place, &f.notes, &[], &[], false));
-    let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, batch, times);
+    let (batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, stage, batch, times);
     let plan = CommitPlan {
         header: f.header(place, under),
         end: ReceiptEnd::Refused,
@@ -1764,17 +1764,18 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     CallAnswer::Refused { refusal, receipt }
 }
 
-/// A resumed act stays held when it is refused, except the inner act an outer act waits on: that
-/// pair would wait for ever. Its refusal's commit is its end: the held row leaves, its ask is
-/// closed, the key of its call ends, and the outer act's next run is owed with the refusal's word,
-/// which the outer body's same call is then refused with (`waiting::inner_decided`).
-fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, batch: Batch, times: Times) -> (Batch, bool) {
+/// A resumed act stays held when the vault refuses it (a judgement or a write), except the inner act an outer act
+/// waits on: that pair would wait for ever. A resumed act its own BODY refuses after the yes ends too (TRUST-N8): the
+/// yes ran it on the frame it was asked about, and a frame its pack refused is kept nowhere. Its refusal's commit is
+/// its end: the held row leaves with its frame, its ask is closed, the key of its call ends, and the outer act's next
+/// run is owed with the refusal's word, which the outer body's same call is then refused with (`waiting::inner_decided`).
+fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, stage: Stage, batch: Batch, times: Times) -> (Batch, bool) {
     let Some((held, version)) = &f.resumed else { return (batch, false) };
     let read = gate.read_state(times);
     // TRUST-N7 4b (a row held before 4a): a resumed act whose own pack can no longer read its frame ends here too,
     // and the frame leaves with its held row.
     let unreadable = matches!(&f.row.body, VerbBody::Pack(body) if !body.reads_input(&held.verb, &f.input));
-    if read_waiting(&read.snapshot, &held.id).is_none() && !unreadable {
+    if read_waiting(&read.snapshot, &held.id).is_none() && !unreadable && stage != Stage::Body {
         return (batch, false);
     }
     let key = held_key(&held.id);
