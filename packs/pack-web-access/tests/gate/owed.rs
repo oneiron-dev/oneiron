@@ -6,8 +6,8 @@ use pack_web_access::forms::{KeepArgs, Kept, Nothing, SourceDescribed};
 use pack_web_access::{verbs, words};
 
 /// Installed by the core's verb and used at once: the Owner and a member by the role preset ask what the search
-/// provider is. A search is paid: with no line of money at its place it is refused before its body runs, so
-/// nothing leaves.
+/// provider is. A search at a shipped provider asks no money (the lead's ruling: nothing is sent to a paid provider
+/// until WEB-N2): with no account connected it is refused `web.not_connected`, and nothing leaves.
 #[test]
 fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     let (mut vault, _pages) = vault_with_renderer();
@@ -15,8 +15,8 @@ fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     assert_eq!(described.provider.as_str(), "tavily");
     let mia = vault.let_in("Mia", Some(home()));
     done(vault.call_as(&mia.key, verbs::SOURCE_DESCRIBE, &Nothing, home()), &verbs::SOURCE_DESCRIBE);
-    let unpaid = refused(vault.owner_answer(verbs::SEARCH, &pack_web_access::forms::SearchArgs { query: "herons".into(), results: None }, home()));
-    assert_eq!(unpaid.word.as_str(), "gate.no_line_of_place", "{unpaid:?}");
+    let unsent = refused(vault.owner_answer(verbs::SEARCH, &pack_web_access::forms::SearchArgs { query: "herons".into(), results: None }, home()));
+    assert_eq!(unsent.word, pack_web_access::words::NOT_CONNECTED, "{unsent:?}");
 }
 
 /// A kept page stays kept across a close, a reopen and ticks: a keep after them writes nothing.

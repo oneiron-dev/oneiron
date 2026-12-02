@@ -8,15 +8,12 @@ use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-
-/// The unit of `web.price`: millionths of a dollar.
-pub const PRICE_UNIT: Name = Name::new("usd_millionths");
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -69,17 +66,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let leaves = vec![Loss::SecretLeaving];
     // A look and a search leave (the address is shown to the page's origin, the query to the provider) and write no
     // row. They are declared writes of reversible work, the brief's `CHOICE[read-leaves]` until G78: the sentence-4
-    // test shows that the Gate does not stop or ask a read whose request carries a private row's text.
-    let look = |name: Name, input: Name, output: Name, effect: Name| VerbDecl { losses: leaves.clone(), ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[effect]) };
+    // test shows that the Gate does not stop or ask a read whose request carries a private row's text. Their answers
+    // are a page's words, its title and address, or a search's hits: the rare writes that must answer content, so
+    // the Gate keeps neither answer for a repeat (the guide, part 3; a kept answer is a row no erase reaches).
+    let look = |name: Name, input: Name, output: Name, effect: Name| VerbDecl { losses: leaves.clone(), answer_not_kept: true, ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[effect]) };
     let fetch = look(verbs::FETCH, form::FETCH_ARGS, form::PAGE, EFFECT_PAGE_REQUEST).calling(ports::EXIT, ports::EXIT_PAGE).calling(ports::RENDER, ports::RENDER_RENDER);
-    // A search is paid: the price in force is held on the line of the call's place before the body runs.
-    let search = VerbDecl {
-        losses: vec![Loss::SecretLeaving, Loss::MoneyLeaving],
-        money: Some(MoneyOut { quote: Quote::Setting { key: keys::PRICE, unit: PRICE_UNIT }, payer: PayerLine::OfPlace }),
-        ..look(verbs::SEARCH, form::SEARCH_ARGS, form::HITS, EFFECT_SEARCH_REQUEST)
-    }
-    .calling(ports::EXIT, ports::EXIT_SEARCH)
-    .calling(ports::SOURCE, ports::SOURCE_QUERY);
+    // No money is asked for a request that does not leave to a paid provider (the lead's ruling): today a search is
+    // answered only by a filler of `web.source` inside the vault, and a shipped provider is sent nothing (WEB-N2).
+    // A quote read from the filler's own `describe` is WEB-N6; until then the quote is nothing.
+    let search = look(verbs::SEARCH, form::SEARCH_ARGS, form::HITS, EFFECT_SEARCH_REQUEST).calling(ports::EXIT, ports::EXIT_SEARCH).calling(ports::SOURCE, ports::SOURCE_QUERY);
     // A keep and a walk land pages. A landed page is taken back by Memory's archive or erase, which a pack cannot
     // name as an undo (as mail's landed message): the undo is not stated.
     let land = |name: Name, input: Name, output: Name| {
