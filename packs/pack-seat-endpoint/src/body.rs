@@ -36,7 +36,7 @@ fn frame<T: Serialize>(args: &T) -> Vec<u8> {
     ActInput { args: encode(args), ..ActInput::default() }.encode()
 }
 
-/// A try that ends with `word` and leaves nothing: no request left.
+/// A try that ends with `word`, with no stream: no word of the endpoint's is handed on.
 fn failed(word: Name) -> Answer {
     Answer { output: encode(&SeatEnded { end: SeatEnd::Failed { word }, undone: Vec::new(), streams: Vec::new() }), ..Answer::default() }
 }
@@ -68,7 +68,9 @@ fn offers(core: &dyn CoreCalls) -> Result<OffersShown, Refusal> {
 /// `seatendpoint.describe`: every slug bound to the role, ready or not, and why not.
 pub fn endpoints(shown: OffersShown) -> EndpointsSeen {
     let able = shown.able.into_iter().map(|offer| EndpointSeen { slug: offer.offer, provider: Some(offer.provider), ready: true, why_not: None });
-    let unable = shown.unable.into_iter().map(|passed| EndpointSeen { slug: passed.offer, provider: None, ready: false, why_not: Some(passed.why) });
+    // An offer marked as an outside agent is passed over by every walk and served by the seat's attempt, which names
+    // it: for this seat it is ready (the hub names it so only when nothing else stops it).
+    let unable = shown.unable.into_iter().map(|passed| EndpointSeen { slug: passed.offer, provider: None, ready: passed.why == Unable::OutsideAgent, why_not: Some(passed.why) });
     EndpointsSeen { endpoints: able.chain(unable).collect() }
 }
 
@@ -82,7 +84,8 @@ pub fn may_attempt(shown: &OffersShown, slug: &str) -> Result<(), Name> {
     }
     match shown.unable.iter().find(|passed| passed.offer == slug) {
         Some(PassedOver { why: Unable::PaidNotCarried, .. }) => Err(Name::new("model.paid_not_carried")),
-        // Bound but resting, retired, not ready: model-routing's own attempt says why, with its own word.
+        // Marked as an outside agent (served by an attempt that names it), or bound but resting, retired, not ready:
+        // model-routing's own attempt says why, with its own word.
         Some(_) => Ok(()),
         None => Err(words::SLUG_NOT_BOUND),
     }
@@ -109,6 +112,14 @@ pub fn receipt_of_a_failure(class: FailureClass) -> Option<Name> {
         Timeout | CutAfterSend => Some(words::END_NOT_KNOWN),
         RateLimited | QuotaSpent | ServerError | Auth | SeatSignedOut | Empty | ContextExceeded | ContentFiltered => Some(words::REFUSED_BY_ENDPOINT),
     }
+}
+
+/// How a try ends that its attempt ended with a WORD (a refusal, or an answer not at hand): `model.not_confirmed`, and
+/// an attempt that ran before whose answer is not at hand, say that a request may have left, so the end is not known
+/// and the seat does not send again. Every other word of the attempt is said before any send (the hub's names: it
+/// never says that nothing was sent where it may run again after a wait), and the seat hands it on as it is.
+pub fn receipt_of_an_attempts_word(word: &Name) -> Option<Name> {
+    (word == &outside::MODEL_NOT_CONFIRMED || word == &words::ANSWER_NOT_AT_HAND).then_some(words::END_NOT_KNOWN)
 }
 
 /// The one request of a try: the definition's instructions, then the try's wakes and its child's prompt BY
@@ -147,15 +158,23 @@ impl SeatEndpoint {
             return Ok(failed(words::AGENT_OFF));
         }
         let Some(slug) = seen.fields.models.first() else { return Ok(failed(words::NO_ENDPOINT_NAMED)) };
-        // NAMES-GAP[model-routing]: the role binds the endpoint; no mark keeps it out of another role's walk.
+        // The role binds the endpoint; the Owner's mark on its offer (`Offer.outside_agent`) keeps it out of every walk.
         if let Err(word) = may_attempt(&offers(core)?, slug) {
             return Ok(failed(word));
         }
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-        let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
+        let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false, rung_of_walk: false };
         let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked)))? {
             Ok(bytes) => bytes,
-            Err(word) => return Ok(failed(word)),
+            // The hub's word as it is, translated into nothing; the receipt says whether a request may have left.
+            Err(word) => {
+                let receipt = receipt_of_an_attempts_word(&word);
+                let answer = failed(word);
+                return Ok(match receipt {
+                    Some(receipt) => answer.ending_in(receipt),
+                    None => answer,
+                });
+            }
         };
         let answered: AttemptAnswered = decode(&bytes, "the answer of the attempt")?;
         if let SlotAnswer::Failed(failure) = &answered.answer {

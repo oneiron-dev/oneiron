@@ -63,7 +63,7 @@ pub fn dispatch() -> Declaration {
     d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls, and
     // the power of the verb an endpoint's answer names (sentence 4), so that a seat that obeyed it would not be stopped here.
-    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
+    d.grant_asked.powers = [outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_BIND, outside::MODEL_ATTEMPT_FREE_UNKEPT, pack_tasks::verbs::CANCEL_FORCE].into_iter().collect();
     d
 }
 
@@ -217,10 +217,12 @@ pub struct Setup {
     pub asks_first: bool,
     /// The endpoint's entry keeps its answer (model-routing's unkept attempt does not serve it).
     pub keeps_its_answer: bool,
+    /// The Owner marks the endpoint's offer as an outside agent (`Offer.outside_agent`): no walk hands a call to it.
+    pub marked: bool,
 }
 
 pub fn setup(script: Script) -> Setup {
-    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false }
+    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false }
 }
 
 /// A rooted vault with model-routing, the endpoint's filler, the two stand-ins, tasks and this pack, each installed
@@ -239,23 +241,10 @@ pub fn vault(setup: Setup) -> Vault {
     for declaration in [pack_model_routing::declaration(), wire_d, agentdef(), dispatch(), pack_tasks::declaration(), pack_seat_endpoint::declaration()] {
         vault.install(&declaration);
     }
-    let provider = Provider {
-        name: WIRE.to_string(),
-        filler: Name::new(WIRE),
-        locality: Locality::ThirdParty,
-        host: Some("endpoint.example.com".to_string()),
-        base_path: "/v1".to_string(),
-        login: None,
-        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
-        requests_a_minute: 0,
-        cache: CacheWindows::default(),
-        prepaid: false,
-        sends_output_cap: false,
-        max_output_tokens: 0,
-    };
+    let provider = provider("endpoint.example.com");
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an endpoint".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
-    let offer = Offer { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid };
-    let of_another_role = Offer { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, ..offer.clone() };
+    let offer = Offer { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid, outside_agent: setup.marked };
+    let of_another_role = Offer { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, outside_agent: false, ..offer.clone() };
     let roles = BTreeMap::from([(ROLE.to_string(), vec![SLUG.to_string()]), ("chat".to_string(), vec![SLUG_OF_ANOTHER_ROLE.to_string()])]);
     let season = Season { name: "latest".to_string(), roles, replaced: None };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
@@ -266,6 +255,24 @@ pub fn vault(setup: Setup) -> Vault {
     // The fillers' report here: the endpoint says whether the Gate keeps an answer of its entry.
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), home());
     vault
+}
+
+/// The endpoint's row in model-routing, reached at `host`.
+pub fn provider(host: &str) -> Provider {
+    Provider {
+        name: WIRE.to_string(),
+        filler: Name::new(WIRE),
+        locality: Locality::ThirdParty,
+        host: Some(host.to_string()),
+        base_path: "/v1".to_string(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    }
 }
 
 fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T) {

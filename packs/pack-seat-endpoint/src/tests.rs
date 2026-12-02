@@ -1,7 +1,7 @@
 //! The pure parts, and the forms spelt again from the names files compared byte for byte: with model-routing's own
 //! types (a dev-dependency) and, for agent-dispatch's port, with the bytes its names file's form gives.
 
-use crate::body::{may_attempt, request};
+use crate::body::{endpoints, may_attempt, request};
 use crate::forms::*;
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -24,13 +24,23 @@ fn same_bytes<A: serde::Serialize, B: serde::Serialize + serde::de::DeserializeO
 
 #[test]
 fn the_attempt_this_seat_asks_is_model_routings_attempt_asked_byte_for_byte() {
-    let theirs = mr::AttemptAsked {
+    let mut theirs = mr::AttemptAsked {
         offer: "offer-a".to_string(),
         kind: mr::CallKind::Generate,
         call: mr::CallAsked { bind: mr::Bind::Role("seat_endpoint".to_string()), messages: vec![mr::Message { role: mr::Role::User, parts: vec![mr::Part::Text { text: "t".to_string(), signature: None }] }], tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: Some(Moment(7)), nobody_waits: false, voice: None },
         ends_when_held: false,
+        rung_of_walk: true,
     };
-    let _: AttemptAsked = same_bytes(&theirs);
+    // All five fields, in the hub's order, byte for byte.
+    let mut mine: AttemptAsked = same_bytes(&theirs);
+    assert!(mine.rung_of_walk);
+    // The seat's own attempt (it names its offer: no rung of a walk) leaves the flag out of the bytes, as the hub writes
+    // it; the hub reads those bytes as the form from before the field.
+    theirs.rung_of_walk = false;
+    mine.rung_of_walk = false;
+    let bytes = postcard::to_allocvec(&mine).unwrap();
+    assert_eq!(bytes, postcard::to_allocvec(&theirs).unwrap(), "byte for byte, the flag left out");
+    assert_eq!(postcard::to_allocvec(&AttemptAsked { rung_of_walk: true, ..mine }).unwrap(), [bytes, vec![1]].concat(), "the flag is the last byte");
 }
 
 #[test]
@@ -66,7 +76,7 @@ fn every_failure_class_gives_model_routings_own_word() {
 fn the_offers_shown_read_as_model_routing_wrote_them() {
     let unable = [
         mr::Unable::NotInCatalogue, mr::Unable::KindNotServed, mr::Unable::Cooling { until: Moment(5), why: mr::CooldownWhy::Recovered }, mr::Unable::NotReadyHere,
-        mr::Unable::OutsideCallersModels, mr::Unable::Retired, mr::Unable::Unpaid, mr::Unable::Failed(mr::FailureClass::CutAfterSend), mr::Unable::PaidNotCarried, mr::Unable::AnswerKept,
+        mr::Unable::OutsideCallersModels, mr::Unable::Retired, mr::Unable::Unpaid, mr::Unable::Failed(mr::FailureClass::CutAfterSend), mr::Unable::PaidNotCarried, mr::Unable::AnswerKept, mr::Unable::OutsideAgent,
     ];
     let shown = mr::OffersShown {
         role: "seat_endpoint".to_string(),
@@ -75,6 +85,23 @@ fn the_offers_shown_read_as_model_routing_wrote_them() {
     };
     let _: OffersShown = same_bytes(&shown);
     let _: OffersAsked = same_bytes(&mr::OffersAsked { bind: mr::Bind::Purpose("p".to_string()), kind: mr::CallKind::Image });
+}
+
+// The hub's answer that names a marked offer passed over (`Unable::OutsideAgent`, byte 10) reads in the seat's copy, the
+// able offer is still found, and the marked one, which an attempt that names it is served by, is ready for the seat.
+#[test]
+fn an_answer_that_names_a_marked_offer_passed_over_reads_and_the_able_offer_is_still_found() {
+    let theirs = mr::OffersShown {
+        role: "seat_endpoint".to_string(),
+        able: vec![mr::OfferAble { offer: "offer-a".to_string(), model: "m".to_string(), provider: "p".to_string(), locality: mr::Locality::ThirdParty, paid: mr::PaidBy::Free }],
+        unable: vec![mr::PassedOver { offer: "offer-marked".to_string(), why: mr::Unable::OutsideAgent }],
+    };
+    let shown: OffersShown = same_bytes(&theirs);
+    assert_eq!(postcard::to_allocvec(&Unable::OutsideAgent).unwrap(), vec![10], "the eleventh variant");
+    assert_eq!(may_attempt(&shown, "offer-a"), Ok(()));
+    assert_eq!(may_attempt(&shown, "offer-marked"), Ok(()));
+    let seen = endpoints(shown);
+    assert_eq!(seen.endpoints.iter().map(|e| (e.slug.as_str(), e.ready, e.why_not.clone())).collect::<Vec<_>>(), vec![("offer-a", true, None), ("offer-marked", true, Some(Unable::OutsideAgent))]);
 }
 
 // NAMES[agent-dispatch]: the port's forms as its names file writes them, byte for byte (postcard: a bool is one byte,
@@ -126,10 +153,35 @@ fn a_request_carries_the_instructions_and_the_wakes_by_reference_only() {
     assert_eq!(messages[1], Message { role: Role::User, parts: vec![Part::Text { text: expected, signature: None }] });
 }
 
-/// The core as a try's repeat meets it: the definition and the offers read, and the attempt done before, its answer
-/// not kept (`DoneNotAtHand(NotKept)`). It counts the calls of each verb.
+/// A core written by hand: the definition and the offers read, and the attempt answering as `attempt` gives. It counts
+/// the calls of each verb.
 struct RepeatedTry {
     calls: std::cell::RefCell<Vec<Name>>,
+    attempt: fn() -> core_pack_api::InnerCall,
+}
+
+fn not_kept() -> core_pack_api::InnerCall {
+    core_pack_api::InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept)
+}
+
+fn refused(word: &'static str) -> core_pack_api::InnerCall {
+    core_pack_api::InnerCall::Refused(core_pack_api::base::register::Refusal::new(Name::new(word), "the hub's text"))
+}
+
+fn not_confirmed() -> core_pack_api::InnerCall {
+    refused("model.not_confirmed")
+}
+
+fn past_the_deadline_at_the_first_run() -> core_pack_api::InnerCall {
+    refused("model.failure.timeout")
+}
+
+/// One try on the hand-written core: the port's answer, the word its receipt ends in, and the verbs called.
+fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>, Vec<Name>) {
+    let core = RepeatedTry { calls: Default::default(), attempt };
+    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None };
+    let answer = crate::body().run(&core, &postcard::to_allocvec(&run).unwrap()).expect("an answer");
+    (postcard::from_bytes(&answer.output).unwrap(), answer.ends_in, core.calls.into_inner())
 }
 
 impl core_pack_api::CoreCalls for RepeatedTry {
@@ -143,7 +195,7 @@ impl core_pack_api::CoreCalls for RepeatedTry {
         } else if verb == &crate::outside::MODEL_OFFERS {
             postcard::to_allocvec(&OffersShown { role: "seat_endpoint".to_string(), able: vec![OfferAble { offer: "offer-a".to_string(), model: "m".to_string(), provider: "p".to_string(), locality: Locality::ThirdParty, paid: PaidBy::Free }], unable: Vec::new() }).unwrap()
         } else {
-            return core_pack_api::InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
+            return (self.attempt)();
         };
         core_pack_api::InnerCall::Done(bytes)
     }
@@ -162,14 +214,27 @@ impl core_pack_api::CoreCalls for RepeatedTry {
 }
 
 // A UNIT TEST on a hand-written core (no way through the Gate repeats one call): sentence 3, the seat's side of a
-// repeat: when the attempt was done before and its answer is not kept, the entry
-// ends with its declared word and calls nothing again (the attempt verb once, no second attempt, no other verb).
+// repeat: when the attempt was done before and its answer is not kept, the entry ends with its declared word, its
+// receipt says the end is not known (a request may have left), and it calls nothing again.
 #[test]
 fn on_a_hand_written_core_a_repeated_try_whose_attempt_is_not_at_hand_sends_nothing_again() {
-    let core = RepeatedTry { calls: Default::default() };
-    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: Vec::new(), line: None, recipe: None, wrap_at: None, child: None, left: None };
-    let answer = crate::body().run(&core, &postcard::to_allocvec(&run).unwrap()).expect("an answer");
-    let ended: SeatEnded = postcard::from_bytes(&answer.output).unwrap();
+    let (ended, receipt, calls) = try_on(not_kept);
     assert_eq!(ended, SeatEnded { end: SeatEnd::Failed { word: words::ANSWER_NOT_AT_HAND }, undone: Vec::new(), streams: Vec::new() });
-    assert_eq!(*core.calls.borrow(), vec![crate::outside::AGENTDEF_GET, crate::outside::MODEL_OFFERS, crate::outside::MODEL_ATTEMPT_FREE_UNKEPT]);
+    assert_eq!(receipt, Some(words::END_NOT_KNOWN), "never a word that says nothing was sent");
+    assert_eq!(calls, vec![crate::outside::AGENTDEF_GET, crate::outside::MODEL_OFFERS, crate::outside::MODEL_ATTEMPT_FREE_UNKEPT]);
+}
+
+// A UNIT TEST on a hand-written core (the seat never waits on a held call, so the hub's `model.not_confirmed`, said on
+// a run again, cannot reach it through the Gate): the seat hands the hub's word on as it is, never tries again on its
+// own (one attempt), and its receipt says the end is not known; the deadline's word at a first run, said before any
+// send, ends with no receipt word.
+#[test]
+fn on_a_hand_written_core_an_attempt_not_confirmed_is_not_tried_again_and_never_ends_as_nothing_sent() {
+    let (ended, receipt, calls) = try_on(not_confirmed);
+    assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("model.not_confirmed") });
+    assert_eq!(receipt, Some(words::END_NOT_KNOWN));
+    assert_eq!(calls.iter().filter(|verb| *verb == &crate::outside::MODEL_ATTEMPT_FREE_UNKEPT).count(), 1, "one attempt: {calls:?}");
+    let (ended, receipt, _) = try_on(past_the_deadline_at_the_first_run);
+    assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("model.failure.timeout") });
+    assert_eq!(receipt, None);
 }

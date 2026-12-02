@@ -17,8 +17,8 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("seatendpoint");
 
 /// The role of `model-routing` an Owner binds the endpoints of outside agents to (`model.roles` or a season's role).
-/// `// NAMES-GAP[model-routing]`: a role is all the names file gives; nothing keeps an Owner from binding an agent's
-/// offer under an ordinary role as well, or another pack from walking this role (LEAD.md).
+/// An Owner marks each endpoint's offer as an outside agent (`Offer.outside_agent`): then no walk of any role hands a
+/// call to it, and only the seat's attempt, which names the offer, reaches it.
 pub const ROLE: &str = "seat_endpoint";
 
 /// The verbs: one read of this pack's own, and one entry per operation of `dispatch.seat`.
@@ -48,6 +48,10 @@ pub mod outside {
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     /// The attempt whose answer the Gate does not keep: the agent's words leave with the agent (the lead's ERASE-1).
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    /// The hub's bind: every attempt calls it first, inside the caller's call, so the caller holds its power.
+    pub const MODEL_BIND: Name = Name::new("model.bind");
+    /// The attempt's word when a request may have left and its answer is not at hand: do not send again without looking.
+    pub const MODEL_NOT_CONFIRMED: Name = Name::new("model.not_confirmed");
 }
 
 /// The words the pack answers with: receipt words, and the words a try ends `Failed` with.
