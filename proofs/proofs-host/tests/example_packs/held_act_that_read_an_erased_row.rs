@@ -156,7 +156,8 @@ fn the_kept_answer_of_a_write_that_read_a_page_leaves_with_its_redaction() {
     let calls_before = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_CALL).count();
     vault.reopen();
     redact(&mut vault, page);
-    vault.ticks_and_refusals(8);
+    let (_, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.is_empty(), "the sweep the redaction owed landed and was cleared: {refused:?}");
     let kept = of_the_gate(&mut vault);
     let calls_after = vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_CALL).count();
     vault.reopen();
