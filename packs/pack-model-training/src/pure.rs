@@ -185,6 +185,22 @@ pub fn file_name_plain(name: &str) -> bool {
         || name.split('/').any(|part| matches!(part, "" | "." | "..")))
 }
 
+/// The longest file name a checkpoint pins, and the longest base pin.
+pub const FILE_NAME_BYTES_MAX: usize = 255;
+pub const MODEL_PIN_BYTES_MAX: usize = 200;
+
+/// A pin of a fixed shape (the run's row is in a table no erase reaches, so it holds no caller's free text, the
+/// lead's group B, line 9): 1 to `max` ASCII letters, digits and `._-/@`.
+pub fn pin_shaped(text: &str, max: usize) -> bool {
+    !text.is_empty() && text.len() <= max && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/@".contains(&b))
+}
+
+/// A seat's role or question and a recipe are names of the core's shape (segments of a-z, 0-9, `_`, `-` joined by
+/// `.`, at most 96 bytes): ids, never a caller's words.
+pub fn name_shaped(text: &str) -> bool {
+    Name::parse(text).is_ok()
+}
+
 /// A weight shard (old: `CheckpointFileKind::Weights` must be `.safetensors`).
 pub fn is_weights(name: &str) -> bool {
     name.ends_with(".safetensors")
@@ -198,11 +214,12 @@ pub fn checkpoint_well_formed(pin: &CheckpointPin) -> Result<(), String> {
     }
     let mut names = BTreeSet::new();
     for file in &pin.files {
-        if !file_name_plain(&file.name) {
-            return Err(format!("checkpoint file name is not plain: {:?}", file.name));
+        // The refusal never repeats the caller's text: a refusal is kept in the receipt.
+        if !file_name_plain(&file.name) || !pin_shaped(&file.name, FILE_NAME_BYTES_MAX) {
+            return Err(format!("a checkpoint file is named by a plain relative path of at most {FILE_NAME_BYTES_MAX} letters, digits and `._-/`"));
         }
         if !names.insert(&file.name) {
-            return Err(format!("duplicate checkpoint file name: {:?}", file.name));
+            return Err("a checkpoint names each file once".into());
         }
     }
     if !pin.files.iter().any(|file| is_weights(&file.name)) {
@@ -215,8 +232,9 @@ pub fn checkpoint_well_formed(pin: &CheckpointPin) -> Result<(), String> {
 /// `training_pack/custody.rs` `SourcePin::validate`): a blank part, or a moving name, is refused.
 pub fn source_immutable(model: &str) -> Result<(), String> {
     match model.rsplit_once('@') {
-        Some((repository, revision)) if !repository.trim().is_empty() && !revision.trim().is_empty() && !matches!(revision, "main" | "master" | "latest" | "HEAD") => Ok(()),
-        _ => Err(format!("a base names a repository and an immutable revision (`<repository>@<revision>`): {model:?}")),
+        Some((repository, revision)) if pin_shaped(model, MODEL_PIN_BYTES_MAX) && pin_shaped(repository, MODEL_PIN_BYTES_MAX) && pin_shaped(revision, MODEL_PIN_BYTES_MAX) && !matches!(revision, "main" | "master" | "latest" | "HEAD") => Ok(()),
+        Some(_) if !pin_shaped(model, MODEL_PIN_BYTES_MAX) => Err(format!("a base is a pin of at most {MODEL_PIN_BYTES_MAX} letters, digits and `._-/@`")),
+        _ => Err("a base names a repository and an immutable revision (`<repository>@<revision>`)".into()),
     }
 }
 

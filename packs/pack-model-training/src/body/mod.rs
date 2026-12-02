@@ -173,6 +173,10 @@ impl TrainBody {
         if args.held_out_permille == 0 || args.held_out_permille >= 1000 {
             return refuse(words::INPUT_UNREADABLE, "the held-out share is between 1 and 999 thousandths");
         }
+        let (crate::forms::Seat::Role { role: seat } | crate::forms::Seat::Question { question: seat }) = &args.seat;
+        if !pure::name_shaped(seat) {
+            return refuse(words::INPUT_UNREADABLE, "a seat names its role or question by a name (a-z, 0-9, `_`, `-` and `.`), never in words");
+        }
         let memory = core.memory();
         let others_on: BTreeSet<String> = match cx.settings.get(&keys::SOURCES_OTHERS) {
             Some(core_pack_api::decls::setting::Value::List(list)) => list
@@ -310,8 +314,11 @@ impl TrainBody {
     }
 
     /// What a first start checks: both parts stand now, and the base is a pinned, immutable checkpoint.
-    fn startable(&self, view: &dyn View, core: &dyn CoreCalls, body: &RunRow, base: &crate::forms::CheckpointPin) -> Result<(), Refusal> {
+    fn startable(&self, view: &dyn View, core: &dyn CoreCalls, body: &RunRow, base: &crate::forms::CheckpointPin, recipe: &str) -> Result<(), Refusal> {
         self.parts_stand(view, core, body)?;
+        if !pure::name_shaped(recipe) {
+            return refuse(words::INPUT_UNREADABLE, "a recipe is named by a name (a-z, 0-9, `_`, `-` and `.`), never in words");
+        }
         pure::checkpoint_well_formed(base).and_then(|()| pure::source_immutable(&base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))
     }
 
@@ -380,7 +387,7 @@ impl TrainBody {
         let (row, mut body) = self.run_row(cx, view, core, args.run)?;
         match body.state {
             RunState::Prepared => {
-                self.startable(view, core, &body, &args.base)?;
+                self.startable(view, core, &body, &args.base, &args.recipe)?;
                 let spec = Self::spec_of(&body, &args.base, &args.recipe);
                 let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &Self::workload_of(&body, spec, &args.recipe, args.request)) {
                     InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
@@ -412,7 +419,7 @@ impl TrainBody {
         let (row, mut body) = self.run_row(cx, view, core, args.run)?;
         match (&body.state, &body.runs_on) {
             (RunState::Prepared, _) => {
-                self.startable(view, core, &body, &args.base)?;
+                self.startable(view, core, &body, &args.base, &args.recipe)?;
                 let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Outside { filler: args.filler }, base: args.base, recipe: args.recipe, workload: None };
                 if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
                     return Ok(wait);

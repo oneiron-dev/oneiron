@@ -62,3 +62,22 @@ fn a_start_stopped_after_the_service_took_the_run_leaves_it_dispatching_and_a_la
 fn vault_answer(vault: &mut proofs_host::Vault, args: &StartOutsideArgs) -> core_gate::types::CallAnswer {
     vault.owner_answer(verbs::START_OUTSIDE, args, home())
 }
+
+/// The run's row lives in a table no erase reaches, so it holds no free text of a caller (the lead's group B,
+/// line 9): a seat, a recipe, a base or a file that is not a pin of a fixed shape is refused, and nothing is written.
+#[test]
+fn a_seat_a_recipe_or_a_base_of_free_text_is_refused_and_no_run_row_holds_it() {
+    let (mut vault, trains) = open_with_service(Faults::default());
+    let rows = notes(&mut vault, 12, "rows to train on");
+    let free = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "ring Mum at 555-0100 about the will".into() }, rows: rows.clone(), held_out_permille: 300 };
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::PREPARE, &free, home())).word, words::INPUT_UNREADABLE);
+    let cut = prepare(&mut vault, rows);
+    let recipe = StartOutsideArgs { run: cut.run, base: base(), recipe: "train it on my diary, the part about the clinic".into(), filler: connector::PACK };
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &recipe, home())).word, words::INPUT_UNREADABLE);
+    let mut odd = base();
+    odd.files[0].name = "notes on my divorce.safetensors".into();
+    let file = StartOutsideArgs { run: cut.run, base: odd, recipe: "lora-small".into(), filler: connector::PACK };
+    assert_eq!(proofs_host::refused(vault.owner_answer(verbs::START_OUTSIDE, &file, home())).word, words::INPUT_UNREADABLE);
+    assert!(vault.tables_holding(b"555-0100").is_empty() && vault.tables_holding(b"clinic").is_empty() && vault.tables_holding(b"divorce").is_empty(), "no row holds the free text");
+    assert_eq!(trains.load(Ordering::SeqCst), 0);
+}
