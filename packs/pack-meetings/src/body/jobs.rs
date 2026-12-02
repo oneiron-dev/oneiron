@@ -16,25 +16,9 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
+use core_pack_api::{ActContext, ActInput, Answer, ArmMove, CoreCalls, HeardChanges, HeardHow, InnerCall, armed_about};
 
-/// One step on the armings of the answer.
-pub(super) enum Arm {
-    At(Name, RowKey, Moment),
-    Off(Name, RowKey),
-}
-
-pub(super) fn with_arms(mut answer: Answer, arms: Vec<Arm>) -> Answer {
-    for arm in arms {
-        answer = match arm {
-            Arm::At(job, key, at) => answer.arming(job, key, at),
-            Arm::Off(job, key) => answer.disarming(job, key),
-        };
-    }
-    answer
-}
-
-fn put_watch(key: &RowKey, place: Place, row: &WatchRow) -> Result<Batch, Refusal> {
+pub(super) fn put_watch(key: &RowKey, place: Place, row: &WatchRow) -> Result<Batch, Refusal> {
     Draft::in_form(key.clone(), kinds::WATCH, place, row)
         .map(|draft| Batch::new().put(draft))
         .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the watch row does not write in its form"))
@@ -46,20 +30,20 @@ impl MeetingsBody {
         let seen = read_event(core, event, None)?;
         let facts = facts_of(&seen, &own_claims(cx, view, core, event));
         let (watched, batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
-        Ok(with_arms(done(&watched, batch), arms))
+        Ok(Answer { arms, ..done(&watched, batch) })
     }
 
     /// Reads the event and its claims, and says what to write and arm: nothing for an event that is no meeting and
     /// gets no brief (a watch that stood goes); else the watch row, the brief at the start less the lead while it
     /// was not delivered for this start, and the question at the end plus the grace while none was asked for this end.
-    pub(super) fn watch_moves(&self, cx: &ActContext, view: &dyn View, seen: &EventSeen, place: Place, facts: EventFacts) -> Result<(Watched, Batch, Vec<Arm>), Refusal> {
+    pub(super) fn watch_moves(&self, cx: &ActContext, view: &dyn View, seen: &EventSeen, place: Place, facts: EventFacts) -> Result<(Watched, Batch, Vec<ArmMove>), Refusal> {
         let event = seen.event;
         let (start, end) = span_secs(seen);
         let meeting = !meeting_test::reasons(&facts, start, end).is_empty();
         let briefed = meeting_test::brief_eligible(&facts, start, end, self.switch(cx, &keys::BRIEF_EXTERNAL_ONLY));
         let key = watch_key(event);
         let prior = read_watch(view, &key).map(|(_, watch)| watch);
-        let off = |job: Name| Arm::Off(job, key.clone());
+        let off = |job: Name| ArmMove::Disarm { job, about: key.clone() };
         if !meeting && !briefed {
             let batch = if prior.is_some() { Batch::new().delete(key.clone()) } else { Batch::new() };
             let arms = if prior.is_some() { vec![off(jobs::BRIEF_DELIVER), off(jobs::OUTCOME_ASK)] } else { Vec::new() };
@@ -85,7 +69,7 @@ impl MeetingsBody {
         match brief_due.filter(|_| briefed && row.brief.is_none()) {
             Some(due) => {
                 row.brief_due_ms = Some(due);
-                arms.push(Arm::At(jobs::BRIEF_DELIVER, key.clone(), Moment(due)));
+                arms.push(ArmMove::Arm { job: jobs::BRIEF_DELIVER, about: key.clone(), due_at: Moment(due) });
             }
             None if prior.as_ref().is_some_and(|w| w.brief_due_ms.is_some()) => arms.push(off(jobs::BRIEF_DELIVER)),
             None => {}
@@ -94,7 +78,7 @@ impl MeetingsBody {
         if meeting && !row.settled && row.asks == 0 {
             let due = ladder::ask_due_secs(end, self.int(cx, &keys::OUTCOME_GRACE_SECS)).saturating_mul(1_000);
             ask_at = Some(due);
-            arms.push(Arm::At(jobs::OUTCOME_ASK, key.clone(), Moment(due)));
+            arms.push(ArmMove::Arm { job: jobs::OUTCOME_ASK, about: key.clone(), due_at: Moment(due) });
         } else if !meeting {
             arms.push(off(jobs::OUTCOME_ASK));
         }
@@ -226,7 +210,8 @@ impl MeetingsBody {
             }
         }
         answer.batch = batch;
-        Ok(with_arms(answer, arms))
+        answer.arms = arms;
+        Ok(answer)
     }
 }
 

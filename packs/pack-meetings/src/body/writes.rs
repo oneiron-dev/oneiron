@@ -1,7 +1,7 @@
 //! The writes of a claim on `calendar`'s event: a machine's outcome, the owner's answer, the opt-in. Each is
 //! stated with Memory's move at the call's place, about an event the act's view shows (`calendar.read` answers it).
 
-use super::{MeetingsBody, done, facts_of, outcomes, own_claims, owner_in_person, read_event, read_watch, watch_key, with_arms, writer};
+use super::{MeetingsBody, done, facts_of, outcomes, own_claims, owner_in_person, read_event, read_watch, watch_key, writer};
 use crate::body::reads::span_secs;
 use crate::forms::{Basis, Evidence, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeStated, OutcomeValue, WatchRow, opt_in_value};
 use crate::{calendar, jobs, kinds, ladder, meeting_test, receipts, words};
@@ -9,7 +9,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, NewClaim, Source, Stake};
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
-use core_pack_api::rows::store::{Batch, Draft, RowKey, View, Want};
+use core_pack_api::rows::store::{Batch, RowKey, View, Want};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
 /// The bases of `calendar.status` that are an EXPLICIT cancel (old `calendar/outcome.rs` 13 to 20: a lifecycle
@@ -123,7 +123,7 @@ impl MeetingsBody {
             return Ok(done(&out, batch).ending_in(if believed { word } else { receipts::PROPOSED }));
         };
         let settled = WatchRow { settled: true, ..watch };
-        batch = batch.and(Batch::new().put(Draft::in_form(key.clone(), kinds::WATCH, row.place, &settled).map_err(|_| unreadable_row())?));
+        batch = batch.and(super::jobs::put_watch(&key, row.place, &settled)?);
         Ok(done(&out, batch).ending_in(word).disarming(jobs::OUTCOME_ASK, key))
     }
 
@@ -147,7 +147,7 @@ impl MeetingsBody {
         let (ClaimId(claim), batch) = core.memory().state_claim(view, self.kind(&kinds::OPT_IN), &writer(cx, core), new)?;
         let facts = meeting_test::EventFacts { opted_in: args.wanted, ..facts_of(&seen, &[]) };
         let (_, watch_batch, arms) = self.watch_moves(cx, view, &seen, cx.place, facts)?;
-        Ok(with_arms(done(&OptInStated { event: args.event, claim }, batch.and(watch_batch)), arms))
+        Ok(Answer { arms, ..done(&OptInStated { event: args.event, claim }, batch.and(watch_batch)) })
     }
 }
 
@@ -159,8 +159,4 @@ fn believed_in(batch: &Batch, claim: Id, at: Moment) -> bool {
         }
         _ => false,
     })
-}
-
-fn unreadable_row() -> Refusal {
-    Refusal::new(words::INPUT_UNREADABLE, "the watch row does not write in its form")
 }

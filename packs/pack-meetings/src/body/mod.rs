@@ -5,8 +5,6 @@ mod jobs;
 mod reads;
 mod writes;
 
-use jobs::with_arms;
-
 use crate::calendar_forms::EventSeen;
 use crate::forms::{EventRef, OutcomeValue, WatchRow};
 use crate::meeting_test::{self, EventFacts};
