@@ -74,11 +74,6 @@ impl CompiledBody for AttributionBody {
             n if n == &verbs::OUTCOMES => self.outcomes(cx, view, input),
             n if n == &verbs::RANK => self.rank(cx, view, input),
             n if n == &verbs::RETIRE_PROPOSE => self.retire(cx, view, input, core),
-            // A lesson is a claim about an agent that waits at birth for an Owner (G99, and a claim's subject that is
-            // a person, NOTES.md): no lesson is written, so none is read.
-            n if n == &verbs::LESSON_PROPOSE || n == &verbs::LESSONS => {
-                Err(Refusal::new(words::NOT_BUILT, format!("{name} waits for a claim held at birth about an agent (G99)")))
-            }
             _ => Err(no_entry(name)),
         }
     }

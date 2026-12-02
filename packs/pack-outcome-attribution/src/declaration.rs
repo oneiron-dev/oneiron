@@ -72,13 +72,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::WITNESS, form::WITNESS_ARGS, form::WITNESSED, by(verbs::WITNESS_RETRACT)),
         write(verbs::WITNESS_RETRACT, form::RETRACT_ARGS, form::WITNESSED, by(verbs::WITNESS)),
         write(verbs::JUDGE, form::JUDGE_ARGS, form::JUDGED, by(verbs::JUDGE_WITHDRAW)),
-        write(verbs::JUDGE_WITHDRAW, form::WITHDRAW_ARGS, form::JUDGED, by(verbs::JUDGE)),
+        // No verb brings a person's withdrawn label back: a judge after it writes the rule tier's judgment.
+        write(verbs::JUDGE_WITHDRAW, form::WITHDRAW_ARGS, form::JUDGED, Undo::Unstated),
         write(verbs::LABEL, form::LABEL_ARGS, form::JUDGED, Undo::Unstated),
-        write(verbs::LESSON_PROPOSE, form::LESSON_ARGS, form::LESSON_PROPOSED, Undo::Unstated),
         write(verbs::RETIRE_PROPOSE, form::RETIRE_ARGS, form::RETIRE_ASKED, Undo::Unstated),
         VerbDecl::read(verbs::RELIABILITY, form::RELIABILITY_ASKED, form::RELIABILITY_ANSWER),
         VerbDecl::read(verbs::OUTCOMES, form::OUTCOMES_ASKED, form::OUTCOMES_SEEN),
-        VerbDecl::read(verbs::LESSONS, form::LESSONS_ASKED, form::LESSONS_SEEN),
         VerbDecl::read(verbs::RANK, form::RANK_REQUEST, form::RANK_ANSWER).filling(others::SKILLS_RANK, others::SKILLS_RANK_SCORE),
         core_only(VerbDecl::write(verbs::HEARD, form::HEARD_ARGS, form::HEARD, STANDING_GRANT_WORK, Undo::Unstated, &fx)),
     ]
@@ -99,12 +98,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Member holds the three reads; Steward holds witness, judge, project, `lesson.propose`, `propose`; Admin also
-/// labels and withdraws (the Owner holds every power by his own proof).
+/// Member holds the two reads; Steward also witnesses and judges; Admin also labels, withdraws and asks the retire
+/// question (the Owner holds every power by his own proof). The lesson's verbs come with their code (G99).
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER, STEWARD};
-    let reads = [verbs::RELIABILITY, verbs::OUTCOMES, verbs::LESSONS];
-    let steward = [verbs::WITNESS, verbs::WITNESS_RETRACT, verbs::JUDGE, verbs::LESSON_PROPOSE];
+    let reads = [verbs::RELIABILITY, verbs::OUTCOMES];
+    let steward = [verbs::WITNESS, verbs::WITNESS_RETRACT, verbs::JUDGE];
     let admin = [verbs::LABEL, verbs::JUDGE_WITHDRAW, verbs::RETIRE_PROPOSE];
     vec![
         RolePreset { role: MEMBER, powers: reads.to_vec() },
