@@ -23,3 +23,6 @@ proofs-host = { workspace = true }
 proptest = { workspace = true }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
+# A test writes the Owner's row that lets a remove go and answers its inner delete's ask with a yes and a no.
+core-checkin = { workspace = true }
+core-vault = { workspace = true }
