@@ -29,7 +29,10 @@ What changed in the rules:
   with the reason `overlap` and a second token `overlap_task:<the task's id in hex>`. The task is made by
   `tasks.create`, a nested call in the act that met the refusal, at the repository's project: ONE task for one
   overlap, handed off once (the batch ends in the same commit, so no later step meets the refusal again; an act
-  that runs again is given the Gate's first answer and the token then names no id). Its request carries handles
+  that runs again is given the Gate's first answer and the token then names no id; under the default asking
+  policy the nested `tasks.create` is held for a person, the rows are written without waiting for the answer,
+  and the token names no id either: this last case has no test, the default policy holds the queue's commit
+  before it, need G10). Its request carries handles
   (`code.repository:<hex>`, `queue.proposal:<hex>`), no content of a change. Every change of the batch that is
   not part of the overlap is queued again and formed into a batch without it. A refused path with no overlap (a
   change that is not there) holds the changes of that path `commit_refused` and queues the others again: before,

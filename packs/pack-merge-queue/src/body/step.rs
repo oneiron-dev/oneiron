@@ -302,7 +302,8 @@ fn stage(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepE
 /// The path `mask` of a queued batch would not commit. When changes of the path overlap (they name one file), the
 /// overlap is handed off ONCE as one task of the pack `tasks`, in this act: the batch ends in the same commit, so
 /// no later step meets this refusal again, and an act that runs again is given the Gate's first answer and makes
-/// no second task. The overlapping changes wait for a person and name the task; a change of the path that
+/// no second task (a hand-off that is held for a person is asked once too: the rows do not wait for the answer).
+/// The overlapping changes wait for a person and name the task; a change of the path that
 /// overlaps nothing, like every change outside the path, is queued again. A refused path with no overlap (a
 /// change that is not there) holds its changes `commit_refused`, as before.
 // NAMES[code-history]: `code.conflict.record` (the base, the two trees, the paths) is called here once its form
@@ -323,8 +324,10 @@ fn refused_path(act: &Act, batch: &BatchRow, mask: u64) -> Result<StepEnd, Refus
     again.extend(path.iter().map(|proposal| proposal.proposal).filter(|id| !overlapping.contains(id)));
     let task = match leaned::call::<_, overlap::Created>(act.cx, act.core, &names::TASKS_CREATE, &overlap::task_for(repository, &members))? {
         Called::Done(created) => Some(created.task),
-        Called::DoneBefore => None,
-        Called::Held(held) => return Ok(StepEnd::WaitsOn(held, Batch::new())),
+        // Made before by this act, its answer not at hand; or held for a person (the default asking policy): the
+        // ask stands with that person and is the one ask of this overlap. The rows are written all the same, so no
+        // later step meets this refusal and asks for a second task; the changes say `overlap` and name no task.
+        Called::DoneBefore | Called::Held(_) => None,
     };
     let waits = |row: ProposalRow| ProposalRow { state: ProposalState::HeldForPerson, held_for: overlap::held_for(task), ..row };
     let rows = ended.and(move_proposals(act, repository, &overlapping, waits)?).and(move_proposals(act, repository, &again, in_state(ProposalState::Queued))?);
