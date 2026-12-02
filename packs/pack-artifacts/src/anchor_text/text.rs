@@ -226,6 +226,8 @@ mod tests {
         assert_eq!(text_span(v2.as_bytes(), moved).as_deref(), Some("Ship the parser on Monday"));
         assert_eq!(carry_text_span(v2.as_bytes(), v3.as_bytes(), moved), Ok(None));
         assert_eq!(find_in_text(v3.as_bytes(), "Ship the parser on Monday", 16), vec![]);
+        let gone = "# Plan\n\nIntro line.\n\nThen review.\n";
+        assert_eq!(carry_text_span(v2.as_bytes(), gone.as_bytes(), moved), Ok(None));
     }
 
     #[test]

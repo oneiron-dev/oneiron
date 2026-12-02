@@ -284,6 +284,8 @@ mod tests {
 
     #[test]
     fn repeated_text_anchor_never_jumps_to_the_surviving_copy() {
+        assert_eq!(char_slice("the cat and the dog", 12, 15).as_deref(), Some("the"));
+        assert_eq!(char_slice("the cat and a dog", 0, 3).as_deref(), Some("the"));
         assert_eq!(carried("the cat and the dog", "the cat and a dog", 12, 15), None);
     }
 
@@ -295,6 +297,8 @@ mod tests {
 
     #[test]
     fn selection_drifts_when_the_same_layout_holds_other_text() {
+        assert_eq!(char_slice("Plain bold tail", 4, 12).as_deref(), Some("n bold t"));
+        assert_eq!(char_slice("Fresh copy here", 4, 12).as_deref(), Some("h copy h"));
         assert_eq!(carried("Plain bold tail", "Fresh copy here", 4, 12), None);
     }
 
@@ -305,6 +309,8 @@ mod tests {
 
     #[test]
     fn deleted_and_rewritten_sentences_stay_visibly_unanchored() {
+        assert_eq!(char_slice("Keep this. Rewrite this one.", 11, 28).as_deref(), Some("Rewrite this one."));
+        assert_eq!(char_slice("Keep that. Delete this one.", 11, 27).as_deref(), Some("Delete this one."));
         assert_eq!(carried("Keep this. Rewrite this one.", "Keep this. Something else now.", 11, 28), None);
         assert_eq!(carried("Keep that. Delete this one.", "Keep that.", 11, 27), None);
     }
@@ -320,7 +326,11 @@ mod tests {
             ("the fox ran", "the quick brown fox ran", (0, 7), (0, 19)),
             ("Keep red blue.", "Keep gold.", (0, 14), (0, 10)),
         ];
-        for (before, after, (start, end), now) in cases {
+        let words = ["recieve", "the red fox ran", "the quick brown fox", "the fox", "Keep red blue."];
+        let new_words = ["receive", "the blue fox ran", "the fox", "the quick brown fox", "Keep gold."];
+        for (((before, after, (start, end), now), was), will) in cases.into_iter().zip(words).zip(new_words) {
+            assert_eq!(char_slice(before, start, end).as_deref(), Some(was));
+            assert_eq!(char_slice(after, now.0, now.1).as_deref(), Some(will));
             assert_eq!(carried(before, after, start, end), Some(now), "{before} -> {after}");
         }
     }
