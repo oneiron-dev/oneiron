@@ -237,10 +237,11 @@ fn while_no_route_is_attested_a_reply_that_does_not_fit_its_schema_is_not_asked_
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "no request at zero attempts");
 }
 
-// Sentence 8, PART: no erase is made here. The call's words come from its input, not from a row, and a kept answer
-// is not bound to the rows it was served from; the scan is of every stored row of the vault.
+// Sentence 8. The call's words come from its input, not from a row; the scan is of every stored row of the vault.
+// The erase half (need G115): the call on the record read the offer's row it was served from, so the erase of that
+// row takes what the Gate kept of the call's answer.
 #[test]
-fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_of_model_generate_unkept_leaves_no_kept_answer() {
+fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_of_model_generate_unkept_leaves_no_kept_answer_and_the_erase_of_the_offers_row_takes_the_gates_kept_answers_of_the_kept_twin() {
     let mut vault = vault_with(&[offered("filler-a", serves)]);
     // The filler's report: it says of its own entry that the Gate keeps no answer of it.
     assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
@@ -263,9 +264,9 @@ fn no_row_of_this_pack_holds_a_part_of_the_request_or_of_the_answer_and_a_call_o
     assert!(!vault.stored_rows().iter().any(|(key, _)| key == &offer_row), "the row is erased");
     let after = vault.tables_holding(ANSWER_WORDS.as_bytes());
     assert!(after.iter().all(|table| table.starts_with("gate.")), "a row of this pack holds the answer after the erase: {after:?}");
-    // NOT the sentence in full: the Gate's kept answers of the call on the record are bound to no row the call was
-    // served from, and the erase leaves them.
-    assert_eq!(after, holding, "what the erase leaves of the kept twin: the Gate's kept answers, as before it");
+    // The sentence in full: the erase's sweep takes the Gate's kept answers of the call that read the erased row
+    // and of its attempt.
+    assert_eq!(after, Vec::<String>::new(), "what the erase leaves of the kept twin: no row holds the answer, the Gate's kept answers too (before it: {holding:?})");
     let request = vault.tables_holding(REQUEST_WORDS.as_bytes());
     assert!(request.iter().all(|table| !table.starts_with("model.")), "a row of this pack holds the request after the erase: {request:?}");
 }
@@ -504,17 +505,21 @@ fn a_members_attempt_that_waited_on_its_fillers_held_entry_runs_again_after_the_
 
 // A walk does not wait for a filler that asks a person first, and it leaves no held fill behind that could run
 // after its caller was answered: the attempt ends as a refused route and changes the fill turn its fill is bound
-// to in the same commit, so the Owner's later yes sends nothing.
+// to in the same commit, so the Owner's later yes sends nothing. The attempt ends done, so its held fill and the
+// fill's ask stand until the Owner answers; at his yes the Gate drops the fill with the word of a changed envelope,
+// and a tick refuses nothing for an act the Gate itself dropped.
 #[test]
-fn a_members_generate_is_refused_while_its_fillers_ask_is_open_and_after_the_owners_yes_and_a_tick_no_request_reached_the_filler_and_with_a_second_offer_the_walk_goes_on_to_it() {
+fn a_members_generate_is_refused_while_its_fillers_ask_is_open_and_the_owners_yes_ends_the_held_fill_dropped_with_nothing_refused_at_a_tick_and_no_request_reached_the_filler_and_with_a_second_offer_the_walk_goes_on_to_it() {
     let mut vault = vault_with(&[Offered { asks_first: true, ..offered("filler-b", serves) }]);
     let member = vault.let_in("member-a", Some(home()));
     let refusal = refused(vault.call_as(&member.key, verbs::GENERATE, &chat(), home()));
     assert_eq!(refusal.word, FailureClass::RouteRefused.word(), "the member is told no: {refusal}");
     assert_eq!(vault.open_asks().len(), 1, "the filler's ask is open");
-    let (_, refused_at_the_tick) = vault.confirm_every_open_ask();
-    let gone = [Name::new("gate.held_act_gone"), Name::new("gate.envelope_changed")];
-    assert!(!refused_at_the_tick.is_empty() && refused_at_the_tick.iter().all(|refusal| gone.contains(&refusal.word)), "the held fill is gone at the Owner's yes: {refused_at_the_tick:?}");
+    let (at_the_yes, refused_at_the_tick) = vault.confirm_every_open_ask();
+    let dropped = at_the_yes.iter().filter(|receipt| receipt.end == core_gate::types::ReceiptEnd::Dropped && receipt.word == Some(Name::new("gate.envelope_changed"))).count();
+    assert_eq!(dropped, 1, "the held fill is gone at the Owner's yes, dropped once: {at_the_yes:?}");
+    assert!(refused_at_the_tick.is_empty(), "no tick refuses anything for the fill the Gate dropped: {refused_at_the_tick:?}");
+    assert!(vault.open_asks().is_empty(), "no ask stands after the Owner's yes");
     assert!(vault.tick_after(HOUR_MS).refused.is_empty());
     assert_eq!(requests_at(&mut vault, "filler-b"), 0, "NO request reached the filler after its caller was told no");
     // With a second offer the walk goes on to it, and the first one's later yes still sends nothing.
