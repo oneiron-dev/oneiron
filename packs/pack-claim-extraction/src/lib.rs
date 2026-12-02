@@ -126,6 +126,9 @@ pub mod theirs {
     pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
     /// `model-routing`'s generation whose answer is kept nowhere (landed; its names page and `src/lib.rs`).
     pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
+    /// The verbs the serving pack calls inside `model.generate.unkept`: every holder on the way of a nested call holds
+    /// them (as `tagging`'s names page says for its own call).
+    pub const MODEL_INSIDE_GENERATE: [Name; 2] = [Name::new("model.bind"), Name::new("model.attempt.free.unkept")];
     /// The core's read of Memory.
     pub const MEMORY_READ: Name = Name::new("memory.read");
     /// The core's delete of a row of Memory's: how `extract.hint.drop` takes a hint record away.
