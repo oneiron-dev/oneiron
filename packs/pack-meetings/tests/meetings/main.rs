@@ -700,3 +700,42 @@ fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_th
         assert_eq!(read.disputing.iter().map(|d| d.value.outcome).collect::<Vec<_>>(), vec![Outcome::CancelledPreStart], "and the cancel disputes it");
     }
 }
+
+/// The HALF line of the third reading on writes.rs 71 (HIGH 3 of the reading before): the Owner's answer and his
+/// opt-in name the event as their source and sit at the EVENT's place, never at a place he acted at. The event sits at
+/// the home place; the Owner acting at a started project inside it writes neither (the core refuses a write outside
+/// the place it judged the act at, `gate.outside_the_place`); acting at the event's place he writes both there. A
+/// reader whose Grant reaches only the project is not shown the event, and the core's generic reads (by kind, by key)
+/// give him neither claim.
+#[test]
+fn the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_the_event_reads_neither() {
+    use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SeenRow};
+    use core_pack_api::decls::grant::{Holder, powers};
+    let mut vault = vault();
+    let inner = vault.start_project("inner", home().world);
+    let event = put_event(&mut vault, "uid-place", MINUTE, &["ada@example.com"]);
+    vault.ticks(2);
+    let opt_in = OptIn { event, wanted: true };
+    assert_eq!(refused(vault.owner_answer(verbs::OPT_IN_SET, &opt_in, inner)).word.as_str(), "gate.outside_the_place", "not written where he acted");
+    let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &opt_in, home());
+    let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
+    vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now());
+    let held = OutcomeAnswer { event, outcome: Outcome::Held };
+    assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_ANSWER, &held, inner)).word.as_str(), "gate.outside_the_place", "not written where he acted");
+    let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &held, home());
+    let claims: Vec<(RowKey, Row)> = scan(&mut vault).into_iter().filter(|(_, row)| row.kind == kinds::OUTCOME || row.kind == kinds::OPT_IN).collect();
+    assert_eq!(claims.len(), 2, "the opt-in and the answer, once each");
+    assert!(claims.iter().all(|(_, row)| row.place == home()), "both sit at the event's place");
+    let reader = vault.let_in("reader", None);
+    vault.give(Holder::person(reader.person), None, &[powers::READ], core_grant::Reach::At(inner));
+    let shown: Option<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_ROW, &RowKey::by_id(TABLE_ENTITY, event), inner);
+    assert!(shown.is_none(), "the reader is not shown the event");
+    for kind in [kinds::OUTCOME, kinds::OPT_IN] {
+        let rows: Vec<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_BY_KIND, &KindSelection { kind: kind.clone(), limit: 0 }, inner);
+        assert!(rows.is_empty(), "{kind}: no claim by its kind");
+    }
+    for (key, _) in &claims {
+        let row: Option<SeenRow> = vault.done_by(Some(reader.key.clone()), memory_verbs::READ_ROW, key, inner);
+        assert!(row.is_none(), "no claim by its key");
+    }
+}
