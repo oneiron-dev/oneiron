@@ -4,6 +4,7 @@
 mod gate;
 mod skills;
 mod skills_fixture;
+mod skills_real;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

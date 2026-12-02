@@ -3198,6 +3198,7 @@ dependencies = [
  "core-secret",
  "core-vault",
  "pack-critic-review",
+ "pack-skills",
  "pack-task-types",
  "pack-tasks",
  "postcard",

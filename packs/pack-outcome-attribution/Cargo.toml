@@ -26,6 +26,7 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 pack-tasks = { path = "../pack-tasks" }
+pack-skills = { path = "../pack-skills" }
 pack-critic-review = { path = "../pack-critic-review" }
 pack-task-types = { path = "../pack-task-types" }
 proptest = { workspace = true }

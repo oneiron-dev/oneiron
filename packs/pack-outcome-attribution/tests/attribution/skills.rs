@@ -132,7 +132,7 @@ fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
 }
 
 /// The asks of `tasks` stored in the vault (entities of `tasks.task` whose role is an ask).
-fn asks(vault: &mut Vault) -> usize {
+pub fn asks(vault: &mut Vault) -> usize {
     let count = vault
         .stored_rows()
         .into_iter()
