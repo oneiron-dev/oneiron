@@ -1,5 +1,8 @@
 # pack-outcome-attribution: the pure modules ported ahead of the spine
 
+The spine has been built on these modules since (its declaration, forms and body): `NOTES.md` is the current account;
+this page stays the record of the pre-port and of what it left.
+
 The pack cannot make its first build yet (its brief, section 5: G1, G9, G15, G61, G76, G85, G99 and two NEW needs).
 This run ported what takes values and gives values, from the old tree at commit fc850abbb26 (old paths are relative
 to its root). No declaration, body, verb, job or test through the Gate: those are the spine's. Every module is pure:

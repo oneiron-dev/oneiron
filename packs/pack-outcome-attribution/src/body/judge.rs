@@ -53,7 +53,6 @@ impl AttributionBody {
                 }
             }
         }
-        // `skills.load`, `skills.skill` and `correction.record` are declared and passed by (NOTES.md: what each waits for).
         done(&told, batch)
     }
 
