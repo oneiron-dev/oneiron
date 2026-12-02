@@ -162,6 +162,15 @@ pub struct CallRow {
     /// The moment the call started, for `voice.sessions`. A row put before the form had it reads the zero moment.
     #[serde(default, skip_serializing_if = "is_unset")]
     pub started: Moment,
+    /// Turns of the call are owed and not written yet: a flag, and no word of them. The start that clears stale
+    /// rows spares such a row, so the part that writes its turns (a `HangUp` again, of a call that ended) is still
+    /// taken.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub turns_owed: bool,
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 fn is_unset(moment: &Moment) -> bool {
@@ -170,7 +179,8 @@ fn is_unset(moment: &Moment) -> bool {
 
 /// A call is LIVE while a part of it was done within this long (its row is put again by every part): a ceiling in
 /// code, set high, a day. A row older than it is of a call whose caller is gone without an end (it crashed, or
-/// never hung up): `voice.sessions` does not list it, and the next start of that person at that place deletes it.
+/// never hung up): `voice.sessions` does not list it, and the next start of that person at that place deletes it,
+/// unless it says that turns are owed.
 pub const CALL_ROW_LIVE_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// Whether a call's row last put at `put` is of a live call at `now`.

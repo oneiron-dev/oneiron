@@ -10,12 +10,12 @@
 //!
 //! WHAT A CALLER HANDS BACK IS DATA, NEVER TRUTH. The state names its call, the proved actor it was handed to, the
 //! place and a sequence number that only grows; the pack keeps one small row for each live call ([`CallRow`]: the
-//! call's id, the last sequence and a digest of the last state; no word, no sound). A state is taken only when it
+//! call's id, the last sequence, a digest of the last state and whether turns are owed; no word, no sound). A state is taken only when it
 //! is the one the row names, handed back by that actor at that place: an older state, a changed one, another
 //! caller's or another place's is refused before any field of it is used. The row is put with every part that is
 //! done and deleted by the part that ends the call. A caller that goes without an end leaves its row: it is live
 //! for a ceiling of the code after its last part (`CALL_ROW_LIVE_MS`), and the next start of that person at that
-//! place deletes it.
+//! place deletes it, unless the row says that turns of its call are still owed.
 
 use super::say::{is_absent, sound_part};
 use super::{At, Inner, done, held, refused};
@@ -238,10 +238,12 @@ impl At<'_> {
         };
         // A start clears what this person's earlier calls left at this place: the row of a call whose caller went
         // without an end (it crashed, or never hung up) and that no part has touched for the ceiling. Each is
-        // deleted only as this act read it: a part that came back to it in the meantime wins.
+        // deleted only as this act read it: a part that came back to it in the meantime wins. A row that says
+        // turns are owed is spared, whatever its age: the turns are in the caller's state alone, and without the
+        // row the part that writes them (a `HangUp` again, of a call that ended) would be refused and they lost.
         let stale: Vec<(RowKey, Expected)> = if matches!(asked.part, PartIn::Start(_)) {
             let rows = self.view.scan(&kinds::CALL, &calls_of(self.cx.actor.id)).into_iter();
-            rows.filter(|(_, row)| row.kind == kinds::CALL && !call_is_live(row.stamp.when, self.cx.at)).map(|(key, row)| (RowKey::new(kinds::CALL, key), Expected::Version(row.version()))).collect()
+            rows.filter(|(_, row)| row.kind == kinds::CALL && !call_is_live(row.stamp.when, self.cx.at) && !row.read_in_form::<CallRow>().is_ok_and(|call| call.turns_owed)).map(|(key, row)| (RowKey::new(kinds::CALL, key), Expected::Version(row.version()))).collect()
         } else {
             Vec::new()
         };
@@ -290,7 +292,7 @@ impl At<'_> {
         let batch = if state.floor.is_ended() && state.owed.is_empty() {
             batch.delete(key)
         } else {
-            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started };
+            let row = CallRow { session: state.session, sequence: state.sequence, digest: digest_of(&bytes), started: state.started, turns_owed: !state.owed.is_empty() };
             batch.put(Draft::in_form(key, kinds::CALL, self.cx.place, &row).map_err(|_| part_refused("the call's row does not encode"))?)
         };
         let answer = Answer { batch, ..done(&SessionParts { state: bytes, parts: run.out }) };
