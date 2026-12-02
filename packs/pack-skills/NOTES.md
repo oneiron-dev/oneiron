@@ -1,4 +1,4 @@
-# pack-skills: notes after the first mend run
+# pack-skills: notes after the second mend run
 
 Three numbers (`tools/crate_seconds.sh pack-skills`, JOBS=4, on the builders' machine shared with other builders,
 after the merge of the landed base): check after a one-line edit 0.36 to 0.40 s (two runs); tests, build and run, 2.35 to 2.50 s; lines of
@@ -81,6 +81,10 @@ that spell this pack's published forms again, the shipped skill file by both roa
   Memory's shapes and a plain table read by anyone in its place): where a version stands is read with `skills.get`
   and `skills.list`. Proved with a stand-in pack that spells the names again
   (a_pack_that_hears_skills_load_is_told_the_record_of_a_load_and_reads_its_run_and_hash_and_is_told_no_row_beside_a_version).
+- STATE AND FILES STAND AS TABLES OF THE PACK'S OWN (the lead's ruling on the second mend). A state is a state: the
+  guide puts ids, states and moments into rows of a table of your own. A file's bytes are large bytes of a row written
+  from the version's Entity, read by the readers of its sources and taken by the Entity's erase with the body off,
+  which an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_the_body_switched_off proves.
 
 ## What stays after an erase, and why
 Nothing of the pack's. Every row beside a version is written from it, the version's kind names the three tables as
