@@ -36,7 +36,7 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
     added). New: a ceiling of 65,536 evidence ids; the decode of `Invariant` (hand-written; its encode is derived)
     refuses a list deeper than 8 or wider than 64 while it reads, so a caller's bytes cannot nest the decoder.
 
-- `rules` (434 code, 273 tests) | old: `H/tripwires.rs` 24-472; in `H/`, the queue-depth file (`..._depth.rs`) 100-170 and
+- `rules` (434 code, 273 tests; PORTED, NOT CALLED: waits for G15; split in two: `rules.rs`, the rules, and `rules/sources.rs`, the facts they read) | old: `H/tripwires.rs` 24-472; in `H/`, the queue-depth file (`..._depth.rs`) 100-170 and
   the refusal-detector file (`..._detector.rs`) 20-58, both named for the old word for an ask; `H/centroid_evidence.rs`
   29-190 | tier 1: closed-form rules that call no model and refuse nothing.
   - `RuleBounds { window_secs, arrivals, drift, poor_searches }`, `RuleBounds::DEFAULTS` (600, 1000, 100, 32),
@@ -79,7 +79,7 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
     the review's quality score (the design's issue holds none); the measures of text and reference counts. New: a
     ceiling of 1,000,000 references.
 
-- `question` (203 code, 202 tests) | old: `H/tiered.rs` 1-150 and 276-470 (the pure parts);
+- `question` (203 code, 202 tests; PORTED, NOT CALLED: waits for G15 and G9) | old: `H/tiered.rs` 1-150 and 276-470 (the pure parts);
   `crates/oneiron-server/src/ai_host/self_heal_detectors.rs` 409-450; the band of `crates/oneiron/src/llm/decision/local.rs`
   137-138.
   - `ProposedTier` with `token()`; `DetectorPolicy { family, class, prompt, rubric, consecutive }` with `check()`,
@@ -106,7 +106,7 @@ Lines below are lines of Rust without blank and comment lines, code then tests, 
   - Not kept: the reads of the tray, the tries, the tasks and their edges (the body's, through its view). New: a
     ceiling of 1,000,000 edges per walk (the old walk had none).
 
-- `proof` (171 code, 196 tests) | old: `H/issue_evidence.rs` 1-215, 254-282, 327-420, 434-503.
+- `proof` (171 code, 196 tests; PORTED, NOT CALLED: waits for G15) | old: `H/issue_evidence.rs` 1-215, 254-282, 327-420, 434-503.
   - `ObservedRun { run, replay, started_at }`; `observed_window(&[(Id, u64, &[u8])]) -> (Vec<ObservedRun>,
     ReplayCoordinate)`; `WindowJudgment { digest, positive, recipe, recurrence_key, revision, runs }`.
   - `clean_windows(ProvedFinding { own_runs, recipe, recurrence_key }, &[WindowJudgment], cited: &[Id], revision: &str,
