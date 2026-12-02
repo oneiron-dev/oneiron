@@ -24,6 +24,7 @@ core-machine = { workspace = true }
 core-pack = { workspace = true }
 core-pack-api = { workspace = true }
 core-people = { workspace = true }
+core-project = { workspace = true }
 core-replica = { workspace = true }
 core-secret = { workspace = true }
 core-setting = { workspace = true }

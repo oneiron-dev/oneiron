@@ -188,8 +188,9 @@ pub struct Loaded {
 impl Loaded {
     /// The last try whose Accepted fact COUNTS: the one a next try follows. A fact that proves nothing (an accept by
     /// one who was never assigned, whatever number it claims) is not followed, so it cannot stand in a next try's way.
+    /// Nor is a try the fold closed over one who stands no more: the assignee's try names no such try as its "after".
     pub fn last_try(&self) -> Option<(Id, u32)> {
-        self.standing.tries.last().map(|holder| (holder.attempt, holder.number))
+        self.standing.tries.iter().rev().find(|holder| !self.standing.overruled.contains(&holder.attempt)).map(|holder| (holder.attempt, holder.number))
     }
 
     /// The result that closes the task, with its text.

@@ -1,6 +1,10 @@
 //! The helpers packs asked of the set-up while they were built (needs TASK-RESTORE, PROOFS-SIGNED-SET,
 //! CRIT-LINE-ROOM), each used once on the core alone or with the notes pack.
 
+mod large_bytes_scan;
+mod signed_set_at_a_place;
+mod started_project;
+
 use core_gate::core_body::part_a::setting as setting_verbs;
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs, LineSeen};
 use core_gate::tables::keys::RECOVERY_WAIT_MS;

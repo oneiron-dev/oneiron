@@ -326,6 +326,21 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     if let Some(Want::Put(Draft { key, .. }) | Want::Delete(key)) = made.touched_beside(batch) {
         return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a move of Memory's and, beside it, a step of its own at a key of {} that the move wrote: what a move wrote beside its claim (its lineage row, its index entries) stands as the move made it; answer with the move's batch and nothing else at its keys", verb.name, key.table));
     }
+    // Nor a step by hand at a side row of a claim or an edge where the move wrote NO row: a person's accept and a
+    // withdrawal read the claim's lineage and write none, and a lineage drafted there would say anew who may read it.
+    let put_by_a_move: Vec<&RowKey> = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) => Some(&d.key),
+        _ => None,
+    }).collect();
+    let beside_a_moves_row = |want: &Want| match want {
+        Want::Put(Draft { key, .. }) | Want::Delete(key) if row_of_lineage_key(key).is_some_and(|row| MadeByMemory::only_by_a_move(&row.table)) => true,
+        Want::Put(d) if is_index_table(&d.key.table) => indexed_row_of(&d.key.table, &d.body).is_some_and(|row| put_by_a_move.contains(&&row)),
+        Want::Delete(key) if is_index_table(&key.table) => put_by_a_move.iter().any(|row| key.key.ends_with(&encode_row_key(row))),
+        _ => false,
+    };
+    if let Some(Want::Put(Draft { key, .. }) | Want::Delete(key)) = batch.wants.iter().find(|want| beside_a_moves_row(want) && !made.made_step(want, batch)) {
+        return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a step of its own in {} beside a claim or an edge: the lineage row and the index entries of a row of Memory's claim or edge table are written by the move that put or read that row, and by nothing else", verb.name, key.table));
+    }
     for want in &batch.wants {
         let (key, new) = match want {
             Want::Put(d) => (&d.key, Some(d.place)),
