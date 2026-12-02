@@ -12,7 +12,7 @@ use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArg
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
-use crate::{PACK, jobs, keys, kinds, purposes, receipts, revisions, words};
+use crate::{PACK, jobs, keys, kinds, purposes, receipts, revisions, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -364,6 +364,11 @@ impl Act<'_> {
         self.not_blank("the reason of a refusal", &args.text)?;
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
+        // Only the AGENT that runs a task refuses it through the dial (the old door: "only an agent's own refusal
+        // reaches the refusal dial"). A person's no is no self-refusal: a person gives the task back or declines it.
+        if self.core.memory().writer().map(|writer| writer.class) != Some(WriterClass::Agent) {
+            return Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("only an agent that runs a task refuses it through its dial: a person gives the task back ({}) or declines it ({})", verbs::GIVE_BACK, verbs::DECLINE)));
+        }
         // The dial: a level the key holds wins; its default word says "by the kind of vault", which reads as no
         // level set. NEED[TASK-VAULT-KIND]: the kind of the vault and the domain of a task are no values a body
         // reads, so the default is taken as a work vault's and a logistics task's: voice.

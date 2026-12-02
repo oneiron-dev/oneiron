@@ -194,7 +194,7 @@ fn the_holders_refusal_records_one_objection_at_voice_gives_the_task_back_at_vet
     use core_gate::types::CallAnswer;
     use core_pack_api::decls::setting::Value;
     use pack_tasks::forms::NoteArgs;
-    use pack_tasks::{keys, kinds, words};
+    use pack_tasks::{keys, kinds, receipts, words};
     let mut tasks = Tasks::open();
     let bea = tasks.member("Bea", Some(project()));
     let dial = |tasks: &mut Tasks, word: &str| match tasks.vault.set(None, keys::REFUSAL, Value::Text(word.into())) {
@@ -202,33 +202,64 @@ fn the_holders_refusal_records_one_objection_at_voice_gives_the_task_back_at_vet
         CallAnswer::Held { .. } => drop(tasks.vault.confirm_the_one_open_ask()),
         other => panic!("the Owner sets the dial: {other:?}"),
     };
-    let held_by_bea = |tasks: &mut Tasks, line: &str| {
-        let task = tasks.create(None, &CreateArgs { assignee: Some(bea.id), ..CreateArgs::line(line) });
-        tasks.moved(Some(&bea), verbs::ACCEPT, &TaskRef { task });
+    let robo = tasks.agent("Robo", project());
+    let held_by = |tasks: &mut Tasks, who: &super::harness::Member, line: &str| {
+        let task = tasks.create(None, &CreateArgs { assignee: Some(who.id), ..CreateArgs::line(line) });
+        assert_eq!(agent_act(tasks, who, verbs::ACCEPT, &TaskRef { task }), Some(receipts::ACCEPTED));
         task
     };
     let reports = |tasks: &mut Tasks, task| tasks.stored().into_iter().filter(|(key, _)| key.table == kinds::REPORT && key.key.starts_with(&pack_tasks::forms::TaskRef { task }.task.to_stored())).count();
     let refuse = |task| NoteArgs { task, text: "this is the wrong bed".into() };
     // The default: no level set reads as voice.
-    let task = held_by_bea(&mut tasks, "dig up the asparagus");
-    assert_eq!(tasks.refused(Some(&bea), verbs::REFUSE, &NoteArgs { task, text: "  ".into() }).word, words::INPUT_UNREADABLE, "a refusal names its reason: a blank one is refused");
-    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken, "at voice the task goes on");
-    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken);
-    assert_eq!((reports(&mut tasks, task), tasks.get(None, task).holder), (1, Some(bea.id)), "ONE objection is recorded, and she still holds it");
+    // Only the AGENT that runs a task refuses it through the dial; a person who holds one gives it back or declines.
+    let by_a_person = held_by(&mut tasks, &bea, "weed the path");
+    assert_eq!(tasks.refused(Some(&bea), verbs::REFUSE, &NoteArgs { task: by_a_person, text: "  ".into() }).word, words::INPUT_UNREADABLE, "a refusal names its reason: a blank one is refused");
+    let not_an_agent = tasks.refused(Some(&bea), verbs::REFUSE, &refuse(by_a_person));
+    assert!(not_an_agent.word == words::REFUSAL_NOT_ALLOWED && not_an_agent.why.contains("agent"), "a person's no is no self-refusal: {}", not_an_agent.why);
+    assert_eq!(reports(&mut tasks, by_a_person), 0, "and nothing is recorded for it");
+    // The default: no level set reads as voice.
+    let task = held_by(&mut tasks, &robo, "dig up the asparagus");
+    assert_eq!(agent_act(&mut tasks, &robo, verbs::REFUSE, &refuse(task)), Some(receipts::OBJECTED), "at voice the objection is recorded");
+    agent_act(&mut tasks, &robo, verbs::REFUSE, &refuse(task));
+    let seen = tasks.get(None, task);
+    assert_eq!((reports(&mut tasks, task), seen.state, seen.holder), (1, TaskState::Taken, Some(robo.id)), "ONE objection is recorded, the task goes on, and the agent still holds it");
     // A try carries one refusal: the dial turned up later does not give this try back.
     dial(&mut tasks, "veto");
-    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(task)).state, TaskState::Taken);
+    agent_act(&mut tasks, &robo, verbs::REFUSE, &refuse(task));
+    assert_eq!(tasks.get(None, task).state, TaskState::Taken);
     // At veto a fresh try is given back: the try is closed, the promise stands.
-    let vetoed = held_by_bea(&mut tasks, "burn the prunings");
-    assert_eq!(tasks.moved(Some(&bea), verbs::REFUSE, &refuse(vetoed)).state, TaskState::Assigned);
+    let vetoed = held_by(&mut tasks, &robo, "burn the prunings");
+    assert_eq!(agent_act(&mut tasks, &robo, verbs::REFUSE, &refuse(vetoed)), Some(receipts::REFUSED));
     assert_eq!((tasks.get(None, vetoed).state, tasks.get(None, vetoed).holder), (TaskState::Assigned, None));
     // At none the holder may not refuse, and the refusal names the key that would let it.
     dial(&mut tasks, "none");
-    let silent = held_by_bea(&mut tasks, "spray the roses");
-    let refusal = tasks.refused(Some(&bea), verbs::REFUSE, &refuse(silent));
-    assert!(refusal.word == words::REFUSAL_NOT_ALLOWED && refusal.why.contains(keys::REFUSAL.as_str()), "{}", refusal.why);
+    let silent = held_by(&mut tasks, &robo, "spray the roses");
+    assert_eq!(agent_act(&mut tasks, &robo, verbs::REFUSE, &refuse(silent)), Some(words::REFUSAL_NOT_ALLOWED), "at none the move is refused");
+    assert_eq!((reports(&mut tasks, silent), tasks.get(None, silent).holder), (0, Some(robo.id)), "nothing is recorded and the agent still holds it");
     // Only the holder refuses.
     assert_eq!(tasks.refused(None, verbs::REFUSE, &refuse(silent)).word, words::NOT_HOLDER);
+}
+
+/// One act of a member or of an AGENT. An agent's write through a pack's verb may be held for a person's yes: the
+/// ask climbs its rungs until it reaches the Owner, who says yes, and the word is the one the act's receipt ends in
+/// once it is applied, or the word of its refusal.
+fn agent_act<T: serde::Serialize>(tasks: &mut Tasks, agent: &super::harness::Member, verb: core_pack_api::base::register::Name, args: &T) -> Option<core_pack_api::base::register::Name> {
+    use core_gate::types::CallAnswer;
+    match tasks.answer(Some(agent), verb.clone(), args, project()) {
+        CallAnswer::Done { receipt, .. } => receipt.word,
+        CallAnswer::Refused { refusal, .. } => Some(refusal.word),
+        CallAnswer::Held { held, receipt } => {
+            for _ in 0..48 {
+                if !tasks.vault.open_asks().is_empty() {
+                    break;
+                }
+                tasks.vault.tick_after(super::harness::HOUR_MS);
+            }
+            tasks.vault.answer_the_ask_of(held);
+            let (ends, refused) = tasks.vault.confirm_every_open_ask();
+            refused.last().map(|refusal| refusal.word.clone()).or_else(|| ends.into_iter().filter(|end| end.call == receipt.call).next_back().and_then(|end| end.word))
+        }
+    }
 }
 
 /// `tasks.consult`: an ask between agents. The one asked answers with evidence, or "I cannot tell"; an answer with
@@ -339,7 +370,7 @@ fn ends_in<T: serde::Serialize>(tasks: &mut Tasks, who: Option<&super::harness::
 /// three whose word says what the act decided (a report that blocks, a refusal by the dial, an answer that settles).
 #[test]
 fn a_done_acts_receipt_ends_in_the_packs_word_for_what_happened() {
-    use pack_tasks::forms::{AnswerArgs, Created, NoteArgs};
+    use pack_tasks::forms::{AnswerArgs, Created};
     use pack_tasks::receipts;
     let mut tasks = Tasks::open();
     let bea = tasks.member("Bea", Some(project()));
@@ -348,14 +379,13 @@ fn a_done_acts_receipt_ends_in_the_packs_word_for_what_happened() {
     let (accepted, _) = ends_in(&mut tasks, Some(&bea), verbs::ACCEPT, &TaskRef { task });
     let (blocked, _) = ends_in(&mut tasks, Some(&bea), verbs::REPORT, &ReportArgs { task, text: "waiting for rain".into(), blocked_on: vec![task] });
     let (progress, _) = ends_in(&mut tasks, Some(&bea), verbs::REPORT, &ReportArgs { task, text: "half done".into(), blocked_on: Vec::new() });
-    let (objected, _) = ends_in(&mut tasks, Some(&bea), verbs::REFUSE, &NoteArgs { task, text: "too wet".into() });
     let (done, _) = ends_in(&mut tasks, Some(&bea), verbs::FINISH, &FinishArgs { task, attempt: None, result: "thinned".into(), behind: None, judged: None });
     let ask = tasks.ask_first(None, "again next week?", &[bea.id]);
     let (settled, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "yes".into(), evidence: Vec::new() });
     let (later, _) = ends_in(&mut tasks, Some(&bea), verbs::ANSWER, &AnswerArgs { ask, option: "no".into(), evidence: Vec::new() });
     assert_eq!(
-        [created, accepted, blocked, progress, objected, done, settled, later],
-        [Some(receipts::CREATED), Some(receipts::ACCEPTED), Some(receipts::BLOCKED), None, Some(receipts::OBJECTED), Some(receipts::DONE), Some(receipts::SETTLED), Some(receipts::ANSWERED)],
+        [created, accepted, blocked, progress, done, settled, later],
+        [Some(receipts::CREATED), Some(receipts::ACCEPTED), Some(receipts::BLOCKED), None, Some(receipts::DONE), Some(receipts::SETTLED), Some(receipts::ANSWERED)],
         "a report of progress ends in no word of its own; a word after the settlement is answered, not settled"
     );
 }

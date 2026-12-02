@@ -1,9 +1,11 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.42 to 1.18 s. `cargo test -p pack-tasks`: 2.7 to 8.0 s (61 tests: 36
-of the declaration and the pure parts, 25 through the base host). Lines of Rust: 5,398, of which 3,501 are code and
-1,897 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` (four times: once at a load of
-about 18, three times at about 80) and `tools/check_budget.py`, at the end of the third run.
+`cargo check -p pack-tasks` after a one-line edit: 0.41 to 1.18 s. `cargo test -p pack-tasks`: 10.2 to 10.6 s (61 tests:
+36 of the declaration and the pure parts, 25 through the base host; it was 2.7 to 8.0 s before the dial's test walked
+eight held moves of an agent, each confirmed by the Owner once its ask has climbed to him: the one slow test). Lines
+of Rust: 5,433, of which 3,506 are code and 1,927 tests. Measured on the builders' machine with
+`tools/crate_seconds.sh pack-tasks` (six times, at loads of about 18 to 80) and `tools/check_budget.py`, at the end
+of the third run.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
@@ -130,8 +132,11 @@ words with the body switched off. What does stay:
   two TAKES that meet are that fork here too, said and resolved by the owner. Who may answer a consult is the party
   the asker's ConsultAssignee fact proves; the entity's own field is display (the old note on that fact).
   Also mended in the third run: a reference named twice in the context of a consult's question is refused (the
-  old payload's `tasks.consult.duplicate_ref`; only the answer's evidence was checked), and a refusal names its
-  reason (the old door took a reason and none without one).
+  old payload's `tasks.consult.duplicate_ref`; only the answer's evidence was checked); a refusal names its reason
+  (the old door took a reason and none without one); and ONLY AN AGENT refuses through the dial ("only an agent's
+  own refusal reaches the refusal dial", `TV/refusal.rs`, `land_task_refusal`; the pack's brief names the rule as
+  kept): `tasks.refuse` by a person who holds a task is refused `tasks.refusal_not_allowed` and names
+  `tasks.give_back` and `tasks.decline`. The class is the act's proved writer's.
   Found and mended in the second run: WHEN an ask settles (only "first" at the first word; every other rule when
   all asked have spoken, or at "until"), so a tie is a tie whichever word came first.
   FOUND IN THE THIRD RUN AND NOT CARRIED (lines for the lead): a STALE ask (`TV/ask_settlement.rs`, `is_stale`,
@@ -144,10 +149,8 @@ words with the body switched off. What does stay:
   brief has it. The old terminal record of a task merged by the later finish time, a decision before an expiry on a
   tie, then the bytes (`TV/terminal_state.rs`, `merge_task_terminal_register`); here of several closing results the
   newest by the stamp and then the id stands, which is the same kind of rule and can change after an exchange.
-  ONLY AN AGENT REFUSED through the dial in the old code ("only an agent's own refusal reaches the refusal dial":
-  a person's no was a rejection, `TV/refusal.rs`, `land_task_refusal`); here any holder may call `tasks.refuse`.
-  A second, different refusal of one task was refused there ("this task already carries its one refusal"); here it
-  records nothing and answers the state. An abstention of a consult carried a reason there
+  A second, different refusal of one task was refused in the old code ("this task already carries its one refusal",
+  `TV/refusal.rs`, `land_task_refusal`); here it records nothing and answers the state. An abstention of a consult carried a reason there
   (`ConsultResultKind::Abstain { reason_ref }`); here "I cannot tell" may name none. The old tree counted the
   children withheld from its reader; here a task the reader is not shown is no task and is not counted. The old
   streak's fold stopped the write when a run of days overflowed; here the run saturates, which the ceiling of
@@ -249,6 +252,7 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   them; `settled` comes only with a stored settlement, which then never changes. After `tasks.give_back` of a TAKE
   the answer's state is `open`. The board's section says a walk cut at its ceiling as one more count, labelled
   `cut_after`, whose one row is the last task walked.
+  `tasks.refuse` is an AGENT's move: called by a person it is refused `tasks.refusal_not_allowed`.
 
 ## Points (`id | kind | weight | one line`)
 
