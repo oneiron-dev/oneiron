@@ -16,8 +16,8 @@
 
 A second reader read the first build line by line (2 heavy lines, 10 middle, 4 light). This run merged the core's
 newer base, checked each line in the code, mended it with a test and looked for its twins. Numbers at this tip:
-6,089 lines by `tools/check_budget.py` (this run: +380 -159 of code, +318 -42 of tests); the check after a one-line
-edit 0.50 to 0.77 s; 75 tests (45 beside the code, 30 through the base host) in about 6 s under load.
+6,180 lines by `tools/check_budget.py` (this run: +428 -171 of code, +384 -44 of tests); the check after a one-line
+edit 0.50 to 0.77 s; 75 tests (45 beside the code, 30 through the base host) in 4 to 6 s under load.
 
 What changed in the rules:
 - A BATCH WHOSE BASE MOVED NEEDS A NEW BASE (the old driver's hold of that name). When the head does not name the
