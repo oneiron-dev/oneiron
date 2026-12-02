@@ -322,7 +322,9 @@ pub(crate) fn journal_with(
             request_digest: request_digest(&request.port, &request.request),
             // CHOICE[C37]: one hold per act (LN-6), written before the act's commit; every request of the act carries it.
             hold,
-            idempotent_outside: request.safe_to_repeat,
+            // Need BROWSER-N6: never-sent-again wins over safe_to_repeat, frozen once, so the step and the resend
+            // after a renewed login read one word.
+            idempotent_outside: if request.never_sent_again { Some(false) } else { request.safe_to_repeat },
             answer_bound: bound,
             carried: facts.carried.clone(),
             state: IntentState::IntentWritten,
