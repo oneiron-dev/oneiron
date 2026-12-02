@@ -271,3 +271,14 @@ the row of the act that waits on it; that act's next run is handed it, and the c
   that waited is asserted to be handed the inner act's answer at its run after the yes, where it was asserted to be
   told "done, not at hand: NotKept". It still asserts that the inner act was applied once, and now also that the
   waiting row is gone and the inner call's own row keeps no answer.
+
+## Held acts in depth: an act above waits at any depth (ruling R2 of the Gate's chain, the fan-out, Dec 2026)
+
+An act that was itself held, resumed, and that a further act waits on is now kept waiting on a held act below it,
+where it ended refused `gate.nested_act_held`; a waiting act has a "held" receipt and no held row.
+
+- core-gate `call::fill_tests::g1_a_self_fill_that_is_held_at_each_hop_ends_at_the_bound_on_calls_inside_calls` and
+  `call::fill_tests::g1_a_fill_reached_again_through_a_verb_of_the_fillers_pack_ends_at_the_bound`: the next go is
+  said to an unanswered "held" receipt that has a held row (a waiting act has none), where any unanswered "held"
+  receipt was taken and the loop stopped at one without a row. The three assertions stand as they were: at most
+  the bound answered, no held fill left, nothing applied.
