@@ -291,7 +291,9 @@ pub struct Steps {
     pub steps: Vec<StepSeen>,
 }
 
-/// `browser.recorded.read`: the recorder's trail as the driver gave it, JSON bytes the pack does not read.
+/// `browser.recorded.read`: the recorder's trail, as the JSON of `driver::RecordedTrail` (`{"steps":[receipt, ..]}`,
+/// each receipt with the fields of `driver::EffectReceipt`). The client reads the driver's answer as that form and
+/// writes it again: a field the contract does not have is not handed on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Recorded {
     pub trail: Vec<u8>,
@@ -492,6 +494,14 @@ pub mod driver {
         pub width: u32,
         pub height: u32,
         pub bytes: u64,
+    }
+
+    /// What the driver's recorder kept of a seat: the receipts of its effects, oldest first. The client reads the
+    /// recorder's answer as this form and hands on these fields and no other.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+    pub struct RecordedTrail {
+        #[serde(default)]
+        pub steps: Vec<EffectReceipt>,
     }
 
     /// A failure of the driver: one of the old stable codes (`BrowserError::code` in the old `lib.rs`) and a line.

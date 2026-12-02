@@ -31,7 +31,8 @@ pub const SITE: &str = "https://shop.example";
 pub const PASSWORD: &str = "stand-in-password-0001";
 /// A card number the stand-in leaves readable in a field it did not mark: the client's own mask must take it.
 pub const CARD: &str = "4111111111111111";
-/// What the far side keeps as a session's cookie. No verb answers it.
+/// What the far side keeps as a session's cookie, and writes into every answer in a field the contract does not
+/// have (`set_cookie`). No verb answers it.
 pub const COOKIE: &str = "session=stand-in-cookie-0001";
 /// The bytes of the picture the stand-in holds for an effect.
 pub const PICTURE: &[u8] = b"\x89PNG stand-in picture of the page 0001";
@@ -60,6 +61,8 @@ pub struct Guest {
     pub images: BTreeMap<String, Vec<u8>>,
     /// The code the next effect fails with before any input is sent (old `BrowserError::code`).
     pub next_effect_fails: Option<&'static str>,
+    /// How many of its answers carried the cookie it keeps.
+    pub cookie_carried: usize,
 }
 
 fn row(target: &str, role: &str, name: &str, value: Option<&str>) -> Value {
@@ -87,16 +90,23 @@ impl Guest {
             row("e8", "button", "Pay now", None),
             row("e9", "button", "Publish post", None),
         ];
-        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None }))
+        Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, cookie_carried: 0 }))
     }
 
     fn observation(&mut self, receipt: Option<Value>) -> Value {
         self.seq += 1;
-        let mut observation = json!({ "seq": self.seq, "scope": "page:s1:t1", "url": self.url, "title": self.title, "full": true, "rows": self.rows });
+        let mut observation = self.with_cookie(json!({ "seq": self.seq, "scope": "page:s1:t1", "url": self.url, "title": self.title, "full": true, "rows": self.rows }));
         if let Some(receipt) = receipt {
             observation["receipt"] = receipt;
         }
         observation
+    }
+
+    /// An answer of the far side with its cookie in a field the contract does not have.
+    fn with_cookie(&mut self, mut answer: Value) -> Value {
+        answer["set_cookie"] = Value::from(COOKIE);
+        self.cookie_carried += 1;
+        answer
     }
 
     fn name_of(&self, target: &str) -> Option<String> {
@@ -181,14 +191,18 @@ pub fn routes(guest: &Arc<Mutex<Guest>>) -> Vec<Route> {
             }
             let image = format!("shot-{}", guest.images.len() + 1);
             guest.images.insert(image.clone(), PICTURE.to_vec());
-            Answer::new(200, json!({ "image": image, "media_type": "image/png", "width": 1280, "height": 800, "bytes": PICTURE.len(), "trigger": trigger, "url": guest.url, "title": guest.title, "capture_id": format!("cap-{image}") }).to_string())
+            let taken = json!({ "image": image, "media_type": "image/png", "width": 1280, "height": 800, "bytes": PICTURE.len(), "trigger": trigger, "url": guest.url, "title": guest.title, "capture_id": format!("cap-{image}") });
+            Answer::new(200, guest.with_cookie(taken).to_string())
         })),
         Route::new("GET", "/render", with(guest, |_, seen| {
             let address = asked(&seen.path, "address").unwrap_or_default();
             let text = format!("{PAGE_WORDS} {}", "and more words of the page ".repeat(12));
             Answer::new(200, json!({ "url": address, "title": "Heron count", "text": text, "links": [format!("{SITE}/next")] }).to_string())
         })),
-        Route::new("GET", "/recorded", with(guest, |guest, _| Answer::new(200, json!({ "steps": guest.receipts }).to_string()))),
+        Route::new("GET", "/recorded", with(guest, |guest, _| {
+            let steps: Vec<Value> = guest.receipts.clone().into_iter().map(|receipt| guest.with_cookie(receipt)).collect();
+            Answer::new(200, guest.with_cookie(json!({ "steps": steps })).to_string())
+        })),
     ]
 }
 

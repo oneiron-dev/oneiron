@@ -9,7 +9,7 @@
 use super::seat::{control_words, listed_at, origin_mark};
 use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_key, step_state_prefix, write_context};
 use crate::effect_class::ControlTextTooLong;
-use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RenderedPage, Screenshot};
+use crate::forms::driver::{DriverAct, DriverFailure, EffectReceipt, HOST, Observation, PATH_ACT, PATH_IMAGE, PATH_OBSERVE, PATH_PRESS, PATH_RECEIPT, PATH_RECORDED, PATH_RENDER, PATH_SCREENSHOT, RecordedTrail, RenderedPage, Screenshot};
 use crate::forms::web::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
 use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, Picture, PictureArgs, Pictured, PressArgs, Recorded, ScrollDirection, SeatHolder, SeatRef, SeatRow, StepStarted, StepStateRow};
 use crate::outline::is_control;
@@ -390,15 +390,13 @@ pub(super) fn render(core: &dyn CoreCalls, request: RenderRequest) -> Result<Ans
     done(&RenderAnswer::Rendered(Rendered { text: page.text, title: page.title, address: request.address, final_address, links: page.links }), Batch::new())
 }
 
-/// `browser.recorded.read`: the recorder's trail as the driver gives it, for the pack `workflow-replay`.
+/// `browser.recorded.read`: the recorder's trail, read as the contract's form and written again (nothing the
+/// contract does not name is handed on), for the pack `workflow-replay`.
 pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SeatRef) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
-    let answer = read_driver(core, ports::DRIVER_RECORDED, PATH_RECORDED, vec![("seat", args.seat.to_hex())])?;
-    if !(200..300).contains(&answer.status) {
-        return Err(Refusal::new(words::DRIVER_FAILED, format!("the driver answered {}", failure_code(&answer))));
-    }
-    done(&Recorded { trail: answer.body }, Batch::new())
+    let trail: RecordedTrail = read_json(&read_driver(core, ports::DRIVER_RECORDED, PATH_RECORDED, vec![("seat", args.seat.to_hex())])?)?;
+    done(&Recorded { trail: serde_json::to_vec(&trail).expect("plain data") }, Batch::new())
 }
 
 #[cfg(test)]

@@ -113,26 +113,48 @@ fn each_verb_on(vault: &mut Vault, who: KeyHandle, seat: Id) -> Vec<(Name, CallA
 #[test]
 fn a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_verb_returns_a_cookie() {
     let mut vault = Vault::installed();
-    let mia = vault.let_in("Mia", Some(home())).key;
-    let seat = vault.open_seat(Some(mia)).seat;
-    done(vault.act(Some(mia), seat, Act::Click { target: "e1".into() }), &verbs::ACT);
+    let of_the_run = vault.let_in("member-a", Some(home())).key;
+    let (opened, _) = done(vault.call_with(Some(of_the_run), verbs::OPEN, &pack_browser_automation::forms::OpenArgs::default(), home()), &verbs::OPEN);
+    let seat = decode::<SeatSeen>(&opened).seat;
+    done(vault.act(Some(of_the_run), seat, Act::Click { target: "e1".into() }), &verbs::ACT);
     vault.ticks(4);
     // In another place with the power: the seat is not there.
-    let noor = vault.let_in("Noor", Some(elsewhere())).key;
-    for verb in [verbs::STEP_LIST, verbs::CLOSE, verbs::RECORDED_READ] {
-        let refusal = refused(vault.call_with(Some(noor), verb.clone(), &SeatRef { seat }, elsewhere()));
+    let elsewhere_with_the_power = vault.let_in("member-b", Some(elsewhere())).key;
+    for verb in [verbs::SEAT_READ, verbs::STEP_LIST, verbs::CLOSE, verbs::RECORDED_READ] {
+        let refusal = refused(vault.call_with(Some(elsewhere_with_the_power), verb.clone(), &SeatRef { seat }, elsewhere()));
         assert_eq!(refusal.word, words::NO_SUCH_SEAT, "{verb}: {}", refusal.why);
     }
-    let refusal = refused(vault.call_with(Some(noor), verbs::OBSERVE, &pack_browser_automation::forms::ObserveArgs { seat, full: true, cursor: None }, elsewhere()));
+    let refusal = refused(vault.call_with(Some(elsewhere_with_the_power), verbs::OBSERVE, &pack_browser_automation::forms::ObserveArgs { seat, full: true, cursor: None }, elsewhere()));
     assert_eq!(refusal.word, words::NO_SUCH_SEAT);
+    // In the SAME place WITH the member's preset, and not of the run: the seat, its steps, the recorder's trail and
+    // the page are not there.
+    let same_place_with_the_power = vault.let_in("member-c", Some(home())).key;
+    for verb in [verbs::SEAT_READ, verbs::STEP_LIST, verbs::RECORDED_READ] {
+        let refusal = refused(vault.call_with(Some(same_place_with_the_power), verb.clone(), &SeatRef { seat }, home()));
+        assert_eq!(refusal.word, words::NO_SUCH_SEAT, "{verb}: {}", refusal.why);
+    }
+    assert_eq!(refused(vault.observe(Some(same_place_with_the_power), seat)).word, words::NO_SUCH_SEAT);
     // In the same place without the power: the Gate refuses before the body runs.
-    let omar = vault.let_in("Omar", None).key;
-    let refusal = refused(vault.call_with(Some(omar), verbs::STEP_LIST, &SeatRef { seat }, home()));
+    let without_the_power = vault.let_in("member-d", None).key;
+    let refusal = refused(vault.call_with(Some(without_the_power), verbs::STEP_LIST, &SeatRef { seat }, home()));
     assert_ne!(refusal.word, words::NO_SUCH_SEAT, "a person with no Grant is refused by the Gate: {}", refusal.word);
-    // No answer of a verb holds the far side's cookie, and no stored row does.
-    let page = vault.observe(Some(mia), seat);
-    let (output, _) = done(page, &verbs::OBSERVE);
-    assert!(!output.windows(COOKIE.len()).any(|w| w == COOKIE.as_bytes()) && vault.tables_holding(COOKIE.as_bytes()).is_empty());
+    // The cookie. The far side keeps one, and this stand-in writes it into every answer in a field the contract
+    // does not have. The output of every verb, the recorder's trail too, is searched for it, and every stored row.
+    let mut outputs = vec![(verbs::OPEN, opened)];
+    outputs.push((verbs::PRESS_SEND, done(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND).0));
+    vault.ticks(4);
+    outputs.push((verbs::SITE_ACTION_PUT, done(vault.call_with(Some(of_the_run), verbs::SITE_ACTION_PUT, &SiteAction { origin: SITE.into(), control: "Help".into(), class: None }, home()), &verbs::SITE_ACTION_PUT).0));
+    for (verb, answer) in each_verb_on(&mut vault, of_the_run, seat) {
+        outputs.push((verb.clone(), done(answer, &verb).0));
+    }
+    let carried = vault.guest.lock().expect("the guest").cookie_carried;
+    assert!(carried >= outputs.len() - 6, "the far side's answers carried the cookie: {carried}");
+    let recorded: pack_browser_automation::forms::Recorded = decode(&outputs.iter().find(|(verb, _)| verb == &verbs::RECORDED_READ).expect("the trail was read").1);
+    assert!(String::from_utf8_lossy(&recorded.trail).contains("Send message"), "the recorder's trail was read: it names the press");
+    for (verb, output) in &outputs {
+        assert!(!output.windows(COOKIE.len()).any(|w| w == COOKIE.as_bytes()), "{verb} answers the far side's cookie");
+    }
+    assert_eq!(vault.tables_holding(COOKIE.as_bytes()), Vec::<String>::new(), "no stored row holds the cookie");
 }
 
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
