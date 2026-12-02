@@ -146,10 +146,13 @@ pub mod words {
     pub const CALL_REFUSED: Name = Name::new("voice.call_refused");
     /// A nested call is done and its answer is not at hand (the act ran again): no sound can be handed out.
     pub const ANSWER_NOT_AT_HAND: Name = Name::new("voice.answer_not_at_hand");
+    /// A nested call waits for a person's yes. No act of this pack waits with it (its sound, its words and its
+    /// state would be kept with the wait): the act ends refused, and is sent again once the ask is answered.
+    pub const INNER_ACT_HELD: Name = Name::new("voice.inner_act_held");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, TEXT_EMPTY, NOT_STARTED, STATE_UNREADABLE, CALL_ENDED, SETTING_REFUSED, SOUND_REFUSED,
-        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND,
+        PART_REFUSED, CALL_REFUSED, ANSWER_NOT_AT_HAND, INNER_ACT_HELD,
     ];
 }
 

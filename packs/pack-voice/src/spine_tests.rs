@@ -227,6 +227,7 @@ impl Call {
         let cx = ActContext { actor, for_whom: actor, place, settings: self.settings.clone(), at: Moment(1_000), act, scope: ScopeValue::nothing(actor.id, Moment(1_000)) };
         let input = ActInput { args, audience: audience.to_vec(), ..ActInput::default() }.encode();
         let mut answer = body().call(verb, &cx, &*self.rows.borrow(), &input, &self.script)?;
+        assert_eq!(answer.waits_on, None, "no act of this body waits on an inner act");
         assert!(verb == &verbs::SESSION || answer.batch.is_empty(), "only a part of a call puts a row");
         self.rows.borrow_mut().apply(std::mem::take(&mut answer.batch), actor.id);
         Ok(answer)
@@ -561,12 +562,23 @@ fn an_utterance_longer_than_voice_utterance_max_seconds_is_heard_as_several_call
     assert_eq!(made.iter().filter(|m| matches!(m, Made::Reply { .. })).count(), 1);
 }
 
+// Reading line 2: an act that waits on an inner act is kept by the Gate with its whole input until the yes; the
+// input of a part is the person's sound and the call's state. So no act of this body waits.
 #[test]
-fn a_nested_call_that_is_held_makes_the_part_wait_on_it() {
-    let call = Call::new(Script { speech_held: true, ..Script::default() });
-    let answer = call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: None }).unwrap(), &[]).unwrap();
-    assert_eq!(answer.waits_on, Some(HeldAct(id("held-speech"))));
-    assert!(answer.output.is_empty());
+fn a_part_of_a_call_and_a_say_whose_inner_call_is_held_end_refused_and_never_wait_and_the_same_part_sent_again_is_done() {
+    let mut call = Call::started(Script { speech_held: true, ..Script::default() });
+    let sequence_before = call.rows.borrow().0.values().next().unwrap().version();
+    let refusal = call.part_heard_by(1_000, utterance(500), &[]).unwrap_err();
+    assert_eq!(refusal.word, words::INNER_ACT_HELD);
+    assert!(refusal.why.contains("model.speak") && refusal.why.contains("send it again"), "{refusal}");
+    assert_eq!(call.rows.borrow().0.values().next().unwrap().version(), sequence_before, "the refused part moved nothing");
+    // The ask is answered: the same part with the same state is done.
+    call.script.speech_held = false;
+    let (parts, _) = call.part(1_000, utterance(500));
+    assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 1 })), "{parts:?}");
+    let held = Call::new(Script { speech_held: true, ..Script::default() });
+    let refusal = held.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: None }).unwrap(), &[]).unwrap_err();
+    assert_eq!(refusal.word, words::INNER_ACT_HELD);
 }
 
 #[test]

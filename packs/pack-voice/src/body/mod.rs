@@ -98,16 +98,18 @@ struct At<'a> {
 /// How a nested call ended, when it was not refused by this body's own rule.
 enum Inner<O> {
     Done(O),
-    /// The inner act waits: this act answers `Answer::waiting_on`.
+    /// The inner act waits for a person's yes. No act of this body waits with it (see [`held`]).
     Held(HeldAct),
     /// The inner act was refused, with its own word.
     Refused(Refusal),
 }
 
-/// What a step of this body gives: its value, or the held act the whole act must wait on.
-enum Step<T> {
-    Went(T),
-    Waits(HeldAct),
+/// This body's refusal for a nested call that is HELD. An act that waits on an inner act is kept by the Gate with
+/// its whole input until the yes, and the input of a part of a call is the person's sound and the call's state,
+/// the input of `voice.say` its text: so no act of this body ever waits. It ends refused, nothing of it is kept,
+/// and the caller sends it again once the ask is answered.
+fn held(verb: &Name, held: &HeldAct) -> Refusal {
+    Refusal::new(words::INNER_ACT_HELD, format!("{verb} waits for a yes (the held act {:?}); this act does not wait with it, since its sound, its words and its state would be kept with the wait: send it again once the ask is answered", held.0))
 }
 
 impl At<'_> {
@@ -133,11 +135,11 @@ impl At<'_> {
         }
     }
 
-    /// The same call, where a refusal of the inner act ends this act.
-    fn call_or_refuse<A: Serialize, O: DeserializeOwned>(&self, verb: &Name, asked: &A) -> Result<Step<O>, Refusal> {
+    /// The same call, where a refusal or a hold of the inner act ends this act.
+    fn call_or_refuse<A: Serialize, O: DeserializeOwned>(&self, verb: &Name, asked: &A) -> Result<O, Refusal> {
         match self.call(verb, asked)? {
-            Inner::Done(answer) => Ok(Step::Went(answer)),
-            Inner::Held(held) => Ok(Step::Waits(held)),
+            Inner::Done(answer) => Ok(answer),
+            Inner::Held(waits) => Err(held(verb, &waits)),
             Inner::Refused(refusal) => Err(refused(verb, &refusal)),
         }
     }

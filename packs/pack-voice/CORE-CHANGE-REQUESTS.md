@@ -4,6 +4,7 @@
 
 - VOICE-N1 | a number a body states for its done act's receipt, beside the word (`Answer::counting(n)`), kept as a number and never as text | "the receipt counts the parts" has no carrier today | sentence 1 (today the count is read from the receipts of the nested speech calls, one a part)
 - VOICE-N2 | an erase of a turn reaches the Gate's kept answers of the acts that made it (the nested calls whose answers became the turn's words) | words of an erased turn stay in kept answers | sentence 6 (and sentence 1 for the clip); narrowed by the lead: the reply is asked off the record through the hub's own twin, and hearing and speech wait for twins of the hub, not for the core
+- VOICE-N3 | a verb says of its INPUT that the Gate keeps it nowhere for an act it holds or parks (`input_not_kept: true` beside `answer_not_kept`): a held or waiting act of such a verb keeps no copy of its input, and its caller is told to send it again at the yes | a held act's kept input holds sound and words | sentences 2, 5 and 6 (the hold of `voice.session` and `voice.say` before the body runs; the body's own waits are gone: an inner hold ends the act refused with `voice.inner_act_held`)
 
 Known by their ids in the pack's brief, not filed again; each with the sentence it blocks:
 

@@ -16,7 +16,7 @@
 //! done and deleted by the part that ends the call.
 
 use super::say::{is_absent, sound_part};
-use super::{At, Inner, Step, done, refused};
+use super::{At, Inner, done, held, refused};
 use crate::clauses::ClauseCutter;
 use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Mark, Message, Part, Reply, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
 use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
@@ -32,7 +32,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected};
-use core_pack_api::{ActInput, Answer, Audience, HeldAct};
+use core_pack_api::{ActInput, Answer, Audience};
 use serde::{Deserialize, Serialize};
 
 /// The form of the state, as its first byte says it: a state of another form is not read.
@@ -196,13 +196,11 @@ impl At<'_> {
                 stopped.audience_moved = true;
             }
         }
-        let waits = match asked.part {
-            PartIn::Start(_) | PartIn::Roster => None,
+        // No part waits on an inner act: one that is held ends the part refused ([`held`]), and it is sent again.
+        match asked.part {
+            PartIn::Start(_) | PartIn::Roster => {}
             PartIn::Sound { pcm, stopped } => self.sound(&mut state, &pcm, stopped, asked.at_ms, &mut run)?,
-            PartIn::Speaking { speaking, words } => {
-                self.speaking(&mut state, speaking, &words, asked.at_ms, &mut run)?;
-                None
-            }
+            PartIn::Speaking { speaking, words } => self.speaking(&mut state, speaking, &words, asked.at_ms, &mut run)?,
             PartIn::Played { epoch, samples } => {
                 if let Some(reply) = state.reply.as_mut().filter(|reply| reply.ledger.epoch() == epoch) {
                     reply.played = Some(reply.played.unwrap_or(0).max(samples));
@@ -212,27 +210,18 @@ impl At<'_> {
                     self.settle_stopped(&mut state);
                     self.post_owed(&mut state, Settling::Tries).ok();
                 }
-                None
             }
-            PartIn::Drained { epoch } => {
-                self.drained(&mut state, epoch)?;
-                None
-            }
+            PartIn::Drained { epoch } => self.drained(&mut state, epoch)?,
             PartIn::OutputFailed { epoch } => {
                 if let Some(plan) = state.floor.output_failed(epoch) {
                     self.stopped(&mut state, plan, &mut run);
                 }
-                None
             }
             PartIn::HangUp => {
                 let plan = state.floor.end();
                 self.stopped(&mut state, plan, &mut run);
                 self.post_owed(&mut state, Settling::Settles)?;
-                None
             }
-        };
-        if let Some(held) = waits {
-            return Ok(Answer::waiting_on(held));
         }
         state.last_at_ms = asked.at_ms;
         state.sequence = state.sequence.checked_add(1).ok_or_else(|| part_refused("the call has had more parts than its sequence counts; start a new call"))?;
@@ -330,7 +319,7 @@ impl At<'_> {
     // CHOICE[VOICE-sustained]: the old session cut on ANY speech held to the sustained hold, whatever it said; the
     // pack's brief says a listener's sound does not take the floor however long. The brief's reading is built
     // here, in the spine: a run whose words so far are only a listener's sound is not counted as speech.
-    fn sound(&self, state: &mut CallState, pcm: &[u8], stopped: bool, at_ms: u64, run: &mut Run) -> Result<Option<HeldAct>, Refusal> {
+    fn sound(&self, state: &mut CallState, pcm: &[u8], stopped: bool, at_ms: u64, run: &mut Run) -> Result<(), Refusal> {
         let settings = self.settings();
         let holds = settings.floor_holds()?;
         let listen = settings.listen_words()?;
@@ -344,9 +333,8 @@ impl At<'_> {
         }
         for clip in clips {
             match self.hear(&clip.wav)? {
-                Step::Went(HeardWords::Final(text)) => state.heard.push(text),
-                Step::Went(HeardWords::Endpoint) => {}
-                Step::Waits(held) => return Ok(Some(held)),
+                HeardWords::Final(text) => state.heard.push(text),
+                HeardWords::Endpoint => {}
             }
         }
         let heard = if stopped { std::mem::take(&mut state.heard).join(" ") } else { state.heard.join(" ") };
@@ -360,19 +348,19 @@ impl At<'_> {
             }
         }
         if !stopped {
-            return Ok(None);
+            return Ok(());
         }
         if heard.is_empty() {
             // The utterance said nothing: an endpoint. The run of speech ends and no reply starts.
             state.floor.observe_speech(at_ms, false, holds).map_err(floor_refused)?;
-            return Ok(None);
+            return Ok(());
         }
         run.out.push(PartOut::Heard { text: heard.clone() });
         let taken = state.floor.observe_words(WordsKind::Final, &heard, true, &listen);
         state.floor.observe_speech(at_ms, false, holds).map_err(floor_refused)?;
         match taken {
             // A listener's sound, of any length, changes nothing (VOICE-I5).
-            FloorWords::ListenerSound => return Ok(None),
+            FloorWords::ListenerSound => return Ok(()),
             FloorWords::Cut(plan) => self.stopped(state, plan, run),
             FloorWords::Prepare => {}
         }
@@ -398,10 +386,10 @@ impl At<'_> {
 
     /// One reply to the words heard: the turns owed, the person's turn, the reply's text, then its clauses as
     /// sound. A final is never taken while a reply is live: the words are told and no reply replaces it.
-    fn answer(&self, state: &mut CallState, heard: &str, run: &mut Run) -> Result<Option<HeldAct>, Refusal> {
+    fn answer(&self, state: &mut CallState, heard: &str, run: &mut Run) -> Result<(), Refusal> {
         let epoch = match state.floor.start_reply(AudienceRead::Same) {
             Ok(epoch) => epoch,
-            Err(FloorRefusal::ReplyStillLive) => return Ok(None),
+            Err(FloorRefusal::ReplyStillLive) => return Ok(()),
             Err(other) => return Err(floor_refused(other)),
         };
         // A stop that was never acknowledged settles on the count known, and what an earlier cut left owed is
@@ -414,14 +402,8 @@ impl At<'_> {
         let persons_turn = self.keeps_turns(state).then(|| OwedTurn { text: heard.to_string(), complete: true });
         // The voice is bound before the reply's model is asked: a voice that cannot be bound stops the reply
         // before any word of it is made.
-        let voice = match self.voice_of(state.start.voice.as_ref())? {
-            Step::Went(voice) => voice,
-            Step::Waits(held) => return Ok(Some(held)),
-        };
-        let found = match self.recalled(heard, &state.roster)? {
-            Step::Went(found) => found,
-            Step::Waits(held) => return Ok(Some(held)),
-        };
+        let voice = self.voice_of(state.start.voice.as_ref())?;
+        let found = self.recalled(heard, &state.roster)?;
         // The reply's model is told what the person heard of the reply before, then what recall found, then the
         // transcript (the order of the old reply builder: the turn's context stands before the transcript).
         // NAMES[talk]: the call's earlier turns are read from its thread when the pack `talk` is built.
@@ -431,10 +413,7 @@ impl At<'_> {
         // NAMES[model-routing]: `model.generate.unkept`, bound by the purpose `voice`. Off the record: the Gate
         // keeps no answer of it, so the reply's words stand in no kept answer. The hub serves it only by an offer
         // whose filler has reported that it keeps no answer.
-        let answered: CallAnswered = match self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))? {
-            Step::Went(answered) => answered,
-            Step::Waits(held) => return Ok(Some(held)),
-        };
+        let answered: CallAnswered = self.call_or_refuse(&names::MODEL_GENERATE_UNKEPT, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))?;
         let written: String = answered.texts().collect();
         let max_bytes = self.settings().clause_max_bytes()?;
         let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None, audience_moved: false, turn_kept: false };
@@ -450,9 +429,9 @@ impl At<'_> {
         // stopped one; a detection only narrows).
         for piece in &said {
             match self.may_be_said(piece)? {
-                Step::Went(Judged::Deliver) => {}
-                Step::Went(Judged::NoRuleCanStand) => break,
-                Step::Went(Judged::Stop) => {
+                Judged::Deliver => {}
+                Judged::NoRuleCanStand => break,
+                Judged::Stop => {
                     state.floor.reply_text_done(epoch);
                     reply.played = Some(0);
                     state.reply = Some(reply);
@@ -460,16 +439,12 @@ impl At<'_> {
                     if let Some(plan) = state.floor.verdict_stops(epoch, true) {
                         self.stopped(state, plan, run);
                     }
-                    return Ok(None);
+                    return Ok(());
                 }
-                Step::Waits(held) => return Ok(Some(held)),
             }
         }
         for piece in said {
-            let sound = match self.speak(piece, voice.as_deref())? {
-                Step::Went(sound) => sound,
-                Step::Waits(held) => return Ok(Some(held)),
-            };
+            let sound = self.speak(piece, voice.as_deref())?;
             let submission = reply.ledger.clause(piece.to_string()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
             reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
             run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
@@ -478,7 +453,7 @@ impl At<'_> {
         state.reply = Some(reply);
         state.owed.extend(persons_turn);
         run.out.push(PartOut::ReplyRendered { epoch });
-        Ok(None)
+        Ok(())
     }
 
     /// Everything handed out of the reply was played: the agent's hold on the floor ends, and its turn is
@@ -500,7 +475,7 @@ impl At<'_> {
     /// What recall finds for the words heard, as text for the reply's model; `None` when it found nothing, was
     /// skipped, or the pack `recall-ranking` is not installed. The roster is the audience of the ask: the view of
     /// recall narrows to what each listener may read, so a reply uses no row a listener may not.
-    fn recalled(&self, heard: &str, roster: &[Audience]) -> Result<Step<Option<String>>, Refusal> {
+    fn recalled(&self, heard: &str, roster: &[Audience]) -> Result<Option<String>, Refusal> {
         // NAMES[recall-ranking]: `recall.ask` reads its place from the frame; light effort under the call deadline.
         let settings = self.settings();
         let asked = AskArgs {
@@ -519,32 +494,29 @@ impl At<'_> {
         };
         let frame = ActInput { place: Some(self.cx.place), audience: roster.to_vec(), args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() };
         match self.call_framed::<Reply>(&names::RECALL_ASK, frame)? {
-            Inner::Done(reply) => Ok(Step::Went(reply.text.filter(|text| !text.trim().is_empty() && !matches!(reply.mark, Mark::Abstained | Mark::Skipped | Mark::Stopped)))),
-            Inner::Held(held) => Ok(Step::Waits(held)),
-            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(None)),
+            Inner::Done(reply) => Ok(reply.text.filter(|text| !text.trim().is_empty() && !matches!(reply.mark, Mark::Abstained | Mark::Skipped | Mark::Stopped))),
+            Inner::Held(waits) => Err(held(&names::RECALL_ASK, &waits)),
+            Inner::Refused(refusal) if is_absent(&refusal) => Ok(None),
             Inner::Refused(refusal) => Err(refused(&names::RECALL_ASK, &refusal)),
         }
     }
 
     /// One hearing call: the clip in, its words out.
-    fn hear(&self, wav: &[u8]) -> Result<Step<HeardWords>, Refusal> {
+    fn hear(&self, wav: &[u8]) -> Result<HeardWords, Refusal> {
         // NAMES[model-routing]: `model.transcribe`, bound by the role the old code bound hearing by.
         let clip = Part::Audio { media_type: WAV.to_string(), data: base64::engine::general_purpose::STANDARD.encode(wav) };
         let asked = CallAsked::of(Bind::Role(names::ROLE_HEAR.to_string()), vec![Message { role: Role::User, parts: vec![clip] }]);
-        Ok(match self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE, &asked)? {
-            Step::Went(answered) => Step::Went(heard_words(answered.texts())),
-            Step::Waits(held) => Step::Waits(held),
-        })
+        Ok(heard_words(self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE, &asked)?.texts()))
     }
 
     /// Whether a clause may be said, by the verdict of the pack `egress-policy`.
-    fn may_be_said(&self, text: &str) -> Result<Step<Judged>, Refusal> {
+    fn may_be_said(&self, text: &str) -> Result<Judged, Refusal> {
         // NAMES[egress-policy]: `egress.judge`. `about` is the row of the turn being rendered, which is the pack
         // `talk`'s and is not written yet: none is handed in, and a rule that routes to help is refused by it.
         match self.call::<_, Verdict>(&names::EGRESS_JUDGE, &JudgeArgs { text: text.to_string(), about: None })? {
-            Inner::Done(verdict) => Ok(Step::Went(if verdict.deliver { Judged::Deliver } else { Judged::Stop })),
-            Inner::Held(held) => Ok(Step::Waits(held)),
-            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(Judged::NoRuleCanStand)),
+            Inner::Done(verdict) => Ok(if verdict.deliver { Judged::Deliver } else { Judged::Stop }),
+            Inner::Held(waits) => Err(held(&names::EGRESS_JUDGE, &waits)),
+            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Judged::NoRuleCanStand),
             Inner::Refused(refusal) => Err(refused(&names::EGRESS_JUDGE, &refusal)),
         }
     }
