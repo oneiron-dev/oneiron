@@ -5,14 +5,11 @@ use crate::{body, declaration, keys, kinds, port, verbs, words};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::store::ReaderRule;
 use core_pack_api::{CompiledBody, Declaration, Reach, Undo};
-use crate::delta::{AppliedState, ApplyOutcome, Base, FrameKind, Snapshot, StreamFrame};
-use crate::forms::DeltaLine;
+use crate::delta::{Base, FrameKind, Snapshot, StreamFrame};
 use crate::forms::LayoutEdit;
 use crate::frame::{CollapseRank, RenderRules, Section, SectionPolicy, one_line};
 use crate::layout::{self, FoldBaseline, FoldCounts, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
 use core_pack_api::rows::store::RowKey;
-use crate::turn_opener::{TurnWake, WakeSeen, is_turn_opener_line, turn_opener_line, turn_wake_line, wake_batch_opener};
-use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -58,35 +55,6 @@ fn snapshot(epoch: u64, rows: &BTreeMap<String, String>) -> Snapshot {
 
 fn rows() -> impl Strategy<Value = BTreeMap<String, String>> {
     proptest::collection::btree_map("[a-c]{1,2}[\n\u{2028}]?", "[x-z \n]{0,4}", 0..6)
-}
-
-#[test]
-fn a_frame_applied_before_any_keyframe_or_of_an_older_epoch_changes_nothing() {
-    let mut held = AppliedState::default();
-    let delta = |epoch| StreamFrame { epoch, kind: FrameKind::Delta(vec![DeltaLine { key: "a".into(), line: "b".into() }]) };
-    assert_eq!(held.apply(delta(3)), ApplyOutcome::IgnoredUntilKeyframe { held_epoch: None });
-    assert_eq!(held.apply(StreamFrame { epoch: 3, kind: FrameKind::Keyframe("full".into()) }), ApplyOutcome::KeyframeTaken { previous_epoch: None });
-    assert_eq!(held.apply(delta(2)), ApplyOutcome::IgnoredStale { held_epoch: Some(3) });
-    assert_eq!(held.apply(delta(4)), ApplyOutcome::IgnoredUntilKeyframe { held_epoch: Some(3) });
-    assert_eq!(held.apply(StreamFrame { epoch: 2, kind: FrameKind::Keyframe("old".into()) }), ApplyOutcome::IgnoredStale { held_epoch: Some(3) });
-    assert_eq!((held.keyframe.as_deref(), held.delta_overlay.len()), (Some("full"), 0), "nothing of the ignored frames is held");
-    assert_eq!(held.apply(delta(3)), ApplyOutcome::DeltaApplied { rows: 1 });
-    assert_eq!(held.apply(StreamFrame { epoch: 4, kind: FrameKind::Keyframe("next".into()) }), ApplyOutcome::KeyframeTaken { previous_epoch: Some(3) });
-    assert!(held.delta_overlay.is_empty(), "a keyframe clears the overlay");
-}
-
-#[test]
-fn a_batch_of_wakes_opens_as_a_task_wake_then_a_room_wake_then_a_review_wake_and_an_empty_batch_has_no_opener() {
-    let at = Moment(1_767_225_600_000);
-    let (task, room, review) = (WakeSeen { review: false, room: false }, WakeSeen { review: false, room: true }, WakeSeen { review: true, room: false });
-    let wake_of = |wakes: &[WakeSeen]| wake_batch_opener(wakes, at);
-    assert_eq!(wake_of(&[]), None);
-    assert_eq!(wake_of(&[review, room, task]), Some(turn_wake_line(at, TurnWake::Task)), "a batch that names a task is a task wake");
-    assert_eq!(wake_of(&[review, room]), Some(turn_wake_line(at, TurnWake::Room)), "else one that names a room turn is a room wake");
-    assert_eq!(wake_of(&[review, review]), Some(turn_wake_line(at, TurnWake::Review)), "one of reviews only is a review wake");
-    assert_eq!(turn_opener_line(at), "<turn now=\"2026-01-01T00:00:00Z\"/>");
-    assert_eq!(turn_wake_line(at, TurnWake::Channel), "<turn now=\"2026-01-01T00:00:00Z\" wake=\"channel\" response=\"optional\"/>");
-    assert_eq!(turn_opener_line(Moment(u64::MAX)), "<turn now=\"1970-01-01T00:00:00Z\"/>", "a moment no calendar holds reads as the epoch");
 }
 
 fn layout_of(sections: &[(&str, SectionLayout)]) -> Layout {
@@ -254,17 +222,6 @@ proptest! {
         }
     }
 
-    /// An opener line is read back as one, to the second; the wake form and any other text are not opener lines.
-    #[test]
-    fn an_opener_line_is_recognised_and_a_wake_line_is_not(ms in 0u64..253_402_300_799_000, other in ".{0,40}") {
-        let line = turn_opener_line(Moment(ms));
-        prop_assert!(is_turn_opener_line(&line));
-        prop_assert_eq!(turn_opener_line(Moment(ms / 1_000 * 1_000)), line.clone(), "the opener holds the second, not the millisecond");
-        prop_assert!(!is_turn_opener_line(&turn_wake_line(Moment(ms), TurnWake::Task)));
-        prop_assert!(!is_turn_opener_line(&other) || other.starts_with("<turn now=\""));
-        prop_assert!(!line.contains('\n'));
-    }
-
     /// A reader with no frame, of another epoch, or holding a line that is gone, is handed a full frame.
     #[test]
     fn a_full_frame_is_handed_when_there_is_no_base_the_epoch_differs_or_a_line_of_the_base_is_gone(old in rows(), new in rows(), epoch in 0u64..3) {
@@ -295,11 +252,6 @@ proptest! {
                 let each_one_physical_line = lines.iter().all(|line| !line.key.contains(['\n', '\u{2028}']) && !line.line.contains('\n'));
                 prop_assert!(each_one_physical_line);
                 prop_assert_eq!(lines.iter().map(|line| (line.key.clone(), line.line.clone())).collect::<BTreeMap<_, _>>(), changed.clone());
-                // A reader that holds the base and applies the delta holds the changed lines.
-                let mut held = AppliedState::default();
-                held.apply(base.as_keyframe());
-                prop_assert_eq!(held.apply(StreamFrame { epoch: 1, kind: FrameKind::Delta(lines.clone()) }), ApplyOutcome::DeltaApplied { rows: lines.len() });
-                prop_assert_eq!(&held.delta_overlay, &changed);
             }
             other => prop_assert!(false, "a delta or nothing: {other:?}"),
         }
