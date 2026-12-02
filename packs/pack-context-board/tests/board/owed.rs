@@ -174,3 +174,35 @@ fn a_members_pin_and_layout_row_go_with_the_erase_of_that_member_and_another_rea
     let owners: Frame = vault.owner(verbs::FRAME_PEEK, &step("after", Part::State, None), home());
     assert!(owners.sections.iter().any(|section| section.key == "pins" && section.lines.len() == 1), "the Owner's own pin is still shown: {owners:?}");
 }
+
+/// A kept frame is keyed by its reader and holds what that reader was served: it goes with the erase of that one,
+/// with the board's body off. No row of the pack's, and no lineage row of one, holds the erased member's id.
+#[test]
+fn with_the_body_switched_off_an_erase_of_a_member_takes_every_frame_she_was_served_and_no_row_of_the_packs_holds_her_id() {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
+    let bea = vault.let_in("Bea", Some(home()));
+    let _: Pinned = vault.done_by(Some(bea.key), verbs::PIN_PUT, &pin(&seeds), home());
+    let hers: Frame = vault.done_by(Some(bea.key), verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    let owners: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    assert!(hers.frame.is_some() && owners.frame.is_some(), "each reader has a kept frame");
+    let her_id = Id::from(bea.person).to_stored().to_vec();
+    // The pack's rows, and Memory's lineage rows of them, that hold the member's id in a key or in a body. (Memory's
+    // own mark of an erase, `memory.mark`, is keyed by the key of the row it took: the core's row, need BOARD-N3.)
+    let about_her = |vault: &mut proofs_host::Vault| -> Vec<String> {
+        let holds = |bytes: &[u8], value: &[u8]| bytes.windows(value.len()).any(|window| window == value);
+        let rows = vault.stored_rows().into_iter().filter(|(key, row)| (key.table.as_str().starts_with("board.") || (key.table.as_str() == "memory.lineage" && holds(&key.key, b"board."))) && (holds(&key.key, &her_id) || holds(&row.body, &her_id))).map(|(key, _)| key.table.as_str().to_string()).collect();
+        vault.reopen();
+        rows
+    };
+    assert!(about_her(&mut vault).contains(&kinds::FRAME.as_str().to_string()), "her frame row is keyed by her: a check that can see");
+    assert_eq!(holding(&mut vault, REASON.as_bytes()), vec![FRAME_TABLE.to_string(), PIN_TABLE.to_string()], "her pin's reason sits in her pin row and in the frame that showed it to her");
+    switch_the_board_off(&mut vault);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, bea.person.0), core_vault::log::log_place());
+    assert_eq!(about_her(&mut vault), Vec::<String>::new(), "no row of the pack's and no lineage row of one holds the erased member's id");
+    assert!(holding(&mut vault, REASON.as_bytes()).is_empty(), "no stored row holds a word only she was served");
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1, "the Owner's own frame stands");
+}
