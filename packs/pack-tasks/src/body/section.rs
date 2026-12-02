@@ -120,6 +120,8 @@ impl Act<'_> {
             TaskState::Blocked if holder => vec![verbs::REPORT, verbs::GIVE_BACK],
             TaskState::Asked if asked => vec![verbs::ANSWER],
             TaskState::Done if owner => vec![verbs::REDO],
+            // A fork is resolved by its owner's word: the board offers him the two verbs that write on it.
+            TaskState::Forked if owner => vec![verbs::ASSIGN, verbs::REASSIGN],
             _ => Vec::new(),
         };
         if owner && !task.state.is_end() {
