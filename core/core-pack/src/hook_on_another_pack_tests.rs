@@ -107,3 +107,25 @@ fn a_blocking_hook_that_waited_for_a_verb_is_checked_against_its_power_when_the_
     arrives(&[run_before(&n("courier.send"))]).expect("the power to run before the verb, whatever power the verb is judged under");
     arrives(&[n("courier.dispatch")]).expect("the power the verb is judged under");
 }
+
+/// The twin for a verb IN FORCE (the second reading of the sixth run of the Gate's chain): a replace or an upgrade
+/// of the verb's pack that gives the verb another power is checked the same way, against every blocking hook in
+/// force that binds to it. The hook's pack asked for the power the verb was judged under; under the new power its
+/// hook would be passed over on every act, so the upgrade is refused with the word the arrival has. With the power
+/// to run before the verb, or the new power, it lands; an upgrade that leaves the power as it is asks nothing again.
+#[test]
+fn a_blocking_hook_on_a_verb_in_force_is_checked_again_when_an_upgrade_gives_the_verb_another_power() {
+    let send = n("mail.message.send");
+    let upgrades = |asks: &[Name], power: Option<&'static str>| {
+        let hooked = judge(HookAt::Before(on("mail.message.send")), asks);
+        let tables = put_together(&core(), &[mail(Version::new(1, 0, 0)), hooked.clone()]).expect("the hook's pack asks what the verb in force is judged under");
+        let mut upgrade = mail(Version::new(1, 1, 0));
+        upgrade.verbs.iter_mut().filter(|verb| verb.name == n("mail.message.send")).for_each(|verb| verb.power = power.map_or(verb.power.clone(), n));
+        let asked: std::collections::BTreeSet<Name> = hooked.grant_asked.powers.clone();
+        hooks_that_waited_ask_the_power(&tables, &upgrade, &|pack| if *pack == n("judge") { asked.clone() } else { Default::default() })
+    };
+    refused_with(upgrades(&[send.clone()], Some("mail.message.list")), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    upgrades(&[send.clone()], None).expect("the power did not change");
+    upgrades(&[run_before(&send)], Some("mail.message.list")).expect("the power to run before the verb, whatever power the verb is judged under");
+    upgrades(&[send.clone(), n("mail.message.list")], Some("mail.message.list")).expect("the new power");
+}

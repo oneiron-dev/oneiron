@@ -326,14 +326,21 @@ fn asks_the_power(asked: &BTreeSet<Name>, at: &HookAt, verb: &Name, power: &Name
 
 /// The same check for the blocking hooks IN FORCE that waited for a verb the declaration `decl` now brings (a hook
 /// may name exactly a verb of a pack that is not installed): each is checked against the power that verb is judged
-/// under, which nobody knew when the hook's pack was installed. `asked_by`: the powers the declaration in force of
+/// under, which nobody knew when the hook's pack was installed. The same for a verb in force that `decl` (a replace or
+/// an upgrade of its pack) gives ANOTHER power: every blocking hook in force that binds to it, by its name or by a
+/// pattern, is checked against the new power. `asked_by`: the powers the declaration in force of
 /// a pack asks for (the caller reads the catalogue). A hook whose pack asks neither that power nor, before the
 /// verb, the power to run before it would be passed over on every act: the install of `decl` is refused, and the
 /// word's line names the hook's pack and what it must ask.
 pub fn hooks_that_waited_ask_the_power(tables: &Tables, decl: &Declaration, asked_by: &dyn Fn(&Name) -> BTreeSet<Name>) -> Result<(), Refusal> {
     for hook in tables.hooks.iter().filter(|hook| hook.owner != decl.name && crate::hooks::blocks(&hook.decl)) {
         let (HookAt::Before(on) | HookAt::After(on)) = &hook.decl.at else { continue };
-        let brought = decl.verbs.iter().filter(|verb| tables.verbs.get(&verb.name).is_none() && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Exact(named) if *named == verb.name)));
+        let brought = decl.verbs.iter().filter(|verb| match tables.verbs.get(&verb.name) {
+            // A verb that arrives: a hook that named it exactly waited for it.
+            None => on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Exact(named) if *named == verb.name)),
+            // A verb in force that a replace or an upgrade gives another power: every hook that binds to it.
+            Some(in_force) => in_force.decl.power != verb.power && on.verbs.iter().any(|pattern| pattern.matches(&verb.name)),
+        });
         let asked = asked_by(&hook.owner);
         if let Some(verb) = brought.into_iter().find(|verb| !asks_the_power(&asked, &hook.decl.at, &verb.name, &verb.power, false)) {
             return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act and waited for the verb {}, which the pack {} brings under the power {}: the pack {} asks neither for it nor for {}, so its hook would be passed over on every such act; upgrade it to ask for one of them, or remove it, and install again", hook.decl.name, hook.owner, verb.name, decl.name, verb.power, hook.owner, crate::hooks::run_before(&verb.name))));
