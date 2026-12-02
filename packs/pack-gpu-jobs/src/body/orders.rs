@@ -17,6 +17,23 @@ pub(super) fn workload_id_at(place: &Place, pin: &WorkloadPin) -> Id {
     Id::of(purposes::WORKLOAD, &[&encode(place), digest(pin).as_bytes()])
 }
 
+/// The most bytes of a caller's key. It bounds what a caller's frame makes this body hash; it is no policy.
+const CALLER_KEY_BYTES_CEILING: usize = 256;
+
+/// The arguments of `gpu.order.place`, and the caller's key when one follows them: the form's bytes, then the key as
+/// bytes with their length. A frame with no key reads as it always did.
+fn place_args(call: &Call) -> Result<(PlaceArgs, Option<Vec<u8>>), Refusal> {
+    let (args, rest) = postcard::take_from_bytes::<PlaceArgs>(&call.input.args).map_err(|_| refuse(words::INPUT_UNREADABLE, "the arguments do not read as the verb's form"))?;
+    if rest.is_empty() {
+        return Ok((args, None));
+    }
+    let key: Vec<u8> = postcard::from_bytes(rest).map_err(|_| refuse(words::INPUT_UNREADABLE, "what follows the arguments does not read as a caller's key"))?;
+    if key.is_empty() || key.len() > CALLER_KEY_BYTES_CEILING {
+        return Err(refuse(words::INPUT_UNREADABLE, format!("a caller's key holds 1 to {CALLER_KEY_BYTES_CEILING} bytes")));
+    }
+    Ok((args, Some(key)))
+}
+
 fn workload(call: &Call, id: Id) -> Result<WorkloadRow, Refusal> {
     call.row(&RowKey::by_id(kinds::WORKLOAD, id)).ok_or_else(|| refuse(words::NO_SUCH_WORKLOAD, "no workload is pinned under this digest here"))
 }
@@ -56,12 +73,20 @@ pub(super) fn workload_read(call: &Call) -> Result<Answer, Refusal> {
 /// `gpu.order.place` and `gpu.order.place_open`: one order for one placing act. The order holds no device and no
 /// money while it waits: the row says what it asks, and the placing loop decides.
 pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> {
-    // The same act again answers the order it placed, whatever changed since (a withdraw, its `Until` moment).
-    let id = Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]);
+    let (args, caller_key) = place_args(call)?;
+    let id = match &caller_key {
+        // A caller that tries again under a fresh act (after an interruption, or an answer that was not at hand)
+        // names the same key, and meets its own order: the id is a fingerprint of the place, of the one the act is
+        // for, and of the key; never of the key alone, so no caller meets another's order by a key. The key itself
+        // is stored nowhere.
+        Some(key) => Id::of(purposes::ORDER_BY_KEY, &[&encode(&call.cx.place), call.cx.for_whom.id.as_bytes(), key]),
+        None => Id::of(purposes::ORDER, &[call.cx.act.as_bytes()]),
+    };
+    // The same act again, or the same caller's key again, answers the order that stands, as it is now, whatever
+    // changed since (a withdraw, its `Until` moment, a cancel): nothing is written.
     if let Some(state) = call.state(id) {
         return Ok(answer(&OrderOutcome { order: id, state: state.state }));
     }
-    let args: PlaceArgs = call.args()?;
     let pinned = workload(call, args.workload)?;
     if pinned.withdrawn {
         return Err(refuse(words::WORKLOAD_WITHDRAWN, "the workload was withdrawn: no new order of it is placed"));

@@ -706,3 +706,29 @@ fn an_output_whose_payload_is_gone_for_good_ends_the_wait_with_its_word_and_an_o
     let read = seen(&mut vault, second);
     assert_eq!((read.state.state.clone(), read.attempts[0].1.end.as_ref().map(|end| end.cause.clone())), (OrderState::GivenUp { why: words::WRITTEN_OFF }, Some(words::WRITTEN_OFF)), "{read:?}");
 }
+
+#[test]
+fn the_same_callers_key_under_two_acts_places_one_order_another_member_with_that_key_gets_an_order_of_their_own_and_a_cancel_finds_it() {
+    let mut vault = vault();
+    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());
+    // The form's bytes, then the caller's key: two fresh acts of one caller with one key.
+    let keyed = (order_of(workload), b"run-0001".to_vec());
+    let first: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &keyed, home());
+    let second: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &keyed, home());
+    assert_eq!((first.order, stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len()), (second.order, 1), "a fresh act with the same key places no second order, and is answered the first");
+    // Another member with the same key in the same place gets an order of their own, never the Owner's.
+    let bea = vault.let_in("Bea", Some(home()));
+    let hers: OrderOutcome = decode(&done(vault.call_as(&bea.key, verbs::ORDER_PLACE, &keyed, home()), &verbs::ORDER_PLACE).0);
+    assert_ne!(hers.order, first.order, "the id is made of the caller too");
+    // With no key everything is as before: two acts, two orders.
+    let (plain, again): (OrderOutcome, OrderOutcome) = (vault.owner(verbs::ORDER_PLACE, &order_of(workload), home()), vault.owner(verbs::ORDER_PLACE, &order_of(workload), home()));
+    assert_ne!(plain.order, again.order);
+    assert_eq!(stored::<pack_gpu_jobs::forms::OrderRow>(&mut vault, &kinds::ORDER).len(), 4);
+    // The cancel after the second place finds the order; the key then answers the standing order as it is now.
+    let closed: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &CancelArgs { order: second.order, why: words::STOPPED }, home());
+    assert_eq!(closed.state, OrderState::Cancelled);
+    let third: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &keyed, home());
+    assert_eq!((third.order, third.state), (first.order, OrderState::Cancelled), "no new order is placed over a standing one");
+    let too_long = (order_of(workload), vec![7u8; 257]);
+    assert_eq!(refused(vault.owner_answer(verbs::ORDER_PLACE, &too_long, home())).word, words::INPUT_UNREADABLE, "a key above the ceiling is refused");
+}

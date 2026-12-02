@@ -209,7 +209,9 @@ pub mod purposes {
     pub const BOX: Purpose = Purpose::new("gpu.box");
     /// The key one attempt is known by at a scope and at a provider: from the order's id and the attempt's number.
     pub const ATTEMPT_KEY: Purpose = Purpose::new("gpu.attempt_key");
-    pub const ALL: &[Purpose] = &[ORDER, WORKLOAD, BOX, ATTEMPT_KEY];
+    /// An order's id when its caller gave a key: from the place of the call, the one the act is for, and the key.
+    pub const ORDER_BY_KEY: Purpose = Purpose::new("gpu.order_by_key");
+    pub const ALL: &[Purpose] = &[ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY];
 }
 
 /// The ONE list of words: what a refusal ends in, why an order waits (a blocker's word) and how an attempt ended
