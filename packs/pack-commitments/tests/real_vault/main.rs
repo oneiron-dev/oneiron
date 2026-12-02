@@ -421,9 +421,9 @@ fn erasing_the_turn_a_kept_promise_was_born_from_with_the_body_on_puts_no_occurr
     assert!(settled.evidence.is_some(), "the keep wrote its evidence");
     vault.ticks(8);
     vault.erase_confirmed(&born, home());
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     vault.tick_after(10 * DAY);
-    ticks_allowing_the_cores_feed_gap(&mut vault);
+    ticks_with_no_refusal(&mut vault);
     assert!(due_rows(&mut vault).is_empty(), "no deadline of theirs fired afterwards");
     let left: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("commitments.")).map(|(key, _)| key.table.as_str().to_string()).collect();
     vault.reopen();
