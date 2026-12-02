@@ -230,3 +230,38 @@ fn a_git_endpoint_that_carries_a_login_is_refused_before_a_row_is_written_and_no
     assert_eq!(endpoints, vec!["/srv/shelf", "https://git.example/shelf.git", "https://github.com/heron/shelf.git"]);
     assert!(shown.iter().any(|listed| listed.hub.hub == written));
 }
+
+/// A call that may be held names the rows whose content goes into its request (`ActInput::binds`): a fetch names
+/// the hub's row (its endpoint) and the followed ref's row (the ref, its pin). An agent's fetch is held; nothing
+/// leaves while it waits; under the Owner's one yes the request leaves once. Held again, with the ref's pin moved
+/// between the ask and the yes, the yes sends nothing.
+#[test]
+fn a_held_fetch_names_the_hubs_row_and_the_refs_row_and_a_pin_moved_before_the_yes_sends_nothing() {
+    let mut vault = Vault::installed();
+    let (hub, hash) = vault.hub_following_the_skill();
+    let agent = vault.let_in_agent("agent", Some(home()));
+    vault.give(Holder::person(agent.person), None, &[verbs::FETCH], Reach::At(home()));
+    let fetch = RefArgs { hub, ref_string: REF.into() };
+    let naming_its_rows = || ActInput { args: postcard::to_allocvec(&fetch).expect("plain data"), binds: vec![hub_key(&hub), pack_hubs::ref_key(&hub, REF)], ..ActInput::default() };
+    let held = vault.call(Some(agent.key.clone()), verbs::FETCH, naming_its_rows(), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "an agent's fetch waits for the Owner: {held:?}");
+    assert!(vault.market.seen().is_empty(), "nothing leaves while it waits");
+    vault.confirm_the_one_open_ask();
+    assert_eq!(vault.market.seen().len(), 1, "under the yes the request leaves once");
+    assert!(vault.open_asks().is_empty(), "one ask for one fetch: the transport's fill is bound to the ref's row the call named");
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 1);
+
+    // Held again; the Owner moves the ref's pin between the ask and the yes.
+    vault.drop_from(hub, REF, &hash);
+    let held = vault.call(Some(agent.key.clone()), verbs::FETCH, naming_its_rows(), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "{held:?}");
+    let moved = RefSet { hub, ref_string: REF.into(), pin: HubPin::Tag("beta".into()), policy: HubSyncPolicy::PinnedRef, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &moved, home());
+    vault.answer_the_one_open_ask();
+    let (receipts, refused) = vault.ticks_and_refusals(8);
+    assert!(refused.is_empty(), "{refused:?}");
+    let ends: Vec<Option<String>> = receipts.iter().filter(|receipt| receipt.verb == verbs::FETCH).map(|receipt| receipt.word.clone().map(|word| word.to_string())).collect();
+    assert_eq!(ends, vec![Some("gate.envelope_changed".to_string())], "the yes was for the ref as it stood: the held fetch ends and runs nothing");
+    assert_eq!(vault.market.seen().len(), 1, "no second request left");
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 0);
+}
