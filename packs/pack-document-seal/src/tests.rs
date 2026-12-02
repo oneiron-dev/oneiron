@@ -15,7 +15,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_it_uses_resolves()
 }
 
 #[test]
-fn s9_the_pack_asks_no_grant_for_itself_beyond_the_entry_powers_of_the_port_it_fills() {
+fn the_declaration_asks_no_grant_for_the_pack_beyond_the_entry_powers_of_the_port_it_fills() {
     let d = declaration();
     let entries: Vec<_> = d.verbs.iter().filter(|verb| verb.fills.is_some()).map(|verb| verb.name.clone()).collect();
     assert_eq!(entries, verbs::ENTRIES.to_vec(), "one entry per operation, in the port's order");
@@ -31,7 +31,7 @@ fn the_two_risky_settings_are_the_revocation_origins_and_the_default_identity() 
 }
 
 #[test]
-fn the_identity_set_is_the_one_write_and_no_role_preset_gives_it() {
+fn the_declaration_holds_one_write_the_identity_set_and_no_role_preset_gives_it() {
     let d = declaration();
     let writes: Vec<_> = d.verbs.iter().filter(|verb| verb.is_write()).map(|verb| verb.name.clone()).collect();
     assert_eq!(writes, vec![verbs::IDENTITY_SET]);
