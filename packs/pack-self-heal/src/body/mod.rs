@@ -135,9 +135,11 @@ impl Act<'_> {
         self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Human })
     }
 
-    /// A nested call of another pack's verb at a place: its output, a hold, or a refusal in this pack's word.
+    /// A nested call of another pack's verb. The pack's own act (at the vault's level) names the place of the row
+    /// it is about and is judged there (C-9); an act a person started names none and is judged at its own place,
+    /// inside which the row stands (`reaches`).
     pub fn call_at<T: Serialize>(&self, verb: &Name, place: Place, args: &T) -> InnerCall {
-        let frame = ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }.encode();
+        let frame = ActInput { place: self.everywhere.then_some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }.encode();
         self.core.call_verb(verb, &frame)
     }
 }

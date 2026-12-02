@@ -66,10 +66,11 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The Grant the pack asks for itself: its jobs and its entry that hears, the core's read of the rows they read,
-    // and the read of the heard result's task.
+    // the read of the heard result's task, and `tasks.ask` for a case handed to a person (every holder on the way
+    // narrows an inner call: a person's `heal.case.hand` reaches `tasks.ask` only when this Grant holds it too).
     // NAMES[agent-dispatch]: `dispatch.wake` joins this Grant when that pack stands in the build (a build refuses a
     // power no pack in it declares); until then no case wakes anyone (sentence 2, NOT PASSED).
-    d.grant_asked = GrantAsked { powers: [jobs::DETECT, jobs::PROVE, jobs::CASE_OPEN, crate::calls::TASKS_GET, powers::READ].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [jobs::DETECT, jobs::PROVE, jobs::CASE_OPEN, crate::calls::TASKS_GET, crate::calls::TASKS_ASK, powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

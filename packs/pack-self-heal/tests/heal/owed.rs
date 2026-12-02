@@ -27,3 +27,65 @@ fn a_reader_in_another_place_or_without_the_power_does_not_see_a_diagnostic_or_a
     let here: Diagnostics = heal.done(Some(&gil), verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(here.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![filed.diagnostic]);
 }
+
+/// The erase reaches everything, with the pack's body switched off: an issue's note sits in Memory's document and
+/// nowhere else (the write's kept answer holds ids and states), and the Owner's erase of the issue leaves no word of
+/// it in any stored row.
+#[test]
+fn the_owners_erase_of_an_issue_leaves_no_word_of_its_note_in_any_stored_row_with_the_packs_body_switched_off() {
+    let mut heal = Heal::open();
+    let gil = heal.person("Gil", Some(roles::GUEST), project());
+    let report = pack_self_heal::forms::ReportArgs { category: pack_self_heal::issue::IssueCategory::Context, subject: "tasks.ask".into(), note: "the quince espalier lost its labels".into(), fix: None, refs: Vec::new(), follows: None };
+    let filed: pack_self_heal::forms::Reported = heal.done(Some(&gil), verbs::REPORT, &report);
+    assert_eq!(heal.holding(b"quince espalier"), ["memory.document (memory.document_edit)"], "the note sits in the issue's document and nowhere else");
+    proofs_host::done(heal.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_self_heal::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, filed.issue), project());
+    assert!(heal.holding(b"quince espalier").is_empty(), "no row holds a word of the erased issue");
+}
+
+/// The moves of an issue, a diagnostic and a case, each refused in the pack's own word out of turn or by the wrong
+/// person: the reporter alone withdraws; the writer of a finding does not close it; a closed case is reopened before
+/// it is noted; a case is handed to a person through `tasks.ask` at its place.
+#[test]
+fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
+    use pack_self_heal::forms::{CaseHandArgs, CaseMoved, CaseNoteArgs, CaseRef, CaseState, DiagnosticClosed, DiagnosticRef, IssueClose, IssueCloseArgs, IssueMoved, IssueState, Reported, ReportArgs};
+    let mut heal = Heal::open();
+    let gil = heal.person("Gil", Some(roles::GUEST), project());
+    let gwen = heal.person("Gwen", Some(roles::GUEST), project());
+    let report = ReportArgs { category: pack_self_heal::issue::IssueCategory::Tool, subject: "heal.observe".into(), note: "a note".into(), fix: None, refs: Vec::new(), follows: None };
+    let filed: Reported = heal.done(Some(&gil), verbs::REPORT, &report);
+    let again: Reported = heal.done(Some(&gil), verbs::REPORT, &report);
+    assert_eq!((again.issue, again.already_stood), (filed.issue, true), "the same open report is the same issue");
+    let withdraw = IssueCloseArgs { issue: filed.issue, how: IssueClose::Withdraw };
+    assert_eq!(heal.refused(Some(&gwen), verbs::ISSUE_CLOSE, &withdraw).word, words::NOT_THE_REPORTER);
+    let closed: IssueMoved = heal.done(Some(&gil), verbs::ISSUE_CLOSE, &withdraw);
+    assert_eq!(closed.state, IssueState::Withdrawn);
+    let next: Reported = heal.done(Some(&gil), verbs::REPORT, &report);
+    assert_ne!(next.issue, filed.issue, "a later report of the same fault is a new issue");
+    let listed: pack_self_heal::forms::Issues = heal.done(Some(&gil), verbs::ISSUES_LIST, &pack_self_heal::forms::IssuesArgs { subject: None, state: Some(IssueState::Open) });
+    assert_eq!(listed.issues.iter().map(|seen| (seen.issue, seen.follows)).collect::<Vec<_>>(), vec![(next.issue, Some(filed.issue))], "linked to the old one");
+
+    let sam = heal.person("Sam", Some(roles::STEWARD), project());
+    let finding: Observed = heal.done(Some(&sam), verbs::OBSERVE, &a_finding(2, None));
+    let by_writer = DiagnosticRef { diagnostic: finding.diagnostic, case: None };
+    assert_eq!(heal.refused(Some(&sam), verbs::DIAGNOSTIC_CLOSE, &by_writer).word, words::NOT_BY_THE_WRITER);
+    let closed: DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &by_writer);
+    assert_eq!(closed.diagnostic, finding.diagnostic);
+    assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &by_writer).word, words::ALREADY_CLOSED);
+
+    let bea = heal.person("Bea", None, project());
+    let (_, ended) = heal.failed_try(&bea, "earth up the potatoes");
+    let case = heal.the_case_of(ended);
+    let handed: CaseMoved = heal.done(None, verbs::CASE_HAND, &CaseHandArgs { case, to: bea.id });
+    assert_eq!(handed.state, CaseState::Handed);
+    let ask = handed.ask.expect("tasks.ask gave a handle");
+    let asked: pack_tasks::forms::TaskSeen = heal.done(Some(&bea), pack_tasks::verbs::GET, &pack_tasks::forms::TaskRef { task: ask });
+    assert_eq!(asked.ask.map(|ask| ask.spec.who), Some(vec![bea.id]), "the ask names the one the case was handed to");
+    let _: CaseMoved = heal.done(None, verbs::CASE_CLOSE, &CaseRef { case });
+    let note = CaseNoteArgs { case, cause: "flooded_tray".into(), refs: Vec::new() };
+    assert_eq!(heal.refused(Some(&sam), verbs::CASE_NOTE, &note).word, words::WRONG_STATE);
+    let reopened: CaseMoved = heal.done(None, verbs::CASE_REOPEN, &CaseRef { case });
+    assert_eq!(reopened.state, CaseState::Open);
+    let noted: CaseMoved = heal.done(Some(&sam), verbs::CASE_NOTE, &note);
+    assert_eq!(noted.state, CaseState::Diagnosed);
+}
