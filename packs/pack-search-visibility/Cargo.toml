@@ -1,0 +1,14 @@
+[package]
+name = "pack-search-visibility"
+description = "Words and skills that help an owner's product be found: web search, AI answers, app listings. No body."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack of files: a declaration, PACK.md and four skill files. It names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
