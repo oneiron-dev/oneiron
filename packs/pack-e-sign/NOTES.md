@@ -1,13 +1,13 @@
-# pack-e-sign: notes after the first mend run
+# pack-e-sign: notes after the second mend run
 
-`cargo check -p pack-e-sign` after a one-line edit: 0.86 to 1.04 s (three runs: 3.81 while another check ran,
-1.04, 0.86). `cargo test -p pack-e-sign` after such an edit, build and run: 6.5 s; the run alone 2.5 to 3.2 s
-(88 tests: 47 in the library, 41 through the base host). Lines of Rust: 7,731, of which 4,795 are code and 2,936
-tests. Measured on the builders' machine while other builds ran (load 16 to 24).
+`cargo check -p pack-e-sign` after a one-line edit: 0.46 to 0.50 s (three runs: 4.86 for the first one after a test build, then 0.50 and 0.46). `cargo test -p pack-e-sign` after such an edit,
+build and run: 11.3 s in the one run measured so, under load (the run alone 9.4 s then, and 1.3 to 2.4 s in the runs before it) (93 tests: 47 in the library, 46 through the base host). Lines of Rust: 8,111, of
+which 4,878 are code and 3,233 tests. Measured on the builders' machine while other builds ran.
 
-The first build made the declaration, the forms, the body and the tests through the base host. The mend run
-answered a second reading of it (12 heavy lines, 25 medium, 6 light): 719 lines of code added and 254 taken out,
-961 lines of tests added and 162 taken out.
+The first build made the declaration, the forms, the body and the tests through the base host. The first mend
+run answered a second reading of it (12 heavy lines, 25 medium, 6 light): 719 lines of code added and 254 taken
+out, 961 lines of tests added and 162 taken out. The second mend run answered the reading of the first (2 heavy
+lines, 3 medium): 117 lines of code added and 37 taken out, 312 lines of tests added and 16 taken out.
 
 ## What is built
 
@@ -20,9 +20,14 @@ key) and with it every later event, with the pack's body switched off.
 The place of an event in the chain is a row of the pack's own table `esign.event_ref`, keyed by the request, the
 event's sequence AND the event's own hash, and holding the record's id. Two machines that each append at the same
 place write two keys: both events stand, and nothing signed is lost to a later stamp. Two events that name the
-same event before them are a FORK: every verb that loads the request then answers `esign.chain_forked`, no
-signature is taken and no seal starts (the seal work ends with that word). NOT BUILT: a verb that settles a fork
-(the family of the filed need HOME-MACHINE-CLAIM); until then the Owner's erase is the one way out.
+same event before them are a FORK. A FORK STOPS THE WRITES THAT EXTEND THE CHAIN, NOT THE READS AND NOT THE VOID.
+The chain is then the part the branches share and the state is that part's: `esign.read` answers it with every
+event past it and the fork's word beside (`RequestShown.fork`), and `esign.item.read`, `esign.sealed.read` and
+`esign.verify` answer as they do for one chain. `esign.void` is appended to the shared part and ends the request
+on every branch (a void among the branches is applied to the shared part's state at every read). A sign step, an
+image, an extend, an expiry and the seal stay refused `esign.chain_forked` (the seal work ends with that word).
+NOT BUILT: a verb that settles a fork (the family of the filed need HOME-MACHINE-CLAIM); until then the void and
+the Owner's erase are the two ways out.
 
 Before an append: an event earlier than the last one is refused and nothing is written (the old ledger's "event
 clock moved backwards"); the chain's ceiling (100,000 events) is met at the append, 64 places before it for an
@@ -48,14 +53,22 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
   port; the pack draws nothing and decodes no PDF.
 
 ### The ceremony
-- A review, a completion and a decline are the signer's own direct call: a call another body made while it ran
-  is refused `esign.not_a_direct_act`, so a pack that holds `esign.sign` signs in nobody's name.
+- EVERY ACT THAT SETS WHAT IS SIGNED IS THE SIGNER'S OWN DIRECT CALL: a saved value, an image
+  (`esign.signature.put`), a review, a completion and a decline. A call another body made while it ran is refused
+  `esign.not_a_direct_act`, so a pack that holds `esign.sign` and `esign.signature.put` sets nothing in a
+  person's name. A load sets nothing and is open to such a call.
 - A review is evidence of what was shown. It hands in the hash of every frozen item (as the signer read it with
-  `esign.item.read`), the ids of the signer's fields and the version of the rules' text (`esign.rules/1`, the
-  rules that come with the pack). The body holds them against the request after the ceremony's own gates and
-  refuses a mismatch (`esign.review_mismatch`). The event keeps them with the hash of the rules' bytes; the
-  signature's evidence records the version from the review that stands. A completion needs such a review by the
-  same signer (the old rule: a person's completion stands only on a person's review of the values as they are).
+  `esign.item.read`), the ids of the signer's fields, the version of the rules' text (`esign.rules/1`, the rules
+  that come with the pack) and the hash of the signer's own values as `esign.read` gave them (`values_hash`). The
+  body holds them against the request after the ceremony's own gates and refuses a mismatch
+  (`esign.review_mismatch`): a value saved between the signer's read and the review is not the value shown, and
+  nothing is written as reviewed. The event keeps the values themselves, the hashes of the items, the fields and
+  the rules' version with the hash of their bytes; the signature's evidence records the version from the review
+  that stands. A completion needs such a review by the same signer (the old rule: a person's completion stands
+  only on a person's review of the values as they are).
+- WHO WROTE AN EVENT: its record is written as a human's only for a person's own direct act with a proved writer.
+  A call another body made (the proved actor is still the person), an act with no proved writer, an act of the
+  pack's own and of a machine write as an agent.
 - The signer of an ordered request may name who is next (the fold's old rule: one who waits).
 - ONE RULE FOR EVERY READ: `esign.item.read`, `esign.sealed.read` and `esign.verify` are under the power
   `esign.read` and load the request as its own read does. A caller who is no recipient hears from the sign verbs
@@ -87,12 +100,30 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
 - `esign.draft.discard` is the core's delete of the draft's first record, asked as an act inside it (the caller's
   own by `memory.delete_own`, another person's by `memory.delete`): Memory takes the later events and every row
   keyed under the request and marks them. The request's row stays as a FENCE: the state "discarded", no word.
-  Proved on two copies of the vault: after two exchanges each holds the fence row and no word and no byte.
+  THE FENCE WINS over a later row: a request stands only while its first event's record stands in the act's view
+  (the read, the list and every write ask it), and the delete's mark travels with Memory. So an edit made on a
+  second copy after the first copy's discard, before the two meet, brings nothing back. Proved on two copies of
+  the vault, for a stale copy and for such an edit: after two exchanges each holds the request's one row and no
+  word and no byte.
 - Undo: an edit of a draft's fields or recipients names none; the send and the discard are one-way.
 - `esign.window`: reminder steps past the window are trimmed to it and refuse no draft; a deadline the caller
   chose is cut to the window at the draft and at an extend.
-- A call that may be held names the rows its request is made from (`ActInput::binds`): the discard's inner delete
-  names the record and the request's row; a member's `esign.send` is proved with its caller naming both.
+- A call that may be held names the rows its request is made from (`ActInput::binds`); see the next part.
+
+### The calls that may be held, and the rows each names
+- `esign.send` by a caller the Gate holds (a member given the power by name): the BODY cannot name rows for a
+  direct call, so its CALLER names them in `ActInput::binds`: the request's row (`RowKey::by_id("esign.request",
+  request)`) and the request's first event's record (`record_key(RecordId(request))`). Every edit of a draft
+  writes the request's row, so a draft changed between the ask and the yes is not sent on the older yes
+  (`gate.envelope_changed`). A caller that names neither is still held; the yes then covers no row.
+- `esign.draft.discard`: its inner `memory.delete_own` or `memory.delete` names the first event's record (what
+  it deletes) and the request's row (whose state says this is a draft). Image rows are NOT named and need not
+  be: an image is put only on a sent request (the fold's `require_turn`), only a draft is discarded, and the send
+  writes the request's row. Proved: a draft sent, and given an image, between the ask and the yes is not deleted
+  (`gate.envelope_changed`, then `esign.request_ended`), and the image stands.
+- An agent's `esign.sign` (the Gate's own hold of an agent's write) and a member's `esign.reseal` are held with
+  no row named: the body judges each again when it runs (the ceremony's gates; the Owner's direct act).
+- The port's calls (`inspect`, `seal`, `verify`) pass no bound envelope and have no `ActInput`: they name no row.
 
 ## The gate, sentence by sentence (the brief, section 6)
 
@@ -110,8 +141,15 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
 
 The four every pack owes: installed and used with no step by hand; close, reopen and tick with the same result
 once (sentence 5's tests); a second reader (sentence 8's tests); an erase with the body switched off (sentence
-9's test). Two copies of the vault: `two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the_request_answers_esign_chain_forked`,
-`a_discarded_draft_does_not_come_back_from_a_second_copy_of_the_vault`.
+9's test). Two copies of the vault:
+`with_a_fork_standing_both_events_are_kept_the_reads_answer_the_sender_voids_and_every_other_append_is_refused_esign_chain_forked`,
+`a_discarded_draft_does_not_come_back_from_a_second_copy_of_the_vault`,
+`a_draft_edited_on_a_second_copy_after_the_first_copys_discard_is_discarded_on_both_when_they_meet`.
+
+Proved beside the gate by the second mend run: `a_pack_that_holds_esign_sign_and_esign_signature_put_saves_no_field_and_puts_no_image_in_a_persons_name`,
+`a_value_changed_between_the_signers_load_and_the_review_refuses_the_review_and_nothing_is_recorded_as_reviewed`,
+`an_event_another_body_chose_stands_in_memory_as_an_agents_and_a_persons_own_direct_act_as_a_humans`,
+`a_held_discard_deletes_nothing_of_a_draft_that_was_sent_and_given_an_image_before_the_yes`.
 
 ## Bounds the port ADDED (each a ceiling in code that keeps the process alive; none is a policy)
 
@@ -178,7 +216,14 @@ machine still holds is never read or listed again.
   review names their version and hash; no verb changes them yet.
 - The promises of `commitments`: not started (`promise_moves` is ported and called by nothing yet).
 - `artifacts`: no names are published (see "The draft and the send").
-- A verb that settles a fork of a chain: the family of the need HOME-MACHINE-CLAIM.
+- A verb that settles a fork of a chain: the family of the need HOME-MACHINE-CLAIM. A sealed copy's read and the
+  report over a fork go through the loader the other reads use; no test holds a request that is both sealed and
+  forked (no door makes one on two test machines today).
+- FOUND, NOT MENDED (a line for the lead): `esign.draft.discard` reads the request's row alone. A draft sent on
+  one copy and edited on a second before they meet is a fork whose later row may say "draft": a discard then
+  deletes a request that was sent on the other copy. The rule for a discard over a fork is not ruled yet.
+- `body.rs` is 964 lines, over the bound of 800 (the reading's light line): the seal work and the reads are not
+  yet moved into files of their own.
 - The expiry fires on the machine where it was armed (the needs CAL-N5 and HOME-MACHINE-CLAIM): a request whose
   arming machine is off is not expired by another. A failed firing is tried again.
 - The day of a date field is computed here (`day_text`, held to a slow reference by a property test): the core's
@@ -191,6 +236,12 @@ machine still holds is never read or listed again.
   body runs; where the body answers a caller who is no recipient, it is one word and one text.
 
 ## The names others lean on
+
+CHANGED by the second mend run (the port is not touched): `ReviewShown` gained a LAST field `values_sha256: [u8; 32]`
+(`pack_e_sign::values_hash` of the signer's own values by field id; purpose `esign.review_values`);
+`RequestShown` gained a LAST field `fork: Option<ForkShown>`, `ForkShown { word: String, events: Vec<EsignEventRow> }`;
+`esign.sign` with `SaveField` and `esign.signature.put` are refused `esign.not_a_direct_act` for a call another body
+made. The declaration's pin moved (one new purpose name).
 
 The port `esign.seal` is UNCHANGED (its operations, its forms and their bytes): one pack fills it for a call, and
 the Setting `esign.sealer` names it. The forms are in `src/seal_port.rs`, postcard, field by field. This pack
