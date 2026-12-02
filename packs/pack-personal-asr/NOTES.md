@@ -1,10 +1,12 @@
 # pack-personal-asr: the first build's notes
 
 Measured on the builders' machine, shared with other builders, with `tools/crate_seconds.sh pack-personal-asr`:
-- `cargo check -p pack-personal-asr` after a one-line edit: 0.46 s (0.52 s by hand once); the workspace's check 0.57 s.
-- `cargo test -p pack-personal-asr`: 9.85 s by `crate_seconds.sh` (build and link included); `tools/test_change.py`:
-  build 0.2 s, run 1.8 s, 23 tests (8 of the pure parts, 15 doors through the base host).
-- Lines of Rust: 3,169 (2,077 code, 1,092 tests). Of the code, 495 lines are forms of other packs spelled again
+- `cargo check -p pack-personal-asr` after a one-line edit: 0.46 and 0.54 s (two runs; 0.52 s by hand once); the
+  workspace's check 0.57 and 0.66 s.
+- `cargo test -p pack-personal-asr`: 9.85 and 3.85 s by `crate_seconds.sh` (two runs, build and link included, the
+  machine loaded); `tools/test_change.py`: build 0.2 s, run 1.8 s. 25 tests: 8 of the pure parts and the declaration,
+  17 doors through the base host.
+- Lines of Rust: 3,251 (2,098 code, 1,153 tests). Of the code, 495 lines are forms of other packs spelled again
   (`slot_forms.rs`, the hub's; `gpu_forms.rs`, gpu-jobs'): a pack names no other pack's crate, and a test compares
   them byte for byte with the real crates. The brief estimated 1,800 lines with the tests.
 
@@ -20,7 +22,7 @@ No old code: the brief's section 3 is the list of cases (a recipe read as DATA; 
 | 4 | One order, local only, nothing leaves; no GPU ready: the run waits and says so; twice under one act id: one order | PART. One order with `rent_from: None` through the real gpu-jobs, and the run that waits names its blockers: PASSED. One act id, one order: built (the run's id is made from the act and is gpu-jobs' caller's key; the Gate keeps the write's answer) and NOT proved at the door. The clips cannot reach the trainer: gpu-jobs' forms name no large bytes of the vault as an input (need of gpu-jobs) | `tuning::s4_a_tuning_run_places_one_order_local_only_...` |
 | 5 | Promoted only when, on the held-out clips, no number is worse and one is better; else a candidate, and the answer names the number | PASSED: three runs through gpu-jobs and a stand-in machine behind `gpu.scope`; each measured on the same held-out clip beside the stock base and the adapter in force | `tuning::s5_a_candidate_is_promoted_only_when_..._and_s6_back_puts_the_earlier_version_in_force` |
 | 6 | `asr.adapter.back` puts the earlier version in force in one act; the next transcription names it | PASSED for the pack's side (both tests above); the runtime is the stand-in pack (ASR-N1) | the s5 and s1 tests |
-| 7 | An erase of the person takes every clip, label, vocabulary line, run and adapter with their bytes, with the body switched off | PART. Clips, labels and their large bytes: PASSED (scan of every row and every file of large bytes, body switched off). Runs and adapters go by the same key rule (`<person id>/...`, `goes_with(people.person)`; the pure test of keys), not proved at the door. The vocabulary is kept nowhere. The adapter's bytes kept by gpu-jobs as the order's output do NOT go with the person: NOT PASSED (need of gpu-jobs) | `gate::s7_an_erase_of_the_person_...` |
+| 7 | An erase of the person takes every clip, label, vocabulary line, run and adapter with their bytes, with the body switched off | PART. Every row of this pack (clips, labels, runs, adapters) and every use of their large bytes by this pack: PASSED, with the body switched off, by a scan of every row and every file of large bytes. The vocabulary is kept nowhere. The adapter's bytes that gpu-jobs keeps as the order's output do NOT go with the person: NOT PASSED (a need of gpu-jobs; pinned as today in the second test, which turns round when gpu-jobs takes them) | `gate::s7_an_erase_of_the_person_takes_every_clip_label_and_their_bytes_...`, `tuning::s7_an_erase_of_the_person_takes_their_runs_and_adapters_...` |
 | 8 | The vocabulary holds only names from rows the person is shown | PASSED: a name at a facet the member does not reach is a hotword for the Owner and not for the member | `gate::s8_the_vocabulary_holds_only_names_from_rows_the_person_is_shown` |
 | 9 | A teacher label is made at a route on this machine or not at all, unless the Owner set `asr.teacher.outside`; with none, clips wait unlabelled and the pack says so | PASSED as far as the core attests a route (G35: the hub's locality is read from the provider's row). An outside teacher gets NO request while the key is off; a teacher on this machine bound after it is the one asked; under the key the outside one labels. The clip is not named in `binds` (ASR-N4) | `tuning::s9_a_teacher_label_is_made_at_a_route_on_this_machine_or_not_at_all_...` |
 
@@ -49,6 +51,15 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
 - No base is named in code: `asr.base` is empty by default; nothing is ready until the vault names one. No number of
   the recipe is a default: the hotword score is a Map whose missing entry means the runtime's own default.
 - The jobs are reversible work in no role preset (a job verb declared core-only is refused at its firing).
+- A row a job derives stands at its source's place: a label where its clip stands, a settled run and its adapter where
+  the run stands, a run the job asks where the person's latest clip stands; a row written again stays where it is
+  (`tuning::a_label_the_job_makes_stands_where_its_clip_stands_and_its_person_reads_it_there`).
+- The one undo named: `asr.clip.drop` for `asr.clip.keep`. A promotion names none: the way back retires the promoted
+  version rather than making it a candidate again, and a first promotion has no version before it.
+- The teacher's label, asked by the pack's own job, needs the Owner's yes TWICE in one firing (the hub's direct
+  attempt, then its fill), and again at every firing that labels: under the core's default asking policy a household
+  is asked often. A finding for the lead (ASR-ASKS); the Owner's mode row for the class would carry it.
+- `asr.slot.serve` writes no row, but the core refuses a write that names no effect: it names the pack's one effect.
 
 ## What stays after an erase of the person, and why
 - The hub's rows (catalogue, report, fill turn): no person's id, no word (the hub's page, part 1, line 5).
@@ -65,7 +76,7 @@ a second reader who must not see does not see (`gate::s2_...`: a member at the s
   workload's own request; nothing of the machine is read back.
 - A correction made in ANOTHER pack's text counting as a label (the brief's open question): it would need that pack to
   name the clip a text was dictated from, and a heard change of that text; not built.
-- "Twice under one act id, one order" at the door, and runs and adapters erased at the door (see the table).
+- "Twice under one act id, one order" at the door (see the table).
 
 ## The names others lean on
 `NAMES.md` in the job folder is the page: the hub fills through `asr.slot.serve` (`model.form.slot_request` ->
