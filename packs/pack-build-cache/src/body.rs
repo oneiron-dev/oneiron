@@ -2,25 +2,23 @@
 //! The body: four verbs. A body proposes rows; the Gate writes them. It runs no step (CHOICE[BCACHE-3]). A result
 //! is a record of Memory's, written from the commits that name its inputs.
 
-use crate::forms::{Fence, InputValue, KeyOutput, LookupArgs, LookupOutput, OutputFile, ReapiDigest, RemoveArgs, RemoveOutput, ResultSeen, Step, StoreArgs, StoreOutput, StoredOutput};
-use core_pack_api::rows::scope::Place;
+use crate::forms::{Fence, InputValue, KeyOutput, LookupArgs, LookupOutput, OutputFile, OutputRead, ReapiDigest, RemoveArgs, RemoveOutput, ResultSeen, Step, StoreArgs, StoreOutput, StoredOutput};
 use crate::reapi::{self, StepFault};
 use crate::{declaration, keys, kinds, values, verbs, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::base::hex;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers::DELETE;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::form;
 use core_pack_api::rows::memory::{Filter, MemoryCalls, NewRecord, RecordBody, RecordId, Seen, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
-use core_pack_api::rows::scope::level;
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
-use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
+use std::collections::BTreeMap;
 
 /// The kind of the commit that names a step's inputs: a row of the pack `code-history`.
 // NAMES[code-history]: `code.commit` (brief code-history, section 2); no names file yet.
@@ -175,7 +173,9 @@ impl CompiledBody for BuildCacheBody {
         } else if name == &verbs::STORE {
             self.store(cx, view, self.args(name, cx, input)?, core)
         } else if name == &verbs::LOOKUP {
-            lookup(cx, view, self.args(name, cx, input)?, core)
+            // A caller built against the form before `log` was added at its end sends three fields: read as no log asked.
+            let before = |refusal| self.args::<(ReapiDigest, Option<Id>, Option<OutputRead>)>(name, cx, input).map(|(key, run_tree, read)| LookupArgs { key, run_tree, read, log: None }).map_err(|_| refusal);
+            lookup(cx, view, self.args(name, cx, input).or_else(before)?, core)
         } else if name == &verbs::REMOVE {
             remove(cx, view, self.args(name, cx, input)?, core)
         } else {

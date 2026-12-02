@@ -145,6 +145,9 @@ fn a_lookup_gives_no_bytes_it_was_not_asked_for_and_a_stretch_of_the_log_when_as
     assert_eq!((seen.bytes, seen.log.len(), seen.log_bytes), (None, 0, LOG_BYTES.len() as u64));
     let with_log = LookupArgs { log: Some(Stretch { from: 12, len: 3 }), ..bare.clone() };
     assert_eq!(hit(owner(&mut vault, verbs::LOOKUP, &with_log, project())).log, &LOG_BYTES[12..15]);
+    // A caller built against the lookup's form before `log` was added at its end is still read.
+    let earlier_form = (stored.key, None::<Id>, None::<OutputRead>);
+    assert_eq!(hit(owner(&mut vault, verbs::LOOKUP, &earlier_form, project())).result, stored.result);
     // A stretch past the end is refused with the core's own word, not with one word of the pack's for every refusal.
     let past = LookupArgs { log: Some(Stretch { from: 0, len: 1_000 }), ..bare };
     let refusal = refused(owner_answer(&mut vault, verbs::LOOKUP, &past, project()));
@@ -268,6 +271,11 @@ fn every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_r
     let before = hit(lookup(&mut vault, first.key, "tree-1"));
     let removed: RemoveOutput = owner(&mut vault, verbs::REMOVE, &RemoveArgs { key: first.key, result: first.result }, project());
     assert_eq!(removed.removed, 1);
+    // The record is gone with its large bytes (the output and the log), by the core's own delete.
+    assert_eq!(result_rows(&mut vault), 0);
+    vault.close();
+    assert_eq!(vault.machine.closed_store().blobs_in_use().len(), 0);
+    vault.reopen();
     assert_eq!(lookup(&mut vault, first.key, "tree-1"), LookupOutput::Missed);
     let again: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-2", "tree-2", true), project());
     assert_eq!((again.key, again.outputs, again.written), (first.key, first.outputs, true));
