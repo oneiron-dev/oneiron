@@ -75,7 +75,9 @@ impl LinearBody {
             return Ok(Answer::default());
         }
         let Some(args) = self.push_args(cx, view, core, &task, &task_row, &link) else { return Ok(Answer::default()) };
-        let input = ActInput { args: encode(&args), place: Some(cx.place), ..ActInput::default() }.encode();
+        // The request is made from the task's row and the link's: the call names both (landing 61), so a change of
+        // either between the Owner's ask and the yes runs nothing under that yes.
+        let input = ActInput { args: encode(&args), place: Some(cx.place), binds: vec![task_key(&task), link_key(&task)], ..ActInput::default() }.encode();
         match core.call_verb(&verbs::PUSH, &input) {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
             InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
