@@ -519,8 +519,9 @@ impl EsignBody {
     /// (the caller's own draft by `memory.delete_own`, another person's by `memory.delete`), which leaves Memory's
     /// mark, so a copy that arrives later from another machine is refused. The rows of the pack's own tables under
     /// the request are deleted here. The request's row is put as "discarded": a row that travels, so the draft is
-    /// read and listed on no machine again, whatever copy of it that machine still holds. The verb reads the
-    /// request's row alone (a state), so a discard that was cut short is asked again and ends.
+    /// read and listed on no machine again, whatever copy of it that machine still holds. A discard that was cut
+    /// short (the records gone, the row still a draft's) reads the request's row alone, so it is asked again and
+    /// ends; while the records stand, whether the request was sent is read from its events.
     fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
         let key = RowKey::by_id(kinds::REQUEST, args.request);
         let stored = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(no_such_request)?;
@@ -535,6 +536,13 @@ impl EsignBody {
         let root = record_key(RecordId(args.request));
         let records_stand = core.memory().read_row(view, &root).is_some();
         if records_stand {
+            // The row is a state and decides nothing: a request one of whose events froze it was sent, on this
+            // copy or on another (a fork whose later row says "draft"), and a sent request is voided.
+            if let Ok(request) = Loaded::read_over_a_fork(cx, view, core, args.request)
+                && (request.state.status != DocumentStatus::Draft || request.fork.iter().any(|row| matches!(row.event, EsignEvent::Frozen)))
+            {
+                return Err(refusal(words::REQUEST_ENDED, "only a draft is discarded: a sent request is voided"));
+            }
             // The delete may be held for a person's yes: it names the rows it is made from, the record it deletes
             // and the request's row whose state says this is still a draft. A yes then covers these rows as they
             // stood at the ask; a draft that was edited or sent in between is not deleted on an older yes.

@@ -202,3 +202,41 @@ fn a_held_discard_deletes_nothing_of_a_draft_that_was_sent_and_given_an_image_be
     assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SIGNATURE_IMAGE).count(), 1, "and its image with it");
     vault.reopen();
 }
+
+/// The request's row is a state and decides nothing: whether a request was sent is read from its events. A draft
+/// sent on one copy and edited on a second before they meet is a fork, and the later row may say "draft".
+#[test]
+fn a_request_sent_on_one_copy_and_edited_as_a_draft_on_another_is_not_discarded_and_the_sender_voids_it() {
+    let mut vault = vault();
+    let (member, signer) = (vault.let_in("member-a", Some(home())), vault.let_in("signer-a", Some(home())));
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &signer)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let drafted: RequestState = vault.owner(verbs::DRAFT, &args, home());
+    let request = drafted.request;
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    second.reopen();
+    // Apart: the Owner sends on the first machine and the signer puts an image there; after that a member edits
+    // the draft on the second machine, which has not heard of the send.
+    let _: RequestState = vault.owner(verbs::SEND, &RequestRef { request }, home());
+    done(vault.call_as(&signer.key, verbs::SIGNATURE_PUT, &SignatureArgs { request, recipient: reference("signer-a"), image: png() }, home()), &verbs::SIGNATURE_PUT);
+    second.tick_after(60_000);
+    let edited: RequestState = second.done_by(Some(member.key), verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: args.document.recipients.clone() }, home());
+    assert_eq!(edited.status, Status::Draft);
+    vault.exchange_with(&mut second);
+    let listed: Listed = vault.owner(verbs::LIST, &ListArgs {}, home());
+    assert_eq!(listed.requests.iter().map(|listed| listed.status).collect::<Vec<_>>(), [Status::Draft], "the later row says draft");
+    // The discard reads the events: one branch froze the request, and a sent request is voided, not discarded.
+    let refusal = match vault.owner_answer(verbs::DRAFT_DISCARD, &RequestRef { request }, home()) {
+        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.pop().expect("the discard is refused after the yes"),
+        other => refused(other),
+    };
+    assert_eq!(refusal.word, words::REQUEST_ENDED, "{refusal:?}");
+    let seen = shown(&mut vault, request);
+    // Two events stand at the one place, in the order of their hashes.
+    let branches: std::collections::BTreeSet<&str> = seen.fork.as_ref().expect("the fork is shown").events.iter().map(|row| row.event.receipt_word()).collect();
+    assert_eq!(branches.into_iter().collect::<Vec<_>>(), ["drafted", "frozen"], "nothing of the sent request was deleted");
+    assert_eq!(vault.stored_rows().iter().filter(|(key, _)| key.table == kinds::SIGNATURE_IMAGE).count(), 1, "nor its image");
+    vault.reopen();
+    let voided: RequestState = vault.owner(verbs::VOID, &VoidArgs { request, reason: "sent on one copy, edited on another".to_string() }, home());
+    assert_eq!(voided.status, Status::Voided, "the sender ends it by a void");
+}

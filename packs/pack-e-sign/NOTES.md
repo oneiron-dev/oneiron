@@ -2,14 +2,14 @@
 
 `cargo check -p pack-e-sign` after a one-line edit: 0.46 to 0.50 s (three runs: 4.86 for the first one after a
 test build, then 0.50 and 0.46). `cargo test -p pack-e-sign` after such an edit, build and run: 11.3 s in the one
-run measured so, under load (the run alone 9.4 s then, and 1.3 to 2.4 s in the runs before it); 93 tests, 47 in
-the library and 46 through the base host. Lines of Rust: 8,111, of which 4,878 are code and 3,233 tests. Measured
+run measured so, under load (the run alone 9.4 s then, and 1.3 to 2.4 s in the runs before it); 94 tests, 47 in
+the library and 47 through the base host. Lines of Rust: 8,157, of which 4,886 are code and 3,271 tests. Measured
 on the builders' machine while other builds ran.
 
 The first build made the declaration, the forms, the body and the tests through the base host. The first mend
 run answered a second reading of it (12 heavy lines, 25 medium, 6 light): 719 lines of code added and 254 taken
 out, 961 lines of tests added and 162 taken out. The second mend run answered the reading of the first (2 heavy
-lines, 3 medium): 117 lines of code added and 37 taken out, 312 lines of tests added and 16 taken out.
+lines, 3 medium): 127 lines of code added and 39 taken out, 350 lines of tests added and 16 taken out.
 
 ## What is built
 
@@ -107,6 +107,11 @@ hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign
   second copy after the first copy's discard, before the two meet, brings nothing back. Proved on two copies of
   the vault, for a stale copy and for such an edit: after two exchanges each holds the request's one row and no
   word and no byte.
+- WHETHER A REQUEST WAS SENT IS READ FROM ITS EVENTS, not from its row: a draft sent on one copy and edited on a
+  second before they meet is a fork whose later row says "draft". A discard is refused `esign.request_ended`
+  when the shared part's state is no draft's or a branch holds "frozen"; the sender ends such a request by a void.
+  (Found by the second mend run as a twin of the fence and the fork: before, the discard deleted the sent request
+  and its image.) A discard that was cut short, its records gone, still reads the row alone and ends.
 - Undo: an edit of a draft's fields or recipients names none; the send and the discard are one-way.
 - `esign.window`: reminder steps past the window are trimmed to it and refuse no draft; a deadline the caller
   chose is cut to the window at the draft and at an extend.
@@ -151,7 +156,8 @@ once (sentence 5's tests); a second reader (sentence 8's tests); an erase with t
 Proved beside the gate by the second mend run: `a_pack_that_holds_esign_sign_and_esign_signature_put_saves_no_field_and_puts_no_image_in_a_persons_name`,
 `a_value_changed_between_the_signers_load_and_the_review_refuses_the_review_and_nothing_is_recorded_as_reviewed`,
 `an_event_another_body_chose_stands_in_memory_as_an_agents_and_a_persons_own_direct_act_as_a_humans`,
-`a_held_discard_deletes_nothing_of_a_draft_that_was_sent_and_given_an_image_before_the_yes`.
+`a_held_discard_deletes_nothing_of_a_draft_that_was_sent_and_given_an_image_before_the_yes`,
+`a_request_sent_on_one_copy_and_edited_as_a_draft_on_another_is_not_discarded_and_the_sender_voids_it`.
 
 ## Bounds the port ADDED (each a ceiling in code that keeps the process alive; none is a policy)
 
@@ -221,10 +227,7 @@ machine still holds is never read or listed again.
 - A verb that settles a fork of a chain: the family of the need HOME-MACHINE-CLAIM. A sealed copy's read and the
   report over a fork go through the loader the other reads use; no test holds a request that is both sealed and
   forked (no door makes one on two test machines today).
-- FOUND, NOT MENDED (a line for the lead): `esign.draft.discard` reads the request's row alone. A draft sent on
-  one copy and edited on a second before they meet is a fork whose later row may say "draft": a discard then
-  deletes a request that was sent on the other copy. The rule for a discard over a fork is not ruled yet.
-- `body.rs` is 964 lines, over the bound of 800 (the reading's light line): the seal work and the reads are not
+- `body.rs` is 972 lines, over the bound of 800 (the reading's light line): the seal work and the reads are not
   yet moved into files of their own.
 - The expiry fires on the machine where it was armed (the needs CAL-N5 and HOME-MACHINE-CLAIM): a request whose
   arming machine is off is not expired by another. A failed firing is tried again.
