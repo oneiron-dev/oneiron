@@ -551,6 +551,7 @@ fn a_landing_refused_at_the_second_prefix_says_how_far_the_head_got_and_the_next
 fn under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accepting_critics_as_the_setting_asks() {
     let (mut vault, repository) = checked_vault(&["checker"], &[]);
     done(vault.set(None, keys::REVIEW, Value::Text("review".into())), &keys::REVIEW);
+    done(vault.set(None, keys::REVIEW_FILLER, Value::Text("checker".into())), &keys::REVIEW_FILLER);
     let tree = commit_id(repository, base(), &[id("change one")]);
     let _: () = owner(&mut vault, SET_ACCEPTS, &(tree, 1_u32));
     let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
@@ -565,6 +566,39 @@ fn under_review_a_passed_change_lands_only_when_its_verdict_counts_as_many_accep
     run(&mut vault, 6);
     let after = status(&mut vault, repository);
     assert_eq!((after.verdicts[0].accepts, after.proposals[0].state), (2, ProposalState::Green));
+    assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
+}
+
+/// Review votes come from ONE filler, the one `queue.review.filler` names (the old vault's review policy). Unset
+/// (the default), a full-path verdict with enough accepts lands nothing under `review`, and the held word names the
+/// key; a filler the key does not name lands nothing either; once the key names the verdict's filler, the same
+/// batch lands. (Before the mend any filler's standing count landed the change.)
+#[test]
+fn under_review_only_the_filler_the_vaults_policy_names_gives_review_votes_and_with_none_named_the_change_waits_for_a_person() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    done(vault.set(None, keys::REVIEW, Value::Text("review".into())), &keys::REVIEW);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_ACCEPTS, &(tree, 2_u32));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 8);
+    let unset = status(&mut vault, repository);
+    assert_eq!((unset.verdicts[0].outcome, unset.verdicts[0].accepts), (CheckOutcome::Pass, 2));
+    assert_eq!((unset.proposals[0].state, unset.proposals[0].held_for.clone()), (ProposalState::HeldForPerson, vec!["review_held".to_owned(), "review_held:queue.review.filler_unset".to_owned()]), "no filler named: no count is a vote, and the word names the key");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+
+    done(vault.set(None, keys::REVIEW_FILLER, Value::Text("another".into())), &keys::REVIEW_FILLER);
+    let _: Rechecked = owner(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: unset.verdicts[0].verdict });
+    run(&mut vault, 6);
+    let other = status(&mut vault, repository);
+    assert_eq!(other.verdicts.iter().filter(|row| row.stands).map(|row| (row.outcome, row.accepts)).collect::<Vec<_>>(), vec![(CheckOutcome::Pass, 2)], "the same full-path count stands");
+    assert_eq!(other.proposals[0].state, ProposalState::HeldForPerson, "a filler the key does not name gives no vote");
+    assert_eq!(pointer(&mut vault, repository, "head").moves, 1, "nothing landed");
+
+    done(vault.set(None, keys::REVIEW_FILLER, Value::Text("checker".into())), &keys::REVIEW_FILLER);
+    let standing = other.verdicts.iter().find(|row| row.stands).map_or(other.verdicts[0].verdict, |row| row.verdict);
+    let _: Rechecked = owner(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: standing });
+    run(&mut vault, 6);
+    assert_eq!(status(&mut vault, repository).proposals[0].state, ProposalState::Green);
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: tree, moves: 2 });
 }
 

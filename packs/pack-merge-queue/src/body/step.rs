@@ -27,6 +27,8 @@ use std::collections::BTreeMap;
 /// Why a proposal waits for a person: the tokens of `ProposalRow::held_for`.
 pub const HELD_NO_CHECK: &str = "no_check";
 pub const HELD_REVIEW: &str = "review_held";
+/// Held under `review` while `queue.review.filler` names no filler: no verdict is a review vote.
+pub const HELD_REVIEW_NO_FILLER: &str = "review_held:queue.review.filler_unset";
 pub const HELD_BASE_MOVED: &str = "base_moved";
 pub const HELD_FOLLOWED_BATCH_ENDED: &str = "followed_batch_ended";
 pub const HELD_NEEDS_NEW_BASE: &str = "needs_new_base";
@@ -730,12 +732,17 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
             // `review`: the critics' verdict is needed before a landing: a standing verdict on the batch's full path
             // whose accepting votes reach `queue.review.critics`. Without one the change waits for a person. A
             // value of `queue.review` that does not read is `held`.
+            // Only the filler `queue.review.filler` names gives review votes (old `merge_queue/review_policy.rs`:
+            // the vault's policy names what inherited work must pass); none named, none counts.
             let critics = count(act, &keys::REVIEW_CRITICS, crate::declaration::REVIEW_CRITICS)?;
             let full_path = staged.iter().copied().max();
-            let accepted = verdicts.iter().any(|row| row.stands && row.accepts >= critics && owed.iter().any(|check| Some(check.mask) == full_path && check.tree == row.tree && check.item == row.item && check.inputs == row.inputs));
+            let reviewer = act.text(&keys::REVIEW_FILLER).filter(|name| !name.is_empty());
+            let from_reviewer = |item: &str| reviewer.is_some_and(|name| item.split(':').next() == Some(name));
+            let accepted = verdicts.iter().any(|row| row.stands && row.accepts >= critics && from_reviewer(&row.item) && owed.iter().any(|check| Some(check.mask) == full_path && check.tree == row.tree && check.item == row.item && check.inputs == row.inputs));
             match act.text(&keys::REVIEW) {
                 Some(REVIEW_LAND_ON_GREEN) => {}
                 Some(REVIEW_REVIEW) if accepted => {}
+                Some(REVIEW_REVIEW) if reviewer.is_none() => reasons.extend([HELD_REVIEW.to_owned(), HELD_REVIEW_NO_FILLER.to_owned()]),
                 _ => reasons.push(HELD_REVIEW.to_owned()),
             }
             reasons.sort();

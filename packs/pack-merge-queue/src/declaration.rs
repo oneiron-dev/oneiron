@@ -161,6 +161,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::REVIEW, text(REVIEW_LAND_ON_GREEN), text(REVIEW_HELD), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::REVIEW_CRITICS, Value::Int(REVIEW_CRITICS), Value::Int(REVIEW_CRITICS), CompareRule::LargerIsStricter).at(&project),
         KeyDecl::new(keys::REVIEW_VOTES, Value::Int(REVIEW_VOTES), Value::Int(REVIEW_VOTES), CompareRule::NotComparable).at(&project),
+        // The filler whose verdicts are review votes (the old vault's review policy): no default filler, and an
+        // empty or unreadable value names none, so under `review` the change waits for a person.
+        KeyDecl::new(keys::REVIEW_FILLER, text(""), text(""), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::REUSE_WORLD_CHECKS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&project),
         KeyDecl::new(keys::REUSE_PEER_CHECKS, text(PEER_CHECKS_PROJECT), text(PEER_CHECKS_OFF), CompareRule::NotComparable).at(&project),
         KeyDecl::new(keys::BLAME_AFTER, Value::Int(BLAME_AFTER), Value::Int(BLAME_AFTER), CompareRule::NotComparable).at(&project),

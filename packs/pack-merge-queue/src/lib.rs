@@ -129,6 +129,8 @@ pub mod keys {
     pub const REVIEW: Name = Name::new("queue.review");
     pub const REVIEW_CRITICS: Name = Name::new("queue.review.critics");
     pub const REVIEW_VOTES: Name = Name::new("queue.review.votes");
+    /// The one filler of `queue.check` whose verdicts are review votes. Unset (the default): no filler's count is a vote.
+    pub const REVIEW_FILLER: Name = Name::new("queue.review.filler");
     pub const REUSE_WORLD_CHECKS: Name = Name::new("queue.reuse.world_checks");
     pub const REUSE_PEER_CHECKS: Name = Name::new("queue.reuse.peer_checks");
     pub const BLAME_AFTER: Name = Name::new("queue.blame.after");
