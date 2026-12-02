@@ -107,7 +107,9 @@ proptest! {
 #[test]
 fn numbers_measured_on_other_clips_are_not_compared() {
     assert_eq!(scoring::verdict(&Numbers { clips: 4, ..Numbers::default() }, &Numbers { clips: 5, ..Numbers::default() }), Err(NotBetter::OtherClips));
-    assert_eq!(scoring::verdict(&Numbers::default(), &Numbers::default()), Err(NotBetter::OtherClips), "no held-out clip: nothing to promote on");
+    assert_eq!(scoring::verdict(&Numbers::default(), &Numbers::default()), Err(NotBetter::NoNumbers), "no held-out clip: nothing to promote on");
+    let none = AdapterRow { numbers: Numbers::default(), ..adapter(1, AdapterState::Candidate, None) };
+    assert_eq!(compared_with(&none, None), Err(NotBetter::NoNumbers), "an adapter with no numbers is compared with nothing");
 }
 
 fn adapter(version: u32, state: AdapterState, against: Option<(u32, Numbers)>) -> AdapterRow {

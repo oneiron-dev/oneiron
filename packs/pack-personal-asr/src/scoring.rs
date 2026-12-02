@@ -65,6 +65,8 @@ pub enum NotBetter {
     NeitherBetter,
     /// The two were not measured on the same held-out clips.
     OtherClips,
+    /// The candidate has no held-out numbers: no held-out clip of the person carried their own label.
+    NoNumbers,
 }
 
 impl NotBetter {
@@ -75,6 +77,7 @@ impl NotBetter {
             NotBetter::RecallWorse => "its vocabulary recall on the held-out clips is worse than the adapter in force",
             NotBetter::NeitherBetter => "neither its word error rate nor its vocabulary recall is better than the adapter in force",
             NotBetter::OtherClips => "it was measured on other held-out clips than the adapter in force",
+            NotBetter::NoNumbers => "it has no held-out numbers: no held-out clip carries the person's own label",
         }
     }
 }
@@ -82,7 +85,10 @@ impl NotBetter {
 /// The rule of promotion: on the same held-out clips, the candidate's word error rate and vocabulary recall are both
 /// not worse than those of the model in force (an adapter, or the stock base) and one is better.
 pub fn verdict(candidate: &Numbers, in_force: &Numbers) -> Result<(), NotBetter> {
-    if candidate.clips != in_force.clips || candidate.clips == 0 {
+    if candidate.clips == 0 {
+        return Err(NotBetter::NoNumbers);
+    }
+    if candidate.clips != in_force.clips {
         return Err(NotBetter::OtherClips);
     }
     if candidate.word_error > in_force.word_error {

@@ -54,9 +54,11 @@ fn end_of(state: &OrderState) -> RunEnd {
     }
 }
 
-/// The labelled milliseconds of the person's training split.
-fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeSet<Id>) -> u64 {
-    clips.iter().filter(|(_, _, c)| c.split == Split::Train && labels.contains(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
+/// The milliseconds of the person's training split that THEY corrected or confirmed: a teacher's label may train,
+/// but its minutes make no run due.
+fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeMap<Id, LabelRow>) -> u64 {
+    let by_person = |clip: &Id| labels.get(clip).is_some_and(|l| l.by == LabelBy::Person);
+    clips.iter().filter(|(_, _, c)| c.split == Split::Train && by_person(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
 }
 
 /// The guard of a run, the verb's and the due job's alike: no run of the person open, and their training clips
@@ -121,7 +123,7 @@ impl AsrBody {
         }
         let workload = workload_of(&self.text(cx, &keys::TUNE_WORKLOAD)).ok_or_else(|| Refusal::new(words::NO_WORKLOAD, "asr.tune.workload names no pinned trainer workload"))?;
         let (clips, labels) = self.clips_and_labels(view, person, cx);
-        let have = train_ms(&clips, &labels.keys().copied().collect());
+        let have = train_ms(&clips, &labels);
         let runs: Vec<RunRow> = rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx).into_iter().map(|(_, _, r)| r).collect();
         run_guard(&runs, have, self.setting(cx, &keys::TUNE_MIN_MINUTES).as_int().unwrap_or(0).max(0) as u64)?;
         let rank = self.setting(cx, &keys::TUNE_RANK).as_int().and_then(|r| u32::try_from(r).ok());
@@ -154,7 +156,7 @@ impl AsrBody {
         let workload = workload_of(&self.text(cx, &keys::TUNE_WORKLOAD));
         for person in self.people(view, &kinds::CLIP, cx) {
             let (clips, labels) = self.clips_and_labels(view, person, cx);
-            let have = train_ms(&clips, &labels.keys().copied().collect());
+            let have = train_ms(&clips, &labels);
             let min_minutes = self.person_setting(core, &keys::TUNE_MIN_MINUTES, person).as_int().unwrap_or(0).max(0) as u64;
             let runs: Vec<RunRow> = rows_of::<RunRow>(view, &kinds::RUN, person, "run", cx).into_iter().map(|(_, _, r)| r).collect();
             let last = runs.iter().map(|r| r.train_ms).max().unwrap_or(0);
@@ -269,22 +271,29 @@ impl AsrBody {
         };
         let blob = core.stage_blob(&bytes)?;
         let (clips, labels) = self.clips_and_labels(view, person, cx);
-        let held_out: Vec<(RowKey, ClipRow, String)> = clips.into_iter().filter(|(_, _, c)| c.split == Split::HeldOut).filter_map(|(k, _, c)| labels.get(&c.clip).map(|l| (k, c.clone(), l.text.clone()))).collect();
+        // A teacher's label may train, never judge: only held-out clips the person labelled are measured on.
+        let held_out: Vec<(RowKey, ClipRow, String)> = clips
+            .into_iter()
+            .filter(|(_, _, c)| c.split == Split::HeldOut)
+            .filter_map(|(k, _, c)| labels.get(&c.clip).filter(|l| l.by == LabelBy::Person).map(|l| (k, c.clone(), l.text.clone())))
+            .collect();
         // The vocabulary of the measure is the person's own corrected words: the job's view is the vault's, so no
         // name of a row the person is not shown enters it.
         let vocabulary: Vec<String> = labels.values().filter(|l| l.by == LabelBy::Person).flat_map(|l| l.text.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect::<BTreeSet<_>>().into_iter().collect();
         let adapters = adapters_of(view, person, cx);
         let now = in_force(&adapters);
-        let mut measured = Vec::new();
-        for adapter in [Some(blob), None, now.map(|a| a.blob)].into_iter().take(if now.is_some() { 3 } else { 2 }) {
+        // With none, nothing is measured and the adapter has no numbers (zero clips): it is never promoted.
+        let mut measured = vec![Numbers::default(); 3];
+        let models = [Some(blob), None, now.map(|a| a.blob)].into_iter().take(if now.is_some() { 3 } else { 2 });
+        for (n, adapter) in models.enumerate().filter(|_| !held_out.is_empty()) {
             match self.measure(cx, view, core, &run.base, adapter, &held_out, &vocabulary) {
-                Runtime::Answered(n) => measured.push(n),
+                Runtime::Answered(numbers) => measured[n] = numbers,
                 Runtime::Held(held) => return Ok(Runtime::Held(held)),
                 Runtime::Not(word) => return Ok(Runtime::Not(word)),
             }
         }
         let version = adapters.iter().map(|a| a.version).max().unwrap_or(0) + settled.versions + 1;
-        let against = now.map(|a| (a.version, measured[2]));
+        let against = now.filter(|_| !held_out.is_empty()).map(|a| (a.version, measured[2]));
         let candidate = AdapterRow { version, base: run.base.clone(), run: run.run, blob, bytes: bytes.len() as u64, numbers: measured[0], stock: measured[1], state: AdapterState::Candidate, before: None, against };
         let key = rows::adapter_key(person, run.run);
         let better = compared_with(&candidate, now).and_then(|n| scoring::verdict(&candidate.numbers, &n)).is_ok();

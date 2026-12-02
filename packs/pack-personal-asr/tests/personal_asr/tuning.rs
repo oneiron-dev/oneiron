@@ -88,16 +88,22 @@ fn serving() -> Vault {
     vault
 }
 
-/// Clips kept by the Owner at `at` until one falls in `split`; he corrects its label to what he said.
-fn a_corrected_clip(vault: &mut Vault, at: Place, split: Split, tag: &str) -> Id {
+/// Clips kept by the Owner at `at` until one falls in `split`: that clip.
+fn a_clip_in(vault: &mut Vault, at: Place, split: Split, tag: &str) -> Id {
     for n in 0..64 {
         let kept: ClipKept = vault.owner(verbs::CLIP_KEEP, &super::clip(&format!("{tag}-{n}")), at);
         if kept.split == split {
-            let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &ClipCorrectArgs { clip: kept.clip, text: runtime::SAID.into() }, at);
             return kept.clip;
         }
     }
     panic!("each split holds one clip in ten or more: none in 64")
+}
+
+/// A clip of `split` kept by the Owner at `at`, its label corrected by him to what he said.
+fn a_corrected_clip(vault: &mut Vault, at: Place, split: Split, tag: &str) -> Id {
+    let clip = a_clip_in(vault, at, split, tag);
+    let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &ClipCorrectArgs { clip, text: runtime::SAID.into() }, at);
+    clip
 }
 
 /// What a run of the Owner's needs at the vault's place: a training clip and a held-out clip, both corrected by
@@ -505,4 +511,40 @@ fn a_persons_own_off_of_asr_retain_audio_and_asr_promote_auto_holds_under_the_ow
     let _ = a_held_out_clip(&mut vault);
     let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
     assert_eq!(adapters(&mut vault).iter().map(|a| (a.version, a.state)).collect::<Vec<_>>(), vec![(one, AdapterState::Candidate)]);
+}
+
+#[test]
+fn a_teachers_labels_make_no_run_due_and_judge_no_adapter_one_measured_on_none_of_the_persons_labels_has_no_numbers_and_is_never_promoted() {
+    let mut vault = serving();
+    super::set_own(&mut vault, None, keys::TUNE_MIN_MINUTES, Value::Int(0));
+    let train = a_clip_in(&mut vault, place(), Split::Train, "train");
+    let held_out = a_clip_in(&mut vault, place(), Split::HeldOut, "held-out");
+    // Two clips stand; a teacher on this machine labels them, one a firing.
+    let listed: pack_personal_asr::forms::ClipsListed = vault.owner(verbs::CLIPS_LIST, &(), place());
+    for clip in listed.clips.iter().map(|c| c.clip).filter(|c| ![train, held_out].contains(c)) {
+        let _: pack_personal_asr::forms::ClipDropped = vault.owner(verbs::CLIP_DROP, &pack_personal_asr::forms::ClipRef { clip }, place());
+    }
+    let here = a_teacher(&mut vault, true);
+    bind_teachers(&mut vault, &[&here]);
+    for _ in 0..4 {
+        vault.tick_after(3_600_000);
+        yes_to_every_ask(&mut vault);
+        vault.ticks(2);
+    }
+    let listed: pack_personal_asr::forms::ClipsListed = vault.owner(verbs::CLIPS_LIST, &(), place());
+    assert_eq!(listed.unlabelled, 0, "the teacher labelled every clip");
+    // Its minutes make no run due: the verb is refused, and the due job places none.
+    assert_eq!(refused(vault.owner_answer(verbs::TUNE, &(), place())).word, words::TOO_FEW_MINUTES);
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    assert!(rows_in(&mut vault, &pack_personal_asr::kinds::RUN).is_empty(), "no run");
+    // The person corrects the training clip: a run. Its held-out clip carries only the teacher's label: no numbers.
+    let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &ClipCorrectArgs { clip: train, text: runtime::SAID.into() }, place());
+    super::set_own(&mut vault, None, keys::PROMOTE_AUTO, Value::Bool(true));
+    let one = a_run_that_returns(&mut vault, runtime::ADAPTER_ONE);
+    let seen = adapters(&mut vault);
+    assert_eq!((seen[0].version, seen[0].state, seen[0].numbers.clips), (one, AdapterState::Candidate, 0), "no numbers, and not promoted by asr.promote.auto");
+    let not = refused(vault.owner_answer(verbs::ADAPTER_PROMOTE, &AdapterRef { version: one }, place()));
+    assert_eq!(not.word, words::NOT_BETTER);
+    assert!(not.why.contains("no held-out numbers"), "{}", not.why);
 }

@@ -13,7 +13,11 @@ use core_pack_api::{ActContext, Answer};
 
 /// The numbers a candidate is compared with: those of the adapter in force on the same held-out clips, or the stock
 /// base's when none is in force. In force since the candidate was measured: it is not compared (measure again).
+/// A candidate with no numbers is compared with nothing.
 pub(crate) fn compared_with(candidate: &AdapterRow, now: Option<&AdapterRow>) -> Result<rows::Numbers, scoring::NotBetter> {
+    if candidate.numbers.clips == 0 {
+        return Err(scoring::NotBetter::NoNumbers);
+    }
     match (now, candidate.against) {
         (None, _) => Ok(candidate.stock),
         (Some(now), Some((version, numbers))) if now.version == version => Ok(numbers),
