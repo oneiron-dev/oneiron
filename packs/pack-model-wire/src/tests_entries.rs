@@ -48,6 +48,9 @@ impl CoreCalls for Scripted {
     fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
         Err(Refusal::new(Name::new("model-wire.tests.no_blob"), "no bytes here"))
     }
+    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+        None // this stand-in starts no fill
+    }
     fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(Name::new("model-wire.tests.no_blob"), "no bytes here"))
     }
