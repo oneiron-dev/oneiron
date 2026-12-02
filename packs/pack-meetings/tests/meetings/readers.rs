@@ -36,6 +36,10 @@ fn erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ti
     let before: Vec<String> = vault.tables_holding(&event.to_stored()).into_iter().filter(|t| t.contains("(meetings.")).collect();
     vault.reopen();
     assert!(before.len() >= 3, "the scan finds the pack's rows before the erase: {before:?}");
+    // The seeded source content (the second reading's #8): the attendee's address, the words of calendar's claim.
+    let words = vault.tables_holding(b"ada@example.com");
+    vault.reopen();
+    assert!(!words.is_empty(), "the scan of every table finds the attendee's words before the erase");
     // The erase reaches everything with the pack's body switched off (the core's verbs, at the vault's log).
     let switch = |vault: &mut Vault, verb: core_pack_api::base::register::Name| done(vault.owner_answer(verb.clone(), &pack_meetings::PACK, core_vault::log::log_place()), &verb);
     switch(&mut vault, core_pack::verbs::SWITCH_OFF);
@@ -47,6 +51,9 @@ fn erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ti
     let left: Vec<String> = vault.tables_holding(&event.to_stored()).into_iter().filter(|t| t.contains("(meetings.")).collect();
     vault.reopen();
     assert!(left.is_empty(), "no row of this pack names the erased event in a key or a body: {left:?}");
+    let words = vault.tables_holding(b"ada@example.com");
+    vault.reopen();
+    assert!(words.is_empty(), "no row of ANY table keeps the attendee's words after the erase: {words:?}");
     switch(&mut vault, core_pack::verbs::SWITCH_ON);
     // Switched on again, past the brief's lapse and the question's moment: no firing about the erased row is refused.
     vault.tick_after(3 * HOUR * 1_000);
