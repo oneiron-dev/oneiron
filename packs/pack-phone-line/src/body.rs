@@ -69,21 +69,34 @@ fn call_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Option<Cal
 /// `identity.read.own` for the agent, who reads only the lines that speak for it.
 fn line_of(core: &dyn CoreCalls, read: &Name, line: Id) -> Result<AddressSeen, Refusal> {
     let no_line = |why: &str| refuse(words::NO_SUCH_LINE, format!("the number is no live line of this pack's: {why}"));
-    let args = postcard::to_allocvec(&ReadArgs::Address { identity: line }).expect("a form of identity is plain data");
-    let seen = match core.call_verb(read, &ActInput { args, ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => match postcard::from_bytes::<ReadAnswer>(&bytes) {
-            Ok(ReadAnswer::Addresses(rows)) => rows.into_iter().find(|row| row.identity == line),
-            Err(_) => return Err(no_line("identity's answer does not read")),
-        },
-        InnerCall::Refused(refusal) => return Err(no_line(&format!("identity.read refused ({})", refusal.word))),
-        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(no_line("identity.read gave no answer at hand")),
-    };
-    let address = seen.ok_or_else(|| no_line("no address under this id at this place"))?;
+    let address = address_of(core, read, line).map_err(|why| no_line(&why))?.ok_or_else(|| no_line("no address under this id at this place"))?;
     let live = matches!(address.state, StateSeen::Provisioned | StateSeen::Bound);
     if address.platform != PLATFORM || address.shape == AddressShape::Delegated || !live {
         return Err(no_line("not a live number of the vault's own"));
     }
     Ok(address)
+}
+
+/// The address under the line's id as `identity` answers it: `None` when identity holds none (erased); the reason
+/// when it gives no answer (refused, held, not at hand).
+fn address_of(core: &dyn CoreCalls, read: &Name, line: Id) -> Result<Option<AddressSeen>, String> {
+    let args = postcard::to_allocvec(&ReadArgs::Address { identity: line }).expect("a form of identity is plain data");
+    match core.call_verb(read, &ActInput { args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => match postcard::from_bytes::<ReadAnswer>(&bytes) {
+            Ok(ReadAnswer::Addresses(rows)) => Ok(rows.into_iter().find(|row| row.identity == line)),
+            Err(_) => Err("identity's answer does not read".into()),
+        },
+        InnerCall::Refused(refusal) => Err(format!("{read} refused ({})", refusal.word)),
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(format!("{read} gave no answer at hand")),
+    }
+}
+
+/// Whether the call's line still stands: `Some(false)` when `identity` answers that it holds no address under the
+/// line's id (the Owner erased the number), `None` when it gives no answer. Old `drop_identity_in_txn` erased a
+/// line's calls with its identity; the core does not carry that erase to this pack's rows (PHONE-N6), so what can be
+/// kept is kept here: a call of a line that no longer stands reads as no call, and a review that meets it deletes it.
+fn line_stands(core: &dyn CoreCalls, line: Id) -> Option<bool> {
+    address_of(core, &crate::forms::identity::READ, line).ok().map(|seen| seen.is_some())
 }
 
 /// `phone.arrive`: one row per call of a line (the rules: `crate::call`). FAIL CLOSED (old `admitted_line_in_txn`):
@@ -162,10 +175,15 @@ fn answer_call(declared: &Declaration, cx: &ActContext, view: &dyn View, input: 
 }
 
 /// `phone.review`: mark a call reviewed, or not reviewed again. The same mark again writes nothing.
-fn review(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+/// A call whose line no longer stands is deleted, not marked (`phone.dropped`; PHONE-N6).
+fn review(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let asked: ReviewArgs = args_of(declared, &verbs::REVIEW, cx, input, words::UNREADABLE)?;
     let row = call_row(view, cx, &asked.call)?.ok_or_else(|| refuse(words::NO_SUCH_CALL, "no call under this key for this reader at this place"))?;
     let mut out = answer(&asked);
+    if line_stands(core, row.line) == Some(false) {
+        out.batch = Batch::new().expect(asked.call.clone(), Expected::Present).delete(asked.call);
+        return Ok(out.ending_in(words::DROPPED));
+    }
     if row.reviewed != asked.reviewed {
         let draft = Draft::in_form(asked.call.clone(), kinds::CALL, cx.place.clone(), &CallRow { reviewed: asked.reviewed, ..row }).map_err(|_| refuse(words::UNREADABLE, "the call's row does not encode"))?;
         out.batch = Batch::new().expect(asked.call.clone(), Expected::Present).put(draft);
@@ -173,15 +191,26 @@ fn review(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8]
     Ok(out.ending_in(words::REVIEWED))
 }
 
-/// `phone.read`: the calls inside the act's place, of one line or of all, every one or those not reviewed.
-fn read(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+/// `phone.read`: the calls inside the act's place, of one line or of all, every one or those not reviewed. A call of
+/// a line that does not stand, or of which `identity` gives this reader no answer, is not listed (PHONE-N6).
+fn read(declared: &Declaration, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let asked: CallsAsked = args_of(declared, &verbs::READ, cx, input, words::UNREADABLE)?;
+    let mut standing: Vec<(Id, bool)> = Vec::new();
+    let mut stands = |line: Id| match standing.iter().find(|(seen, _)| *seen == line) {
+        Some((_, stands)) => *stands,
+        None => {
+            let stands = line_stands(core, line) == Some(true);
+            standing.push((line, stands));
+            stands
+        }
+    };
     let calls = view
         .scan(&kinds::CALL, &[])
         .into_iter()
         .filter(|(_, row)| row.kind == kinds::CALL && row.place.is_inside(&cx.place))
         .filter_map(|(key, row)| Some((RowKey::new(kinds::CALL, key), row.read_in_form::<CallRow>().ok()?)))
         .filter(|(_, row)| asked.line.is_none_or(|line| row.line == line) && !(asked.not_reviewed_only && row.reviewed))
+        .filter(|(_, row)| stands(row.line))
         .map(|(call, row)| CallSeen { call, line: row.line, caller: row.caller, state: row.state, why: row.why, reviewed: row.reviewed, rang_at: row.rang_at, changed_at: row.changed_at })
         .collect();
     Ok(answer(&Calls { calls }))
@@ -223,8 +252,8 @@ impl CompiledBody for PhoneLine {
         match name {
             n if n == &verbs::ARRIVE => arrive(d, cx, view, input, core),
             n if n == &verbs::ANSWER => answer_call(d, cx, view, input, core),
-            n if n == &verbs::REVIEW => review(d, cx, view, input),
-            n if n == &verbs::READ => read(d, cx, view, input),
+            n if n == &verbs::REVIEW => review(d, cx, view, input, core),
+            n if n == &verbs::READ => read(d, cx, view, input, core),
             n if n == &entries::PLATFORM_DESCRIBE => Ok(platform_describe()),
             n if n == &entries::PROVIDER_DESCRIBE => Ok(provider_describe()),
             n if n == &entries::PROVIDER_PROVISION => provision(d, cx, input),

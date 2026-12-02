@@ -79,7 +79,7 @@ fn arrive(vault: &mut Vault, report: &Report) -> Result<CallChanged, String> {
     let before = outcomes(vault).len();
     let _: () = vault.owner(number_provider::HOLD, report, home());
     let (_, mut refusals) = vault.ticks_and_refusals(1);
-    // TODAY: `phone.arrive` is one-way, so the bridge's report asks the Owner, who says yes (PHONE-N6).
+    // TODAY: `phone.arrive` is one-way, so the bridge's report asks the Owner, who says yes (a line for the lead).
     if refusals.is_empty() && outcomes(vault).len() == before && !vault.open_asks().is_empty() {
         refusals.extend(vault.confirm_every_open_ask().1);
         if outcomes(vault).len() == before {
@@ -255,6 +255,23 @@ fn sentence_6_part_a_member_without_the_power_reads_no_call_and_the_agents_erase
     vault.done_or_confirmed(switched, &off);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, agent.person.id()), core_vault::log::log_place());
     assert!(call_rows(&mut vault).is_empty(), "the call row went with its agent");
+    let left = tables_holding(&mut vault, CALLER.as_bytes());
+    assert!(left.is_empty(), "no stored row holds the caller's number: {left:?}");
+}
+
+/// The Owner erases the line's number while its call is kept. The core does not carry that erase to the call's row
+/// (PHONE-N6: sentence 6 stays NOT PASSED); what the old rule can keep today is kept: the call reads as no call, and
+/// the next review that meets it deletes it, so no stored row holds the caller's number after it.
+#[test]
+fn sentence_6_part_a_call_of_an_erased_number_reads_as_no_call_and_the_next_review_deletes_it() {
+    let (mut vault, _agent, line) = open();
+    let rang = arrived(&mut vault, &report(line, "call-1", Some(CALLER), Reported::Rang));
+    assert_eq!(calls(&mut vault, false).calls.len(), 1);
+    vault.erase(&pack_channel_identity::address_key(line), home());
+    assert!(calls(&mut vault, false).calls.is_empty(), "a call of an erased number reads as no call");
+    let review = vault.owner_answer(verbs::REVIEW, &ReviewArgs { call: rang.call, reviewed: true }, home());
+    assert_eq!(done(review, &verbs::REVIEW).1.word, Some(words::DROPPED));
+    assert!(call_rows(&mut vault).is_empty(), "the review deleted the call");
     let left = tables_holding(&mut vault, CALLER.as_bytes());
     assert!(left.is_empty(), "no stored row holds the caller's number: {left:?}");
 }

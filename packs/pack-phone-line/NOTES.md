@@ -80,8 +80,11 @@ row for the caller's number. The CALLER's own erase does not reach the row: the 
 travels in the frame of the session's call, as Memory's own contact id is made from an address.
 
 ## NOT done, each with its reason
-- The door in `phone.ring` and the bridge's signature: G24, G5. Until then `phone.arrive` is called by a holder of its
-  power (the tests: the Owner), and a bridge's Grant would name `phone.arrive` and `identity.read`.
+- The door in `phone.ring` and the bridge's signature: G24, G5. `phone.arrive` FAILS CLOSED (old
+  `admitted_line_in_txn`): a report is taken only from the line's own bridge, the provider that holds its number,
+  acting as itself (`cx.is_own_act_of`); a holder of the verb, the Owner included, is refused as for no line. In the
+  tests the provider stand-in `numbers` is the bridge and its own job reports. Each report asks the Owner today
+  (`phone.arrive` is one-way; a line for the lead).
 - `channels.land` and `channels.event`: not declared by `channels` (NAMES-GAP in the lead's notes); an arrival lands
   no event.
 - `phone.arrive` does not call `phone.answer` itself: the call's row is committed with the arrival, and an inner act
@@ -95,11 +98,12 @@ travels in the frame of the session's call, as Memory's own contact id is made f
   (NAMES-GAP[channel-identity] in the lead's notes).
 - `phone.transcript`: not declared until its reader is built: `voice.session`'s start has no field for it
   (NAMES-GAP[voice]).
-- Old `drop_identity_in_txn` ("identity deletion removes its phone settings and private arrival metadata") is NOT
-  kept: an erase of a line's `identity.address` is not told to a pack that hears that kind, because `identity`'s table
-  has no reader rule and the core tells an erase only where the hearer's own view gives the row (tried in this run and
-  taken out). The calls of an erased line stay until their agent's erase or the Owner's erase of each call. A line for
-  the lead (NAMES-GAP[channel-identity]).
+- Old `drop_identity_in_txn` ("identity deletion removes its phone settings and private arrival metadata") is kept
+  only in part: an erase of a line's `identity.address` does not reach this pack's rows (PHONE-N6: `identity`'s table
+  has no reader rule and the core tells an erase only where the hearer's own view gives the row). What is kept: a call
+  names its line; a call whose line no longer stands is not listed by `phone.read`, and the next `phone.review` that
+  meets it deletes it (`phone.dropped`). Until then the caller's number stays in the row (and a plain delete does not
+  travel to a second machine).
 - The reach applied to the run's reads (G31); a circle of trust in its place (the brief's added section): later, in
   `src/reach.rs` alone.
 

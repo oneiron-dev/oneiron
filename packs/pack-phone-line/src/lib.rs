@@ -100,7 +100,9 @@ pub mod words {
     pub const MISSED: Name = Name::new("phone.missed");
     pub const ENDED: Name = Name::new("phone.ended");
     pub const REVIEWED: Name = Name::new("phone.reviewed");
-    pub const RECEIPTS: &[Name] = &[RANG, ANSWERED, MISSED, ENDED, REVIEWED];
+    /// A review met a call whose line no longer stands (its number was erased): the call's row is deleted.
+    pub const DROPPED: Name = Name::new("phone.dropped");
+    pub const RECEIPTS: &[Name] = &[RANG, ANSWERED, MISSED, ENDED, REVIEWED, DROPPED];
 }
 
 /// Purposes of the ids this pack makes.
