@@ -4,6 +4,16 @@
 //! - a PORT BETWEEN PACKS (need G1): [`platforms`] offers one, [`platform_filler`] fills it (`port_between_packs`);
 //! - a HELD FILL BOUND TO A ROW: [`platforms`] sends a page's words; the page's erase ends the held fill and takes
 //!   its kept request with it (`held_fill_of_an_erased_row`);
+//! - a HELD ACT THAT READ A ROW: [`platforms`] quotes a page's words and names no row; the page's erase or
+//!   redaction still ends the held fill at every depth (`held_act_that_read_an_erased_row`);
+//! - a HELD INNER ACT ENDS WITH ITS OUTER ACT: [`platforms`] has two verbs that do not wait on a held filler; the
+//!   held entry and its ask go when the verb ends refused, and stand for the Owner when it ends done
+//!   (`held_inner_act_ends_with_its_outer_act`);
+//! - A PACK'S ROWS GO BY ITS OWN VERBS: the core's delete, delete of one's own and archive leave a row of the
+//!   [`library`]'s kinds alone (`packs_row_and_the_cores_delete`);
+//! - THE SOURCES OF A ROW AND THE ROWS WRITTEN FROM ONE, and A PERSON OPENS THEIR OWN SEALED ROW: [`library`] reads
+//!   both ways through the door to Memory, and the writer of a sealed topic still reads it
+//!   (`sources_door_and_own_sealed_row`);
 //! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
 //! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`);
 //! - a HEARD ROW OF ANOTHER PACK'S PLAIN TABLE (the packs' need C-2): [`shelf_watch`] hears the library's shelves,
@@ -18,7 +28,9 @@
 //! - THE WRITER IS THE PROVED ACTOR: [`library`] writes "a human" into every move, and an agent's call of its verb
 //!   neither accepts a claim held for a person nor is stored as a person's (`writer_from_the_proved_actor`);
 //! - A SEALED EDIT THAT GOES: a leaflet of [`library`] is found again by the words that stand after the source of
-//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`).
+//!   one of its edits was redacted and then erased (`sealed_edit_then_erase`);
+//! - THE OWNERS, AND THE CORE'S OWN VERBS FROM A BODY: [`usher`] asks who the vault's Owners are, and sets and reads
+//!   another pack's Setting by nested calls with the forms the contract names (`owners_and_the_cores_verbs_from_a_body`).
 //!
 //! Each test is named as the sentence it proves.
 
@@ -28,7 +40,9 @@ pub mod labels;
 pub mod platform_filler;
 pub mod platforms;
 pub mod shelf_watch;
+pub mod usher;
 
+mod held_firing_and_refused_work;
 mod both_together;
 mod heard_change;
 mod heard_plain_table;
@@ -48,6 +62,14 @@ mod row_that_goes_with_a_person;
 mod claims_about_a_subject;
 mod port_between_packs;
 mod held_fill_of_an_erased_row;
+mod held_act_that_read_an_erased_row;
+mod held_inner_act_ends_with_its_outer_act;
+mod packs_row_and_the_cores_delete;
+mod sources_door_and_own_sealed_row;
+mod owners_and_the_cores_verbs_from_a_body;
+pub mod shelf_reader;
+mod heard_row_asked_for_at_its_place;
+mod erase_of_a_row_never_told;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

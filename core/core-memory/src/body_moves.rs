@@ -11,7 +11,7 @@
 
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
-use crate::lineage::{Held, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
+use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
 use crate::moves::{claim_batch_for_new_subject, document_edits, document_text, put_entity_in};
 use crate::life::PresenceState;
@@ -19,8 +19,8 @@ use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, W
 use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId};
-use core_base::register::{Refusal, Register};
-use core_rows::memory::{NewClaim, NewEntity, SourcesSeen, claim_of_key};
+use core_base::register::{Name, Refusal, Register};
+use core_rows::memory::{NewClaim, NewEntity, SourcesOf, SourcesSeen, claim_of_key};
 use core_rows::scope::level;
 use core_scope::{ScopeValue, ScopeValueRules};
 use core_rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, ReaderRule, Row, RowKey, Shape, View, key_in_parts, subject_of_key};
@@ -47,7 +47,7 @@ fn cannot_be_made() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "no row can be made at this key by this reader")
 }
 
-fn not_shown() -> Refusal {
+pub(crate) fn not_shown() -> Refusal {
     Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
 }
 
@@ -188,6 +188,32 @@ pub fn sources_seen<'a>(side: SideRows<'_>, shown: IsShown<'_>, readers: impl In
     Some(seen)
 }
 
+/// The rows that the row at `row` names as its sources (`Lineage::written_from`, the keys its writer handed in), as
+/// far as `shown` gives each: the key of every source that is shown, in key order, and how many are not. For a row
+/// that `shown` gives, of any kind; `None` for a row that is not shown (as a key where nothing stands) and for one
+/// that names no source. `side` is the Gate's whole view, read for the row's lineage alone: of a source that is not
+/// shown nothing is read and nothing answered but that it is one more.
+pub fn sources_of(side: SideRows<'_>, shown: IsShown<'_>, row: &RowKey) -> Option<SourcesOf> {
+    let named = shown(row).then(|| crate::lineage::lineage_of(side.0, row)).flatten()?.written_from;
+    let (given, not_given): (Vec<RowKey>, Vec<RowKey>) = named.into_iter().partition(|source| shown(source));
+    (!given.is_empty() || !not_given.is_empty()).then_some(SourcesOf { shown: given, not_shown: not_given.len() })
+}
+
+/// The rows written from `source` (`crate::lineage::written_from`: named by it directly), for a body: the key of
+/// every such row whose kind `own_kind` takes and that `shown` gives, in key order. Empty where `source` itself is
+/// not shown, so a body learns of no link to a row its reader may not read. `side` is the Gate's whole view: every
+/// lineage row is read through it, and of a row that is not shown, or of another's kind, nothing is answered, not
+/// a count.
+pub fn rows_written_from(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, source: &RowKey) -> Vec<RowKey> {
+    if !shown(source) {
+        return Vec::new();
+    }
+    let of_own_kind = |row: &RowKey| side.0.get(row).is_some_and(|stands| own_kind(&stands.kind));
+    let mut rows: Vec<RowKey> = crate::lineage::written_from(side.0, source).into_iter().filter(|row| of_own_kind(row) && shown(row)).collect();
+    rows.sort();
+    rows
+}
+
 /// True when a key that `key` hangs on carries an erase mark, in whatever table that row was. The erase took
 /// every declared row under that key (`crate::erased_with`), and no later erase of it is taken
 /// (`memory.erase_begun`): a row put there afterwards would outlive the row it is about.
@@ -257,6 +283,14 @@ pub fn put_table_row(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, ki
 /// (kept from an earlier act) cannot tell that row from an erased or a deleted one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey]) -> Result<Batch, Refusal> {
+    put_table_row_read(view, side, shown, stands_shown, kind, cx, row, written_from, &|| lineage_for(view, written_from))
+}
+
+/// [`put_table_row_over`] with the reading of the sources handed in (`read`): the vault's as `view` gives it, or
+/// the reading of `crate::source_in_batch`, which takes a source the same batch puts. `shown` answers for every
+/// source named, whoever reads it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, stands_shown: &dyn Fn(&Row) -> bool, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], read: &dyn Fn() -> Result<Lineage, Refusal>) -> Result<Batch, Refusal> {
     let fits = kind.shape == Shape::Table && row.kind == kind.name && row.key.table == kind.table && !kind.table.is_under(&MEMORY);
     if !fits {
         return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} is not a plain table's, or the row is not of it", kind.name)));
@@ -280,7 +314,7 @@ pub(crate) fn put_table_row_over(view: &dyn View, side: SideRows<'_>, shown: IsS
     if stands_unseen || kept_out_by_a_mark(side, &key) {
         return Err(cannot_be_made());
     }
-    let mut lineage = lineage_for(view, written_from)?;
+    let mut lineage = read()?;
     let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     if let Some(old) = old {
         lineage.join(old);
