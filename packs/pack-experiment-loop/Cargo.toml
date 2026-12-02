@@ -15,6 +15,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The near-copy audit's NFKC normaliser (`case_cut_audit`), the crate the old code used, at the version the lock holds.
+unicode-normalization = "=0.1.25"
 
 # The pack's tests: the pure parts (`src/tests.rs`, and beside each ported module) and the pack in a real, rooted
 # vault through the base host (`tests/experiment/`, ONE binary), with the set-up of `proofs-host`. The notes pack
