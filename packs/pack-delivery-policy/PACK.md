@@ -5,9 +5,11 @@ does it go now, in a quieter form, later, or not at all because it repeats what 
 
 - `delivery.window` (a person's own Setting, and the vault's): the hours and states (busy, focus, driving, asleep) in
   which a send that interrupts them is made quiet or waits for the window's edge. The lists at the vault and at the
-  person are read together. A zone is `UTC` or a fixed offset (`+09:00`); a zone's name (`Asia/Tokyo`) is read at the
-  offset the member carries (`offset`), with the window's nominal end, and without it the member does not read. No
-  window ships: with none, nothing is held.
+  person are read together. A zone is `UTC` or a fixed offset (`+09:00`); a span with no zone is read as UTC. A zone's
+  name (`Asia/Tokyo`) is read at the offset the member carries (`offset`), with the window's nominal end, so it is an
+  hour off across summer time until the core walks a zone's own offsets; a name without `offset` gives no local
+  minute, and the span then holds an interrupt with no known end and is named. No window ships: with none, nothing is
+  held; a window row that cannot be read holds the whole day.
 - `delivery.repeat.cooldown`: the same thing to the same person on the same channel inside this many seconds is
   dropped with a receipt (default 86,400; 0 is off). A send that failed suppresses nothing.
 - `delivery.pace`: rows a sender brings (a platform's own terms, each with its reason): at most N sends in a period and
@@ -18,7 +20,8 @@ does it go now, in a quieter form, later, or not at all because it repeats what 
   person it refuses (`delivery.window_not_readable`): their window is not readable by this pack.
 
 Built today: `delivery.judge` for oneself, over `delivery.window` and `delivery.window.closed`. The hook before a send
-(`channels.send`, `mail.message.send`) adds a note that it did not judge the send; it holds, drops and paces nothing
-yet, and the cooldown and the pace rows are declared but not applied.
+(`mail.message.send`; `channels.send` waits until the channels pack is installed) judges the send on the sender's own
+window: one the window would hold carries a note with the window's edge, and goes on as the Gate allowed. It holds,
+makes quiet, drops and paces nothing yet; the cooldown and the pace rows are declared but not applied.
 
 This pack never grants and never refuses a send for a platform's terms. It keeps no row and no count.
