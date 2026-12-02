@@ -303,3 +303,23 @@ fn until_the_cadence_is_set_the_job_does_not_fire_at_the_install_or_at_a_later_t
     assert_eq!(vault.market.seen().len(), requests, "no look left for the hub");
     assert!(vault.owner::<_, Vec<UpdateSeen>>(verbs::UPDATES, &HubArgs { hub }, home()).is_empty());
 }
+
+/// The forms of `hubs.taker` as this pack writes them and as the real filler spells them again read each other's
+/// bytes: the filler's request reads the first two fields of the caller's and the later fields follow them; the
+/// answer is the same bytes on both sides.
+#[test]
+fn the_takers_forms_of_the_caller_and_of_the_real_filler_read_each_others_bytes() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use pack_agent_definitions::forms as filler;
+    let request = Fetched { kind: Name::new("agentdef.definition"), bytes: b"the definition's bytes".to_vec(), files: Vec::new(), content_hash: "a".repeat(64), hub_ref: format!("{HUB_NAME}:{REF}"), trust: HubTrust::Community, scan: None, advisory_ids: Vec::new(), expected: None };
+    let sent = postcard::to_allocvec(&request).expect("plain data");
+    let (read, later_fields): (filler::Fetched, &[u8]) = postcard::take_from_bytes(&sent).expect("the filler reads the caller's request");
+    assert_eq!((read.kind, read.bytes), (request.kind.clone(), request.bytes.clone()));
+    assert!(sent.starts_with(&postcard::to_allocvec(&filler::Fetched { kind: request.kind, bytes: request.bytes }).expect("plain data")) && !later_fields.is_empty(), "the caller's later fields follow the two the filler reads");
+
+    let answered = filler::Taken { version: Id::of(Purpose::new("hubs.real_vault_test"), &[b"a version"]), state: Name::new("agentdef.receipt.off") };
+    let bytes = postcard::to_allocvec(&answered).expect("plain data");
+    let read: Taken = postcard::from_bytes(&bytes).expect("the caller reads the filler's answer");
+    assert_eq!((read.version, read.state.clone()), (answered.version, answered.state));
+    assert_eq!(postcard::to_allocvec(&read).expect("plain data"), bytes);
+}

@@ -13,13 +13,22 @@ fn the_declarations_pin_is_stable_and_the_body_carries_it() {
     assert_eq!(crate::body().pin(), declaration().pin());
 }
 
+/// Each operation of the three ports with its reach and its two forms, exactly: a filler builds against these.
 #[test]
 fn every_port_has_its_operations_with_their_reach() {
+    use crate::forms::names as form;
+    use core_pack_api::Reach;
     let d = declaration();
-    let names: Vec<Name> = d.ports_offered.iter().flat_map(|p| p.operations.iter().map(|o| o.name.clone())).collect();
-    for operation in [ports::TRANSPORT_GET, ports::TRANSPORT_LIST, ports::TRANSPORT_FETCH, ports::SCANNER_SCAN, ports::SCANNER_ADVISORY, ports::TAKER_TAKE] {
-        assert!(names.contains(&operation), "{operation}");
-    }
+    let declared: Vec<(Name, Reach, Name, Name)> = d.ports_offered.iter().flat_map(|p| p.operations.iter().map(|o| (o.name.clone(), o.reach, o.request.clone(), o.answer.clone()))).collect();
+    let expected = vec![
+        (ports::TRANSPORT_GET, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER),
+        (ports::TRANSPORT_LIST, Reach::Inside, form::LIST_REQUEST, form::LISTING),
+        (ports::TRANSPORT_FETCH, Reach::Inside, form::FETCH_REQUEST, form::FETCHED_PACKAGE),
+        (ports::SCANNER_SCAN, Reach::Inside, form::SCAN_REQUEST, form::SIGNAL),
+        (ports::SCANNER_ADVISORY, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER),
+        (ports::TAKER_TAKE, Reach::Inside, form::FETCHED, form::TAKEN),
+    ];
+    assert_eq!(declared, expected);
 }
 
 /// A verb that sends something of the vault out says so: the search (a person's words) and the scan (the names
