@@ -38,7 +38,7 @@ impl MemberState {
     }
 }
 
-/// One channel of a membership, with its consent basis and the sender that stays with the person.
+/// One channel of a membership, with its basis for contact and the sender that stays with the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberChannel {
     pub channel: String,
