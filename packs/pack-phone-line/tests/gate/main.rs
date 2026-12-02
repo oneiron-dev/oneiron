@@ -78,14 +78,9 @@ fn arrive(vault: &mut Vault, report: &Report) -> Result<CallChanged, String> {
     };
     let before = outcomes(vault).len();
     let _: () = vault.owner(number_provider::HOLD, report, home());
-    let (_, mut refusals) = vault.ticks_and_refusals(1);
-    // TODAY: `phone.arrive` is one-way, so the bridge's report asks the Owner, who says yes (a line for the lead).
-    if refusals.is_empty() && outcomes(vault).len() == before && !vault.open_asks().is_empty() {
-        refusals.extend(vault.confirm_every_open_ask().1);
-        if outcomes(vault).len() == before {
-            refusals.extend(vault.ticks_and_refusals(1).1);
-        }
-    }
+    let (_, refusals) = vault.ticks_and_refusals(1);
+    // An arrival is never held: no ask stands after the bridge's report.
+    assert!(vault.open_asks().is_empty(), "an arrival asks nobody");
     if let Some(refusal) = refusals.first() {
         return Err(refusal.word.as_str().to_owned());
     }
@@ -154,9 +149,30 @@ fn sentence_1_part_a_call_while_the_line_is_off_is_missed_with_line_off_listed_a
     assert_eq!(calls(&mut vault, false).calls.len(), 1, "still listed while the line is off, and only it");
 }
 
+/// The lead's ruling on PHONE-ARRIVE-ASKS: an arrival is never held. The line's own bridge, its own job acting as
+/// itself, reports a call through the pack's own port `phone.bridge` and is answered at once: no ask stands, the
+/// row is there, and the arrival's answer, as the bridge kept it, says rang (the tick hands the job's receipt, not
+/// the inner fill's).
+#[test]
+fn an_arrival_from_the_lines_own_bridge_is_never_held_and_its_answer_says_rang() {
+    let (mut vault, _agent, line) = open();
+    line_on(&mut vault, true);
+    let _: () = vault.owner(number_provider::HOLD, &report(line, "call-1", Some(CALLER), Reported::Rang), home());
+    let (_, refusals) = vault.ticks_and_refusals(1);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert!(vault.open_asks().is_empty(), "no ask stands after an arrival");
+    let kept = vault.rows_of::<number_provider::Outcome>(&number_provider::OUTCOME);
+    vault.reopen();
+    let answered: Vec<CallChanged> = kept.into_iter().map(|outcome| postcard::from_bytes(&outcome.expect("answered at once")).expect("the answer's form")).collect();
+    assert_eq!(answered.iter().map(|changed| changed.state).collect::<Vec<_>>(), vec![CallState::Rang], "one arrival, answered rang");
+    let rows = call_rows(&mut vault);
+    assert_eq!((rows.len(), &rows[0].0, rows[0].1.state), (1, &answered[0].call, CallState::Rang), "the row is there");
+}
+
 /// The arrival FAILS CLOSED (old `admitted_line_in_txn`): a report is taken only from the line's own bridge, the
-/// provider of its number, acting as itself. The Owner, who holds every power, is no bridge: refused with the word
-/// and the text of a number that is no line, so nothing of the line is told, and no row is written.
+/// provider of its number, acting as itself. The Owner, who holds every power, is no bridge: the entry of the pack's
+/// own port is reached by no person's call (the Gate's `gate.no_such_verb`), the same word and text for a line and
+/// for a number that is no line, so nothing of the line is told, and no row is written.
 #[test]
 fn a_report_from_anyone_but_the_lines_own_bridge_is_refused_and_tells_nothing_of_the_line() {
     let (mut vault, _agent, line) = open();
@@ -165,7 +181,7 @@ fn a_report_from_anyone_but_the_lines_own_bridge_is_refused_and_tells_nothing_of
     let no_line = report(Id::of(Purpose::new("phone.test"), &[b"no line"]), "call-1", Some(CALLER), Reported::Rang);
     let of_no_line = refused(vault.owner_answer(verbs::ARRIVE, &no_line, home()));
     assert_eq!((by_owner.word.clone(), by_owner.why), (of_no_line.word, of_no_line.why), "the refusal tells nothing of the line");
-    assert_eq!(by_owner.word, words::NO_SUCH_LINE);
+    assert_eq!(by_owner.word.as_str(), "gate.no_such_verb", "no person's call reaches the bridge's entry");
     assert!(call_rows(&mut vault).is_empty(), "a holder's report wrote nothing");
     assert_eq!(arrived(&mut vault, &rang).state, CallState::Missed, "the line's own bridge is taken");
 }

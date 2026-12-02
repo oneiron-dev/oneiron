@@ -29,7 +29,7 @@ pub const PACK: Name = Name::new("phone");
 /// The verbs; each is also the power a caller's Grant names.
 pub mod verbs {
     use super::Name;
-    /// The bridge reports a call that rings, or ends: one row per call of a line.
+    /// The bridge reports a call that rings, or ends: one row per call of a line. The entry of `port::ARRIVED`.
     pub const ARRIVE: Name = Name::new("phone.arrive");
     /// The line's agent answers a call that rings: `voice.session` starts with the caller as the run's audience.
     pub const ANSWER: Name = Name::new("phone.answer");
@@ -39,7 +39,7 @@ pub mod verbs {
     pub const READ: Name = Name::new("phone.read");
 }
 
-/// The entries that fill the two ports: one per operation filled (only the core calls them).
+/// The entries that fill the two ports of other packs: one per operation filled (only the core calls them).
 pub mod entries {
     use super::Name;
     pub const PLATFORM_DESCRIBE: Name = Name::new("phone.platform.describe");
@@ -48,6 +48,16 @@ pub mod entries {
     pub const PROVIDER_PROVE: Name = Name::new("phone.provider.prove");
     pub const PROVIDER_RELEASE: Name = Name::new("phone.provider.release");
     pub const PROVIDER_SIGNALS: Name = Name::new("phone.provider.signals");
+}
+
+/// The pack's own port: the line's bridge tells what happened to a call. It is answered inside the vault, by this
+/// pack's own entry `phone.arrive` (the form of `identity`'s own signal entry): a provider's own act reaches it as a
+/// fill, with no ask; no person's call reaches it.
+pub mod port {
+    use super::Name;
+    pub const BRIDGE: Name = Name::new("phone.bridge");
+    /// The bridge reports a call that rings, or ends (the form `phone.form.report`, answered `phone.form.call_changed`).
+    pub const ARRIVED: Name = Name::new("phone.bridge.arrived");
 }
 
 /// The kind of row: one per call of a line, in a table of the pack's own.

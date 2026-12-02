@@ -15,9 +15,12 @@ spelt from `src/forms.rs` and `src/lib.rs`.
 
 - The line is read through `identity.read` (the chief's ruling JUDGE-N1): a live address of the vault's own on the
   platform `phone`, not delegated, held by an agent (old `line_in_txn`). Which provider made the number is not asked.
-- `phone.arrive` FAILS CLOSED (old `admitted_line_in_txn`): a report is taken only from the line's own bridge, the
-  provider that holds the line's number, acting as itself (`cx.is_own_act_of`, as `identity`'s own signal entry does);
-  any other reporter, the Owner included, is refused with the word and text of a number that is no line.
+- `phone.arrive` is the entry of the pack's own port `phone.bridge` (operation `phone.bridge.arrived`, the form of
+  `identity`'s own signal entry): an arrival is never held (the lead's ruling on PHONE-ARRIVE-ASKS: the provider's
+  report of what already happened; it sends nothing, spends nothing, reaches nobody outside). It FAILS CLOSED (old
+  `admitted_line_in_txn`): a report is taken only from the line's own bridge, the provider that holds the line's
+  number, acting as itself (`cx.is_own_act_of`, as `identity`'s own signal entry does); another pack's act gets the
+  word and text of a number that is no line, and no person's call reaches the entry (`gate.no_such_verb`).
 - `phone.answer` is for the line's own agent only (`cx.for_whom`), on a call that rings, on a line that is on, after
   the line is read again (`identity.read.own`: still live, still the call's agent's, still of its bridge); it calls
   `voice.session` (`Start`, at the bridge's rate, channels and language) with the caller as the run's audience (a
@@ -95,9 +98,8 @@ travels in the frame of the session's call, as Memory's own contact id is made f
 ## NOT done, each with its reason
 - The door in `phone.ring` and the bridge's signature: G24, G5. `phone.arrive` FAILS CLOSED (old
   `admitted_line_in_txn`): a report is taken only from the line's own bridge, the provider that holds its number,
-  acting as itself (`cx.is_own_act_of`); a holder of the verb, the Owner included, is refused as for no line. In the
-  tests the provider stand-in `numbers` is the bridge and its own job reports. Each report asks the Owner today
-  (`phone.arrive` is one-way; a line for the lead).
+  acting as itself (`cx.is_own_act_of`); no person's call reaches the entry, the Owner included. In the
+  tests the provider stand-in `numbers` is the bridge and its own job reports through `phone.bridge`, with no ask.
 - `channels.land` and `channels.event`: not declared by `channels` (NAMES-GAP in the lead's notes); an arrival lands
   no event.
 - `phone.arrive` does not call `phone.answer` itself: the call's row is committed with the arrival, and an inner act

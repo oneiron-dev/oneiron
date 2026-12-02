@@ -1,12 +1,12 @@
 //! The declaration of `phone`: everything the core carries it by. Data only.
 
 use crate::forms::{names as form, platform, provider};
-use crate::{PACK, effects, entries, keys, kinds, purposes, verbs, words};
+use crate::{PACK, effects, entries, keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, ShownTo, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -32,7 +32,8 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: effects::CALL_ROWS, guarded: false }];
     d.verbs = [own_verbs(), port_entries()].concat();
     d.keys = line_keys();
-    d.ports_filled = vec![platform::PORT, provider::PORT];
+    d.ports_offered = vec![bridge_port()];
+    d.ports_filled = vec![platform::PORT, provider::PORT, port::BRIDGE];
     // The Grant it asks for itself (the brief, section 2): its own arrival and answer, the line's read and the start
     // of the session. `channels.land` is not declared by `channels` yet: not asked (NOTES.md, "not done").
     let own = [verbs::ARRIVE, verbs::ANSWER, called::IDENTITY_READ, called::IDENTITY_READ_OWN, called::VOICE_SESSION];
@@ -56,8 +57,10 @@ fn call_kind() -> KindDecl {
 
 fn own_verbs() -> Vec<VerbDecl> {
     let rows = [effects::CALL_ROWS];
-    // The arrival records what happened: it cannot be taken back.
-    let arrive = VerbDecl::write(verbs::ARRIVE, form::REPORT, form::CALL_CHANGED, REVERSIBLE_WORK, Undo::OneWay, &rows);
+    // An arrival is never held (the lead's ruling on PHONE-ARRIVE-ASKS): the bridge's own report of what already
+    // happened outside the vault; it sends nothing, spends nothing and reaches nobody outside. The entry of the pack's
+    // own port, as `identity`'s own signal entry: a provider's own act reaches it as a fill, with no ask.
+    let arrive = VerbDecl::write(verbs::ARRIVE, form::REPORT, form::CALL_CHANGED, REVERSIBLE_WORK, Undo::Unstated, &rows).filling(port::BRIDGE, port::ARRIVED);
     // What was said is not taken back; the call is ended through `voice`. It shows to the caller (a contact).
     // Its answer carries the session's state for the bridge: not kept (a repeat is told "done, not at hand").
     let answer = VerbDecl {
@@ -68,6 +71,11 @@ fn own_verbs() -> Vec<VerbDecl> {
     };
     let review = VerbDecl::write(verbs::REVIEW, form::REVIEW_ARGS, form::REVIEW_ARGS, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::REVIEW }, &rows);
     vec![arrive, answer, review, VerbDecl::read(verbs::READ, form::READ_ARGS, form::CALLS)]
+}
+
+/// The pack's own port: one operation, answered inside the vault by `phone.arrive`.
+fn bridge_port() -> PortDecl {
+    PortDecl::new(port::BRIDGE, form::REPORT, form::CALL_CHANGED).with(PortOperation::new(port::ARRIVED, Reach::Inside, form::REPORT, form::CALL_CHANGED))
 }
 
 /// One entry per operation filled. Each sends nothing and writes nothing: reads (a write with no effect is refused

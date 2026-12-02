@@ -6,14 +6,15 @@
 //!
 //! It is also the line's BRIDGE (the provider of the number is the line's own bridge): `numbers.hold` keeps a report
 //! of a call as the bridge read it off the network and arms the job `numbers.ring`, whose firing, the provider's own
-//! act, reports it with `phone.arrive` (the door in from the network is G24). The outcome of each firing is kept.
+//! act, reports it through `phone`'s own port `phone.bridge` to `phone.arrive` (the door in from the network is G24).
+//! The outcome of each firing is kept.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Undo, VerbDecl, Version};
 use pack_channel_identity::forms::{AddressShape, Described, ProveRequest, Proved, ProvisionRequest, Provisioned, Released, names as form};
 use pack_channel_identity::port;
 
@@ -55,9 +56,9 @@ pub fn numbers() -> (Declaration, Numbers) {
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.jobs = vec![JobDecl::new(RING, When::PerArming).at_its_subject().under_power(powers::WORK)];
     d.verbs.push(VerbDecl::write(HOLD, FORM, FORM, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: HOLD }, &[ROWS]));
-    d.verbs.push(VerbDecl::write(RING, FORM, FORM, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: HOLD }, &[ROWS]));
+    d.verbs.push(VerbDecl::write(RING, FORM, FORM, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: HOLD }, &[ROWS]).calling(pack_phone_line::port::BRIDGE, pack_phone_line::port::ARRIVED));
     d.ports_filled = vec![port::PROVIDER];
-    let called = [powers::WORK, pack_phone_line::verbs::ARRIVE, pack_channel_identity::verbs::READ];
+    let called = [powers::WORK, pack_channel_identity::verbs::READ];
     d.grant_asked.powers = d.verbs.iter().map(|verb| verb.name.clone()).chain(called).collect();
     d.words.error_words = vec![UNREADABLE];
     (d.clone(), Numbers(d))
@@ -77,12 +78,12 @@ impl CompiledBody for Numbers {
         if name == &RING {
             let held = core_pack_api::armed_about(input)?;
             let report: Vec<u8> = view.get(&held).and_then(|row| row.read()).ok_or_else(unreadable)?;
-            let outcome: Outcome = match core.call_verb(&pack_phone_line::verbs::ARRIVE, &ActInput { args: report, ..ActInput::default() }.encode()) {
-                InnerCall::Done(bytes) => Ok(bytes),
-                InnerCall::Refused(refusal) => Err(refusal.word.as_str().to_owned()),
-                // `phone.arrive` is one-way: the Owner is asked, and the firing runs again after the yes.
-                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-                InnerCall::DoneNotAtHand(_) => Err("done before, not at hand".to_owned()),
+            let to = PortCall::new(pack_phone_line::port::BRIDGE, pack_phone_line::port::ARRIVED).filled_by(pack_phone_line::PACK);
+            let outcome: Outcome = match core.call_port(&to, &report, None) {
+                PortAnswer::Answered(bytes) => Ok(bytes),
+                PortAnswer::Refused(refusal) => Err(refusal.word.as_str().to_owned()),
+                // An arrival is never held: a held one is kept as what it is, and the test sees it.
+                other => Err(format!("not answered at once: {other:?}")),
             };
             let fired = view.scan(&OUTCOME, b"").len();
             let kept = Draft::of(RowKey::new(OUTCOME, format!("{fired:06}").into_bytes()), OUTCOME, cx.place.clone(), &outcome);
