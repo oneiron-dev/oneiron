@@ -255,7 +255,12 @@ impl LensAdoptionBody {
 
     /// `lensadopt.generator.set`: the pack that fills the generator for this slot at this place, or none.
     fn generator_set(&self, cx: &ActContext, view: &dyn View, a: GeneratorArgs) -> Result<Answer, Refusal> {
-        let live = fold(&rows_of(view, &cx.place, &a.slot)).live.map(|(version, ..)| version);
+        let state = fold(&rows_of(view, &cx.place, &a.slot));
+        let live = state.live.map(|(version, ..)| version);
+        // A set to the value that holds writes no row.
+        if state.generator == a.generator {
+            return done(&SlotWritten { row: cx.act, live }, Batch::new());
+        }
         let draft = self.slot_row(cx, &a.slot, "generator", SlotEntry::Generator { generator: a.generator })?;
         done(&SlotWritten { row: cx.act, live }, Batch::new().put(draft))
     }
@@ -291,6 +296,10 @@ impl LensAdoptionBody {
         let (EntityId(entity), batch) = core.memory().put_entity(view, kind, &writer, new)?;
         // LADOPT-N4: this row cannot be written FROM the entity in the act that makes the entity (the source is not
         // shown yet), so an erase of the intent leaves it: an id, no word.
+        // A save of the entity the slot already names writes no row of the slot.
+        if fold(&rows_of(view, &cx.place, &a.slot)).intent == Some(entity) {
+            return done(&IntentSaved { intent: entity }, batch);
+        }
         let made = self.slot_row(cx, &a.slot, "made", SlotEntry::Made { intent: entity })?;
         done(&IntentSaved { intent: entity }, batch.put(made))
     }

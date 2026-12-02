@@ -82,9 +82,9 @@ fn a_regeneration_offers_layout_only_and_reads_changed_with_the_difference_and_a
     for (intent, phase) in [("an unknown atom", RegenPhase::Validate), ("a verb it may not name", RegenPhase::Validate), ("another apps contract", RegenPhase::Validate), ("an older kit", RegenPhase::Validate), ("no tree", RegenPhase::Compile)] {
         assert_eq!(regen(&mut vault, line, intent), Regenerated::RolledBack { phase, generator: generator::PACK }, "{intent}");
         assert_eq!((versions_in_lens(&mut vault), stored(&mut vault, &kinds::PROPOSER), ids(&mut vault)), (before.0, before.2, before.3.clone()), "{intent}: no version, no proposer, no offer");
-        // The generator named and the intent saved for this try are the two new rows of the slot's table.
-        tries += 2;
-        assert_eq!(stored(&mut vault, &kinds::SLOT), before.1 + tries, "{intent}: no offer row");
+        // The generator named again and the intent saved again into the same entity write no row of the slot.
+        tries += 1;
+        assert_eq!(stored(&mut vault, &kinds::SLOT), before.1, "{intent} (try {tries}): no offer row, no row for a value that holds");
     }
     assert_eq!(live(&mut vault).version, Some(base.version), "the live version stays");
 }
@@ -183,8 +183,10 @@ fn with_the_defaults_the_proposer_is_refused_at_select_and_a_layout_only_version
     let Regenerated::Offered { layout_only: false, .. } = regen_with(&mut vault, verbs::REGEN_AND_ADOPT, line, "one more read") else { panic!("reads more: offered") };
     assert_eq!(live(&mut vault).version, Some(adopted), "a version that reads more is not selected by it");
     // A member holds `lensadopt.regen` and not this power: the Gate refuses, and nothing is paid.
+    let before = (spent(&mut vault, line), generator_calls(&mut vault, &generator::PACK));
     let refusal = refused(vault.call(Some(member.key), verbs::REGEN_AND_ADOPT, paid(Some(line), Some(100)), home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
+    assert_eq!((spent(&mut vault, line), generator_calls(&mut vault, &generator::PACK)), before, "nothing held or spent, the generator not called");
     // With the key off again the same verb offers a layout-only version and selects nothing.
     set(&mut vault, keys::ADOPT_LAYOUT_ONLY, Value::Bool(false));
     let Regenerated::Offered { layout_only: true, .. } = regen_with(&mut vault, verbs::REGEN_AND_ADOPT, line, "another layout") else { panic!("layout only: offered") };
