@@ -186,3 +186,17 @@ fn standq_labels_is_served_to_a_nested_call_and_reads_as_typed_judgments_pairs()
     let (pairs, next): (Vec<(core_pack_api::rows::scope::Place, Option<LabelledAnswer>)>, Option<Vec<u8>>) = proofs_host::decode(&output);
     assert!(pairs.is_empty() && next.is_none());
 }
+
+/// Piece B through the Gate: the Owner's call of `standq.close` by hand, with a window's key, is refused by the
+/// body (only the pack's own job closes a window, at its end) and writes nothing.
+#[test]
+fn standq_close_called_by_hand_by_the_owner_is_refused_and_writes_nothing() {
+    let mut vault = vault();
+    let written = create(&mut vault, &question(WORDS_1, ten_units(), Keeping::Once), home());
+    let key = core_pack_api::rows::store::RowKey::new(kinds::TABLE_WINDOW, written.question.id().to_stored().to_vec());
+    let refusal = refused(vault.owner_answer(verbs::CLOSE, &key, home()));
+    assert_eq!(refusal.word.as_str(), "standq.window_not_due");
+    for table in ["standq.window", "standq.label"] {
+        assert!(rows_of_table(&mut vault, table).is_empty(), "nothing was written in {table}");
+    }
+}

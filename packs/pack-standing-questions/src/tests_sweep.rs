@@ -260,3 +260,25 @@ fn a_window_a_fact_came_in_names_that_fact_among_its_sources() {
     assert!(sources.contains(&won), "the fact is a source of the window: {sources:?}");
     assert!(sources.contains(&claim_key(unit(), ClaimId(answer()))), "and the answer");
 }
+
+/// The armed close, called as `standq.close` with a window's key.
+fn close(rows: &Rows, stand: &Stand, cx: &ActContext) -> Result<core_pack_api::Answer, Refusal> {
+    StandqBody::new().call(&verbs::CLOSE, cx, rows, &frame(&window_key(&question(), 1, &answer())), stand)
+}
+
+/// Piece B: `standq.close` is the pack's own act, for a window that is due: an Owner's call by hand with a window's
+/// key, and the own job before the window's end, are refused and write nothing; the own job at the end closes it.
+#[test]
+fn standq_close_by_hand_or_before_the_windows_end_is_refused_and_writes_nothing() {
+    let rows = standing(owner());
+    let stand = stand(vec![owner()]);
+    let by_hand = act(Holder::person(owner()), Holder::person(owner()), 70_000);
+    for cx in [by_hand, own_job(40_000)] {
+        let refusal = close(&rows, &stand, &cx).expect_err("refused");
+        assert_eq!(refusal.word, crate::words::WINDOW_NOT_DUE);
+    }
+    assert!(stand.written_from.borrow().is_empty(), "nothing was put");
+    let closed = close(&rows, &stand, &own_job(70_000)).expect("the own job closes a due window");
+    let output: WindowClosed = postcard::from_bytes(&closed.output).expect("its form");
+    assert!(output.closed && output.labelled_by_silence, "no fact came and the binding maps silence");
+}

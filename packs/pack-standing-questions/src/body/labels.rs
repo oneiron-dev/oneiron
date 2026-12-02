@@ -98,12 +98,24 @@ pub(super) fn of_version(cx: &ActContext, view: &dyn View, question: &EntityId, 
     (labels, windows)
 }
 
-/// The armed job: closes the window at `key`. A window already closed writes nothing (one row, closed once).
+/// The armed job: closes the window at `key`. Only the pack's own act trusts the armed key (a call by hand carries the
+/// caller's arguments), and only for a window that is due: anything else is refused and writes nothing. A window
+/// already closed, or one of a question the job does not run for (`runs_for`, need G12), writes nothing.
 pub(super) fn close(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Result<Answer, Refusal> {
-    let Some(row) = view.get(key).filter(|row| row.kind == kinds::WINDOW && reached(cx, row)) else {
-        return Ok(Answer { output: encode(&WindowClosed::default()), ..Answer::default() });
-    };
+    let not_due = || Refusal::new(words::WINDOW_NOT_DUE, "only the pack's own job closes a window, at its end");
+    if !cx.is_own_act_of(&crate::PACK) {
+        return Err(not_due());
+    }
+    let nothing = || Ok(Answer { output: encode(&WindowClosed::default()), ..Answer::default() });
+    let Some(row) = view.get(key).filter(|row| row.kind == kinds::WINDOW && reached(cx, row)) else { return nothing() };
     let window = row.read_in_form::<WindowRow>().map_err(|_| super::unreadable("a window"))?;
+    if !window_due(window.ends_at, cx.at) {
+        return Err(not_due());
+    }
+    let owners = core.owners()?;
+    if !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, &owners, q.asker)) {
+        return nothing();
+    }
     // A fact that came before the close labels the answer and closes the window: it outranks silence.
     let (written, by_facts) = if window.closed_at.is_none() { label_by_facts(body, cx, view, core, row.place, &window)? } else { (0, Batch::new()) };
     if written > 0 {

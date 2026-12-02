@@ -168,10 +168,13 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("standq.no_such_entry");
     /// A unit asked for is not one of the question's current version.
     pub const NOT_A_UNIT: Name = Name::new("standq.not_a_unit");
+    /// `standq.close` was called by hand, or before the window's end: only the pack's own job closes a window, at
+    /// its end.
+    pub const WINDOW_NOT_DUE: Name = Name::new("standq.window_not_due");
     /// No typed decision a pack can call for its own question (need G9): no unit is asked.
     pub const DECISION_NOT_SERVED: Name = Name::new("standq.decision_not_served");
     pub const RECEIPTS: &[Name] = &[LANDED, LABELLED, CLOSED_NO_FACT, STALE_UNIT, NOT_EVALUATED, DECISION_NOT_SERVED];
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, DEFINITION_REFUSED, NO_SUCH_QUESTION, NOT_CURRENT, NOT_A_UNIT, ROW_UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, DEFINITION_REFUSED, NO_SUCH_QUESTION, NOT_CURRENT, NOT_A_UNIT, ROW_UNREADABLE, NO_SUCH_ENTRY, WINDOW_NOT_DUE];
 }
 
 /// The compiled body a host adds beside [`declaration`].
