@@ -115,7 +115,10 @@ enum Inner<O> {
 /// This body's refusal for a nested call that is HELD. An act that waits on an inner act is kept by the Gate with
 /// its whole input until the yes, and the input of a part of a call is the person's sound and the call's state,
 /// the input of `voice.say` its text: so no act of this body ever waits. It ends refused, nothing of it is kept,
-/// and the caller sends it again once the ask is answered.
+/// and the caller sends it again once the ask is answered. The Gate ends the held inner act, and its ask, with an
+/// outer act that ends refused. NOT so where the act told a stop first and is therefore ANSWERED (`NotDone` beside
+/// the stop): an act that ends done keeps its held inner act, with its input, and this body has no call that
+/// drops it (VOICE-N3 in `CORE-CHANGE-REQUESTS.md`).
 fn held(verb: &Name, held: &HeldAct) -> Refusal {
     Refusal::new(words::INNER_ACT_HELD, format!("{verb} waits for a yes (the held act {:?}); this act does not wait with it, since its sound, its words and its state would be kept with the wait: send it again once the ask is answered", held.0))
 }
@@ -144,8 +147,13 @@ impl At<'_> {
                 .map(Inner::Done)
                 .ok_or_else(|| Refusal::new(words::CALL_REFUSED, format!("the answer of {verb} does not read as its output form"))),
             InnerCall::Held(held) => Ok(Inner::Held(held)),
-            // The act ran again and finds the inner act done before; its answer is kept nowhere or withheld.
-            InnerCall::DoneNotAtHand(why) => Err(Refusal::new(words::ANSWER_NOT_AT_HAND, format!("{verb} is done and its answer is not at hand ({why:?}); ask again"))),
+            // The act ran again and finds the inner act done before; its answer is kept nowhere or withheld. The
+            // act cannot go on, and nothing is asked a second time by itself: a part or a text sent again is a
+            // NEW act, whose nested calls are made again, and the refusal says so.
+            InnerCall::DoneNotAtHand(why) => Err(Refusal::new(
+                words::ANSWER_NOT_AT_HAND,
+                format!("{verb} was done by an earlier run of this act and its answer is not at hand ({why:?}): the act ends here. A part or a text sent again is a new act, and its nested calls are made a second time (a model is asked, and paid, again); a turn is still written once"),
+            )),
             InnerCall::Refused(refusal) => Ok(Inner::Refused(refusal)),
         }
     }

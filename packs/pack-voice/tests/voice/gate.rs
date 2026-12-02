@@ -357,3 +357,19 @@ fn a_join_between_two_clauses_cuts_the_reply_before_the_next_is_spoken_and_a_sto
     let (ended, _) = part(&mut vault, Some(stopped.state), 3_200, PartIn::HangUp, &first);
     assert_eq!(ended.parts, [PartOut::Ended]);
 }
+
+// The second reading, the line on a held inner act. A member's text reaches a filler that asks first: the speech call
+// is held, and no act of this pack waits with it, so `voice.say` ends refused. The Gate ends a held inner act with
+// an outer act that ends refused: no ask stands for an act nobody waits on, and the text is in no stored row.
+// (An act of this pack that ends DONE beside a held inner act is the other case: VOICE-N3, and the bench's door
+// whose name starts with `today`.)
+#[test]
+fn a_say_whose_speech_call_is_held_ends_refused_and_the_held_inner_act_goes_with_it_no_ask_stands_and_the_text_is_in_no_stored_row() {
+    let mut vault = vault_whose_filler_asks_first();
+    let member = vault.let_in("member-a", Some(home()));
+    let refusal = refused(vault.call_as(&member.key, verbs::SAY, &SayAsked { text: "say-held-7d2e aloud".to_string(), voice: None }, home()));
+    assert_eq!(refusal.word, words::INNER_ACT_HELD, "{refusal}");
+    assert!(vault.open_asks().is_empty(), "no ask stands for the held speech call");
+    assert_eq!(vault.tables_holding(b"say-held-7d2e"), Vec::<String>::new(), "the text is kept in no row");
+    assert_eq!(asked(&mut vault), Vec::new(), "nothing reached the filler");
+}

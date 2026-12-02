@@ -11,7 +11,7 @@
 use base64::Engine;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
@@ -133,15 +133,18 @@ pub struct Filler {
     declaration: Declaration,
 }
 
-pub fn filler() -> (Declaration, Filler) {
+/// The filler. One that `asks_first` declares its entry as a one-way send: the Gate holds it for an ask every time
+/// a member's call reaches it, and keeps its answer for the act that waited.
+pub fn filler(asks_first: bool) -> (Declaration, Filler) {
     let (describe, serve, effect) = (name("describe"), name("serve"), name("request_rows"));
     let mut d = Declaration::new(Name::new(FILLER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(table_asked(), table_asked(), Shape::Table)];
     d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
     // The entry counts, so it is a write; its answer is the model's words or sound, so it is not kept.
-    let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[effect]).filling(port::SLOT, port::SERVE);
-    entry.answer_not_kept = true;
+    let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
+    let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, class, undo, &[effect]).filling(port::SLOT, port::SERVE);
+    entry.answer_not_kept = !asks_first;
     d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), entry];
     d.ports_filled = vec![port::SLOT];
     d.grant_asked.powers = [describe, serve].into_iter().collect();
@@ -197,10 +200,19 @@ pub fn vault() -> Vault {
     vault_with(false)
 }
 
+/// The same vault, with a filler whose entry asks a person first.
+pub fn vault_whose_filler_asks_first() -> Vault {
+    vault_of(false, true)
+}
+
 /// The same vault; with `egress`, the pack `egress-policy` is installed beside them. The stand-in for `talk` is
 /// in every vault: a call keeps its turns by default, and with keeping off it does not hear at all.
 pub fn vault_with(egress: bool) -> Vault {
-    let (filler_declaration, filler_body) = filler();
+    vault_of(egress, false)
+}
+
+fn vault_of(egress: bool, filler_asks_first: bool) -> Vault {
+    let (filler_declaration, filler_body) = filler(filler_asks_first);
     let (talk_declaration, talk_body) = talk_stand_in();
     let mut build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())

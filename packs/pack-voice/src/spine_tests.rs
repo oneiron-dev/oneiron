@@ -57,6 +57,8 @@ struct Script {
     recall: Option<(Mark, &'static str)>,
     /// The speech call is held for an ask.
     speech_held: bool,
+    /// This verb was done by an earlier run of the act, and its answer is kept nowhere.
+    not_at_hand: Option<Name>,
     /// The hub refuses this kind of call (a role with no offer that can serve).
     refuses: Option<Name>,
     /// The offers that can speak, in the order the hub's walk tries them: (offer, provider).
@@ -74,7 +76,7 @@ struct Script {
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()), named: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, not_at_hand: None, refuses: None, speaks: vec![("offer", "provider")], served: "offer", hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()), named: RefCell::new(Vec::new()) }
     }
 }
 
@@ -107,6 +109,9 @@ impl CoreCalls for Script {
         let args = frame.args;
         let text_of = |asked: &CallAsked| asked.messages.iter().flat_map(|m| m.parts.iter().map(move |p| (m.role, p))).filter_map(|(role, p)| if let Part::Text { text, .. } = p { Some((role, text.clone())) } else { None }).collect::<Vec<_>>();
         let mut made = self.made.borrow_mut();
+        if self.not_at_hand.as_ref() == Some(verb) {
+            return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
+        }
         if self.refuses.as_ref() == Some(verb) {
             return InnerCall::Refused(Refusal::new(Name::new("model.no_offer"), "no offer can serve this call"));
         }

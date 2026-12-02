@@ -89,3 +89,29 @@ fn voice_sessions_lists_the_calls_whose_row_is_live_and_a_row_older_than_the_cei
     ended.part(10, PartIn::HangUp);
     assert_eq!(live(&ended), []);
 }
+
+// The Gate ends a held inner act with an outer act that ends REFUSED (the door through the Gate under `tests/`).
+// A part that told a stop is ANSWERED, so it ends DONE, with `NotDone` for the work a held call broke off: by the
+// Gate's rule the held inner act of an act that ends done stands, with its input, at an ask it is resumed for
+// nobody. The body has no call that drops it (VOICE-N3): this door turns round when it has.
+#[test]
+fn today_a_part_that_told_a_stop_and_then_met_a_held_speech_call_ends_done_with_not_done_and_drops_no_held_inner_act() {
+    let mut call = Call::answering(Script::default());
+    call.script.speech_held = true;
+    let (parts, word) = call.part_heard_by(2_000, utterance(700), &[]).expect("the stop is answered: the act ends done");
+    let [PartOut::StopPlaying { epoch: 1, .. }, PartOut::Heard { .. }, PartOut::NotDone { word: not_done, why }] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!((not_done, word), (&words::INNER_ACT_HELD, Some(receipt_words::CUT_BY_SPEAKER)));
+    assert!(why.contains("model.speak"), "{why}");
+    assert!(matches!(call.made().last(), Some(Made::Speak { .. })), "the held speech call is the last nested call: nothing drops it");
+}
+
+// An answer that is not at hand: the act ran again and finds a nested call done before, whose answer is kept
+// nowhere. The refusal does not tell the caller to ask again as if that cost nothing: a part or a text sent again
+// is a new act, and its nested calls are made a second time.
+#[test]
+fn an_answer_not_at_hand_ends_the_act_and_its_refusal_says_that_sending_again_makes_the_calls_a_second_time() {
+    let call = Call::new(Script { not_at_hand: Some(names::MODEL_SPEAK), ..Script::default() });
+    let refusal = call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: None }).unwrap(), &[]).unwrap_err();
+    assert_eq!(refusal.word, words::ANSWER_NOT_AT_HAND);
+    assert!(!refusal.why.contains("ask again") && refusal.why.contains("model.speak") && refusal.why.contains("a second time"), "{refusal}");
+}
