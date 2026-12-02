@@ -1,16 +1,41 @@
-//! The sentences of the gate (the brief's section 6), one test each where the core as it stands can prove it.
-//! Sentences 2, 3 and 4 wait for G14 (a file of one pack read by another) and G30 (a pack brings its agent): no
-//! test stands for them (NOTES.md).
+//! The sentences of the pack's gate, one test each where the core as it stands proves the sentence or a half of it.
+//! Sentence 2 (the skills found by the find verb of the pack `skills`) has no test: `skills` is not in this
+//! workspace, and no door serves a pack's declared file to another pack yet (NOTES.md).
 
-use super::skills_stand_in::{self as stand_in, FILE_UNREADABLE, SAVE, SaveArgs, Saved, SkillState};
-use super::{entry, files_on_disk, install_answer, pinned_declaration, vault_place};
+use super::{entry, files_on_disk, install_answer, own_rows, pinned_declaration, vault_place};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, VerbListed};
+use core_gate::core_body::part_a::setting as setting_verbs;
+use core_gate::core_body::part_b::grant::{self as grant_verbs, Shown};
+use core_gate::types::CallAnswer;
+use core_grant::fold::Give;
+use core_grant::{Grant, GrantKind, GrantState, Reach};
+use core_line::KEY_CAP;
 use core_pack::PackState;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, powers};
+use core_pack_api::decls::setting::Value;
+use core_setting::{ChangeOf, ChangeRow, Direction, TABLE_CHANGE};
 use pack_owner_ops::{PACK, declaration, skills};
-use proofs_host::{Build, Vault, refused};
+use proofs_host::{Build, Vault, done, refused, setting_key_power};
 
-/// Sentence 1. The pack installs with no body: its files are in the catalogue, pinned by hash; the install writes
-/// no row, declares no verb, asks for no power and arms nothing.
+/// The Grants that stand for `holder`, as `grant.show` gives them to the Owner.
+fn standing_of(vault: &mut Vault, holder: Holder) -> Vec<Grant> {
+    let shown: Shown = vault.owner(grant_verbs::SHOW, &(), vault_place());
+    shown.grants.into_iter().filter(|(grant, state)| grant.holder == holder && *state == GrantState::Standing).map(|(grant, _)| grant).collect()
+}
+
+/// The entries of the vault's list of changes for the Setting `line.cap`, read from the closed store; the vault is
+/// open again after it.
+fn cap_changes(vault: &mut Vault) -> Vec<ChangeRow> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let entries = rows.into_iter().filter(|(key, _)| key.table == TABLE_CHANGE).map(|(_, row)| row.read_in_form::<ChangeRow>().expect("an entry of the list of changes"));
+    entries.filter(|entry| entry.key == KEY_CAP).collect()
+}
+
+/// Sentence 1, with the last clause of sentence 6. The pack installs with no body: its files are in the catalogue,
+/// pinned by hash; the install writes no row, declares no verb, asks for no power and arms nothing; and the pack
+/// holds no row that remains after the Owner removes it.
 #[test]
 fn the_pack_installs_with_no_body_its_files_pinned_by_hash_and_it_writes_no_row_declares_no_verb_asks_no_power_arms_nothing() {
     let mut vault = Vault::open(Build::default());
@@ -29,75 +54,81 @@ fn the_pack_installs_with_no_body_its_files_pinned_by_hash_and_it_writes_no_row_
     let pinned = pinned_declaration(&mut vault);
     assert_eq!(pinned.files, files_on_disk(), "each declared file is pinned by the hash of its bytes in the crate");
     assert_eq!(pinned.files.len(), 1 + skills::ALL.len(), "PACK.md and one file per skill");
-    let own_rows: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK)).map(|(key, _)| key.table.to_string()).collect();
-    assert!(own_rows.is_empty(), "no stored row is the pack's: {own_rows:?}");
-}
-
-/// Sentence 2, first half (its second half waits for G14). Each skill file has the form `skills` publishes: the
-/// stand-in for `skills` reads it and saves it, and the hash it records is the hash the core pinned for the file.
-#[test]
-fn each_skill_file_has_the_form_skills_publishes_and_the_hash_it_records_is_the_one_the_catalogue_pins() {
-    let mut vault = Vault::open(Build::default().with_pack(stand_in::declaration(), stand_in::body()));
-    vault.install(&stand_in::declaration());
-    vault.install(&declaration());
-    let pinned = pinned_declaration(&mut vault);
-    vault.reopen();
-    let save = |file: &str| SaveArgs { file: file.to_string(), files: Vec::new(), protected: false, shipped_by: Some(PACK) };
-    for (name, path, bytes) in skills::ALL {
-        let text = std::str::from_utf8(bytes).expect("a skill file is UTF-8");
-        let fields = stand_in::read_skill_file(text).unwrap_or_else(|refusal| panic!("{path}: {}", refusal.why));
-        assert_eq!(fields.iter().find(|(key, _)| key == "name").map(|(_, value)| value.as_str()), Some(name), "{path}: its name is its folder's");
-        let saved: Saved = vault.owner(SAVE, &save(text), vault_place());
-        let pin = pinned.files.iter().find(|file| file.path == path).expect("the file is declared");
-        assert_eq!((saved.hash, saved.state, saved.wrote), (stand_in::hex(&pin.hash), SkillState::InUse, true), "{path}");
-    }
-    // The reader reads: a file with a key named twice is refused, so the files above passed for their form.
-    let twice = String::from_utf8(skills::DELEGATION.2.to_vec()).unwrap().replacen("---\nname:", "---\nname: twice\nname:", 1);
-    assert_eq!(refused(vault.owner_answer(SAVE, &save(&twice), vault_place())).word, FILE_UNREADABLE);
-}
-
-/// Sentence 5, the pack's half (the note and the Grant wait for G14 and G30). After a close, a reopen and a tick
-/// the pack reads back unchanged, and nothing of this pack ran in between.
-#[test]
-fn after_a_close_a_reopen_and_a_tick_the_pack_reads_back_unchanged_and_nothing_of_it_ran() {
-    let mut vault = Vault::open(Build::default());
-    vault.install(&declaration());
-    let before = entry(&mut vault);
-    vault.close();
-    vault.reopen();
-    let receipts = vault.ticks(4);
-    assert!(receipts.iter().all(|r| !r.verb.is_under(&PACK)), "nothing of the pack ran: {receipts:?}");
-    assert_eq!(entry(&mut vault), before, "the catalogue entry reads back unchanged");
-    assert_eq!(pinned_declaration(&mut vault), declaration(), "the pinned declaration reads back unchanged");
-}
-
-/// Sentence 6, the pack's half (the note and its erase wait for G14 and G30): this pack holds no row that remains,
-/// before its removal or after it.
-#[test]
-fn this_pack_holds_no_row_that_remains_after_its_removal() {
-    let mut vault = Vault::open(Build::default());
-    vault.install(&declaration());
+    assert_eq!(own_rows(&mut vault), Vec::<String>::new(), "no stored row is the pack's");
     let removed: CatalogueAnswer = vault.owner(core_pack::verbs::REMOVE, &PACK, vault_place());
     assert_eq!(removed.row.map(|row| row.state), Some(PackState::Removed));
     vault.ticks(4);
-    let own_rows: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK)).map(|(key, _)| key.table.to_string()).collect();
-    assert!(own_rows.is_empty(), "no stored row is the pack's: {own_rows:?}");
+    assert_eq!(own_rows(&mut vault), Vec::<String>::new(), "no row of the pack's remains after its removal");
 }
 
-/// Sentence 7, the pack's half. No skill of this pack can remove an Owner, take a Grant back, move money or let a
-/// secret leave: the declaration in force reaches nothing (no verb, hook, job, effect, port, request, Grant or
-/// trust asked), and no skill file names a tool it needs. It only proposes.
+/// Sentence 3, the half the core proves today: "the Grant exists only after the Owner gives it through the core's
+/// verb, and the agent alone cannot give it". The skill on delegation rests on it ("You give no Grant. The Owner
+/// gives it with `grant.give`"). The note, and an agent that holds the skills, wait for `skills`.
 #[test]
-fn no_skill_of_this_pack_can_remove_an_owner_take_a_grant_back_or_move_money_it_only_proposes() {
+fn an_agent_alone_cannot_give_a_grant_and_the_grant_exists_only_after_the_owner_gives_it() {
     let mut vault = Vault::open(Build::default());
     vault.install(&declaration());
-    let d = pinned_declaration(&mut vault);
-    assert!(d.verbs.is_empty() && d.hooks.is_empty() && d.jobs.is_empty() && d.effects.is_empty(), "nothing runs");
-    assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty() && d.requests == Default::default(), "nothing leaves");
-    assert!(d.grant_asked.powers.is_empty() && d.trust_asked.setting_classes.is_empty() && d.words.role_presets.is_empty(), "no power asked or given");
-    assert!(d.keys.is_empty() && d.kinds.is_empty() && d.hears.is_empty(), "no Setting, no row, nothing heard");
-    for (_, path, bytes) in skills::ALL {
-        let fields = stand_in::read_skill_file(std::str::from_utf8(bytes).unwrap()).expect("reads");
-        assert!(fields.iter().all(|(key, _)| key != "allowed-tools" && !key.starts_with("requires-")), "{path} names no tool");
+    let agent = vault.let_in_agent("advising agent", Some(vault_place()));
+    let holder = Holder::person(vault.let_in("worker", None).person);
+    let give = Give::new(holder, None, [powers::READ].into(), Reach::Vault, GrantKind::Ordinary);
+    let answer = vault.call_as(&agent.key, grant_verbs::GIVE, &give, vault_place());
+    assert!(matches!(answer, CallAnswer::Refused { .. }), "the agent's own give is refused: {answer:?}");
+    assert_eq!(standing_of(&mut vault, holder), Vec::new(), "no Grant stands after the agent's try");
+    vault.give(holder, None, &[powers::READ], Reach::Vault);
+    let given = standing_of(&mut vault, holder);
+    assert!(matches!(given.as_slice(), [grant] if grant.powers.contains(&powers::READ) && grant.reach == Reach::Vault), "the Owner's give makes the Grant, and `grant.show` reads it: {given:?}");
+}
+
+/// Sentence 4, the half the core proves today, and the rule the skill on guard rails states. A member's and an
+/// agent's change of the risky `line.cap` is refused `setting.risky_needs_owner` though each holds the power to set
+/// a Setting; the Owner's lands, and the receipt and the entry in the list of changes name him. Then the holder of
+/// a Grant of the Owner's that names `line.cap` RAISES the cap and nobody is asked: "A Grant that names `line.cap`
+/// lets its holder raise the cap" (PACK.md). The agent's proposal as a note waits for `skills`.
+#[test]
+fn a_change_of_the_risky_line_cap_is_refused_for_a_member_and_an_agent_and_lands_for_the_owner_and_for_the_holder_of_his_grant_that_names_it() {
+    let mut vault = Vault::open(Build::default());
+    vault.install(&declaration());
+    let owner = Holder::person(vault.owner_person());
+    let member = vault.let_in("member", Some(vault_place()));
+    let agent = vault.let_in_agent("advising agent", Some(vault_place()));
+    for who in [member, agent] {
+        vault.give(Holder::person(who.person), None, &[setting_verbs::SET], Reach::Vault);
+        let refusal = refused(vault.set_signed(Some(who.key), KEY_CAP, Value::Int(1_000)));
+        assert_eq!(refusal.word, Name::new("setting.risky_needs_owner"), "{refusal:?}");
     }
+    assert_eq!(cap_changes(&mut vault), Vec::new(), "a refused change leaves no entry in the list of changes");
+    let (_, receipt) = done(vault.set_signed(None, KEY_CAP, Value::Int(100)), &setting_verbs::SET);
+    assert_eq!(receipt.actor, owner, "the receipt names the Owner");
+    assert!(receipt.changed.iter().any(|key| key.table == TABLE_CHANGE), "his commit writes the entry: {:?}", receipt.changed);
+    let entries = cap_changes(&mut vault);
+    assert!(matches!(entries.as_slice(), [ChangeRow { under: None, of: ChangeOf::Value { to: Some(Value::Int(100)), .. }, .. }]), "the one entry is the Owner's own change, under no Grant: {entries:?}");
+    vault.give(Holder::person(member.person), None, &[setting_key_power(&KEY_CAP).expect("the power that names the key")], Reach::Vault);
+    let asks = vault.open_asks().len();
+    let raised = vault.set_signed(Some(member.key), KEY_CAP, Value::Int(1_000_000));
+    assert!(matches!(raised, CallAnswer::Done { .. }), "the holder of the Grant that names the key raises the cap: {raised:?}");
+    assert_eq!(vault.open_asks().len(), asks, "and nobody is asked");
+    let entries = cap_changes(&mut vault);
+    let loosened = entries.iter().find(|entry| matches!(&entry.of, ChangeOf::Value { to: Some(Value::Int(1_000_000)), direction: Direction::Loosens, .. }));
+    assert!(loosened.is_some_and(|entry| entry.under.is_some()), "the list of changes names the Grant the loosening was made under: {entries:?}");
+    // The words that state it: the skill and PACK.md say what was just proved, not that relaxing takes the Owner.
+    for (path, bytes) in [("PACK.md", pack_owner_ops::PACK_FILE.1), (skills::GUARD_RAILS.1, skills::GUARD_RAILS.2)] {
+        let words = std::str::from_utf8(bytes).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("by the holder of a Grant of his that names its key") && words.contains("only for someone who may relax it"), "{path} states the rule");
+    }
+}
+
+/// Sentence 5, the half the core proves today: after a close, a reopen and a tick the Grant the Owner gave reads
+/// back unchanged. The note waits for `skills`.
+#[test]
+fn after_a_close_a_reopen_and_a_tick_the_grant_the_owner_gave_reads_back_unchanged() {
+    let mut vault = Vault::open(Build::default());
+    vault.install(&declaration());
+    let holder = Holder::person(vault.let_in("worker", None).person);
+    vault.give(holder, None, &[powers::READ], Reach::Vault);
+    let before = standing_of(&mut vault, holder);
+    assert_eq!(before.len(), 1, "the Grant the Owner gave stands: {before:?}");
+    vault.close();
+    vault.reopen();
+    vault.ticks(4);
+    assert_eq!(standing_of(&mut vault, holder), before, "the Grant reads back unchanged");
 }

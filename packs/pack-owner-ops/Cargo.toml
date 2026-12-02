@@ -15,11 +15,12 @@ layer = "pack"
 core-pack-api = { workspace = true }
 
 # The tests: the pack through the base host in a rooted vault (`tests/owner_ops/`, one binary), with the set-up
-# of `proofs-host`, and a stand-in for the pack `skills` (not landed) that reads a skill file as its names publish.
+# of `proofs-host`; Grant, Setting and Line for the forms of the core's verbs the skills name.
 [dev-dependencies]
 core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-line = { workspace = true }
 core-pack = { workspace = true }
+core-setting = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
-serde = { workspace = true }
-postcard = { workspace = true }

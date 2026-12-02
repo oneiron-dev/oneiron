@@ -1,9 +1,8 @@
-//! owner-ops in a real, rooted vault through the base host: one test per sentence of its gate that the core as it
-//! stands can prove (the brief's section 6), named as the sentence; a stand-in for `skills` reads the skill files.
+//! owner-ops in a real, rooted vault through the base host: one test per sentence of its gate, or per half of one,
+//! that the core as it stands can prove, named as what it proves.
 
 mod gate;
 mod skill_words;
-mod skills_stand_in;
 
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueEntry, CatalogueListing};
 use core_pack::CatalogueRow;
@@ -29,7 +28,7 @@ fn entry(vault: &mut Vault) -> CatalogueEntry {
     listing.packs.into_iter().find(|entry| entry.name == PACK).expect("the pack is in the catalogue")
 }
 
-/// The declaration the catalogue holds for the pin in force, read from the stored row after a close.
+/// The declaration the catalogue holds for the pin in force, read from the stored row.
 fn pinned_declaration(vault: &mut Vault) -> Declaration {
     let rows: Vec<CatalogueRow> = vault.rows_of(&core_pack::TABLE_CATALOGUE);
     let row = rows.into_iter().find(|row| row.name() == &PACK).expect("the catalogue row of the pack");
@@ -49,4 +48,12 @@ fn files_on_disk() -> Vec<FileDecl> {
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files
+}
+
+/// The tables of the stored rows that are this pack's: a table under its name, or a row of a kind under its name.
+/// The scan reads the closed store; the vault is open again after it.
+fn own_rows(vault: &mut Vault) -> Vec<String> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK)).map(|(key, _)| key.table.to_string()).collect()
 }
