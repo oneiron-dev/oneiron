@@ -121,11 +121,15 @@ pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
 }
 
 /// One request to the box's provider to take it down, through the port: the state the answer leaves the box in.
-/// The fill is judged where the box's row lies (the placing loop's own act is the vault's): the provider keeps its
-/// own row of the box there.
+/// Only the pack's own act names a place for the fill: the placing loop, judged at the vault's level, names the
+/// place where the box's row stands, read through its view in this act (the provider keeps its own row of the box
+/// there). A person's let-go is judged where it was called.
 pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxState, PortAnswer> {
-    let place = call.view.get(&RowKey::by_id(kinds::BOX, box_id)).map_or(call.cx.place, |row| row.place);
-    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone()).at(place);
+    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone());
+    let down = match call.view.get(&RowKey::by_id(kinds::BOX, box_id)) {
+        Some(stands) if call.own => down.at(stands.place),
+        _ => down,
+    };
     match call.core.call_port(&down, &encode(&RentDown { key: box_id, account: row.account, resource: row.resource.clone() }), None) {
         PortAnswer::Answered(bytes) if matches!(postcard::from_bytes::<RentState>(&bytes), Ok(RentState::Gone { .. } | RentState::NotThere)) => Ok(BoxState::Gone),
         // The request was made and its outcome is not known: the look-up of a later pass settles the box.

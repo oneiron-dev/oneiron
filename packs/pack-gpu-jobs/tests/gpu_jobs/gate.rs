@@ -651,8 +651,11 @@ fn a_window_of_zero_is_read_as_two_cadences_so_an_order_is_still_placed_and_laun
     assert_eq!(read.attempts.iter().map(|(n, attempt)| (*n, attempt.phase)).collect::<Vec<_>>(), vec![(1, AttemptPhase::Running)], "at 0 every offer would be old and nothing placed: {read:?}");
     assert_eq!(runs(&mut vault).iter().map(|run| run.asked).collect::<Vec<_>>(), vec![1]);
     // The key decides what is placed and what a machine still starts: it is risky, and a member's change is refused.
+    // Bea may set the vault's Settings (her change of a normal key is admitted), so the refusal is for the mark.
     let bea = vault.let_in("Bea", Some(home()));
     vault.give(Holder::person(bea.person), None, &[SET], Reach::Vault);
+    let normal = vault.set(Some(bea.key), keys::RANK_OPTIONS_MAX, Value::Int(4));
+    assert!(matches!(normal, CallAnswer::Held { .. }), "her change of a normal key is admitted and waits for the Owner's yes: {normal:?}");
     let refusal = refused(vault.set(Some(bea.key), keys::OFFER_STALE_AFTER_MS, Value::Int(1)));
     assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{refusal:?}");
 }
