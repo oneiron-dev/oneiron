@@ -352,8 +352,16 @@ fn one_step(act: &Act, repository: Id, roll_back: bool) -> Result<(StepEnd, Vec<
     // The order of a step: green follows the oldest landed batch; then the oldest staged batch is checked and
     // landed; then a quarantined batch's survivors; then a queued batch is staged; then a batch is formed.
     let attempts: [fn(&Act, Id, &[BatchRow]) -> Result<Option<StepEnd>, Refusal>; 5] = [green_follows, check_or_land, queue_survivors, stage, form];
-    for attempt in attempts {
+    // GREEN'S CHECK IS PARKED: a slow check that green asked for in this step (asked for the first time, or asked
+    // again because its filler has not decided) keeps nothing else waiting. Its verdict's rows are kept, and the
+    // fast work of the step goes on for the later changes: check or land, the survivors, stage, form. What the
+    // step answers is that later part's end with these rows beside it, or the check alone when nothing else was
+    // done; the next step is owed either way, so an undecided check is asked again at the pace.
+    let mut parked: Option<(Driven, Batch, bool)> = None;
+    let beside = |rows: Batch, parked: &mut Option<(Driven, Batch, bool)>| parked.take().map_or(rows.clone(), |(_, slow, _)| slow.and(rows));
+    for (part, attempt) in attempts.into_iter().enumerate() {
         match attempt(act, repository, &batches)? {
+            Some(StepEnd::Did(driven, rows, more, _)) if part == 0 && driven.step == Step::Checked => parked = Some((driven, rows, more)),
             // A part that waits and changes no row lets the next part of the step run.
             Some(StepEnd::Did(driven, rows, _, _)) if driven.step == Step::Waiting && rows == Batch::new() => waits = true,
             // A guarded move the queue's own work owes is a piece of work of its own, and the step ends here, as
@@ -363,20 +371,29 @@ fn one_step(act: &Act, repository: Id, roll_back: bool) -> Result<(StepEnd, Vec<
                 let of_the_move = || [Some(work.batch), work.red.map(|(batch, _)| batch)].into_iter().flatten().filter_map(|id| batches.iter().find(|batch| batch.batch == id));
                 let refused_before = of_the_move().flat_map(|batch| batch.proposals.iter()).filter_map(|id| act.row::<ProposalRow>(&proposal_key(repository, *id))).any(|row| row.held_for.iter().any(|reason| [HELD_LANDING_REFUSED, HELD_GREEN_REFUSED, HELD_ROLL_BACK_REFUSED].contains(&reason.as_str())));
                 if refused_before {
-                    return Ok((did(Step::Waiting, Some(work.batch), Batch::new(), false)?, moves));
+                    let owed = parked.as_ref().is_some_and(|(_, _, more)| *more);
+                    return Ok((did(Step::Waiting, Some(work.batch), beside(Batch::new(), &mut parked), owed)?, moves));
                 }
                 // THE INTENT is written with the enqueue, on the batch's own row: the commit the pointer moves to.
                 let rows = match batches.iter().find(|batch| batch.batch == work.batch) {
                     Some(batch) if batch.moving != Some(work.to) => put_batch_as_read(act, &BatchRow { moving: Some(work.to), ..batch.clone() })?,
                     _ => Batch::new(),
                 };
-                let waiting = did(Step::Waiting, Some(work.batch), rows, false)?;
+                let owed = parked.as_ref().is_some_and(|(_, _, more)| *more);
+                let waiting = did(Step::Waiting, Some(work.batch), beside(rows, &mut parked), owed)?;
                 moves.push(work);
                 return Ok((waiting, moves));
             }
-            Some(end) => return Ok((end, moves)),
+            Some(StepEnd::Did(driven, rows, more, word)) => {
+                let owed = more || parked.as_ref().is_some_and(|(_, _, more)| *more);
+                return Ok((StepEnd::Did(driven, beside(rows, &mut parked), owed, word), moves));
+            }
+            Some(StepEnd::WaitsOn(held, rows)) => return Ok((StepEnd::WaitsOn(held, beside(rows, &mut parked)), moves)),
             None => {}
         }
+    }
+    if let Some((driven, rows, more)) = parked {
+        return Ok((StepEnd::Did(driven, rows, more, None), moves));
     }
     Ok((did(if waits { Step::Waiting } else { Step::Idle }, None, Batch::new(), false)?, moves))
 }

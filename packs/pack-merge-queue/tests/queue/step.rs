@@ -3,7 +3,7 @@
 //! halving of a red batch, the survivors and green. The Owner's row "reversible work never asks" stands in every
 //! test here: without it the queue's nested calls are held for a person (need G10).
 
-use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_UNDECIDED};
+use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_SLOW_UNDECIDED, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
 use crate::{a_try, base, call_as, change, change_of, elsewhere, hold_of, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
 use core_pack_api::base::fingerprint::Id;
@@ -1034,4 +1034,33 @@ fn a_roll_back_whose_move_of_the_head_landed_while_the_rows_did_not_is_settled_o
     assert_eq!((pointer(&mut vault, repository, "head"), pointer(&mut vault, repository, "green")), (code_stand_in::PointerRow { to: base(), moves: 3 }, code_stand_in::PointerRow { to: base(), moves: 1 }), "no second move of the head, and green never moved");
     let again: Driven = owner(&mut vault, verbs::DRIVE, &DriveArgs { repository, roll_back_to_green: true });
     assert_eq!((again.step, pointer(&mut vault, repository, "head").moves), (Step::Idle, 3), "settled once: a second roll-back finds nothing to do");
+}
+
+/// An undecided slow check is parked: it holds green and nothing else. The first change lands and its slow check
+/// has not decided; a second change that enters then is formed, staged, checked and LANDS while green still waits
+/// and the slow check is still asked again at the pace. When the filler decides, green follows both in order.
+/// (Before, every step ended on asking the undecided slow check again, and no later change was ever taken.)
+#[test]
+fn while_green_waits_for_a_slow_check_that_has_not_decided_a_second_change_is_checked_and_lands() {
+    let (mut vault, repository) = checked_vault(&["checker"], &["checker:slow"]);
+    let first = commit_id(repository, base(), &[id("change one")]);
+    let _: () = owner(&mut vault, SET_SLOW_UNDECIDED, &(first, true));
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    run(&mut vault, 12);
+    assert_eq!((status(&mut vault, repository).batches[0].state, pointer(&mut vault, repository, "head").to, pointer(&mut vault, repository, "green").to), (BatchState::Landed, first, base()), "the first change landed and green waits for its slow check");
+
+    let two: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change two", &[], None));
+    run(&mut vault, 14);
+    let second = commit_id(repository, first, &[id("change two")]);
+    let waiting = status(&mut vault, repository);
+    assert_eq!(waiting.proposals.iter().find(|row| row.proposal == two.proposal).expect("the second change").state, ProposalState::Landed, "the second change landed while green waits");
+    assert_eq!((pointer(&mut vault, repository, "head"), pointer(&mut vault, repository, "green")), (code_stand_in::PointerRow { to: second, moves: 3 }, code_stand_in::PointerRow { to: base(), moves: 1 }), "the head carries both changes; green has not moved");
+    let slow = waiting.verdicts.iter().find(|row| row.phase == CheckPhase::Slow).expect("the slow verdict");
+    assert_eq!((slow.outcome, slow.tree), (CheckOutcome::NoVerdict, first), "the slow check is still undecided");
+
+    let _: () = owner(&mut vault, SET_SLOW_UNDECIDED, &(first, false));
+    run(&mut vault, 14);
+    let green = status(&mut vault, repository);
+    assert!(green.batches.iter().all(|batch| batch.state == BatchState::Green), "green follows both, in the order of commits: {:?}", green.batches.iter().map(|batch| batch.state).collect::<Vec<_>>());
+    assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: second, moves: 3 });
 }

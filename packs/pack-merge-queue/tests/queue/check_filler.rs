@@ -25,6 +25,9 @@ const SLOW_RED: Name = Name::new("checker.slow_red");
 pub const SET_UNDECIDED: Name = Name::new("checker.set_undecided");
 const UNDECIDED: Name = Name::new("checker.undecided");
 /// Says how many critics accept a tree: the filler answers that count as its accepting votes.
+/// The SLOW check of a tree has not decided, while its fast check decides: `(tree, flag)`.
+pub const SET_SLOW_UNDECIDED: Name = Name::new("checker.set_slow_undecided");
+const SLOW_UNDECIDED: Name = Name::new("checker.slow_undecided");
 pub const SET_ACCEPTS: Name = Name::new("checker.set_accepts");
 const ACCEPTS: Name = Name::new("checker.accepts");
 /// The reason this filler gives for such a tree.
@@ -43,13 +46,14 @@ pub const LOG: &[u8] = b"the log of the stand-in check of ";
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 0, 1));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(RED, RED, Shape::Table), KindDecl::new(RAN, RAN, Shape::Table), KindDecl::new(FOR_A_PERSON, FOR_A_PERSON, Shape::Table), KindDecl::new(UNDECIDED, UNDECIDED, Shape::Table), KindDecl::new(SLOW_RED, SLOW_RED, Shape::Table), KindDecl::new(ACCEPTS, ACCEPTS, Shape::Table)];
+    d.kinds = vec![KindDecl::new(RED, RED, Shape::Table), KindDecl::new(RAN, RAN, Shape::Table), KindDecl::new(FOR_A_PERSON, FOR_A_PERSON, Shape::Table), KindDecl::new(UNDECIDED, UNDECIDED, Shape::Table), KindDecl::new(SLOW_UNDECIDED, SLOW_UNDECIDED, Shape::Table), KindDecl::new(SLOW_RED, SLOW_RED, Shape::Table), KindDecl::new(ACCEPTS, ACCEPTS, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let form = |last: &str| Name::parse(&format!("checker.form.{last}")).expect("a name");
     d.verbs = vec![
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_RED, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_SLOW_RED, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(SET_UNDECIDED, form("tree_and_flag"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
+        VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(SET_SLOW_UNDECIDED, form("tree_and_flag"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(SET_ACCEPTS, form("tree_and_count"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { place: PlaceFrom::Input, ..VerbDecl::write(MARK_FOR_A_PERSON, form("tree"), form("nothing"), REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) },
         VerbDecl { answer_not_kept: true, ..VerbDecl::write(CHECK, port::FORM_REQUEST, port::FORM_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[ROWS]) }.filling(port::CHECK, port::RUN),
@@ -95,6 +99,9 @@ impl CompiledBody for Checker {
         } else if name == &SET_UNDECIDED {
             let (tree, undecided): (Id, bool) = postcard::from_bytes(&args).expect("a tree and a flag");
             answer(&(), Batch::new().put(Draft::of(RowKey::by_id(UNDECIDED, tree), UNDECIDED, cx.place, &undecided)))
+        } else if name == &SET_SLOW_UNDECIDED {
+            let (tree, undecided): (Id, bool) = postcard::from_bytes(&args).expect("a tree and a flag");
+            answer(&(), Batch::new().put(Draft::of(RowKey::by_id(SLOW_UNDECIDED, tree), SLOW_UNDECIDED, cx.place, &undecided)))
         } else if name == &SET_ACCEPTS {
             let (tree, accepts): (Id, u32) = postcard::from_bytes(&args).expect("a tree and a count");
             answer(&(), Batch::new().put(Draft::of(RowKey::by_id(ACCEPTS, tree), ACCEPTS, cx.place, &accepts)))
@@ -103,7 +110,7 @@ impl CompiledBody for Checker {
             answer(&(), Batch::new().put(Draft::of(RowKey::by_id(FOR_A_PERSON, tree), FOR_A_PERSON, cx.place, &true)))
         } else if name == &CHECK {
             let request: CheckRequest = postcard::from_bytes(&args).expect("the port's request form");
-            let undecided = view.get(&RowKey::by_id(UNDECIDED, request.tree)).and_then(|row| row.read::<bool>()) == Some(true);
+            let undecided = view.get(&RowKey::by_id(UNDECIDED, request.tree)).and_then(|row| row.read::<bool>()) == Some(true) || (request.phase == CheckPhase::Slow && view.get(&RowKey::by_id(SLOW_UNDECIDED, request.tree)).and_then(|row| row.read::<bool>()) == Some(true));
             let red = view.get(&RowKey::by_id(RED, request.tree)).is_some() || (request.phase == CheckPhase::Slow && view.get(&RowKey::by_id(SLOW_RED, request.tree)).is_some());
             // The check `reads_the_list` reads a named output of the BASE through the queue's own read verb, as a
             // filler that compares two lists does: where no list is kept yet the read is done and answers `None`;
