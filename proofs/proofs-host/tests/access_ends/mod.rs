@@ -32,3 +32,13 @@ fn a_delegates_end_is_the_one_its_giver_writes_and_it_binds() {
     let after = vault.call_as(&ben.key, SHOW, &(), vault_place());
     assert!(matches!(after, CallAnswer::Refused { .. }), "the end the giver wrote binds: {after:?}");
 }
+
+/// The door of a build that declares Grant's three access Settings: each passes the rules every declared key
+/// meets, so the Gate can put them in force with the rest of Grant's part.
+#[test]
+fn the_access_defaults_are_keys_a_build_accepts() {
+    use core_setting::KeyDeclRules;
+    for key in core_grant::access::setting_keys() {
+        key.check().unwrap_or_else(|refusal| panic!("{}: {refusal:?}", key.name));
+    }
+}
