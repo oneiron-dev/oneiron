@@ -82,7 +82,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::ASK, form::ASK_ASKED, form::ASK_DONE, REVERSIBLE_WORK, by(verbs::WITHDRAW), &answers),
         VerbDecl::write(verbs::WITHDRAW, form::WITHDRAW_ASKED, form::WITHDRAWN, REVERSIBLE_WORK, by(verbs::ASK), &answers),
         VerbDecl::write(verbs::REFRESH, form::NOTHING, form::REFRESH_DONE, REVERSIBLE_WORK, by(verbs::WITHDRAW), &answers),
-        VerbDecl::write(verbs::CLOSE, form::NOTHING, form::WINDOW_CLOSED, REVERSIBLE_WORK, Undo::OneWay, &labels),
+        // The brief says OneWay; a job whose verb declares itself one-way asks at every firing (the lead's ruling 1),
+        // and no verb of this pack takes a closed window back: Unstated (L2 for the lead).
+        VerbDecl::write(verbs::CLOSE, form::NOTHING, form::WINDOW_CLOSED, REVERSIBLE_WORK, Undo::Unstated, &labels),
     ]
 }
 

@@ -91,6 +91,10 @@ place: a one-off question is a question kept `Keeping::Once`.
 - The refresh's default cadence is one day from the install (`Trigger::Every`). The brief's "at night" names a wall
   time, which names a zone; the base host knows no zone and refuses a `Trigger::Civil` at the install
   (`schedule.never_fires`). The Owner sets a night in his own zone (need STANDQ-NIGHT).
+- `standq.close` is declared `Undo::Unstated` where the brief says `OneWay`: the pack's own job asks at every firing
+  when its verb declares itself one-way (the lead's ruling 1), and no verb takes a closed window back (L2).
+- A refresh by hand asks only its caller's own questions (the old refresh ran for one principal); the job asks the
+  Owners' questions (CHOICE[STANDQ-G3]).
 - `standq.ask` and `standq.refresh` declare no loss: money leaves only through the nested decision, which is not
   there to call; the loss is declared with it (G9).
 - The binding's weight is `weight_permille: u16` (0 to 1000) where the old code had a float from 0 to 1: the label

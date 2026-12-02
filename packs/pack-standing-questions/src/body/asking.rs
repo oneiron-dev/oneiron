@@ -138,7 +138,9 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
             continue;
         }
         let Ok(question) = version_of(cx, view, &head.question, head.version) else { continue };
-        if own_job && !owners.contains(&question.asker) {
+        // The job asks an Owner's questions only (CHOICE[STANDQ-G3]); a refresh by hand, its caller's own (the old
+        // refresh ran for one principal's questions).
+        if (own_job && !owners.contains(&question.asker)) || (!own_job && question.asker != cx.for_whom.id) {
             continue;
         }
         let inputs = RefreshInputs {
