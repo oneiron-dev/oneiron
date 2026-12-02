@@ -283,6 +283,14 @@ impl ScopedMemory<'_> {
         let admitted = |row: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::admits(scope, row, level::UNSTAMPED, &crate::lineage::lineage_held(side, key)));
         side.get(key).is_some_and(|row| plain(&row) && admitted(&row))
     }
+    /// The ARCHIVED row at `key` of this door's pack's own kind that its reader would be given but for the archive,
+    /// judged over the whole view (`side`: the body's view gives no archived row); `None` for a door handed no side rows.
+    fn archived_of_own_kind(&self, key: &RowKey) -> Option<(SideRows<'_>, &core_scope::ScopeValue)> {
+        let (side, pack) = self.side.as_ref()?;
+        let scope = opened(&self.reader)?;
+        let row = crate::read::read_row_ignoring_archive(side.0, scope, key)?;
+        (crate::marks::is_archived(side.0, key) && row.kind.is_under(pack)).then_some((*side, scope))
+    }
     /// The two puts of a row of a plain table through this door: `batch` is `None` for `put_table_row`, and for
     /// `put_table_row_in_batch` what the body has so far.
     fn table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey], batch: Option<&core_rows::store::Batch>) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
@@ -331,10 +339,13 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_document(view, &|key| self.shows(view, key), kind, cx, new)
+        self.put_entity_with_claims(view, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_claims(view, &|key| self.shows(view, key), kind, cx, new, claims)
+        // The entity's mark is read through the side rows where this door holds them: the body's view gives no mark
+        // of a row that does not stand (ENTRES-N6).
+        let side = self.side.as_ref().map_or(SideRows(view), |(side, _)| *side);
+        crate::body_moves::put_entity_with_claims_over(view, side, &|key| self.shows(view, key), kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
@@ -373,6 +384,18 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     }
     fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
         opened(&self.reader).and_then(|scope| crate::read::read_document(view, scope, entity))
+    }
+    fn restore(&self, _view: &dyn View, _cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        let (side, _) = self.archived_of_own_kind(key).ok_or_else(|| core_base::register::Refusal::new(crate::words::NOT_SHOWN, "no archived row of this pack's kind that this reader is shown stands at this key"))?;
+        crate::moves::restore(side.0, key)
+    }
+    fn read_archived_row(&self, _view: &dyn View, key: &RowKey) -> Option<Row> {
+        let (side, _) = self.archived_of_own_kind(key)?;
+        side.0.get(key)
+    }
+    fn read_archived_document(&self, _view: &dyn View, entity: crate::EntityId) -> Option<String> {
+        let (side, scope) = self.archived_of_own_kind(&crate::entity_key(entity))?;
+        crate::read::read_document_ignoring_archive(side.0, scope, entity)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
