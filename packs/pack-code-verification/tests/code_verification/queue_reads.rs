@@ -353,24 +353,33 @@ fn a_kept_counterexample_is_entered_as_a_proposal_of_the_real_queue() {
 }
 
 /// An erase of the repository takes what the queue keeps of this pack's checks with it: the verdict of the
-/// `verification` item and the statement list kept as its named output are written from the repository's row, and
-/// after the Owner's erase no stored row holds the list's bytes, and the queue reads no verdict of it.
+/// `verification` item and the statement list kept as its named output are written from the repository's row. The
+/// queue keeps the list as LARGE BYTES of its row: the list's own bytes are found there before the erase, and after
+/// the Owner's erase no stored large bytes and no stored row hold them, and no row of the queue's is left.
 #[test]
-fn an_erase_of_the_repository_takes_the_verdicts_and_the_lists_of_its_checks() {
+fn an_erase_of_the_repository_takes_the_verdicts_and_the_large_bytes_of_its_lists() {
     let mut q = with_green(&green_list());
     set_checks(&mut q.vault, &["lister", "verification"]);
     let grown = plus_one(&green_list());
     let tree = q.land("a change that adds a statement", q.green, &grown);
     assert!(verdict_and_proposal(&mut q, tree, "a change that adds a statement").0.is_some(), "the verdict stands before the erase");
-    // The added statement's name is in the candidate's list alone: the queue keeps it in the list's row.
-    let holding = |vault: &mut Vault| {
+    // The added statement's name is in the candidate's list alone: the queue keeps the list as large bytes of its
+    // `queue.contract` row (pack-merge-queue's verdicts.rs, use_blob); the scan of the large bytes comes first.
+    let in_large_bytes = |vault: &mut Vault| {
+        let files = vault.large_bytes_holding(b"merge_is_total");
+        vault.reopen();
+        files
+    };
+    let in_rows = |vault: &mut Vault| {
         let tables = vault.tables_holding(b"merge_is_total");
         vault.reopen();
         tables
     };
-    assert!(!holding(&mut q.vault).is_empty(), "the kept list is stored before the erase");
+    let before = in_large_bytes(&mut q.vault);
+    assert!(before.iter().any(|file| file.contains("queue.")), "the list's own bytes sit in the large bytes of the queue's row: {before:?}");
     q.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, q.repository), home());
-    assert_eq!(holding(&mut q.vault), Vec::<String>::new(), "no row holds the list after the erase");
+    assert_eq!(in_large_bytes(&mut q.vault), Vec::<String>::new(), "no stored large bytes hold the list after the erase");
+    assert_eq!(in_rows(&mut q.vault), Vec::<String>::new(), "no row holds a word of the list after the erase");
     let queue_rows = q.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("queue.")).map(|(key, _)| key.table.to_string()).collect::<Vec<_>>();
     q.vault.reopen();
     assert_eq!(queue_rows, Vec::<String>::new(), "no row of the queue's outlives the repository");
