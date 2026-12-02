@@ -65,19 +65,21 @@ fn a_valid_contact(view: &dyn View, contact: Id) -> Result<(), Refusal> {
 }
 
 /// The PROVED human, acting for themselves, names `contact`: the row sits at the call's place. Naming the same
-/// contact again is the next version and voids the contact's acceptance (old lines 186 to 228). A reach is refused
-/// until a published read binds the thread to the contact (`trust.reach_not_checked`). Every refusal comes before
-/// a row is written.
+/// contact again is the next version and voids the contact's acceptance (old lines 186 to 228). The refusals come
+/// in the old order, every one before a row is written: the reach first (old lines 80 to 88, 207), then the
+/// caller's proof, then another person who is in (old lines 209 to 211). A reach is refused until a published read
+/// binds the thread to the contact (`trust.reach_not_checked`); a naming with NO reach stands, reaching no one,
+/// until that read lands (NOTES.md: old line 83 refuses a missing address).
 pub fn name(act: &Act, args: NameArgs) -> Result<Answer, Refusal> {
     // CHOICE[trust-for-themselves]: "for themselves only" (need G82) is the proved actor whose act is for nobody
     // else. The contact is another person (old line 210).
     let (cx, view) = (act.cx, act.view);
+    if args.reach.is_some() {
+        return Err(Refusal::new(words::REACH_NOT_CHECKED, "no published read of channels binds a thread to this contact"));
+    }
     let human = human(act)?;
     if cx.for_whom != cx.actor || args.contact == human.id {
         return Err(Refusal::new(words::NOT_ANOTHER_PERSON, "a trusted contact is another person, named by a person for themselves"));
-    }
-    if args.reach.is_some() {
-        return Err(Refusal::new(words::REACH_NOT_CHECKED, "no published read of channels binds a thread to this contact"));
     }
     a_valid_contact(view, args.contact)?;
     let key = relation_key(human.id, args.contact);

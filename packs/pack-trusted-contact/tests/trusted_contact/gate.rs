@@ -149,8 +149,10 @@ struct NameArgsWithARowKey {
 }
 
 /// HIGH 1: a reach is a typed id and is refused `trust.reach_not_checked` (no published read binds a thread to the
-/// contact); a frame that carries a text where the reach stands is refused `trust.unreadable`. After both, the
-/// relation named with no reach stands by its key, and no stored row holds the text.
+/// contact), FIRST, as the old code checked the reach before the caller (old lines 80 to 88, 207): an agent's
+/// naming with a reach ends that word, not `trust.not_a_human`. A frame that carries a text where the reach stands
+/// is refused `trust.unreadable`. After both, the relation named with no reach stands by its key, and no stored row
+/// holds the text.
 #[test]
 fn a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one() {
     let mut vault = vault();
@@ -158,6 +160,9 @@ fn a_reach_is_refused_unchecked_and_no_stored_row_holds_a_text_handed_in_as_one(
     const MARKER: &[u8] = b"stand-in reach marker 5d1c: reach me at someone@example.com";
     let typed = refused(vault.owner_answer(verbs::NAME, &NameArgs { contact, reach: Some(id("a thread")) }, home()));
     assert_eq!(typed.word.as_str(), "trust.reach_not_checked");
+    let agent = vault.let_in_agent("agent-d", Some(core_vault::log::log_place()));
+    let words = refused_after_the_yes(&mut vault, &agent, verbs::NAME, &NameArgs { contact, reach: Some(id("a thread")) }, core_vault::log::log_place());
+    assert_eq!(words, vec!["trust.reach_not_checked".to_string()], "the reach is refused before the caller's proof");
     let text = refused(vault.owner_answer(verbs::NAME, &NameArgsWithARowKey { contact, thread: RowKey::new(Name::new("memory.record"), MARKER.to_vec()) }, home()));
     assert_eq!(text.word.as_str(), "trust.unreadable");
     let named = name(&mut vault, contact);
