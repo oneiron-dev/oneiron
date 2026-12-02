@@ -210,3 +210,29 @@ fn an_agents_provision_under_the_defaults_is_held_and_nothing_leaves() {
     assert_eq!(asks[0].class, core_pack_api::decls::checkin::classes::OUTBOUND_SEND, "the ask is the provision's: {asks:?}");
     assert!(service.seen().is_empty() && accounts.lock().unwrap().0.is_empty());
 }
+
+/// The REAL offerer (`pack-channel-identity`) drives this filler: the Owner's request of a mailbox for an agent, at
+/// the domain alone, reaches `describe` and `provision` here; the provision's first read is stopped at the Gate (G19),
+/// nothing leaves, no make is journalled, and no row of this pack stands. The made, not made and doubt doors of
+/// `make_told` through the offerer need a make that left: NOT PASSED (G19); they are proved at the body.
+#[test]
+fn the_real_offerers_request_reaches_this_filler_and_g19_stops_its_first_read() {
+    use pack_channel_identity::forms::{AddressShape as Shape, Face, RequestArgs};
+    let accounts = Arc::new(Mutex::new(server_stand_in::Accounts::default()));
+    let service = server_stand_in::start(accounts.clone());
+    let build = Build::default().with_pack(pack_channel_identity::declaration(), pack_channel_identity::body()).with_pack(pack_native_mail::declaration(), pack_native_mail::body()).reaching(server_stand_in::HOST, &service);
+    let mut vault = Vault::open(build);
+    vault.install(&pack_channel_identity::declaration());
+    vault.install(&pack_native_mail::declaration());
+    done(vault.set_signed(None, SERVER, Value::Text(server_stand_in::HOST.into())), &Name::new("setting.set"));
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let speaks_for = core_pack_api::decls::grant::Holder::person(scout.person).id;
+    let args = RequestArgs { provider: pack_native_mail::PACK, platform: Name::new("email"), address: server_stand_in::DOMAIN.into(), shape: Shape::OwnAddress, face: Face::AgentNamedAddress, speaks_for, facet: None };
+    let refusal = refused(vault.owner_answer(pack_channel_identity::verbs::REQUEST, &args, home()));
+    assert_eq!(refusal.word, Name::new("gate.read_outside_not_a_read"), "the session read of this filler is the first to be stopped: {refusal:?}");
+    vault.ticks_and_refusals(4);
+    assert!(service.seen().is_empty(), "a request left: {:?}", service.seen().len());
+    assert!(accounts.lock().unwrap().0.is_empty());
+    let own = vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("nativemail.")).count();
+    assert_eq!(own, 0, "no make was journalled, so no row of the make stands");
+}
