@@ -208,3 +208,26 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
         assert_eq!(states, [SkillState::Replaced, SkillState::InUse, SkillState::Candidate], "one version of the name is in use, on both machines");
     }
 }
+
+/// An agent's save is held by the Gate for a person before it lands. An erase of that version leaves no word of
+/// it either: not in what the Gate kept of the held act.
+#[test]
+fn an_erase_of_a_version_an_agent_saved_through_a_held_act_leaves_no_word_of_it() {
+    let mut vault = installed();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    let answer = vault.call_as(&scout.key, verbs::SAVE, &save_args(skill_file("count-plovers", "Count the plover on the shingle.")), home());
+    assert!(matches!(answer, core_gate::CallAnswer::Held { .. }), "an agent's save is held for a person: {answer:?}");
+    crate::gate::ended(&mut vault, answer).expect("it lands after the person's yes");
+    let candidate = list(&mut vault, &[SkillState::Candidate]).pop().expect("the agent's candidate");
+    let holding = |vault: &mut proofs_host::Vault, value: &[u8]| -> Vec<String> {
+        let tables = vault.tables_holding(value);
+        vault.reopen();
+        tables
+    };
+    assert!(!holding(&mut vault, b"plover").is_empty(), "the text is stored");
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, candidate.skill), home());
+    for words in [b"plover".as_slice(), b"shingle", candidate.hash.as_bytes()] {
+        let held = holding(&mut vault, words);
+        assert!(held.is_empty(), "rows that still hold {:?} of the erased version: {held:?}", String::from_utf8_lossy(words));
+    }
+}
