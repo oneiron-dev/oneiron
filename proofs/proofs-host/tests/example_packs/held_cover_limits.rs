@@ -42,13 +42,15 @@ fn draft_and_send(vault: &mut Vault, bea: &LetIn, text: &str) {
     assert_eq!(vault.open_asks().len(), 1, "one ask: the send");
 }
 
-/// R1, "the same bound row and revision", with a row bound under the cover: the held send carried no row (its input
-/// names none), and its body fills the port BOUND to the draft's row (`BoundEnvelope::of_row`) as it stood at the
-/// ask (no commit put it between the ask and the yes). The fill goes under the yes: one ask, one request served.
+/// R1, "the same bound row and revision", with a row bound under the cover: the held send's call names the draft's
+/// row as the row its run binds (`ActInput::binds`, need BOUND-KEYS), and its body fills the port BOUND to that row
+/// (`BoundEnvelope::of_row`) as it stood at the ask. The fill goes under the yes: one ask, one request served.
 #[test]
 fn a_fill_bound_to_a_row_as_it_stood_at_the_ask_goes_under_the_yes_and_is_served_once() {
     let (mut vault, bea) = vault();
-    draft_and_send(&mut vault, &bea, "a gannet");
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, "a gannet"), home());
+    let answer = vault.call(Some(bea.key), hub::SEND_DRAFT, super::held_bound_keys::naming_the_draft("a gannet"), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the send waits for its ask: {answer:?}");
     vault.confirm_the_one_open_ask();
     assert!(vault.open_asks().is_empty(), "no second ask for the bound fill");
     assert_eq!(served(&mut vault), 1, "one request served for one yes");
@@ -75,12 +77,15 @@ fn a_draft_edited_before_the_yes_and_put_again_by_the_run_is_not_sent_under_that
 }
 
 /// The reading's LOW 26, the walk "a row the run itself puts after the yes": nobody edits the draft, the run puts it
-/// again after the yes (`MARK`) and the send binds its fill to that put. No other act changed the draft between the
-/// ask and the yes: the fill goes under the yes, one ask, one request served.
+/// again after the yes (`MARK`) and the send binds its fill to that put. The held call named the draft
+/// (`ActInput::binds`) and no other act changed it between the ask and the yes: the fill goes under the yes, one
+/// ask, one request served.
 #[test]
 fn a_draft_the_run_itself_puts_again_after_the_yes_goes_under_the_yes_when_no_other_act_changed_it() {
     let (mut vault, bea) = vault();
-    draft_and_mark_and_send(&mut vault, &bea, "a gannet");
+    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask(hub::SERVE, "a gannet"), home());
+    let answer = vault.call(Some(bea.key), hub::MARK_AND_SEND, super::held_bound_keys::naming_the_draft("a gannet"), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the send waits for its ask: {answer:?}");
     vault.confirm_the_one_open_ask();
     assert!(vault.open_asks().is_empty(), "no second ask for the fill bound to the run's own put");
     assert_eq!(served(&mut vault), 1, "one request served for one yes");

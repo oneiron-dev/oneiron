@@ -104,7 +104,7 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
         Err(other) => return not_answered(other),
     };
     // CHOICE[GQ-3]: a box goes with its job: it is for one attempt, and is let go after it.
-    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at) };
+    let row = BoxRow { provider: args.provider, account: args.account, line: *line, order: args.order, n: args.n, state, resource, machine, ends_at: quoted.ends_at, keep_until: None, rate: terms.rate, quote: quoted.amount, hold: None, up_told: None, let_go_owed: false, rented_at: Some(call.cx.at), downs: 0, down_at: None };
     let batch = Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: quoted.ends_at }) })
 }
@@ -142,8 +142,15 @@ pub(super) fn taken_down(call: &Call, box_id: Id, row: &BoxRow) -> Result<BoxSta
     }
 }
 
+/// The row of a box after one request to take it down went out: the state the answer leaves it in, the request
+/// counted and its moment kept. The loop's requests and a person's are counted alike; the count settles nothing.
+pub(super) fn down_sent(row: &BoxRow, state: BoxState, now: Moment) -> BoxRow {
+    BoxRow { state, let_go_owed: false, downs: row.downs.saturating_add(1), down_at: Some(now), ..row.clone() }
+}
+
 /// `gpu.box.let_go`: a box is not let go before the outputs of its attempt are held in the vault or the kept
-/// time has passed.
+/// time has passed. Each call for a box whose create was sent sends ONE request to its provider, at once: also for a
+/// box that is letting go already, whose earlier request the provider refused or did not carry out.
 pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
     let BoxRef { box_id } = call.args()?;
     let key = RowKey::by_id(kinds::BOX, box_id);
@@ -154,7 +161,7 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
     if !may_be_let_go(call, &row) {
         return Err(refuse(words::OUTPUTS_NOT_HELD, format!("the outputs of the box's attempt are not held in the vault yet, and the time of the Setting {} has not passed", keys::RENT_KEEP_OUTPUT_MS)));
     }
-    let state = match row.up_told {
+    let after = match row.up_told {
         // The word on the box's create has not come: a request to take it down now would find no box, be answered
         // as gone, and the create could still leave afterwards. The let-go is owed on the row, nothing is sent,
         // and the placing loop sends it in the pass after the word.
@@ -163,15 +170,15 @@ pub(super) fn let_go(call: &Call) -> Result<Answer, Refusal> {
             return Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: row.state, ends_at: row.ends_at }) });
         }
         // The create was never sent: no box was made, and there is nothing to take down.
-        Some(false) => BoxState::Gone,
+        Some(false) => BoxRow { state: BoxState::Gone, let_go_owed: false, ..row.clone() },
         Some(true) => match taken_down(call, box_id, &row) {
-            Ok(state) => state,
+            Ok(state) => down_sent(&row, state, call.cx.at),
             Err(other) => return not_answered(other),
         },
     };
     // The box's row is expected as this call read it: the placing loop writes the same row at its look-up.
-    let batch = call.put_as_read(Batch::new(), call.draft(key, &BoxRow { state, let_go_owed: false, ..row.clone() })?);
-    Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state, ends_at: row.ends_at }) })
+    let batch = call.put_as_read(Batch::new(), call.draft(key, &after)?);
+    Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: after.state, ends_at: row.ends_at }) })
 }
 
 /// `gpu.box.up_told`, the entry that fills `gpu.rent.up_told`: the box's provider hands on, from the outcome entry

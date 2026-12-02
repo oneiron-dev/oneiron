@@ -90,6 +90,10 @@ pub struct Mover<'a> {
     /// The person People's part says was erased from the vault by the act this one goes with, if
     /// any. A line that says someone was erased is taken only for that person.
     pub erased: Option<Id>,
+    /// The person this act's line adds whom People let back in, as the act knew it, after the put-out that erased
+    /// them (People's `erased_before` says no): an add of them that knew their erasure is taken. `None`: nobody; a
+    /// person the roster's log holds erased stays refused. It reaches no other person and no other kind of line.
+    pub let_back_in: Option<Id>,
 }
 
 /// What the part keeps of one act that counted: the line it carried, and the counted acts of

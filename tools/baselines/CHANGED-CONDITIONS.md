@@ -390,3 +390,17 @@ its entry in the vault's activity log.
   source is handed only to a reader judged to see that reading (its place, moment and band): the form that judges no
   reader (`put_table_row_in_batch`) now refuses it with the one word, and `put_table_row_in_batch_judged` with a
   reader of every moment and band makes the row. Its assert on the source written again in place now proves both.
+- core-memory `body_moves::a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_shown`
+  (c-memory-11, needs TAKEN-ID-NOT-GIVEN and P2-ENTITY-WITHHELD): an entity put by a body at an id where a row stands
+  that its reader is not shown is refused `memory.id_taken`, the word of every id taken by a row the act is not given
+  (its view does not give it, or gives it and the reader is not shown it), where it was `memory.row_exists`. Its
+  assert holds the new word; the entity is still not rewritten.
+
+## c-gate-14: a held call names the rows its run binds (need BOUND-KEYS, the chief's ruling of 3 Dec 2026 03:10)
+
+- pack-tagging `rules::while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_reading_ends_at_the_yes_with_no_second_ask`
+  (was `..._and_an_edit_arms_no_second_firing`; not a baseline test): under one yes, a row bound below the held act goes
+  with no second ask only when the held call names it. pack-tagging's `model.tag` call now names the serving pack's
+  fill turn at its place (`ActInput::binds`). The call by hand puts that row between the ask and the yes, so the yes
+  runs nothing: the pin asserted (1 call, 1 open ask: a dead ask whose yes sent nothing) and now asserts (1 call, 0).
+  The six TAG-N10 pins hold unchanged with the named row.
