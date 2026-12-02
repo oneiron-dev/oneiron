@@ -7,7 +7,7 @@
 //! vault the row is a view of People's signed acts, written in the commit that folds them
 //! (VA-10); with no root it is the record itself (VA-12).
 
-use crate::acts::{ActDraft, KIND_PERSON_ADMITTED, KIND_PERSON_PUT_OUT, PutOut, PutOutHow};
+use crate::acts::{ActDraft, KIND_PERSON_ADMITTED, KIND_PERSON_LET_BACK_IN, KIND_PERSON_PUT_OUT, LetBackIn, PutOut, PutOutHow};
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
 use core_base::fingerprint::Id;
 use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_entity};
@@ -61,11 +61,14 @@ pub enum PersonMove {
     Remove,
     /// The first person, written by the first commit (step 3 1.4, first row; step 2 4.5).
     FirstCommit,
+    /// An Owner lets a person who left or was put out back in, as the same identity.
+    LetBackIn,
 }
 
 /// Step 3, 1.6: an invitation and a person in or out, row by row in the table's order. The last
 /// row is not in 1.6. TRIAL[people-4]: the first person comes in by the first commit (1.4).
-/// TRIAL[people-5]: the table has no row out of `Out`, so a person who left is never invited back.
+/// The last row is the owner's ruling on removal: an Owner lets a person who is out back in, as
+/// the same record (TRIAL[people-5] closed; ARCH-0043 keeps what they wrote as theirs).
 pub static PERSON_LIFE: Life<PersonState, PersonMove> = Life {
     of: "People, step 3 1.6 (an invitation; a person in or out)",
     rows: &[
@@ -78,6 +81,7 @@ pub static PERSON_LIFE: Life<PersonState, PersonMove> = Life {
         LifeRow { from: PersonState::In, by: PersonMove::Leave, to: PersonState::Out, keeps: &["PE-2"] },
         LifeRow { from: PersonState::In, by: PersonMove::Remove, to: PersonState::Out, keeps: &["PE-2"] },
         LifeRow { from: PersonState::Outside, by: PersonMove::FirstCommit, to: PersonState::In, keeps: &["PE-1"] },
+        LifeRow { from: PersonState::Out, by: PersonMove::LetBackIn, to: PersonState::In, keeps: &["PE-1", "PE-2"] },
     ],
 };
 
@@ -229,11 +233,11 @@ pub fn erasure_reach(view: &dyn View, part: &PeoplePart, person: &PersonId) -> P
     PersonErasure { person: *person, rows, keys }
 }
 
-/// What a move that puts a person out gives: the person's row rewritten with the standing
-/// "out", and in a rooted vault the act to sign. The Gate picks the signer: for a leave the
-/// person's own key (or our host for their sign-in), for a removal the remover's.
+/// What a move of a person's standing gives: the person's row rewritten with the new standing,
+/// and in a rooted vault the act to sign. The Gate picks the signer: for a leave the person's own
+/// key (or our host for their sign-in), for a removal the remover's, for a let-back-in an Owner's.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PutOutMove {
+pub struct StandingMove {
     pub batch: Batch,
     pub act: Option<ActDraft>,
 }
@@ -241,19 +245,41 @@ pub struct PutOutMove {
 /// Leave, or remove (step 3, 1.6). Their Grants end (Grant's, in the same commit); the person's
 /// record and what they wrote stay (PE-2). Whether the person is the last Owner is Grant's
 /// question: the Gate asks it before, and the fold refuses on Grant's answer (GR-5).
-pub fn put_out(view: &dyn View, part: &PeoplePart, person: PersonId, how: PutOutHow, place: Place, rooted: bool) -> Result<PutOutMove, Refusal> {
+pub fn put_out(view: &dyn View, part: &PeoplePart, person: PersonId, how: PutOutHow, place: Place, rooted: bool) -> Result<StandingMove, Refusal> {
     let by = match how {
         PutOutHow::Leave => PersonMove::Leave,
         PutOutHow::Remove => PersonMove::Remove,
     };
     PERSON_LIFE.go(state_in(part, &person), by, PersonState::Out)?;
-    let key = row_key(&person);
-    let found = view.get(&key).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row is not on this machine"))?;
-    let mut row = read_person(view, &person).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row does not read"))?;
-    row.standing = Standing::Out;
-    let batch = Batch::new().expect(key, Expected::Version(found.version())).put(person_draft(&row, place));
+    let batch = standing_rewritten(view, &person, Standing::Out, place)?;
     let act = rooted.then(|| ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how }));
-    Ok(PutOutMove { batch, act })
+    Ok(StandingMove { batch, act })
+}
+
+/// An Owner lets a person who left or was put out back in: the same record, its standing "in"
+/// again; what they wrote stayed theirs all along (PE-2). In a rooted vault the act is signed by
+/// an Owner's owner key, and People's fold refuses any other signer. Only the person's standing
+/// moves: their role is Grant's act in the same commit, and the Grants that ended when they went
+/// out stay ended. A person who is in, or was never in the vault, is refused, so a second
+/// let-back-in changes nothing.
+pub fn let_back_in(view: &dyn View, part: &PeoplePart, person: PersonId, place: Place, rooted: bool) -> Result<StandingMove, Refusal> {
+    match state_in(part, &person) {
+        PersonState::In => return Err(Refusal::new(words::ALREADY_ON_ROSTER, "the person is already in")),
+        PersonState::Outside | PersonState::Invited => return Err(Refusal::new(words::PERSON_UNKNOWN, "only a person who was in the vault is let back in")),
+        PersonState::Out => PERSON_LIFE.go(PersonState::Out, PersonMove::LetBackIn, PersonState::In)?,
+    };
+    let batch = standing_rewritten(view, &person, Standing::In, place)?;
+    let act = rooted.then(|| ActDraft::of(KIND_PERSON_LET_BACK_IN, &LetBackIn { person }));
+    Ok(StandingMove { batch, act })
+}
+
+/// The person's row on this machine, rewritten with `standing`, over the version read.
+fn standing_rewritten(view: &dyn View, person: &PersonId, standing: Standing, place: Place) -> Result<Batch, Refusal> {
+    let key = row_key(person);
+    let found = view.get(&key).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row is not on this machine"))?;
+    let mut row = read_person(view, person).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row does not read"))?;
+    row.standing = standing;
+    Ok(Batch::new().expect(key, Expected::Version(found.version())).put(person_draft(&row, place)))
 }
 
 /// The rows the rooting commit turns into acts (step 2, 4.5: "the rooting install signs one
