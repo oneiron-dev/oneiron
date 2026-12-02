@@ -26,7 +26,7 @@ fn taken(refused: Refusal) -> Refusal {
 /// The door: a member's claim stands archived at the id a hearing states its outcome at. Through the pack's door, and
 /// through a body's view that does not give the archived row beside the whole view (the Gate's door), the hearing's
 /// move answers `memory.id_taken` and drafts nothing; at another id the same move is made. An entity whose id is
-/// taken by an archived entity answers the same word.
+/// taken by an archived entity answers the same word, and a reader who could not see that entity the one word.
 #[test]
 fn a_move_at_an_id_taken_by_a_row_the_act_is_not_given_answers_its_own_word() {
     let mut v = Vault::new();
@@ -55,5 +55,9 @@ fn a_move_at_an_id_taken_by_a_row_the_act_is_not_given_answers_its_own_word() {
 
     let again = page("act-1/person", None, vec![]);
     taken(put_entity_with_claims_over(&given, SideRows(&vault), &shown, &page_kind(), &human(31), again.clone(), vec![]).expect_err("the entity's id is taken"));
-    taken(door.put_entity_with_claims(&vault, &page_kind(), &human(31), again, vec![]).expect_err("through the pack's door too"));
+    taken(door.put_entity_with_claims(&vault, &page_kind(), &human(31), again.clone(), vec![]).expect_err("through the pack's door too"));
+    // Judged as the erase's word: a reader who could not see the row is answered the one word of a row that cannot
+    // be made, as for an erased row it could not see.
+    let unseen = put_entity_with_claims_admitted(&given, SideRows(&vault), &shown, &|_, _| false, &|_: &RowKey| false, &page_kind(), &human(31), again, vec![]);
+    assert_eq!(unseen.expect_err("the id is taken").word, w::NOT_SHOWN);
 }

@@ -58,17 +58,20 @@ fn sources_shown(written_from: &[RowKey], shown: IsShown<'_>) -> Result<(), Refu
     if written_from.iter().all(|key| key.table != TABLE_DOCUMENT && shown(key)) { Ok(()) } else { Err(not_shown()) }
 }
 
-/// Refuses a body's move at `key` with `memory.id_taken` when a row stands there (in the body's `view` or in
-/// `side`) that the act is not given: the view does not give it, or gives it and the reader is not shown it. So the
-/// body hears it before anything is drafted and may choose another id or none, where a batch that expected the key
-/// absent would be refused at the commit as stale (needs TAKEN-ID-NOT-GIVEN, P2-ENTITY-WITHHELD). It reads only
-/// whether a row stands and answers one word: nothing of the row's kind, value, writer or moment.
-fn taken_unless_given(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, key: &RowKey) -> Result<(), Refusal> {
+/// Refuses a body's move at `key` when a row stands there (in the body's `view` or in `side`) that the act is not
+/// given: the view does not give it, or gives it and the reader is not shown it. So the body hears it before
+/// anything is drafted and may choose another id or none, where a batch that expected the key absent would be
+/// refused at the commit as stale (needs TAKEN-ID-NOT-GIVEN, P2-ENTITY-WITHHELD). The word is judged as the erase's
+/// word is ([`closed_by_a_mark_for`]): `memory.id_taken` where `could_see` holds for the row's kind and place, else
+/// the one word of a row that cannot be made ([`cannot_be_made`]), so a reader who could not see the row cannot tell
+/// it from an erased one. Neither word tells the row's kind, value, writer or moment.
+fn taken_unless_given(view: &dyn View, side: SideRows<'_>, shown: IsShown<'_>, could_see: &dyn Fn(Option<&Name>, &Place) -> bool, key: &RowKey) -> Result<(), Refusal> {
     let given = view.get(key).is_some();
-    if (given || side.0.get(key).is_some()) && !(given && shown(key)) {
-        return Err(Refusal::new(words::ID_TAKEN, "a row this act is not given stands at this id: choose another id"));
+    match side.0.get(key).or_else(|| view.get(key)) {
+        Some(row) if !(given && shown(key)) && could_see(Some(&row.kind), &row.place) => Err(Refusal::new(words::ID_TAKEN, "a row this act is not given stands at this id: choose another id")),
+        Some(_) if !(given && shown(key)) => Err(cannot_be_made()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Puts an entity of a kind whose shape is `Entity`, or rewrites its small facts in place, and
@@ -129,7 +132,7 @@ fn entity_with_claims(view: &dyn View, side: SideRows<'_>, accounts: Option<Side
     for (claim_kind, mut claim) in claims {
         sources_shown(&claim.written_from, shown)?;
         claim.subject = id;
-        taken_unless_given(view, side, shown, &claim_key(id, claim_id(id, &claim.predicate, &claim.origin)))?;
+        taken_unless_given(view, side, shown, could_see, &claim_key(id, claim_id(id, &claim.predicate, &claim.origin)))?;
         let (reading, plain) = claim_sources(view, accounts, &claim_kind.name, &claim.written_from)?;
         let (claim_id, _, claim_batch) = claim_batch_for_new_subject(&reading, &mut ix, claim_kind, cx, claim, admits, &plain)?;
         if stated.contains(&claim_id) {
@@ -155,7 +158,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
         Some(mark) => return Err(crate::moves::gone(&mark)),
         None => {}
     }
-    taken_unless_given(view, side, shown, &key)?;
+    taken_unless_given(view, side, shown, could_see, &key)?;
     let edit = match new.document {
         None => None,
         Some(text) => {
@@ -198,8 +201,10 @@ fn claim_from_shown(view: &dyn View, accounts: Option<SideRows<'_>>, shown: IsSh
     if !shown(&entity_key(new.subject)) {
         return Err(not_shown());
     }
+    // The subject is one the reader is shown, and an erase at a claim's key is answered unjudged (`gone`): every
+    // reader of a claim the act is not given at the id is answered `memory.id_taken`.
     let key = claim_key(new.subject, claim_id(new.subject, &new.predicate, &new.origin));
-    taken_unless_given(view, accounts.unwrap_or(SideRows(view)), shown, &key)?;
+    taken_unless_given(view, accounts.unwrap_or(SideRows(view)), shown, &|_, _| true, &key)?;
     let (reading, plain) = claim_sources(view, accounts, &kind.name, &new.written_from)?;
     crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain)
 }
