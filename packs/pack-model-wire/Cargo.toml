@@ -1,0 +1,27 @@
+[package]
+name = "pack-model-wire"
+description = "The model wires: how one wire protocol of a remote model provider is spoken. One declaration for each protocol, each a filler of the port model.slot; the hosted speech wire also fills agentvoice.cloner."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). The port's forms of
+# `model-routing` and `agent-voices` are spelled again in `src/forms.rs`: a pack's crate cannot name another's.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# Reads and writes the providers' JSON (every codec). Already in the workspace.
+serde_json = { workspace = true }
+# The image and audio bytes the providers send as base64, at the old lock file's version (the mail pack has it).
+base64 = "=0.22.1"
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+# The offering pack of `model.slot`, for ONE test: this crate's spelling of the port's forms is byte for byte its own.
+pack-model-routing = { path = "../pack-model-routing" }
