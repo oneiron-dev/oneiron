@@ -95,3 +95,16 @@ fn a_fresh_login_the_host_attests_opens_the_sudo_mode_once_and_only_while_it_is_
     assert_eq!(refused(open_with(&mut vault, Some(login))).word, core_checkin::words::NOT_A_SUDO_PROOF, "a used attestation opens nothing again");
     assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(3_600_000))).word, core_checkin::words::SUDO_LAPSED);
 }
+
+/// MED 16 of the second reading of c-gate-12b: our host's attestation is bound to the PERSON it was made for. One
+/// made for another person opens nothing: it is refused as a proof that does not verify, and no mode opens.
+#[test]
+fn an_attestation_made_for_another_person_opens_no_sudo_mode() {
+    let mut vault = Vault::open_hosted(Build::default());
+    let bea = vault.let_in("Bea", None);
+    let at = Moment(vault.now());
+    let for_bea = vault.host().gate().attest_fresh_login(bea.person, at).expect("our host's key is kept on the hosted machine");
+    let refusal = refused(open_with(&mut vault, Some(for_bea)));
+    assert_eq!(refusal.word, core_people::words::BAD_PROOF, "an attestation made for another person: {}", refusal.why);
+    assert_eq!(refused(vault.set(None, RECOVERY_WAIT_MS, Value::Int(0))).word, core_checkin::words::SUDO_LAPSED, "and no mode opened");
+}
