@@ -1,10 +1,11 @@
 # pack-claim-extraction (`extract`): notes of the first build and of the first mend run
 
-Three numbers, on the builders' machine (shared with other builders; `tools/crate_seconds.sh`, the median of three):
-`cargo check -p pack-claim-extraction` after a one-line edit 0.73 s (the workspace's check after it 0.93 s); the
-pack's tests 6.07 s, build and run (2.55 s at an earlier, less loaded measurement with fewer doors; 73 tests: 58 in
-the crate, 15 through the base host); 7,998 lines of Rust in the crate, of which 6,405 are code (1,935 of them this
-build's spine, the rest the pure modules ported before it, `PORTED.md`) and 1,593 tests (834 of them this build's).
+Three numbers, on the builders' machine (shared with other builders; `tools/crate_seconds.sh`, the median of three),
+at the mend run's last commit: `cargo check -p pack-claim-extraction` after a one-line edit 0.59 s (the workspace's
+check after it 0.74 s); the pack's tests 4.20 s, build and run (73 tests: 55 in the crate, 18 through the base host);
+7,929 lines of Rust in the crate, of which 6,129 are code and 1,800 tests. The mend run cut 328 lines of two modules
+with no caller and added 116 lines of code (362 removed in all) and 218 of tests. (The first build: check 0.73 s,
+tests 6.07 s, 7,998 lines.)
 
 The pack reads someone's own words and answers candidates (subject, predicate, value, confidence), each bound by
 code to its passage and a quote found exactly once; it stores no candidate and changes no belief. It keeps the list
