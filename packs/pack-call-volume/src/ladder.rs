@@ -175,9 +175,10 @@ pub fn fold(existing: Option<QuestionRow>, report: &ReportArgs, at: Moment, t: &
 /// A crossing a standing question covers: one more crossing, the later moment, and the report's names folded into
 /// the kept ones. A caller the question did not name before makes it a new check (old `evidence.rs` `superseded`,
 /// FIX 10868; every caller the crossing keeps is judged, FIX 9531): an answer it held is kept as the earlier one
-/// and it is open again; an ask whose id is known stays on the row, owed a withdrawal, until the sweep withdraws it
-/// (old `wire_health.rs` `Superseded { question, unit }`). `asks` counts the asks of the question and a new name
-/// never resets it: `ASKS_AT_MOST` holds under a flood whose callers churn through the kept names.
+/// and it is open again with a new round of asks (`reopened`: the new caller's check is asked); an ask whose id is
+/// known stays on the row, owed a withdrawal, until the sweep withdraws it (old `wire_health.rs`
+/// `Superseded { question, unit }`). While asked or owed, a new name never resets `asks`: a round ends only at an
+/// answer, so `ASKS_AT_MOST` holds under a flood whose callers churn through the kept names.
 fn counted(mut row: QuestionRow, report: &ReportArgs, at: Moment, t: &Thresholds) -> QuestionRow {
     row.crossings = row.crossings.saturating_add(1);
     row.last_raised = Moment(row.last_raised.0.max(at.0));
@@ -185,10 +186,7 @@ fn counted(mut row: QuestionRow, report: &ReportArgs, at: Moment, t: &Thresholds
     row.names = kept_names(&[row.names.as_slice(), report.names.as_slice()].concat(), t.max_names);
     if row.names.iter().any(|n| matches!(n.name, Subject::Caller(_)) && !before.contains(&n.name)) {
         row.state = match row.state {
-            QuestionState::Answered { verdict, by, at } => {
-                row.earlier = Some(Earlier { verdict, by, at, label: row.label.take() });
-                QuestionState::Open
-            }
+            QuestionState::Answered { .. } => return reopened(row.clone(), row.state),
             QuestionState::Asked { ask: Some(ask) } => QuestionState::Withdrawing { ask },
             QuestionState::Asked { ask: None } => QuestionState::Open,
             standing => standing,

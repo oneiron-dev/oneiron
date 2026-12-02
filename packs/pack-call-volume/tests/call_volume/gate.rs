@@ -737,3 +737,27 @@ fn an_answer_given_before_the_ask_is_withdrawn_is_kept_as_the_earlier_answer_and
     let QuestionState::Asked { ask: Some(second) } = after.state else { panic!("the new check is asked: {:?}", after.state) };
     assert_eq!((after.asks, asks_open_with(&mut vault, owner)), (1, vec![second]));
 }
+
+/// The fourth reading's MED 2 (old `evidence.rs` `superseded`, FIX 10868 with FIX 9531: the new caller gets a new
+/// check that IS asked): the Owner answers a verb's question after its second ask; a caller not named before then
+/// reopens it. The Owner's answer is kept as the earlier one, a new round of asks begins, and ONE new ask goes out.
+#[test]
+fn an_answered_question_a_new_caller_reopens_after_two_asks_is_put_to_the_owner_once_more() {
+    let (mut vault, owner, ids, of, _) = a_verbs_question_asked(&["first", "second", "third"]);
+    let _: Reported = vault.owner(verbs::REPORT, &a_verbs_report(ids[1]), place());
+    sweep_and_confirm(&mut vault);
+    let asked = the_question(&mut vault, &of);
+    let QuestionState::Asked { ask: Some(second) } = asked.state else { panic!("asked twice") };
+    assert_eq!(asked.asks, 2);
+    let answer = pack_tasks::forms::AnswerArgs { ask: second, option: Verdict::ValidBurst.option().to_string(), evidence: Vec::new() };
+    let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
+    sweep_and_confirm(&mut vault);
+    assert!(matches!(the_question(&mut vault, &of).state, QuestionState::Answered { .. }), "the Owner answered");
+    let _: Reported = vault.owner(verbs::REPORT, &a_verbs_report(ids[2]), place());
+    sweep_and_confirm(&mut vault);
+    sweep_and_confirm(&mut vault);
+    let anew = the_question(&mut vault, &of);
+    let QuestionState::Asked { ask: Some(third) } = anew.state else { panic!("the new caller's check is asked: {:?}", anew.state) };
+    assert_eq!((anew.asks, asks_open_with(&mut vault, owner)), (1, vec![third]), "ONE new ask stands");
+    assert!(anew.earlier.is_some_and(|e| e.verdict == Verdict::ValidBurst), "the Owner's answer is the earlier one");
+}

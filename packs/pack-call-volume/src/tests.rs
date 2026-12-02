@@ -248,8 +248,8 @@ fn a_covered_crossing_folds_its_names_in_and_a_caller_not_named_before_opens_the
 }
 
 /// The sweep's step on one question, as the body takes it, with a person who never answers: an owed ask is
-/// withdrawn (done) and the question is asked again in the same act while `ladder::may_ask` allows. Answers the
-/// row, the ask that went out and the ask that was withdrawn.
+/// withdrawn (done: `ladder::reopened` with no answer, the body's own step) and the question is asked again in the
+/// same act while `ladder::may_ask` allows. Answers the row, the ask that went out and the ask that was withdrawn.
 fn a_sweep_step(row: QuestionRow, at: Moment, next_ask: Id) -> (QuestionRow, Option<Id>, Option<Id>) {
     if !ladder::due(&row, at, t().covers_seconds) {
         return (row, None, None);
@@ -257,7 +257,7 @@ fn a_sweep_step(row: QuestionRow, at: Moment, next_ask: Id) -> (QuestionRow, Opt
     let mut row = row;
     let mut withdrawn = None;
     if let QuestionState::Withdrawing { ask } = row.state {
-        (row.state, withdrawn) = (QuestionState::Open, Some(ask));
+        (row, withdrawn) = (ladder::reopened(row, QuestionState::Open), Some(ask));
     }
     if ladder::may_ask(&row) {
         return (ladder::moved(&row, QuestionState::Asked { ask: Some(next_ask) }, at), Some(next_ask), withdrawn);
