@@ -238,6 +238,24 @@ fn a_held_writers_call_naming_its_turns_is_asked_and_after_an_erase_before_the_y
     assert_eq!(epochs(&mut vault), 0, "no epoch");
 }
 
+/// Until talk reads the log (G82): an ask whose list of turns does not begin with what the standing epoch was
+/// written from is refused `fold.stale_request`, and an ask that names no turn `fold.input_unreadable`.
+#[test]
+fn an_ask_whose_turns_do_not_begin_with_the_standing_epochs_sources_or_name_none_is_refused() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    let mut other = turns.clone();
+    other[1] = log(&mut vault, &["a turn of another log"], home()).remove(0);
+    other.extend(log(&mut vault, &MORE, home()));
+    let stale = proofs_host::refused(vault.owner_answer(verbs::COMPACT, &CompactArgs { run: run(), turns: other, note: Some(NOTE.into()) }, home()));
+    assert_eq!(stale.word.as_str(), "fold.stale_request", "{stale}");
+    let empty = proofs_host::refused(vault.owner_answer(verbs::COMPACT, &CompactArgs { run: run(), turns: Vec::new(), note: None }, home()));
+    assert_eq!(empty.word.as_str(), "fold.input_unreadable", "{empty}");
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "nothing more folded");
+}
+
 /// Sentence 4.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_fold_window_names_the_same_epoch_and_no_second_epoch_stands_for_the_span() {

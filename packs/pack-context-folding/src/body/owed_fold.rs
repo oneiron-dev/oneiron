@@ -92,7 +92,16 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     };
     let mut batch = waiting.iter().fold(Batch::new(), |batch, (key, _)| batch.delete(key.clone()));
     if args.turns.is_empty() {
-        return Err(Refusal::new(words::OVERLAP, "an ask to fold names the log's turns; this one names none"));
+        return Err(Refusal::new(words::INPUT_UNREADABLE, "an ask to fold names the log's turns; this one names none"));
+    }
+    // Until talk and loop.steps read the log (G82), the caller's list is held to what each standing epoch was
+    // written from: the span of an epoch names the same turns in this list (as `fold.stub.put` holds a mark's).
+    for (_, stub) in &rows.stubs {
+        if let Some(epoch) = &stub.epoch {
+            if super::ledger_rows::span_sources(&args.turns, epoch.from, epoch.through).ok().as_ref() != Some(&stub.sources) {
+                return Err(Refusal::new(words::STALE_REQUEST, format!("the log's turns t{}–t{} are not those epoch {} was written from", epoch.from, epoch.through, epoch.number)));
+            }
+        }
     }
     let key = new_key(kinds::PENDING, args.run, call.cx.act);
     let from = rows.prefix_end().map_or(0, |end| end.saturating_add(1));
