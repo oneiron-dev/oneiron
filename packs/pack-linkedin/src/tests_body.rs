@@ -46,7 +46,8 @@ enum Site {
 struct TheBox {
     site: Cell<Site>,
     messages: RefCell<Vec<(&'static str, &'static str, String)>>,
-    typed: RefCell<Option<String>>,
+    /// What was typed, and into which control.
+    typed: RefCell<Option<(String, String)>>,
     presses: RefCell<Vec<String>>,
 }
 
@@ -66,6 +67,7 @@ impl TheBox {
             }
             _ => {
                 observed.address = format!("https://www.linkedin.com/messaging/thread/{THREAD}/");
+                observed.rows.push(ObservedRow { role: "textbox".into(), name: "Search".into(), target: "search".into(), ..ObservedRow::default() });
                 for (sender, member, words) in self.messages.borrow().iter() {
                     observed.rows.push(ObservedRow { role: "link".into(), name: (*sender).into(), href: Some(format!("https://www.linkedin.com/in/{member}/")), ..ObservedRow::default() });
                     observed.rows.extend([text("10:40 AM"), text(words)]);
@@ -94,8 +96,8 @@ impl CoreCalls for TheBox {
         }
         if verb == &browser::ACT {
             let ActArgs { seat, act } = postcard::from_bytes(&frame.args).unwrap();
-            if let Act::Type { text, .. } = act {
-                *self.typed.borrow_mut() = Some(text);
+            if let Act::Type { target, text, .. } = act {
+                *self.typed.borrow_mut() = Some((target, text));
             }
             return started(seat);
         }
@@ -106,7 +108,10 @@ impl CoreCalls for TheBox {
         }
         let PressArgs { seat, target } = postcard::from_bytes(&frame.args).unwrap();
         self.presses.borrow_mut().push(target);
-        if let Some(words) = self.typed.borrow_mut().take() {
+        // Send sends what the composer holds; words typed into another box do not leave.
+        if let Some((typed_into, words)) = self.typed.borrow_mut().take()
+            && typed_into == "composer"
+        {
             self.messages.borrow_mut().push(("Mo Member", "mo-member", words));
         }
         started(seat)
@@ -219,7 +224,7 @@ fn a_send_journals_what_it_saw_types_and_presses_once_and_a_repeat_under_its_key
     let request = bench.request("send", "send 1", THREAD, WORDS);
     let encoded: Encoded = bench.run(&verbs::ENCODE, &request, one("ada-example"), &core).expect("the send answers");
     assert_eq!(encoded, Encoded::Leaving, "a press is no proof: the outcome is the read-back's");
-    assert_eq!((core.presses.borrow().clone(), core.messages.borrow().len()), (vec!["send".to_string()], 2), "one press of the Send control");
+    assert_eq!((core.presses.borrow().clone(), core.messages.borrow().len()), (vec!["send".to_string()], 2), "one press of the Send control, the words typed into the composer and not into the search box above it");
     let journal = bench.journal();
     assert_eq!(journal.len(), 1);
     let row: SendRow = journal[0].1.read_in_form().expect("the journal row reads");

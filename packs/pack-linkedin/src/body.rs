@@ -158,7 +158,9 @@ fn encode(body: &LinkedInBody, cx: &ActContext, view: &dyn View, request: Encode
             }
             let messages = conversation::page_messages(&request.thread, &page.text);
             row.before = proof::ids_before(&messages);
-            let composer = observed.rows.iter().find(|r| r.role == "textbox" && r.press.is_none() && r.secret.is_none());
+            // The message composer by its name: the page has other text boxes (the search at its top), and words
+            // typed there would leave as a search while the press sent what the composer held.
+            let composer = observed.rows.iter().find(|r| r.role == "textbox" && r.press.is_none() && r.secret.is_none() && r.name.to_ascii_lowercase().contains("message"));
             let Some(composer) = composer else { return answer(&Encoded::Failed { reason: "no_composer".into() }, Batch::new()) };
             let typed = ActArgs { seat, act: Act::Type { target: composer.target.clone(), text: request.text.clone(), clear: true } };
             if let Step::Held(held) = step(core, &browser::ACT, &typed, &request)? {
