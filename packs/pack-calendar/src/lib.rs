@@ -157,7 +157,13 @@ pub mod words {
     pub const LOGIN_REFUSED: Name = Name::new("calendar.login_refused");
     /// The connector's answer does not read as the port's form.
     pub const WIRE_UNREADABLE: Name = Name::new("calendar.wire_unreadable");
-    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, NO_AGREEMENT, REVISION_BEHIND, EVENT_CHANGED, LOGIN_REFUSED, WIRE_UNREADABLE];
+    /// Another attached account at this place imports under the system: an account does not take it.
+    pub const SYSTEM_TAKEN: Name = Name::new("calendar.system_taken");
+    /// The account is attached with another configuration: a new configuration is a new account.
+    pub const ACCOUNT_EXISTS: Name = Name::new("calendar.account_exists");
+    /// The connector could not answer now (the service is busy or failing): the pull is asked again later.
+    pub const WIRE_LATER: Name = Name::new("calendar.wire_later");
+    pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, NO_AGREEMENT, REVISION_BEHIND, EVENT_CHANGED, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER];
 }
 
 /// The compiled body a host adds beside [`declaration`].

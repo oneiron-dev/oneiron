@@ -157,3 +157,49 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     let gone = vault.owner_answer(verbs::READ, &pack_calendar::forms::EventRef { event: lunch.event }, home());
     assert_eq!(refused(gone).word, words::NO_SUCH_EVENT);
 }
+
+/// Sentence 4. The review is on (the default), so the Owner settles what each pull brought.
+#[test]
+fn through_a_test_filler_of_calendar_wire_a_pull_lands_an_event_with_its_passport_the_event_absent_from_the_next_whole_view_is_cancelled_with_the_basis_absent_and_not_said_by_the_organiser_seen_again_it_is_live_and_a_refused_login_pauses_the_account_and_cancels_nothing() {
+    use pack_calendar::forms::{StatusBasis, StatusSaid};
+    let (mut vault, account) = opened_with_an_account();
+    let (kept, lost) = ("kept-0001@example.com", "lost-0001@example.com");
+    far_holds(&mut vault, false, &[kept, lost]);
+    let first = pull(&mut vault, account);
+    assert_eq!((first.listed, first.fetched, first.import.landed, first.paused), (2, 2, 2, false), "{first:?}");
+    settle_system(&mut vault, TEAM);
+    let landed = read(&mut vault, event_of(lost));
+    assert_eq!((landed.summary.as_str(), landed.origin, landed.status), ("event lost-0001@example.com", OriginSaid::Imported, StatusSaid::Confirmed));
+    let passport = &landed.passports[0];
+    assert!(landed.passports.len() == 1 && passport.system == TEAM && passport.uid == lost && passport.present && passport.admitted && !passport.outbound, "the event landed with its passport: {landed:?}");
+
+    // The next whole view no longer carries it: ended here on the basis "absent", not as the organiser's cancel.
+    far_holds(&mut vault, false, &[kept]);
+    let second = pull(&mut vault, account);
+    assert_eq!((second.import.cancelled, second.import.unchanged), (1, 1), "{second:?}");
+    settle_system(&mut vault, TEAM);
+    let absent = read(&mut vault, event_of(lost));
+    assert_eq!((absent.status, absent.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedAbsence)));
+    assert!(absent.passports.len() == 1 && !absent.passports[0].present, "its passport says the system no longer carries it: {absent:?}");
+    assert_eq!(read(&mut vault, event_of(kept)).status, StatusSaid::Confirmed);
+
+    // Seen again, it is live.
+    far_holds(&mut vault, false, &[kept, lost]);
+    let third = pull(&mut vault, account);
+    assert_eq!((third.import.updated, third.import.unchanged), (1, 1), "{third:?}");
+    settle_system(&mut vault, TEAM);
+    let live = read(&mut vault, event_of(lost));
+    assert_eq!((live.status, live.status_basis), (StatusSaid::Confirmed, None));
+    assert!(live.passports.len() == 1 && live.passports[0].present);
+
+    // A refused login pauses the account and cancels nothing: it is not read as an empty calendar.
+    far_holds(&mut vault, true, &[]);
+    let refused_login = pull(&mut vault, account);
+    assert!(refused_login.paused && refused_login.import == Default::default(), "{refused_login:?}");
+    assert_eq!(settle_system(&mut vault, TEAM).events, 0, "nothing waits: the refused pull proposed nothing");
+    for uid in [kept, lost] {
+        assert_eq!(read(&mut vault, event_of(uid)).status, StatusSaid::Confirmed, "{uid} is not cancelled");
+    }
+    let rows: Vec<pack_calendar::forms::AccountRow> = stored(&mut vault).into_iter().filter(|(key, _)| key.table == kinds::ACCOUNT).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    assert!(rows.len() == 1 && rows[0].paused && rows[0].paused_by == Some(words::LOGIN_REFUSED), "the account is paused and says why: {rows:?}");
+}

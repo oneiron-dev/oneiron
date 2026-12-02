@@ -80,16 +80,27 @@ pub(crate) fn import(call: &Call, args: ImportArgs) -> Result<Answer, Refusal> {
 
 /// Lands the events of one calendar text under `system`, at the call's place, each held for the review.
 pub(crate) fn import_text(call: &Call, system: &str, text: &[u8], whole_view: bool) -> Result<(ImportOutput, Batch), Refusal> {
-    check_uid(system)?;
     // A text that does not read whole fails whole: a parse failure is never read as events removed.
     let feed = parse_ics_feed(text).map_err(text_unreadable)?;
+    import_events(call, system, &feed.events, whole_view)
+}
+
+/// Reads one calendar text whole, or refuses with the pack's word for a text that does not read.
+pub(crate) fn parsed(text: &[u8]) -> Result<Vec<ParsedVEvent>, Refusal> {
+    parse_ics_feed(text).map(|feed| feed.events).map_err(text_unreadable)
+}
+
+/// Lands parsed events under `system`, at the call's place, each held for the review. `whole_view`: the events
+/// are every event the system holds, so one that is absent is ended on the basis "absent".
+pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], whole_view: bool) -> Result<(ImportOutput, Batch), Refusal> {
+    check_uid(system)?;
     let place = call.cx.place;
     let now = call.now_secs();
     let mut claims = claims_by_subject(call);
     let (mut output, mut batch) = (ImportOutput::default(), Batch::new());
     let mut carried: BTreeSet<EntityId> = BTreeSet::new();
     // A master before its detached occurrences, in the text's order within each.
-    let (masters, detached): (Vec<&ParsedVEvent>, Vec<&ParsedVEvent>) = feed.events.iter().partition(|event| event.properties.recurrence_id_utc.is_none());
+    let (masters, detached): (Vec<&ParsedVEvent>, Vec<&ParsedVEvent>) = events.iter().partition(|event| event.properties.recurrence_id_utc.is_none());
     for parsed in masters.into_iter().chain(detached) {
         // A detached occurrence is an event of its own, keyed by its series and the start it replaces.
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });

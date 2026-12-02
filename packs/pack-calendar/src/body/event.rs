@@ -428,7 +428,12 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
         _ => CalendarTimeKindValue { kind: CalendarTimeKind::Absolute, busy_transparency: CalendarBusyTransparency::Busy },
     };
     // The wall time as it was said; a time said as a UTC instant has none, and is read from the row's span.
-    let span = Some(event.span()).filter(|span| *span != (0, 0));
+    // A revision that waits has not moved the row yet: its span is read from its kept text, for the review.
+    let waiting_span = || {
+        let kept = call.view.scan(&kinds::SOURCE_TEXT, &event.id.0.to_stored()).into_iter().filter(|(_, row)| row.place.is_inside(&call.cx.place));
+        kept.filter_map(|(_, row)| row.read_in_form::<crate::forms::SourceTextRow>().ok()).map(|row| (row.start_utc, row.end_utc)).find(|span| *span != (0, 0))
+    };
+    let span = Some(event.span()).filter(|span| *span != (0, 0)).or_else(|| event.claims.iter().any(|claim| claim.proposed).then(waiting_span).flatten());
     let utc_clock = |at: u64| crate::tz::utc_to_wall(at, "UTC").map(|wall| WallClock { y: wall.y, mo: wall.mo, d: wall.d, h: wall.h, mi: wall.mi, s: wall.s }).map_err(bad_value);
     let (start, end) = match (pick(&|fact| matches!(fact, Fact::WallTime(..))), span) {
         (Some(Fact::WallTime(start, end)), _) => (clock_of(start), end.map(clock_of)),

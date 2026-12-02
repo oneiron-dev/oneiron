@@ -161,3 +161,35 @@ pub fn event_of(uid: &str) -> Id {
 pub fn stored_content(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
     stored(vault).into_iter().filter(|(key, _)| key.table.as_str().starts_with("calendar.") || key.table.as_str().starts_with("memory.")).map(|(key, row)| (key, row.body.clone())).collect()
 }
+
+/// The system the test's account imports under, and its calendar at the service.
+pub const TEAM: &str = "caldav:team-0001";
+
+/// A vault with the pack and the tests' filler of `calendar.wire` installed, and one account attached.
+pub fn opened_with_an_account() -> (Vault, Id) {
+    let (filler_declaration, filler) = crate::wire_filler::filler();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler_declaration.clone(), filler));
+    vault.install(&declaration());
+    vault.install(&filler_declaration);
+    let attached: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &pack_calendar::forms::AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true });
+    (vault, attached.account)
+}
+
+/// One event's calendar text as a CalDAV resource holds it: one VCALENDAR, one UID.
+pub fn resource(uid: &str, summary: &str, start: &str, end: &str) -> Vec<u8> {
+    format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//caldav//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:{start}\r\nDTEND:{end}\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").into_bytes()
+}
+
+/// What the far calendar holds from now on.
+pub fn far_holds(vault: &mut Vault, login_refused: bool, uids: &[&str]) {
+    let resources = uids.iter().map(|uid| (format!("/calendars/team-0001/{uid}.ics"), format!("\"etag-of-{uid}\""), resource(uid, &format!("event {uid}"), "20260312T090000Z", "20260312T100000Z"))).collect();
+    let _: crate::wire_filler::Far = owner(vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused, resources });
+}
+
+pub fn pull(vault: &mut Vault, account: Id) -> pack_calendar::forms::PullOutput {
+    owner(vault, verbs::PULL, &pack_calendar::forms::AccountRef { account })
+}
+
+pub fn settle_system(vault: &mut Vault, system: &str) -> pack_calendar::forms::SettleOutput {
+    owner(vault, verbs::REVIEW_SETTLE, &pack_calendar::forms::SettleArgs { system: system.to_owned(), accept: true })
+}

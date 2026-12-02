@@ -66,3 +66,18 @@ fn an_erase_reaches_everything_with_the_body_switched_off() {
     let rows: Vec<_> = vault.tables_holding(&event.to_stored()).into_iter().filter(|table| table.starts_with("calendar.") || table.starts_with("memory.claim") || table.starts_with("memory.entity") || table.starts_with("memory.lineage")).collect();
     assert!(rows.is_empty(), "no row of the event, no claim about it and no lineage row is left: {rows:?}");
 }
+
+/// The pull armed by the attach fires as the pack's own act, with no step by hand.
+#[test]
+fn the_pull_armed_for_an_attached_account_fires_as_the_packs_own_act_and_lands_what_the_calendar_holds() {
+    let (mut vault, _account) = opened_with_an_account();
+    far_holds(&mut vault, false, &["armed-0001@example.com"]);
+    let report = vault.tick_after(901_000);
+    let own = |receipt: &&core_gate::types::Receipt| receipt.verb == verbs::PULL && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack;
+    let fired: Vec<_> = report.receipts.iter().filter(own).map(|receipt| receipt.end).collect();
+    assert_eq!(fired, vec![core_gate::types::ReceiptEnd::Applied], "the armed pull fired once and was applied: {report:?}");
+    let waiting = read(&mut vault, event_of("armed-0001@example.com"));
+    assert!(waiting.proposed && waiting.passports.len() == 1, "what the pack's own job brought waits for the review: {waiting:?}");
+    assert_eq!(settle_system(&mut vault, TEAM).events, 1);
+    assert_eq!(read(&mut vault, event_of("armed-0001@example.com")).summary, "event armed-0001@example.com");
+}

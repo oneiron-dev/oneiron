@@ -4,6 +4,7 @@
 mod event;
 mod import;
 mod window;
+mod wire;
 
 use crate::calendar_error::CalendarError;
 use crate::declaration::declaration;
@@ -68,7 +69,7 @@ pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Ref
     Ok(Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() })
 }
 
-fn args<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+pub(crate) fn args<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| refuse(words::INPUT_UNREADABLE, "the arguments do not read as the verb's input form"))
 }
 
@@ -91,6 +92,12 @@ impl CompiledBody for CalendarBody {
             import::import(&call, args(&frame.args)?)
         } else if name == &verbs::REVIEW_SETTLE {
             import::settle(&call, args(&frame.args)?)
+        } else if name == &verbs::ACCOUNT_ATTACH {
+            wire::attach(&call, args(&frame.args)?)
+        } else if name == &verbs::ACCOUNT_DETACH {
+            wire::detach(&call, args(&frame.args)?)
+        } else if name == &verbs::PULL {
+            wire::pull(&call, input, &frame.args)
         } else if name == &verbs::OCCURRENCES {
             window::occurrences_in(&call, args(&frame.args)?)
         } else if name == &verbs::BUSY {
