@@ -1,12 +1,16 @@
-# pack-linear: notes of the first build and of its two mend runs
+# pack-linear: notes of the first build and of its three mend runs
 
-- Lines of Rust (tests apart): 2,313 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
-  (`tasks_forms.rs`). Tests: 957 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
+- Lines of Rust (tests apart): 2,443 (`src/` without `tests.rs`), of which 279 are the forms of `tasks` spelled again
+  (`tasks_forms.rs`). Tests: 1,063 lines (`src/tests.rs`, `tests/linear/`). The old code it stands for: 6,803 lines
   (11,919, less 3,456 dropped and 1,660 of tests). The second mend run added 175 lines of code net (the account id,
   the push's input and its comparison, the settlement with unmapped fields, the owed push's work, the released key's
   refusal, the push act's row, the receipt words) and 355 lines of tests (the push through the base host against a stand-in of Linear).
-- `cargo check -p pack-linear` after a one-line edit: 0.29 s on the builders' machine (load 16); the pack's tests
-  0.4 s warm; `tools/test_change.py`: 38 tests, run 0.4 s (load 45).
+  The third added 130 lines of code net (the sent fields' hashes in the push's input and their comparison, the owed
+  mark without an ask for a linked issue, the count of told changes as the work's key, the sweep's checkpoint and
+  the query's `updatedAt` filter, the entry that hears the kinds of `tasks`) and 106 lines of tests; the owed push's
+  entries moved to `src/body/owed.rs` (body.rs 744 lines).
+- `cargo check -p pack-linear` after a one-line edit: 1.9 s on the builders' machine (load 30); the pack's tests
+  3.7 s warm with cargo's own start (load 30); `tools/test_change.py`: 43 tests, run 4.8 s (load 59).
 - One outside crate beside mail's: `chrono` `=0.4.45`, no default feature, `alloc` (the old wire read `updatedAt` with
   `DateTime::parse_from_rfc3339`); it is already in the lock file for mail, so its first build cost nothing here. The
   boundary lint names it as a clock crate (soft): no clock feature is on.
