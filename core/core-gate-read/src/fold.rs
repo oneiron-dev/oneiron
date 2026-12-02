@@ -667,6 +667,7 @@ fn land_proved(f: &mut Folded, at: &Folded, took: &Took, view: &dyn View, cx: &F
             let handed = people_acts::Handed::new(at.rooting(), cx.times.authority);
             core_people::acts::fold_proved_end(&mut f.people, act, &handed, &at.values.ancestry)?;
         }
+        grants_end_with_a_put_out(f, act);
         f.refresh_owners();
         return Ok(());
     }
@@ -987,7 +988,22 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         f.people = before;
         return Err(r);
     }
+    grants_end_with_a_put_out(f, act);
     Ok(())
+}
+
+/// The lead's ruling on a let-back-in, at both landings of a put-out that counted (this fold and a proved end's second
+/// pass): Grant ends every Grant of the person put out or who left, their yeses over others' own data too
+/// (`core_grant::fold::holder_went_out`), so a let-back-in revives none. A give folded later that had not seen the
+/// put-out is ended by Grant's own fold. It reaches no Grant of anyone else.
+fn grants_end_with_a_put_out(f: &mut Folded, act: &SignedAct) {
+    if act.body.kind != people_acts::KIND_PERSON_PUT_OUT {
+        return;
+    }
+    if let Some(out) = act.read::<people_acts::PutOut>() {
+        core_grant::fold::holder_went_out(&mut f.grant, out.person, Some(act.id()));
+        f.refresh_owners();
+    }
 }
 
 /// Card T24: the recovery wait in force for a hold, read from the Setting as it stood AT THE HOLD'S
@@ -1753,6 +1769,21 @@ mod tests {
         let g2 = GrantId::of(&[&give.id().0.to_stored()]);
         acts.extend([admit, give, enrol]);
         Second { m, a, p2, k2, acts, g2 }
+    }
+
+    /// The two HIGH lines of the second reading of c-people-4, at the fold: a Grant the fold met BEFORE a put-out (here
+    /// a put-out with no take-back after it, as one comes from a machine that had not seen the give) is ended by the
+    /// put-out's own fold, and a let-back-in revives none of it.
+    #[test]
+    fn a_grant_the_fold_met_before_a_put_out_is_ended_by_it_and_a_let_back_in_revives_none() {
+        let Second { mut m, mut a, p2, g2, .. } = second();
+        let out = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Remove }));
+        assert_eq!(m.take(&out), FoldOutcome::Counted);
+        assert_eq!(m.folded.grant.grant(&g2).map(|(_, state)| state), Some(core_grant::GrantState::Ended), "the put-out ended her Grant");
+        let back = a.s.next(&m, &a.owner, a.vault, people_acts::KIND_PERSON_LET_BACK_IN, bytes(&people_acts::LetBackIn { person: p2 }));
+        assert_eq!(m.take(&back), FoldOutcome::Counted);
+        assert!(m.folded.people.is_in(&p2), "she is in again");
+        assert!(m.folded.grant.standing_of(&Holder::person(p2)).is_empty(), "no Grant of before stands");
     }
 
     fn assert_same(x: &Folded, y: &Folded) {

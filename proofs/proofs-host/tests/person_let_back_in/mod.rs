@@ -76,3 +76,32 @@ fn the_last_owners_put_out_is_refused_at_the_door_with_the_way_to_delete_the_vau
     assert!(refusal.why.contains(core_people::start::LOCK_OUT_WAY), "{refusal}");
     assert!(roster(&mut vault).contains(&owner), "the Owner stays in");
 }
+
+/// The Grants a person holds that Grant's fold calls Standing, as the Owner reads them through `grant.show`.
+fn standing_grants_of(vault: &mut Vault, person: PersonId) -> Vec<core_grant::Grant> {
+    use core_gate::core_body::part_b::grant as grant_verbs;
+    let shown: grant_verbs::Shown = vault.owner(grant_verbs::SHOW, &(), vault_place());
+    shown.grants.into_iter().filter(|(g, s)| g.holder == Holder::person(person) && *s == core_grant::GrantState::Standing).map(|(g, _)| g).collect()
+}
+
+/// The two HIGH lines of the second reading of c-people-4, through the door: give, put out, let back in; the Grant
+/// given before the put-out stays ended, she holds the role the Owner gives back and nothing of before, after a close
+/// and an open too. (The give the fold meets BEFORE a put-out that names no take-back of it: core-gate-read's fold test
+/// `a_grant_the_fold_met_before_a_put_out_is_ended_by_it_and_a_let_back_in_revives_none`.)
+#[test]
+fn a_grant_given_before_the_put_out_stays_ended_after_the_let_back_in() {
+    use core_pack_api::decls::grant::powers;
+    let mut vault = Vault::open(Build::default());
+    let dana = vault.let_in("Dana", None);
+    vault.give(Holder::person(dana.person), None, &[powers::READ], Reach::Vault);
+    assert_eq!(standing_grants_of(&mut vault, dana.person).len(), 1, "the read stands");
+    let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: dana.person, how: PutOutHow::Remove }, vault_place());
+    vault.done_or_confirmed(put_out, &people_verbs::PUT_OUT);
+    assert!(standing_grants_of(&mut vault, dana.person).is_empty(), "every Grant of hers ended with the put-out");
+    let by_owner = vault.owner_answer(LET_BACK_IN, &LetBackInArgs { person: dana.person, role: roles::MEMBER }, vault_place());
+    vault.done_or_confirmed(by_owner, &LET_BACK_IN);
+    let held = standing_grants_of(&mut vault, dana.person);
+    assert_eq!(held.iter().map(|g| (g.role.clone(), g.powers.len())).collect::<Vec<_>>(), vec![(Some(roles::MEMBER), 0)], "the Member role alone: {held:?}");
+    vault.reopen();
+    assert_eq!(standing_grants_of(&mut vault, dana.person).len(), 1, "after a close and an open too");
+}
