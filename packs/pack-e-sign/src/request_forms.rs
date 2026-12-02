@@ -261,6 +261,17 @@ pub struct EsignDocument {
 /// The evidence of a seal for one item, as the port `esign.seal` reports it (its form is the port's).
 pub type SealProfileEvidence = Vec<u8>;
 
+/// What a review says the signer was shown, as the body checked it against the request before the event was
+/// written: the hash of every frozen item, the ids of this recipient's fields, and the rules whose review text was
+/// shown, by version and by the hash of their bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewEvidence {
+    pub item_sha256: Vec<[u8; 32]>,
+    pub fields: Vec<String>,
+    pub disclosure_version: String,
+    pub disclosure_sha256: [u8; 32],
+}
+
 /// One event of a request. The state is read from the events, in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EsignEvent {
@@ -284,6 +295,9 @@ pub enum EsignEvent {
         items: Vec<EsignItem>,
         values: BTreeMap<String, FieldValue>,
         authentication_method: EsignAuthenticationMethod,
+        /// What was shown; none only in a review no body wrote (the pure ceremony alone).
+        #[serde(default)]
+        shown: Option<ReviewEvidence>,
     },
     Signed {
         recipient: String,

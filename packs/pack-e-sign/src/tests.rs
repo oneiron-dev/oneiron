@@ -217,3 +217,12 @@ fn two_events_that_name_the_same_event_before_them_are_a_fork() {
     rows.push(other);
     assert!(forked(&rows));
 }
+
+/// The version a review names is the version the shipped rules name themselves.
+#[test]
+fn the_disclosure_version_is_the_shipped_rules_own_id_and_version() {
+    let rules: crate::rule_pack::RulePack = serde_json::from_slice(RULES_SEED).expect("the shipped rules read as their form");
+    assert_eq!(rules.pack_version, RULES_SEED_VERSION);
+    assert_eq!(disclosure_version(), format!("{}/{}", rules.pack_id, rules.pack_version));
+    assert_eq!(disclosure_version(), "esign.rules/1");
+}

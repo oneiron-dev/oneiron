@@ -110,9 +110,11 @@ pub struct VoidArgs {
 pub enum SignAction {
     Load,
     SaveField { field: String, value: FieldValue },
-    /// The signer has seen the frozen items and their own values as they stand.
+    /// The signer has seen the frozen items and their own values as they stand: [`SignArgs::shown`] says what was
+    /// shown, and the review is written only when that is what the request holds.
     Review,
-    Complete { stated_yes: bool },
+    /// The stated yes; `next`: the recipient the signer hands the turn to, where the request's order lets them.
+    Complete { stated_yes: bool, next: Option<String> },
     Decline { reason: String },
 }
 
@@ -122,6 +124,18 @@ pub struct SignArgs {
     pub request: Id,
     pub recipient: String,
     pub action: SignAction,
+    /// With `SignAction::Review`: what the signer was shown. Any other action hands none.
+    pub shown: Option<ReviewShown>,
+}
+
+/// What a signer was shown before a review, read back by the signer's own side: the hash of each frozen item's
+/// bytes in the items' order (read with `esign.item.read`), the ids of this recipient's fields in the order of the
+/// ids, and the version of the rules whose review text was shown ([`crate::disclosure_version`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewShown {
+    pub item_sha256: Vec<[u8; 32]>,
+    pub fields: Vec<String>,
+    pub disclosure_version: String,
 }
 
 /// `esign.signature.put`: a signature image (PNG or JPEG) of the recipient the caller acts as.

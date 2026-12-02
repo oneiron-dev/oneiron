@@ -254,6 +254,7 @@ pub fn plan_signing_action(
                 items: next_state.document.items.clone(),
                 values: next_state.recipient_values(recipient),
                 authentication_method: caller.authentication_method(),
+                shown: None,
             };
             write(review, &mut next_state, &mut events, now)?;
             SigningStep::Page
@@ -280,7 +281,8 @@ pub fn plan_signing_action(
             }
             let evidence = EsignSigningEvidence {
                 authentication_method: caller.authentication_method(),
-                disclosure_version: None,
+                // Recorded from the review that stands, never invented: none when that review named no text.
+                disclosure_version: next_state.review_disclosure(recipient),
                 stated_yes: *stated_yes,
                 intent: EsignSigningIntent::Direct,
             };

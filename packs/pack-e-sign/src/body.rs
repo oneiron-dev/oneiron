@@ -38,6 +38,11 @@ fn refusal(word: Name, text: impl Into<String>) -> Refusal {
     Refusal::new(word, text.into())
 }
 
+/// One word and one text for a request that does not stand and for one the caller may not see.
+fn no_such_request() -> Refusal {
+    refusal(words::NO_SUCH_REQUEST, "no request with that id at this place")
+}
+
 fn unreadable(what: &str) -> Refusal {
     refusal(words::UNREADABLE, format!("{what} does not read as its form"))
 }
@@ -176,7 +181,7 @@ impl Loaded {
     /// and so does one whose events this act's view does not give (one rule for every read). Its events are records
     /// of Memory's, found by the rows of the pack's own table that name each event's place in the chain.
     fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Loaded, Refusal> {
-        let gone = || refusal(words::NO_SUCH_REQUEST, "no request with that id at this place");
+        let gone = no_such_request;
         let stored = view.get(&RowKey::by_id(kinds::REQUEST, id)).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
         let row: RequestRow = stored.read_in_form().map_err(|_| unreadable("the request's row"))?;
         let prefix = [id.to_stored().as_slice(), b"/event/"].concat();
@@ -277,13 +282,35 @@ impl Loaded {
         Ok(if !wrote { answer } else if waits { answer.arming(verbs::EXPIRE, key, due) } else { answer.disarming(verbs::EXPIRE, key) })
     }
 
-    /// The caller is the person this recipient names: a person of the vault signs in their own name.
+    /// The caller is the person this recipient names: a person of the vault signs in their own name. Anyone else
+    /// hears the word and the text of a request that does not stand: the sign verbs tell a caller who is no
+    /// recipient nothing of a request.
     fn acts_as(&self, cx: &ActContext, recipient: &str) -> Result<(), Refusal> {
         let named = self.state.document.recipients.iter().find(|known| known.id == recipient).and_then(|known| known.principal_ref.as_deref());
         if named != Some(cx.actor.id.to_hex().as_str()) {
-            return Err(refusal(words::NOT_THIS_RECIPIENT, "the caller is not the person this recipient names"));
+            return Err(no_such_request());
         }
         Ok(())
+    }
+
+    /// What a review says was shown, checked against what the request holds: the hash of every frozen item as
+    /// the send fixed it, this recipient's fields, and the rules' text by its version. The evidence the event
+    /// keeps adds the hash of the rules' bytes. A review that says nothing of it, or says otherwise, is refused.
+    fn review_evidence(&self, recipient: &str, shown: Option<&ReviewShown>) -> Result<ReviewEvidence, Refusal> {
+        let differs = |what: &str| refusal(words::REVIEW_MISMATCH, format!("the review does not name {what} as the request holds it"));
+        let shown = shown.ok_or_else(|| differs("what the signer was shown"))?;
+        if shown.item_sha256 != self.row.frozen {
+            return Err(differs("the hash of every frozen item"));
+        }
+        let mut fields: Vec<&str> = self.state.recipient_fields(recipient).map(|field| field.id.as_str()).collect();
+        fields.sort_unstable();
+        if shown.fields.iter().map(String::as_str).ne(fields) {
+            return Err(differs("this recipient's fields"));
+        }
+        if shown.disclosure_version != crate::disclosure_version() {
+            return Err(differs("the version of the rules' text"));
+        }
+        Ok(ReviewEvidence { item_sha256: shown.item_sha256.clone(), fields: shown.fields.clone(), disclosure_version: shown.disclosure_version.clone(), disclosure_sha256: BlobHash::of(crate::RULES_SEED).0 })
     }
 }
 
@@ -447,6 +474,10 @@ impl EsignBody {
 
     /// `esign.reseal`: a sealed request owes one more seal, from the frozen original; one at a time.
     fn reseal(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
+        // The Owner decided this call: the proved actor is an Owner and no other body made it.
+        if !cx.actor_is_owner(&core.owners()?) || core.called_by_a_body() {
+            return Err(refusal(words::OWNERS_DIRECT_ACT, format!("{} is the Owner's own direct act", verbs::RESEAL)));
+        }
         let mut request = Loaded::read(cx, view, core, args.request)?;
         if request.state.reseal_pending {
             return Err(refusal(words::REQUEST_INVALID, "reseal already pending"));
@@ -474,6 +505,11 @@ impl EsignBody {
 
     /// `esign.sign`: one step of the ceremony by a person of the vault whom the recipient names.
     fn sign(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SignArgs) -> Result<Answer, Refusal> {
+        // A review, a completion and a decline are the signer's own direct acts: a call another body made while it
+        // ran carries the first holder's proof and an input that body chose, and signs in nobody's name.
+        if core.called_by_a_body() && matches!(args.action, SignAction::Review | SignAction::Complete { .. } | SignAction::Decline { .. }) {
+            return Err(refusal(words::NOT_A_DIRECT_ACT, "a review, a completion and a decline are the signer's own call, not another pack's"));
+        }
         let mut request = Loaded::read(cx, view, core, args.request)?;
         request.acts_as(cx, &args.recipient)?;
         // A signature's image is evidence only once it is bound to this recipient of this request.
@@ -492,7 +528,7 @@ impl EsignBody {
             SignAction::Load => SigningAction::Load,
             SignAction::SaveField { field, value } => SigningAction::SaveField { field, value },
             SignAction::Review => SigningAction::Review,
-            SignAction::Complete { stated_yes } => SigningAction::Complete { stated_yes, next: None },
+            SignAction::Complete { stated_yes, next } => SigningAction::Complete { stated_yes, next },
             SignAction::Decline { reason } => SigningAction::Reject { reason },
         };
         let now = seconds(cx);
@@ -501,7 +537,7 @@ impl EsignBody {
         let moment = SigningMoment { now, today: &today, agent_may_sign };
         // A person of the vault brings no link: nothing is revoked, and the recipient's window alone ends the turn.
         let link = LinkStanding { revoked: false, hard_expires_at: u64::MAX };
-        let plan = plan_signing_action(&request.state, &args.recipient, link, &action, caller, moment).map_err(|refused| match refused.0 {
+        let mut plan = plan_signing_action(&request.state, &args.recipient, link, &action, caller, moment).map_err(|refused| match refused.0 {
             "invalid capability" => refusal(words::WINDOW_ENDED, format!("the recipient's window ended: {} opens it again", verbs::EXTEND)),
             _ => invalid(refused),
         })?;
@@ -517,7 +553,12 @@ impl EsignBody {
             SigningStep::NeedsAHuman { .. } => return Err(refusal(words::NEEDS_A_HUMAN, format!("an automated sign act: the Setting {} is closed", keys::AGENT_MAY_SIGN))),
         };
         let mut batch = Batch::new();
-        for event in plan.events {
+        for mut event in std::mem::take(&mut plan.events) {
+            // A review is written as evidence of what was shown, after the ceremony's own gates (the turn, the
+            // window, an ended request) and only when that is what the request holds.
+            if let EsignEvent::Reviewed { shown, .. } = &mut event {
+                *shown = Some(request.review_evidence(&args.recipient, args.shown.as_ref())?);
+            }
             batch = request.append(cx, view, core, self.event_kind(), event, batch)?;
         }
         let (id, shown, owed) = (request.id, request.shown(), plan.seal_owed);
@@ -680,21 +721,22 @@ impl EsignBody {
         Ok(Answer { output: encode(&Listed { requests: requests.collect() }), ..Answer::default() })
     }
 
-    /// The sealed copy of one item of a request the caller reaches: its row and its key.
-    fn sealed_row(&self, cx: &ActContext, view: &dyn View, request: Id, item: u32, event: Option<u64>) -> Result<(RowKey, SealedRow), Refusal> {
-        let gone = || refusal(words::NO_SUCH_REQUEST, "no sealed copy of that item at this place");
+    /// The sealed copy of one item of a request: its row and its key. ONE rule for every read: the request is
+    /// loaded first, as its own read loads it, so a caller who may not read the request hears of no copy of it.
+    fn sealed_row(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, request: Id, item: u32, event: Option<u64>) -> Result<(RowKey, SealedRow), Refusal> {
+        let request = Loaded::read(cx, view, core, request)?.id;
         let found = match event {
             Some(event) => view.get(&sealed_key(request, item, event)).map(|row| (sealed_key(request, item, event), row)),
             None => view.scan(&kinds::SEALED, &sealed_prefix(request, item)).pop().map(|(key, row)| (RowKey::new(kinds::SEALED, key), row)),
         };
-        let (key, row) = found.filter(|(_, row)| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+        let (key, row) = found.ok_or_else(|| refusal(words::NO_SUCH_REQUEST, "the request holds no such sealed copy of that item"))?;
         Ok((key, row.read_in_form().map_err(|_| unreadable("a sealed copy's row"))?))
     }
 
     /// `esign.verify`: the report of the pack that fills the port, on the sealed copy as it is stored.
     fn verify(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRef) -> Result<Answer, Refusal> {
         let filler = self.sealer(cx).ok_or_else(|| refusal(words::NO_SEALER_HERE, format!("no pack fills the port here: the Setting {} names none", keys::SEALER)))?;
-        let (key, row) = self.sealed_row(cx, view, args.request, args.item, args.event)?;
+        let (key, row) = self.sealed_row(cx, view, core, args.request, args.item, args.event)?;
         let pdf = core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: 0, len: row.len })?;
         let to = PortCall::new(port::SEAL, port::VERIFY).filled_by(filler);
         let answer = core.call_port(&to, &encode(&VerifyRequest { pdf }), None).answered().map_err(no_sealer)?;
@@ -702,17 +744,16 @@ impl EsignBody {
         Ok(Answer { output: answer, ..Answer::default() })
     }
 
-    /// `esign.item.read`: a stretch of a frozen item of a request the caller reaches.
+    /// `esign.item.read`: a stretch of a frozen item of a request, by the rule of the request's own read.
     fn read_item(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ItemRange) -> Result<Answer, Refusal> {
-        let gone = || refusal(words::NO_SUCH_REQUEST, "no such item of a request at this place");
-        let key = item_key(args.request, args.item);
-        let row = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(gone)?;
+        let key = item_key(Loaded::read(cx, view, core, args.request)?.id, args.item);
+        let row = view.get(&key).ok_or_else(|| refusal(words::NO_SUCH_REQUEST, "the request holds no such item"))?;
         let kept: ItemRow = row.read_in_form().map_err(|_| unreadable("an item's row"))?;
         Ok(Answer { output: core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
     }
 
     fn read_sealed(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: SealedRange) -> Result<Answer, Refusal> {
-        let (key, row) = self.sealed_row(cx, view, args.request, args.item, args.event)?;
+        let (key, row) = self.sealed_row(cx, view, core, args.request, args.item, args.event)?;
         Ok(Answer { output: core.read_blob(view, &key, &BlobHash(row.hash), ByteRange { from: args.from, len: args.len })?, ..Answer::default() })
     }
 }

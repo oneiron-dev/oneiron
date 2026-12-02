@@ -13,6 +13,8 @@ pub struct EsignReview {
     pub items: Vec<EsignItem>,
     pub values: BTreeMap<String, FieldValue>,
     pub authentication_method: EsignAuthenticationMethod,
+    /// The version of the rules whose review text the signer was shown; none when the review named none.
+    pub disclosure_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +130,11 @@ impl EsignState {
                 && (completer == EsignAuthenticationMethod::Agent
                     || review.authentication_method != EsignAuthenticationMethod::Agent)
         })
+    }
+
+    /// The version of the text the recipient's standing review says was shown: what a signature's evidence records.
+    pub fn review_disclosure(&self, recipient: &str) -> Option<String> {
+        self.reviews.get(recipient).and_then(|review| review.disclosure_version.clone())
     }
 
     /// One target at the first overdue recipient who still acts; an outcome already waiting for its seal wins.
@@ -385,6 +392,7 @@ impl EsignState {
                 items,
                 values,
                 authentication_method,
+                shown,
             } => {
                 self.require_verified_turn(recipient, now, "access authentication required")?;
                 if *items != self.document.items || *values != self.recipient_values(recipient) {
@@ -396,6 +404,7 @@ impl EsignState {
                     items: items.clone(),
                     values: values.clone(),
                     authentication_method: *authentication_method,
+                    disclosure_version: shown.as_ref().map(|shown| shown.disclosure_version.clone()),
                 };
                 self.reviews.insert(recipient.clone(), review);
             }

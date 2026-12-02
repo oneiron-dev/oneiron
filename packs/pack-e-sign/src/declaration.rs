@@ -14,6 +14,14 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The rules that come with the pack (version 1): shipped by hash, bytes unchanged. Its rows quote laws.
 pub const RULES_SEED: &[u8] = include_bytes!("../rules_seed_v1.json");
+/// The version the shipped rules name themselves (`pack_version` of the file; a test holds the two together).
+pub const RULES_SEED_VERSION: u32 = 1;
+
+/// The version of the text a signer is shown before a review: the shipped rules, by their id and version. A
+/// review names it, and the event keeps it with the hash of the rules' bytes.
+pub fn disclosure_version() -> String {
+    format!("{}/{RULES_SEED_VERSION}", crate::rule_pack::RULE_PACK_ID)
+}
 
 /// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -71,15 +79,18 @@ fn declared_kinds() -> Vec<KindDecl> {
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
+    let under_read = |verb: VerbDecl| VerbDecl { power: verbs::READ, ..verb };
     let fx = [EFFECT_ROWS];
     let write = |name, input, output, undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
     let core_only = |name, input| VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(name, input, form::REQUEST_STATE, classes::STANDING_GRANT_WORK, Undo::Unstated, &fx) };
     vec![
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::LISTED),
         VerbDecl::read(verbs::READ, form::REQUEST_REF, form::REQUEST_SHOWN),
-        VerbDecl::read(verbs::VERIFY, form::ITEM_REF, port::FORM_VERIFY_ANSWER).calling(port::SEAL, port::VERIFY),
-        VerbDecl::read(verbs::ITEM_READ, form::ITEM_RANGE, form::BYTES),
-        VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES),
+        // ONE rule for every read of a request: its bytes and its report are under the power of its read. A caller
+        // who may not read the request reads no item, no sealed copy and no report of it.
+        under_read(VerbDecl::read(verbs::VERIFY, form::ITEM_REF, port::FORM_VERIFY_ANSWER).calling(port::SEAL, port::VERIFY)),
+        under_read(VerbDecl::read(verbs::ITEM_READ, form::ITEM_RANGE, form::BYTES)),
+        under_read(VerbDecl::read(verbs::SEALED_READ, form::SEALED_RANGE, form::BYTES)),
         // A draft's fields are laid on pages the port's filler read: this pack decodes no PDF.
         write(verbs::DRAFT, form::DRAFT_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
         write(verbs::FIELDS_PLACE, form::FIELDS_ARGS, form::REQUEST_STATE, Undo::ByVerb { verb: verbs::DRAFT_DISCARD }).calling(port::SEAL, port::INSPECT),
@@ -122,6 +133,6 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member reads, drafts and signs in their own name; `esign.send`, `esign.void` and `esign.extend` are given by name.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::READ, verbs::VERIFY, verbs::ITEM_READ, verbs::SEALED_READ];
+    let reads = [verbs::LIST, verbs::READ];
     vec![RolePreset { role: roles::MEMBER, powers: reads.into_iter().chain([verbs::DRAFT, verbs::FIELDS_PLACE, verbs::RECIPIENTS_SET, verbs::DRAFT_DISCARD, verbs::SIGN, verbs::SIGNATURE_PUT]).collect() }]
 }

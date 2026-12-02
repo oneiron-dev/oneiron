@@ -294,6 +294,7 @@ fn a_saved_field_voids_the_review_and_a_person_completes_only_on_a_persons_revie
         items: state.document.items.clone(),
         values: state.recipient_values(&id(1)),
         authentication_method: method,
+        shown: None,
     };
     let (by_agent, by_bearer) = (
         review(EsignAuthenticationMethod::Agent),
@@ -312,6 +313,7 @@ fn a_saved_field_voids_the_review_and_a_person_completes_only_on_a_persons_revie
         items: state.document.items.clone(),
         values: BTreeMap::new(),
         authentication_method: EsignAuthenticationMethod::Bearer,
+        shown: None,
     };
     assert!(state.apply(&stale, 15).is_err());
 }

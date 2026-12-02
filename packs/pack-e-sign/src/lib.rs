@@ -24,7 +24,7 @@ pub mod signing_ceremony;
 mod tests;
 
 pub use body::{EVENT_FIELD, EsignBody, coherent, day_text, event_hash};
-pub use declaration::{RULES_SEED, VERSION, declaration};
+pub use declaration::{RULES_SEED, RULES_SEED_VERSION, VERSION, declaration, disclosure_version};
 
 use core_pack_api::base::register::Name;
 
@@ -86,9 +86,9 @@ pub mod verbs {
     pub const LIST: Name = Name::new("esign.list");
     pub const READ: Name = Name::new("esign.read");
     pub const VERIFY: Name = Name::new("esign.verify");
-    /// A stretch of a frozen item's bytes, as the signers see it.
+    /// A stretch of a frozen item's bytes, as the signers see it. Under the power `esign.read`.
     pub const ITEM_READ: Name = Name::new("esign.item.read");
-    /// A stretch of a sealed copy's bytes.
+    /// A stretch of a sealed copy's bytes. Under the power `esign.read`.
     pub const SEALED_READ: Name = Name::new("esign.sealed.read");
     pub const DRAFT: Name = Name::new("esign.draft");
     pub const FIELDS_PLACE: Name = Name::new("esign.fields.place");
@@ -191,8 +191,14 @@ pub mod words {
     pub const VERSION_CHANGED: Name = Name::new("esign.version_changed");
     /// An automated sign act while the Setting `esign.agent_may_sign` is closed.
     pub const NEEDS_A_HUMAN: Name = Name::new("esign.needs_a_human");
-    /// The caller is not the person this recipient names.
-    pub const NOT_THIS_RECIPIENT: Name = Name::new("esign.not_this_recipient");
+    /// A review, a completion or a decline came from another body's call: a signer's act is the signer's own
+    /// direct call, and no pack signs in a person's name.
+    pub const NOT_A_DIRECT_ACT: Name = Name::new("esign.not_a_direct_act");
+    /// What a review says was shown (the items' hashes, the recipient's fields, the rules' version) is not what
+    /// the request holds, or the review says nothing of it.
+    pub const REVIEW_MISMATCH: Name = Name::new("esign.review_mismatch");
+    /// The verb is the Owner's own direct act: a Grant that names it gives it to nobody else.
+    pub const OWNERS_DIRECT_ACT: Name = Name::new("esign.owners_direct_act");
     /// The sealer could not seal now; the seal work is tried again.
     pub const SEAL_NOT_MADE: Name = Name::new("esign.seal_not_made");
     /// A ceiling in code on a count or a size the caller chose; the text says which.
@@ -201,7 +207,7 @@ pub mod words {
     /// are kept; the request takes no signature, starts no seal and is not read until the fork is settled.
     pub const CHAIN_FORKED: Name = Name::new("esign.chain_forked");
 
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_REQUEST, REQUEST_INVALID, NOT_YOUR_TURN, WINDOW_ENDED, REQUEST_ENDED, NO_SEALER_HERE, VERSION_CHANGED, NEEDS_A_HUMAN, NOT_THIS_RECIPIENT, SEAL_NOT_MADE, CEILING, CHAIN_FORKED];
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_REQUEST, REQUEST_INVALID, NOT_YOUR_TURN, WINDOW_ENDED, REQUEST_ENDED, NO_SEALER_HERE, VERSION_CHANGED, NEEDS_A_HUMAN, NOT_A_DIRECT_ACT, REVIEW_MISMATCH, OWNERS_DIRECT_ACT, SEAL_NOT_MADE, CEILING, CHAIN_FORKED];
 }
 
 /// The compiled body a host adds beside [`declaration`].
