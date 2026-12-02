@@ -11,7 +11,7 @@
 use super::reads::per_mille;
 use crate::call_labels::{CallLabelMap, LabelKind};
 use crate::declared_people::{ServedTurn, bind_people, person_is_evidenced};
-use crate::forms::{ByteSpan, Candidate, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject};
+use crate::forms::{ByteSpan, Candidate, Cited, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject};
 use crate::model_forms::{Bind, CallAnswered, CallAsked, Finish, Message, Part, Role};
 use crate::quote_binding::QuoteBinding;
 use crate::reply_wire::{CandidateSubject, Evidence, ReplyFinish, check_extraction_reply, decode_ref, prospective_queries, resolve_subject};
@@ -90,30 +90,47 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let (mut candidates, mut left) = (Vec::new(), Vec::new());
     let leave = |why| LeftOut { source: source.clone(), why };
     for item in &reply.candidates {
-        let name = match resolve_subject(item, &labels, &people) {
-            Ok(CandidateSubject::Declared(person)) if person_is_evidenced(person, &served, &roles) => person.name.clone(),
+        let person = match resolve_subject(item, &labels, &people) {
+            Ok(CandidateSubject::Declared(person)) if person_is_evidenced(person, &served, &roles) => person,
             _ => {
                 left.push(leave(LeftOutWhy::NoSubject));
                 continue;
             }
         };
         // Every citation must bind: one that names no source the call showed, or a quote not found exactly once in
-        // its source, leaves the candidate out (old `quote_binding.rs` 74 to 94 and 121 to 126). The first binds the
-        // candidate's quote.
+        // its source, leaves the candidate out (old `quote_binding.rs` 74 to 94 and 121 to 126). EVERY one is
+        // carried with its row's version, and so is every row that witnesses the person (old
+        // `extraction_step/reply.rs` 391 to 416 and 431); all lie at one place, else the candidate is left out.
         let refs = item.get("evidence_refs").and_then(|refs| refs.as_array()).cloned().unwrap_or_default();
         let bound: Vec<Result<Evidence<RowKey>, QuoteBinding>> = refs.iter().map(|r| decode_ref(r, &labels, &shown).map_or(Err(QuoteBinding::QuoteNotFound), |b| b.evidence)).collect();
         if let Some(fault) = bound.iter().find_map(|b| b.as_ref().err()) {
             left.push(leave(if *fault == QuoteBinding::QuoteAmbiguous { LeftOutWhy::QuoteTwice } else { LeftOutWhy::QuoteNotFound }));
             continue;
         }
-        let Some(Ok(Evidence::Range { source: text_row, start, end, whitespace_folded: folded })) = bound.into_iter().next() else {
-            left.push(leave(LeftOutWhy::QuoteNotFound));
-            continue;
-        };
-        let Some(piece) = texts.iter().find(|t| t.text_row == text_row) else {
+        let piece = |key: &RowKey| texts.iter().find(|t| &t.text_row == key);
+        let cited: Option<Vec<(&TextSeen, Cited)>> = bound
+            .into_iter()
+            .map(|b| match b {
+                Ok(Evidence::Range { source, start, end, whitespace_folded }) => {
+                    let p = piece(&source)?;
+                    Some((p, Cited { text: SourceAt { key: source, version: p.version }, quote: ByteSpan { start: start as u32, end: end as u32 }, whitespace_folded }))
+                }
+                _ => None,
+            })
+            .collect();
+        let witnesses: Option<Vec<&TextSeen>> = person.sources.iter().map(piece).collect();
+        let (Some(cited), Some(witnesses)) = (cited, witnesses) else {
             left.push(leave(LeftOutWhy::Unplaced));
             continue;
         };
+        let Some((first, quoted)) = cited.first().cloned() else {
+            left.push(leave(LeftOutWhy::QuoteNotFound));
+            continue;
+        };
+        if cited.iter().map(|(p, _)| p).chain(witnesses.iter()).any(|p| p.place != first.place) {
+            left.push(leave(LeftOutWhy::MixedPlaces));
+            continue;
+        }
         // A predicate is a string that is not empty, and a value is there: else the candidate is left out, said.
         let predicate = item.get("predicate").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty());
         let value = match item.get("value") {
@@ -127,19 +144,21 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
         };
         candidates.push(Candidate {
             source: source.clone(),
-            place: piece.place,
-            text_row,
-            passage: ByteSpan { start: 0, end: piece.text.len() as u32 },
-            quote: ByteSpan { start: start as u32, end: end as u32 },
-            whitespace_folded: folded,
-            subject: Subject::Named { kind: "person".into(), name },
+            place: first.place,
+            text_row: first.text_row.clone(),
+            passage: ByteSpan { start: 0, end: first.text.len() as u32 },
+            quote: quoted.quote,
+            whitespace_folded: quoted.whitespace_folded,
+            subject: Subject::Named { kind: "person".into(), name: person.name.clone() },
             predicate: predicate.to_string(),
             value,
             confidence: per_mille(item.get("confidence").and_then(|c| c.as_f64()).unwrap_or(0.0) as f32),
-            speaker: piece.speaker,
-            imported: piece.speaker == Speaker::Counterparty,
+            speaker: first.speaker,
+            imported: first.speaker == Speaker::Counterparty,
             made_from: MadeFrom::Model,
             hints: prospective_queries(item).unwrap_or_default(),
+            evidence: cited.into_iter().map(|(_, c)| c).collect(),
+            witnesses: witnesses.into_iter().map(|w| SourceAt { key: w.text_row.clone(), version: w.version }).collect(),
         });
     }
     Reading::Read(candidates, left)

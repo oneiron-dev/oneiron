@@ -6,7 +6,7 @@
 
 use super::model_reading::{Reading, read_by_model};
 use super::{ExtractBody, done};
-use crate::forms::{ByteSpan, Candidate, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
+use crate::forms::{ByteSpan, Candidate, Cited, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
 use crate::quote_binding::{QuoteBinding, bind_quote};
 use super::reads::per_mille;
 use crate::resolve_forms::{Binding, Link, LinkState, ReadArgs as ResolveArgs, ReadOutput as ResolveOutput};
@@ -190,6 +190,8 @@ fn map_tags(source: &SourceAt, texts: &[TextSeen], tags: &ReadOutput, links: &[L
                 imported: text.speaker == Speaker::Counterparty,
                 made_from: MadeFrom::SavedTags,
                 hints: Vec::new(),
+                evidence: vec![Cited { text: SourceAt { key: text.text_row.clone(), version: text.version }, quote: span, whitespace_folded: folded }],
+                witnesses: vec![SourceAt { key: text.text_row.clone(), version: text.version }],
             });
         }
     }

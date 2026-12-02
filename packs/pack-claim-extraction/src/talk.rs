@@ -28,6 +28,8 @@ pub struct TextSeen {
     pub place: Place,
     /// The highest sensitivity level of the row read and of its text row (a turn's and its message's).
     pub level: u8,
+    /// The text row's version as read.
+    pub version: Id,
     pub speaker: Speaker,
     pub text: String,
 }
@@ -83,7 +85,7 @@ fn note_speaker(row: &Row, body: &RecordBody) -> Speaker {
 pub fn texts_of(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, row: &Row, proved: Option<Writer>) -> Result<Vec<TextSeen>, NoText> {
     if row.kind == theirs::NOTES_NOTE {
         let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
-        return Ok(vec![TextSeen { text_row: key.clone(), place: row.place, level: body.level, speaker: note_speaker(row, &body), text: body.text }]);
+        return Ok(vec![TextSeen { text_row: key.clone(), place: row.place, level: body.level, version: row.version(), speaker: note_speaker(row, &body), text: body.text }]);
     }
     if row.kind != theirs::TALK_TURN {
         return Err(NoText::NotRead);
@@ -108,7 +110,7 @@ pub fn texts_of(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, row: &R
             let speaker = proved_speaker(body.fields.get("side"), &message, proved);
             let level = body.level.max(message.read::<EntityBody>()?.level);
             let text = memory.read_document(view, EntityId(Id::from_stored(&key.key)?))?;
-            (!text.is_empty()).then_some(TextSeen { text_row: key, place: message.place, level, speaker, text })
+            (!text.is_empty()).then_some(TextSeen { text_row: key, place: message.place, level, version: message.version(), speaker, text })
         })
         .collect())
 }

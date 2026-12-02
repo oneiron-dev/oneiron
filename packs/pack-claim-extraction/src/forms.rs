@@ -106,6 +106,20 @@ pub struct Candidate {
     pub made_from: MadeFrom,
     /// Questions a claim of it would answer (CHOICE[EXTR-1]: carried, not stored).
     pub hints: Vec<String>,
+    /// EVERY quote the candidate cites, each in its text row at the version read (the first is `text_row` and
+    /// `quote`): settlement checks each against the live row before it mints. All share the candidate's `place`.
+    pub evidence: Vec<Cited>,
+    /// Every row that witnesses the subject the candidate names (a declared person's sources; for saved tags the
+    /// head mention's message), at the version read, at the same place.
+    pub witnesses: Vec<SourceAt>,
+}
+
+/// One quote a candidate cites: its text row at the version read, and the quote's bytes in that row's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cited {
+    pub text: SourceAt,
+    pub quote: ByteSpan,
+    pub whitespace_folded: bool,
 }
 
 /// Why a source asked gave no candidate.
@@ -148,6 +162,8 @@ pub enum LeftOutWhy {
     /// The candidate names no predicate (or an empty one) or no value: a model's reply, or a relation map that maps
     /// a label to an empty predicate.
     Unstated,
+    /// Its quotes and the rows that witness its subject do not all lie at one place (added at the end).
+    MixedPlaces,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
