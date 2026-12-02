@@ -4,6 +4,7 @@ use crate::forms::names as form;
 use crate::{PACK, keys, leaned, tokens, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
@@ -44,11 +45,15 @@ pub fn declaration() -> Declaration {
             powers: [verbs::LIST, verbs::RAISE, verbs::TRY_FAULTS, verbs::CAMPAIGN, verbs::KEEP_COUNTEREXAMPLE].into_iter().collect(),
         }],
     };
-    // The Grant it asks for itself: its entry's own power and the verbs its bodies call. The brief's
+    // The Grant it asks for itself: its entry's own power, the verbs its bodies call, and the core's read power:
+    // a nested call is judged under every holder on the way, and without the read power this pack's view does not
+    // give the repository's row, so the queue refuses both its reads `queue.no_such_row` (merge-queue's names,
+    // section 2, `queue.contract.output`), inside the queue's own scheduled check and inside a caller's act; and
+    // `code.pointer.read`, which `queue.status` calls under every holder to read green. The brief's
     // `buildcache.lookup` and `buildcache.store` are asked when a verb calls them (the verdict file of a run off the
     // merge path is a `buildcache.result`; no read of it is built yet).
     d.grant_asked = GrantAsked {
-        powers: [verbs::STATEMENT_LIST, leaned::TASKS_CREATE, leaned::CODE_CHANGE_OPEN, leaned::QUEUE_ENTER, leaned::QUEUE_STATUS, leaned::QUEUE_CONTRACT_OUTPUT].into_iter().collect(),
+        powers: [verbs::STATEMENT_LIST, leaned::TASKS_CREATE, leaned::CODE_CHANGE_OPEN, leaned::QUEUE_ENTER, leaned::QUEUE_STATUS, leaned::QUEUE_CONTRACT_OUTPUT, leaned::CODE_POINTER_READ, READ].into_iter().collect(),
     };
     let mut files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     files.extend(SKILLS.iter().map(|(path, bytes)| FileDecl::of(path, bytes)));

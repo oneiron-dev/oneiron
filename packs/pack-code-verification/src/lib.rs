@@ -22,7 +22,7 @@ pub mod verdict;
 #[cfg(test)]
 mod tests;
 
-pub use body::VerificationBody;
+pub use body::{ContractOutputArgs, VerificationBody};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -142,6 +142,9 @@ pub mod leaned {
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
     // NAMES[code-history]: not published yet; the brief's section 2.
     pub const CODE_CHANGE_OPEN: Name = Name::new("code.change.open");
+    /// The read of a repository's pointer, as `merge-queue` calls it (its names, section 0, point 4): `queue.status`
+    /// reads green through it under every holder on the way, so the pack's Grant asks it, or green reads `None`.
+    pub const CODE_POINTER_READ: Name = Name::new("code.pointer.read");
 }
 
 /// The compiled body a host adds beside [`declaration`].

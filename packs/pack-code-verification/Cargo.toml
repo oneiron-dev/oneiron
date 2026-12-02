@@ -29,3 +29,7 @@ proptest = { workspace = true }
 # The landed pack whose verb the three task verbs call: the tests write a task through it and compare the forms
 # spelled in `src/forms.rs` with its own, byte for byte.
 pack-tasks = { path = "../pack-tasks" }
+# The landed queue: the tests install this pack as a filler of its port `queue.check`, name it in the queue's fast
+# list, enter a change through `queue.enter` and let the queue's own step ask the entry; the forms spelled in
+# `src/forms.rs` are compared with its own, byte for byte.
+pack-merge-queue = { path = "../pack-merge-queue" }
