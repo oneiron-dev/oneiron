@@ -208,7 +208,10 @@ pub mod words {
     /// The value of a Setting that is a count does not fit one (`queue.review.critics`, `queue.review.votes`): the
     /// step is refused and names the key.
     pub const SETTING_OUT_OF_RANGE: Name = Name::new("queue.setting_out_of_range");
-    pub const ERRORS: &[Name] = &[NOT_READY, CHECK_COULD_NOT_RUN, RED, INPUT_UNREADABLE, NO_SUCH_ROW, NO_SUCH_ENTRY, WIDTH_OVER_CEILING, TRY_NOT_HELD, HOLD_NAMES_NO_END, SETTING_OUT_OF_RANGE];
+    /// `queue.recheck` of a check that a move of a pointer was judged on, while that move waits for its work or
+    /// for a person: the check is asked again after the move ended.
+    pub const MOVE_WAITS: Name = Name::new("queue.move_waits");
+    pub const ERRORS: &[Name] = &[NOT_READY, CHECK_COULD_NOT_RUN, RED, INPUT_UNREADABLE, NO_SUCH_ROW, NO_SUCH_ENTRY, WIDTH_OVER_CEILING, TRY_NOT_HELD, HOLD_NAMES_NO_END, SETTING_OUT_OF_RANGE, MOVE_WAITS];
 }
 
 /// The compiled body a host adds beside [`declaration`].

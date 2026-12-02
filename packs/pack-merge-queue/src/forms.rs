@@ -452,6 +452,12 @@ pub struct BatchRow {
     /// form of fields in order: the field is always written, and a stored row from before it reads the default.)
     #[serde(default)]
     pub owes: Owes,
+    /// THE INTENT of a guarded move the queue's own work asked for and that has not ended: the commit the pointer
+    /// moves to. Written with the enqueue of that move's work and cleared by the try that ends it (done or
+    /// refused). It is no ask and no outcome: while it stands, `queue.recheck` takes away nothing the move was
+    /// judged on. (Always written, like `owes`: the row is part of the form `queue.status` answers.)
+    #[serde(default)]
+    pub moving: Option<Id>,
 }
 
 /// What a batch owes, written with its staging and read from there by every later step: the repository's fast

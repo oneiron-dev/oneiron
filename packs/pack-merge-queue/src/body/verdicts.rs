@@ -4,7 +4,7 @@ use super::rows::{contract_output_key, repository_row, verdict_key};
 use super::{Act, done, read, step};
 use crate::check_inputs::{self, CheckEnvironment, CheckInputs};
 use crate::declaration::{NETWORK_NONE, PEER_CHECKS_PROJECT};
-use crate::forms::{BatchState, CheckOutcome, CheckPhase, ContractOutputArgs, ContractOutputRow, Fence, NamedOutput, RecheckArgs, Rechecked, RecordArgs, Recorded, ReuseArgs, Reused, VerdictRow};
+use crate::forms::{BatchRow, BatchState, CheckOutcome, CheckPhase, ContractOutputArgs, ContractOutputRow, Fence, NamedOutput, RecheckArgs, Rechecked, RecordArgs, Recorded, ReuseArgs, Reused, VerdictRow};
 use crate::{keys, kinds, purposes, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -208,13 +208,22 @@ pub fn recheck(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     act.repository_here(a.repository)?;
     let key = verdict_key(a.repository, a.verdict);
     let row: VerdictRow = act.row(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no such verdict here"))?;
-    let owed = act.batches(a.repository).iter().any(|batch| match batch.state {
+    let batches = act.batches(a.repository);
+    let owes = |batch: &BatchRow| match batch.state {
         BatchState::Staged | BatchState::Ready => row.phase == CheckPhase::Fast && batch.paths.iter().any(|path| path.tree == row.tree),
         BatchState::Landed => row.phase == CheckPhase::Slow && batch.landed == Some(row.tree),
         _ => false,
-    });
-    if row.ran_by_try.is_some() || !owed {
+    };
+    if row.ran_by_try.is_some() || !batches.iter().any(owes) {
         return Err(Refusal::new(words::NOT_READY, "no batch that is still to land or to turn green owes this check: it would not be asked again"));
+    }
+    // FAIL CLOSED: a move of a pointer that was judged on this check was asked for and has not ended (it waits for
+    // its work's try, or for a person). The pack cannot end its own held act, and a yes would land the move on
+    // evidence taken away meanwhile: the recheck is refused until the move ended. A roll-back that waits was
+    // judged on a failed slow check of the landed suffix: no slow verdict is taken away under it.
+    let rolling_back = batches.iter().any(|batch| batch.moving == Some(batch.base));
+    if batches.iter().any(|batch| batch.moving.is_some() && owes(batch)) || (rolling_back && row.phase == CheckPhase::Slow) {
+        return Err(Refusal::new(words::MOVE_WAITS, "a move of a pointer that was judged on this check waits for its work or for a person: the check is asked again after that move ended"));
     }
     let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
     let batch = act.put_verdict(&VerdictRow { stands: false, ..row })?.expect(key, expected);

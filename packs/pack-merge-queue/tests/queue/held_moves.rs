@@ -5,15 +5,15 @@
 
 use crate::check_filler::{self, Checker, MARK_SLOW_RED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_MOVES, PointerRow, commit_id};
-use crate::{base, change, id, owner, pointer, repository, status};
+use crate::{base, change, id, owner, owner_answer, pointer, repository, status};
 use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, mode_row_id};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs, ModeChange};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
-use pack_merge_queue::forms::{BatchState, Moved, ProposalState};
+use pack_merge_queue::forms::{BatchState, Moved, ProposalState, RecheckArgs, Rechecked};
 use pack_merge_queue::{body, declaration, keys, verbs};
-use proofs_host::{Build, Vault, done};
+use proofs_host::{Build, Vault, done, refused};
 
 /// A vault with the fast check `checker` (and the slow one when `slow`), in which a pointer's move always asks.
 fn vault_that_asks_for_a_pointers_move(slow: bool) -> (Vault, Id) {
@@ -163,4 +163,27 @@ fn a_held_roll_back_of_the_head_goes_back_to_green_on_the_owners_yes_and_on_his_
         }
         assert_eq!((vault.open_asks().len(), pointer(&mut vault, repository, "green").moves), (0, 1), "nothing is asked a second time, and green never moved");
     }
+}
+
+/// A move that waits for a person does not land on evidence that was taken away meanwhile: while the head's move
+/// is held, `queue.recheck` of the check it was judged on is refused with the word that says so, and the verdict
+/// stands. After the move ended (the Owner's yes) a recheck of the slow phase's turn is the usual one again.
+#[test]
+fn while_a_move_of_the_head_waits_for_a_person_queue_recheck_of_its_check_is_refused_with_queue_move_waits_and_the_verdict_stands() {
+    let (mut vault, repository) = vault_that_asks_for_a_pointers_move(false);
+    enter(&mut vault, repository, "change one");
+    to_the_next_move(&mut vault);
+    let held = status(&mut vault, repository);
+    assert_eq!((vault.open_asks().len(), held.batches[0].moving.is_some()), (1, true), "the head's move is held, and the batch's row names the move that is on its way");
+    let fast = held.verdicts[0].verdict;
+    assert_eq!(refused(owner_answer(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: fast })).word.as_str(), "queue.move_waits");
+    assert!(status(&mut vault, repository).verdicts[0].stands, "nothing the move was judged on was taken away");
+
+    vault.answer_the_one_open_ask();
+    past_the_next_try(&mut vault, 2);
+    let landed = status(&mut vault, repository);
+    assert_eq!((pointer(&mut vault, repository, "head").moves, landed.batches[0].landed_through), (2, 1), "the yes lands the change on the evidence it was judged on");
+    // The landed batch owes no fast check any more: the recheck is the usual refusal, not the move's.
+    assert_eq!(refused(owner_answer(&mut vault, verbs::RECHECK, &RecheckArgs { repository, verdict: fast })).word.as_str(), "queue.not_ready");
+    let _: Option<Rechecked> = None;
 }
