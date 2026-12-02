@@ -1,179 +1,230 @@
-# pack-e-sign: notes of the first build
+# pack-e-sign: notes after the first mend run
 
-`cargo check -p pack-e-sign` after a one-line edit: 0.50 to 0.88 s (six runs: 0.50, 0.60, 0.59, 0.61, 0.60, 0.88).
-`cargo test -p pack-e-sign`: 2.3 to 4.2 s (61 tests: 41 in the library, 20 through the base host). Lines of
-Rust: 6,560, of which 4,423 are code and 2,137 tests. Measured with `tools/crate_seconds.sh pack-e-sign` on the
-builders' machine while other builds ran (load 9 to 41).
+`cargo check -p pack-e-sign` after a one-line edit: 0.86 to 1.04 s (three runs: 3.81 while another check ran,
+1.04, 0.86). `cargo test -p pack-e-sign` after such an edit, build and run: 6.5 s; the run alone 2.5 to 3.2 s
+(88 tests: 47 in the library, 41 through the base host). Lines of Rust: 7,731, of which 4,795 are code and 2,936
+tests. Measured on the builders' machine while other builds ran (load 16 to 24).
 
-The pure parts were ported before this build (`PORTED.md` lists each module and the old lines it stands for). This
-build added the declaration, the forms, the body and the tests through the base host: 1,443 lines of code
-(`lib.rs`, `declaration.rs`, `forms.rs`, `seal_port.rs`, `body.rs`) and 930 lines of tests.
+The first build made the declaration, the forms, the body and the tests through the base host. The mend run
+answered a second reading of it (12 heavy lines, 25 medium, 6 light): 719 lines of code added and 254 taken out,
+961 lines of tests added and 162 taken out.
 
 ## What is built
 
-A request is its chain of events: one row an event, written once (its key is expected absent), each naming the
-hash of the row before; the state is folded from the chain at every act (`request_fold`). The request's own row
-holds ids, states, the count of events and the hash of the last one, so a changed or missing last row shows too.
-A person of the vault whom a recipient names signs through the ported ceremony. The last answer, or a decline,
-owes the seal: work of the pack's own that calls the port `esign.seal`, then one commit with the sealed copies,
-the event and the status. One deadline a request is armed for the first window to end.
+A request is its chain of events. AN EVENT IS A RECORD OF MEMORY'S (kind `esign.event`, in Memory's own table,
+in no index), written once: it holds names, addresses, field values and evidence, as JSON in the record's field
+`event`. The record of the FIRST event is the request's root: the request's id IS that record's id. Every later
+event's record is written from the root. So an erase of the request's row takes the root (it stands at the same
+key) and with it every later event, with the pack's body switched off.
 
-- `// CHOICE[SIGN-1]` the request is rows of the pack's own tables and no entity. NOT built as the brief words it:
-  the state is not yet a claim on the artifact (the pack `artifacts` has published no names); the status is a
-  field of the request's row.
-- `// CHOICE[SIGN-2]` the events are the one record of who did what; no second audit table. The event is a row of
-  the pack's own table that goes with its request, not a Record of Memory's (need G157 can wait). The receipt of
-  a write ends in the word of the last event the act wrote (`esign.sent`, `esign.signed`, `esign.completed` ...:
-  fourteen declared receipt words), so the core's receipts say who did what.
+The place of an event in the chain is a row of the pack's own table `esign.event_ref`, keyed by the request, the
+event's sequence AND the event's own hash, and holding the record's id. Two machines that each append at the same
+place write two keys: both events stand, and nothing signed is lost to a later stamp. Two events that name the
+same event before them are a FORK: every verb that loads the request then answers `esign.chain_forked`, no
+signature is taken and no seal starts (the seal work ends with that word). NOT BUILT: a verb that settles a fork
+(the family of the filed need HOME-MACHINE-CLAIM); until then the Owner's erase is the one way out.
+
+Before an append: an event earlier than the last one is refused and nothing is written (the old ledger's "event
+clock moved backwards"); the chain's ceiling (100,000 events) is met at the append, 64 places before it for an
+ordinary event, so a full chain can still be voided, declined, expired or sealed; a read has no ceiling. The
+request's row is put over the version the act read. An act that writes no event writes no row and arms nothing.
+
+The pack's own tables hold ids, states, hashes and moments: `esign.request` (the status, the count of events, the
+hash of the last one, who drafted, the frozen hashes), `esign.event_ref`, `esign.item`, `esign.sealed`,
+`esign.signature_image`.
+
+- `// CHOICE[SIGN-1]` the request is rows of the pack's own tables and no entity. The state is not yet a claim on
+  the artifact (the pack `artifacts` has published no names); the status is a field of the request's row.
+- `// CHOICE[SIGN-2]` the events are records, the one record of who did what; no second audit table. The receipt
+  of a write ends in the word of the last event the act wrote (fifteen declared receipt words).
 - `// CHOICE[SIGN-3]` a notice goes by the send verb of the pack that owns the address. No notice leaves yet.
-- `// CHOICE[SIGN-4]` with no filler a request stays "signed and waiting for a seal": the seal work is tried again
-  at the pace of `esign.seal.retry_ms`.
-- `// CHOICE[SIGN-5]` no sweep looks for missed seals.
-- `// CHOICE[SIGN-6]` an agent's sign act with the dial closed is refused `esign.needs_a_human`; the ask to a human
+- `// CHOICE[SIGN-4]` with no filler a request stays "signed and waiting for a seal".
+- `// CHOICE[SIGN-5]` no sweep looks for missed seals: the work the last answer owed is tried again.
+- `// CHOICE[SIGN-6]` an agent's sign act that may not land is refused `esign.needs_a_human`; the ask to a human
   is the Gate's own hold of an agent's write.
-- `// CHOICE[SIGN-9]` `esign.reseal` is in no role preset and asks nobody further.
+- `// CHOICE[SIGN-9]` `esign.reseal` is the Owner's own direct act (the proved actor is an Owner and no other body
+  made the call); a Grant that names it gives it to nobody else.
 - `// CHOICE[SIGN-draw]` the fields, their values, the signature images and the evidence lines are handed to the
-  port; the pack draws nothing and decodes no PDF. The page tree of the template writer is kept twice (here, in
-  `html_template`, and in the organ behind the port): left as it is.
+  port; the pack draws nothing and decodes no PDF.
+
+### The ceremony
+- A review, a completion and a decline are the signer's own direct call: a call another body made while it ran
+  is refused `esign.not_a_direct_act`, so a pack that holds `esign.sign` signs in nobody's name.
+- A review is evidence of what was shown. It hands in the hash of every frozen item (as the signer read it with
+  `esign.item.read`), the ids of the signer's fields and the version of the rules' text (`esign.rules/1`, the
+  rules that come with the pack). The body holds them against the request after the ceremony's own gates and
+  refuses a mismatch (`esign.review_mismatch`). The event keeps them with the hash of the rules' bytes; the
+  signature's evidence records the version from the review that stands. A completion needs such a review by the
+  same signer (the old rule: a person's completion stands only on a person's review of the values as they are).
+- The signer of an ordered request may name who is next (the fold's old rule: one who waits).
+- ONE RULE FOR EVERY READ: `esign.item.read`, `esign.sealed.read` and `esign.verify` are under the power
+  `esign.read` and load the request as its own read does. A caller who is no recipient hears from the sign verbs
+  the word and the text of a request that does not stand.
+- An automated sign act needs BOTH the Owner's risky dial `esign.agent_may_sign` and the request's own rule for
+  that recipient (the recipient's mark `automated`, which the sender sets; closed by default). The old rule asked
+  each principal's own policy: that half waits for the rows of a principal (G212).
+
+### The seal
+- A sealed answer counts only with both flags (the sealer's own verification and the port's report) and with
+  bytes that are a real new revision: the frozen bytes first, unchanged, and more after them.
+- A filler's "will not seal" (`Fatal`, `InputInvalid`) is written as the event `seal_failed` with the filler's own
+  code. The request then reads "seal failed", does not expire, and the Owner's `esign.reseal` asks again. A
+  reseal that failed is no longer pending. A wait the filler names is honoured before the next try.
+- `esign.verify` and `esign.sealed.read` ask the route before they say a copy is missing: no filler named, or a
+  pack named that does not fill the port here, is `esign.no_sealer_here`. No call tells a body whether a pack
+  fills a port, so an empty report is asked of it and only the route's own refusal is read (the need
+  ESIGN-ROUTE-ASK).
+
+### The draft and the send
+- A draft takes BYTES and names no item: the request's items are the hash and the length of the bytes handed in,
+  and the review, the signature and the sealed copy are bound to that hash. The bytes must begin as a PDF does.
+  LOST until `artifacts` publishes names: the readers of the source file (a request is read by every holder of
+  `esign.read` at its place, whatever the file's own level) and its erase (an erase of the file does not reach
+  the request). Every such place is marked `// NAMES[artifacts]`.
+- `esign.send` fixes the version; its event is "frozen" (receipt `esign.frozen`). No notice leaves by it, and no
+  recipient is marked "sent": a delivery state moves only with the outcome of a send that names the recipient.
+  The effect `esign.sent_outside` is declared for the verb's class and reached by no code yet.
+- `esign.draft.discard` is the core's delete of the draft's first record, asked as an act inside it (the caller's
+  own by `memory.delete_own`, another person's by `memory.delete`): Memory takes the later events and every row
+  keyed under the request and marks them. The request's row stays as a FENCE: the state "discarded", no word.
+  Proved on two copies of the vault: after two exchanges each holds the fence row and no word and no byte.
+- Undo: an edit of a draft's fields or recipients names none; the send and the discard are one-way.
+- `esign.window`: reminder steps past the window are trimmed to it and refuse no draft; a deadline the caller
+  chose is cut to the window at the draft and at an extend.
+- A call that may be held names the rows its request is made from (`ActInput::binds`): the discard's inner delete
+  names the record and the request's row; a member's `esign.send` is proved with its caller naming both.
 
 ## The gate, sentence by sentence (the brief, section 6)
 
 | # | State | Test, or what is missing |
 | --- | --- | --- |
-| 1 | NOT PASSED: ESIGN-LINK (the brief's NEW, trial CR-signing-1), G16 | Proved: a member's `esign.send` is held as an outbound send until the Owner admits it, nothing is written before, then the version is fixed (each item's hash in the request's row) and "sent" is written: `esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_sent_is_written`. Missing: the `esign.link` row (a pack has no random bytes) and the notice through `mail.message.send` (not started). |
-| 2 | NOT PASSED: G16, G8 | No caller from outside. For a person of the vault, `esign.sign`: "viewed" once and only on a real action, "signed" names the recipient, an answered recipient gets the same answer again (the chains in the tests below). |
-| 3 | PASSED | `the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_are_one_commit_with_no_ask`, `with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_the_work_is_tried_again`, `with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_here`; also `a_decline_owes_the_seal_and_rejected_is_written_only_with_a_sealed_copy_that_verified`. |
-| 4 | NOT PASSED as worded: ESIGN-LINK (the second link), and the last clause | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. "Until `esign.extend`" is not built as worded: the old fold carries the ruling "only a pending document whose windows are all still open moves", kept; `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end` proves the extend that the ruling allows. |
-| 5 | NOT PASSED: G12 (the reminder) | Proved: `after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once`. No reminder is built. |
-| 6 | NOT PASSED: G212 (`esign.sign_as`), G110 | Proved: `an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human` (the Gate holds the agent's act for a person; after the yes the dial still refuses; the Owner's Setting opens it). `esign.sign_as` is not declared. |
-| 7 | NOT PASSED: ESIGN-LINK (links), and the promises | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs`. No link exists to die; the promises of `commitments` are not called yet. |
-| 8 | first half PASSED; second half NOT PASSED: G16, G8 | `a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_field_or_event` (in the same place without the power; in another place with it). |
-| 9 | NOT PASSED as worded: the artifact, ESIGN-LINK | Proved for the erase of the REQUEST: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off` (a row in each of the five tables and the large bytes before; no row, no large bytes after). A sealed version is added beside the original and none is written over: sentence 3's first test and `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. Missing: the request is not yet written from the artifact's row, so the erase of the artifact does not reach it; `esign.copy.by_code` and the code on a sealed copy (ESIGN-LINK). No effect of the pack reaches money or the owner's access. |
+| 1 | NOT PASSED: ESIGN-LINK, G16; the notice through `mail` is not started | Proved: a member's `esign.send` is held as an outbound send until the Owner admits it, nothing is written before, then the version is fixed and "frozen" is written: `esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_nothing_is_called_sent`; a draft changed between the ask and the yes is not sent: `a_held_send_names_the_requests_rows_and_a_draft_changed_before_the_yes_is_not_sent`. |
+| 2 | NOT PASSED: G16, G8 | No caller from outside. For a person of the vault: "viewed" once and only on a real action, "signed" names the recipient (the chains in the tests below). |
+| 3 | PART: G72, G32 (no organ seals a PDF yet) | The half the test filler proves, the pack's side of the port: one commit with no ask (the seal's one receipt names the sealed copy, the event and the request's row): `the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_are_one_commit_with_no_ask`; the SAME filler fails, then seals, counted on its side: `with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_the_work_is_tried_again`; `with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_here`. Against the REAL filler (the pack `seal`): `with_the_real_filler_and_no_organ_a_draft_with_fields_is_refused_by_the_fillers_word_and_a_signed_request_waits_for_its_seal`. The half that waits: a sealed PDF made and verified by an organ. |
+| 4 | NOT PASSED as worded: ESIGN-LINK (the second link), and "until `esign.extend`" | Proved: `two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended`. The old ruling stands (the owner's: an extend moves only a pending request whose windows are all still open): `esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end`. |
+| 5 | NOT PASSED: G12 (the reminder) | Proved for the seal, counted at the filler: `after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once`, `a_seal_interrupted_between_the_fillers_answer_and_the_commit_is_made_once_across_a_close_and_a_reopen`. No reminder is built. |
+| 6 | NOT PASSED: G212 (`esign.sign_as`), G110 | Proved: `an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human` (both halves: the dial and the request's rule). |
+| 7 | NOT PASSED: ESIGN-LINK (links), and the promises | Proved: `esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs` (the filler is asked for nothing). |
+| 8 | first half PASSED; second half NOT PASSED: G16, G8 | `a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_field_or_event`, `every_read_of_a_request_is_under_its_read_power_and_a_caller_who_may_not_see_it_hears_the_word_of_one_that_does_not_stand` (the item, the sealed copy and the report without the read power; the sign verbs for a caller who is no recipient). |
+| 9 | NOT PASSED as worded: the artifact (no names), ESIGN-LINK | Proved for the erase of the REQUEST, the events' records included: `erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off`. A sealed version is added beside the original: `esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over`. |
 
-The four every pack owes: installed and used with no step by hand (every test: the core's install, a tick, the
-Owner's own `setting.set`); close, reopen and tick with the same result once (sentence 5's test); a second reader
-(sentence 8's test); an erase with the body switched off (sentence 9's test).
+The four every pack owes: installed and used with no step by hand; close, reopen and tick with the same result
+once (sentence 5's tests); a second reader (sentence 8's tests); an erase with the body switched off (sentence
+9's test). Two copies of the vault: `two_machines_that_each_append_at_the_same_place_both_keep_their_event_and_the_request_answers_esign_chain_forked`,
+`a_discarded_draft_does_not_come_back_from_a_second_copy_of_the_vault`.
 
-Other doors proved: `a_signature_image_is_decoded_written_again_and_bound_to_its_recipient_before_it_is_evidence`,
-`a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written` (the old fix 9609),
-`a_request_with_only_copies_is_sealed_after_the_send_and_no_signer_is_invented` (the old fix 9607),
-`at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal`,
-`a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it_is_sent`,
-`a_template_and_its_values_become_the_same_pdf_bytes_every_time_and_unsafe_content_is_refused`.
+## Bounds the port ADDED (each a ceiling in code that keeps the process alive; none is a policy)
+
+| Bound | Number | Reason |
+| --- | --- | --- |
+| events of one request's chain, at the append | 100,000 (64 kept free for the events that end it) | a signer may save a field any number of times; a read has no ceiling |
+| one frozen item | 256 MiB | the old engine's bound on a PDF, kept as a ceiling |
+| a signature image as uploaded | 16 MiB | bytes a caller chose are read whole before the decoder |
+| the decoder's memory for a signature image | 256 MiB | the one bound on an image's size; no side has a bound of its own |
+| a template's HTML | 4 MiB | parsed whole |
+| merge values, and one value | 4,096 and 64 KiB | each is searched for in the text |
+| the text a merge makes | 16 MiB | a small template can ask for a large text |
+| CSS rules of a template | 4,096 | each node is matched against each rule (the old template took any number; 256 was too low) |
+| items, recipients, fields, choices, a text | 1,024; 1,024; 16,384; 1,024; 64 KiB | the checks of a draft walk them |
 
 ## Old lines (old paths are in the old repository; `E/` is `crates/oneiron/src/blob_artifact/esign/`)
 
 | New | Lines | Stands for | Old lines |
 | --- | --- | --- | --- |
-| the modules of `PORTED.md` (forms, fold, chain, links' spelling, ceremony, rules, image decoder, template, promise moves) | 2,980 | see `PORTED.md` | about 3,900 |
-| `body.rs`: the rows and the chain | about 150 | `E/ledger.rs` (the rows, `append`, `state_in`; not the claims, not the drafter's admission) | 704 |
-| `body.rs`: the doors of the ceremony | about 90 | `E/ceremony.rs` (the rest: `enqueue_seal`, the door around the plan) | about 320 |
-| `body.rs`: the seal work, the reseal; `seal_port.rs` | about 150 and 182 | `E/seal.rs`, `E/seal_run.rs`, `E/seal/auto_commit.rs`, `E/reseal.rs`, `E/sealer.rs`, the old store's `sealer.rs`; `E/input_producer.rs` and `E/producer_input.rs` are the organ's now | 479, 119, 305, 96, 79, 170; 104, 324 |
-| `body.rs`: the signature image's binding | about 40 | `E/signature_image.rs` (the upload and the binding; its reads by a link are not built) | about 230 of 677 |
-| `body.rs`: the expiry, the stamped rules | about 60 | `E/lifecycle.rs` (the expiry sweep, `with_lifecycle`'s caller; not the reminders, not `notify`) | about 150 of 387 |
-| `body.rs`: the template behind the draft | about 10 | `E/template.rs` (`render_content`'s caller; not `prepare_content_within`) | about 60 of 125 |
-| `declaration.rs`, `forms.rs`, `lib.rs`, the dispatch | 578 and about 40 | `E/door.rs`, `E/door/`, `E/mod.rs`, `E/document_view.rs` (the fifteen verbs a person calls; none of a link's holder) | 627, 898, 134, 80 |
+| the modules of `PORTED.md` (forms, fold, chain, links' spelling, ceremony, rules, image decoder, template, promise moves) | about 3,050 | see `PORTED.md` | about 3,900 |
+| `body.rs`: the rows, the records and the chain | about 230 | `E/ledger.rs` (the rows, `append` with its clock rule, `state_in`, the check of the pinned PDF as far as a body reaches) | 704 |
+| `body.rs`: the doors of the ceremony | about 130 | `E/ceremony.rs` (the door around the plan, the review's binding, the next signer), `E/principals.rs` (the dial) | about 320 and 30 |
+| `body.rs`: the seal work, the reseal; `seal_port.rs` | about 190 and 182 | `E/seal.rs`, `E/seal_run.rs`, `E/seal/auto_commit.rs` (both flags), `E/reseal.rs`, `E/sealer.rs`, the old store's `sealer.rs` | 479, 119, 305, 96, 79, 170 |
+| `body.rs`: the signature image's binding | about 40 | `E/signature_image.rs` (the upload and the binding) | about 230 of 677 |
+| `body.rs`: the expiry, the stamped rules, the window | about 80 | `E/lifecycle.rs` (the expiry sweep, `with_lifecycle`'s caller) | about 150 of 387 |
+| `body.rs`: the draft, the template behind it, the discard | about 90 | `E/template.rs` (`render_content`'s caller), the old draft's delete | about 60 of 125 |
+| `declaration.rs`, `forms.rs`, `lib.rs`, the dispatch | about 640 | `E/door.rs`, `E/door/`, `E/mod.rs`, `E/document_view.rs` (the verbs a person calls; none of a link's holder) | 627, 898, 134, 80 |
 
-Old rules kept and where: the turn, the link, "viewed", an ended request, then the act (the ported plan); the seal
-is owed, never written inline; "completed" and "rejected" only with a sealed copy that verified, whose independent
-verify agrees with the sealer field by field (`coherent`, the old seal's rule, with its cases as a test); the
-seal's operation names the chain it seals; a sealed copy begins with the frozen bytes; a field on a page its item
-lacks is refused before anything is written (FIX 9609); a request with only copies is sealable (FIX 9607); an
-agent's act is never "viewed" (FIX 7855); the first recipient past a window expires the request, and an extend
-moves only a request whose windows are all still open (the old ruling, kept); who puts a signature image is judged
-before a byte is decoded, and the image is bound to its recipient before a field may name it; one reseal at a time.
-
-Changed in the ported modules, in commits of this build: `canonical_reference` reads the core's id form (the 66
-hex characters of a stored id), where it read the old 32; `EsignRecipient.natural_person` and
-`EsignLifecycleRules.token_cap_seconds` are always written (a verb's input is postcard, which cannot read a form
-with a left-out field).
+Old rules kept and where: the turn, the link, "viewed", an ended request, then the act (the ported plan); an
+event never earlier than the one before (checked before the append); the seal is owed, never written inline;
+"completed" and "rejected" only with a sealed copy that both reports verified, whose independent report agrees
+with the sealer field by field (`coherent`); a sealed copy begins with the frozen bytes; a field on a page its
+item lacks is refused before anything is written (FIX 9609); a request with only copies is sealable (FIX 9607);
+an agent's act is never "viewed" (FIX 7855); the first recipient past a window expires the request, and an extend
+moves only a request whose windows are all still open; who puts a signature image is judged before a byte is
+decoded, and the image is bound to its recipient before a field may name it; one reseal at a time; an automated
+act is closed by default.
 
 ## Outside crates
 
-`image` 0.25 (PNG and JPEG only): the signature image's decoder and PNG writer, called by `esign.signature.put`.
-`dom_query` =0.28.0 (the template's HTML tree), `lopdf` =0.44.0 (no default features; it WRITES the template's
-PDF) and `encoding_rs` 0.8 (the standard fonts' text encoding): the ported HTML template, called by `esign.draft`
-for an item that is a template with its values. The pack decodes no PDF, its own included: the pages of an item
-are read behind the port (`esign.seal.inspect`), and with no sealer named they are not read at all.
+`image` 0.25 (PNG and JPEG only): the signature image's decoder and PNG writer. `dom_query` =0.28.0, `lopdf`
+=0.44.0 (no default features; it WRITES the template's PDF) and `encoding_rs` 0.8: the ported HTML template.
+`serde_json` (the workspace's): an event is kept as JSON in a field of its record, as landed packs keep a row in a
+record. Only the tests name `core-memory` (Memory's kinds for the declaration's check) and `pack-document-seal`
+(one door against the real filler).
 
 ## What stays after an erase
 
-Nothing of the pack's: no row of its five tables and no large bytes (the test scans every stored row and the
-stored large bytes). Every word of a request (the title, names, addresses, reasons, values) stands in its events;
-the frozen items, the signature images and the sealed copies are large bytes used by rows under the request; all
-go with the request's row. The request's own row holds no content. A write answers ids, counts and states. The
-core's own rows keep the request's id. A row that `esign.draft.discard` deleted comes back from a second machine
-(the core's known limit: a delete does not travel yet).
+Nothing of the pack's: no row of its tables, no record of its kind and no large bytes (the test scans every
+stored row and the stored large bytes, and first asserts where the words stand: in `memory.record`, kind
+`esign.event`, and nowhere else). A write answers ids, counts and states. The core's own rows keep the request's
+id. After `esign.draft.discard` ONE row of the pack stays on each machine on purpose: the request's row as a
+fence, with the state "discarded", the id of who drafted and no word, so that a copy of the draft which another
+machine still holds is never read or listed again.
 
 ## What is NOT done, each with its reason
 
-- The sends (the invitation, a reminder, the notices of completed, rejected, void and expired): NOT STARTED. An
-  invitation carries a link, and a pack cannot make one (ESIGN-LINK: the brief's NEW, trial CR-signing-1); a reminder and the notices
-  after the seal are later steps under the sender's yes (G12). `esign.send` fixes the version and writes "sent"
-  (the request's own event, the old `Sent`); no row of this pack says that a notice was delivered. The effect
-  `esign.sent_outside` is declared for the verb's class and reached by no code yet.
-- The six verbs of a link's holder, `esign.link`, `esign.copy`, `esign.check`, the Settings `esign.link.end`,
-  `esign.session.idle`, `esign.session.end`, `esign.copy.by_code`: G16, G8, ESIGN-LINK. `link_lifetime` is ported and
-  called by nothing yet.
-- `esign.sign_as`, `esign.principal.set` and the principal a request acts for: G212. The dial
-  `esign.agent_may_sign` is one switch for the vault (the request's form has no class of document).
-  A READING OF THIS BUILD: `EsignRecipient.principal_ref` (the old "subject or principal the recipient signs
-  for") is read as the id of the person of the vault who may act as that recipient through `esign.sign`; a
-  recipient that names nobody is acted for by nobody until a link's holder can call.
-- `esign.rule.set` and the active rules: the rules that come with the pack are shipped as a declared file by
-  their hash, bytes unchanged; `rule_pack` is ported and no verb reads the file yet.
-- The promises of `commitments` (`commitments.make` not yet open, `commitments.open` at completion,
-  `commitments.release` with no word at a void): not started; an inner act commits by itself, so the opening
-  cannot be in the seal's own commit (the known limit LADOPT-N5).
-- `artifacts`: no names are published. The frozen bytes of each item come in the input of `esign.draft` and a
-  sealed copy is kept on the pack's own row; every such place is marked `// NAMES[artifacts]`.
-- A PDF that comes from outside is not decoded by this pack, under any verb: it is kept and handed on as bytes.
-  The old template's `prepare_content_within` (it laid the fields out on the pages) waits for a PDF leaf with a
-  bound on each decoded stream and for the drawing leaf; the page check behind the port stands in its place.
-- The job `esign.remind`, `esign.notices`, the code printed on a sealed copy, `esign.renew`.
-- Two machines: not proved. Two machines that append to one request apart write the same sequence twice, and the
-  chain then no longer checks.
-- `esign.expire` is declared `Undo::Unstated`; an expiry is in fact not taken back by any verb. Declared one-way,
-  every firing waits for the Owner's yes. The lead decides.
-- Undos that differ from the brief's table, each for the truth of it: `esign.extend` names none (a window moves
-  only later, so no extend takes one back); `esign.draft.discard` names none (a new draft is another request).
+- The sends (the invitation, a reminder, the notices after the seal), the links, the code on a sealed copy, the
+  verbs of a link's holder: ESIGN-LINK, G16, G8, G12. `link_lifetime` is ported and called by nothing yet.
+- `esign.sign_as`, `esign.principal.set` and a principal's own policy for an automated act: G212, G110.
+  A READING: `EsignRecipient.principal_ref` is read as the id of the person of the vault who may act as that
+  recipient through `esign.sign`.
+- `esign.rule.set` and the active rules: the rules that come with the pack are shipped as a declared file; a
+  review names their version and hash; no verb changes them yet.
+- The promises of `commitments`: not started (`promise_moves` is ported and called by nothing yet).
+- `artifacts`: no names are published (see "The draft and the send").
+- A verb that settles a fork of a chain: the family of the need HOME-MACHINE-CLAIM.
+- The expiry fires on the machine where it was armed (the needs CAL-N5 and HOME-MACHINE-CLAIM): a request whose
+  arming machine is off is not expired by another. A failed firing is tried again.
+- The day of a date field is computed here (`day_text`, held to a slow reference by a property test): the core's
+  own civil date is not handed to a pack (the need ESIGN-CIVIL-DATE).
+- What the host saw of a signer (an address, a browser) is in no event: a body is told neither (with G16).
+- The fields are not laid out against the real page geometry before they are frozen: the page count behind the
+  port stands in its place (a PDF reader is the organ's: G72, G32).
 - `esign.list` reads every request's row of the vault and cuts to the call's place: no page yet.
-- A request's rows carry no band of their own: a request about a file kept at a narrower level is read by every
-  holder of `esign.read` at its place, until the request is written from the artifact's row.
+- A sign verb called by a person who holds its power only by a Grant that names it is held by the Gate before the
+  body runs; where the body answers a caller who is no recipient, it is one word and one text.
 
 ## The names others lean on
 
-The port `esign.seal`, filled by ONE pack a call; the Setting `esign.sealer` (a Text at the vault) names it.
-Operations, all inside the vault: `esign.seal.inspect` (`InspectRequest` to `Inspected`), `esign.seal.clean`
-(`CleanRequest` to `Cleaned`), `esign.seal.seal` (`SealRequest` to `SealAnswer`), `esign.seal.verify`
-(`VerifyRequest` to `VerifyAnswer`), `esign.seal.renew` (`RenewRequest` to `SealAnswer`). The forms are in
-`src/seal_port.rs`, field by field, postcard. This build calls `inspect` (from `esign.draft`,
-`esign.fields.place`, `esign.send`), `seal` and `verify` (from the seal work, which is a try and cannot wait:
-an entry that asks is tried again and never waited on) and `verify` (from `esign.verify`). `clean` and `renew`
-are declared for the filler and called by nothing yet.
+The port `esign.seal` is UNCHANGED (its operations, its forms and their bytes): one pack fills it for a call, and
+the Setting `esign.sealer` names it. The forms are in `src/seal_port.rs`, postcard, field by field. This pack
+calls `inspect` (from `esign.draft`, `esign.fields.place`, `esign.send`), `seal` and `verify` (from the seal
+work, which is a try and cannot wait) and `verify` (from `esign.verify`, and as the question to the route from
+`esign.verify` and `esign.sealed.read` where no copy stands: an empty `VerifyRequest`). `clean` and `renew` are
+declared for the filler and called by nothing yet.
 
-One request and one answer of `esign.seal.seal`, as bytes (`src/tests.rs` pins them):
+What this pack asks of a `Sealed` before it commits (else the work is tried again): `self_verify.self_verify_ok`
+and `self_verify.verdict == Passed`; `bytes` longer than `original` and beginning with it; then `verify` on those
+bytes answers `Verified(v)` with `v.self_verify_ok`, `v.verdict == Passed`, `v.achieved == Some(sealed.achieved)`,
+and the levels agree as before. `Unable::Fatal` and `Unable::InputInvalid` end the work and are written as the
+event `seal_failed` with the code; `Retryable` and `Unavailable` are tried again, after `retry_after_ms` where
+the filler names one.
+
+One request and one answer of `esign.seal.seal`, as bytes (`src/tests.rs` pins them; the example's text value is
+now `abc`, the forms and the bytes of every other part are as published before):
 - request (operation the stored id of 33 bytes `01`, level `BaselineT`, original `%PDF`, one text field `f` on
-  page 1 at 10, 20, 30, 5 percent with `max_bytes` 64 and the value `Ann`, one evidence line `0 100 drafted`, a
+  page 1 at 10, 20, 30, 5 percent with `max_bytes` 64 and the value `abc`, one evidence line `0 100 drafted`, a
   chain head of 32 bytes `07`):
-  `2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003416e6e010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707`
+  `2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003616263010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707`
 - answer (`Sealed`: bytes `%PDF+`, asked `BaselineT`, reached `BaselineB`, one shortfall for a missing
   timestamp, the sealer's own report passed at `BaselineB` with no reasons and an empty report):
   `0005255044462b0100010100000000010001000000`
 
 The test filler (`tests/esign/stand_sealer.rs`) answers as a seal organ does and is shaped on the old port's
-answers (`EsignSealed` with the sealer's own verification, `EsignSealerError::Unavailable`): a sealed copy is the
-frozen bytes with the seal appended; `verify` passes a copy that carries its mark; `inspect` counts pages. Its
-third mode answers as the first real filler's names page says that pack answers while no organ runs (`seal` and
-`verify`: `Unable::Retryable` with the code `seal.organ_not_here`; `inspect`: refused with the filler's own word):
-`against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_the_fillers_word_and_a_seal_waits`.
-So, with that filler named in `esign.sealer` and no organ: a draft, a placement and a send WITH FIELDS are refused
-with the filler's word, and a request with no field waits for its seal; with `esign.sealer` empty no page is read.
+answers: a sealed copy is the frozen bytes with the seal appended; `verify` passes a copy that carries its mark;
+`inspect` counts pages. It counts what it was asked, and it can fail in the ways an organ fails: unavailable
+once, gone after its seal, a report with its second flag false, the bytes handed back unchanged, a fatal answer,
+a wait of its own. One mode answers as the real filler's names page says that pack answers while no organ runs.
 
-NO KIND OF THIS PACK IS TOLD TO A PACK THAT HEARS YET: the kinds are plain tables with no reader rule (a hearer is
-told only a plain table read by anyone in the place); another pack reads a request through `esign.read`. The two
-rows another pack would lean on (no word of content in the first): `esign.request` (key: the
-request's id; `RequestRow { status, events, head, drafted_by, frozen }`), `esign.sealed` (key: the request's
-stored id, `/sealed/`, the item in 4 bytes, `/`, the sealing event's sequence in 8 bytes; `SealedRow { item,
-event, hash, len, achieved, rejected }`; the row uses the sealed bytes). The verbs and their forms: `src/lib.rs`
-and `src/forms.rs`.
+NO KIND OF THIS PACK IS TOLD TO A PACK THAT HEARS YET. The rows another pack would lean on (no word of content):
+`esign.request` (key: the request's id; `RequestRow { status, events, head, drafted_by, frozen }`), `esign.sealed`
+(key: the request's stored id, `/sealed/`, the item in 4 bytes, `/`, the sealing event's sequence in 8 bytes;
+`SealedRow { item, event, hash, len, achieved, rejected }`; the row uses the sealed bytes). To ERASE a request:
+the core's erase of the row `esign.request` at the request's id. The verbs and their forms: `src/lib.rs` and
+`src/forms.rs`.
