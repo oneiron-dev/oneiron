@@ -672,3 +672,31 @@ fn a_question_with_no_answer_of_calendar_backs_off_and_rests_unknown_when_the_ca
     let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
     assert_eq!(read.head, Outcome::Unknown, "it rests unknown");
 }
+
+/// The HALF line of the third reading on jobs.rs 208 (old `calendar/ingest/admission/host_cancel.rs` 366 to 394, the
+/// imported cancel as machine evidence, and `calendar/outcome/conditional.rs` 189 to 215): a cancel said before the
+/// start and heard after the Owner's "held" is kept beside his answer, as `meetings.outcome.record` keeps it; the
+/// Owner's answer stays the head when it is read.
+#[test]
+fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head() {
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-cancel-beside", MINUTE, &["ada@example.com"]);
+    let watch = watch_of(&mut vault, event).expect("watched");
+    vault.tick_after(watch.end_ms + 30 * MINUTE * 1_000 - vault.now());
+    let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home());
+    let said_at = watch.start_ms / 1_000 - 30;
+    let _: EventPutOutput = vault.owner(calendar_stand_in::IMPORTED_CANCEL, &calendar_stand_in::CancelSaid { event, said_at }, home());
+    let (_, refusals) = vault.ticks_and_refusals(3);
+    assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "nothing is refused: {refusals:?}");
+    let kept: Vec<ClaimBody> = rows_of_kind(&mut vault, &kinds::OUTCOME)
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<ClaimBody>())
+        .filter(|c| c.subject.0 == event && c.value.starts_with("cancelled_pre_start;machine;"))
+        .collect();
+    assert_eq!(kept.len(), 1, "the heard cancel is kept beside the Owner's answer: {kept:?}");
+    let read: OutcomeSeen = vault.owner(verbs::OUTCOME_READ, &EventRef { event }, home());
+    assert_eq!(read.head, Outcome::Held, "the Owner's answer stays the head");
+    if kept[0].believed_at(core_pack_api::rows::scope::Moment(vault.now())) {
+        assert_eq!(read.disputing.iter().map(|d| d.value.outcome).collect::<Vec<_>>(), vec![Outcome::CancelledPreStart], "and the cancel disputes it");
+    }
+}

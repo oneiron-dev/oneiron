@@ -6,7 +6,7 @@ use super::reads::span_secs;
 use super::writes::cancel_earned;
 use super::{EventRead, MeetingsBody, derived_source, done, facts_of, outcomes, own_claims, own_firing, read_event, read_event_as, read_watch, watch_key, writer};
 use crate::calendar_forms::{EventSeen, Occurrences, OccurrencesQuery};
-use crate::forms::{AskDone, BriefDelivered, Watched, WatchRow};
+use crate::forms::{AskDone, BriefDelivered, OutcomeValue, Watched, WatchRow};
 use crate::meeting_test::EventFacts;
 use crate::meeting_test;
 use crate::{calendar, jobs, keys, kinds, ladder, receipts, words};
@@ -211,7 +211,7 @@ impl MeetingsBody {
     /// The entry that hears `calendar`'s changes that can make or unmake a meeting (the event, an attendee, its time
     /// kind, its status): each event is read again through `calendar.read` AT THE HEARD ROW'S PLACE (page 15, C-9)
     /// and watched again there (a new time arms the jobs again); a heard explicit cancel said before the start writes
-    /// `cancelled_pre_start`, citing the status claim. An erase takes the watch row with the event (`goes_with`). A
+    /// `cancelled_pre_start`, citing the status claim (beside an Owner's answer too, as machine evidence). An erase takes the watch row with the event (`goes_with`). A
     /// read that gave NO ANSWER refuses the hearing, `meetings.calendar_no_answer`: a change it could not read is not
     /// acknowledged, so nothing of the stretch is (the guide's mistake 13: one refusal stops the whole stretch) and
     /// the core tells it again. Calendar's own refusal confirms there is nothing to watch.
@@ -252,9 +252,13 @@ impl MeetingsBody {
         let (_, mut batch, arms) = self.watch_moves(cx, view, &seen, heard.place, facts_of(&seen, &claims))?;
         let start = span_secs(&seen).0;
         let earned = heard.cancels.iter().find_map(|key| cancel_earned(cx, view, core, key, heard.event, start).ok().map(|value| (key.clone(), value)));
-        // A lifecycle cancel goes over silence or an older unknown only; machine evidence an Owner's answer stands
-        // over is kept beside it by `meetings.outcome.record`, and the head reads the Owner first.
-        if let Some((key, value)) = earned.filter(|(_, value)| ladder::lifecycle_may_state(&outcomes(&claims), value)) {
+        // A heard cancel goes over silence or an older unknown; beside an Owner's answer it is KEPT as machine evidence,
+        // as `meetings.outcome.record` keeps it (old `calendar/ingest/admission/host_cancel.rs` 366 to 394 through
+        // `calendar/outcome/conditional.rs` 189 to 215), and the head reads the Owner first. The same value already
+        // live is not stated again.
+        let live = outcomes(&claims);
+        let beside_owner = |value: &OutcomeValue| ladder::head(&live).is_some_and(|(_, head)| ladder::is_owner_answer(&head)) && !live.iter().any(|(_, v)| v == value);
+        if let Some((key, value)) = earned.filter(|(_, value)| beside_owner(value) || ladder::lifecycle_may_state(&live, value)) {
             let stated = self.state_outcome(cx, view, core, &seen, value, vec![key], derived_source(&writer(cx, core)?), receipts::EARNED, heard.place)?;
             batch = batch.and(stated.batch);
         }

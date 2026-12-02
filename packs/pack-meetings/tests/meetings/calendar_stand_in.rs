@@ -35,6 +35,15 @@ pub const CANCEL: Name = Name::new("calendar.event.cancel");
 pub const ABSENT: Name = Name::new("calendar.example_absent");
 /// A confirmed status in the Owner's hand: `confirmed;owner;<now>` (the published value form; no cancel).
 pub const CONFIRMED: Name = Name::new("calendar.example_confirmed");
+/// An explicit cancel an import brings late: `cancelled;imported_cancel;<said_at>` (input [`CancelSaid`]).
+pub const IMPORTED_CANCEL: Name = Name::new("calendar.example_imported_cancel");
+
+/// The input of [`IMPORTED_CANCEL`]: the event and the UNIX second the cancel was said.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CancelSaid {
+    pub event: Id,
+    pub said_at: u64,
+}
 const NO_SUCH_EVENT: Name = Name::new("calendar.no_such_event");
 const BAD_VALUE: Name = Name::new("calendar.bad_value");
 const ORIGIN_REQUIRED: Name = Name::new("calendar.origin_required");
@@ -124,6 +133,7 @@ pub fn declaration() -> Declaration {
         write(CANCEL),
         write(ABSENT),
         write(CONFIRMED),
+        write(IMPORTED_CANCEL),
         VerbDecl::read(READ, Name::new("calendar.form.event_ref"), Name::new("calendar.form.event_seen")),
         VerbDecl::read(OCCURRENCES, Name::new("calendar.form.occurrences_query"), Name::new("calendar.form.occurrences")),
     ];
@@ -230,6 +240,11 @@ impl CompiledBody for CalendarStandIn {
             let said = if name == &CANCEL { "cancelled;owner" } else if name == &ABSENT { "cancelled;imported_absence" } else { "confirmed;owner" };
             let value = format!("{said};{}", cx.at.0 / 1_000);
             let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, self.claim(cx, event, &STATUS, value))?;
+            return Ok(Answer { output: out(&EventPutOutput { event, revision: 0, created: false }), batch, ..Answer::default() });
+        }
+        if name == &IMPORTED_CANCEL {
+            let CancelSaid { event, said_at } = postcard::from_bytes(&args).map_err(|_| gone())?;
+            let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, self.claim(cx, event, &STATUS, format!("cancelled;imported_cancel;{said_at}")))?;
             return Ok(Answer { output: out(&EventPutOutput { event, revision: 0, created: false }), batch, ..Answer::default() });
         }
         if name == &OCCURRENCES {
