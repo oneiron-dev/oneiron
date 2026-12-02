@@ -15,3 +15,15 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+
+# The pack's tests: the pure rules with properties (`src/tests.rs`) and the pack in a real, rooted vault through the
+# Gate (`tests/identity/`, one binary), on the set-up of `proofs-host`. `pack-notes` gives the tests a row that
+# stands for a thread; only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+pack-notes = { path = "../pack-notes" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
