@@ -106,7 +106,7 @@ fn hit(output: LookupOutput) -> ResultSeen {
 
 /// The result rows on disk (the scan closes the vault: it is opened again).
 fn result_rows(vault: &mut Vault) -> usize {
-    let rows = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::RESULT).count();
+    let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).count();
     vault.reopen();
     rows
 }
@@ -196,9 +196,10 @@ fn close_reopen_and_tick_the_result_still_hits_nothing_is_recovered_and_no_row_o
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(report.drained, 0);
     assert_eq!(hit(lookup(&mut vault, stored.key, "tree-1")).result, stored.result);
-    // One result row: none was made again at the open, and the pack keeps no row of a running build.
-    let after: Vec<_> = vault.stored_rows().into_iter().filter(|(k, _)| k.table.as_str().starts_with("buildcache")).collect();
-    assert_eq!((before, after.len()), (1, 1), "{after:?}");
+    // One result: none was made again at the open. The pack keeps no table of its own, so no row of a running build.
+    let own_tables: Vec<_> = vault.stored_rows().into_iter().filter(|(k, _)| k.table.as_str().starts_with("buildcache")).collect();
+    assert!(own_tables.is_empty(), "{own_tables:?}");
+    assert_eq!((before, result_rows(&mut vault)), (1, 1));
 }
 
 /// Sentence 7, first half (CHOICE[BCACHE-4]): both kept, the key differs for its storer and for another caller, and
@@ -313,8 +314,8 @@ fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
     let mut vault = installed();
     let _: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
     let before = vault.tables_holding(b"out/main.o");
-    assert!(before.iter().any(|t| t.starts_with(kinds::RESULT.as_str())), "{before:?}");
-    let (at, _) = vault.stored_rows().into_iter().find(|(k, _)| k.table == kinds::RESULT).expect("one result row");
+    assert!(before.iter().any(|t| t.starts_with("memory.record")), "{before:?}");
+    let (at, _) = vault.stored_rows().into_iter().find(|(_, row)| row.kind == kinds::RESULT).expect("one result row");
     // The output's bytes and the log are large bytes beside the rows: two in use.
     assert_eq!(vault.machine.closed_store().blobs_in_use().len(), 2);
     // The body switched off: the erase is the core's alone.
@@ -338,7 +339,7 @@ fn an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row() {
 fn an_input_named_as_a_commit_that_is_no_commit_row_is_refused() {
     let mut vault = installed();
     let a: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
-    let (result_row, _) = vault.stored_rows().into_iter().find(|(k, _)| k.table == kinds::RESULT).expect("one result row");
+    let (result_row, _) = vault.stored_rows().into_iter().find(|(_, row)| row.kind == kinds::RESULT).expect("one result row");
     vault.reopen();
     let mut named = step(b"int main;");
     named.inputs.push(NamedInput { name: "tree".into(), value: InputValue::Commit(result_row) });

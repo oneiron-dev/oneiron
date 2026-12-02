@@ -1,14 +1,15 @@
 //! The pure parts: the declaration, and the rules ported from the old `build_cache.rs` and `build_cache/reapi.rs`,
 //! as properties.
 
-use crate::body::{ResultRow, results_seen, row_key};
+use crate::body::{ResultRow, admitted, fields_of, key_text};
 use crate::forms::{Fence, InputValue, NamedInput, ReapiDigest, Step, StoredOutput};
 use crate::reapi::{StepFault, command_bytes, declared_outputs, key_of, output_path_valid};
 use crate::{declaration, keys, kinds, verbs};
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::memory::{RecordBody, Source, TABLE_RECORD, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{BlobHash, Draft, Row, RowKey, Stamp, View};
+use core_pack_api::rows::store::{BlobHash, Row, RowKey, Stamp};
+use std::collections::BTreeMap;
 use proptest::prelude::*;
 
 fn step(inputs: Vec<NamedInput>, outputs: Vec<String>) -> Step {
@@ -107,44 +108,38 @@ fn a_real_directory_is_the_actions_input_root_and_stands_alone() {
     assert_eq!(key_of(&beside), Err(StepFault::RootNotAlone));
 }
 
-/// A stand-in view over rows written by hand: the one way to stand a corrupt row under a key.
-struct Rows(Vec<(RowKey, Row)>);
-
-impl View for Rows {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, row)| row.clone())
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.0.iter().filter(|(k, _)| &k.table == table && k.key.starts_with(prefix)).map(|(k, row)| (k.key.clone(), row.clone())).collect()
-    }
-    fn seq(&self) -> u64 {
-        0
-    }
-}
-
-/// Old `BuildCache::get` ("only an absent row is a miss") and `verify_action_key`: a row that does not read, that
-/// stands under a key which is not its own, or whose outputs are out of order is answered as corrupt, never as a miss.
+/// Old `BuildCache::get` ("only an absent row is a miss") and `verify_action_key`: a record that does not read, that
+/// names no key, whose result does not read or is of another key than its field says, or whose outputs are out of
+/// order is answered as corrupt, never as a miss; a record under another key is not this lookup's.
 #[test]
-fn a_row_that_does_not_read_or_stands_under_another_key_or_holds_outputs_out_of_order_is_corrupt_not_a_miss() {
-    let place = Place::whole_world(Id::of(crate::PURPOSE_RESULT, &[b"a place"]));
-    let who = Id::of(crate::PURPOSE_RESULT, &[b"a writer"]);
+fn a_record_that_does_not_read_or_is_of_another_key_or_holds_outputs_out_of_order_is_corrupt_not_a_miss() {
+    let place = Place::whole_world(Id::of(Purpose::new("buildcache.unit_test"), &[b"a place"]));
+    let who = Id::of(Purpose::new("buildcache.unit_test"), &[b"a writer"]);
     let stamp = Stamp { who, when: Moment(1), basis: who, machine: who };
+    let at = RowKey::by_id(TABLE_RECORD, who);
     let key = ReapiDigest::of(b"a step");
     let output = |path: &str| StoredOutput { path: path.into(), sha256: [0; 32], size_bytes: 0, blob: BlobHash([0; 32]) };
-    let result = |key: ReapiDigest, outputs: Vec<StoredOutput>| {
-        let id = Id::of(crate::PURPOSE_RESULT, &[b"a result"]);
-        ResultRow { id, key, outputs, exit_code: 0, log: None, run: id, run_tree: id, fence: Fence { name: "f".into(), proved: false }, commits: Vec::new() }
+    let result = |key: ReapiDigest, outputs: Vec<StoredOutput>| ResultRow { key, outputs, exit_code: 0, log: None, run: who, run_tree: who, fence: Fence { name: "f".into(), proved: false } };
+    let record = |fields: BTreeMap<String, String>| {
+        let body = RecordBody { text: String::new(), fields, writer: Writer { id: who, class: WriterClass::Outside }, source: Source::ToolOutput, level: 1 };
+        Row::new(kinds::RESULT, place, stamp, postcard::to_allocvec(&body).unwrap())
     };
-    let stored = |at: RowKey, row: &ResultRow| Draft::in_form(at, kinds::RESULT, place, row).unwrap().stamped(&stamp);
     let good = result(key, vec![output("a"), output("b")]);
-    let at = row_key(&key, &good.id);
-    assert_eq!(results_seen(&Rows(Vec::new()), &place, &key).unwrap().len(), 0, "only an absent row is a miss");
-    assert_eq!(results_seen(&Rows(vec![stored(at.clone(), &good)]), &place, &key).unwrap().len(), 1);
-    let unreadable = Row::new(kinds::RESULT, place, stamp, b"not a result".to_vec());
-    let other_key = stored(at.clone(), &result(ReapiDigest::of(b"another step"), vec![output("a")])).1;
-    let out_of_order = stored(at.clone(), &result(key, vec![output("b"), output("a")])).1;
-    for corrupt in [unreadable, other_key, out_of_order] {
-        let refusal = results_seen(&Rows(vec![(at.clone(), corrupt)]), &place, &key).expect_err("a corrupt row is answered");
+    assert_eq!(admitted(&key, &at, &record(fields_of(&good).unwrap())), Ok(Some(good.clone())));
+    assert_eq!(admitted(&ReapiDigest::of(b"another step"), &at, &record(fields_of(&good).unwrap())), Ok(None), "a record under another key");
+    let mut of_another_key = fields_of(&result(ReapiDigest::of(b"another step"), vec![output("a")])).unwrap();
+    of_another_key.insert("key".into(), key_text(&key));
+    let mut unreadable_result = fields_of(&good).unwrap();
+    unreadable_result.insert("result".into(), "00".into());
+    let corrupt = [
+        Row::new(kinds::RESULT, place, stamp, b"not a record".to_vec()),
+        record(BTreeMap::new()),
+        record(unreadable_result),
+        record(of_another_key),
+        record(fields_of(&result(key, vec![output("b"), output("a")])).unwrap()),
+    ];
+    for row in corrupt {
+        let refusal = admitted(&key, &at, &row).expect_err("a corrupt record is answered");
         assert_eq!(refusal.word, crate::words::RESULT_CORRUPT);
     }
 }

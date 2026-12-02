@@ -6,8 +6,10 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::decls::grant::powers::DELETE;
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -16,15 +18,21 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    // A plain table of its own, given whole by the view; a result names the commit of its inputs as its source
-    // (Memory's lineage), so an erase of that commit takes it, and the body hides a result from a reader who is not
-    // shown that commit. A result keyed by its step is read by a scan of one key's prefix ("indexed: none").
-    d.kinds = vec![KindDecl::new(kinds::RESULT, kinds::RESULT, Shape::Table)];
+    // A result is content (output paths, the fence's name, the large bytes of what a build made): a record of
+    // Memory's, written from the commits that name its inputs. The view narrows it as every record, and an erase of
+    // one of those commits or of the record itself takes it with its lineage and its large bytes, with no body of this
+    // pack present. Indexed: none (brief section 2): it is read by its key's field, not found by its words.
+    let mut result = KindDecl::new(kinds::RESULT, TABLE_RECORD, Shape::Record);
+    result.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    d.kinds = vec![result];
+    // `buildcache.remove` takes a record out by the core's own delete, an act inside the caller's: every holder on
+    // the way needs that power, so the pack asks for it with the install; the caller needs it as well.
+    d.grant_asked = GrantAsked { powers: [DELETE].into_iter().collect() };
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        purposes: vec![Name::new(crate::PURPOSE_RESULT.as_str())],
+        purposes: Vec::new(),
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
         // A member may key and look up; `buildcache.store` and `buildcache.remove` are given by name to whoever may
