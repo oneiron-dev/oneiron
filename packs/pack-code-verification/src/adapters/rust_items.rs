@@ -176,31 +176,97 @@ fn body_opens(parens: &mut i64, code: &str) -> bool {
     false
 }
 
+fn join(a: &str, b: &str) -> String {
+    if a.is_empty() { b.to_owned() } else { format!("{a}/{b}") }
+}
+
+/// A path as the file system reads it: its `.` steps dropped, each `..` taking back the step before it (the tree's
+/// key). `None`: it climbs above the tree's root.
+fn normalised(path: &str) -> Option<String> {
+    let mut steps: Vec<&str> = Vec::new();
+    for step in path.split('/') {
+        match step {
+            "" | "." => {}
+            ".." => {
+                steps.pop()?;
+            }
+            step => steps.push(step),
+        }
+    }
+    Some(steps.join("/"))
+}
+
+/// A plain string literal of a relative path at the start of `s` (`"wire.rs"`), and what follows it. `None`: any
+/// other spelling (a macro, a raw string, an escape, a path from the root): this reader resolves none of them.
+fn relative_path_literal(s: &str) -> Option<(&str, &str)> {
+    let (literal, rest) = s.strip_prefix('"')?.split_once('"')?;
+    (!literal.contains('\\') && !literal.starts_with('/')).then_some((literal, rest))
+}
+
+/// The `path` attributes of a `mod` line's header: `#[path = "x.rs"]`, and under `cfg_attr(.., path = "x.rs")`; true
+/// when one stands outright (the module's own file is then no candidate). `None`: a `path` this reader does not
+/// resolve.
+fn path_attributes(header_raw: &str) -> Option<(Vec<String>, bool)> {
+    let (mut found, mut outright) = (Vec::new(), false);
+    let mut rest = header_raw;
+    while let Some(at) = rest.find("path") {
+        let (before, after) = (rest[..at].trim_end(), rest[at + 4..].trim_start());
+        rest = &rest[at + 4..];
+        let Some(value) = after.strip_prefix('=') else { continue };
+        if before.ends_with("#[") || before.ends_with('(') || before.ends_with(',') {
+            found.push(relative_path_literal(value.trim_start())?.0.to_owned());
+            outright |= before.ends_with("#[");
+        }
+    }
+    Some((found, outright))
+}
+
 /// The files a `mod name;` line may name, from the file it stands in and the inline modules around it: both the
 /// crate-root and the module-file layouts, so the header covers more files, never fewer. `#[path = ".."]` names the
-/// file outright.
-fn files_named(path: &str, inline: &[&str], name: &str, header_raw: &str) -> Vec<String> {
+/// file outright; under `cfg_attr` it names one more. Each is resolved to the tree's key (`./`, `../`). `None`: a
+/// `path` this reader does not resolve: the naming file is then not read, never an equal list.
+fn files_named(path: &str, inline: &[&str], name: &str, header_raw: &str) -> Option<Vec<String>> {
     let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
     let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".rs");
-    let join = |a: &str, b: &str| if a.is_empty() { b.to_owned() } else { format!("{a}/{b}") };
-    let attribute_path = header_raw.split_once("#[path").and_then(|(_, r)| r.split('"').nth(1));
+    let (attribute_paths, outright) = path_attributes(header_raw)?;
     let mut out = Vec::new();
     for base in [dir.to_owned(), join(dir, stem)] {
         let base = inline.iter().fold(base, |b, m| join(&b, m));
-        match attribute_path {
-            Some(p) => out.push(join(&base, p)),
-            None => out.extend([join(&base, &format!("{name}.rs")), join(&base, &format!("{name}/mod.rs"))]),
+        out.extend(attribute_paths.iter().map(|p| join(&base, p)));
+        if !outright {
+            out.extend([join(&base, &format!("{name}.rs")), join(&base, &format!("{name}/mod.rs"))]);
         }
     }
-    if let Some(p) = attribute_path {
-        out.push(join(dir, p));
-    }
+    out.extend(attribute_paths.iter().map(|p| join(dir, p)));
+    // A path that climbs above the tree's root names no file of it.
+    let mut out: Vec<String> = out.iter().filter_map(|f| normalised(f)).collect();
     // A file never names itself (rustc refuses a circular module): the crate-root layout read from `src/a.rs`
     // would name `src/a.rs` for `mod a;`, and that file would never be steady.
     out.retain(|f| f != path);
     out.sort();
     out.dedup();
-    out
+    Some(out)
+}
+
+/// The files the `include!` calls of a line name, read from the folder of the file they stand in, as rustc reads
+/// them (`include_str!` is no edge). `None`: one whose argument is no plain literal on its line (a `concat!`, an
+/// `env!`, an escape): not resolved.
+fn included(path: &str, raw: &str, code: &str) -> Option<Vec<String>> {
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = code[from..].find("include!").map(|a| a + from) {
+        from = at + "include!".len();
+        if code[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        // The lexer keeps one character of code for each of the line: the argument is read from the raw line.
+        let arg = raw.char_indices().nth(code[..from].chars().count()).map_or("", |(i, _)| &raw[i..]);
+        let (literal, rest) = relative_path_literal(arg.trim_start().strip_prefix('(')?.trim_start())?;
+        rest.trim_start().strip_prefix(')')?;
+        out.extend(normalised(&join(dir, literal)));
+    }
+    Some(out)
 }
 
 /// A statement being read: its entry, the depth it opened at, the parentheses of its signature still open, whether
@@ -234,6 +300,9 @@ struct Scope {
     proves: String,
     /// A `proptest!` block's case count.
     cases: Option<u64>,
+    /// An inline module whose header holds a `path` attribute: it moves the folder of the `mod name;` lines inside
+    /// it, which this reader does not follow (they leave the file not read).
+    moved: bool,
 }
 
 fn push_line(text: &mut String, raw: &str) {
@@ -266,8 +335,9 @@ fn attribute_end(code: &str) -> Option<usize> {
 }
 
 /// The statements of one file. `inherited` is the text the `mod name;` lines naming this file hand it.
-/// `None`: the file does not read: it ends inside a statement, a string, a comment or an attribute, or a brace
-/// closes what never opened. It then lists nothing, and the list says the file was not read: never "equal".
+/// `None`: the file does not read: it ends inside a statement, a string, a comment or an attribute, a brace closes
+/// what never opened, or a `#[path]` or an `include!` names a file this reader does not resolve. It then lists
+/// nothing, and the list says the file was not read: never "equal".
 pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListing> {
     let mut found = Vec::new();
     let mut named = Vec::new();
@@ -288,6 +358,14 @@ pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListin
     for (n, raw) in text.lines().enumerate() {
         let code = lexer.code(raw);
         let mut line = code.trim();
+        // A literal `include!` is an edge as a `mod name;` line is: the line and what stands around it stand above
+        // every statement of the file it names, so deleting it changes their digests.
+        let files = included(path, raw, &code)?;
+        if !files.is_empty() {
+            let mut text = file_proves.clone();
+            scopes.iter().for_each(|s| text.push_str(&s.proves));
+            named.push((files, text + raw.trim() + "\n"));
+        }
         if open.is_none() {
             let mut attribute_here = false;
             if header.attribute_open > 0 {
@@ -352,8 +430,11 @@ pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListin
             } else if let Some(name) = name_after(line, "mod ") {
                 let head = std::mem::take(&mut header);
                 if line.contains('{') {
+                    let moved = path_attributes(&head.text).is_none_or(|(paths, _)| !paths.is_empty());
                     let proves = if head.text.contains("cfg") { head.text + raw + "\n" } else { String::new() };
-                    scopes.push(Scope { depth, name: Some(name.to_owned()), proves, cases: None });
+                    scopes.push(Scope { depth, name: Some(name.to_owned()), proves, cases: None, moved });
+                } else if scopes.iter().any(|s| s.moved) {
+                    return None;
                 } else {
                     // `mod name;`: the line itself, its header and what stands around it stand above every
                     // statement of the file it names, with or without a header: a candidate that deletes the line
@@ -361,13 +442,13 @@ pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListin
                     let mut text = file_proves.clone();
                     scopes.iter().for_each(|s| text.push_str(&s.proves));
                     let inline: Vec<&str> = scopes.iter().filter_map(|s| s.name.as_deref()).collect();
-                    let files = files_named(path, &inline, name, &head.text);
+                    let files = files_named(path, &inline, name, &head.text)?;
                     named.push((files, text + &head.text + raw.trim() + "\n"));
                 }
             } else if line.starts_with("proptest!") && line.contains('{') {
                 // Every attribute above the block stands above each property in it.
                 let head = std::mem::take(&mut header);
-                scopes.push(Scope { depth, name: None, proves: head.text + raw + "\n", cases: None });
+                scopes.push(Scope { depth, name: None, proves: head.text + raw + "\n", cases: None, moved: false });
             } else if line.is_empty() {
                 // A blank line or a comment.
                 if !header.text.is_empty() {

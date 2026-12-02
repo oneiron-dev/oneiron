@@ -105,6 +105,45 @@ fn a_path_mod_line_deleted_and_a_block_swapped_for_a_line_are_held() {
     assert_eq!(judged(&tree("mod wire;\n"), &tree("mod wire {}\n")), text_changed(), "a line turned into an empty block");
 }
 
+/// A `#[path]` edge resolves as rustc reads it: dot steps (`./wire.rs`, `../tests/wire.rs`) meet the tree's key, and
+/// a `path` under `cfg_attr` names its file as well as the module's own; deleting any of these `mod` lines changes
+/// the named file's digests and is held. A spelling this reader does not resolve (an escape in the string, a macro,
+/// a path from the root, a `mod name;` inside an inline module whose `#[path]` moves its folder) leaves the naming
+/// file NOT READ, held always: never an equal list.
+#[test]
+fn a_path_with_dot_steps_or_under_cfg_attr_is_followed_and_one_unresolved_is_not_read() {
+    let tree = |lib: &str| list_of(&[("src/lib.rs", lib), ("src/wire.rs", GRANDCHILD), ("tests/wire.rs", GRANDCHILD)]);
+    for line in ["#[path = \"./wire.rs\"]\nmod frame;\n", "#[path = \"../tests/wire.rs\"]\nmod frame;\n", "#[cfg_attr(feature = \"wire\", path = \"wire.rs\")]\nmod frame;\n"] {
+        let green = tree(line);
+        assert!(green.unread_files.is_empty(), "{line:?}");
+        assert_eq!(judged(&green, &tree("")), text_changed(), "{line:?} deleted");
+    }
+    for line in ["#[path = \"w\\x69re.rs\"]\nmod frame;\n", "#[path = concat!(\"wire\", \".rs\")]\nmod frame;\n", "#[path = \"/wire.rs\"]\nmod frame;\n", "#[path = \"tests\"]\nmod moved {\n    mod wire;\n}\n"] {
+        let list = tree(line);
+        assert_eq!(list.unread_files, ["src/lib.rs"], "{line:?}");
+        assert_eq!(judged(&list, &list), vec![tokens::FILE_NOT_READ.to_owned()], "{line:?}: never equal");
+    }
+}
+
+/// A file brought in by a literal `include!` is an edge as a `mod` line is: the line's text stands above every
+/// statement of the included file (its path read from the including file's folder), so deleting the `include!`
+/// changes their digests and is held. An `include!` whose argument is no plain literal leaves the including file
+/// NOT READ, held always; `include_str!` is no edge.
+#[test]
+fn an_include_line_deleted_is_held_and_one_unresolved_is_not_read() {
+    let tree = |lib: &str| list_of(&[("src/lib.rs", lib), ("src/gen/wire.rs", GRANDCHILD)]);
+    for line in ["include!(\"gen/wire.rs\");\n", "mod tests {\n    include!(\"./gen/wire.rs\");\n}\n"] {
+        let green = tree(line);
+        assert!(green.unread_files.is_empty(), "{line:?}");
+        assert_eq!(judged(&green, &tree("")), text_changed(), "{line:?} deleted");
+    }
+    let unresolved = tree("include!(concat!(env!(\"OUT_DIR\"), \"/wire.rs\"));\n");
+    assert_eq!(unresolved.unread_files, ["src/lib.rs"]);
+    assert_eq!(judged(&unresolved, &unresolved), vec![tokens::FILE_NOT_READ.to_owned()]);
+    let text = tree("const WIRE: &str = include_str!(\"gen/wire.rs\");\n");
+    assert!(text.unread_files.is_empty() && judged(&text, &tree("")).is_empty(), "include_str! is no edge");
+}
+
 /// A Cargo file that differs from green's is held with `cargo_file_changed` whatever the Setting lists (the third
 /// reading's first MED line): four ways a `Cargo.toml` turns tests off, and a `.cargo/config.toml` that thins every
 /// property, each with lists that are otherwise equal. Byte-for-byte equal Cargo files hold nothing, and a first
