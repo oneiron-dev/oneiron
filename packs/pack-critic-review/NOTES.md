@@ -78,7 +78,9 @@ read as 0 (the old `critic.rs` refused it; a Setting's value is not refused by a
 - The review's row counts the findings written for it (`ReviewBody::findings`, a count, no content), raised by
   `critic.finding.add`. A triage whose caller is shown fewer is refused `critic.triage.not_whole` with the two numbers.
   The old triage (`critic.rs` `triage_critiques`) takes every critique of its run in-process and has no rule for a
-  reader who lacks a source. Proved on a bench (`check_whole`); through the host it waits for a finding.
+  reader who lacks a source. Proved on a bench (`check_whole`); through the host it waits for a finding. LIMIT: on a
+  vault with two machines the count is one row's number, not a sum: findings written on two machines before an
+  exchange can leave a count short of the findings (a line for the lead).
 - What an outcome weighs (`OutcomeBody::scoring`): `Scores` for the Owner's verdict only; `StatedScoresNone` for a
   held-out run or an audit, stated by the outcome's writer (`by`): THE HELD-OUT RUN'S AND THE AUDIT'S SCORE WAIT FOR THE
   PACK THAT PUBLISHES THEIR KINDS (none has; `experiment-loop` is not built); `ScoresNone` for a task's result, an outcome
