@@ -180,9 +180,9 @@ fn words_of(shown: &RequestShown) -> Vec<&'static str> {
 #[test]
 fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_are_one_commit_with_no_ask() {
     let (mut vault, calls) = vault_sealed_by(Mode::Seals);
-    let mia = vault.let_in("signer-a", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
-    let signed = signs(&mut vault, &mia, request, "mia");
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
+    let signed = signs(&mut vault, &signer_a, request, "signer-a");
     assert_eq!((signed.step, signed.state.status), (Step::AwaitingSeal, Status::AwaitingSeal), "the seal is owed, not written inline");
     assert!(shown(&mut vault, request).sealed.is_empty());
     let ticked = vault.ticks(4);
@@ -212,9 +212,9 @@ fn the_seal_through_the_port_the_sealed_version_completed_and_the_newer_status_a
 #[test]
 fn with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_the_work_is_tried_again() {
     let (mut vault, calls) = vault_sealed_by(Mode::FailsOnce);
-    let mia = vault.let_in("signer-a", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
-    signs(&mut vault, &mia, request, "mia");
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
+    signs(&mut vault, &signer_a, request, "signer-a");
     vault.ticks_and_refusals(3);
     let waiting = shown(&mut vault, request);
     assert_eq!(waiting.state.status, Status::AwaitingSeal, "a sealer that cannot work completes nothing");
@@ -234,9 +234,9 @@ fn with_a_filler_that_fails_the_request_stays_signed_and_waiting_for_a_seal_and_
 #[test]
 fn with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_here() {
     let mut vault = vault();
-    let mia = vault.let_in("Mia", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
-    signs(&mut vault, &mia, request, "mia");
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
+    signs(&mut vault, &signer_a, request, "signer-a");
     vault.ticks_and_refusals(3);
     assert_eq!(shown(&mut vault, request).state.status, Status::AwaitingSeal);
     let verify = refused(vault.owner_answer(verbs::VERIFY, &ItemRef { request, item: 0, event: None }, home()));
@@ -247,27 +247,27 @@ fn with_no_filler_it_is_not_completed_and_esign_verify_ends_in_esign_no_sealer_h
 fn two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_the_window_esign_window_ended() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
-    let request = sent(&mut vault, true, &[("mia", &mia), ("noa", &noa)], 600);
-    let early = SignArgs { request, recipient: reference("noa"), action: SignAction::Review, shown: None };
-    assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &early, home())).word, words::NOT_YOUR_TURN);
+    let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
+    let request = sent(&mut vault, true, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 600);
+    let early = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None };
+    assert_eq!(refused(vault.call_as(&signer_b.key, verbs::SIGN, &early, home())).word, words::NOT_YOUR_TURN);
     assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen"], "a signer out of turn writes nothing, not even viewed");
-    // Mia is not Noa: the recipient names the person who may act for it.
-    let as_noa = SignArgs { request, recipient: reference("noa"), action: SignAction::Load, shown: None };
-    assert_eq!(refused(vault.call_as(&mia.key, verbs::SIGN, &as_noa, home())).word, words::NO_SUCH_REQUEST, "the same word as for a request that does not stand");
-    assert_eq!(signs(&mut vault, &mia, request, "mia").state.status, Status::Pending, "the second signer's turn came");
-    // Noa's window ends before she acts: the deadline armed for her window writes "expired" once, with her id.
+    // The first signer is not the second: the recipient names the person who may act for it.
+    let as_noa = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Load, shown: None };
+    assert_eq!(refused(vault.call_as(&signer_a.key, verbs::SIGN, &as_noa, home())).word, words::NO_SUCH_REQUEST, "the same word as for a request that does not stand");
+    assert_eq!(signs(&mut vault, &signer_a, request, "signer-a").state.status, Status::Pending, "the second signer's turn came");
+    // The second signer's window ends before they act: the deadline armed for that window writes "expired" once, with their id.
     vault.tick_after(601_000);
     vault.ticks(3);
-    let late = SignArgs { request, recipient: reference("noa"), action: SignAction::Review, shown: None };
-    assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
+    let late = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None };
+    assert_eq!(refused(vault.call_as(&signer_b.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
     // The old rule, kept: a request past a window is the expiry's, and an extend does not open it again.
     let extend = refused(vault.owner_answer(verbs::EXTEND, &ExtendArgs { request, expires_at: vault.now() / 1_000 + 200_000 }, home()));
     assert_eq!((extend.word, extend.why.as_str()), (words::REQUEST_INVALID, "signing window cannot be extended"));
     let after = shown(&mut vault, request);
     assert_eq!(after.state.status, Status::Expired);
     let expiries: Vec<&EsignEvent> = after.events.iter().map(|row| &row.event).filter(|event| matches!(event, EsignEvent::Expired { .. })).collect();
-    assert_eq!(expiries, [&EsignEvent::Expired { recipient: Some(reference("noa")) }]);
+    assert_eq!(expiries, [&EsignEvent::Expired { recipient: Some(reference("signer-b")) }]);
     assert!(after.sealed.is_empty() && vault.open_asks().is_empty());
 }
 
@@ -275,14 +275,14 @@ fn two_signers_in_order_a_signer_out_of_turn_gets_esign_not_your_turn_and_after_
 fn esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_first_end() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let noa = vault.let_in("Noa", Some(home()));
-    let request = sent(&mut vault, false, &[("noa", &noa)], 600);
+    let signer_b = vault.let_in("signer-b", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-b", &signer_b)], 600);
     let extended: RequestState = vault.owner(verbs::EXTEND, &ExtendArgs { request, expires_at: vault.now() / 1_000 + 200_000 }, home());
     assert_eq!(extended.status, Status::Pending);
-    // Past the first end of the window and of the request (a day after it): nothing expired, and Noa signs.
+    // Past the first end of the window and of the request (a day after it): nothing expired, and the signer signs.
     vault.tick_after(100_000_000);
     assert_eq!(shown(&mut vault, request).state.status, Status::Pending, "the expiry armed for the first end did not fire");
-    assert_eq!(signs(&mut vault, &noa, request, "noa").state.status, Status::AwaitingSeal);
+    assert_eq!(signs(&mut vault, &signer_b, request, "signer-b").state.status, Status::AwaitingSeal);
     vault.ticks(4);
     assert_eq!(shown(&mut vault, request).state.status, Status::Completed);
 }
@@ -291,8 +291,8 @@ fn esign_extend_before_the_window_ends_moves_it_and_the_signer_signs_after_the_f
 fn at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let noa = vault.let_in("Noa", Some(home()));
-    let request = sent(&mut vault, false, &[("noa", &noa)], 600);
+    let signer_b = vault.let_in("signer-b", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-b", &signer_b)], 600);
     // Not before the end of the window; at it, once.
     vault.tick_after(500_000);
     assert_eq!(shown(&mut vault, request).state.status, Status::Pending);
@@ -305,20 +305,20 @@ fn at_the_end_of_its_window_a_request_nobody_signed_is_expired_once_with_no_seal
     assert_eq!(after.state.status, Status::Expired);
     assert_eq!(words_of(&after), ["drafted", "frozen", "expired"], "expired is written once, by the armed job");
     assert!(after.sealed.is_empty());
-    let late = SignArgs { request, recipient: reference("noa"), action: SignAction::Review, shown: None };
-    assert_eq!(refused(vault.call_as(&noa.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
+    let late = SignArgs { request, recipient: reference("signer-b"), action: SignAction::Review, shown: None };
+    assert_eq!(refused(vault.call_as(&signer_b.key, verbs::SIGN, &late, home())).word, words::WINDOW_ENDED);
 }
 
 #[test]
 fn esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs() {
     let (mut vault, calls) = vault_sealed_by(Mode::Seals);
-    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
-    let request = sent(&mut vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
-    signs(&mut vault, &mia, request, "mia");
+    let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 3_600);
+    signs(&mut vault, &signer_a, request, "signer-a");
     let voided: RequestState = vault.owner(verbs::VOID, &VoidArgs { request, reason: "the tenant withdrew".to_string() }, home());
     assert_eq!(voided.status, Status::Voided);
     // An ended request answers its status: no edit and no sign act lands.
-    let late = step(&mut vault, &noa, request, "noa", SignAction::Review);
+    let late = step(&mut vault, &signer_b, request, "signer-b", SignAction::Review);
     assert_eq!((late.step, late.state.status), (Step::Ended, Status::Voided));
     vault.ticks(4);
     let after = shown(&mut vault, request);
@@ -331,9 +331,9 @@ fn esign_void_before_the_last_signature_ends_the_request_and_no_seal_runs() {
 #[test]
 fn after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed_once() {
     let (mut vault, calls) = vault_sealed_by(Mode::Seals);
-    let mia = vault.let_in("signer-a", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
-    signs(&mut vault, &mia, request, "mia");
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
+    signs(&mut vault, &signer_a, request, "signer-a");
     vault.close();
     vault.reopen();
     vault.ticks(4);
@@ -350,21 +350,21 @@ fn after_a_close_a_reopen_and_a_tick_a_request_signed_before_the_close_is_sealed
 #[test]
 fn a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_field_or_event() {
     let mut vault = vault();
-    let mia = vault.let_in("Mia", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
     // In the same place without the power: a person who holds no Grant.
-    let guest = vault.let_in("Gus", None);
+    let guest = vault.let_in("guest-a", None);
     assert_eq!(refused(vault.call_as(&guest.key, verbs::READ, &RequestRef { request }, home())).word.as_str(), "grant.missing_power");
     assert_eq!(refused(vault.call_as(&guest.key, verbs::LIST, &ListArgs {}, home())).word.as_str(), "grant.missing_power");
     // In another place with the power: the request is not there, and the list is empty.
-    let far = vault.let_in("Fay", Some(elsewhere()));
+    let far = vault.let_in("reader-far", Some(elsewhere()));
     assert_eq!(refused(vault.call_as(&far.key, verbs::READ, &RequestRef { request }, elsewhere())).word, words::NO_SUCH_REQUEST);
     let listed: Listed = vault.done_by(Some(far.key), verbs::LIST, &ListArgs {}, elsewhere());
     assert!(listed.requests.is_empty());
-    let step = SignArgs { request, recipient: reference("mia"), action: SignAction::Load, shown: None };
+    let step = SignArgs { request, recipient: reference("signer-a"), action: SignAction::Load, shown: None };
     assert_eq!(refused(vault.call_as(&far.key, verbs::SIGN, &step, elsewhere())).word, words::NO_SUCH_REQUEST);
     // The member of the request's own place reads it.
-    let listed: Listed = vault.done_by(Some(mia.key), verbs::LIST, &ListArgs {}, home());
+    let listed: Listed = vault.done_by(Some(signer_a.key), verbs::LIST, &ListArgs {}, home());
     assert_eq!(listed.requests.len(), 1);
 }
 
@@ -372,11 +372,11 @@ fn a_member_with_no_esign_read_at_the_requests_place_sees_no_request_recipient_f
 fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_commit_with_the_body_switched_off() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let mia = vault.let_in("Mia", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
-    let image = SignatureArgs { request, recipient: reference("mia"), image: png() };
-    done(vault.call_as(&mia.key, verbs::SIGNATURE_PUT, &image, home()), &verbs::SIGNATURE_PUT);
-    signs(&mut vault, &mia, request, "mia");
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
+    let image = SignatureArgs { request, recipient: reference("signer-a"), image: png() };
+    done(vault.call_as(&signer_a.key, verbs::SIGNATURE_PUT, &image, home()), &verbs::SIGNATURE_PUT);
+    signs(&mut vault, &signer_a, request, "signer-a");
     vault.ticks(4);
     assert_eq!(shown(&mut vault, request).state.status, Status::Completed);
     // Where the words and the bytes sit before the erase: a row stands in each of the pack's five tables.
@@ -400,14 +400,14 @@ fn erase_the_request_its_events_items_and_sealed_copies_are_gone_in_the_erases_c
 #[test]
 fn esign_send_by_a_member_is_held_as_an_outbound_send_until_admitted_then_the_version_is_fixed_and_nothing_is_called_sent() {
     let mut vault = vault();
-    let mia = vault.let_in("Mia", Some(home()));
+    let signer_a = vault.let_in("signer-a", Some(home()));
     // `esign.send` is given by name: a member's role does not hold it.
-    let args = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
-    let drafted: RequestState = vault.done_by(Some(mia.key), verbs::DRAFT, &args, home());
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &signer_a)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let drafted: RequestState = vault.done_by(Some(signer_a.key), verbs::DRAFT, &args, home());
     let request = RequestRef { request: drafted.request };
-    assert_eq!(refused(vault.call_as(&mia.key, verbs::SEND, &request, home())).word.as_str(), "grant.missing_power");
-    vault.give(Holder::person(mia.person.0), None, &[verbs::SEND], Reach::Vault);
-    let held = vault.call_as(&mia.key, verbs::SEND, &request, home());
+    assert_eq!(refused(vault.call_as(&signer_a.key, verbs::SEND, &request, home())).word.as_str(), "grant.missing_power");
+    vault.give(Holder::person(signer_a.person.0), None, &[verbs::SEND], Reach::Vault);
+    let held = vault.call_as(&signer_a.key, verbs::SEND, &request, home());
     assert!(matches!(held, CallAnswer::Held { .. }), "a member's send waits for the Owner: {held:?}");
     let before = shown(&mut vault, drafted.request);
     assert_eq!((before.state.status, words_of(&before)), (Status::Draft, vec!["drafted"]), "nothing is written while the send is held");
@@ -431,39 +431,39 @@ fn agent_step(vault: &mut Vault, who: &LetIn, request: Id, label: &str, action: 
 #[test]
 fn an_agents_esign_sign_ends_in_an_ask_to_a_human_and_with_the_dial_closed_in_esign_needs_a_human() {
     let mut vault = vault();
-    let scout = vault.let_in_agent("agent-a", Some(home()));
-    let request = sent(&mut vault, false, &[("scout", &scout)], 3_600);
-    let saved = SignAction::SaveField { field: reference("scout/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
-    assert!(agent_step(&mut vault, &scout, request, "scout", saved.clone()).is_empty());
-    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
+    let agent = vault.let_in_agent("agent-a", Some(home()));
+    let request = sent(&mut vault, false, &[("agent-a", &agent)], 3_600);
+    let saved = SignAction::SaveField { field: reference("agent-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", saved.clone()).is_empty());
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", SignAction::Review).is_empty());
     // An agent's act is never "viewed" (the old fix 7855): its access is proven, and the chain says so.
     assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen", "access_verified", "field_saved", "reviewed"]);
     // The dial is closed: the yes to the Gate's ask does not make the agent's act a person's, and nothing is signed.
-    let refused_with = agent_step(&mut vault, &scout, request, "scout", YES);
+    let refused_with = agent_step(&mut vault, &agent, request, "agent-a", YES);
     assert_eq!(refused_with, [words::NEEDS_A_HUMAN.as_str()]);
     assert!(!words_of(&shown(&mut vault, request)).contains(&"signed"), "nothing is signed while the dial is closed");
     // The Owner opens the dial (a risky Setting). That is one half: this request does not open this recipient
     // to an automated sign act, so the agent's act still goes to a human.
     done(vault.set(None, keys::AGENT_MAY_SIGN, Value::Bool(true)), &Name::new("setting.set"));
-    assert_eq!(agent_step(&mut vault, &scout, request, "scout", YES), [words::NEEDS_A_HUMAN.as_str()]);
+    assert_eq!(agent_step(&mut vault, &agent, request, "agent-a", YES), [words::NEEDS_A_HUMAN.as_str()]);
     assert!(!words_of(&shown(&mut vault, request)).contains(&"signed"), "the dial alone opens nothing: the request's own rule for the recipient is closed by default");
     // A request whose sender opened this recipient to an automated act, under the open dial: the agent's act
     // lands after the Gate's own ask.
-    let mut opened = document(&vault, false, &[("scout", &scout)], 3_600);
+    let mut opened = document(&vault, false, &[("agent-a", &agent)], 3_600);
     opened.recipients[0].automated = true;
     let request = send_document(&mut vault, opened.clone());
-    assert!(agent_step(&mut vault, &scout, request, "scout", saved.clone()).is_empty());
-    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
-    assert!(agent_step(&mut vault, &scout, request, "scout", YES).is_empty());
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", saved.clone()).is_empty());
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", SignAction::Review).is_empty());
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", YES).is_empty());
     let after = shown(&mut vault, request);
     assert!(words_of(&after).contains(&"signed"));
     assert_eq!(after.state.status, Status::AwaitingSeal);
     // The request's rule alone opens nothing either: with the dial closed again the same kind of request waits.
     done(vault.set(None, keys::AGENT_MAY_SIGN, Value::Bool(false)), &Name::new("setting.set"));
     let request = send_document(&mut vault, opened);
-    assert!(agent_step(&mut vault, &scout, request, "scout", saved).is_empty());
-    assert!(agent_step(&mut vault, &scout, request, "scout", SignAction::Review).is_empty());
-    assert_eq!(agent_step(&mut vault, &scout, request, "scout", YES), [words::NEEDS_A_HUMAN.as_str()]);
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", saved).is_empty());
+    assert!(agent_step(&mut vault, &agent, request, "agent-a", SignAction::Review).is_empty());
+    assert_eq!(agent_step(&mut vault, &agent, request, "agent-a", YES), [words::NEEDS_A_HUMAN.as_str()]);
 }
 
 fn png() -> Vec<u8> {
@@ -476,25 +476,25 @@ fn png() -> Vec<u8> {
 fn a_signature_image_is_decoded_written_again_and_bound_to_its_recipient_before_it_is_evidence() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
-    let mut document = document(&vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
+    let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
+    let mut document = document(&vault, false, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 3_600);
     for field in &mut document.fields {
         field.meta = FieldMeta::Signature;
     }
     let request = send_document(&mut vault, document);
     let put = |vault: &mut Vault, who: &LetIn, label: &str, image: Vec<u8>| vault.call_as(&who.key, verbs::SIGNATURE_PUT, &SignatureArgs { request, recipient: reference(label), image }, home());
     // Who puts it is judged before a byte is decoded; bytes that are no image are refused by the decoder's own word.
-    assert_eq!(refused(put(&mut vault, &noa, "mia", png())).word, words::NO_SUCH_REQUEST);
-    let no_image = refused(put(&mut vault, &mia, "mia", b"not an image".to_vec()));
+    assert_eq!(refused(put(&mut vault, &signer_b, "signer-a", png())).word, words::NO_SUCH_REQUEST);
+    let no_image = refused(put(&mut vault, &signer_a, "signer-a", b"not an image".to_vec()));
     assert_eq!((no_image.word, no_image.why.as_str()), (words::REQUEST_INVALID, "signature image format"));
-    let mias: SignaturePut = proofs_host::decode(&done(put(&mut vault, &mia, "mia", png()), &verbs::SIGNATURE_PUT).0);
-    // Noa cannot sign with Mia's image: it is bound to Mia.
-    let borrowed = SignArgs { request, recipient: reference("noa"), action: SignAction::SaveField { field: reference("noa/place"), value: FieldValue::Signature { image_ref: mias.image_ref.clone() } }, shown: None };
-    let not_bound = refused(vault.call_as(&noa.key, verbs::SIGN, &borrowed, home()));
+    let first_image: SignaturePut = proofs_host::decode(&done(put(&mut vault, &signer_a, "signer-a", png()), &verbs::SIGNATURE_PUT).0);
+    // The second signer cannot sign with the first signer's image: it is bound to the first.
+    let borrowed = SignArgs { request, recipient: reference("signer-b"), action: SignAction::SaveField { field: reference("signer-b/place"), value: FieldValue::Signature { image_ref: first_image.image_ref.clone() } }, shown: None };
+    let not_bound = refused(vault.call_as(&signer_b.key, verbs::SIGN, &borrowed, home()));
     assert_eq!((not_bound.word, not_bound.why.as_str()), (words::REQUEST_INVALID, "signature image is not bound to this recipient"));
-    let noas: SignaturePut = proofs_host::decode(&done(put(&mut vault, &noa, "noa", png()), &verbs::SIGNATURE_PUT).0);
-    assert_ne!(mias.image_ref, noas.image_ref, "the same pixels under another recipient are another reference");
-    for (who, label, image_ref) in [(&mia, "mia", mias.image_ref), (&noa, "noa", noas.image_ref)] {
+    let second_image: SignaturePut = proofs_host::decode(&done(put(&mut vault, &signer_b, "signer-b", png()), &verbs::SIGNATURE_PUT).0);
+    assert_ne!(first_image.image_ref, second_image.image_ref, "the same pixels under another recipient are another reference");
+    for (who, label, image_ref) in [(&signer_a, "signer-a", first_image.image_ref), (&signer_b, "signer-b", second_image.image_ref)] {
         let saved = SignAction::SaveField { field: reference(&format!("{label}/place")), value: FieldValue::Signature { image_ref } };
         assert_eq!(step(&mut vault, who, request, label, saved).step, Step::Page);
         step(&mut vault, who, request, label, SignAction::Review);
@@ -512,8 +512,8 @@ fn a_signature_image_is_decoded_written_again_and_bound_to_its_recipient_before_
 fn a_request_with_only_copies_is_sealed_after_the_send_and_no_signer_is_invented() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let mia = vault.let_in("Mia", Some(home()));
-    let mut document = document(&vault, false, &[("mia", &mia)], 3_600);
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let mut document = document(&vault, false, &[("signer-a", &signer_a)], 3_600);
     document.recipients[0].role = RecipientRole::Cc;
     document.fields.clear();
     let request = send_document(&mut vault, document);
@@ -526,18 +526,18 @@ fn a_request_with_only_copies_is_sealed_after_the_send_and_no_signer_is_invented
 fn esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_written_over() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let mia = vault.let_in("Mia", Some(home()));
-    let request = sent(&mut vault, false, &[("mia", &mia)], 3_600);
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a)], 3_600);
     // Only a sealed request is sealed again.
     let early = refused(vault.owner_answer(verbs::RESEAL, &RequestRef { request }, home()));
     assert_eq!((early.word, early.why.as_str()), (words::REQUEST_INVALID, "reseal needs owner authorization and a sealed outcome"));
-    signs(&mut vault, &mia, request, "mia");
+    signs(&mut vault, &signer_a, request, "signer-a");
     vault.ticks(4);
     let [first] = shown(&mut vault, request).sealed.clone().try_into().expect("one sealed copy");
     let read = |vault: &mut Vault, event: Option<u64>, len: u64| -> Vec<u8> { done(vault.owner_answer(verbs::SEALED_READ, &SealedRange { request, item: 0, event, from: 0, len }, home()), &verbs::SEALED_READ).0 };
     let first_bytes = read(&mut vault, None, first.len);
     // The power is an Owner's: no role holds it.
-    assert_eq!(refused(vault.call_as(&mia.key, verbs::RESEAL, &RequestRef { request }, home())).word.as_str(), "grant.missing_power");
+    assert_eq!(refused(vault.call_as(&signer_a.key, verbs::RESEAL, &RequestRef { request }, home())).word.as_str(), "grant.missing_power");
     let asked: RequestState = vault.owner(verbs::RESEAL, &RequestRef { request }, home());
     assert_eq!(asked.status, Status::Completed);
     let twice = refused(vault.owner_answer(verbs::RESEAL, &RequestRef { request }, home()));
@@ -557,10 +557,10 @@ fn esign_reseal_adds_a_new_sealed_version_beside_the_older_one_and_none_is_writt
 #[test]
 fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it_is_sent() {
     let mut vault = vault();
-    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
+    let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
     const DAY: u64 = 86_400;
     // A request that names no window is drafted under the vault's: 90 days, and the rules are kept in it.
-    let mut unwindowed = document(&vault, false, &[("mia", &mia)], 3_600);
+    let mut unwindowed = document(&vault, false, &[("signer-a", &signer_a)], 3_600);
     unwindowed.expires_at = 0;
     unwindowed.recipients[0].expires_at = 0;
     let draft = |vault: &mut Vault, document: &EsignDocument| -> RequestShown {
@@ -600,7 +600,7 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
     assert_eq!(extended.document.expires_at.max(extended.recipients[0].1.expires_at), moved + 3 * DAY, "an extend moves the window no further than the Setting");
     // The recipients of a draft are set whole, then its fields; a sent request is frozen.
     let request = first.state.request;
-    let both = document(&vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
+    let both = document(&vault, false, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 3_600);
     let _: RequestState = vault.owner(verbs::RECIPIENTS_SET, &RecipientsArgs { request, recipients: both.recipients.clone() }, home());
     let _: RequestState = vault.owner(verbs::FIELDS_PLACE, &FieldsArgs { request, fields: both.fields.clone() }, home());
     let placed = shown(&mut vault, request);
@@ -622,8 +622,8 @@ fn a_draft_takes_the_vaults_window_and_its_recipients_and_fields_change_until_it
 fn a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written() {
     let mut vault = vault();
     name_the_sealer(&mut vault, GOOD);
-    let mia = vault.let_in("Mia", Some(home()));
-    let mut on_page_two = document(&vault, false, &[("mia", &mia)], 3_600);
+    let signer_a = vault.let_in("signer-a", Some(home()));
+    let mut on_page_two = document(&vault, false, &[("signer-a", &signer_a)], 3_600);
     on_page_two.fields[0].geometry.page = 2;
     let one_page = DraftArgs { document: on_page_two.clone(), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     let lacks = refused(vault.owner_answer(verbs::DRAFT, &one_page, home()));
@@ -647,12 +647,12 @@ fn a_field_on_a_page_its_item_lacks_is_refused_before_anything_is_written() {
 fn a_decline_owes_the_seal_and_rejected_is_written_only_with_a_sealed_copy_that_verified() {
     let mut vault = vault();
     name_the_sealer(&mut vault, DOWN);
-    let (mia, noa) = (vault.let_in("Mia", Some(home())), vault.let_in("Noa", Some(home())));
-    let request = sent(&mut vault, false, &[("mia", &mia), ("noa", &noa)], 3_600);
-    let declined = step(&mut vault, &mia, request, "mia", SignAction::Decline { reason: "the rent is not the rent we agreed".to_string() });
+    let (signer_a, signer_b) = (vault.let_in("signer-a", Some(home())), vault.let_in("signer-b", Some(home())));
+    let request = sent(&mut vault, false, &[("signer-a", &signer_a), ("signer-b", &signer_b)], 3_600);
+    let declined = step(&mut vault, &signer_a, request, "signer-a", SignAction::Decline { reason: "the rent is not the rent we agreed".to_string() });
     assert_eq!((declined.step, declined.state.status), (Step::AwaitingSeal, Status::AwaitingSeal));
     // The other signer no longer signs, and nothing says "rejected" while no sealed copy verified.
-    assert_eq!(step(&mut vault, &noa, request, "noa", SignAction::Review).step, Step::AwaitingSeal);
+    assert_eq!(step(&mut vault, &signer_b, request, "signer-b", SignAction::Review).step, Step::AwaitingSeal);
     vault.ticks_and_refusals(3);
     assert_eq!(shown(&mut vault, request).state.status, Status::AwaitingSeal);
     name_the_sealer(&mut vault, GOOD);
@@ -668,12 +668,12 @@ fn a_decline_owes_the_seal_and_rejected_is_written_only_with_a_sealed_copy_that_
 fn against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_the_fillers_word_and_a_seal_waits() {
     let mut vault = vault();
     name_the_sealer(&mut vault, NO_ORGAN);
-    let mia = vault.let_in("Mia", Some(home()));
+    let signer_a = vault.let_in("signer-a", Some(home()));
     // The pages cannot be read: a draft whose fields would lie on them is refused, with the filler's own word.
-    let with_fields = DraftArgs { document: document(&vault, false, &[("mia", &mia)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let with_fields = DraftArgs { document: document(&vault, false, &[("signer-a", &signer_a)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
     assert_eq!(refused(vault.owner_answer(verbs::DRAFT, &with_fields, home())).word.as_str(), "stand-sealer-no-organ.organ_not_here");
     // A request with no field needs no page: it is sent, owes its seal, and waits while the filler cannot seal.
-    let mut copies = document(&vault, false, &[("mia", &mia)], 3_600);
+    let mut copies = document(&vault, false, &[("signer-a", &signer_a)], 3_600);
     copies.recipients[0].role = RecipientRole::Cc;
     copies.fields.clear();
     let request = send_document(&mut vault, copies);
@@ -693,27 +693,27 @@ fn against_a_filler_whose_organ_does_not_run_a_draft_with_fields_is_refused_by_t
 fn a_template_and_its_values_become_the_same_pdf_bytes_every_time_and_unsafe_content_is_refused() {
     use pack_e_sign::html_template::{HtmlContentTemplate, TemplatePage};
     let mut vault = vault();
-    let mia = vault.let_in("Mia", Some(home()));
+    let signer_a = vault.let_in("signer-a", Some(home()));
     let from_template = |vault: &mut Vault, html: &str, tenant: Option<&str>| {
         let template = HtmlContentTemplate { html: html.to_string(), page: TemplatePage::default() };
         let values = tenant.map(|name| ("tenant".to_string(), name.to_string())).into_iter().collect();
-        let args = DraftArgs { document: document(vault, false, &[("mia", &mia)], 3_600), originals: vec![Original::Template { template, values }] };
+        let args = DraftArgs { document: document(vault, false, &[("signer-a", &signer_a)], 3_600), originals: vec![Original::Template { template, values }] };
         vault.owner_answer(verbs::DRAFT, &args, home())
     };
     let lease = "<h1>Lease</h1><p>Tenant: {{tenant}}</p>";
     let bytes_of = |vault: &mut Vault, answer| -> Vec<u8> {
         let drafted: RequestState = proofs_host::decode(&done(answer, &verbs::DRAFT).0);
         // A member of the place reads the frozen item as the signers see it.
-        done(vault.call_as(&mia.key, verbs::ITEM_READ, &ItemRange { request: drafted.request, item: 0, from: 0, len: 5 }, home()), &verbs::ITEM_READ);
+        done(vault.call_as(&signer_a.key, verbs::ITEM_READ, &ItemRange { request: drafted.request, item: 0, from: 0, len: 5 }, home()), &verbs::ITEM_READ);
         let whole = ItemRange { request: drafted.request, item: 0, from: 0, len: 0 };
         let len = shown_len(vault, drafted.request);
         done(vault.owner_answer(verbs::ITEM_READ, &ItemRange { len, ..whole }, home()), &verbs::ITEM_READ).0
     };
-    let first = from_template(&mut vault, lease, Some("Mia Orchard"));
+    let first = from_template(&mut vault, lease, Some("tenant-a"));
     let first = bytes_of(&mut vault, first);
-    let again = from_template(&mut vault, lease, Some("Mia Orchard"));
+    let again = from_template(&mut vault, lease, Some("tenant-a"));
     let again = bytes_of(&mut vault, again);
-    let other = from_template(&mut vault, lease, Some("Noa Orchard"));
+    let other = from_template(&mut vault, lease, Some("tenant-b"));
     let other = bytes_of(&mut vault, other);
     assert!(first.starts_with(b"%PDF-"), "the pack wrote a PDF");
     assert_eq!(first, again, "the same template and values are the same bytes");

@@ -168,9 +168,10 @@ pub enum Step {
     Page,
     /// The recipient answered, or the request was declined: the seal is owed.
     AwaitingSeal,
-    /// A completion without the stated yes: nothing was written.
+    /// A completion without the stated yes: no signature was written. When it was the signer's first act, the
+    /// evidence of their access ("viewed", or "access_verified" for an agent) was.
     StatedYesRequired,
-    /// No review stands over what would be signed: nothing was written.
+    /// No review stands over what would be signed: no signature was written (the evidence of access as above).
     ReviewRequired,
     /// The request ended (completed, rejected, voided, expired): no edit and no sign act; the state says which.
     Ended,

@@ -381,24 +381,27 @@ impl EsignBody {
         request.done(batch)
     }
 
-    /// The frozen bytes of every item of a request, in the items' order.
-    fn originals(&self, view: &dyn View, core: &dyn CoreCalls, request: &Loaded) -> Result<Vec<Vec<u8>>, Refusal> {
-        (0..request.state.document.items.len() as u32).map(|item| {
-            let key = item_key(request.id, item);
-            let kept = view.get(&key).and_then(|row| row.read_in_form::<ItemRow>().ok()).ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?;
-            core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })
-        }).collect()
+    /// The frozen bytes of one item of a request.
+    fn original(&self, view: &dyn View, core: &dyn CoreCalls, request: &Loaded, item: u32) -> Result<Vec<u8>, Refusal> {
+        let key = item_key(request.id, item);
+        let kept = view.get(&key).and_then(|row| row.read_in_form::<ItemRow>().ok()).ok_or_else(|| refusal(words::VERSION_CHANGED, "a frozen item of the request is gone"))?;
+        core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })
     }
 
     /// A field on a page its item's PDF lacks is refused before anything is written, so that a sent request never
-    /// freezes a field no signer can fill (the old fix 9609). The pages are read behind the port: with no sealer
-    /// named they are not read at all. `Some`: the filler's act waits, and this act waits on it.
-    fn pages_hold(&self, cx: &ActContext, core: &dyn CoreCalls, document: &EsignDocument, originals: impl FnOnce() -> Result<Vec<Vec<u8>>, Refusal>) -> Result<Option<Answer>, Refusal> {
+    /// freezes a field no signer can fill (the old fix 9609). The fields are walked once, for the highest page each
+    /// item is asked for, and only an item that holds a field is read (`original_of`) and its pages asked behind
+    /// the port: with no sealer named none is read at all. `Some`: the filler's act waits, and this act waits on it.
+    fn pages_hold(&self, cx: &ActContext, core: &dyn CoreCalls, document: &EsignDocument, original_of: impl Fn(u32) -> Result<Vec<u8>, Refusal>) -> Result<Option<Answer>, Refusal> {
         let Some(filler) = self.sealer(cx) else { return Ok(None) };
-        for (item, original) in originals()?.iter().enumerate() {
-            let Some(highest) = document.fields.iter().filter(|field| field.item as usize == item).map(|field| field.geometry.page).max() else { continue };
+        let mut highest_page: BTreeMap<u32, u32> = BTreeMap::new();
+        for field in &document.fields {
+            let highest = highest_page.entry(field.item).or_default();
+            *highest = (*highest).max(field.geometry.page);
+        }
+        for (item, highest) in highest_page {
             let to = PortCall::new(port::SEAL, port::INSPECT).filled_by(filler.clone());
-            let pages = match core.call_port(&to, &encode(&InspectRequest { pdf: original.clone() }), None) {
+            let pages = match core.call_port(&to, &encode(&InspectRequest { pdf: original_of(item)? }), None) {
                 PortAnswer::Held(held) => return Ok(Some(Answer::waiting_on(held))),
                 other => decode::<Inspected>(&other.answered().map_err(no_sealer)?, "the sealer's answer")?.pages.len(),
             };
@@ -434,7 +437,8 @@ impl EsignBody {
         named.items = originals.iter().map(|bytes| EsignItem { sha256: BlobHash::of(bytes).0, len: bytes.len() as u64 }).collect();
         let document = self.stamped(cx, &named, &self.lifecycle(cx))?;
         let state = EsignState::draft(document.clone(), seconds(cx)).map_err(invalid)?;
-        if let Some(waits) = self.pages_hold(cx, core, &document, || Ok(originals.clone()))? {
+        let handed = |item: u32| originals.get(item as usize).cloned().ok_or_else(|| refusal(words::REQUEST_INVALID, "a field names an item the draft does not hold"));
+        if let Some(waits) = self.pages_hold(cx, core, &document, handed)? {
             return Ok(waits);
         }
         // The request's id is the id of its first event's record, which Memory makes from the act: the same call,
@@ -457,7 +461,7 @@ impl EsignBody {
         let mut request = Loaded::read(cx, view, core, args.request)?;
         let event = request.state.placed_fields_draft(&args.fields, seconds(cx)).map_err(invalid)?;
         if let EsignEvent::Drafted { document } = &event
-            && let Some(waits) = self.pages_hold(cx, core, document, || self.originals(view, core, &request))?
+            && let Some(waits) = self.pages_hold(cx, core, document, |item| self.original(view, core, &request, item))?
         {
             return Ok(waits);
         }
@@ -524,7 +528,7 @@ impl EsignBody {
     fn send(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RequestRef) -> Result<Answer, Refusal> {
         let mut request = Loaded::read(cx, view, core, args.request)?;
         // The pages are read once more at the send: a sealer named after the draft has not read them yet.
-        if let Some(waits) = self.pages_hold(cx, core, &request.state.document, || self.originals(view, core, &request))? {
+        if let Some(waits) = self.pages_hold(cx, core, &request.state.document, |item| self.original(view, core, &request, item))? {
             return Ok(waits);
         }
         // The version is fixed: each item's stored bytes are still the bytes the draft was bound to.
@@ -701,6 +705,11 @@ impl EsignBody {
         // The copies of this seal are keyed by the sequence its event will have: an older copy is never written over.
         let event = request.events.len() as u64;
         let (mut batch, mut hashes, mut profiles) = (Batch::new(), Vec::new(), Vec::new());
+        // The fields are walked once, each into its item's own list.
+        let mut fields_of: BTreeMap<u32, Vec<EsignField>> = BTreeMap::new();
+        for field in &request.state.document.fields {
+            fields_of.entry(field.item).or_default().push(field.clone());
+        }
         for item in 0..request.state.document.items.len() as u32 {
             let key = item_key(id, item);
             let kept = view.get(&key).and_then(|row| row.read_in_form::<ItemRow>().ok());
@@ -709,7 +718,7 @@ impl EsignBody {
             };
             let original = core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })?;
             let mut fields = Vec::new();
-            for field in request.state.document.fields.iter().filter(|field| field.item == item) {
+            for field in fields_of.remove(&item).unwrap_or_default() {
                 let Some(saved) = request.state.signatures.get(&field.id) else { continue };
                 let value = match &saved.value {
                     FieldValue::Text(text) => SealValue::Text(text.clone()),
@@ -721,7 +730,7 @@ impl EsignBody {
                         SealValue::SignaturePng(core.read_blob(view, &key, &BlobHash(kept.hash), ByteRange { from: 0, len: kept.len })?)
                     }
                 };
-                fields.push(SealField { id: field.id.clone(), geometry: field.geometry.clone(), meta: field.meta.clone(), value });
+                fields.push(SealField { id: field.id, geometry: field.geometry, meta: field.meta, value });
             }
             let asked = SealRequest { operation: Id::of(purposes::SEAL_OPERATION, &[&id.to_stored(), &chain_head, &item.to_be_bytes()]), profile, original, fields, evidence_lines: evidence_lines.clone(), chain_head };
             let to = PortCall::new(port::SEAL, port::SEAL_ITEM).filled_by(filler.clone());

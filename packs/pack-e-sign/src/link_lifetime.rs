@@ -10,11 +10,7 @@ pub const LINK_HEX_LEN: usize = 64;
 
 /// Whether `raw` is spelled as a link is: 64 lower-case hex characters. Anything else is no link.
 pub fn check_link_spelling(raw: &str) -> Checked<()> {
-    let spelled = raw.len() == LINK_HEX_LEN
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if spelled {
+    if core_pack_api::base::hex::is_lower_hex(raw, Some(LINK_HEX_LEN)) {
         Ok(())
     } else {
         Err(Refused("invalid capability"))

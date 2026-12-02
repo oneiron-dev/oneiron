@@ -187,3 +187,15 @@ fn esign_reseal_is_the_owners_own_direct_act_and_a_member_who_holds_a_grant_that
     let asked: RequestState = vault.owner(verbs::RESEAL, &RequestRef { request }, home());
     assert_eq!(asked.status, Status::Completed, "the Owner's own call asks for the reseal");
 }
+
+#[test]
+fn a_completion_as_the_signers_first_act_writes_the_evidence_of_access_and_no_signature() {
+    let mut vault = vault();
+    let signer = vault.let_in("signer-a", Some(home()));
+    let request = sent(&mut vault, false, &[("signer-a", &signer)], 3_600);
+    let no_yes = SignAction::Complete { stated_yes: false, next: None };
+    assert_eq!(step(&mut vault, &signer, request, "signer-a", no_yes).step, Step::StatedYesRequired);
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen", "viewed"], "the access is evidence, and nothing is signed");
+    assert_eq!(step(&mut vault, &signer, request, "signer-a", YES).step, Step::ReviewRequired);
+    assert_eq!(words_of(&shown(&mut vault, request)), ["drafted", "frozen", "viewed"], "viewed is written once");
+}

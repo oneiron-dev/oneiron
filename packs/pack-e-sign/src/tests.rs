@@ -16,7 +16,9 @@ fn the_declaration_validates_and_every_name_it_uses_resolves() {
     let mut core = Declaration::new(CORE, Version::new(0, 0, 1));
     core.kinds = core_memory::kinds();
     put_together(&core, &[d.clone()]).expect("it joins the core's own declaration");
-    assert_eq!(d.pin(), declaration().pin(), "the pin is stable");
+    // The pin, written down: a change of the declaration (a verb, a kind, a word, a shipped file) moves it, and
+    // whoever makes that change writes the new value here and says the change in the notes.
+    assert_eq!(d.pin().hash.short(), "41292b319fb9", "the declaration changed: its pin is no longer the one written down");
 }
 
 #[test]
@@ -24,6 +26,8 @@ fn the_rules_that_come_with_the_pack_are_shipped_by_their_hash_bytes_unchanged()
     let d = declaration();
     let file = d.files.iter().find(|file| file.path == "rules_seed_v1.json").expect("the rules are a declared file");
     assert_eq!(file.hash, core_pack_api::ContentHash::of(RULES_SEED));
+    // The hash of the shipped rules, written down: a changed byte of the file is a new version of the rules.
+    assert_eq!(core_pack_api::base::hex::encode(&file.hash.0), "6528da7c7bc19ea11cca1702844415bdef3accce22a30f55cfab88f6f29e0914");
 }
 
 #[test]
@@ -150,7 +154,7 @@ fn the_ports_seal_request_and_answer_have_these_bytes() {
         operation: Id::from_stored(&[1; 33]).expect("a stored id"),
         profile: SealProfile::BaselineT,
         original: b"%PDF".to_vec(),
-        fields: vec![SealField { id: "f".to_string(), geometry: FieldGeometry { page: 1, x_percent: 10.0, y_percent: 20.0, width_percent: 30.0, height_percent: 5.0 }, meta: FieldMeta::Text { max_bytes: 64 }, value: SealValue::Text("Ann".to_string()) }],
+        fields: vec![SealField { id: "f".to_string(), geometry: FieldGeometry { page: 1, x_percent: 10.0, y_percent: 20.0, width_percent: 30.0, height_percent: 5.0 }, meta: FieldMeta::Text { max_bytes: 64 }, value: SealValue::Text("abc".to_string()) }],
         evidence_lines: vec!["0 100 drafted".to_string()],
         chain_head: [7; 32],
     };
@@ -160,7 +164,7 @@ fn the_ports_seal_request_and_answer_have_these_bytes() {
     assert_eq!(hex(postcard::to_allocvec(&answer).expect("plain data")), GOLDEN_SEAL_ANSWER);
 }
 
-const GOLDEN_SEAL_REQUEST: &str = "2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003416e6e010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707";
+const GOLDEN_SEAL_REQUEST: &str = "2101010101010101010101010101010101010101010101010101010101010101010101042550444601016601000000000000244000000000000034400000000000003e40000000000000144005400003616263010d302031303020647261667465640707070707070707070707070707070707070707070707070707070707070707";
 const GOLDEN_SEAL_ANSWER: &str = "0005255044462b0100010100000000010001000000";
 
 #[test]
