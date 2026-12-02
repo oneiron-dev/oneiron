@@ -1,10 +1,11 @@
 # pack-artifacts: the pure rules ported ahead of the pack's build
 
-The pack's first build waits on the core (its brief, section 5: G1, G8, G16 and the risky mark of a Setting). These
-modules hold what does not depend on the core: values in, values out; no row, no call of the core, no clock, no random
-number, no thread, no file and no state kept by the process. Old paths are relative to the old repository at commit
-fc850abbb26. The spine builder writes the declaration, the forms, the body and the tests through a real vault, and
-calls these functions.
+These modules were ported ahead of the pack's first build. They hold what does not depend on the core: values in,
+values out; no row, no call of the core, no clock, no random number, no thread, no file and no state kept by the
+process. Old paths are relative to the old repository at commit fc850abbb26. The first build has been made since:
+`NOTES.md` says which module the body calls, which it does not, and the two signatures that build changed
+(`export_presentation_well_formed` takes its two bounds as values; the link token's purpose is named in `lib.rs`).
+The list "Left for the spine" below is kept as it was written: `NOTES.md`, "NOT done", says what of it stands.
 
 ## The modules
 

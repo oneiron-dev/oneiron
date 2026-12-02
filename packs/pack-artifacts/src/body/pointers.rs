@@ -173,8 +173,9 @@ impl Act<'_> {
             return Err(not_published());
         }
         let key = pointer_key(&asked.artifact, asked.pointer);
-        // The pointer is here and its bytes are not (yet): one word of this pack's.
-        let bytes = self.core.read_blob(self.view, &key, &pointer.hash, stretch(pointer.bytes, asked.from, asked.len)?).map_err(|_| refuse(words::BYTES_NOT_HERE, "the pinned bytes are not on this machine"))?;
+        // The pointer is here and its bytes are not (yet): one word of this pack's. Any other refusal is the core's own.
+        let not_here = |refusal: Refusal| if refusal.word.as_str() == "gate.no_such_large_bytes" { refuse(words::BYTES_NOT_HERE, "the pinned bytes are not on this machine") } else { refusal };
+        let bytes = self.core.read_blob(self.view, &key, &pointer.hash, stretch(pointer.bytes, asked.from, asked.len)?).map_err(not_here)?;
         Ok(done(&BytesRead { version: pointer.version, hash: pointer.hash, total: pointer.bytes, name: pointer.name, media_type: pointer.media_type, bytes }, Batch::new()))
     }
 }

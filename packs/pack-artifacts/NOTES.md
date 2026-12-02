@@ -1,0 +1,164 @@
+# pack-artifacts: notes of the first build
+
+The three numbers, measured on the builders' machine (three runs each, load about 7 of 30 threads):
+`cargo check -p pack-artifacts` after a one-line edit 0.36 to 0.37 s; `cargo test -p pack-artifacts` after a one-line
+edit (build and run) 1.7 to 1.9 s, 93 tests; 2,940 lines of Rust, tests apart (1,717 written in this build, 1,223 in
+the pure modules ported ahead of it), and 1,560 lines of tests.
+
+What it is: the brief's section 1. An artifact is the row of its own kind; this pack gives every kind numbered
+versions (for plain files), threads of review, an export and a published pointer, and asks the kind's own pack for
+everything that needs the kind's body, through the port `artifacts.kind`.
+
+## The gate, sentence by sentence
+
+Every test is in `tests/artifacts/` (one binary), through the base host and the real Gate, with the set-up of
+`proofs-host`: install, call, tick; no Grant given by hand to the pack and no hold lifted by hand.
+
+| # | Sentence | State | Test |
+| --- | --- | --- | --- |
+| 1 | upload writes a file and version 1; a second is 2; after an archive of 2 a third is 3 | PASSED | `gate::an_upload_writes_one_file_and_version_1_...` |
+| 2 | the port with two fillers; a third kind answers `artifacts.no_filler` | PASSED | `gate::an_export_of_a_plain_file_and_of_a_test_kind_each_reach_their_own_filler_...` (this pack for a plain file, the test pack `sketches` for a test kind) |
+| 3 | a comment carried at version 2, detached at 3 with its text and its task | PASSED | `gate::a_comment_on_a_unit_at_version_1_is_carried_at_2_...`, and `gate::a_detached_thread_is_offered_the_places_...`, `gate::a_restore_of_an_earlier_versions_bytes_...` |
+| 4 | publish to one named reader: held until admitted, served, unpublished | PASSED FOR A NAMED PERSON of the vault; NOT PASSED for a contact (a caller from outside): G16, G8 | `gate::a_publish_to_one_named_person_is_held_as_an_outbound_send_...` |
+| 5 | the link tier | NOT PASSED: G8, G16. The tier answers `artifacts.tier_not_built` | (`owed::a_publish_to_a_links_holder_or_to_anyone_is_refused_as_not_built_...` proves the refusal, not the sentence) |
+| 6 | after a close, a reopen and a tick the pointer names the same version; a repoint that expects the old value lands once | PASSED | `gate::after_a_close_a_reopen_and_a_tick_...` |
+| 7 | a reader who may not read the place gets nothing; a private pointer is its owner's | PASSED | `gate::a_reader_who_may_not_read_the_artifacts_place_...` |
+| 8 | an erase takes versions, threads, comments, pointers and bytes | PASSED, body switched off, by a scan of every stored row and of the large bytes. "In the erase's commit" is not told apart from "by the erase's ticks": the test looks after the ticks | `owed::an_erase_of_the_artifact_takes_...`, `owed::an_erase_of_another_kinds_artifact_...`, `owed::an_erase_of_one_version_...` |
+| 9 | a secret leaving; data with no copy | PART. PASSED: an unpublish and an archive remove no bytes (`owed::an_unpublish_and_an_archive_remove_no_bytes_...`). NOT PASSED: the public tier and its ask of a human (G8, G16; the key `artifacts.public.needs_a_person` is not declared, no code would read it); a key marked by Secret masked for a reader from outside (G16, and request ART-N1) | |
+
+The four every pack owes: installed and used with no step by hand (every test); close, reopen and tick (sentence 6);
+a second reader who must not see (sentence 7: a person with no Grant, and a member of another place with the pack's
+powers there); an erase with the body switched off (sentence 8).
+
+Also proved through the base host: a version changed between the ask and the Owner's yes is not published under
+that yes (`owed::a_version_changed_between_the_ask_and_the_yes_...`; the call names the version's row in
+`ActInput::binds`); a member's reads survive a source written again (`owed::a_member_still_reads_...`); a thread's
+briefing within its bound (`gate::a_threads_briefing_...`).
+
+## What the proving showed (read these before trusting the table)
+
+1. THE GATE NARROWS A PUBLISH TO WHAT ITS AUDIENCE MAY SEE. A person whose scope does not admit the artifact cannot
+   be named: the ask is refused `gate.named_row_not_seen`. So the tier `Named` reaches only people who could already
+   read the artifact's place, and a pointer is read only inside the act's place, by every tier. A reader outside the
+   place (a contact, a link's holder, anyone) waits for G8 and G16. The first build of the serve let a named reader
+   through from another place; that was wrong against the Gate and is gone.
+2. AN ACT UNDER A GRANT BY NAME IS ASKED. `artifacts.publish`, `repoint` and `unpublish` are given by name, not by a
+   role: a member's unpublish under such a Grant is held for the Owner too under the default policy. The test lets
+   the Owner confirm it.
+3. THE CARRY'S RULE KEEPS A SPAN THROUGH A SMALL REWRITE. The ported rule (old `anchored_annotation/anchor_text.rs`,
+   `words_survive`) keeps a span while at least one of its words is kept and the kept words are at least as many as
+   the replaced ones. Two test inputs of mine that I took for "the unit is gone" were small rewrites by that rule and
+   were carried: a line with one word of six rewritten in place, and a line rewritten whole that shared the word
+   "the". The rule is the old code's, line for line, and is kept; the tests now remove the line or share no word.
+   Whether "one shared word" is proof or a guess is a question for a reader of the rule.
+4. A FILLER'S ENTRY IS SHOWN NO ROW OF MEMORY'S UNLESS ITS PACK ASKS `memory.read` FOR ITSELF. The pack does, for its
+   five entries. The brief's "the Grant it asks for itself: none" could not hold.
+5. A ROW WRITTEN FROM A ROW OF THE PACK'S OWN TABLE is put with `put_table_row_in_batch` (with an empty batch when
+   the source stands): `put_table_row` answers `memory.source_not_memory` for such a source.
+
+## Readings built and marked
+
+`CHOICE[ART-2]` no wrapper row; `CHOICE[ART-3]` publishing is a pointer, serving is a host's; `CHOICE[ART-4]` a thread
+records a task the caller made; `CHOICE[ART-6]` a thread is carried by `artifacts.thread.carry`, by no job (and NOT
+when it is read: `artifacts.threads` answers what is stored); `CHOICE[ART-7]` every publish is judged by the Gate.
+
+Differences from the brief's section 2, each for a reason:
+- The port is `artifacts.kind`, not `artifact.kind`: a declared name sits under the pack's own.
+- A filler is named per kind in the Setting `artifacts.kind.fillers` (a Map at the vault). The brief's
+  `CHOICE[ART-G1]` (one input form, a filler reached by `call_verb`) is not built: the core's port has operations.
+- `artifacts.version`, `artifacts.thread`, `artifacts.comment` and `artifacts.pointer` are rows of the pack's own
+  tables, read by the readers of the row they were written from, not a Record and an Entity of Memory's: they are
+  keyed under the row they hang on and go with it. A comment's words are therefore not in the core's word index.
+  A sixth kind, `artifacts.numbering`, holds the greatest number ever given to a version of a file.
+- Three verbs more than the brief's seventeen: `artifacts.threads` and `artifacts.units` (reads the sentences need:
+  no verb read a thread, and no verb called the port's units operation) and `artifacts.thread.brief` (the ported
+  briefing, with its old bound as the key `artifacts.briefing.max_bytes`).
+- `artifacts.publish` and `artifacts.repoint` have one class, `checkin.class.outbound_send`, whatever the tier: a
+  verb declares one class, so "reversible work when the tier is private" is not built.
+- `artifacts.comment.remove` declares no undo: a new comment is a new row under a new id.
+- Not declared, because no code reads or ends in them yet: the key `artifacts.public.needs_a_person` (the public
+  tier), the error word `artifacts.link_unknown` and the purpose `artifacts.link_token` (the link tier), the
+  receipt word `served` (a read's receipt carries no word).
+
+## From the old code
+
+Old paths are relative to the old repository at commit fc850abbb26. The pure modules were ported ahead of this
+build; `PORTED.md` lists each with its old lines and what it did not keep. Lines of Rust, tests apart.
+
+| Piece (the brief's section 3) | Old lines | New | New lines |
+| --- | --- | --- | --- |
+| The published and the preview pointer (PORT) | 1,338 | `body/pointers.rs`, half of `serve_check.rs` | 296 |
+| The check at each serve (PORT) | 993 | half of `serve_check.rs` (the serve itself is in `body/pointers.rs`) | 114 |
+| Numbered versions and the family of kinds (PORT) | 1,492 | `body/files.rs`, `version_numbering.rs` | 399 |
+| Threads and the recovery of a detached comment (PORT) | 3,040, and 425 of `anchor_text` | `body/threads.rs`, `thread_text.rs`, `reattach_rules.rs`, `restored_anchor.rs`, `anchor_text.rs`, `anchor_text/text.rs`, `block_pairing.rs` | 1,130 |
+| The declaration, the rows and the verbs (REWRITE) | 4,645 | `lib.rs`, `declaration.rs`, `forms.rs`, `body/mod.rs` | 1,001 |
+| All | 11,933 | | 2,940 |
+
+Changed in a ported module by this build: `serve_check::export_presentation_well_formed` takes its two bounds as
+values (they are Setting keys now); `serve_check::LINK_TOKEN_PURPOSE` is `purposes::LINK_TOKEN` of `lib.rs`.
+
+Joined by this build: `version_numbering` (the upload), `anchor_text` (this pack's own carry, units and search for a
+plain text), `reattach_rules` (the offers and the pick), `restored_anchor` (a carry onto a version that holds an
+earlier version's bytes), `thread_text` (the comment's rule, the briefing), `serve_check` (the tier, the path, the
+export's presentation).
+
+Ported and called by nothing here:
+- `block_pairing` (pairing the blocks of two versions of a Word or HTML body): the rule is the office kinds' carry,
+  and a filler's crate cannot name this one. It should move to the pack that fills the port for those kinds.
+- `serve_check`'s link token (`link_token_digest`, `link_tier_from_secret`, `link_token_matches`): the link tier
+  (G8, G16). Its taint rule (`publish_taint_stamp`, `serve_passes_taint`): request ART-N1.
+- `serve_check::pointer_served` and `pointers_looked_at` (a serve by a pinned version, looked for under both
+  pointers): `artifacts.serve` names one pointer; a serve by version is not built.
+- `thread_text::comment_order`: the comments' keys are the moment, then the id, so the scan gives that order.
+- `reattach_rules::any_words_kept`: the search for offers runs in the kind's filler, once per carry.
+
+## What stays after an erase, and why
+
+After the Owner's erase of an artifact (a file of this pack or another kind's row) no row of this pack's tables and
+no row of its kinds is left, and no large bytes only its rows used: proved by a scan of every stored row for the
+words of the file, of the comment and the file's name, and of the large bytes. After an erase of ONE version of a
+plain file, the pointer that pinned it, the export made from it and a detached thread that kept its words (with that
+thread's comments) are gone; the file, its other versions and the numbering row stay, so the erased number is not
+given again. The numbering row holds one number and no content.
+What an erase does not reach: the answer the Gate keeps of a write (ids, numbers and hashes only: no verb of this
+pack answers words from a write); a thread that is only ATTACHED at an erased version stays, with its locator (no
+words of the version) and its comments, and its next carry is refused `artifacts.no_such_version`.
+An export's file is an Entity whose label is the export's name; it is written from the artifact, so it goes with
+the artifact's erase, and stays (with its other versions) after the erase of one version.
+
+## NOT done, each with its reason
+
+- Sentence 5, the public half of sentence 9, a contact as the reader of sentence 4: G8, G16.
+- `artifacts.bytes_not_here` (ART-I1) is declared and the serve ends in it when the core answers
+  `gate.no_such_large_bytes` for a pointer that stands; NO test reaches it: on one machine a pointer never stands
+  without its bytes (G108).
+- A masked reader: what a reader from outside is shown of a file with secret marks, and a pick judged on shown words
+  only (requests ART-N1, ART-N2).
+- A pointer to a tree of files (`Pinned::Tree`): refused `artifacts.form_refused`; the code kinds' pack brings it.
+- A serve by a pinned version, and a read of which pointers an artifact has: no verb of the brief names them.
+- The binding of a thread to a turn of a conversation (old `anchored_annotation/conversation.rs`): the old
+  conversation store is replaced and no brief names its successor's row.
+- The discard of a detached thread (old `recovery.rs`, FIX 14534): the brief names no verb for it; a thread goes
+  with its artifact.
+- Paged reads of threads and comments: `artifacts.threads` answers every thread of the artifact; the design adds no
+  cap, and a page is not built.
+- Lineage read from the source's side (G205), a Grant narrowed to one artifact (G20), a pointer's merge rule on two
+  machines (G86): as the brief says, they can wait.
+- On a vault with two machines a row a body deletes comes back from the other machine (the guide, mistake 17): an
+  unpublish and a removed comment are plain deletes. Nothing is built round it; sentence 4's last clause is proved
+  on one machine.
+- A file's level: every file is written at the level `private`. A copy of a more restricted artifact is still read
+  only by readers of its source (its rows name the source), but its file's name is at that level.
+- The film lines of the brief's last section, and the "breaking comment" Setting: not built, as ordered.
+
+## The names other packs lean on
+
+The port `artifacts.kind` with its five operations and their forms; the verbs with their forms; how a filler is
+named. They are in `src/lib.rs` and `src/forms.rs`; the page published to the other builders says each field by
+field. The two that matter most to a caller:
+- A FILLER declares one read verb per operation with `.filling(port, operation)`, lists the port in `ports_filled`,
+  and asks `memory.read` beside its entries' powers. Its `pin` answers the hash and length of exactly the bytes its
+  `file` answers for the same version: a publish checks both.
+- A CALLER OF `artifacts.publish` or `artifacts.repoint` that may be held names in `ActInput::binds` every row the
+  publish is made from (for a plain file `version_key(file, version)`), and in `ActInput::audience` the people of
+  the tier `Named`; a repoint names exactly the people the pointer is served to.
