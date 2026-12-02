@@ -680,7 +680,7 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     // Need RANK-N2: measured on the host's steady clock since the body was handed its act, rounded down to whole
-    // milliseconds (MED 14 of the reading of c-gate-16): a finer grain would let a body time a read or an inner call.
+    // milliseconds: a finer grain would let a body time a read or an inner call.
     fn act_spent_micros(&self) -> Result<u64, Refusal> {
         let now = self.gate.try_borrow().ok().and_then(|gate| gate.ports.steady_micros());
         match (self.started, now) {

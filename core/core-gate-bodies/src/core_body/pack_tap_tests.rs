@@ -1,4 +1,4 @@
-//! The door of the own-hand mark (the second reading of c-gate-15b, its second MED): the pack tap takes an installer
+//! The door of the own-hand mark: the pack tap takes an installer
 //! only from an install no pack's body made. A rooted vault, the pack `scouts` in force with one agent; its install's
 //! give carried as made by a body (`by_own_hand == false`) names no installer, so the body's admission of that agent
 //! is refused `pack.agent_not_tapped`; the same give carried as made by a person's own hand admits it.

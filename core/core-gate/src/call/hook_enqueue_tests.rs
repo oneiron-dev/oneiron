@@ -184,7 +184,7 @@ fn a_hook_after_a_read_that_may_enqueue_is_shown_no_memory_row_by_its_view() {
     assert_eq!(queued.iter().map(|(_, _, row)| row.bytes().to_vec()).collect::<Vec<_>>(), vec![b"0".to_vec()], "the work is made, and holds no count of a record the hook was shown");
 }
 
-/// MED 15 of the reading of c-gate-16: a hook after a READ that may enqueue is handed no result, so the read's
+/// A hook after a READ that may enqueue is handed no result, so the read's
 /// answer, made under the READER's sights, never reaches the pack's work, where an erase of a row the read served
 /// would not follow it. The work is still made: the hook has the read's input and its own pack's view.
 #[test]

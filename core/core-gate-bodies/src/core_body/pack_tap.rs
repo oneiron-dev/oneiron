@@ -115,16 +115,16 @@ fn give(person: PersonId, powers: std::collections::BTreeSet<Name>) -> ActDraft 
     ActDraft { kind: core_grant::act_kinds::GIVE, payload: core_grant::fold::payload(&give) }
 }
 
-/// The second reading of c-gate-15b, its first MED: an agent admitted earlier (the same pack, name and definition)
-/// that is in and holds a standing Grant giving MORE than the declaration in force declares (a narrowing upgrade or
-/// replace, or the pack removed and installed again with fewer powers): each such Grant is taken back, in the one
-/// step the installer signs, so the agent holds no power the screen did not show. MED 12 of the reading of
-/// c-gate-16: what is given again reads what the agent holds now: only the declared powers it held in the Grants
-/// taken back, and nothing where a Grant within the declaration still stands, so an Owner's own narrowing stands.
+/// An agent admitted earlier (the same pack, name and definition) that is in and holds a standing Grant giving MORE
+/// than the declaration in force declares (a narrowing upgrade or replace, or the pack removed and installed again
+/// with fewer powers): each such Grant is taken back, in the one step the installer signs, so the agent holds no
+/// power the screen did not show. What is given again reads what the agent holds now: only the declared powers it
+/// held in the Grants taken back, and nothing where a Grant within the declaration still stands, so an Owner's own
+/// narrowing stands (a declared power the agent held only in a wider Grant is then lost: narrower, never wider).
 /// Only a Grant of the admission's own form is taken back: at the whole vault, with no role, of the ordinary kind.
 /// `None` where nothing is to be narrowed (each such Grant is within the declared powers) or the agent is out.
 /// It can NOT take back a Grant of anyone but that agent, a Grant given at a place or with a role, nor widen one:
-/// the give is exactly the declared Grant.
+/// the give, when there is one, holds only declared powers the agent held in the Grants taken back.
 // CHOICE[pack-tap-narrow]: a Grant the Owner gave the agent by hand in the admission's own form (vault, no role, ordinary) is taken back too; the agent's id names the pack's definition, and the screen the Owner tapped shows its powers.
 fn narrowed_to_the_declaration(facts: &CoreFacts<'_>, agent: PersonId, declared: &std::collections::BTreeSet<Name>, signer: PersonId) -> Option<TappedAdmission> {
     let holder = core_decls::grant::Holder::person(agent);

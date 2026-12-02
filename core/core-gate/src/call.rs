@@ -388,8 +388,8 @@ pub(crate) struct Flight {
 impl Flight {
     /// Need CRIT-RUN-ACTOR: the run of this act: for a try of a pack's own work, that work's kind, key and the actor
     /// who started it, read from its queued row; for an act a body called, the calling act's run, but only when this
-    /// act's verb is of the calling body's pack (MED 10 of the reading of c-gate-16): a calling act is told a run only
-    /// as an act of the run's pack, so the run reaches no verb or filler of another pack, nor the acts inside it.
+    /// act's verb is of the calling body's pack: a calling act is told a run only as an act of the run's pack, so the
+    /// run reaches no verb or filler of another pack, nor the acts inside it.
     fn run_of_act(&self, gate: &Gate) -> Option<core_pack_api::ActRun> {
         let Origin::Work { work, .. } = &self.origin else {
             return self.from_outer.run.clone().filter(|_| self.from_outer.by_pack.as_ref() == Some(&self.row.owner));
