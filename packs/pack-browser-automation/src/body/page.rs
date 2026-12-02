@@ -15,7 +15,7 @@ use crate::forms::{Act, ActArgs, FillArgs, ObserveArgs, Observed, ObservedRow, P
 use crate::outline::is_control;
 use crate::page_origin::{origin_of, parse_address};
 use crate::press::{Control, class_of_click, press_verb_of};
-use crate::row::{Row, RowQuote};
+use crate::row::{Row, RowQuote, href_recipient};
 use crate::secret_fields::{RowSecret, SECRET_MARK, SecretKind, masked};
 use crate::typed_secret::typed_secret_kind;
 use crate::{keys, kinds, ports, verbs, words};
@@ -303,14 +303,26 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
     start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, driver_verb, input, origin, control })
 }
 
-/// What a press is admitted for, as the page showed it when the press was prepared: the control, the page, the
-/// tab and the document (the observation's scope) and the guest's generation.
-fn frozen_of(page: &Observation, row: &Row) -> Frozen {
-    Frozen { target: row.target.clone(), locator: row.locator.clone(), role: row.role.clone(), name: row.name.clone(), url: page.url.clone(), scope: page.scope.clone(), generation: page.generation }
+fn counterparty_unknown() -> Refusal {
+    Refusal::new(words::COUNTERPARTY_UNKNOWN, "whom this press would reach cannot be resolved (the control is no mail or phone link and the page has no origin): no release covers it, and nothing was pressed")
+}
+
+/// Whom a click of `row` reaches (PORT of the old `click_row`, FIX 11907 and FIX 12395): the recipient a
+/// `mailto:` or `tel:` link's href names, else the origin of the page it acts on. None: it cannot be resolved.
+pub fn counterparty_of(address: &str, row: &Row) -> Option<String> {
+    row.href.as_deref().and_then(href_recipient).or_else(|| origin_of(address).ok().flatten())
+}
+
+/// What a press is admitted for, as the page shows it: the control, the page, the tab and the document, the
+/// guest's generation, and whom the press reaches. Refused when the counterparty cannot be resolved: such a press
+/// is covered by no general release.
+fn frozen_of(page: &Observation, row: &Row) -> Result<Frozen, Refusal> {
+    let counterparty = counterparty_of(&page.url, row).ok_or_else(counterparty_unknown)?;
+    Ok(Frozen { target: row.target.clone(), locator: row.locator.clone(), role: row.role.clone(), name: row.name.clone(), url: page.url.clone(), scope: page.scope.clone(), generation: page.generation, counterparty })
 }
 
 /// The names of the frozen identity's fields in a step's record.
-const FROZEN_FIELDS: [&str; 6] = ["ref", "locator", "role", "page", "scope", "generation"];
+const FROZEN_FIELDS: [&str; 7] = ["ref", "locator", "role", "page", "scope", "generation", "counterparty"];
 
 fn quote_not_read() -> Refusal {
     Refusal::new(words::QUOTE_NOT_READ, "a pay press needs a quote the driver read from the page for this control (its amount and its currency), and there is none: nothing was pressed")
@@ -334,7 +346,7 @@ fn held_for(quote: Option<RowQuote>, held: u64) -> Result<RowQuote, Refusal> {
 
 /// `browser.press.prepare`: what a press will be about is read and FROZEN before anybody is asked. The step's
 /// record keeps the control (its ref, locator, role and name), the page, the tab and the document, the guest's
-/// generation, the class and the press verb of that class; its state is `browser.prepared`. Nothing reaches the
+/// generation, whom the press reaches, the class and the press verb of that class; its state is `browser.prepared`. Nothing reaches the
 /// page. The press verb then names this step, and its caller names the step's record in the frame's `binds`.
 /// PORT of the old held act (`session/held.rs`, `press_or_hold`): the act an owner's yes may run is the exact act
 /// on the exact row, page, tab, document and generation that was asked about.
@@ -345,7 +357,7 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     let page = PageKnown::of(body, cx, view, core, &seat, &now.url)?;
     let row = target_row(&now, &args.target)?;
     let class = page.class_of(row)?.ok_or_else(|| Refusal::new(words::USE_PRESS_VERB, format!("the control is of no class: a click of it goes under {}", verbs::ACT)))?;
-    let frozen = frozen_of(&now, row);
+    let frozen = frozen_of(&now, row)?;
     // No pay press without a quote the driver read from the page for THIS control: fail closed.
     let quote = row.quote.clone().filter(|quote| !quote.currency.is_empty());
     if press_verb_of(class) == verbs::PRESS_PAY && quote.is_none() {
@@ -354,7 +366,7 @@ pub(super) fn prepare(body: &BrowserBody, cx: &ActContext, view: &dyn View, core
     let mut fields = BTreeMap::from([("verb".to_string(), press_verb_of(class).as_str().to_string()), ("class".to_string(), class.to_string()), ("control".to_string(), frozen.name)]);
     fields.extend(quote.into_iter().flat_map(|quote| [("quote_amount".to_string(), quote.amount.to_string()), ("quote_currency".to_string(), quote.currency)]));
     fields.extend(page.origin.clone().map(|origin| ("origin".to_string(), origin)));
-    fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string()]).map(|(name, value)| (name.to_string(), value)));
+    fields.extend(FROZEN_FIELDS.into_iter().zip([frozen.target, frozen.locator, frozen.role, frozen.url, frozen.scope, frozen.generation.to_string(), frozen.counterparty]).map(|(name, value)| (name.to_string(), value)));
     let state = |step| StepStateRow { step, press: true, state: words::PREPARED, sent_under: None, picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, args.seat, stored.place, "click", fields, state)?;
     Ok(done(&StepStarted { step: id, seat: args.seat, sequence, state: words::PREPARED }, batch)?.ending_in(words::PREPARED))
@@ -383,12 +395,12 @@ pub(super) fn press(body: &BrowserBody, verb: &Name, cx: &ActContext, view: &dyn
     if field("verb") != verb.as_str() {
         return Err(Refusal::new(words::USE_PRESS_VERB, format!("the control is of the class {class}: a click of it goes under {}", field("verb"))));
     }
-    let frozen = Frozen { target: field("ref"), locator: field("locator"), role: field("role"), name: field("control"), url: field("page"), scope: field("scope"), generation: field("generation").parse().map_err(|_| no_such_step())? };
+    let frozen = Frozen { target: field("ref"), locator: field("locator"), role: field("role"), name: field("control"), url: field("page"), scope: field("scope"), generation: field("generation").parse().map_err(|_| no_such_step())?, counterparty: Some(field("counterparty")).filter(|whom| !whom.is_empty()).ok_or_else(counterparty_unknown)? };
     // The page as it is now against what was frozen, and the class the control has now against the step's.
     let now = look(core, args.seat)?;
     let page = PageKnown::of(body, cx, view, core, &seat, &now.url)?;
     let changed = || Refusal::new(words::PAGE_CHANGED, "the page, the tab, the document, the guest or the control is not what the step was prepared for: nothing was pressed; observe and prepare again");
-    let row = target_row(&now, &frozen.target).ok().filter(|row| frozen_of(&now, row) == frozen).ok_or_else(changed)?;
+    let row = target_row(&now, &frozen.target).ok().filter(|row| frozen_of(&now, row).is_ok_and(|now| now == frozen)).ok_or_else(changed)?;
     if page.class_of(row)? != Some(class.as_str()) {
         return Err(changed());
     }

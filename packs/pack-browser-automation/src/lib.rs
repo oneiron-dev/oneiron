@@ -227,10 +227,13 @@ pub mod words {
     pub const QUOTE_DIFFERS: Name = Name::new("browser.quote_differs");
     /// The site actions listed for the page's origin could not be read whole: no control is classed from a part.
     pub const LISTING_NOT_WHOLE: Name = Name::new("browser.listing_not_whole");
+    /// Whom a press would reach cannot be resolved (no recipient of a link, no origin of the page): no release
+    /// covers it.
+    pub const COUNTERPARTY_UNKNOWN: Name = Name::new("browser.counterparty_unknown");
 
     pub const ERROR_WORDS: &[Name] = &[
         USE_PRESS_VERB, USE_FILL_SECRET, HELD_BY_PERSON, ORIGIN_DIFFERS, FILL_NOT_BUILT, INPUT_UNREADABLE, NO_SUCH_SEAT, SEAT_ENDED, NO_SUCH_TARGET,
-        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED, QUOTE_NOT_READ, QUOTE_DIFFERS, LISTING_NOT_WHOLE,
+        NO_SUCH_ENTRY, DRIVER_FAILED, TOO_LARGE, AGENT_HAS_IT, AMOUNT_NOT_NAMED, PERSON_ONLY, NO_SUCH_STEP, PAGE_CHANGED, QUOTE_NOT_READ, QUOTE_DIFFERS, LISTING_NOT_WHOLE, COUNTERPARTY_UNKNOWN,
     ];
 }
 

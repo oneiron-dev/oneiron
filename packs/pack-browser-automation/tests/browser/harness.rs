@@ -98,6 +98,9 @@ impl Guest {
         // The pay control carries the quote the driver read for it: 19.99 in the smallest unit of its currency.
         let mut pay = row("e8", "button", "Pay now", None);
         pay["quote"] = json!({ "amount": 1_999, "currency": "EUR" });
+        // A link that sends a mail: whom it reaches is in its href.
+        let mut mail = row("e10", "link", "Send email to the shop", None);
+        mail["href"] = Value::from("mailto:orders@shop.example?subject=An%20order");
         let rows = vec![
             row("e1", "link", "Help", None),
             row("e2", "textbox", "Email", Some("ann@example.com")),
@@ -108,6 +111,7 @@ impl Guest {
             row("e7", "button", "", None),
             pay,
             row("e9", "button", "Publish post", None),
+            mail,
         ];
         Arc::new(Mutex::new(Guest { url: format!("{SITE}/account"), title: "Account".into(), rows, seq: 0, receipts: Vec::new(), acts: Vec::new(), presses: Vec::new(), images: BTreeMap::new(), next_effect_fails: None, scope: "page:s1:t1:d1".into(), generation: 1, quote_at_dispatch: None, answered: BTreeMap::new(), receipts_unavailable: false, receipt_of_another_act: false, images_break: false, cookie_carried: 0 }))
     }
@@ -158,7 +162,10 @@ impl Guest {
             let frozen = &asked["frozen"];
             let row = self.rows.iter().find(|row| row["ref"] == frozen["ref"]);
             let same_control = row.is_some_and(|row| row["role"] == frozen["role"] && row["name"] == frozen["name"] && row["locator"] == frozen["locator"]);
-            if !(same_control && frozen["url"] == self.url.as_str() && frozen["scope"] == self.scope.as_str() && frozen["generation"] == self.generation) {
+            // Whom the press reaches, resolved again by the contract's rule: a mail or phone link's recipient, else
+            // the page's origin.
+            let reaches = row.and_then(|row| row["href"].as_str()).and_then(pack_browser_automation::row::href_recipient).or_else(|| pack_browser_automation::page_origin::origin_of(&self.url).ok().flatten());
+            if !(same_control && frozen["url"] == self.url.as_str() && frozen["scope"] == self.scope.as_str() && frozen["generation"] == self.generation && reaches.as_deref() == frozen["counterparty"].as_str()) {
                 return failure(409, "browser_stale_ref", "the page is not the one the press was admitted for; observe again");
             }
         }

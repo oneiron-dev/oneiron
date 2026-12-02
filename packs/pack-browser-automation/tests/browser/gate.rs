@@ -349,6 +349,39 @@ fn a_picture_that_cannot_be_kept_does_not_stop_the_settling_of_a_press_and_the_s
     assert!(kept.picture.is_some() && kept.picture_not_kept.is_none(), "{kept:?}");
 }
 
+/// The first reading's HIGH line on the counterparty of a send (the old rule, FIX 11907 and FIX 12395): whom a
+/// press reaches is resolved BEFORE the ask and frozen in the step with the control's identity: the recipient a
+/// mail or phone link names, else the origin of the page. A press whose destination cannot be resolved is covered
+/// by no release: it is refused, and nothing is pressed. (That the Gate judges a release for THAT destination is
+/// not built: need G8.)
+#[test]
+fn a_press_names_whom_it_reaches_before_the_ask_and_one_whose_destination_cannot_be_resolved_is_refused() {
+    let mut vault = Vault::installed();
+    let seat = vault.open_seat(None).seat;
+    // A mail link reaches the recipient its href names; a button reaches the origin of its page.
+    let to_the_shop = started(vault.prepare(None, seat, "e10"), &verbs::PRESS_PREPARE).step;
+    let on_the_page = started(vault.prepare(None, seat, "e5"), &verbs::PRESS_PREPARE).step;
+    let reaches: Vec<_> = vault.all_steps(None, seat).into_iter().map(|step| (step.step, step.counterparty)).collect();
+    assert_eq!(reaches, [(to_the_shop, Some("mailto:orders@shop.example".to_string())), (on_the_page, Some(SITE.to_string()))]);
+    // The link under the same ref and name now reaches somebody else: the prepared press is not made.
+    vault.guest.lock().expect("the guest").rows[9]["href"] = "mailto:someone-else@other.example".into();
+    assert_eq!(refused(vault.press_step(None, verbs::PRESS_SEND, seat, to_the_shop)).word, words::PAGE_CHANGED);
+    // It changes after the press was admitted and before it is dispatched: the driver resolves it again and
+    // sends no input.
+    let again = started(vault.prepare(None, seat, "e10"), &verbs::PRESS_PREPARE).step;
+    started(vault.press_step(None, verbs::PRESS_SEND, seat, again), &verbs::PRESS_SEND);
+    vault.guest.lock().expect("the guest").rows[9]["href"] = "mailto:orders@shop.example".into();
+    vault.ticks_and_refusals(6);
+    assert_eq!(vault.presses_seen(), 0, "the driver pressed nothing for another recipient than the one admitted");
+    // A page with no origin and a control that names no recipient: whom the press would reach is not known. It is
+    // refused before any ask, and nothing is pressed.
+    vault.guest.lock().expect("the guest").url = "about:blank".into();
+    let unknown = refused(vault.prepare(None, seat, "e5"));
+    assert_eq!(unknown.word, words::COUNTERPARTY_UNKNOWN, "{}", unknown.why);
+    vault.ticks_and_refusals(4);
+    assert_eq!(vault.presses_seen(), 0);
+}
+
 /// The first reading's HIGH lines on the seat's guard. A SEAT IS ITS RUN'S: a member at the same place with every
 /// power of the seat who is not of the run is answered, by every verb, exactly as for a seat that is not there, and
 /// changes nothing. While a person holds the guest, every other caller of the run is refused by every verb, the

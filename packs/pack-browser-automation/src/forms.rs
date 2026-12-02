@@ -300,6 +300,9 @@ pub struct StepSeen {
     pub quote: Option<RowQuote>,
     /// Why the step keeps no picture although the driver took one (`StepStateRow::picture_not_kept`).
     pub picture_not_kept: Option<Name>,
+    /// Whom a press reaches, resolved when it was prepared: the recipient a `mailto:` or `tel:` link names
+    /// (`mailto:pat@example.org`), else the origin of the page. None for an act of no class.
+    pub counterparty: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -539,6 +542,10 @@ pub mod driver {
         pub url: String,
         pub scope: String,
         pub generation: u64,
+        /// Whom the press reaches (old `press_or_hold`'s audience, FIX 11907 and FIX 12395): the recipient a
+        /// `mailto:` or `tel:` link's href names, else the origin of the page. The driver resolves it again at
+        /// dispatch, by the same rule, and compares.
+        pub counterparty: String,
     }
 
     /// A screenshot the driver holds (old `ScreenshotOutput`, the fields the client reads): `image` names its bytes
