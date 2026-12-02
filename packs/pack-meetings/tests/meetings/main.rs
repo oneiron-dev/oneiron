@@ -263,3 +263,20 @@ fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_cl
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "no brief for a cancelled meeting");
     assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
 }
+
+/// Only the pack's own firing counts an ask or delivers a brief: the Owner's call by hand of either job, with the
+/// watch row's key, writes nothing (sentence 5 counts the asks).
+#[test]
+fn a_call_by_hand_of_the_jobs_counts_no_ask_and_delivers_no_brief() {
+    let mut vault = vault();
+    // Two hours ahead: a delivery by hand would find the meeting not started and a brief to say.
+    let event = put_event(&mut vault, "uid-hand", 2 * HOUR, &["ada@example.com"]);
+    vault.ticks(2);
+    vault.tick_after(10 * MINUTE * 1_000);
+    let key = RowKey::new(kinds::WATCH, [event.to_stored().as_slice(), b"/watch"].concat());
+    let asked: pack_meetings::forms::AskDone = vault.owner(jobs::OUTCOME_ASK, &key, home());
+    let briefed: pack_meetings::forms::BriefDelivered = vault.owner(jobs::BRIEF_DELIVER, &key, home());
+    assert_eq!((asked.asked, briefed.brief), (false, None));
+    let watch = watch_of(&mut vault, event).expect("watched");
+    assert_eq!((watch.asks, watch.brief), (0, None), "nothing was counted or delivered");
+}
