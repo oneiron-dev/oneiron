@@ -352,23 +352,22 @@ fn erase_the_turn_or_an_earlier_turn_the_tagger_was_shown_and_the_observation_is
     vault.ticks_and_refusals(4);
     assert_eq!((vault.open_asks().len(), armed(&mut vault).armed.len()), (1, 1), "the firing waits for the Owner");
     vault.erase_confirmed(&held, home());
-    vault.ticks_and_refusals(4);
+    let (mut receipts, mut refusals) = vault.ticks_and_refusals(4);
     vault.erase_confirmed(&held_message, home());
-    vault.ticks_and_refusals(4);
+    let after = vault.ticks_and_refusals(8);
+    receipts.extend(after.0);
+    refusals.extend(after.1);
     assert!(own_tables(&mut vault).is_empty(), "the erase took the pack's row of the turn");
-    // NOT PASSED under the default asking policy, request TAG-N8, ASSERTED AS THE CORE STANDS: while the firing
-    // waits, the Gate's row of the held call keeps the request it was asked with, and the call the Owner said
-    // yes to is run after the erase. The day the core is mended the two assertions marked TAG-N8 fail, and are
-    // rewritten as the sentence: no stored row holds the words, and the tagger is not called.
+    // THE SENTENCE, under the default asking policy: the erase ends the held call of the tag slot, takes the
+    // request the Gate kept for it and withdraws its ask (the core's page of held acts and erasure, line 11).
     let kept = vault.tables_holding(WORDS.as_bytes());
     vault.reopen();
-    assert!(!kept.is_empty() && kept.iter().all(|table| !table.starts_with("memory.") && !table.starts_with("tag.")), "TAG-N8: with the turn and its message erased, the words stand in the Gate's row of the held call and nowhere else: {kept:?}");
-    vault.answer_the_one_open_ask();
-    let (receipts, refusals) = vault.ticks_and_refusals(8);
+    assert!(kept.is_empty(), "with the turn and its message erased, no stored row holds the words: not Memory's, not the pack's, not the Gate's row of the held call: {kept:?}");
+    assert!(vault.open_asks().is_empty(), "the ask of the held call is withdrawn: the Owner is asked nothing about a turn that is gone");
     let fired: Vec<_> = receipts.iter().filter(|receipt| receipt.verb == verbs::PAY && receipt.end == ReceiptEnd::Applied).map(|receipt| receipt.changed.iter().filter(|key| of_the_pack_or_memory(key)).count()).collect();
     assert!(!fired.is_empty() && fired.iter().all(|rows| *rows == 0), "the firing ran for the turn that is gone and ended done, with no row written and none removed: {receipts:?} {refusals:?}");
     assert!(own_tables(&mut vault).is_empty(), "and no row of the pack stands");
-    assert_eq!(stored_in(&mut vault, &model::CALLS), 1, "TAG-N8: the call of the tagger the Owner said yes to is run after the erase");
+    assert_eq!(stored_in(&mut vault, &model::CALLS), 0, "the tagger is never called for the erased turn");
 }
 
 #[test]
