@@ -486,7 +486,10 @@ impl EsignBody {
         let root = record_key(RecordId(args.request));
         let records_stand = core.memory().read_row(view, &root).is_some();
         if records_stand {
-            let input = ActInput { place: Some(cx.place), args: encode(&root), ..ActInput::default() }.encode();
+            // The delete may be held for a person's yes: it names the rows it is made from, the record it deletes
+            // and the request's row whose state says this is still a draft. A yes then covers these rows as they
+            // stood at the ask; a draft that was edited or sent in between is not deleted on an older yes.
+            let input = ActInput { place: Some(cx.place), args: encode(&root), binds: vec![root.clone(), key.clone()], ..ActInput::default() }.encode();
             let deleted = match core.call_verb(&DELETE_OWN, &input) {
                 InnerCall::Refused(not_own) if not_own.word.as_str() == "gate.not_own_row" => core.call_verb(&DELETE, &input),
                 own => own,

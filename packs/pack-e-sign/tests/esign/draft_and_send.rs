@@ -95,3 +95,37 @@ fn a_discarded_draft_does_not_come_back_from_a_second_copy_of_the_vault() {
     let left: Vec<String> = second.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("esign.") || row.kind.as_str().starts_with("esign.")).map(|(key, _)| key.table.as_str().to_string()).collect();
     assert_eq!(left, ["esign.request"], "what stays on each machine is the fence: one row that holds a state and no word");
 }
+
+/// A call that may be held names the rows its request is made from (`ActInput::binds`): a member's `esign.send`
+/// names the request's row and its first event's record. The yes covers those rows as they stood at the ask: a
+/// draft that changed in between is not sent on the older yes.
+#[test]
+fn a_held_send_names_the_requests_rows_and_a_draft_changed_before_the_yes_is_not_sent() {
+    use core_pack_api::ActInput;
+    use core_pack_api::rows::memory::{RecordId, record_key};
+    let mut vault = vault();
+    let member = vault.let_in("signer-a", Some(home()));
+    vault.give(Holder::person(member.person.0), None, &[verbs::SEND], Reach::Vault);
+    let args = DraftArgs { document: document(&vault, false, &[("signer-a", &member)], 3_600), originals: vec![Original::Pdf(ORIGINAL.to_vec())] };
+    let send = |vault: &mut Vault, request: Id| {
+        let frame = ActInput { args: postcard::to_allocvec(&RequestRef { request }).expect("plain data"), binds: vec![record_key(RecordId(request)), RowKey::by_id(kinds::REQUEST, request)], ..ActInput::default() };
+        vault.call(Some(member.key), verbs::SEND, frame, home())
+    };
+    // The yes over the rows as they stood at the ask: the request is frozen, once.
+    let untouched: RequestState = vault.done_by(Some(member.key), verbs::DRAFT, &args, home());
+    let held = send(&mut vault, untouched.request);
+    assert!(matches!(held, CallAnswer::Held { .. }), "a member's send waits for the Owner: {held:?}");
+    vault.done_or_confirmed(held, &verbs::SEND);
+    assert_eq!(words_of(&shown(&mut vault, untouched.request)), ["drafted", "frozen"]);
+    // A second draft is edited between the ask and the yes: the yes runs nothing, and the draft stays a draft.
+    vault.tick_after(1_000);
+    let edited: RequestState = vault.done_by(Some(member.key), verbs::DRAFT, &args, home());
+    let held = send(&mut vault, edited.request);
+    assert!(matches!(held, CallAnswer::Held { .. }));
+    let _: RequestState = vault.owner(verbs::FIELDS_PLACE, &FieldsArgs { request: edited.request, fields: Vec::new() }, home());
+    let (receipts, _) = vault.confirm_every_open_ask();
+    let dropped: Vec<_> = receipts.iter().filter(|receipt| receipt.verb == verbs::SEND).map(|receipt| receipt.word.clone()).collect();
+    assert_eq!(dropped, [Some(Name::new("gate.envelope_changed"))], "the yes meets a named row that changed, and the send is dropped: {receipts:?}");
+    let after = shown(&mut vault, edited.request);
+    assert_eq!((after.state.status, after.document.fields.len()), (Status::Draft, 0), "the changed draft was not sent on the older yes");
+}
