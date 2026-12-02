@@ -44,6 +44,7 @@ pub mod shelf_watch;
 pub mod usher;
 
 mod held_firing_and_refused_work;
+mod job_armed_again_by_its_own_firing;
 mod both_together;
 mod heard_change;
 mod heard_plain_table;
@@ -81,8 +82,10 @@ mod fill_outcome;
 mod claim_kind_door;
 mod erase_word_by_reader;
 mod import_admission;
+mod held_bound_keys;
 mod held_cover_limits;
 mod idle_reader_keeps_its_place;
+mod id_taken_by_a_row_not_given;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

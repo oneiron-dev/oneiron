@@ -477,7 +477,7 @@ fn a_style_a_pack_proposed_acts_from_the_persons_accept_on_and_not_before() {
 /// stored and her own value keeps acting. When the core gives the need this turns red: make it the sentence again
 /// (the proposal stored beside her value, waiting, acting from her accept on).
 #[test]
-fn a_packs_proposal_about_a_person_with_a_value_is_refused_stale_and_stores_nothing() {
+fn a_packs_proposal_about_a_person_with_a_value_is_refused_before_it_is_drafted_and_stores_nothing() {
     let (proposer, proposer_body, subject) = proposing_pack::proposing("terse", home());
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(proposer.clone(), proposer_body));
     vault.install(&declaration());
@@ -489,7 +489,7 @@ fn a_packs_proposal_about_a_person_with_a_value_is_refused_stale_and_stores_noth
     subject.set(her).expect("told once");
     vault.machine.later(proposing_pack::EVERY_MS);
     let (_, refusals) = vault.ticks_and_refusals(4);
-    assert!(!refusals.is_empty() && refusals.iter().all(|r| r.word == Name::new("gate.stale") && r.why.contains("memory.entity")), "refused stale on her entity: {refusals:?}");
+    assert!(!refusals.is_empty() && refusals.iter().all(|r| r.word == Name::new("memory.not_shown") || r.word == Name::new("memory.id_taken")), "refused at Memory's edge before anything is drafted, naming nothing of her entity: {refusals:?}");
     assert!(stored_claims(&mut vault, &kinds::EXPRESSION).iter().all(|(_, claim)| claim.value != "terse"), "nothing of the proposal is stored");
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("plain".into()), SaidBy::Stated)], "her own value keeps acting");
 }
