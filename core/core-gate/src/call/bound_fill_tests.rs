@@ -46,3 +46,17 @@ fn a_called_verb_under_bound_fills_keeps_every_row_above_it_through_the_frozen_f
     let thawed = postcard::from_bytes::<FrozenOrigin>(&stored).expect("and reads").thaw();
     assert!(matches!(&thawed, Origin::Nested { fills: None, in_fill: 2, bound, .. } if *bound == rows), "thawed with both rows in their order: {thawed:?}");
 }
+
+/// c-gate-13c's reading, MED 10: a held act a pack's body called keeps that pack through the stored bytes, so its
+/// resume hands it on as `CoreFacts::called_by` (the claim door and the import admission read it); an act no body
+/// called is frozen as before.
+#[test]
+fn a_held_act_a_packs_body_called_keeps_that_pack_through_the_frozen_form() {
+    let nested = Origin::Nested { outer: CallId::of(&[b"the outer act"]), chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new() };
+    let frozen = FrozenOrigin::freeze(&nested).calling(Some(&Name::new("compliance")));
+    let stored = postcard::to_allocvec(&frozen).expect("the frozen origin encodes");
+    let back = postcard::from_bytes::<FrozenOrigin>(&stored).expect("and reads");
+    assert_eq!((back.called_by(), back.outer()), (Some(Name::new("compliance")), Some(CallId::of(&[b"the outer act"]))));
+    assert_eq!(FrozenOrigin::freeze(&back.thaw()), FrozenOrigin::freeze(&nested), "it thaws as the act it keeps");
+    assert_eq!(FrozenOrigin::freeze(&nested).calling(None), FrozenOrigin::freeze(&nested), "no body called it: as before");
+}
