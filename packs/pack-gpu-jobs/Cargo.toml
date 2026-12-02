@@ -1,0 +1,30 @@
+[package]
+name = "pack-gpu-jobs"
+description = "The GPU jobs pack: which machine runs a work order, and when. The fence of a workload, a rented box and a decider are ports that others fill."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real,
+# rooted vault through the base host (`tests/`), with a small pack in the tests' folder that fills the ports.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+# The money doors open a line and read it back: Line's own forms.
+core-line = { workspace = true }
+core-pack = { workspace = true }
+# The crossing of two acts on one row is proved on a real store: a stale batch is refused there.
+core-store = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
