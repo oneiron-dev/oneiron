@@ -219,8 +219,10 @@ impl BuildCacheBody {
         let row = ResultRow { key, outputs, exit_code: args.exit_code, log, run: args.run, run_tree: args.run_tree, fence: args.fence };
         let count = row.outputs.len() as u32;
         // A corrupt record under the key stops no store: it is answered at the lookup and cleared by a remove.
+        // The repeat is this caller's own record (its stamp): the run's id is a caller's word, and another caller
+        // who names the same run is not answered a record it did not write.
         let stands = results_seen(core.memory(), view, &cx.place, &key).unwrap_or_default();
-        if let Some((at, _, _)) = stands.iter().find(|(_, _, r)| r.run == row.run && r.same_outputs(&row)) {
+        if let Some((at, _, _)) = stands.iter().find(|(_, stored, r)| stored.stamp.who == cx.actor.id && r.run == row.run && r.same_outputs(&row)) {
             return answer(&StoreOutput { key, result: result_of(at), outputs: count, written: false }, Batch::new(), words::STORED);
         }
         let new = NewRecord {
@@ -230,7 +232,7 @@ impl BuildCacheBody {
             source: Source::ToolOutput,
             level: level::PRIVATE,
             written_from: commits,
-            origin: origin(&row),
+            origin: origin(&cx.actor.id, &row),
         };
         let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::RESULT).expect("the declaration holds its one kind");
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Outside }, at: cx.at };
@@ -243,11 +245,12 @@ impl BuildCacheBody {
     }
 }
 
-/// What makes a result's record one of its own: the key, the run that made it and the digest of the hashes of its
-/// outputs with the exit (never the content itself).
-fn origin(row: &ResultRow) -> Vec<u8> {
+/// What makes a result's record one of its own: who handed it in (the proved actor), the key, the run that made it
+/// and the digest of the hashes of its outputs with the exit (never the content itself). Two callers who name one
+/// run do not meet in one record.
+fn origin(storer: &Id, row: &ResultRow) -> Vec<u8> {
     let made: Vec<u8> = row.outputs.iter().flat_map(|o| o.sha256).chain(row.exit_code.to_le_bytes()).collect();
-    [&row.key.hash[..], &row.run.to_stored(), &Sha256::digest(made)].concat()
+    [&storer.to_stored()[..], &row.key.hash, &row.run.to_stored(), &Sha256::digest(made)].concat()
 }
 
 /// The Gate's one word for large bytes a shown row names and this machine cannot hand out.

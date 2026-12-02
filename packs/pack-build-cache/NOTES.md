@@ -3,7 +3,7 @@
 **The three numbers** (on the builders' machine, shared with other builders; `tools/crate_seconds.sh pack-build-cache`
 three times, `JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.23 to 0.63 s (budget 10 s);
 `cargo test -p pack-build-cache` 1.9 to 3.4 s with the build of the test binary (the 25 tests themselves run in about
-1 s); lines of Rust 1,451, of which 859 code (`src/` without `src/tests.rs`, about a third doc comments) and 592 tests.
+1 s); lines of Rust 1,454, of which 862 code (`src/` without `src/tests.rs`, about a third doc comments) and 592 tests.
 The outside crate `sha2 = "=0.10.9"` (the old cache's) was already in the workspace's lock: no first build to measure.
 
 ## The shape (changed in this run)
@@ -30,7 +30,8 @@ nothing (need BCACHE-N4). A result is served to the one whose act stored it: the
 With `buildcache.reuse` at `any` it is served to every reader who is shown it. Results under one key whose outputs
 differ are `differs` for everyone but a storer whose own results agree. Every run keeps a record of its own: a store
 is never answered another run's result, so its undo never removes one; the same run handing in the same outputs again
-writes nothing and says so (`StoreOutput::written`). The old "equal content is one version" became "equal outputs of
+writes nothing and says so (`StoreOutput::written`); that repeat is the caller's own record by its stamp, and the
+proved actor is part of a record's origin, so two callers who name one run do not meet in one record. The old "equal content is one version" became "equal outputs of
 two runs are two records over the same large bytes, and do not differ".
 
 ## The gate (brief section 6), sentence by sentence
@@ -65,7 +66,7 @@ recurses, and postcard's lengths are bounded by the frame's bytes. The read of e
 | Piece | Old file (lines) | New |
 | --- | --- | --- |
 | PORT the key | `build_cache/reapi.rs` (117) and the step's checks of `build_cache.rs` | `src/reapi.rs` (181, with the step's checks) |
-| PORT compare, get and put | `build_cache.rs` (615) | `src/body.rs` (316) |
+| PORT compare, get and put | `build_cache.rs` (615) | `src/body.rs` (319) |
 | REWRITE the declaration and the kind | `build_cache/tables.rs` (17), `command_spec.rs` (7), the wire and store forms (95) | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs` (362, half of it doc comments) |
 | REWRITE who shares | `build_cache/account.rs` (93) | nothing yet: one vault, no key (CHOICE[BCACHE-2]); no account in any input (BCACHE-I2) |
 | DROP the reservation | `build_cache/leg.rs` (247) | nothing (CHOICE[BCACHE-3]); two callers of one key both run; unequal outputs fall under `differs` |
