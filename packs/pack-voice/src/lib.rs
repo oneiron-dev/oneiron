@@ -31,6 +31,8 @@ pub mod speech_answer;
 pub mod stop_plan;
 
 #[cfg(test)]
+mod spine_tests;
+#[cfg(test)]
 mod tests;
 
 pub use body::VoiceBody;
@@ -66,16 +68,8 @@ pub mod keys {
     pub const CLAUSE_MAX_BYTES: Name = Name::new("voice.clause.max_bytes");
     /// The most seconds of one utterance handed to one hearing call.
     pub const UTTERANCE_MAX_SECONDS: Name = Name::new("voice.utterance.max_seconds");
-    /// The deadline (ms) of recall for a reply: at the deadline recall answers what is ready.
-    pub const RECALL_DEADLINE: Name = Name::new("voice.recall.deadline");
-    /// How many rows recall is asked for: `early` for a try on unfinished words, `final` at the end of the speech.
-    pub const EARLY_RECALL_ROWS: Name = Name::new("voice.early_recall.rows");
-    /// How often recall is tried on the unfinished words of one utterance.
-    pub const EARLY_RECALL_FIRES: Name = Name::new("voice.early_recall.fires");
     /// For calls with other people: off, no turn of the call is written.
     pub const TRANSCRIPTS_KEEP: Name = Name::new("voice.transcripts.keep");
-    /// Off: the others are not told that a transcript is kept.
-    pub const TRANSCRIPTS_ANNOUNCE: Name = Name::new("voice.transcripts.announce");
     /// On: a speaker whose voice matches nobody, or not the person the call is for, gets the smallest reach.
     // CHOICE[VOICE-mismatch]: one Bool at the vault and a project, on by default; what a person may hear stays the Grant's.
     pub const MISMATCH_NARROWS: Name = Name::new("voice.mismatch.narrows");

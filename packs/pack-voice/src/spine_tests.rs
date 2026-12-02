@@ -1,0 +1,439 @@
+//! The body on a bench: every nested call is answered by a script that keeps what it was asked, so each rule of
+//! the spine is read from the calls it made and the parts it gave out. The pack through the real Gate is under
+//! `tests/voice/`.
+
+use crate::called::{CallAnswered, CallAsked, Finish, JudgeArgs, Locality, Part, Role, ServedBy, TurnEnd, TurnPost, TurnPosted, Verdict, VoiceFor, VoiceGiven, names};
+use crate::forms::{CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, VoiceWanted};
+use crate::{body, declaration, keys, receipt_words, verbs, words};
+use base64::Engine;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, ActInput, Answer, Audience, CompiledBody, CoreCalls, HeldAct, InnerCall, SettingsInForce};
+use std::cell::RefCell;
+
+const RATE: u32 = 16_000;
+/// The script's sound: ten milliseconds for each byte of the text spoken.
+const SAMPLES_A_BYTE: usize = 160;
+const FIRST: &str = "The first sentence is here. ";
+const SECOND: &str = "The second one follows it.";
+
+fn id(text: &str) -> Id {
+    Id::of(Purpose::new("voice.bench"), &[text.as_bytes()])
+}
+
+/// One nested call the body made.
+#[derive(Clone, Debug, PartialEq)]
+enum Made {
+    Hear { wav_bytes: usize },
+    Reply { messages: Vec<(Role, String)> },
+    Speak { text: String, voice: Option<String> },
+    Judge { text: String },
+    Turn { text: String, thread: Option<Id>, end: TurnEnd },
+    VoiceFor { voice: String },
+}
+
+/// What the packs this body calls answer in one test.
+struct Script {
+    /// What each hearing call hears, in order; the last is heard again.
+    heard: Vec<&'static str>,
+    reply: &'static str,
+    finish: Finish,
+    /// The pack `talk` is installed.
+    talk: bool,
+    /// The pack `egress-policy` is installed, and stops a clause that holds this word.
+    stops: Option<&'static str>,
+    /// The pack `agent-voices` is installed and hands out this id.
+    voice: Option<&'static str>,
+    /// The speech call is held for an ask.
+    speech_held: bool,
+    /// How many hearing calls were answered.
+    hears: std::cell::Cell<usize>,
+    made: RefCell<Vec<Made>>,
+}
+
+impl Default for Script {
+    fn default() -> Script {
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, speech_held: false, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()) }
+    }
+}
+
+fn answered(parts: Vec<Part>, finish: Finish) -> InnerCall {
+    let served = ServedBy { offer: "offer".into(), model: "family/model".into(), locality: Locality::ThirdParty, passed_over: Vec::new(), cost: None, attempt: id("attempt"), model_answered: None };
+    done(&CallAnswered { parts, finish, usage: None, served, partial: None })
+}
+
+fn done<T: serde::Serialize>(value: &T) -> InnerCall {
+    InnerCall::Done(postcard::to_allocvec(value).unwrap())
+}
+
+fn absent(verb: &Name) -> InnerCall {
+    InnerCall::Refused(Refusal::new(Name::new("pack.not_installed"), format!("the pack of {verb} is not installed")))
+}
+
+fn clip(text: &str) -> String {
+    let wav = crate::pcm::pcm16_wav(RATE, 1, &vec![1_u8; text.len() * SAMPLES_A_BYTE * 2]).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(wav)
+}
+
+impl CoreCalls for Script {
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        let args = postcard::from_bytes::<ActInput>(input).expect("the body frames its calls").args;
+        let text_of = |asked: &CallAsked| asked.messages.iter().flat_map(|m| m.parts.iter().map(move |p| (m.role, p))).filter_map(|(role, p)| if let Part::Text { text, .. } = p { Some((role, text.clone())) } else { None }).collect::<Vec<_>>();
+        let mut made = self.made.borrow_mut();
+        if verb == &names::MODEL_TRANSCRIBE {
+            let asked: CallAsked = postcard::from_bytes(&args).unwrap();
+            let Part::Audio { data, .. } = &asked.messages[0].parts[0] else { panic!("a hearing call carries sound") };
+            let nth = self.hears.replace(self.hears.get() + 1);
+            made.push(Made::Hear { wav_bytes: base64::engine::general_purpose::STANDARD.decode(data).unwrap().len() });
+            answered(vec![Part::Text { text: self.heard[nth.min(self.heard.len() - 1)].to_string(), signature: None }], Finish::Stop)
+        } else if verb == &names::MODEL_GENERATE {
+            made.push(Made::Reply { messages: text_of(&postcard::from_bytes(&args).unwrap()) });
+            answered(vec![Part::Text { text: self.reply.to_string(), signature: None }], self.finish.clone())
+        } else if verb == &names::MODEL_SPEAK {
+            let asked: CallAsked = postcard::from_bytes(&args).unwrap();
+            let text = text_of(&asked).remove(0).1;
+            made.push(Made::Speak { text: text.clone(), voice: asked.voice });
+            if self.speech_held {
+                return InnerCall::Held(HeldAct(id("held-speech")));
+            }
+            answered(vec![Part::Audio { media_type: "audio/wav".into(), data: clip(&text) }], Finish::Stop)
+        } else if verb == &names::EGRESS_JUDGE {
+            let Some(stops) = self.stops else { return absent(verb) };
+            let asked: JudgeArgs = postcard::from_bytes(&args).unwrap();
+            let deliver = !asked.text.contains(stops);
+            made.push(Made::Judge { text: asked.text });
+            done(&Verdict { word: Name::new(if deliver { "egress.passed" } else { "egress.stopped" }), rule: None, deliver, matched: Vec::new(), not_judged: Vec::new(), help: None })
+        } else if verb == &names::TALK_TURN_POST {
+            if !self.talk {
+                return absent(verb);
+            }
+            let post: TurnPost = postcard::from_bytes(&args).unwrap();
+            made.push(Made::Turn { text: post.parts.concat(), thread: post.thread, end: post.end });
+            done(&TurnPosted { turn: id("turn") })
+        } else if verb == &names::VOICE_FOR {
+            let Some(voice) = self.voice else { return absent(verb) };
+            let asked: VoiceFor = postcard::from_bytes(&args).unwrap();
+            made.push(Made::VoiceFor { voice: asked.voice });
+            done(&VoiceGiven::Target { provider_voice_id: voice.to_string() })
+        } else {
+            panic!("the body called {verb}, which its Grant does not name")
+        }
+    }
+    fn call_port(&self, call: &core_pack_api::PortCall, _: &[u8], _: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
+        panic!("the body reaches no port, and called {}", call.port)
+    }
+    fn stage_blob(&self, _: &[u8]) -> Result<core_pack_api::rows::store::BlobHash, Refusal> {
+        panic!("the body stages no bytes")
+    }
+    fn read_blob(&self, _: &dyn View, _: &core_pack_api::rows::store::RowKey, _: &core_pack_api::rows::store::BlobHash, _: core_pack_api::rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
+        panic!("the body reads no bytes")
+    }
+    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+        &core_memory::narrowed::NarrowedMemory
+    }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
+    }
+}
+
+fn defaults() -> SettingsInForce {
+    declaration().keys.into_iter().map(|k| (k.name, k.default)).collect()
+}
+
+/// One call on the bench: the script, the Settings in force, and the state the last part handed out.
+struct Call {
+    script: Script,
+    settings: SettingsInForce,
+    state: Option<Vec<u8>>,
+}
+
+impl Call {
+    fn new(script: Script) -> Call {
+        Call { script, settings: defaults(), state: None }
+    }
+
+    fn body_call(&self, verb: &Name, args: Vec<u8>, audience: &[Audience]) -> Result<Answer, Refusal> {
+        let actor = Holder::person(id("owner"));
+        let place = Place::whole_world(id("home"));
+        let cx = ActContext { actor, for_whom: actor, place, settings: self.settings.clone(), at: Moment(1_000), act: id("act"), scope: ScopeValue::nothing(actor.id, Moment(1_000)) };
+        let (store, _write) = core_store::Store::open_in_memory();
+        let input = ActInput { args, audience: audience.to_vec(), ..ActInput::default() }.encode();
+        let answer = body().call(verb, &cx, &store.snapshot(), &input, &self.script)?;
+        assert!(answer.batch.is_empty(), "the body writes no row");
+        Ok(answer)
+    }
+
+    /// One part of the call, heard by `audience`; the state goes on with a part that is done.
+    fn part_heard_by(&mut self, at_ms: u64, part: PartIn, audience: &[Audience]) -> Result<(Vec<PartOut>, Option<Name>), Refusal> {
+        let asked = SessionPart { state: self.state.clone(), at_ms, part };
+        let answer = self.body_call(&verbs::SESSION, postcard::to_allocvec(&asked).unwrap(), audience)?;
+        let parts: SessionParts = postcard::from_bytes(&answer.output).unwrap();
+        self.state = Some(parts.state);
+        Ok((parts.parts, answer.ends_in))
+    }
+
+    fn part(&mut self, at_ms: u64, part: PartIn) -> (Vec<PartOut>, Option<Name>) {
+        self.part_heard_by(at_ms, part, &[]).expect("the part is done")
+    }
+
+    fn started(script: Script) -> Call {
+        let mut call = Call::new(script);
+        assert_eq!(call.part(0, start()), (Vec::new(), None));
+        call
+    }
+
+    /// A started call whose first utterance was heard and answered at 1,000 ms: the reply 1 plays.
+    fn answering(script: Script) -> Call {
+        let mut call = Call::started(script);
+        let (parts, _) = call.part(1_000, utterance(500));
+        assert!(matches!(parts.last(), Some(PartOut::ReplyRendered { epoch: 1 })), "{parts:?}");
+        call.script.made.borrow_mut().clear();
+        call
+    }
+
+    fn made(&self) -> Vec<Made> {
+        self.script.made.borrow().clone()
+    }
+}
+
+fn start() -> PartIn {
+    PartIn::Start(CallStart { sample_rate: RATE, channels: 1, language: "en".into(), thread: Some(id("thread")), voice: None })
+}
+
+/// An utterance of `ms` milliseconds, ended.
+fn utterance(ms: usize) -> PartIn {
+    PartIn::Sound { pcm: vec![0; RATE as usize * 2 * ms / 1_000], stopped: true }
+}
+
+fn speaking(words: &str) -> PartIn {
+    PartIn::Speaking { speaking: true, words: words.into() }
+}
+
+fn samples_of(text: &str) -> u64 {
+    (text.len() * SAMPLES_A_BYTE) as u64
+}
+
+fn turn(text: &str, end: TurnEnd) -> Made {
+    Made::Turn { text: text.into(), thread: Some(id("thread")), end }
+}
+
+#[test]
+fn one_spoken_question_is_heard_once_answered_once_and_spoken_clause_by_clause_in_order() {
+    let mut call = Call::started(Script::default());
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    let (parts, word) = call.part(1_000, utterance(500));
+    let sounds: Vec<(u64, usize)> = parts.iter().filter_map(|p| if let PartOut::Sound { epoch: 1, sound } = p { Some((sound.clause, sound.pcm.len())) } else { None }).collect();
+    assert_eq!(parts.first(), Some(&PartOut::Heard { text: "what is the plan".into() }));
+    assert_eq!(sounds, [(0, FIRST.len() * SAMPLES_A_BYTE * 2), (1, SECOND.len() * SAMPLES_A_BYTE * 2)], "one stretch of sound a clause, in order");
+    assert_eq!(parts.last(), Some(&PartOut::ReplyRendered { epoch: 1 }));
+    assert_eq!(word, None, "a part that cut nothing ends in no word");
+    assert_eq!(
+        call.made(),
+        [
+            Made::Hear { wav_bytes: 44 + RATE as usize },
+            turn("what is the plan", TurnEnd::Complete),
+            Made::Reply { messages: vec![(Role::User, "what is the plan".into())] },
+            Made::Speak { text: FIRST.into(), voice: None },
+            Made::Speak { text: SECOND.into(), voice: None },
+        ]
+    );
+}
+
+#[test]
+fn an_answered_exchange_is_two_turns_in_the_calls_thread_and_the_agents_turn_is_written_when_its_sound_was_played() {
+    let mut call = Call::answering(Script::default());
+    assert_eq!(call.part(4_000, PartIn::Drained { epoch: 1 }), (Vec::new(), None));
+    assert_eq!(call.made(), [turn("The first sentence is here. The second one follows it.", TurnEnd::Complete)]);
+}
+
+#[test]
+fn a_reply_whose_model_call_ended_without_a_stop_keeps_every_word_as_an_incomplete_turn() {
+    // FIX 7808 of the old reply builder: only a stop completes an answer.
+    let mut call = Call::answering(Script { finish: Finish::Length, ..Script::default() });
+    call.part(4_000, PartIn::Drained { epoch: 1 });
+    assert_eq!(call.made(), [turn("The first sentence is here. The second one follows it.", TurnEnd::Incomplete)]);
+}
+
+#[test]
+fn with_voice_transcripts_keep_off_no_turn_of_the_call_is_written() {
+    let mut call = Call::new(Script::default());
+    call.settings.insert(keys::TRANSCRIPTS_KEEP, Value::Bool(false));
+    call.part(0, start());
+    call.part(1_000, utterance(500));
+    call.part(1_100, speaking(""));
+    call.part(1_300, speaking("wait stop"));
+    call.part(2_000, PartIn::HangUp);
+    assert!(call.made().iter().all(|made| !matches!(made, Made::Turn { .. })), "{:?}", call.made());
+}
+
+#[test]
+fn with_the_pack_talk_not_installed_and_transcripts_kept_an_utterance_is_refused_and_names_the_turn_it_could_not_write() {
+    let mut call = Call::started(Script { talk: false, ..Script::default() });
+    let refusal = call.part_heard_by(1_000, utterance(500), &[]).unwrap_err();
+    assert_eq!(refusal.word, words::CALL_REFUSED);
+    assert!(refusal.why.contains("talk.turn.post") && refusal.why.contains("pack.not_installed"), "{refusal}");
+}
+
+#[test]
+fn speech_held_for_the_cut_hold_with_a_word_stops_the_player_and_the_agents_turn_holds_only_what_was_played() {
+    let mut call = Call::new(Script::default());
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    call.part(0, start());
+    call.part(1_000, utterance(500));
+    call.script.made.borrow_mut().clear();
+    // The first clause was played whole and a part of the second, then the person cuts in.
+    assert_eq!(call.part(1_500, PartIn::Played { epoch: 1, samples: samples_of(FIRST) + 7 }), (Vec::new(), None));
+    assert_eq!(call.part(2_000, speaking("")), (Vec::new(), None), "speech starts: nothing yet");
+    let (parts, word) = call.part(2_130, speaking("wait stop"));
+    assert_eq!(parts, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
+    assert_eq!(word, Some(receipt_words::CUT_BY_SPEAKER), "the receipt ends in the cut's word");
+    // Late parts of the retired reply change nothing, wherever they arrive (VOICE-I3).
+    assert_eq!(call.part(2_200, PartIn::Played { epoch: 1, samples: 1_000_000 }), (Vec::new(), None));
+    assert_eq!(call.part(2_300, PartIn::Drained { epoch: 1 }), (Vec::new(), None));
+    assert_eq!(call.part(2_400, PartIn::OutputFailed { epoch: 1 }), (Vec::new(), None));
+    assert_eq!(call.made(), [], "a cut waits on nothing: its turn is written with the next part that may wait");
+    // The next utterance: the interrupted turn first (what was PLAYED, marked incomplete), then the person's turn,
+    // and the reply's model is told what the person heard of the reply before.
+    call.part(3_000, utterance(500));
+    let made = call.made();
+    assert_eq!(made[1], turn(FIRST.trim(), TurnEnd::Incomplete), "{made:?}");
+    assert_eq!(made[2], turn("what is the plan", TurnEnd::Complete));
+    let Made::Reply { messages } = &made[3] else { panic!("{made:?}") };
+    assert_eq!(messages[0].0, Role::System);
+    assert!(messages[0].1.starts_with("What the person heard of the answer above") && messages[0].1.contains("1 of the 2 sentences"), "{}", messages[0].1);
+    assert_eq!(messages[1], (Role::User, "what is the plan".to_string()));
+}
+
+#[test]
+fn a_listeners_sound_of_any_length_changes_nothing() {
+    // VOICE-I5, and the brief's reading of the sustained hold (CHOICE[VOICE-sustained]).
+    let mut call = Call::answering(Script { heard: vec!["what is the plan", "yeah yeah"], ..Script::default() });
+    for (at, words) in [(2_000, "mm"), (2_130, "mm-hmm"), (2_700, "mm-hmm"), (9_000, "mm-hmm yeah")] {
+        assert_eq!(call.part(at, speaking(words)), (Vec::new(), None), "at {at} ms");
+    }
+    // An utterance of three seconds whose words are a listener's sound: it is told, and nothing else follows.
+    let (parts, word) = call.part(12_000, utterance(3_000));
+    assert_eq!((parts, word), (vec![PartOut::Heard { text: "yeah yeah".into() }], None));
+    assert_eq!(call.made(), [Made::Hear { wav_bytes: 44 + RATE as usize * 2 * 3 }], "no reply, no speech, no turn");
+    // The reply still plays: its drain ends it whole.
+    call.part(13_000, PartIn::Drained { epoch: 1 });
+    assert!(matches!(call.made().last(), Some(Made::Turn { end: TurnEnd::Complete, .. })));
+}
+
+#[test]
+fn speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word() {
+    let mut call = Call::answering(Script::default());
+    assert_eq!(call.part(2_000, speaking("")), (Vec::new(), None));
+    assert_eq!(call.part(2_599, speaking("")), (Vec::new(), None), "one millisecond short of voice.cut.sustained");
+    assert_eq!(call.part(2_600, speaking("")).0, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
+    assert_eq!(call.part(2_900, speaking("")), (Vec::new(), None), "one cut for one run of speech");
+}
+
+#[test]
+fn someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word() {
+    let guest = [Audience::Contact(id("guest"))];
+    let mut call = Call::answering(Script::default());
+    let (parts, word) = call.part_heard_by(2_000, PartIn::Roster, &guest).unwrap();
+    assert_eq!(parts, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_ROSTER_CHANGED }]);
+    assert_eq!(word, Some(receipt_words::CUT_ROSTER_CHANGED));
+    // The next reply is made for the new audience: what was said to the old one is not carried into it.
+    call.script.made.borrow_mut().clear();
+    call.part_heard_by(3_000, utterance(500), &guest).unwrap();
+    let made = call.made();
+    assert!(made.contains(&Made::Reply { messages: vec![(Role::User, "what is the plan".into())] }), "{made:?}");
+    // The same roster again changes nothing; the guest leaving is a change too.
+    assert_eq!(call.part_heard_by(3_100, PartIn::Roster, &guest).unwrap(), (Vec::new(), None));
+    // (A stop retires its reply's number, so the reply after the cut of reply 1 is reply 3.)
+    assert_eq!(call.part(3_200, PartIn::Roster).0, [PartOut::StopPlaying { epoch: 3, word: receipt_words::CUT_ROSTER_CHANGED }]);
+}
+
+#[test]
+fn a_verdict_that_does_not_deliver_cuts_the_reply_before_that_clause_is_spoken() {
+    let mut call = Call::started(Script { stops: Some("second"), ..Script::default() });
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    let (parts, word) = call.part(1_000, utterance(500));
+    assert!(matches!(&parts[1], PartOut::Sound { epoch: 1, sound } if sound.clause == 0), "{parts:?}");
+    assert_eq!(parts[2..], [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_VERDICT }]);
+    assert_eq!(word, Some(receipt_words::CUT_BY_VERDICT));
+    let made = call.made();
+    assert_eq!(made[3..], [Made::Judge { text: FIRST.into() }, Made::Speak { text: FIRST.into(), voice: None }, Made::Judge { text: SECOND.into() }], "the stopped clause reached no speech call");
+}
+
+#[test]
+fn hanging_up_ends_the_call_once_and_a_part_after_it_is_refused() {
+    let mut call = Call::answering(Script::default());
+    let (parts, word) = call.part(2_000, PartIn::HangUp);
+    assert_eq!(parts, [PartOut::Ended], "the end is told, never as a cut");
+    assert_eq!(word, Some(receipt_words::ENDED));
+    for part in [utterance(100), PartIn::HangUp, PartIn::Roster] {
+        assert_eq!(call.part_heard_by(3_000, part, &[]).unwrap_err().word, words::CALL_ENDED);
+    }
+}
+
+#[test]
+fn a_part_is_refused_when_it_does_not_follow_from_the_state() {
+    let mut call = Call::new(Script::default());
+    assert_eq!(call.part_heard_by(0, utterance(100), &[]).unwrap_err().word, words::NOT_STARTED, "a first part that is no start");
+    call.part(500, start());
+    assert_eq!(call.part_heard_by(600, start(), &[]).unwrap_err().word, words::NOT_STARTED, "a second start");
+    assert_eq!(call.part_heard_by(499, PartIn::Roster, &[]).unwrap_err().word, words::PART_REFUSED, "a moment that goes back");
+    let odd = PartIn::Sound { pcm: vec![0; 3], stopped: false };
+    assert!(call.part_heard_by(700, odd, &[]).is_ok(), "half a sample waits for its other half");
+    let good = call.state.clone().unwrap();
+    for bad in [Vec::new(), vec![9], [good.clone(), vec![0]].concat(), good[..good.len() - 1].to_vec()] {
+        call.state = Some(bad);
+        assert_eq!(call.part_heard_by(800, PartIn::Roster, &[]).unwrap_err().word, words::STATE_UNREADABLE);
+    }
+    let unheard = CallStart { sample_rate: 0, channels: 1, language: "en".into(), thread: None, voice: None };
+    call.state = None;
+    assert_eq!(call.part_heard_by(0, PartIn::Start(unheard), &[]).unwrap_err().word, words::SOUND_REFUSED);
+}
+
+#[test]
+fn a_cut_hold_outside_100_to_150_ms_is_refused_and_the_refusal_names_the_key() {
+    let mut call = Call::started(Script::default());
+    call.settings.insert(keys::CUT_HOLD, Value::Int(99));
+    let refusal = call.part_heard_by(1_000, speaking(""), &[]).unwrap_err();
+    assert_eq!(refusal.word, words::SETTING_REFUSED);
+    assert!(refusal.why.contains("voice.cut.hold") && refusal.why.contains("100 to 150"), "{refusal}");
+}
+
+#[test]
+fn an_utterance_longer_than_voice_utterance_max_seconds_is_heard_as_several_calls_and_answered_once() {
+    let mut call = Call::started(Script { heard: vec!["one", "two", "three"], ..Script::default() });
+    call.settings.insert(keys::UTTERANCE_MAX_SECONDS, Value::Int(1));
+    let (parts, _) = call.part(3_000, utterance(2_500));
+    assert_eq!(parts[0], PartOut::Heard { text: "one two three".into() });
+    let made = call.made();
+    assert_eq!(made[..3], [Made::Hear { wav_bytes: 44 + 32_000 }, Made::Hear { wav_bytes: 44 + 32_000 }, Made::Hear { wav_bytes: 44 + 16_000 }]);
+    assert_eq!(made.iter().filter(|m| matches!(m, Made::Reply { .. })).count(), 1);
+}
+
+#[test]
+fn a_nested_call_that_is_held_makes_the_part_wait_on_it() {
+    let call = Call::new(Script { speech_held: true, ..Script::default() });
+    let answer = call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: "hello there".into(), voice: None }).unwrap(), &[]).unwrap();
+    assert_eq!(answer.waits_on, Some(HeldAct(id("held-speech"))));
+    assert!(answer.output.is_empty());
+}
+
+#[test]
+fn say_speaks_a_long_text_as_several_calls_in_order_in_the_agents_voice_and_refuses_a_text_with_no_word() {
+    let mut call = Call::new(Script { voice: Some("provider-voice-0001"), ..Script::default() });
+    call.settings.insert(keys::CLAUSE_MAX_BYTES, Value::Int(30));
+    let wanted = VoiceWanted { label: "narrator".into(), provider: Name::new("provider") };
+    let say = |call: &Call, text: &str, voice: Option<VoiceWanted>| call.body_call(&verbs::SAY, postcard::to_allocvec(&SayAsked { text: text.into(), voice }).unwrap(), &[]);
+    let said: Said = postcard::from_bytes(&say(&call, &format!("{FIRST}{SECOND}"), Some(wanted.clone())).unwrap().output).unwrap();
+    assert_eq!(said.parts.iter().map(|p| (p.clause, p.sample_rate, p.pcm.len())).collect::<Vec<_>>(), [(0, RATE, FIRST.len() * 320), (1, RATE, SECOND.len() * 320)]);
+    let voice = Some("provider-voice-0001".to_string());
+    assert_eq!(call.made(), [Made::VoiceFor { voice: "narrator".into() }, Made::Speak { text: FIRST.into(), voice: voice.clone() }, Made::Speak { text: SECOND.into(), voice }]);
+    assert_eq!(say(&call, " \n ", None).unwrap_err().word, words::TEXT_EMPTY);
+    // With the pack `agent-voices` not installed a text is said in the speech offer's own voice.
+    let plain = Call::new(Script::default());
+    assert!(say(&plain, "hello there", Some(wanted)).is_ok());
+    assert_eq!(plain.made(), [Made::Speak { text: "hello there".into(), voice: None }]);
+}

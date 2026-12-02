@@ -27,13 +27,6 @@ pub mod defaults {
     pub const CLAUSE_MAX_BYTES: i64 = 8_192;
     /// `MAX_UTTERANCE_SECONDS`.
     pub const UTTERANCE_MAX_SECONDS: i64 = 120;
-    /// The call deadline of recall.
-    pub const RECALL_DEADLINE_MS: i64 = 100;
-    /// Rows asked of recall on unfinished words, and at the end of the speech.
-    pub const EARLY_ROWS: i64 = 8;
-    pub const FINAL_ROWS: i64 = 32;
-    /// How often recall is tried on the unfinished words of one utterance.
-    pub const EARLY_RECALL_FIRES: i64 = 4;
 }
 
 /// The pack's declaration.
@@ -84,22 +77,15 @@ fn declared_keys() -> Vec<KeyDecl> {
         .iter()
         .map(|(language, sounds)| (language.to_string(), Value::List(sounds.iter().map(|s| Value::Text(s.to_string())).collect())))
         .collect();
-    let rows: BTreeMap<String, Value> =
-        [("early".to_string(), Value::Int(EARLY_ROWS)), ("final".to_string(), Value::Int(FINAL_ROWS))].into_iter().collect();
     vec![
         number(keys::CUT_HOLD, CUT_HOLD_MS),
         number(keys::CUT_SUSTAINED, CUT_SUSTAINED_MS),
         KeyDecl::new(keys::LISTEN_WORDS, Value::Map(listen_words.clone()), Value::Map(listen_words), CompareRule::NotComparable),
         number(keys::CLAUSE_MAX_BYTES, CLAUSE_MAX_BYTES),
         number(keys::UTTERANCE_MAX_SECONDS, UTTERANCE_MAX_SECONDS),
-        number(keys::RECALL_DEADLINE, RECALL_DEADLINE_MS),
-        KeyDecl::new(keys::EARLY_RECALL_ROWS, Value::Map(rows.clone()), Value::Map(rows), CompareRule::NotComparable),
-        number(keys::EARLY_RECALL_FIRES, EARLY_RECALL_FIRES),
-        // A vendor's term and a courtesy, as defaults with their reason: a transcript of a call with other people
-        // is kept, and the others are told that it is, because most places ask for a notice of a recording. Each
-        // is one switch (the brief's ruling (b)); `true` keeps or tells more, so `false` is no stricter.
+        // The turns of a call are written by default; off, no turn of the call is written. One switch, and no
+        // value of it is stricter than the other.
         KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&vault_and_project),
-        KeyDecl::new(keys::TRANSCRIPTS_ANNOUNCE, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable).at(&vault_and_project),
         // The owner's ruling of 1 Dec 2026: a voice that does not match gets less, by default, and he can change it.
         KeyDecl::new(keys::MISMATCH_NARROWS, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&vault_and_project),
     ]

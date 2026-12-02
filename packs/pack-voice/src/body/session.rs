@@ -1,13 +1,402 @@
-//! `voice.session`: one part of a call in, the parts that follow from it out (`// CHOICE[VOICE-G1]`).
+//! `voice.session`: one part of a call in, the parts that follow from it out (`// CHOICE[VOICE-G1]`). The spine
+//! over the pure modules: the floor decides, the ledger remembers what was played, and every word and every
+//! sound comes from a nested call. Old code: the drivers `voice_cascade/session.rs`, `voice_host/speech.rs`,
+//! `voice_host/brain.rs`, `voice_host/record.rs` and `voice_host/media_bridge.rs`, whose rules sit in the modules
+//! this file calls.
+//!
+//! What the state holds travels to the caller and back and is kept nowhere: the floor, the sound of an utterance
+//! that has not ended, the words heard of it so far, the roster, the ledger of the reply that plays, and the
+//! turns owed to the pack `talk`.
 
-use super::At;
-use crate::forms::SessionPart;
-use crate::words;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::{Answer, Audience};
+use super::say::{is_absent, sound_part};
+use super::{At, Inner, Step, done, refused};
+use crate::called::{Bind, CallAnswered, CallAsked, Finish, JudgeArgs, Message, Part, Role, TurnEnd, TurnPost, TurnPosted, Verdict, WAV, names};
+use crate::floor::{AudienceRead, Floor, FloorRefusal, FloorWords, WordsKind};
+use crate::forms::{CallStart, PartIn, PartOut, SessionPart, SessionParts, read_exactly, roster_of};
+use crate::heard::{HeardLedger, heard_note};
+use crate::pcm::{CutUtterance, PcmFormat, UtteranceBuffer};
+use crate::render_buffer::RenderBuffer;
+use crate::speakable::pieces;
+use crate::speech_answer::{HeardWords, heard_words};
+use crate::stop_plan::{StopPlan, StopStep};
+use crate::{receipt_words, words};
+use base64::Engine;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::{Answer, Audience, HeldAct};
+use serde::{Deserialize, Serialize};
+
+/// The form of the state, as its first byte says it: a state of another form is not read.
+const STATE_FORM: u8 = 1;
+
+/// A call between two parts.
+#[derive(Serialize, Deserialize)]
+struct CallState {
+    start: CallStart,
+    started: Moment,
+    floor: Floor,
+    utterance: UtteranceBuffer,
+    /// The words of the utterance's earlier stretches: one for each cut at `voice.utterance.max_seconds`.
+    heard: Vec<String>,
+    roster: Vec<Audience>,
+    last_at_ms: u64,
+    reply: Option<ReplyOut>,
+    /// What the person heard of the reply before this one, for the next reply's model (FIX 4899).
+    heard_note: Option<String>,
+    /// Turns not written yet: the agent's turn of a reply that was cut is written with the next part that may wait.
+    owed: Vec<OwedTurn>,
+}
+
+/// The reply that plays: what was handed to speech, clause by clause, what was written, and what was played.
+#[derive(Serialize, Deserialize)]
+struct ReplyOut {
+    ledger: HeardLedger,
+    written: String,
+    /// How the reply's model call ended: only a stop completes an answer (FIX 7808).
+    stopped_itself: bool,
+    played: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OwedTurn {
+    text: String,
+    complete: bool,
+}
+
+/// What one part gives out, and the word its receipt ends in.
+#[derive(Default)]
+struct Run {
+    out: Vec<PartOut>,
+    word: Option<Name>,
+}
+
+fn part_refused(why: impl Into<String>) -> Refusal {
+    Refusal::new(words::PART_REFUSED, why)
+}
+
+fn floor_refused(refusal: FloorRefusal) -> Refusal {
+    match refusal {
+        FloorRefusal::Ended => Refusal::new(words::CALL_ENDED, "the call has ended; start a new one"),
+        other => part_refused(format!("the floor refused this part: {other:?}")),
+    }
+}
+
+impl CallState {
+    fn read(bytes: &[u8]) -> Result<CallState, Refusal> {
+        let unreadable = || Refusal::new(words::STATE_UNREADABLE, "the state handed in is not the state this pack handed out with the part before");
+        match bytes.split_first() {
+            Some((&STATE_FORM, rest)) => read_exactly(rest).ok_or_else(unreadable),
+            _ => Err(unreadable()),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = vec![STATE_FORM];
+        bytes.extend(postcard::to_allocvec(self).expect("plain data"));
+        bytes
+    }
+}
 
 impl At<'_> {
-    pub(super) fn session(&self, _asked: SessionPart, _audience: &[Audience]) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NOT_STARTED, "the body of a call is not built in this commit"))
+    pub(super) fn session(&self, asked: SessionPart, audience: &[Audience]) -> Result<Answer, Refusal> {
+        let roster = roster_of(audience);
+        let mut run = Run::default();
+        let mut state = match (&asked.state, &asked.part) {
+            (None, PartIn::Start(start)) => {
+                let format = PcmFormat::new(start.sample_rate, start.channels)
+                    .map_err(|why| Refusal::new(words::SOUND_REFUSED, format!("the start names sound this pack cannot take ({why:?})")))?;
+                let mut floor = Floor::default();
+                floor.roster_refreshed(AudienceRead::First).map_err(floor_refused)?;
+                CallState { start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, heard_note: None, owed: Vec::new() }
+            }
+            (None, _) => return Err(Refusal::new(words::NOT_STARTED, "the first part of a call is its start: it carries no state")),
+            (Some(_), PartIn::Start(_)) => return Err(Refusal::new(words::NOT_STARTED, "a start carries no state: a call starts once")),
+            (Some(bytes), _) => CallState::read(bytes)?,
+        };
+        if state.floor.is_ended() {
+            return Err(floor_refused(FloorRefusal::Ended));
+        }
+        if asked.at_ms < state.last_at_ms {
+            return Err(part_refused("this part's moment is earlier than the moment of the part before"));
+        }
+        // Who can hear, as the frame of THIS part names it. Someone who was not there before entered: everything
+        // made before was made for an audience without them (FIX 1389), so a live reply stops before another
+        // chunk is played, and what the person heard of it is not carried to a reply for the new audience.
+        if roster != state.roster {
+            let entered = roster.iter().any(|listener| !state.roster.contains(listener));
+            let change = if entered { state.floor.someone_entered(AudienceRead::Different) } else { state.floor.roster_refreshed(AudienceRead::Different) }.map_err(floor_refused)?;
+            state.roster = roster;
+            if let Some(plan) = change.stop {
+                self.stopped(&mut state, plan, &mut run);
+            }
+            state.heard_note = None;
+        }
+        let waits = match asked.part {
+            PartIn::Start(_) | PartIn::Roster => None,
+            PartIn::Sound { pcm, stopped } => self.sound(&mut state, &pcm, stopped, asked.at_ms, &mut run)?,
+            PartIn::Speaking { speaking, words } => {
+                self.speaking(&mut state, speaking, &words, asked.at_ms, &mut run)?;
+                None
+            }
+            PartIn::Played { epoch, samples } => {
+                if let Some(reply) = state.reply.as_mut().filter(|reply| reply.ledger.epoch() == epoch) {
+                    reply.played = Some(reply.played.unwrap_or(0).max(samples));
+                }
+                None
+            }
+            PartIn::Drained { epoch } => self.drained(&mut state, epoch)?,
+            PartIn::OutputFailed { epoch } => {
+                if let Some(plan) = state.floor.output_failed(epoch) {
+                    self.stopped(&mut state, plan, &mut run);
+                }
+                None
+            }
+            PartIn::HangUp => {
+                let plan = state.floor.end();
+                self.stopped(&mut state, plan, &mut run);
+                self.post_owed(&mut state)?
+            }
+        };
+        if let Some(held) = waits {
+            return Ok(Answer::waiting_on(held));
+        }
+        state.last_at_ms = asked.at_ms;
+        let answer = done(&SessionParts { state: state.encode(), parts: run.out });
+        Ok(match run.word {
+            Some(word) => answer.ending_in(word),
+            None => answer,
+        })
+    }
+
+    /// Runs a stop's steps, each whatever the one before did, and settles the record of the reply it stopped:
+    /// what was played, not what was written (VOICE-I6).
+    fn stopped(&self, state: &mut CallState, plan: StopPlan, run: &mut Run) {
+        for step in plan.steps() {
+            match step {
+                // The model call and the render of the reply ended with the act that made them, and the queue is
+                // the caller's player, which drops it on `StopPlaying`. (A cut that reaches a call in flight is
+                // the core's need G42.)
+                StopStep::DropQueuedSound { .. } | StopStep::CancelReply { .. } | StopStep::CancelRender { .. } => {}
+                StopStep::TellPlayerStop { epoch, reason } => {
+                    let word = Name::new(reason.word());
+                    run.out.push(PartOut::StopPlaying { epoch, word: word.clone() });
+                    run.word = Some(word);
+                }
+                StopStep::TellCallEnded => {
+                    run.out.push(PartOut::Ended);
+                    run.word = Some(receipt_words::ENDED);
+                }
+            }
+        }
+        let Some(reply) = state.reply.take_if(|reply| plan.epoch() == Some(reply.ledger.epoch())) else { return };
+        let playback = reply.ledger.playback(reply.played);
+        state.heard_note = heard_note(&playback, Some(&reply.written));
+        // CHOICE[VOICE-2]: a reply that was cut is saved as an interrupted turn holding what was played.
+        let said = playback.heard_text();
+        if !said.is_empty() {
+            state.owed.push(OwedTurn { text: said, complete: false });
+        }
+    }
+
+    /// Sound the person made. At "I stopped speaking" the utterance is heard by the same part that ends it, and
+    /// its words are answered. Speech over the agent's reply is counted for its length, unless its words are only
+    /// a listener's sound.
+    // CHOICE[VOICE-sustained]: the old session cut on ANY speech held to the sustained hold, whatever it said; the
+    // pack's brief says a listener's sound does not take the floor however long. The brief's reading is built
+    // here, in the spine: a run whose words so far are only a listener's sound is not counted as speech.
+    fn sound(&self, state: &mut CallState, pcm: &[u8], stopped: bool, at_ms: u64, run: &mut Run) -> Result<Option<HeldAct>, Refusal> {
+        let settings = self.settings();
+        let holds = settings.floor_holds()?;
+        let listen = settings.listen_words()?;
+        let sound_refused = |why| Refusal::new(words::SOUND_REFUSED, format!("the sound does not fit the call's start ({why:?})"));
+        let mut clips: Vec<CutUtterance> = state.utterance.accept_audio(pcm, settings.utterance_max_seconds()?).map_err(sound_refused)?;
+        if stopped {
+            clips.extend(state.utterance.cut().map_err(sound_refused)?);
+        }
+        for clip in clips {
+            match self.hear(&clip.wav)? {
+                Step::Went(HeardWords::Final(text)) => state.heard.push(text),
+                Step::Went(HeardWords::Endpoint) => {}
+                Step::Waits(held) => return Ok(Some(held)),
+            }
+        }
+        let heard = if stopped { std::mem::take(&mut state.heard).join(" ") } else { state.heard.join(" ") };
+        // The part describes sound that ended at `at_ms`: the person spoke from its first sample to its last.
+        if !listen.is_listener_sound(&heard) {
+            let lasted = state.utterance_format().played_ms(pcm.len() as u64);
+            for moment in [at_ms.saturating_sub(lasted).max(state.last_at_ms), at_ms] {
+                if let Some(plan) = state.floor.observe_speech(moment, true, holds).map_err(floor_refused)? {
+                    self.stopped(state, plan, run);
+                }
+            }
+        }
+        if !stopped {
+            return Ok(None);
+        }
+        if heard.is_empty() {
+            // The utterance said nothing: an endpoint. The run of speech ends and no reply starts.
+            state.floor.observe_speech(at_ms, false, holds).map_err(floor_refused)?;
+            return Ok(None);
+        }
+        run.out.push(PartOut::Heard { text: heard.clone() });
+        let taken = state.floor.observe_words(WordsKind::Final, &heard, true, &listen);
+        state.floor.observe_speech(at_ms, false, holds).map_err(floor_refused)?;
+        match taken {
+            // A listener's sound, of any length, changes nothing (VOICE-I5).
+            FloorWords::ListenerSound => return Ok(None),
+            FloorWords::Cut(plan) => self.stopped(state, plan, run),
+            FloorWords::Prepare => {}
+        }
+        self.answer(state, &heard, run)
+    }
+
+    /// The person speaks while the reply plays (the caller's voice detection, with the words heard so far). A
+    /// run whose words so far are only a listener's sound is not counted as speech over the reply.
+    fn speaking(&self, state: &mut CallState, speaking: bool, heard_so_far: &str, at_ms: u64, run: &mut Run) -> Result<(), Refusal> {
+        let settings = self.settings();
+        let listen = settings.listen_words()?;
+        let counts = speaking && !listen.is_listener_sound(heard_so_far);
+        if let Some(plan) = state.floor.observe_speech(at_ms, counts, settings.floor_holds()?).map_err(floor_refused)? {
+            self.stopped(state, plan, run);
+        }
+        if counts && !heard_so_far.is_empty() {
+            if let FloorWords::Cut(plan) = state.floor.observe_words(WordsKind::Partial, heard_so_far, true, &listen) {
+                self.stopped(state, plan, run);
+            }
+        }
+        Ok(())
+    }
+
+    /// One reply to the words heard: the turns owed, the person's turn, the reply's text, then its clauses as
+    /// sound. A final is never taken while a reply is live: the words are told and no reply replaces it.
+    fn answer(&self, state: &mut CallState, heard: &str, run: &mut Run) -> Result<Option<HeldAct>, Refusal> {
+        let epoch = match state.floor.start_reply(AudienceRead::Same) {
+            Ok(epoch) => epoch,
+            Err(FloorRefusal::ReplyStillLive) => return Ok(None),
+            Err(other) => return Err(floor_refused(other)),
+        };
+        state.owed.push(OwedTurn { text: heard.to_string(), complete: true });
+        if let Some(held) = self.post_owed(state)? {
+            return Ok(Some(held));
+        }
+        // The reply's model is told what the person heard of the reply before, then the transcript.
+        // NAMES[talk]: the call's earlier turns are read from its thread when the pack `talk` is built.
+        let mut messages: Vec<Message> = state.heard_note.take().iter().map(|note| Message::text(Role::System, note)).collect();
+        messages.push(Message::text(Role::User, heard));
+        // NAMES[model-routing]: `model.generate`, bound by the purpose `voice`.
+        let answered: CallAnswered = match self.call_or_refuse(&names::MODEL_GENERATE, &CallAsked::of(Bind::Purpose(names::PURPOSE_REPLY.to_string()), messages))? {
+            Step::Went(answered) => answered,
+            Step::Waits(held) => return Ok(Some(held)),
+        };
+        let written: String = answered.texts().collect();
+        let voice = match self.voice_of(state.start.voice.as_ref())? {
+            Step::Went(voice) => voice,
+            Step::Waits(held) => return Ok(Some(held)),
+        };
+        let max_bytes = self.settings().clause_max_bytes()?;
+        let mut reply = ReplyOut { ledger: HeardLedger::new(epoch), written: written.clone(), stopped_itself: answered.finish == Finish::Stop, played: None };
+        let render_refused = |why| part_refused(format!("the render refused the reply's text: {why:?}"));
+        let mut render = RenderBuffer::default();
+        render.start(epoch).map_err(render_refused)?;
+        if !written.is_empty() {
+            render.text(epoch, &written).map_err(render_refused)?;
+        }
+        let mut verdict_stopped = false;
+        // The text is done: each clause that waits is sent, then the buffer ends. A long clause is split at the
+        // send into pieces of at most `voice.clause.max_bytes`, in order, and none is refused.
+        'clauses: while let Some(clause) = render.end(epoch).map_err(render_refused)? {
+            for piece in pieces(&clause.text, max_bytes) {
+                // CHOICE[VOICE-3]: the stop on a verdict is a call beside the render, not a hook.
+                match self.may_be_said(piece)? {
+                    Step::Went(true) => {}
+                    Step::Went(false) => {
+                        verdict_stopped = true;
+                        break 'clauses;
+                    }
+                    Step::Waits(held) => return Ok(Some(held)),
+                }
+                let sound = match self.speak(piece, voice.as_deref())? {
+                    Step::Went(sound) => sound,
+                    Step::Waits(held) => return Ok(Some(held)),
+                };
+                let submission = reply.ledger.clause(piece.to_string()).map_err(|why| part_refused(format!("the reply has more clauses than its ledger takes: {why:?}")))?;
+                reply.ledger.queued(submission, sound.sample_rate, sound.samples.len() as u64, None);
+                run.out.push(PartOut::Sound { epoch, sound: sound_part(submission, &sound) });
+            }
+            render.clause_sent(clause.submission);
+        }
+        state.floor.reply_text_done(epoch);
+        state.reply = Some(reply);
+        if verdict_stopped {
+            if let Some(plan) = state.floor.verdict_stops(epoch, true) {
+                self.stopped(state, plan, run);
+            }
+        } else {
+            run.out.push(PartOut::ReplyRendered { epoch });
+        }
+        Ok(None)
+    }
+
+    /// Everything handed out of the reply was played: the agent's hold on the floor ends, and its turn is
+    /// written whole. A reply whose model call ended without a stop keeps every word, as an incomplete turn.
+    fn drained(&self, state: &mut CallState, epoch: u64) -> Result<Option<HeldAct>, Refusal> {
+        match state.floor.playout_drained(epoch, false) {
+            Ok(true) => {}
+            Ok(false) | Err(FloorRefusal::ReplyStillPending) => return Ok(None),
+            Err(other) => return Err(floor_refused(other)),
+        }
+        if let Some(reply) = state.reply.take().filter(|reply| !reply.written.is_empty()) {
+            state.owed.push(OwedTurn { text: reply.written, complete: reply.stopped_itself });
+        }
+        state.heard_note = None;
+        self.post_owed(state)
+    }
+
+    /// One hearing call: the clip in, its words out.
+    fn hear(&self, wav: &[u8]) -> Result<Step<HeardWords>, Refusal> {
+        // NAMES[model-routing]: `model.transcribe`, bound by the role the old code bound hearing by.
+        let clip = Part::Audio { media_type: WAV.to_string(), data: base64::engine::general_purpose::STANDARD.encode(wav) };
+        let asked = CallAsked::of(Bind::Role(names::ROLE_HEAR.to_string()), vec![Message { role: Role::User, parts: vec![clip] }]);
+        Ok(match self.call_or_refuse::<_, CallAnswered>(&names::MODEL_TRANSCRIBE, &asked)? {
+            Step::Went(answered) => Step::Went(heard_words(answered.texts())),
+            Step::Waits(held) => Step::Waits(held),
+        })
+    }
+
+    /// Whether a clause may be said, by the verdict of the pack `egress-policy`. With that pack not installed no
+    /// rule can be in force and the clause is said.
+    fn may_be_said(&self, text: &str) -> Result<Step<bool>, Refusal> {
+        // NAMES[egress-policy]: `egress.judge`. `about` is the row of the turn being rendered, which is the pack
+        // `talk`'s and is not written yet: none is handed in, and a rule that routes to help is refused by it.
+        match self.call::<_, Verdict>(&names::EGRESS_JUDGE, &JudgeArgs { text: text.to_string(), about: None })? {
+            Inner::Done(verdict) => Ok(Step::Went(verdict.deliver)),
+            Inner::Held(held) => Ok(Step::Waits(held)),
+            Inner::Refused(refusal) if is_absent(&refusal) => Ok(Step::Went(true)),
+            Inner::Refused(refusal) => Err(refused(&names::EGRESS_JUDGE, &refusal)),
+        }
+    }
+
+    /// Writes the turns owed through the pack `talk`, oldest first. With `voice.transcripts.keep` off no turn of
+    /// the call is written, and what was owed is dropped.
+    fn post_owed(&self, state: &mut CallState) -> Result<Option<HeldAct>, Refusal> {
+        if !self.settings().transcripts_keep() {
+            state.owed.clear();
+            return Ok(None);
+        }
+        while let Some(turn) = state.owed.first() {
+            // NAMES[talk]: `talk.turn.post`, built against section 2 of its brief; the pack is not built.
+            let post = TurnPost { thread: state.start.thread, head_read: None, answers: None, parts: vec![turn.text.clone()], once_for: None, continues: None, regenerates: None, end: if turn.complete { TurnEnd::Complete } else { TurnEnd::Incomplete } };
+            match self.call_or_refuse::<_, TurnPosted>(&names::TALK_TURN_POST, &post)? {
+                Step::Went(_) => drop(state.owed.remove(0)),
+                Step::Waits(held) => return Ok(Some(held)),
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl CallState {
+    fn utterance_format(&self) -> PcmFormat {
+        PcmFormat::new(self.start.sample_rate, self.start.channels).expect("the start was read with this format")
     }
 }
