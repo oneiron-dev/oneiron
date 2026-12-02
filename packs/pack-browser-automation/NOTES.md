@@ -252,6 +252,37 @@ The ten HIGH lines are mended, each with a door (the hand-in names the commits).
 The reading's LOW line (the stored id's length read by a constant in `settle`) and every NOT MENDED and HALF line of
 the list above stand as they were: the second run had the three lines and nothing else.
 
+## The third reading, and what the third mend run did with its two lines
+
+1. THE RECORDED TRAIL (the reading's MED). A PERSON'S INPUT IS NEVER IN THE TRAIL (old `B/session/demonstration.rs`).
+   `browser.recorded.read` hands on a typed text and a chosen option ONLY for a step whose receipt names (`act`) one
+   of the seat's own journalled acts: the step's state now keeps the act it left under (`StepStateRow::left_under`,
+   a new field, absent on a press that has not left). For every other step both are withheld and the step says so
+   (`withheld: true`). The field's own secret mark is taken FIRST: the recorder names it (`target_secret`), and it
+   wins over any label and over what the text reads as (old `B/session/trail.rs`, `typed_secret_kind`). The driver's
+   contract (`forms::driver::RecordedStep`) now says in words that a recorder keeps the client's acts and nothing a
+   person types, chooses or clicks, and that a recording ends at a hand-over and starts again only after the
+   release; the client does not lean on it. That a real recorder keeps to it is the guest's (G32).
+   Doors: `what_a_person_typed_during_a_takeover_is_in_no_read_of_the_trail_after_the_release`,
+   `a_protected_field_with_a_plain_label_leaves_a_mark_that_a_secret_was_typed_and_never_its_text`.
+   The same fault elsewhere: no other read hands a recorder's or a person's operands on (`browser.step.list` reads
+   the pack's own step records, which only the client's own acts write).
+2. THE FLAGGED STEP (the reading's HALF). The settle that flags a step enqueues the pack's one piece of work
+   (`browser.takeover.ask`, one piece for the seat and the step): one item of the activity about the seat, `what`
+   `browser.step_flagged`, whose line is `step <the step's id>: <the word of why>`. It is shown while the step waits
+   flagged. AN OWNER'S VERB THAT EXISTS CLOSES IT: `browser.takeover.release` by an Owner who had taken the guest
+   (they have seen the page) closes every flagged step of the seat as not known, seen: the state
+   `browser.unknown_seen` (a new receipt word), no `sent_under`, a `settled_at`, the flag keeps the why. A member's
+   release closes none. No new verb. The item of the activity itself is not closed (G173, as for a takeover's
+   ask). As for a takeover's ask, the pack's own call of `views.activity.add` is asked about once.
+   Door: `a_step_flagged_for_another_acts_receipt_is_shown_to_the_owner_and_only_an_owners_release_closes_it`.
+3. The gate's table above is unchanged by this run: no sentence changed its state (all nine wait for a real guest,
+   G32); the pack's tests at this run's last commit: 81 passed, 0 failed, 0 ignored (44 unit, 37 through the Gate).
+4. Names changed by this run: `RecordedStep` gains `target_secret` (the driver's) and `withheld` (the client's);
+   `text` and `option` are present only for the seat's own acts; the receipt word `browser.unknown_seen`; the
+   activity's `what` `browser.step_flagged`; the purpose `browser.step_flagged`; `browser.takeover.release` now also
+   writes step rows.
+
 ## The names other packs lean on
 `linkedin` and `workflow-replay` call the verbs; the pack `web` calls the entry `browser.web_render` through its port
 `web.render` (name this pack, `browser`, in `web.render.order`). Every name with its form: `src/lib.rs`,
