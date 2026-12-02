@@ -6,11 +6,13 @@
 use super::library::{self, FactArgs, KEY_IMPORT_SETTLES, PageArgs, TopicArgs, kinds, verbs};
 use super::memory_from_a_body::{elsewhere, vault};
 use super::home;
-use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET, SET_AT_ROW};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::grant::{Reach, pack_holder, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{ApprovalState, ClaimBody, ClaimId, EntityId, RecordId, claim_key, record_key};
-use proofs_host::{Build, Vault, done, refused};
+use proofs_host::calling_pack::{self, Called, calling};
+use proofs_host::{Build, Vault, done, refused, setting_key_power};
 
 fn approval(vault: &mut Vault, topic: Id, fact: Id) -> ApprovalState {
     let rows = vault.stored_rows();
@@ -44,6 +46,32 @@ fn an_imported_fact_lands_settled_only_from_a_page_the_owner_admitted_himself() 
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
     let still = import(&mut vault, "a meeting at noon", other);
     assert_eq!(approval(&mut vault, topic, still), ApprovalState::Proposed, "a member set nothing: the import waits");
+}
+
+/// Need CAL-N1: the admission counts only when the Owner set it in his OWN act. A pack
+/// whose body calls the core's `setting.set_at_row` inside the Owner's act, under a Grant of his that names the key,
+/// is refused `gate.admission_not_own_act` and admits nothing; the Owner's direct set of the same value admits.
+#[test]
+fn an_owners_act_whose_bodys_nested_call_sets_the_admission_admits_nothing() {
+    let (caller, caller_body) = calling(SET_AT_ROW);
+    let mut vault = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(caller.clone(), caller_body));
+    vault.install(&library::declaration());
+    vault.install(&caller);
+    // The pack holds the power to set, the read that shows it the page and the Owner's Grant that names the risky
+    // key: only the way the value is written stands between it and the admission.
+    let names_the_key = setting_key_power(&KEY_IMPORT_SETTLES).expect("a key's power");
+    vault.give(pack_holder(&calling_pack::PACK), None, &[SET, powers::READ, names_the_key], Reach::Vault);
+    let page: Id = vault.owner(verbs::ADD_PAGE, &PageArgs { text: "a calendar".into() }, elsewhere());
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text kept elsewhere".into(), page, made_up_view: false }, elsewhere());
+    let import = |vault: &mut Vault, value: &str| -> Id { vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: value.into(), page }, elsewhere()) };
+
+    let called: Called = vault.owner(calling_pack::CALL, &admit(page), elsewhere());
+    assert_eq!(called.refused.as_deref(), Some("gate.admission_not_own_act"), "the body's nested set inside the Owner's act: {called:?}");
+    let through_a_body = import(&mut vault, "a meeting at nine");
+    assert_eq!(approval(&mut vault, topic, through_a_body), ApprovalState::Proposed, "a body's set admits nothing");
+    done(vault.owner_answer(SET_AT_ROW, &admit(page), elsewhere()), &SET_AT_ROW);
+    let own = import(&mut vault, "a meeting at ten");
+    assert_eq!(approval(&mut vault, topic, own), ApprovalState::Approved, "the Owner's direct set admits");
 }
 
 /// The HIGH of the reading of c-memory-9: a pack cannot give itself the admission. The library declares its import
