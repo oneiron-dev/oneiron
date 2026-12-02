@@ -351,7 +351,8 @@ impl PeoplePart {
 
     /// The act that started the key's standing, and the act that ended it (a removal, the
     /// landing of a way back in that removes it, a new recovery root in its place, its person put
-    /// out).
+    /// out): the first of each. A key that stands again after a let-back-in keeps its later ends
+    /// beside them, and `stood_at` and `stood_for` read them all.
     pub fn key_standing_acts(&self, key: &PublicKey) -> (Option<ActId>, Option<ActId>) {
         self.key_acts.get(key).copied().unwrap_or((None, None))
     }
