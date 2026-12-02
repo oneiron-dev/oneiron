@@ -170,6 +170,34 @@ fn a_former_owner_signing_at_parents_from_before_the_take_back_reaches_no_owner_
     });
 }
 
+/// The put-out twin of the test above: its signer is not an Owner whose role was taken back, they are PUT OUT. The
+/// first Owner puts the second person, an Owner, out; at parents from before that put-out the second person, with
+/// their owner key, puts the third person, an Owner, out. Each is an end proved on its own branch. Where it lands
+/// its signer is in the vault no more: in both arrival orders the put-out person's put-out reaches no Owner, the
+/// third person is in and an Owner, and the second is out.
+#[test]
+#[ignore = "waits for the owner's ruling on removals of one moment"]
+fn a_put_out_owner_signing_at_parents_from_before_their_own_put_out_reaches_no_owner_in_both_arrival_orders() {
+    in_both_orders_of(|| {
+        let AdminAndOwner { mut m, mut a, admin, owner, mut acts, .. } = an_admin_and_a_second_owner();
+        let p2 = PersonId::of(&[b"second"]);
+        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, owners_role(p2));
+        assert_eq!(m.take(&give), FoldOutcome::Counted);
+        let (old_key, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &admin);
+        acts.extend([vec![give], by_kit].concat());
+        assert_eq!(m.folded.owners().len(), 3, "three Owners");
+        let before_the_put_out = log::heads(&m.view());
+        let signer_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, remove(p2), before_the_put_out.clone());
+        let back_dated = a.s.sign(&old_key, a.vault, KIND_PERSON_PUT_OUT, remove(owner), before_the_put_out);
+        let m = every_arrival_order(&acts, &[signer_out.clone(), back_dated.clone()]);
+        assert_eq!(log::verdict(&m.view(), &signer_out.id()), Some(Verdict::Proved), "the second person is put out");
+        assert_ne!(log::verdict(&m.view(), &back_dated.id()), Some(Verdict::Proved), "the put-out person's put-out does not land on an Owner");
+        assert!(m.folded.people.is_in(&owner) && !m.folded.people.is_in(&p2), "the third person is in, the second is out");
+        assert!(m.folded.owners().contains(&owner) && !m.folded.owners().contains(&p2), "the third person is still an Owner, the second is none");
+        (signer_out.id(), back_dated.id())
+    });
+}
+
 /// The other side of the rule: a removal is judged against the state it LANDS on, never against what was written
 /// after it. An Owner with an owner key puts the third person, an Owner, out, beside an act of the same moment (so
 /// the put-out stands after the trunk); the first Owner, who has seen the put-out, then takes that signer's role as
