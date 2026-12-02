@@ -7,10 +7,11 @@ second reading of the spine (this page's sections "What the mend run changed" an
 
 ## The three numbers (on the builders' machine, load about 30 on 30 threads)
 
-- Lines of Rust: 3,099 code (with doc comments) in 14 files, 1,959 tests (454 beside the ported modules, 218 in
-  `src/tests.rs`, 1,287 in `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
+- Lines of Rust: 3,123 code (with doc comments) in 14 files, 1,971 tests (454 beside the ported modules, 218 in
+  `src/tests.rs`, 1,299 in `tests/identity/`). The old code it stands for: 11,020 lines, tests apart (table below).
 - `cargo check -p pack-channel-identity` after a one-line edit: 2.0 s (the first), 0.74 s, 0.70 s. Its tests, built
-  and run by `tools/test_change.py`: 9.1 s at load 30 (66 tests: 39 pure, 27 through the base host; 2.0 s at rest).
+  and run by `tools/test_change.py`: 9.1 s at load 30 and 4.4 s at load 15 (66 tests: 39 pure, 27 through the base
+  host).
 - No outside crate. One more dev-dependency: `pack-native-mail`, the real filler of the port, for one test.
 
 ## The gate, sentence by sentence
@@ -172,7 +173,8 @@ binding is an agent's, by the shown row of the person or the act's proved writer
   refused before a priority can choose.
 - A facet's id is taken from the caller as handed (the persona pack's kind is not published to check it against).
 - Signals are plain rows of a table, not records of Memory's; the standing is counted from all of them at each
-  read and at each telling (a count kept with the rows is not built).
+  read and at each telling. A count kept beside the rows is not built: on two machines it would drift from the
+  rows it counts (the same rows must give the same state); a paged read under a ceiling is the next step.
 - The home address inside the vault (the old `own_app` handle, born live): not built.
 
 ## The test provider (`tests/identity/harness.rs`), and what it answers as
