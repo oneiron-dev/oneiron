@@ -271,9 +271,10 @@ impl PortCall {
     /// The same call of an operation INSIDE the vault, judged AT `place` (the packs' needs TASK-FILL-PLACE and
     /// C-9): the filler's entry gets it as `cx.place` and may write its rows there. Only a pack's OWN act may name
     /// one (its job's firing, its entry that hears, and an act inside one), and only a place inside the place that
-    /// act was judged at; a job at the vault's level may name every place. The fill passes every check a call of
-    /// the entry at that place passes: the calling pack's own Grant must reach the place. An inner call of a verb
-    /// names its place the same way, in its frame (`ActInput::place`).
+    /// act was judged at; a job at the vault's level (so every entry that hears) names a place where a row its
+    /// view gave it stands: the heard row's place, read from the row (`view.get(&change.key)?.place`). The fill
+    /// passes every check a call of the entry at that place passes: the calling pack's own Grant must reach the
+    /// place. An inner call of a verb names its place the same way, in its frame (`ActInput::place`).
     /// It can NOT: reach a place the calling pack's Grant does not reach, widen an act of a person (refused with
     /// `gate.outside_the_place`), or place an operation that leaves the vault.
     pub fn at(self, place: core_rows::scope::Place) -> PortCall {

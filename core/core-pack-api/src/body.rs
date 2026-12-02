@@ -618,8 +618,10 @@ pub struct ActInput {
     /// The place of the act, for a verb that reads it from its input (`PlaceFrom::Input`). For a verb that acts at
     /// the call's place it stays `None`, with one exception (the packs' need C-9): an INNER call made by a pack's
     /// own act (its job's firing, its entry that hears, an act inside one) may name a place inside the place that
-    /// act was judged at (a job at the vault's level: any place, so the heard row's own), and is judged there
-    /// under the calling pack's own Grant. From an act of a person it is refused (`gate.outside_the_place`).
+    /// act was judged at (a job at the vault's level: a place where a row its view gave it stands, so the heard
+    /// row's own), and is judged there
+    /// under the calling pack's own Grant; a place outside it is refused (`gate.outside_the_place`). In an act a
+    /// person started it is refused as before (`pack.input_frame`).
     pub place: Option<Place>,
     pub audience: Vec<Audience>,
     /// The payer's line, by its plain id ("an id is not a lean").
