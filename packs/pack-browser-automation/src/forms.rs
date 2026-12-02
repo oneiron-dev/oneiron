@@ -32,6 +32,8 @@ pub mod names {
     pub const SITE_ACTION_PUT: Name = Name::new("browser.form.site_action_put");
     pub const STEPS: Name = Name::new("browser.form.steps");
     pub const RECORDED: Name = Name::new("browser.form.recorded");
+    /// The core's `WorkTry` around an `AskToShow`.
+    pub const ASK_TO_SHOW: Name = Name::new("browser.form.ask_to_show");
     /// The core's `OutcomeTold`, as the entry `browser.step.settle` reads it.
     pub const OUTCOME_TOLD: Name = Name::new("browser.form.outcome_told");
     /// The core's `RequestFrame` and `FarAnswer`, around the JSON of [`super::driver`].
@@ -324,6 +326,33 @@ pub mod web {
         Rendered(Rendered),
         Failed { failure: RenderFailure, word: Name },
     }
+}
+
+// NAMES[vault-views]: the input of `views.activity.add`, spelt again from that pack's names page.
+pub mod views {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::store::RowKey;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ActivityAddArgs {
+        pub about: RowKey,
+        pub what: Name,
+        pub event: Id,
+        pub line: String,
+        pub concerns: Vec<Id>,
+    }
+}
+
+/// One piece of the work `browser.takeover.ask`: ids and a moment, no word of the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskToShow {
+    pub seat: Id,
+    /// The record that holds the reason.
+    pub reason: Id,
+    pub asked_at: Moment,
+    pub concerns: Vec<Id>,
 }
 
 /// What the client and the driver of a guest exchange: JSON, in the old contract's field names.

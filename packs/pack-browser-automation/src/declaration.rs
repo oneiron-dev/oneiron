@@ -1,14 +1,14 @@
 //! The declaration of the pack `browser`: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, web, words};
+use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, views, web, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{BILLING, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 use std::collections::BTreeMap;
 
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -45,15 +45,21 @@ pub fn declaration() -> Declaration {
     // the port `browser.driver`.
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = [effects::SEAT_ROWS, effects::STEP_ROWS, effects::SITE_ACTION_ROWS, effects::PAGE_ACT, effects::PAGE_PRESS, effects::PAGE_FILL].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
+    d.effects = [effects::SEAT_ROWS, effects::STEP_ROWS, effects::SITE_ACTION_ROWS, effects::PAGE_ACT, effects::PAGE_PRESS, effects::PAGE_FILL, effects::ASK_SHOWN].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.ports_offered = vec![driver_port()];
     d.ports_filled = vec![web::RENDER];
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), receipt_words: words::RECEIPT_WORDS.to_vec(), error_words: words::ERROR_WORDS.to_vec(), role_presets: role_presets() };
-    // The Grant the pack asks for itself: its two entries only the core calls, and the read of the rows the
-    // outcome's entry settles.
-    d.grant_asked = GrantAsked { powers: [verbs::STEP_SETTLE, verbs::WEB_RENDER, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The Grant the pack asks for itself: its three entries only the core calls, the read of the rows they settle
+    // and show, and the verb a takeover's ask is shown through.
+    d.grant_asked = GrantAsked { powers: [verbs::STEP_SETTLE, verbs::WEB_RENDER, verbs::TAKEOVER_ASK, core_pack_api::decls::grant::powers::READ, views::ACTIVITY_ADD].into_iter().collect() };
+    // A takeover's ask is shown by a piece of work of the pack's own: inside a member's act the nested call of
+    // `views.activity.add` is refused (the power is in no role preset).
+    // By the vault's start a pack's own call of another pack's verb is asked about: the try that meets the held
+    // call ends `gate.work_entry_guarded` and is taken again, and the next try finds the same call, done after
+    // the Owner's yes (or at once, where his own row lets reversible work go).
+    d.work = vec![WorkDecl::new(verbs::TAKEOVER_ASK).may_be_taken_again(&[Name::new("gate.work_entry_guarded")])];
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = requests();
     d
@@ -128,7 +134,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let settle = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::STEP_SETTLE, form::OUTCOME_TOLD, form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_IMAGE) };
     // NAMES[web-access]: a filler's entry is a read, so the Gate keeps no page's text in a row of its own.
     let render = VerbDecl::read(verbs::WEB_RENDER, web::FORM_RENDER_REQUEST, web::FORM_RENDER_ANSWER).calling(ports::DRIVER, ports::DRIVER_RENDER).filling(web::RENDER, web::RENDER_RENDER);
+    let ask = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::TAKEOVER_ASK, form::ASK_TO_SHOW, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::ASK_SHOWN]) };
     vec![
+        ask,
         // A close undoes an open: the seat ends. An open after a close is another seat, so a close names no way back.
         work(verbs::OPEN, form::OPEN_ARGS, form::SEAT_SEEN, by(verbs::CLOSE), &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         work(verbs::CLOSE, form::SEAT_REF, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),

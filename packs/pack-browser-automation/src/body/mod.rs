@@ -75,6 +75,8 @@ impl CompiledBody for BrowserBody {
             seat::read(cx, view, self.args(name, cx, input)?)
         } else if name == &TAKEOVER_OFFER {
             seat::offer(self, cx, view, core, self.args(name, cx, input)?)
+        } else if name == &TAKEOVER_ASK {
+            seat::show_ask(view, core, input)
         } else if name == &TAKEOVER_TAKE {
             seat::take(cx, view, core, self.args(name, cx, input)?)
         } else if name == &TAKEOVER_RELEASE {

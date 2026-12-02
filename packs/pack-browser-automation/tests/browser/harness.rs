@@ -207,13 +207,15 @@ impl Vault {
     pub fn open() -> Vault {
         let guest = Guest::at_the_account_page();
         let service = Service::start(routes(&guest));
-        let build = Build::default().with_pack(pack_web_access::declaration(), pack_web_access::body()).with_pack(declaration(), body()).reaching(HOST, &service);
+        let build = Build::default().with_pack(pack_web_access::declaration(), pack_web_access::body()).with_pack(pack_vault_views::declaration(), pack_vault_views::body()).with_pack(declaration(), body()).reaching(HOST, &service);
         Vault { vault: proofs_host::Vault::open(build), service, guest }
     }
 
-    /// The Owner installs the pack with the core's own verb; nothing by hand.
+    /// The Owner installs the pack, and the pack `views` its asks are shown through, with the core's own verb;
+    /// nothing by hand.
     pub fn installed() -> Vault {
         let mut vault = Vault::open();
+        vault.vault.install(&pack_vault_views::declaration());
         vault.install();
         vault
     }

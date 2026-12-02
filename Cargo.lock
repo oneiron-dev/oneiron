@@ -2643,6 +2643,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "pack-vault-views",
  "pack-web-access",
  "postcard",
  "proofs-host",

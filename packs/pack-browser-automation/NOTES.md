@@ -11,7 +11,8 @@ stand-in of the driver's contract.
 1. Lines: 3,225 lines of Rust, tests apart (1,781 of them the pure modules of the run before, `PORTED.md`; 1,444
    added by this run), and 1,468 lines of tests (917 added). The old lines they stand for are in the table below.
 2. Seconds: see `HAND-IN.md` of the run for the three measurements; `cargo test -p pack-browser-automation`: 37 unit
-   tests in 0.5 s, 13 tests in a vault in 10.8 s (two of them wait about 5 s each for an answer that is never heard).
+   tests in 0.5 to 0.7 s, 15 tests in a vault in 11 s (two of them wait about 5 s each for an answer that is never
+   heard).
 3. Order, lint, budget: see the hand-in. Outside crates: `url` and `serde_json`, as the run before brought them.
 
 ## The gate, sentence by sentence (the brief's section 6)
@@ -23,7 +24,7 @@ client's side proves today, and what else stops the sentence.
 | 1 | observe and act: nothing asks, the password reads as masked, each act leaves a receipt | proved | `observe_and_act_nothing_asks_the_password_reads_as_masked_and_each_act_leaves_a_receipt` | G32 |
 | 2 | a send button: `browser.act` refused with the class; `browser.press.send` meets its mode, one step with a picture that names what set its press | proved; "what set its press" is the verb the step ran under (its class decides the mode); who said yes is on the Gate's receipt of that act, which a body is not told | `a_send_button_refuses_act_with_use_press_verb_and_press_send_leaves_one_step_with_a_picture_that_names_what_set_its_press` | G32 |
 | 3 | sign-in by `browser.fill_secret`: the value in no body, row, receipt or picture; another origin refused | the origin's refusal and "a secret is not typed as text" proved; NOTHING IS TYPED | `a_typed_secret_is_refused_as_text_and_a_fill_on_another_origin_is_refused_with_origin_differs` | G5, G32 |
-| 4 | a pay button: no agent can press it; the guest goes to a person; the agent refused meanwhile, no picture kept; the release closes the ask with a receipt | the refusals, the three states and the release's receipt proved; the ask is NOT shown to the Owners (see "Not done" 3); the person's own acts in the guest are the driver's | `a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release_closes_the_ask_with_no_effect`, `a_press_that_has_not_left_does_not_leave_once_a_person_took_the_guest_and_no_picture_is_kept` | G32, G173, BROWSER-N3 |
+| 4 | a pay button: no agent can press it; the guest goes to a person; the agent refused meanwhile, no picture kept; the release closes the ask with a receipt | the refusals, the three states, the ask as one item of the activity and the release's receipt proved; the item is shown only after the Owner's yes to showing it, and the release does not close the item (see "Not done" 3); the person's own acts in the guest are the driver's | `a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release_closes_the_ask_with_no_effect`, `a_press_that_has_not_left_does_not_leave_once_a_person_took_the_guest_and_no_picture_is_kept`, `without_the_views_pack_an_offer_stands_and_the_ask_is_shown_to_nobody` | G32, G173, BROWSER-N3 |
 | 5 | the machine stops in the middle of a press: unknown, then settled by a new observation; no second press | proved for an answer that is never heard: the driver is asked for the receipt of that act, once, and the press is counted at the stand-in before and after a reopen | `the_machine_stops_in_the_middle_of_a_press_the_step_is_unknown_then_settled_and_no_second_press_was_made`, `a_step_the_driver_answered_with_a_failure_stays_unknown_and_is_never_sent_again` | G32; BROWSER-N2 (a refused step reads as unknown) |
 | 6 | a delete button at the site asks before the press | proved, under the class of a send (CHOICE[destructive-class] below) | `a_delete_button_at_the_site_asks_before_the_press` | G32, BROWSER-N1 |
 | 7 | a member who is not of the run reads neither the seat nor its steps; no verb returns a cookie | proved: another place with the power, the same place with no Grant; the forms have no field for a cookie | `a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_verb_returns_a_cookie` | G32 |
@@ -31,6 +32,7 @@ client's side proves today, and what else stops the sentence.
 | 9 | on a signed-in origin a click that cannot be classed asks; the Owner's change of the key leaves a row; a member cannot change it | the key's half proved (a member with the power to set is refused for the risky mark). The click does NOT ask: it is refused under `browser.act` and belongs under `browser.press.pay`, which no role holds, so the way on is a person (a takeover) or the Owner | `on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_owner_changes_that_rule` | G32, G65 |
 
 Also proved: `a_listed_site_action_raises_a_controls_class_and_never_lowers_the_class_its_name_gives`;
+`with_the_owners_mask_off_the_client_adds_none_and_with_the_picture_off_a_step_keeps_none`;
 `a_page_rendered_through_this_filler_reaches_the_web_pack_and_no_stored_row_holds_a_word_of_it` (the filler of
 `web.render`, with the pack `web` as a dev-dependency: its own code writes the request and reads the answer).
 The four every pack owes: installed and used with no step by hand (sentence 1's test); close, reopen and tick with
@@ -51,6 +53,8 @@ one press (sentences 2 and 5); a second reader (sentence 7); an erase with the b
 - A listed site action never lowers the class a control's name gives. The brief does not say; the other reading
   would let a member's row put a pay button under `browser.act`.
 - A third takeover verb, `browser.takeover.take`, and a read `browser.seat.read`: the old rule has three states.
+- "A member who is not of the run" (sentence 7) is read as: a person whose Grant does not reach the run's place, or
+  who holds no power of the pack. A member of the same place with the power reads the seat, as with every pack.
 - The seat hangs on a record: a seat's first step (kind `browser.step`) is its run. The seat's row and every step's
   state are keyed under that record's stored id, and every later step names it as its source.
 
@@ -98,10 +102,13 @@ takeover and the pictures: proved by the scan. What it does not take:
 1. The driver: the two COPY rows and the switch of engines (G32; a leaf crate outside this pack's wall).
 2. `browser.fill_secret` types nothing: after the origin's check it is refused `browser.fill_not_built` (G5). Its
    declared effect `browser.page_fill` is reached by no code until then.
-3. The takeover's ask is not shown through `views.activity.add`: inside a member's act that nested call is refused
-   `grant.missing_power` (the power is in no role preset; BROWSER-N3). Today the reason is a record written from the
-   run and the seat's state says `browser.needs_person`. Closing the ask "done by the asked person, outside the
-   Gate" is G173. A next run makes the call from an act of the pack's own (declared work at the run's place).
+3. The takeover's ask is shown through `views.activity.add` by a piece of the pack's own work
+   (`browser.takeover.ask`), not inside the offer: inside a member's act that nested call is refused
+   `grant.missing_power` (the power is in no role preset). By the vault's start a pack's own call of another pack's
+   verb is asked about, so the Owner first says yes to showing the ask, once for each offer, unless his own row lets
+   reversible work go (BROWSER-N3). The item is not closed when a person takes the guest or hands it back: the names
+   page of `vault-views` offers no verb that closes an item, and "done by the asked person, outside the Gate" is
+   G173. The reason itself is a record written from the run; an erase of the run takes the record and the item.
 4. No batch of steps, no routine choice (G9: `checkin.decide`), no Fill. So `browser.no_progress.steps` has no
    reader in the client yet, and the ported monitor (`progress`) is called by no body.
 5. Old verbs with no verb here: find, wait_for, expect, a picture on demand (screenshot, view, crop, zoom), a click
@@ -114,8 +121,9 @@ takeover and the pictures: proved by the scan. What it does not take:
    value only. G65 (a body says the class and the Gate judges again) and G8 (an origin as an outside party) as the
    brief lists them.
 8. "Not made" is never written today: a failure of the driver reaches the outcome's entry as one word (BROWSER-N2).
-9. `browser.mask.secret_fields` off, `browser.person_holds.keeps_screen` on and `browser.step.picture` off are read
-   by the body and proved by no test. Nothing is proved on a second machine.
+9. `browser.person_holds.keeps_screen` on is read by the body and proved by no test: a step that leaves is bound to
+   the seat's row, so none settles while a person holds the guest. Nothing is proved on a second machine. The
+   outcome's entry reads every step's state row once for each outcome (it is told an act, not a seat).
 10. `browser.recorded.read` hands on the recorder's bytes unread: that they hold no typed secret is the driver's
     rule (the old recorder kept a secret by its handle), not proved here.
 11. By the vault's start an agent's own write is asked about before it runs; the gate's tests make the offer of a

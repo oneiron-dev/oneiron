@@ -8,16 +8,17 @@
 use super::{BrowserBody, agent_has, done, seat_key, seat_row, step_state_prefix, write_context};
 use crate::declaration::defaults::{ENGINE_FULL, ENGINE_LIGHT};
 use crate::effect_class::EFFECT_CLASSES;
-use crate::forms::{OfferArgs, OpenArgs, ReleaseArgs, SeatHolder, SeatRef, SeatRow, SeatSeen, SiteAction, SiteActionPut, StepSeen, StepStateRow, Steps};
+use crate::forms::views::ActivityAddArgs;
+use crate::forms::{AskToShow, OfferArgs, OpenArgs, ReleaseArgs, SeatHolder, SeatRef, SeatRow, SeatSeen, SiteAction, SiteActionPut, StepSeen, StepStateRow, Steps};
 use crate::page_origin::origin_of;
-use crate::{keys, kinds, purposes, verbs, words};
+use crate::{keys, kinds, purposes, verbs, views, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{Filter, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, View};
-use core_pack_api::{ActContext, Answer, CoreCalls};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall, WorkTry};
 use std::collections::BTreeMap;
 
 /// The longest line of a takeover's reason: the bound of an activity item's line.
@@ -77,8 +78,6 @@ pub(super) fn close(cx: &ActContext, view: &dyn View, args: SeatRef) -> Result<A
 /// `browser.takeover.offer`: the agent asks a person to take the guest. One ask that names the run and the
 /// agent's reason: the reason is kept as a record written from the run, so an erase of the run takes it, and the
 /// seat's row holds no word of it.
-// NAMES[vault-views]: the ask is not shown through `views.activity.add` yet. Inside a member's act that nested call
-// is refused (the power is in no role preset), so it has to be made from an act of the pack's own.
 pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferArgs) -> Result<Answer, Refusal> {
     let (stored, mut row) = seat_row(cx, view, args.seat)?;
     if row.holder != SeatHolder::Agent {
@@ -92,9 +91,33 @@ pub(super) fn offer(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: 
     let writer = write_context(cx, core);
     let source = if writer.writer.class == WriterClass::Human { Source::UserStated } else { Source::Generated };
     let reason = NewRecord { place: stored.place, text: args.reason, fields, source, level: level::PRIVATE, written_from: vec![record_key(RecordId(args.seat))], origin: cx.act.to_stored().to_vec() };
-    let (_, batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, reason)?;
+    let (RecordId(reason), batch) = core.memory().put_record(view, body.kind(&kinds::STEP), &writer, reason)?;
     (row.state, row.holder, row.asked_at) = (words::NEEDS_PERSON, SeatHolder::Awaited, Some(cx.at));
-    Ok(done(&seen(view, args.seat, &row), batch.and(put_seat(args.seat, &stored, &row)?))?.ending_in(words::NEEDS_PERSON))
+    // The ask is shown to the Owners by a piece of the pack's own work: the same seat and moment is one piece.
+    let show = AskToShow { seat: args.seat, reason, asked_at: cx.at, concerns: core.owners().unwrap_or_default() };
+    let piece = [&args.seat.to_stored()[..], &cx.at.0.to_be_bytes()].concat();
+    let answer = done(&seen(view, args.seat, &row), batch.and(put_seat(args.seat, &stored, &row)?))?;
+    Ok(answer.enqueuing(verbs::TAKEOVER_ASK, &piece, super::encode(&show)).ending_in(words::NEEDS_PERSON))
+}
+
+/// `browser.takeover.ask`, the entry of the pack's one kind of work: one item of the activity that names the run
+/// and the agent's reason, for each Owner. The item is about the run's opening step, so an erase of the run takes
+/// it. The ask's identity is the seat and the moment it was asked (old: the guest, the run and that moment):
+/// showing it again finds the same item.
+// NAMES[vault-views]: `views.activity.add`.
+pub(super) fn show_ask(view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
+    let unreadable = || Refusal::new(words::INPUT_UNREADABLE, "the piece of work does not read as an ask to show");
+    let show: AskToShow = postcard::from_bytes(&WorkTry::read(input)?.bytes).map_err(|_| unreadable())?;
+    // A reason that is gone (its run was erased) is shown to nobody.
+    let Some(reason) = core.memory().read_row(view, &record_key(RecordId(show.reason))).and_then(|row| row.read::<RecordBody>()) else { return Ok(Answer::default()) };
+    let event = Id::of(purposes::TAKEOVER_ASK, &[&show.seat.to_stored(), &show.asked_at.0.to_be_bytes()]);
+    let add = ActivityAddArgs { about: record_key(RecordId(show.seat)), what: views::WHAT_TAKEOVER_ASKED, event, line: reason.text, concerns: show.concerns };
+    let frame = ActInput { args: super::encode(&add), ..ActInput::default() };
+    match core.call_verb(&views::ACTIVITY_ADD, &super::encode(&frame)) {
+        InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+        InnerCall::Refused(refusal) => Err(refusal),
+    }
 }
 
 /// The human who calls: the proved writer of the act as the vault's own row of that person classes it. An agent

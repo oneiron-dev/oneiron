@@ -53,7 +53,9 @@ pub mod purposes {
     use core_pack_api::base::fingerprint::Purpose;
     /// An origin the box is signed in to, as the seat's row keeps it: a fingerprint, never the address.
     pub const ORIGIN: Purpose = Purpose::new("browser.origin");
-    pub const ALL: [Purpose; 1] = [ORIGIN];
+    /// The event of a takeover's ask: the seat and the moment it was asked.
+    pub const TAKEOVER_ASK: Purpose = Purpose::new("browser.takeover_ask");
+    pub const ALL: [Purpose; 2] = [ORIGIN, TAKEOVER_ASK];
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -82,6 +84,9 @@ pub mod verbs {
     pub const RECORDED_READ: Name = Name::new("browser.recorded.read");
     /// The entry only the core calls: the outcome of an act or a press on the page.
     pub const STEP_SETTLE: Name = Name::new("browser.step.settle");
+    /// The pack's one kind of work and its entry, which only the core calls: a takeover's ask is shown to the
+    /// Owners as an item of the pack `views`.
+    pub const TAKEOVER_ASK: Name = Name::new("browser.takeover.ask");
     /// The entry that fills `web.render.render` of the pack `web`.
     pub const WEB_RENDER: Name = Name::new("browser.web_render");
 
@@ -135,6 +140,14 @@ pub mod web {
     pub const FORM_RENDER_ANSWER: Name = Name::new("web.form.render_answer");
 }
 
+// NAMES[vault-views]: the verb a takeover's ask is shown through, from that pack's published names.
+pub mod views {
+    use core_pack_api::base::register::Name;
+    pub const ACTIVITY_ADD: Name = Name::new("views.activity.add");
+    /// This pack's word for what happened, in the item's `what`.
+    pub const WHAT_TAKEOVER_ASKED: Name = Name::new("browser.takeover_asked");
+}
+
 /// The effects its verbs reach. None is guarded by a row of the core's.
 pub mod effects {
     use core_pack_api::base::register::Name;
@@ -147,6 +160,8 @@ pub mod effects {
     pub const PAGE_PRESS: Name = Name::new("browser.page_press");
     /// The keystrokes of a secret.
     pub const PAGE_FILL: Name = Name::new("browser.page_fill");
+    /// A takeover's ask shown to the Owners.
+    pub const ASK_SHOWN: Name = Name::new("browser.ask_shown");
 }
 
 /// The states of a seat, the states of a step and the words a refusal of this pack ends in.

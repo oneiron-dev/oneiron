@@ -166,7 +166,15 @@ fn a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release
     // yes of its own; the offer is made here by the member the agent works for, which the body treats the same.)
     let reason = "the page asks for a payment of nineteen crowns";
     seat_seen(vault.call_with(Some(mia), verbs::TAKEOVER_OFFER, &OfferArgs { seat, reason: reason.into() }, home()), &verbs::TAKEOVER_OFFER);
-    assert_eq!(vault.tables_holding(reason.as_bytes()), ["memory.record (browser.step)".to_string()], "the reason is a record written from the run, and the seat's row holds no word of it");
+    // The ask is shown by a piece of the pack's own work: one item of the activity about the run. By the vault's
+    // start a pack's own call of another pack's verb is asked about once; the Owner says yes and the next try of
+    // the same piece finds it done.
+    vault.ticks_and_refusals(3);
+    vault.confirm_the_one_open_ask();
+    vault.ticks_and_refusals(6);
+    let holding = vault.tables_holding(reason.as_bytes());
+    assert!(holding.iter().any(|table| table.starts_with("memory.record")) && holding.iter().any(|table| table.starts_with("views.activity_item")), "the reason is a record of the run and one item of the activity: {holding:?}");
+    assert!(holding.iter().all(|table| !table.starts_with("browser.") && !table.starts_with("run.") && !table.starts_with("gate.")), "no row of the pack's own tables, of the work or of the Gate holds a word of it: {holding:?}");
     vault.reopen();
     let asked = seat_now(&mut vault);
     assert_eq!((asked.state, asked.holder), (words::NEEDS_PERSON, SeatHolder::Awaited));
@@ -190,6 +198,10 @@ fn a_pay_button_no_agent_can_press_it_the_guest_goes_to_a_person_and_the_release
     assert_eq!((vault.acts_seen(), vault.presses_seen()), (0, 0), "no act and no press reached the driver");
     vault.observed(Some(mia), seat);
     assert!(vault.steps(Some(mia), seat).is_empty() && vault.large_bytes_holding(PICTURE).is_empty(), "no step and no picture is kept");
+    // An erase of the run takes the reason and the item that showed it.
+    vault.reopen();
+    vault.erase(&record_key(RecordId(seat)), home());
+    assert_eq!(vault.tables_holding(reason.as_bytes()), Vec::<String>::new(), "no stored row holds a word of the reason after the erase");
 }
 
 #[test]
@@ -364,4 +376,19 @@ fn with_the_owners_mask_off_the_client_adds_none_and_with_the_picture_off_a_step
     assert_eq!((step.state, step.picture), (words::PRESSED, None));
     assert_eq!(vault.guest.lock().expect("the guest").presses[0]["screenshot"], false, "the driver was asked for no picture");
     assert!(vault.large_bytes_holding(PICTURE).is_empty());
+}
+
+/// The pack `views` is an optional neighbour: without it the pack installs, an offer of a takeover stands (the
+/// seat says a person is needed), and the piece of work that would show the ask ends refused.
+#[test]
+fn without_the_views_pack_an_offer_stands_and_the_ask_is_shown_to_nobody() {
+    let mut vault = Vault::open();
+    vault.install();
+    let seat = vault.open_seat(None).seat;
+    let asked = seat_seen(vault.call_with(None, verbs::TAKEOVER_OFFER, &OfferArgs { seat, reason: "the page asks for a code sent by post".into() }, home()), &verbs::TAKEOVER_OFFER);
+    assert_eq!((asked.state, asked.holder), (words::NEEDS_PERSON, SeatHolder::Awaited));
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(refusals.iter().any(|refusal| refusal.word.as_str() == "gate.no_such_verb"), "the work's try is refused for the missing verb: {refusals:?}");
+    let still: SeatSeen = vault.done_by(None, verbs::SEAT_READ, &SeatRef { seat }, home());
+    assert_eq!(still.holder, SeatHolder::Awaited);
 }
