@@ -1,11 +1,14 @@
-//! The four tests every pack owes (the guide, part 6).
+//! The four tests every pack owes (the guide, part 6), and the three task verbs against the landed `tasks` pack.
 
+use super::queue_reads;
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::ActInput;
-use pack_code_verification::forms::{ListArgs, RaiseArgs, Rung, StatementRef, encode};
-use pack_code_verification::{PACK, body, declaration, verbs, words};
-use proofs_host::{Build, Vault, refused};
+use core_pack_api::rows::store::RowKey;
+use pack_code_verification::forms::{ListArgs, ListedEntry, Listing, RaiseArgs, Rung, Started, StatementList, TaskBrief, TaskCreateArgs, TaskCreated, TaskRole, TaskState, encode};
+use pack_code_verification::{PACK, adapters, body, declaration, verbs, words};
+use pack_tasks::forms::{Brief, CreateArgs, Created, TaskRef, TaskSeen};
+use proofs_host::{Build, Vault, done, refused};
 use serde::Serialize;
 
 const TEST: Purpose = Purpose::new("pack_code_verification.tests");
@@ -18,8 +21,38 @@ fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another project"]))
 }
 
+fn repository() -> Id {
+    Id::of(TEST, &[b"repository"])
+}
+
+fn green() -> Id {
+    Id::of(TEST, &[b"green's tree"])
+}
+
+/// The statement list of green's tree: one plain test, as the adapter's `list` reads it from the file.
+fn green_list() -> StatementList {
+    let file = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn merge_rows_commute() {\n        assert_eq!(merge(1, 2), merge(2, 1));\n    }\n}\n";
+    adapters::list(&[("src/merge.rs".to_owned(), file.to_owned())], &adapters::ToolPins::default())
+}
+
+fn the_statement() -> ListedEntry {
+    green_list().entries.remove(0)
+}
+
+/// The pack alone: no `tasks`, no queue in the build.
 fn installed() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    vault.install(&declaration());
+    vault
+}
+
+/// The pack with the landed `tasks` pack and the queue's two read verbs: installed by the core's verb, one tick each.
+fn installed_with_tasks_and_the_queues_reads() -> Vault {
+    let reads = queue_reads::body(green(), encode(&green_list()));
+    let build = Build::default().with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(queue_reads::declaration(), reads).with_pack(declaration(), body());
+    let mut vault = Vault::open(build);
+    vault.install(&pack_tasks::declaration());
+    vault.install(&queue_reads::declaration());
     vault.install(&declaration());
     vault
 }
@@ -30,12 +63,11 @@ fn at<T: Serialize>(args: &T, place: Place) -> ActInput {
 }
 
 fn list_args() -> ListArgs {
-    ListArgs { repository: Id::of(TEST, &[b"repository"]), tree: Some(Id::of(TEST, &[b"tree"])) }
+    ListArgs { repository: repository(), tree: Some(green()) }
 }
 
 fn raise_args(from: Rung) -> RaiseArgs {
-    let statement = StatementRef { file: "src/merge.rs".into(), line: 3, symbol: "merge_rows_commute".into(), text_digest: [1; 32] };
-    RaiseArgs { repository: Id::of(TEST, &[b"repository"]), statement, from, cap: "stand-in cap of one hour".into() }
+    RaiseArgs { repository: repository(), statement: the_statement().statement, from, cap: "stand-in cap of one hour".into() }
 }
 
 /// Rows of this pack's own in the store: none, ever (it keeps no kind).
@@ -45,37 +77,94 @@ fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
     rows
 }
 
-/// Installed with the core's verb and one tick, nothing by hand; its verbs answer through the Gate. With no
-/// `merge-queue` and no `tasks` in this build, the list says the tree is not checked here, a raise from a proof is
-/// refused by the ladder, and a raise from a test is refused at its nested `tasks.create`: nothing is written.
+fn holding(vault: &mut Vault, words: &[u8]) -> Vec<String> {
+    let tables = vault.tables_holding(words);
+    vault.reopen();
+    tables
+}
+
+/// Installed with the core's verb and one tick, nothing by hand; its verbs answer through the Gate. The list shows
+/// green's statement at rung 1 with its next step; a raise writes ONE task through the real `tasks.create`, at the
+/// repository's project, and the task names the repository and the tree. The rung is the list's: a `from` the list
+/// does not bear out, and a statement the list does not hold, start nothing.
 #[test]
 fn installed_and_used_with_no_step_by_hand() {
-    let mut vault = installed();
+    let mut vault = installed_with_tasks_and_the_queues_reads();
     let place = repository_project();
-    let listed = refused(vault.owner_frame(verbs::LIST, at(&list_args(), place), place));
-    assert_eq!(listed.word, words::NOT_CHECKED_HERE, "{listed:?}");
-    let top = refused(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Proof), place), place));
-    assert_eq!(top.word, words::NOT_ONE_RUNG_UP);
-    let up = refused(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place));
-    assert_eq!(up.word.as_str(), "gate.no_such_verb", "the ladder lets it through; the nested call is what refuses: {up:?}");
-    assert!(up.why.contains("tasks.create"), "{up:?}");
+    let listed: Listing = postcard::from_bytes(&done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST).0).expect("the listing's form");
+    assert_eq!(listed.statements.iter().map(|s| (s.statement.symbol.as_str(), s.rung, s.sentence.as_str())).collect::<Vec<_>>(), vec![("tests::merge_rows_commute", Rung::Test, "not checked on this tree")]);
+    let wrong_rung = refused(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Specification), place), place));
+    assert_eq!(wrong_rung.word, words::NOT_ONE_RUNG_UP, "the list holds it at rung 1, whatever the caller says: {wrong_rung:?}");
+    let mut unknown = raise_args(Rung::Test);
+    unknown.statement.symbol = "tests::no_such_law".into();
+    assert_eq!(refused(vault.owner_frame(verbs::RAISE, at(&unknown, place), place)).word, words::NOT_CHECKED_HERE);
     let mut lean = raise_args(Rung::Specification);
     lean.statement.file = "proofs/Merge.lean".into();
     assert_eq!(refused(vault.owner_frame(verbs::RAISE, at(&lean, place), place)).word, words::NO_ADAPTER, "no adapter of this build reads a Lean file");
-    assert!(rows_of_the_pack(&mut vault).is_empty());
+    assert!(holding(&mut vault, b"merge_rows_commute").is_empty(), "a refused raise wrote nothing");
+
+    let (output, receipt) = done(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place), &verbs::RAISE);
+    assert_eq!(receipt.word, Some(words::RAISED));
+    let started: Started = postcard::from_bytes(&output).expect("the form of a started task");
+    let task = started.task.expect("the task's id, as tasks.create answered it");
+    let seen: TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task }, place);
+    assert_eq!(seen.line, "raise tests::merge_rows_commute in src/merge.rs to a property");
+    let brief: pack_tasks::forms::BriefSeen = vault.owner(pack_tasks::verbs::BRIEF, &pack_tasks::forms::BriefRef { task, revision: 0 }, place);
+    let limits = brief.brief.limits.join("\n");
+    assert!(limits.contains(&repository().to_hex()) && limits.contains(&green().to_hex()), "the task names the repository and the tree: {limits}");
+    assert!(rows_of_the_pack(&mut vault).is_empty(), "the task is a row of the tasks pack; this pack keeps none");
 }
 
-/// Closed, reopened and ticked: the same answers, once, and no row of the pack's own.
+/// The forms of `tasks.create` spelled in this crate are the landed pack's own, byte for byte: one request, one
+/// answer.
+#[test]
+fn the_forms_of_tasks_create_are_the_landed_packs_byte_for_byte() {
+    let brief = |objective: &str| (objective.to_owned(), "why".to_owned(), vec!["cap: 1".to_owned()], vec!["src/merge.rs".to_owned()], vec!["holds".to_owned()], vec!["unsure".to_owned()]);
+    let (objective, intent, limits, read_first, done_means, ask_when) = brief("one rung up");
+    let parent = Some(Id::of(TEST, &[b"parent"]));
+    let mine = TaskCreateArgs {
+        line: "raise a law".into(),
+        role: TaskRole::Task,
+        brief: TaskBrief { objective: objective.clone(), intent: intent.clone(), limits: limits.clone(), read_first: read_first.clone(), done_means: done_means.clone(), ask_when: ask_when.clone() },
+        parent,
+        waits_on: vec![green()],
+        due: None,
+        type_ref: None,
+        assignee: parent,
+        open_to_take: Some(true),
+        watch: false,
+        origin: None,
+    };
+    let theirs = CreateArgs {
+        brief: Brief { objective, intent, limits, read_first, done_means, ask_when },
+        parent,
+        waits_on: vec![green()],
+        assignee: parent,
+        open_to_take: Some(true),
+        ..CreateArgs::line("raise a law")
+    };
+    assert_eq!(encode(&mine), postcard::to_allocvec(&theirs).expect("plain data"));
+    let answered = Created { task: green(), state: pack_tasks::forms::TaskState::Open };
+    assert_eq!(encode(&TaskCreated { task: green(), state: TaskState::Open }), postcard::to_allocvec(&answered).expect("plain data"));
+}
+
+/// Closed, reopened and ticked: the same answers, once, and no row of the pack's own. Nothing of the pack runs by
+/// itself, and the raise's task is one task before and after.
 #[test]
 fn close_reopen_and_tick_give_the_same_answers_once() {
-    let mut vault = installed();
+    let mut vault = installed_with_tasks_and_the_queues_reads();
     let place = repository_project();
-    let before = refused(vault.owner_frame(verbs::LIST, at(&list_args(), place), place)).word;
+    let before = done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST).0;
+    let started: Started = postcard::from_bytes(&done(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place), &verbs::RAISE).0).expect("the form");
+    let tasks_before = holding(&mut vault, b"merge_rows_commute");
     vault.reopen();
     let receipts = vault.ticks(3);
     assert!(receipts.iter().all(|r| !r.verb.as_str().starts_with("verification.")), "nothing of the pack runs by itself: {receipts:?}");
-    let after = refused(vault.owner_frame(verbs::LIST, at(&list_args(), place), place)).word;
+    let after = done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST).0;
     assert_eq!(before, after);
+    assert_eq!(holding(&mut vault, b"merge_rows_commute"), tasks_before, "the one task, once");
+    let seen: TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task: started.task.expect("an id") }, place);
+    assert_eq!(seen.task, started.task.expect("an id"));
     assert!(rows_of_the_pack(&mut vault).is_empty());
 }
 
@@ -95,15 +184,23 @@ fn a_second_reader_who_must_not_see_does_not_see() {
     assert_eq!(raise.word, core_grant::words::MISSING_POWER);
 }
 
-/// The pack keeps no row, so an erase has nothing of its own to reach: with the body switched off, the store holds no
-/// row of a table or kind of this pack's, and no row holds the words of a statement the pack was handed.
+/// An erase reaches everything, with this pack's body switched off: the one row that holds a statement's words is
+/// the task a raise wrote; the Owner's erase of it leaves the statement's name in no stored row, and no row of this
+/// pack's stands before or after.
 #[test]
 fn an_erase_reaches_everything_with_the_body_switched_off() {
-    let mut vault = installed();
+    let mut vault = installed_with_tasks_and_the_queues_reads();
     let place = repository_project();
-    let _ = vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place);
-    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    let started: Started = postcard::from_bytes(&done(vault.owner_frame(verbs::RAISE, at(&raise_args(Rung::Test), place), place), &verbs::RAISE).0).expect("the form");
+    let task = started.task.expect("the task's id");
+    // Where the words sit before the erase: the check below can see them.
+    assert_eq!(holding(&mut vault, b"merge_rows_commute"), ["memory.entity (tasks.task)"], "the statement's name sits in the task's line and nowhere else");
+    assert_eq!(holding(&mut vault, b"stand-in cap of one hour"), ["memory.document (memory.document_edit)"], "the cap sits in the task's brief");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), place);
+    for words in [&b"merge_rows_commute"[..], b"stand-in cap of one hour", b"src/merge.rs"] {
+        let left = holding(&mut vault, words);
+        assert!(left.is_empty(), "rows that still hold the erased task's words: {left:?}");
+    }
     assert!(rows_of_the_pack(&mut vault).is_empty());
-    let held = vault.tables_holding(b"merge_rows_commute");
-    assert!(held.is_empty(), "tables that hold the statement's name: {held:?}");
 }

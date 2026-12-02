@@ -26,3 +26,6 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The landed pack whose verb the three task verbs call: the tests write a task through it and compare the forms
+# spelled in `src/forms.rs` with its own, byte for byte.
+pack-tasks = { path = "../pack-tasks" }
