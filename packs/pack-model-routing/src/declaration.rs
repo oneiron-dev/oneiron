@@ -59,6 +59,8 @@ pub fn declaration() -> Declaration {
     d.kinds.push(KindDecl::new(kinds::HERE, kinds::HERE, Shape::Table).stays_on_one_machine("what a filler serves on the machine its report ran on"));
     // The turn of a place's fills is this machine's: a held fill waits on one machine.
     d.kinds.push(KindDecl::new(kinds::FILL, kinds::FILL, Shape::Table).stays_on_one_machine("the turn of the fills held on the machine an attempt ran on"));
+    // A caller of a kind of call names the fill turn of its place in a held call (need MR-11): one yes carries the walk.
+    d.named_by_callers = vec![kinds::FILL];
     d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::REQUEST_SENT, guarded: false }, EffectDecl { name: effects::WALK_BOUND, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
