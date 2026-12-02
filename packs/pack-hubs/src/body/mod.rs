@@ -45,12 +45,16 @@ pub fn ref_key(hub: &Id, ref_string: &str) -> RowKey {
     RowKey::new(kinds::REF, [&refs_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored()].concat())
 }
 
-/// The key of a fetched package: under its content hash (64 lowercase hex characters), by the fingerprint of the
-/// hub and the ref it was fetched from. The bytes are shared by their hash in the Store; the row is its source's,
-/// so it lives where its hub lives and a fetch elsewhere never meets it.
+pub fn packages_prefix(hub: &Id) -> Vec<u8> {
+    under_hub(hub, "package")
+}
+
+/// The key of a fetched package: under its hub (so the hub's erase and its removal take what was fetched and
+/// never taken), by the fingerprint of the ref it was fetched from, then its content hash (64 lowercase hex
+/// characters). The bytes are shared by their hash in the Store; the row is its source's, so it lives where its
+/// hub lives and a fetch elsewhere never meets it.
 pub fn package_key(content_hash: &str, hub: &Id, ref_string: &str) -> RowKey {
-    let of_the_source = origin_prefix(content_hash, hub, ref_string);
-    RowKey::new(kinds::PACKAGE, &of_the_source[..of_the_source.len() - 1])
+    RowKey::new(kinds::PACKAGE, [&packages_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored(), b"/", content_hash.as_bytes()].concat())
 }
 
 /// The prefix of the origin rows and of the signal rows of one hash.

@@ -182,7 +182,7 @@ impl HubsBody {
                 origins_left += 1;
             }
         }
-        let other_packages = own_rows(view, cx, &kinds::PACKAGE, &under_hash(&args.content_hash)).iter().filter(|(other, _)| *other != key).count();
+        let other_packages = own_rows(view, cx, &kinds::PACKAGE, &[]).iter().filter(|(other, _)| *other != key && other.key.ends_with(args.content_hash.as_bytes())).count();
         if origins_left == 0 && other_packages == 0 {
             for (signal_key, _) in own_rows(view, cx, &kinds::SIGNAL, &under_hash(&args.content_hash)) {
                 batch = batch.delete(signal_key);

@@ -1,7 +1,7 @@
 //! The hub and its followed refs: `hubs.put`, `hubs.remove`, `hubs.ref.set`, `hubs.list`. Old rules: the text
 //! checks of a hub's fields and of a ref (`ref_policy`), the URL rule of a hub over HTTP (`hub_index`).
 
-use super::{HubsBody, bound, in_reach, done, draft, encode, exactly, hub_key, http_index, invalid, no_such_hub, own_row, own_rows, ref_key, refs_prefix, stored, transport_not_built, updates_prefix, writer};
+use super::{HubsBody, bound, in_reach, done, draft, encode, exactly, hub_key, http_index, invalid, no_such_hub, own_row, own_rows, packages_prefix, ref_key, refs_prefix, stored, transport_not_built, updates_prefix, writer};
 use crate::forms::{Discover, HubArgs, HubDone, HubKind, HubListed, HubPut, HubSeen, HubSyncPolicy, HubTrust, ListRequest, Listing, RefRow, RefSet};
 use crate::hub_index::{checked_git_endpoint, checked_hub_url, checked_local_endpoint};
 use crate::{keys, kinds, ports, words};
@@ -85,12 +85,12 @@ impl HubsBody {
         done(&HubDone { hub, refs: 0 }, batch)
     }
 
-    /// `hubs.remove`: the hub is archived and its refs and their update rows are deleted. Packages, origins and
-    /// signals stay: what was taken stays with where it came from.
+    /// `hubs.remove`: the hub is archived and its refs, their update rows and the packages fetched from it and
+    /// never taken are deleted. Origins and signals stay: what was taken stays with where it came from.
     pub(super) fn remove(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: HubArgs) -> Result<Answer, Refusal> {
         hub_shown(view, cx, &args.hub)?;
         let mut batch = memory.archive(view, &writer(cx, memory), &hub_key(&args.hub))?;
-        for (table, prefix) in [(kinds::REF, refs_prefix(&args.hub)), (kinds::UPDATE, updates_prefix(&args.hub))] {
+        for (table, prefix) in [(kinds::REF, refs_prefix(&args.hub)), (kinds::UPDATE, updates_prefix(&args.hub)), (kinds::PACKAGE, packages_prefix(&args.hub))] {
             for (key, _) in own_rows(view, cx, &table, &prefix) {
                 batch = batch.delete(key);
             }

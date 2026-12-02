@@ -47,7 +47,9 @@ fn an_erase_of_a_hub_reaches_its_name_its_endpoint_its_ref_and_its_update_row_wi
     for words in [HUB_NAME, address.as_str()] {
         assert!(!vault.holding(words).is_empty(), "before the erase a stored row holds {words}");
     }
-    assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (1, 1));
+    assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE), vault.stored_in(&kinds::PACKAGE)), (1, 1, 1));
+    assert_eq!(vault.large_bytes_holding(b"at dawn and at dusk").len(), 1, "the proposed package's bytes are kept");
+    vault.reopen();
 
     vault.switch_the_pack_off();
     vault.erase(&hub_key(&hub), home());
@@ -58,7 +60,10 @@ fn an_erase_of_a_hub_reaches_its_name_its_endpoint_its_ref_and_its_update_row_wi
     assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (0, 0), "the ref and its update row went with the hub");
     // What stays, by the gate's seventh sentence: the origin rows (ids, hashes, the ref's text and its pin), and
     // what the taker holds.
-    assert_eq!(vault.holding(ref_string), vec!["hubs.origin (hubs.origin)".to_string(), "hubs.origin (hubs.origin)".to_string(), "hubs.package (hubs.package)".to_string()], "the ref's text stays only where a hash's origin is kept");
+    assert_eq!(vault.holding(ref_string), vec!["hubs.origin (hubs.origin)".to_string(), "hubs.origin (hubs.origin)".to_string()], "the ref's text stays only where a hash's origin is kept");
+    assert_eq!(vault.stored_in(&kinds::PACKAGE), 0, "the package that was fetched and never taken went with its hub");
+    assert!(vault.large_bytes_holding(b"at dawn and at dusk").is_empty(), "and its large bytes");
+    vault.reopen();
     vault.switch_the_pack_on();
     assert_eq!(vault.origins(&in_use).len(), 1);
     assert_eq!(vault.definitions().len(), 1, "what was taken stays in the taker's rows");

@@ -283,3 +283,23 @@ fn a_ref_of_a_local_folder_hub_follows_a_pinned_commit_only_and_a_member_is_not_
     let member = vault.let_in("member", Some(home()));
     assert_eq!(word_of(vault.call_as(&member.key, verbs::UPDATES, &HubArgs { hub }, home())), "grant.missing_power");
 }
+
+/// The cadence of the job is "not set" until an Owner sets it: the install arms nothing that fires, and ticks
+/// with something in use and a newer hash at the hub ask the hub nothing and propose nothing.
+#[test]
+fn until_the_cadence_is_set_the_job_does_not_fire_at_the_install_or_at_a_later_tick() {
+    let mut alone = proofs_host::Vault::open(proofs_host::Build::default().with_pack(pack_hubs::declaration(), pack_hubs::body()));
+    let report = alone.install(&pack_hubs::declaration());
+    assert!(!report.receipts.iter().any(|receipt| receipt.verb == verbs::JOB_UPDATE), "the job did not fire at the install: {:?}", report.receipts);
+
+    let mut vault = Vault::installed();
+    let ref_string = "agents/otter-watcher";
+    let (hub, _) = vault.definition_in_use(ref_string);
+    vault.shelve(ref_string, "rev-8", definition_files("Count the otters at dawn and at dusk and say how many."));
+    let requests = vault.market.seen().len();
+    for _ in 0..3 {
+        vault.tick_after(86_400_000);
+    }
+    assert_eq!(vault.market.seen().len(), requests, "no look left for the hub");
+    assert!(vault.owner::<_, Vec<UpdateSeen>>(verbs::UPDATES, &HubArgs { hub }, home()).is_empty());
+}

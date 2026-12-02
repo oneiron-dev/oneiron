@@ -60,7 +60,8 @@ pub mod kinds {
     /// What one scanner said of a hash, keyed under the hash; a newer word of the same scanner stands and the
     /// older row goes.
     pub const SIGNAL: Name = Name::new("hubs.signal");
-    /// Fetched bytes known by their hash, until taken or dropped: the row uses the large bytes.
+    /// Fetched bytes of one source, until taken or dropped, keyed `<the hub's id>/package/<the ref's
+    /// fingerprint>/<the content hash>`: it goes with its hub. The row uses the large bytes, shared by their hash.
     pub const PACKAGE: Name = Name::new("hubs.package");
     /// A newer hash seen for a followed ref, keyed `<the hub's id>/update/<the ref's fingerprint>/<the act>`: it
     /// goes with its hub.

@@ -325,7 +325,7 @@ fn a_remove_and_then_an_erase_of_the_hubs_row_reach_its_refs_and_their_update_ro
     let removed: HubDone = vault.owner(verbs::REMOVE, &HubArgs { hub }, home());
     assert_eq!(removed, HubDone { hub, refs: 0 });
     assert_eq!(vault.list().iter().map(|listed| listed.hub.hub).collect::<Vec<_>>(), vec![other], "a removed hub is closed");
-    assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE)), (1, 0), "the removed hub's ref and its update row are gone");
+    assert_eq!((vault.stored_in(&kinds::REF), vault.stored_in(&kinds::UPDATE), vault.stored_in(&kinds::PACKAGE)), (1, 0, 0), "the removed hub's ref, its update row and its untaken package are gone");
     assert!(!vault.holding(HUB_NAME).is_empty(), "the removed hub's row still stands, archived");
     assert_eq!((vault.definitions(), vault.origins(&hash)), (in_use.clone(), origin.clone()), "after the remove: the same version in use, the same origin");
 

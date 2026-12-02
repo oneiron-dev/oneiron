@@ -10,6 +10,7 @@ use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -30,8 +31,10 @@ pub mod defaults {
     pub const SCAN_ADVISORY_ANSWER_MAX_BYTES: i64 = 1024 * 1024;
     pub const SIGNAL_FUTURE_SKEW_SECONDS: i64 = 300;
     /// Today no clock looks for updates. A cadence key that is not set arms nothing only once the core has it
-    /// (need G193): until then a period of a hundred years stands in.
+    /// (need G193): until then a period of a hundred years stands in, first due at the end of the year 9999, so
+    /// that the default fires neither at the install nor later. An Owner's value takes its place.
     pub const UPDATE_EVERY_MS: u64 = 100 * 365 * 86_400_000;
+    pub const UPDATE_FIRST_DUE_MS: u64 = 253_402_300_800_000;
 }
 
 /// The pack's declaration.
@@ -63,10 +66,11 @@ pub fn declaration() -> Declaration {
 
 fn declared_kinds() -> Vec<KindDecl> {
     // A hub is an Entity of Memory's with no document: its label is the name an Owner gave it, found by words. Its
-    // refs and their update rows are keyed under its stored id, so its erase and its delete take them.
+    // refs, their update rows and the packages fetched from it and not taken are keyed under its stored id, so its
+    // erase and its delete take them (a package's large bytes go with the last row that uses them).
     let mut hub = KindDecl::new(kinds::HUB, TABLE_ENTITY, Shape::Entity { document: None });
     hub.indexed = Indexed { words: true, vector: false, graph: false };
-    hub.erased_with = vec![kinds::REF, kinds::UPDATE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    hub.erased_with = vec![kinds::REF, kinds::UPDATE, kinds::PACKAGE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     vec![
         hub,
         KindDecl::new(kinds::REF, kinds::REF, Shape::Table),
@@ -145,7 +149,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// Every key is NORMAL and sits at the vault: none stands before one of the four losses (the brief's ruling a).
 fn declared_keys() -> Vec<KeyDecl> {
     let cap = |name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter);
-    let never = Trigger::Every { period_ms: defaults::UPDATE_EVERY_MS, first: None }.to_value();
+    let never = Trigger::Every { period_ms: defaults::UPDATE_EVERY_MS, first: Some(Moment(defaults::UPDATE_FIRST_DUE_MS)) }.to_value();
     vec![
         KeyDecl::new(keys::UPDATE_EVERY, never.clone(), never, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::JOB_UPDATE], waits_cleared: Vec::new() }),
         cap(keys::PACKAGE_MAX_BYTES, defaults::PACKAGE_MAX_BYTES),
