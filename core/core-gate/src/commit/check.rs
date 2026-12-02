@@ -12,7 +12,7 @@ use super::words::{KIND_NOT_DECLARED, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
-use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
+use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWED, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
 use core_memory::keys::{entity_of_document_key, row_of_archive_key, row_of_lineage_key};
 use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
@@ -238,6 +238,11 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
                 if is_index_table(&key.table) && side.admits_index(want) {
                     continue;
                 }
+                // A restore takes the archive mark back, as an archive puts it: `side.check` and
+                // `check_side_rows_over` judge the row it names to be of the pack's own kind.
+                if key.table == TABLE_ARCHIVED && row_of_archive_key(key).is_some() {
+                    continue;
+                }
                 if let Some(p) = core_only(&key.table) {
                     return refuse(NOT_YOUR_TABLE, format!("the pack {owner} may not delete a row of {p}'s tables"));
                 }
@@ -247,7 +252,8 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
                 );
             }
             Want::Owe { work, key } => {
-                if core || work.is_under(owner) || (work == &WORK_VECTOR && side.admits_vector(key)) {
+                // The vector work of a row the batch hangs from, and the index work a restore owes for the row it shows again.
+                if core || work.is_under(owner) || ((work == &WORK_VECTOR || work == &WORK_INDEX_OWED) && side.admits_vector(key)) {
                     continue;
                 }
                 return refuse(NOT_YOUR_TABLE, format!("the pack {owner} may not owe the work {work}"));

@@ -111,6 +111,10 @@ pub mod verbs {
     pub const MARKS_GIVEN: Name = Name::new("library.marks_given");
     /// One page of the keys of the pack's pages, in key order: after a key (`None`: from the first), at most a count.
     pub const PAGES_AFTER: Name = Name::new("library.page.list_after");
+    /// Archive, restore, and read while archived, one topic of the pack's (the input: the topic's id).
+    pub const ARCHIVE_TOPIC: Name = Name::new("library.topic.archive");
+    pub const RESTORE_TOPIC: Name = Name::new("library.topic.restore");
+    pub const READ_ARCHIVED_TOPIC: Name = Name::new("library.topic.read_archived");
 }
 
 /// How many days a book of one shelf is lent for: a value at the vault, and one at each shelf.
@@ -203,8 +207,8 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
-    let writes = [verbs::ADD_PAGE, verbs::ADD_PAGE_WITH_CARD, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::MARKS_GIVEN, verbs::PAGES_AFTER, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
+    let writes = [verbs::ADD_PAGE, verbs::ADD_PAGE_WITH_CARD, verbs::ARCHIVE_TOPIC, verbs::RESTORE_TOPIC, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::LOAN_DAYS_BESIDE, verbs::MARKS_GIVEN, verbs::PAGES_AFTER, verbs::READ_ARCHIVED_TOPIC, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -468,6 +472,15 @@ impl CompiledBody for LibraryBody {
             let (shelf, person): (Vec<u8>, core_pack_api::base::fingerprint::Id) = args(input)?;
             let days = core.setting_at_row(&KEY_LOAN_DAYS, &kinds::SHELF, &RowKey::new(kinds::SHELF, shelf), Some(person))?;
             done(&days.as_int().unwrap_or(LOAN_DAYS_DEFAULT), Batch::new())
+        } else if name == &verbs::ARCHIVE_TOPIC || name == &verbs::RESTORE_TOPIC {
+            let topic: Id = args(input)?;
+            let key = RowKey::by_id(TABLE_ENTITY, topic);
+            let batch = if name == &verbs::ARCHIVE_TOPIC { memory.archive(view, &writer(cx), &key)? } else { memory.restore(view, &writer(cx), &key)? };
+            done(&(), batch)
+        } else if name == &verbs::READ_ARCHIVED_TOPIC {
+            let topic: Id = args(input)?;
+            let row = memory.read_archived_row(view, &RowKey::by_id(TABLE_ENTITY, topic));
+            done(&(row.is_some(), memory.read_archived_document(view, EntityId(topic))), Batch::new())
         } else if name == &verbs::PAGES_AFTER {
             let (after, limit): (Option<Vec<u8>>, u64) = args(input)?;
             let pages = Filter { kinds: vec![kinds::PAGE], ..Filter::default() };

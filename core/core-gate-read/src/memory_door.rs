@@ -59,6 +59,17 @@ impl ActMemory<'_> {
         self.0.get(key).is_some()
     }
 
+    /// The ARCHIVED row at `key` of the calling pack's own kind that EVERY reader of the act would be given but for
+    /// its archive, each with that reader's own value (`core_memory::read::read_row_ignoring_archive`), read from the
+    /// whole view: the act's view gives no archived row (needs ENTRES-N5, LENS-N5).
+    fn archived_of_own_kind(&self, key: &RowKey) -> Option<(Row, Vec<core_rows::scope::ScopeValue>)> {
+        let whole = self.0.whole();
+        let row = whole.get(key)?;
+        let values = self.0.values_for_row(key, &row);
+        let given = !values.is_empty() && values.iter().all(|scope| core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some());
+        (given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind)).then_some((row, values))
+    }
+
     /// What a move of Memory's answered, kept by the act's view before the body is handed it
     /// (`view::MadeByMemory`): the commit check takes the move's own expectations and its claim and edge rows
     /// from there, never from the body's word. Every move of this door that answers with a batch passes through it.
@@ -164,6 +175,19 @@ impl MemoryCalls for ActMemory<'_> {
     /// source it gives.
     fn rows_written_from(&self, _handed: &dyn View, source: &RowKey) -> Vec<RowKey> {
         core_memory::rows_written_from(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), source)
+    }
+    fn restore(&self, _handed: &dyn View, _cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+        self.archived_of_own_kind(key).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no archived row of this pack's kind that this act's readers are shown stands at this key"))?;
+        self.kept(core_memory::restore(self.0.whole(), key), |batch| batch)
+    }
+    fn read_archived_row(&self, _handed: &dyn View, key: &RowKey) -> Option<Row> {
+        self.archived_of_own_kind(key).map(|(row, _)| row)
+    }
+    fn read_archived_document(&self, _handed: &dyn View, entity: EntityId) -> Option<String> {
+        let (_, values) = self.archived_of_own_kind(&core_memory::entity_key(entity))?;
+        // As `read_document`: every reader of the act reads the same text, or the act is answered none.
+        let texts = values.iter().map(|scope| core_memory::read::read_document_ignoring_archive(self.0.whole(), scope, entity)).collect::<Option<Vec<String>>>()?;
+        texts.windows(2).all(|pair| pair[0] == pair[1]).then(|| texts.into_iter().next()).flatten()
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)

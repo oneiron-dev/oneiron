@@ -34,3 +34,25 @@ fn an_entity_made_again_after_an_erase_it_went_with_shows_no_mark_and_one_itself
     let word = refused(vault.owner_answer(verbs::PUT_TOPIC, &topic(stays, "put at an erased origin"), home())).word;
     assert_eq!(word.as_str(), "memory.row_erased", "the entity itself erased: the erase's word, no id");
 }
+
+/// The door: `restore`, `read_archived_row` and `read_archived_document` for an archived row of the pack's own kind
+/// (needs ENTRES-N5, LENS-N5). The promise: the act's view gives no archived row, and these read it as every reader
+/// of the act would be given it but for its archive; the restore shows it again; a row that is not archived is
+/// neither read so nor restored.
+#[test]
+fn a_pack_reads_an_archived_topic_of_its_own_kind_and_restores_it() {
+    let mut vault = vault();
+    let page = page(&mut vault, "the page of a topic");
+    let id: Id = vault.owner(verbs::PUT_TOPIC, &topic(page, "the text kept while archived"), home());
+    let archived = |vault: &mut proofs_host::Vault| -> (bool, Option<String>) { vault.owner(verbs::READ_ARCHIVED_TOPIC, &id, home()) };
+    assert_eq!(archived(&mut vault), (false, None), "a row that stands is not read as archived");
+    assert_eq!(refused(vault.owner_answer(verbs::RESTORE_TOPIC, &id, home())).word.as_str(), "memory.not_shown", "nor restored");
+    let () = vault.owner(verbs::ARCHIVE_TOPIC, &id, home());
+    let shown: Option<String> = vault.owner(verbs::READ_TOPIC, &id, home());
+    assert_eq!(shown, None, "the act's view gives no archived row");
+    assert_eq!(archived(&mut vault), (true, Some("the text kept while archived".into())), "read as archived");
+    let () = vault.owner(verbs::RESTORE_TOPIC, &id, home());
+    let shown: Option<String> = vault.owner(verbs::READ_TOPIC, &id, home());
+    assert_eq!(shown.as_deref(), Some("the text kept while archived"), "shown again after the restore");
+    assert_eq!(archived(&mut vault), (false, None), "and no longer archived");
+}
