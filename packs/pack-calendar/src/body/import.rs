@@ -116,13 +116,47 @@ fn text_unreadable(why: impl std::fmt::Display) -> Refusal {
     refuse(words::TEXT_UNREADABLE, why.to_string())
 }
 
-/// One event of a text, with its own lines of that text byte for byte as they came.
+/// One event of a text, with what is kept of that text for it, byte for byte as it came: the calendar's opening
+/// lines, the zones the event's own lines name, the event's own lines and the calendar's closing line. It reads
+/// alone as a calendar text, with the zone rules its times were said under.
 pub(crate) struct Came {
     pub event: ParsedVEvent,
     pub raw: Vec<u8>,
 }
 
-/// The stretch of `text` of each of its events, in the text's order: from the line that begins the event to the end
+/// What is kept of `text` for each of its events ([`Came::raw`]), in the text's order. The opening lines are the
+/// calendar's own (its product, its method, the zone it names for itself) up to its first component; a zone is
+/// kept with an event when the event's lines name it (`TZID=`), each as the text's own bytes; no line of another
+/// event is kept.
+fn kept_alone(text: &[u8]) -> Vec<Vec<u8>> {
+    let is = |line: &[u8], word: &[u8]| {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        line.strip_suffix(b"\r").unwrap_or(line).eq_ignore_ascii_case(word)
+    };
+    let (mut head, mut zones, mut zone_begun, mut at) = (None, Vec::new(), None, 0);
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        if head.is_none() && line.len() > 6 && line[..6].eq_ignore_ascii_case(b"BEGIN:") && !is(line, b"BEGIN:VCALENDAR") {
+            head = Some(at);
+        }
+        if zone_begun.is_none() && is(line, b"BEGIN:VTIMEZONE") {
+            zone_begun = Some(at);
+        } else if let Some(from) = zone_begun.filter(|_| is(line, b"END:VTIMEZONE")) {
+            zones.push(&text[from..at + line.len()]);
+            zone_begun = None;
+        }
+        at += line.len();
+    }
+    let head = &text[..head.unwrap_or(0)];
+    let last = text.split_inclusive(|byte| *byte == b'\n').last().filter(|line| is(line, b"END:VCALENDAR")).unwrap_or(b"END:VCALENDAR\r\n");
+    // The name a zone's block gives itself: the value of its `TZID` line.
+    let name_of = |zone: &[u8]| zone.split(|byte| *byte == b'\n').find_map(|line| line.strip_suffix(b"\r").unwrap_or(line).strip_prefix(b"TZID:").map(<[u8]>::to_vec));
+    let names = |event: &[u8], zone: &[u8]| {
+        name_of(zone).is_some_and(|name| [[b"TZID=".as_slice(), &name].concat(), [b"TZID=\"".as_slice(), &name, b"\""].concat()].iter().any(|said| event.windows(said.len()).any(|window| window == said.as_slice())))
+    };
+    own_lines(text).into_iter().map(|event| [head, &zones.iter().filter(|zone| names(event, zone)).flat_map(|zone| zone.iter().copied()).collect::<Vec<u8>>(), event, last].concat()).collect()
+}
+
+/// The stretch of `text` of each of its events' own lines, in the text's order: from the line that begins the event to the end
 /// of the line that ends it. A folded line begins with a blank, so no continuation of a value is read as either.
 fn own_lines(text: &[u8]) -> Vec<&[u8]> {
     let (mut found, mut begun, mut at) = (Vec::new(), None, 0);
@@ -210,11 +244,11 @@ pub(crate) fn import_text(call: &Call, system: &str, text: &[u8], whole_view: bo
 /// not at all.
 pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
     let feed = parse_ics_feed(text).map_err(text_unreadable)?;
-    let own = own_lines(text);
-    if own.len() != feed.events.len() {
+    let kept = kept_alone(text);
+    if kept.len() != feed.events.len() {
         return Err(text_unreadable("the lines of each event cannot be told apart in the text"));
     }
-    Ok(feed.events.into_iter().zip(own).map(|(event, raw)| Came { event, raw: raw.to_vec() }).collect())
+    Ok(feed.events.into_iter().zip(kept).map(|(event, raw)| Came { event, raw }).collect())
 }
 
 /// Lands parsed events under `system`, at the call's place, each held for the review. `whole_view`: the events
@@ -490,7 +524,26 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::own_lines;
+    use super::{kept_alone, own_lines};
+
+    /// The promise of the kept text's envelope: what is kept for an event reads alone as a calendar text and carries
+    /// the zone rules its own lines name, byte for byte: the calendar's opening lines, the zone it names and no
+    /// other, its own lines, the closing line. No line of another event and no zone it does not name is kept.
+    #[test]
+    fn what_is_kept_for_an_event_is_the_calendars_opening_lines_the_zones_it_names_its_own_lines_and_the_closing_line() {
+        let head = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//zones//EN\r\nX-WR-TIMEZONE:Europe/Berlin\r\n";
+        let berlin = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let tokyo = "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let zoned = "BEGIN:VEVENT\r\nUID:a-0001@example.com\r\nDTSTART;TZID=Europe/Berlin:20260304T100000\r\nEND:VEVENT\r\n";
+        let plain = "BEGIN:VEVENT\r\nUID:b-0001@example.com\r\nDTSTART:20260312T090000Z\r\nEND:VEVENT\r\n";
+        let text = format!("{head}{berlin}{tokyo}{zoned}{plain}END:VCALENDAR\r\n");
+        let kept = kept_alone(text.as_bytes());
+        assert_eq!(kept, vec![format!("{head}{berlin}{zoned}END:VCALENDAR\r\n").into_bytes(), format!("{head}{plain}END:VCALENDAR\r\n").into_bytes()]);
+        for (alone, uid) in kept.iter().zip(["a-0001@example.com", "b-0001@example.com"]) {
+            let read = crate::ics::parse_ics_feed(alone).expect("what is kept reads alone");
+            assert_eq!(read.events.iter().map(|event| event.uid.as_str()).collect::<Vec<_>>(), vec![uid]);
+        }
+    }
 
     /// The promise of the kept text: each event's own lines are cut out of a text byte for byte, in the text's order;
     /// a folded line that reads like the end of an event is a part of a value, and what stands between two events

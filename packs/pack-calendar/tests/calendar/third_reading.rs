@@ -150,3 +150,19 @@ fn an_armed_pull_that_outlives_a_pause_made_on_another_machine_lands_nothing_and
     assert!(account_row(&mut vault).paused, "the firing did not undo the pause");
     assert_eq!(own_pulls(&vault.tick_after(901_000)), 0, "and it is not armed again");
 }
+
+/// The second reading's line 28, the half that was left: what is kept of a calendar text for an event carries the
+/// calendar's opening lines and the zone rules the event's time was said under, exact, so the kept text reads
+/// alone. (The crate's own test proves that no line of another event and no zone it does not name is kept.)
+#[test]
+fn the_kept_text_of_an_imported_event_carries_the_calendars_opening_lines_and_the_zone_its_time_was_said_under() {
+    let mut vault = opened();
+    let opening = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//zones//EN\r\n";
+    let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+    let event = "BEGIN:VEVENT\r\nUID:zoned-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART;TZID=Europe/Berlin:20260304T100000\r\nDTEND;TZID=Europe/Berlin:20260304T110000\r\nSUMMARY:a zoned event\r\nEND:VEVENT\r\n";
+    let landed = import(&mut vault, format!("{opening}{zone}{event}END:VCALENDAR\r\n").into_bytes(), false);
+    assert_eq!(landed.landed, 1, "{landed:?}");
+    let large = vault.large_bytes_holding(format!("{opening}{zone}{event}END:VCALENDAR\r\n").as_bytes());
+    vault.reopen();
+    assert!(large.iter().any(|tables| tables.contains("calendar.source_text")), "the kept text holds the opening lines, the zone and the event, exact: {large:?}");
+}
