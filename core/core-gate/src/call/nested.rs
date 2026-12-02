@@ -218,6 +218,9 @@ impl<'g> GateCalls<'g> {
         if !call.filler.as_ref().is_some_and(|filler| receipt.verb.is_under(filler)) {
             return Err(Refusal::new(super::words::FILL_CHANGED, format!("this call of the operation {} of the port {} was filled before, in this same act, by another pack than the call names; the fill is bound to the first", call.operation, call.port)));
         }
+        // As on a run again of `call_port`: the route through the filler must still be open (PK6, PK7), and this act is
+        // bound to it from here, since it is handed the fill's outcome. A slot where no fill stands binds nothing.
+        self.route_through(&gate, &call.port, call.filler.as_ref())?;
         if kept.end == crate::types::ReceiptEnd::Held {
             return Ok(Some(PortAnswer::Held(HeldAct(held.0))));
         }
