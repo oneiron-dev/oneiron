@@ -316,10 +316,10 @@ fn an_erase_of_one_message_of_a_turn_leaves_its_other_message_owed_and_nothing_o
     vault.ticks(2);
     let rows = vault.stored_rows();
     vault.reopen();
-    let owed: Vec<OwedRow> = rows.iter().filter(|(k, _)| k.table == kinds::OWED).filter_map(|(_, row)| row.read_in_form().ok()).collect();
-    let [owed] = owed.as_slice() else { panic!("one owed row, the turn's, scored again: {owed:?}") };
-    assert_eq!(owed.source.key, turn);
-    assert_eq!(owed.scored_from.iter().map(|s| s.key.clone()).collect::<Vec<_>>(), vec![kept.clone()], "scored from the message left alone");
+    let stored: Vec<OwedRow> = rows.iter().filter(|(k, _)| k.table == kinds::OWED).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let [scored] = stored.as_slice() else { panic!("one owed row, the turn's, scored again: {stored:?}") };
+    assert_eq!(scored.source.key, turn);
+    assert_eq!(scored.scored_from.iter().map(|s| s.key.clone()).collect::<Vec<_>>(), vec![kept.clone()], "scored from the message left alone");
     let ties: Vec<TurnOf> = rows.iter().filter(|(k, _)| k.table == kinds::TURN_OF).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     assert_eq!(ties, vec![TurnOf { turn: turn.clone() }], "the erased message's tie went; the kept one's stands");
     assert!(rows.iter().filter(|(k, _)| k.table == kinds::OWED || k.table == kinds::TURN_OF).all(|(_, row)| !row.body.windows(erased.key.len()).any(|w| w == erased.key.as_slice())), "no row of the pack holds the erased message's key");
