@@ -49,11 +49,10 @@ pub fn declaration() -> Declaration {
     // `gpu-jobs` those reach, Memory's read, and Memory's delete (a discard deletes the set's records by it, and the
     // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
-    // NAMES[gpu-jobs]: `gpu.order.by_key` (a cancel's read by the run's key) joins these powers when the landed crate
-    // declares it: an install refuses a power nobody in the build declares. Until then a cancel of a run still
-    // dispatching is refused `train.dispatch_not_settled`, and places nothing.
+    // `gpu.order.by_key` (gpu-jobs' twelfth issue): a cancel's and a give-up's read of a run still dispatching, by
+    // the run's key; it places nothing.
     d.grant_asked = GrantAsked {
-        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, verbs::MARK_DISCARDING, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, verbs::MARK_DISCARDING, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE, gpu::ORDER_BY_KEY].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

@@ -379,6 +379,10 @@ impl TrainBody {
         }
     }
 
+    /// Landing 61 asks a call that may be held (this place, the workload's pin, a cancel) to name in
+    /// `ActInput::binds` the run's row, whose content goes into its request; the Gate refuses it at the ask
+    /// (`gate.named_row_not_seen`: the needs BIND-CALLER-VIEW and FOLD-BINDS-ASK), so the bind is owed: a place held
+    /// across a give-up still goes at the yes.
     /// Places (or finds) THE order of this run: `gpu.order.place` with the run's id as the caller's key, so a place
     /// whose order already stands answers that order as it is and places nothing (gpu-jobs' names page, "A caller's
     /// key"). A retry after a stop goes through here; a cancel never does (it reads by the key).
@@ -418,10 +422,9 @@ impl TrainBody {
 
     /// The order that stands under the run's key, read by `gpu.order.by_key`, which places nothing: `Ok(Ok(None))`
     /// when none stands. A read that does not answer leaves the dispatch unsettled: nothing is placed to learn it.
-    // NAMES[gpu-jobs]: `gpu.order.by_key` stands on its names page (twelfth issue), not yet in the landed crate.
-    fn order_under_key(core: &dyn CoreCalls, run: Id) -> Result<Result<Option<Id>, Answer>, Refusal> {
+    fn order_under_key(core: &dyn CoreCalls, run: Id) -> Result<Result<Option<(Id, gpu::OrderState)>, Answer>, Refusal> {
         match nested(core, &gpu_names::ORDER_BY_KEY, &run.to_stored().to_vec()) {
-            InnerCall::Done(bytes) => Ok(Ok(postcard::take_from_bytes::<Option<gpu::OrderSeenHead>>(&bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, "gpu.order.by_key's answer does not decode"))?.0.map(|seen| seen.order))),
+            InnerCall::Done(bytes) => Ok(Ok(postcard::take_from_bytes::<Option<gpu::OrderSeenHead>>(&bytes).or_else(|_| refuse(words::INPUT_UNREADABLE, "gpu.order.by_key's answer does not decode"))?.0.map(|seen| (seen.order, seen.state.state)))),
             InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
             other => refuse(words::DISPATCH_NOT_SETTLED, format!("the run is dispatching and gpu.order.by_key did not tell whether its order stands ({other:?}): a cancel places nothing; the Owner may give the run up (train.give_up)")),
         }
@@ -535,13 +538,13 @@ impl TrainBody {
                     _ => {
                         Self::for_the_starter(cx, &body)?;
                         match Self::order_under_key(core, run)? {
-                            Ok(Some(order)) => order,
+                            Ok(Some((order, _))) => order,
                             Ok(None) => return self.outcome(run, &row, RunRow { state: RunState::Cancelled, ..body }),
                             Err(wait) => return Ok(wait),
                         }
                     }
                 };
-                let args = gpu::CancelArgs { order, why: Name::new("train.cancelled") };
+                let args = gpu::CancelArgs { order, why: Name::new("train.cancelled"), key: None };
                 // `gpu-jobs` may only record a stop and answer the order still open: the run stays ordered until
                 // its answer (or a later take's read of the order) says it is cancelled.
                 let state = match nested(core, &gpu_names::ORDER_CANCEL, &args) {
@@ -563,10 +566,37 @@ impl TrainBody {
     /// `train.give_up`: ends a run that is dispatching or sent outside and cannot be settled (the connector gone, the
     /// service forgot the key, gpu-jobs cannot tell): `GivenUp`, one-way; the copy at the service, or an order that
     /// may stand at gpu-jobs, is the loss its declaration names. The discard may follow.
+    ///
+    /// A run still dispatching HERE is given up only when no order runs behind it: the give-up reads
+    /// `gpu.order.by_key` under the run's key (for the run's starter: the key's order is kept for the one its act is
+    /// for); an order standing open is cancelled BY THAT KEY, and the run is given up once the cancel answers it
+    /// cancelled (the rule of `train.cancel`: gpu-jobs may only record a stop while an attempt is open, and the run
+    /// stays as it is until the order is closed). No order under the key, or a closed one: the run is given up.
     fn give_up(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
         let (row, body) = self.run_row(cx, view, core, run)?;
         if !matches!(body.state, RunState::Dispatching { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. }) {
             return refuse(words::WRONG_STATE, "only a run dispatching or sent outside is given up");
+        }
+        if matches!(body.state, RunState::Dispatching { .. }) && body.runs_on == RunsOn::Here {
+            Self::for_the_starter(cx, &body)?;
+            let open = match Self::order_under_key(core, run)? {
+                Ok(seen) => seen.filter(|(_, state)| !matches!(state, gpu::OrderState::Done | gpu::OrderState::GivenUp { .. } | gpu::OrderState::Cancelled)),
+                Err(wait) => return Ok(wait),
+            };
+            if let Some((order, _)) = open {
+                let args = gpu::CancelArgs { order, why: words::GIVEN_UP, key: Some(run.to_stored().to_vec()) };
+                let state = match nested(core, &gpu_names::ORDER_CANCEL, &args) {
+                    InnerCall::Done(bytes) => postcard::from_bytes::<gpu::OrderOutcome>(&bytes).ok().map(|o| o.state),
+                    // Placed by nobody since the read: none stands, and none is placed.
+                    InnerCall::Refused(refusal) if refusal.word == gpu_names::NO_ORDER_UNDER_KEY => Some(gpu::OrderState::Cancelled),
+                    InnerCall::DoneNotAtHand(_) => None,
+                    InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                    other => return refuse(words::ORDER_REFUSED, format!("gpu.order.cancel by the run's key: {other:?}")),
+                };
+                if state != Some(gpu::OrderState::Cancelled) {
+                    return done(&RunOutcome { run, state: body.state }, Batch::new());
+                }
+            }
         }
         self.outcome(run, &row, RunRow { state: RunState::GivenUp { why: words::GIVEN_UP }, ..body })
     }

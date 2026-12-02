@@ -97,7 +97,10 @@ fn every_form_this_pack_spells_for_a_verb_of_gpu_jobs_is_the_crates_own_byte_for
     let place = ours::PlaceArgs { request: Some(request), cutoff_ms: Some(9), limits: ours::Limits { machines: vec![id], devices: vec!["gpu0".into()], caps: vec!["c".into()] }, wishes: ours::Wishes { machine: Some(id), warm: vec![ours::WarmInput { name: "w".into(), is_cache: true }], role: "r".into() }, retry_on: vec![Name::new("gpu.lost")], after: Some(id), ..place };
     assert!(same_bytes::<_, (pack_gpu_jobs::forms::PlaceArgs, Vec<u8>)>(&(place, key)), "gpu.order.place's input with the caller's key");
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderOutcome>(&ours::OrderOutcome { order: id, state: ours::OrderState::GivenUp { why: words::ORDER_REFUSED } }), "gpu.order.place's and gpu.order.cancel's answer");
-    assert!(same_bytes::<_, pack_gpu_jobs::forms::CancelArgs>(&ours::CancelArgs { order: id, why: Name::new("train.cancelled") }), "gpu.order.cancel's input");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::CancelArgs>(&ours::CancelArgs { order: id, why: Name::new("train.cancelled"), key: None }), "gpu.order.cancel's input");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::CancelArgs>(&ours::CancelArgs { order: id, why: words::GIVEN_UP, key: Some(id.to_stored().to_vec()) }), "gpu.order.cancel's input by the caller's key");
+    assert!(same_bytes::<_, pack_gpu_jobs::forms::CallerKey>(&id.to_stored().to_vec()), "gpu.order.by_key's input");
+    assert_eq!((gpu_names::ORDER_BY_KEY, gpu_names::NO_ORDER_UNDER_KEY), (pack_gpu_jobs::verbs::ORDER_BY_KEY, pack_gpu_jobs::words::NO_ORDER_UNDER_KEY), "the read's and the word's names");
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OrderRef>(&ours::OrderRef { order: id }), "gpu.order.read's input");
     assert!(same_bytes::<_, pack_gpu_jobs::forms::OutputAsk>(&ours::OutputAsk { order: id, n: 1, name: Some("adapter_config.json".into()), from: 3, len: 4 }), "gpu.output.read's input");
     let row = ours::OutputRow { hash: core_pack_api::rows::store::BlobHash::of(b"x"), bytes: 1, declared: true, refused: None };
@@ -167,36 +170,85 @@ fn a_start_stopped_between_the_pin_and_the_place_is_placed_later_from_the_stored
     assert_eq!(read.row.workload, workload, "placed from the stored workload");
 }
 
-/// A cancel never places (the reading's MED at the cancel): the Owner's cancel of a run still dispatching, whose
-/// order was never placed, places no order at gpu-jobs and ends nothing it cannot prove. The landed gpu-jobs has no
-/// read by the caller's key yet, so the cancel is refused by its own word and the run stays dispatching.
+/// A cancel never places (the reading's MED at the cancel): the Owner's cancel of a run another person left
+/// dispatching cannot read the order under that person's key, so it is refused by its own word, places nothing and
+/// the run stays dispatching; the starter's cancel reads `gpu.order.by_key`, finds none, and ends the run cancelled
+/// with nothing placed.
 #[test]
-fn a_cancel_of_a_run_still_dispatching_places_no_order_and_is_refused_until_the_dispatch_is_settled() {
-    let Stopped { mut vault, start, .. } = stopped_between_the_pin_and_the_place();
+fn a_cancel_of_a_run_still_dispatching_places_no_order_and_only_the_starters_cancel_settles_it() {
+    let Stopped { mut vault, person, holder, start, .. } = stopped_between_the_pin_and_the_place();
     let answer = vault.owner_answer(verbs::CANCEL, &RunRef { run: start.run }, home());
     assert_eq!(orders(&mut vault), 0, "the cancel placed no order");
     assert_eq!(proofs_host::refused(answer).word, words::DISPATCH_NOT_SETTLED, "refused by its own word");
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
     assert!(matches!(seen.row.state, RunState::Dispatching { .. }), "the run stays dispatching: {:?}", seen.row.state);
+    vault.give(holder, None, &[verbs::CANCEL, gpu_names::ORDER_BY_KEY, gpu_names::ORDER_CANCEL], core_grant::Reach::At(home()));
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::CANCEL, &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the starter's cancel is taken: {refused:?}");
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!((seen.row.state, orders(&mut vault)), (RunState::Cancelled, 0), "cancelled, nothing placed");
 }
 
-/// Every run has an exit (the reading's MED at `running`): the Owner gives up a run that is dispatching and cannot be
-/// settled, by a one-way verb that names the copy at the service as a loss; the discard then takes it whole.
+/// The powers a run's starter holds to give it up: the verb, and the read and the cancel of gpu-jobs it reaches.
+fn may_give_up(vault: &mut Vault, holder: core_pack_api::decls::grant::Holder) {
+    vault.give(holder, None, &[verbs::GIVE_UP, gpu_names::ORDER_BY_KEY, gpu_names::ORDER_CANCEL], core_grant::Reach::At(home()));
+}
+
+/// The rows of one kind of gpu-jobs, as stored.
+fn gpu_rows(vault: &mut Vault, kind: Name) -> Vec<core_pack_api::rows::store::RowKey> {
+    let keys = vault.stored_rows().into_iter().map(|(key, _)| key).filter(|key| key.table == kind).collect();
+    vault.reopen();
+    keys
+}
+
+/// Every run has an exit (the reading's MED at `running`), and no order runs behind a run given up (READY's MED of
+/// the third mend): the run's starter gives up a run dispatching here whose order was never placed, by a one-way verb
+/// that names its loss; the read by the run's key finds no order, nothing is placed and nothing cancelled, and the
+/// discard takes the run whole. The Owner's give-up of a run another started is refused: gpu-jobs keeps the key's
+/// order for the one the act is for, so the Owner's read could not tell whether it stands.
 #[test]
-fn the_owner_gives_up_a_run_still_dispatching_by_a_one_way_verb_and_the_discard_follows() {
+fn a_give_up_with_no_order_under_the_runs_key_places_nothing_and_cancels_nothing_and_the_discard_follows() {
     let decl = pack_model_training::declaration();
     let give_up = decl.verbs.iter().find(|v| v.name == verbs::GIVE_UP).expect("the verb is declared");
     assert!(matches!(&give_up.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::OneWay, .. }), "one-way: {:?}", give_up.access);
     assert_eq!(give_up.losses, vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], "the copy at the service is named as a loss");
-    let Stopped { mut vault, start, .. } = stopped_between_the_pin_and_the_place();
-    let answer = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: start.run }, home());
-    vault.done_or_confirmed(answer, &verbs::GIVE_UP);
+    let Stopped { mut vault, person, holder, start, .. } = stopped_between_the_pin_and_the_place();
+    let owners = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: start.run }, home());
+    assert_eq!(proofs_host::refused(owners).word, words::DISPATCH_NOT_SETTLED, "the Owner cannot read another's key");
+    may_give_up(&mut vault, holder);
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the starter's give-up is taken: {refused:?}");
     let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
     assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up");
+    assert_eq!((orders(&mut vault), gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len()), (0, 0), "nothing placed, nothing cancelled");
     let answer = vault.owner_answer(verbs::DISCARD, &RunRef { run: start.run }, home());
     vault.done_or_confirmed(answer, &verbs::DISCARD);
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::READ, &RunRef { run: start.run }, home())).word, words::NO_SUCH_RUN, "and discarded");
     assert_eq!(orders(&mut vault), 0, "nothing was placed on the way");
+}
+
+/// READY's MED of the third mend: a give-up of a run still dispatching here while its order stands at gpu-jobs (the
+/// place committed, the start's own write did not) cancels that order ONCE, by the run's key, and only then is the
+/// run given up: no order keeps running, and no money is spent, behind a run its starter gave up.
+#[test]
+fn a_give_up_while_the_runs_order_stands_at_gpu_jobs_cancels_that_order_once_by_the_runs_key() {
+    let Stopped { mut vault, person, holder, start, workload } = stopped_between_the_pin_and_the_place();
+    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+    // The order the start would have placed, under the run's key and for its starter: it stands, the run dispatches.
+    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &our_place(workload, start.run));
+    assert!(refused.is_empty(), "the order is placed: {refused:?}");
+    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+    let [order] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
+    let order = Id::from_stored(&order.key).expect("an order's key is its id");
+    may_give_up(&mut vault, holder);
+    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
+    assert!(refused.is_empty(), "the give-up is taken: {refused:?}");
+    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+    assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up");
+    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+    assert_eq!(read.state.state, pack_gpu_jobs::forms::OrderState::Cancelled, "the order is cancelled");
+    assert_eq!(read.cancelled.map(|c| c.why), Some(words::GIVEN_UP), "by the give-up");
+    assert_eq!((orders(&mut vault), gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len()), (1, 1), "one order, cancelled once");
 }
 
 /// The twin of the cancel's fault: gpu-jobs keeps a key's order for the one the act is for, so the Owner's start of a

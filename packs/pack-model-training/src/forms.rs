@@ -497,6 +497,10 @@ pub mod gpu {
     pub struct CancelArgs {
         pub order: Id,
         pub why: Name,
+        /// The caller's key in the place of the order's id (twelfth issue): `order` is then not read. At the end of
+        /// the form and left out of the bytes when absent. This pack writes the form and never reads it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub key: Option<Vec<u8>>,
     }
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct OrderRef {
