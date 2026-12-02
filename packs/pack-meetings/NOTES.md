@@ -18,6 +18,14 @@ against them: `calendars_published_answer_with_attendees_reads_field_for_field_i
 copy had a fourth field). The test with `calendar` as a dev-dependency is owed after its landing.
 
 ## What the pack reads of other packs
+- An import from a calendar account (CAL-N1 with MEET-N1, landing 58): the stand-in of calendar states an imported
+  cancel `Source::Imported` with the account as its only source, as calendar's sync does. When the Owner HIMSELF has
+  admitted the account (`setting.set_at_row`, `calendar.import.settles`, the account's row) it lands settled and the
+  hearing keeps the machine's cancel (`a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head`).
+  From an account NOBODY admitted the cancel lands proposed: the meeting's fact stays proposed, the pack states no
+  outcome from it and the Owner is asked (`a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked`).
+  The admission is set on the machine that imports (it does not travel yet, page 22). The pack's OWN outcome claim from
+  the hearing still lands proposed (MEET-N1, its outside writer): the admission settles calendar's facts, not the pack's.
 - The event's facts are what `calendar.read` ANSWERS (time kind, attendees, status), at the heard row's place in the
   entry that hears and at the watch row's place in a job (page 15, C-9 landed). The body reads no claim of another pack
   for them; of Memory's claims it reads its own kinds (`meetings.outcome`, `meetings.opt_in`) and, for the KEYS a brief

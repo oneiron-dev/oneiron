@@ -35,14 +35,21 @@ pub const CANCEL: Name = Name::new("calendar.event.cancel");
 pub const ABSENT: Name = Name::new("calendar.example_absent");
 /// A confirmed status in the Owner's hand: `confirmed;owner;<now>` (the published value form; no cancel).
 pub const CONFIRMED: Name = Name::new("calendar.example_confirmed");
-/// An explicit cancel an import brings late: `cancelled;imported_cancel;<said_at>` (input [`CancelSaid`]).
+/// An explicit cancel an import brings late from a connected account: `cancelled;imported_cancel;<said_at>`, stated
+/// `Source::Imported` with the account as its only source (input [`CancelSaid`]), as calendar's sync states it.
 pub const IMPORTED_CANCEL: Name = Name::new("calendar.example_imported_cancel");
+/// A connected account: an entity of its own kind, the row the Owner admits (input its label, output its id).
+pub const ACCOUNT: Name = Name::new("calendar.account");
+pub const ACCOUNT_PUT: Name = Name::new("calendar.example_account_put");
+/// The import Setting (need CAL-N1, landed): the Owner's own `setting.set_at_row` at an account settles its imports.
+pub const IMPORT_SETTLES: Name = Name::new("calendar.import.settles");
 
-/// The input of [`IMPORTED_CANCEL`]: the event and the UNIX second the cancel was said.
+/// The input of [`IMPORTED_CANCEL`]: the event, the UNIX second the cancel was said, and the account it came from.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CancelSaid {
     pub event: Id,
     pub said_at: u64,
+    pub account: Id,
 }
 const NO_SUCH_EVENT: Name = Name::new("calendar.no_such_event");
 const BAD_VALUE: Name = Name::new("calendar.bad_value");
@@ -125,7 +132,8 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     let claim = |name: Name| KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
-    d.kinds = vec![KindDecl::new(EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }), claim(TIME_KIND), claim(ATTENDEE), claim(STATUS)];
+    d.kinds = vec![KindDecl::new(EVENT, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }), claim(TIME_KIND), claim(ATTENDEE), claim(STATUS), KindDecl::new(ACCOUNT, TABLE_ENTITY, Shape::Entity { document: None })];
+    d.keys = vec![core_pack_api::decls::setting::import_settles_key(IMPORT_SETTLES, &[ACCOUNT])];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let write = |name| VerbDecl::write(name, Name::new("calendar.form.args"), Name::new("calendar.form.out"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     d.verbs = vec![
@@ -134,6 +142,7 @@ pub fn declaration() -> Declaration {
         write(ABSENT),
         write(CONFIRMED),
         write(IMPORTED_CANCEL),
+        write(ACCOUNT_PUT),
         VerbDecl::read(READ, Name::new("calendar.form.event_ref"), Name::new("calendar.form.event_seen")),
         VerbDecl::read(OCCURRENCES, Name::new("calendar.form.occurrences_query"), Name::new("calendar.form.occurrences")),
     ];
@@ -243,9 +252,16 @@ impl CompiledBody for CalendarStandIn {
             return Ok(Answer { output: out(&EventPutOutput { event, revision: 0, created: false }), batch, ..Answer::default() });
         }
         if name == &IMPORTED_CANCEL {
-            let CancelSaid { event, said_at } = postcard::from_bytes(&args).map_err(|_| gone())?;
-            let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, self.claim(cx, event, &STATUS, format!("cancelled;imported_cancel;{said_at}")))?;
+            let CancelSaid { event, said_at, account } = postcard::from_bytes(&args).map_err(|_| gone())?;
+            let claim = NewClaim { source: Source::Imported, written_from: vec![RowKey::by_id(TABLE_ENTITY, account)], ..self.claim(cx, event, &STATUS, format!("cancelled;imported_cancel;{said_at}")) };
+            let (_, batch) = core.memory().state_claim(view, self.kind(&STATUS), &writer, claim)?;
             return Ok(Answer { output: out(&EventPutOutput { event, revision: 0, created: false }), batch, ..Answer::default() });
+        }
+        if name == &ACCOUNT_PUT {
+            let label: String = postcard::from_bytes(&args).map_err(|_| gone())?;
+            let new = NewEntity { origin: cx.act.to_stored().to_vec(), place: cx.place, label, fields: BTreeMap::new(), level: level::PRIVATE, document: None, source: Source::UserStated, written_from: Vec::new() };
+            let (EntityId(account), batch) = core.memory().put_entity(view, self.kind(&ACCOUNT), &writer, new)?;
+            return Ok(Answer { output: out(&account), batch, ..Answer::default() });
         }
         if name == &OCCURRENCES {
             let query: OccurrencesQuery = postcard::from_bytes(&args).map_err(|_| gone())?;

@@ -60,6 +60,18 @@ fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> 
 /// The core's word for a claim of a pack's kind taken by the core's generic verbs (need CLAIM-KIND-DOOR, landed).
 const PACKS_KIND: &str = "gate.row_of_a_packs_kind";
 
+/// A connected calendar account; when `admitted`, the Owner HIMSELF admits it (page 22: `setting.set_at_row` at the
+/// account's row of `calendar.import.settles`), so what calendar imports from it lands settled at birth.
+fn account(vault: &mut Vault, label: &str, admitted: bool) -> Id {
+    use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+    let account: Id = vault.owner(calendar_stand_in::ACCOUNT_PUT, &label.to_string(), home());
+    if admitted {
+        let at = RowSlot { key: calendar_stand_in::IMPORT_SETTLES, kind: calendar_stand_in::ACCOUNT, row: RowKey::by_id(TABLE_ENTITY, account), person: None };
+        done(vault.owner_answer(SET_AT_ROW, &RowSlotValue { at, value: core_pack_api::decls::setting::Value::Bool(true) }, home()), &SET_AT_ROW);
+    }
+    account
+}
+
 fn cancel(vault: &mut Vault, verb: core_pack_api::base::register::Name, event: Id) {
     let _: EventPutOutput = vault.owner(verb, &EventRef { event }, home());
 }
@@ -686,7 +698,8 @@ fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_th
     vault.tick_after(watch.end_ms + 30 * MINUTE * 1_000 - vault.now());
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &OutcomeAnswer { event, outcome: Outcome::Held }, home());
     let said_at = watch.start_ms / 1_000 - 30;
-    let _: EventPutOutput = vault.owner(calendar_stand_in::IMPORTED_CANCEL, &calendar_stand_in::CancelSaid { event, said_at }, home());
+    let account = account(&mut vault, "calendar-account-a", true);
+    let _: EventPutOutput = vault.owner(calendar_stand_in::IMPORTED_CANCEL, &calendar_stand_in::CancelSaid { event, said_at, account }, home());
     let (_, refusals) = vault.ticks_and_refusals(3);
     assert!(refusals.iter().all(|r| r.word.as_str() == "store.feed_gap"), "nothing is refused: {refusals:?}");
     let kept: Vec<ClaimBody> = rows_of_kind(&mut vault, &kinds::OUTCOME)
@@ -700,6 +713,25 @@ fn a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_th
     if kept[0].believed_at(core_pack_api::rows::scope::Moment(vault.now())) {
         assert_eq!(read.disputing.iter().map(|d| d.value.outcome).collect::<Vec<_>>(), vec![Outcome::CancelledPreStart], "and the cancel disputes it");
     }
+}
+
+/// An account nobody admitted (CAL-N1 with MEET-N1, page 22): the cancel calendar imports from it lands PROPOSED, so
+/// the meeting's fact stays proposed: the hearing states no outcome from it, the watch stays and the Owner is asked.
+#[test]
+fn a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked() {
+    use core_pack_api::rows::memory::ApprovalState;
+    let mut vault = vault();
+    let event = meeting(&mut vault, "uid-not-admitted", 2 * HOUR, &["ada@example.com"]);
+    let watch = watch_of(&mut vault, event).expect("watched");
+    let account = account(&mut vault, "calendar-account-b", false);
+    let _: EventPutOutput = vault.owner(calendar_stand_in::IMPORTED_CANCEL, &calendar_stand_in::CancelSaid { event, said_at: watch.start_ms / 1_000 - 60, account }, home());
+    let status: Vec<ClaimBody> = rows_of_kind(&mut vault, &calendar_stand_in::STATUS).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event).collect();
+    assert_eq!(status.iter().map(|c| c.approval).collect::<Vec<_>>(), vec![ApprovalState::Proposed], "the import waits for a person's look");
+    vault.ticks(3);
+    assert!(rows_of_kind(&mut vault, &kinds::OUTCOME).is_empty(), "no outcome is stated from a proposed cancel");
+    let mut later = vault.tick_after(watch.end_ms + 30 * MINUTE * 1_000 - vault.now() + 1_000).receipts;
+    later.extend(vault.ticks(2));
+    assert_eq!(fired(&later, &jobs::OUTCOME_ASK, &receipts::ASKED), 1, "the Owner is asked");
 }
 
 /// The HALF line of the third reading on writes.rs 71 (HIGH 3 of the reading before): the Owner's answer and his
