@@ -1,14 +1,14 @@
 # pack-tasks
 
-`cargo check -p pack-tasks` after a one-line edit: 0.39 to 0.57 s. `cargo test -p pack-tasks`: 4.4 to 5.8 s (61 tests:
-36 of the declaration and the pure parts, 25 through the base host, which run in about 1 s). Lines of Rust: 5,437, of
-which 3,508 are code and 1,929 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks`
-(three times at the tip, at a load of about 18 to 28; at a load of about 80 the check took up to 1.18 s and the tests
-up to 8.0 s) and `tools/check_budget.py`, at the end of the third run.
+`cargo check -p pack-tasks` after a one-line edit: 0.61 s. `cargo test -p pack-tasks`: 4.6 s (65 tests: 36 of the
+declaration and the pure parts, 29 through the base host, which run in about 3 s). Lines of Rust: 5,655, of which
+3,553 are code and 2,102 tests. Measured on the builders' machine with `tools/crate_seconds.sh pack-tasks` (once at
+the tip, at a load of about 25; the third run measured 0.39 to 0.57 s and 4.4 to 5.8 s with 61 tests, and at a load
+of about 80 up to 1.18 s and 8.0 s) and `tools/check_budget.py`, at the end of the fourth run.
 
 The tasks pack: a piece of work kept as a promise. One row with a role (task, goal, milestone, habit, check-in,
 ask), the facts of who owns it, who it is assigned to and who holds it, its results, and its questions to people. A
-task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in three runs: the first build, then two mend runs, each after a second reader read
+task's state is READ from its facts, its results and its reports; it is stored nowhere. Built in four runs: the first build, then three mend runs, each after a second reader read
 it (the readings' lines and what became of each are in those runs' hand-ins). Every declared verb runs.
 
 ## Its gate, sentence by sentence
@@ -168,6 +168,17 @@ words with the body switched off. What does stay:
 - NOT PROVED BY A TEST, mended in code only: the strict read of a task's rows and the consult's party read from
   the fold. No door of the Gate writes a row of this pack that does not read, or an entity whose field differs
   from its fact, so no test through the Gate can show either; the pack has no stand-in of a view to show them alone.
+- A TRY THE FOLD CLOSED COMES BACK WITH ITS HOLDER: with no fork, the fold closes the open try of one who was
+  assigned and stands no more (a taker an owner's assign stood over, an assignee a reassign replaced before it met
+  the accept). If the owner later assigns that same person again, that open try is the open try again: the person
+  holds the task through it with no new accept. A fact names no assignment, so the fold cannot tell that try from
+  one made after the new assign.
+- `tasks.redo` OF A TASK THAT CARRIES A CANCEL (found in the fourth run, not mended): a task that reads done because
+  its result landed before a cancel takes a redo; the redo sets the result aside and answers `assigned`, and the
+  task then reads `cancelled`, because a cancel is never taken back. Refuse the redo there, or answer the state.
+- A ROOTED TREE ACROSS PARTS: a part gives each of its tasks under the root at its depth under the root; a task
+  whose parent's key lies behind the part comes in an earlier part than its parent. Within one part each task
+  comes after its parent. Each parent outside the part is read once, as far as the depth asked.
 - THREE OR MORE TAKES THAT MEET: the fork names two of them (the first two by their ids); the others' tries count
   as well and the owner's word resolves all of them at once.
 - The walk of a place's tasks asks Memory's filtered read, which takes no cursor (TASK-READ-AFTER): a walk that
@@ -251,6 +262,12 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   them; `settled` comes only with a stored settlement, which then never changes. After `tasks.give_back` of a TAKE
   the answer's state is `open`. The board's section says a walk cut at its ceiling as one more count, labelled
   `cut_after`, whose one row is the last task walked.
+  CHANGED IN THE FOURTH RUN, with no form changed: A CANCELLED FORK reads `state: cancelled` with `fork` still naming
+  both, or `done` or `failed` when a result landed before the cancel (a cancel undoes no such result); `tasks.cancel`
+  answers that state, and `tasks.assign`, `tasks.reassign` and a second `tasks.cancel` are then refused
+  `tasks.not_in_that_state`. AN OPEN TRY OF ONE WHO STANDS NO MORE is closed by the fold: the task reads `assigned`
+  to the one who stands, with no holder, until that one accepts. `tasks.tree` WITH `root` AND `after` gives the
+  part's tasks under the root, each at its depth under the root.
   `tasks.refuse` is an AGENT's move: called by a person it is refused `tasks.refusal_not_allowed`.
 
 ## Points (`id | kind | weight | one line`)
