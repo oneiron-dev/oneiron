@@ -496,11 +496,9 @@ mod tests {
         assert!(text.contains("filename=\"map.pdf\"\r\n") && !text.contains("?B?") && !text.contains("?Q?") && !text.contains("?b?"), "{text}");
         let (body, read_calendar, read_files) = read(&bytes);
         assert_eq!((body.plain, read_calendar.map(|c| c.1)), (vec!["t".to_owned()], Some(calendar.text.clone())));
-        // A name that holds encoded-word marks is sent as itself in the extended form; the pack's own reader
-        // decodes encoded words in every file name it reads (`collect` in mime.rs), so that one is checked on the wire.
+        // A name that holds encoded-word marks is sent as itself in the extended form and reads back as itself.
         assert!(text.contains("filename*=UTF-8''%3D%3Futf-8%3Fq%3Fx%3F%3D\r\n"), "{text}");
-        assert_eq!(read_files[..3], files[..3]);
-        assert_eq!((&read_files[3].media_type, &read_files[3].bytes), (&files[3].media_type, &files[3].bytes));
+        assert_eq!(read_files, files);
     }
 
     /// Each ceiling and each rule of a part refuses with its own case, and a name or a type that would open a
