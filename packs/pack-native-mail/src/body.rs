@@ -1,13 +1,13 @@
 //! The body: one entry per operation of `identity.provider`. It keeps no row: every answer is read from the
 //! server in the act, and the make is an effect the core journals and sends after the commit. No close is sent.
 
-use crate::forms::{AddressShape, Described, MailboxReference, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
+use crate::forms::{AddressShape, Described, MailboxReference, MakeRead, PLATFORM_EMAIL, ProveRequest, Proved, ProvisionRequest, Provisioned, port};
 use crate::wire::{self, Fault};
 use crate::{entries, keys, server_port};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, Pin, PortCall, RequestFrame, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortCall, RequestFrame, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -209,6 +209,19 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
     finish(run(), |_| Proved::CannotTell)
 }
 
+/// The make's outcome, told by the core once: the far side's answer read (`created` or not). Nothing is kept and
+/// nothing is called: `identity.signal.note` carries a delivery, a bounce, a complaint or a reply of a row, not "this
+/// make made nothing" (NAMES-GAP[channel-identity] in the notes); the address stays unknown until `prove`.
+// NAMES[channel-identity]: the offerer's published writes (`identity.signal.note`, `SignalArgs`) cannot carry it.
+fn make_outcome(declared: &Declaration, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
+    let told: OutcomeTold = request_of(declared, &entries::MAKE_OUTCOME, cx, input)?;
+    let read = match told.outcome {
+        OutsideOutcome::Sent { answer: far } => FarAnswer::read(&far).map_or(MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }, |far| wire::make_read(&far)),
+        OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => MakeRead::NoAnswer,
+    };
+    Ok(answer(&read))
+}
+
 /// No close that keeps the mailbox is known: the old driver sent none, and no property of the server's account is
 /// shown to close it. `release` sends nothing and answers the port's word (sentence 4 is NOT PASSED).
 fn release(cx: &ActContext) -> Result<Answer, Refusal> {
@@ -239,6 +252,7 @@ impl CompiledBody for NativeMail {
             n if n == &entries::PROVISION => provision(&self.declaration, cx, core, input),
             n if n == &entries::PROVE => prove(&self.declaration, cx, core, input),
             n if n == &entries::RELEASE => release(cx),
+            n if n == &entries::MAKE_OUTCOME => make_outcome(&self.declaration, cx, input),
             // What the server knows of an address is not read yet (NOTES.md, "not done").
             n if n == &entries::SIGNALS => Err(server_of(cx).map_or_else(|| not_offered("signals"), |_| Refusal::new(port::NOT_OFFERED, "signals: this provider does not read the server's delivery reports yet"))),
             other => Err(Refusal::new(Name::new("identity.no_such_entry"), format!("{other} is no entry of nativemail"))),

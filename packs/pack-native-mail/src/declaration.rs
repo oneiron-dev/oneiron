@@ -5,7 +5,7 @@ use crate::{PACK, effects, entries, keys, purposes, server_port};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::OUTBOUND_SEND;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, Words};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -22,7 +22,7 @@ pub fn declaration() -> Declaration {
     // The ONE port filled; the one port offered is the door the server's requests leave through (the base host fills it).
     d.ports_filled = vec![port::PROVIDER];
     d.ports_offered = vec![server_api()];
-    d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [entries::DESCRIBE, entries::PROVISION, entries::PROVE, entries::RELEASE, entries::SIGNALS, entries::MAKE_OUTCOME].into_iter().collect() };
     d.words = Words { purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(), error_words: vec![crate::body::OTHER_MAILBOX, crate::body::NAME_NOT_DERIVED], ..Words::default() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // G19: the table of outside requests names a host, and this pack's host is the value of `nativemail.server`,
@@ -49,7 +49,11 @@ fn declared_entries() -> Vec<VerbDecl> {
     // A mailbox made at the server has no way back today (no close, no delete is sent): one-way. Its class is the
     // core's for a request that leaves under a kept login and cannot be called back (the core's own `secret.use` is
     // `outbound_send`, one-way): never on the no-ask path of a standing Grant, and an agent's make waits for a person.
-    let provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, OUTBOUND_SEND, Undo::OneWay, &[effects::MAILBOX_MADE]);
+    let mut provision = VerbDecl::write(entries::PROVISION, port::PROVISION_REQUEST, port::PROVISIONED, OUTBOUND_SEND, Undo::OneWay, &[effects::MAILBOX_MADE]);
+    // MED 7 of the third reading: the far side's answer to the make is read at an entry only the core calls. It keeps
+    // no row and calls nothing (no guarded effect, never held): a read.
+    provision.on_outcome = Some(entries::MAKE_OUTCOME);
+    let make_outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::read(entries::MAKE_OUTCOME, wire_forms::OUTCOME_TOLD, wire_forms::MAKE_READ) };
     vec![
         VerbDecl::read(entries::DESCRIBE, port::NOTHING, port::DESCRIBED).filling(port::PROVIDER, port::DESCRIBE),
         reads(provision).calling(server_port::PORT, server_port::MAKE).filling(port::PROVIDER, port::PROVISION),
@@ -57,6 +61,7 @@ fn declared_entries() -> Vec<VerbDecl> {
         // A write with no effect is refused at install (`pack.write_without_effect`): it sends nothing, so it is a read.
         VerbDecl::read(entries::RELEASE, port::RELEASE_REQUEST, port::RELEASED).filling(port::PROVIDER, port::RELEASE),
         reads(VerbDecl::read(entries::SIGNALS, port::SIGNALS_REQUEST, port::SIGNALS_SEEN)).filling(port::PROVIDER, port::SIGNALS),
+        make_outcome,
     ]
 }
 

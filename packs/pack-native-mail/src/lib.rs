@@ -45,6 +45,8 @@ pub mod entries {
     pub const PROVE: Name = Name::new("nativemail.prove");
     pub const RELEASE: Name = Name::new("nativemail.release");
     pub const SIGNALS: Name = Name::new("nativemail.signals");
+    /// The entry at which the core tells the make's outcome (only the core calls it): the far side's answer is read.
+    pub const MAKE_OUTCOME: Name = Name::new("nativemail.make_outcome");
 }
 
 /// The effect the make declares: a mailbox made. It is not a row of the vault.

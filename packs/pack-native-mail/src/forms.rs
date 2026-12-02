@@ -40,6 +40,23 @@ pub mod wire_forms {
     use super::Name;
     pub const REQUEST_FRAME: Name = Name::new("nativemail.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("nativemail.form.far_answer");
+    /// The core's `OutcomeTold`, the input of the make's outcome entry.
+    pub const OUTCOME_TOLD: Name = Name::new("nativemail.form.outcome_told");
+    /// `MakeRead`, what the outcome entry read of the make's answer.
+    pub const MAKE_READ: Name = Name::new("nativemail.form.make_read");
+}
+
+/// What the make's outcome entry read of the far side's answer to the make (old `stalwart.rs` 290-298: the make
+/// required `created/<creation id>/id` before it read the account). A 200 whose `notCreated` holds the creation is
+/// `NotCreated`, never "sent and done".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MakeRead {
+    /// The server made the account: its id. Nothing is kept (no row): `prove` reads it back and its reference binds it.
+    Created { account: String },
+    /// The make made nothing: the server's set error type, or the fault of the answer, one word.
+    NotCreated { reason: String },
+    /// The request did not leave, or nobody could confirm it: no answer to read.
+    NoAnswer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

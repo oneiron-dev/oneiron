@@ -212,6 +212,27 @@ pub fn creation_id(key: Id) -> String {
 // server's account that closes it and keeps its mail is shown by the old code: no close is built (`release` answers
 // `identity.not_offered`).
 
+/// The far side's answer to the make, read (MED 7 of the third reading; old `stalwart.rs` 290-298): the set's
+/// `created` must hold the ONE creation of the make, a creation id this wire makes (`m` and 32 hex digits), with its
+/// account's id; a `notCreated` creation, a set error or a status that is no success made nothing.
+pub fn make_read(answer: &FarAnswer) -> crate::forms::MakeRead {
+    use crate::forms::MakeRead;
+    let result = match method_result(answer, "x:Account/set") {
+        Ok(result) => result,
+        Err(fault) => return MakeRead::NotCreated { reason: fault.word().into() },
+    };
+    let ours = |key: &String| key.len() == 33 && key.starts_with('m') && key[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    let one = |field: &str| match result.get(field).and_then(Value::as_object).map(|m| m.iter().collect::<Vec<_>>()).as_deref() {
+        Some([(key, value)]) if ours(key) => Some((*value).clone()),
+        _ => None,
+    };
+    if let Some(account) = one("created").as_ref().and_then(|made| made.get("id")).and_then(Value::as_str).filter(|id| !id.is_empty()) {
+        return MakeRead::Created { account: account.into() };
+    }
+    let reason = one("notCreated").and_then(|e| e.get("type").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| Fault::Unreadable.word().into());
+    MakeRead::NotCreated { reason }
+}
+
 /// The result of the one method call of an answer (old `method_result`, `read_response`, `refused`).
 pub fn method_result(answer: &FarAnswer, method: &str) -> Result<Value, Fault> {
     let reply = read_json(answer)?;

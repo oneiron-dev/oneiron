@@ -284,3 +284,35 @@ fn release_sends_nothing_and_answers_not_offered() {
     assert_eq!(call(&core, entries::RELEASE, &asked).unwrap_err().word, port::NOT_OFFERED);
     assert!(core.sent.borrow().is_empty());
 }
+
+/// MED 7 of the third reading: the far side's answer to the make is read at the outcome entry, never taken by its
+/// status: an HTTP 200 whose `notCreated` holds the creation (the name and domain taken) made nothing; `created` with
+/// an id made the account; a set error, a status that is no success, or an answer not read made nothing. The entry
+/// keeps no row and calls nothing.
+#[test]
+fn the_makes_answer_is_read_and_a_200_with_not_created_made_nothing() {
+    let creation = crate::wire::creation_id(id("request-1"));
+    let told = |far: FarAnswer| core_pack_api::OutcomeTold { act: id("act"), request: 0, port: server_port::PORT, outcome: core_pack_api::OutsideOutcome::Sent { answer: far.encode() } };
+    let set = |result: Json| reply("x:Account/set", result);
+    let cases = [
+        (set(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a1" } } })), MakeRead::Created { account: "a1".into() }),
+        (set(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "primaryKeyViolation" } } })), MakeRead::NotCreated { reason: "primaryKeyViolation".into() }),
+        (set(json!({ "accountId": MANAGER, "created": { "mailbox": { "id": "a1" } } })), MakeRead::NotCreated { reason: "unreadable".into() }),
+        (set(json!({ "accountId": MANAGER, "created": { &creation: {} } })), MakeRead::NotCreated { reason: "unreadable".into() }),
+        (reply("error", json!({ "type": "forbidden" })), MakeRead::NotCreated { reason: "not_manager".into() }),
+        (FarAnswer { status: 503, ..FarAnswer::default() }, MakeRead::NotCreated { reason: "unavailable".into() }),
+    ];
+    let core = scripted(None);
+    for (far, want) in cases {
+        let read: MakeRead = run(&core, entries::MAKE_OUTCOME, &told(far));
+        assert_eq!(read, want);
+    }
+    let unconfirmed = core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..told(FarAnswer::default()) };
+    assert_eq!(run::<_, MakeRead>(&core, entries::MAKE_OUTCOME, &unconfirmed), MakeRead::NoAnswer);
+    assert!(core.sent.borrow().is_empty(), "the outcome entry sends nothing");
+    let d = crate::declaration();
+    let provision = d.verbs.iter().find(|v| v.name == entries::PROVISION).unwrap();
+    let entry = d.verbs.iter().find(|v| v.name == entries::MAKE_OUTCOME).unwrap();
+    assert_eq!(provision.on_outcome, Some(entries::MAKE_OUTCOME));
+    assert!(entry.callers == core_pack_api::Callers::CoreOnly && matches!(entry.access, core_pack_api::Access::Read), "only the core calls it; it writes nothing");
+}
