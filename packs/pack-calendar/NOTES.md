@@ -24,6 +24,10 @@ is the line of the second reading):
   under `refused` (old `C/ingest/admission/recurrence.rs`); and its own name is `<series UID>`, the separator U+001F,
   `<the start it replaces>`: a frame no UID can spell (a UID holds no control character), so a plain event whose UID
   reads like the old `<UID>/<start>` no longer takes its id.
+- 23 (the old read service's rule, FIX 17869): `calendar.occurrences` ends its answer with `civil`, a list that tells
+  for each item in civil time its days or its wall times as they were said (`occurrences::civil_occurrences_named`,
+  ported before, is called now); the list stands at the END of the published form, proved against the form first
+  published in `src/tests.rs`. `calendar.titles` tells instants only.
 - 24 (old `C/freebusy.rs`: "a held claim may keep a slot busy and never frees one"): `calendar.busy` reads every
   event as written AND as each revision of it that waits would set it; a slot either read finds busy is busy. A
   pulled event blocks its time before its review; a cancel that waits frees nothing until it is accepted.
@@ -83,8 +87,7 @@ NOT DONE in this run, each with its reason:
   which Memory holds at its birth (CAL-N1). The ruling on where a push's pending state lives is asked of the lead.
 - 20, its first half: the check that each record of evidence is a turn of talk. The kind of a turn is another pack's
   name and is not published.
-- 22 and 23 (a counted rule far from its start; civil days in the answer of `calendar.occurrences`): as the run
-  before left them. 23 needs a list at the END of the published answer, not a field inside an occurrence.
+- 22 (a counted rule far from its start): as the run before left it.
 - 25: every listing still asks a whole view; the stored cursor and the service's tombstones are not used. The old
   rule dates a tombstone as the source's cancel (`cancelled_since`, the deferred cancel): a port of its own.
 - 28, the part left: the lines of the calendar AROUND an event (its method, its zone definitions) are not kept with
@@ -96,8 +99,8 @@ NOT DONE in this run, each with its reason:
 - 41: no sealed level is offered (it needs a field of the put's input form, which callers hold a copy of).
 - 42, the rest: `calendar.search` (the core's plain search takes a limit and no place to go on from, so "the next
   page is asked for" has no means yet) and `calendar.import.revert`.
-- 47: `disclosure_rung.rs`, `occurrences::civil_occurrences_named` and the invitation's classifier are ported and
-  have no caller in the body.
+- 47: `disclosure_rung.rs` and the invitation's classifier are ported and have no caller in the body
+  (`occurrences::civil_occurrences_named` is called since line 23's mend).
 - CAL-N2, tried again after the merge: one joined move over an event that stands is still refused
   (`gate.not_memorys_move` at a key of `memory.index.words.posting`); the body keeps a move for each claim.
 
@@ -282,14 +285,12 @@ Rules NOT carried, each with its reason:
   each series' slice as a page under 100,000 steps (the old scan check), over the very range the expansion walks;
   a series that ends the budget ends the page there, with a cursor. Only where the budget ends before the page's
   first second is the read refused (`calendar.series_too_dense`): see "NOT DONE in this run" above.
-- Civil time in `calendar.occurrences` (the old read service's rule at its lines 280 and 309, FIX 17869): the old
-  read named the days or the wall times of a floating or all-day occurrence and gave NO instant
-  (`occurrences::civil_occurrences_named`, ported, not called). This read answers instants for every occurrence. For
-  a lone floating event, and a lone all-day event with no zone of its own, they are its wall time and its days in
-  the zone the caller names. For an all-day or floating SERIES, and an all-day event that names its own zone, they
-  are the span the ported projector places (its zone's days, else every zone's reach, from UTC+14 to UTC-12): right
-  for busy, which keeps all of it busy, and NOT the occurrence's own hours. A caller reads `all_day` and does not
-  take such instants as hours. Naming the civil days needs one more field of `OccurrenceSeen`: not made in this run.
+- Civil time in `calendar.occurrences` (the old read service's rule at its lines 280 and 309, FIX 17869): since mend
+  run 4 the answer names the days or the wall times of each floating or all-day occurrence in `civil`, at its end.
+  The instants of such an item stay what they were: for a lone floating event, and a lone all-day event with no
+  zone of its own, its wall time and its days in the zone the caller names; for an all-day or floating SERIES, and
+  an all-day event that names its own zone, the span the ported projector places (right for busy, NOT the
+  occurrence's own hours). A caller reads `civil` for those. `calendar.titles` does not carry the list yet.
 - A window whose first second lies after its last is refused (`calendar.bad_value`); the old read ordered such a
   range and answered it.
 - Every pull fetches every listed resource; the listing's revisions (ETags) are not compared yet. The import's
