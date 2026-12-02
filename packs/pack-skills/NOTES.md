@@ -214,6 +214,14 @@ to hold `memory.read` itself, since the entry reads under the filler's own Grant
 - An archive of a version in use that replaced another gives the name back to that one: so `skills.archive` is the
   true undo of `skills.save`.
 - A filler of `skills.rank` never fails a find: not installed, off, held or refused, the find answers the search's order.
+- A VERSION LABEL holds its bytes in every state (the design's install rule: a name and a version label stand for
+  one set of bytes). So a rejected or archived candidate keeps its label: a later save of that label with other
+  bytes is refused `skills.version_kept` until that version is erased; a new label saves at once. Wanted, not a gap.
+- TWO MACHINES that load one run and version before they meet each put a Record at one key (its origin is
+  `load/<version><run>`). Not tried in a test; what the core does at that merge is the core's.
+- `skills.load` is class `checkin.class.reversible_work` (work inside the vault: no send, no spend) with
+  `Undo::OneWay` (no verb takes back what a run was shown). Two axes, both honest: a one-way verb never goes with no
+  ask in a pack's own job (the lead's ruling 1), so the pair is stricter than either alone.
 
 ## NOT done, each with its reason
 - `skills.from_talk` (the REWRITE row) and with it sentences 6 (first half) and 7: it waits for the pack `talk`,
