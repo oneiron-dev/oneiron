@@ -171,3 +171,39 @@ fn the_tombstone_that_is_the_echo_of_the_packs_own_cancelled_write_ends_nothing(
     let seen = read(&mut vault, event);
     assert!(seen.status == StatusSaid::Confirmed && !seen.proposed, "{seen:?}");
 }
+
+/// What a machine holds of `words`: the pack's and Memory's tables whose rows hold them, and the large bytes.
+fn holding(vault: &mut Vault, words: &[u8]) -> (Vec<String>, Vec<String>) {
+    let rows: Vec<String> = vault.tables_holding(words).into_iter().filter(|table| table.starts_with("calendar.") || table.starts_with("memory.")).collect();
+    vault.reopen();
+    let bytes = vault.large_bytes_holding(words);
+    vault.reopen();
+    (rows, bytes)
+}
+
+/// The decline replicates (the second reading's line on the declined revision): a plain delete of a row does not
+/// travel, so a declined revision's row is put again as a terminal state WITHOUT content, which the other
+/// machines take. After the decline and one exchange a second machine holds neither the declined text nor its
+/// bytes; the admitted revision's text stays on both.
+#[test]
+fn a_declined_revision_leaves_neither_its_text_nor_its_bytes_on_a_second_machine_after_the_exchange() {
+    let mut vault = opened();
+    let mut second = vault.pair_a_second_machine();
+    // The second machine holds a full copy: rows of content reach it, each with the large bytes it uses.
+    vault.give_a_full_copy(&mut second);
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    settle(&mut vault, true);
+    import(&mut vault, team_file(1, "the review, moved"), false);
+    vault.exchange_with(&mut second);
+    let (rows, bytes) = holding(&mut second, b"the review, moved");
+    assert!(rows.iter().any(|table| table.starts_with("calendar.source_text")) && !bytes.is_empty(), "before the decline the second machine holds the waiting revision's row and its bytes: {rows:?} {bytes:?}");
+    settle(&mut vault, false);
+    vault.exchange_with(&mut second);
+    second.ticks(8);
+    for (machine, name) in [(&mut vault, "the first machine"), (&mut second, "the second machine")] {
+        let (rows, bytes) = holding(machine, b"the review, moved");
+        assert!(rows.is_empty() && bytes.is_empty(), "{name} holds the declined revision still: rows {rows:?}, large bytes {bytes:?}");
+        let (rows, bytes) = holding(machine, b"quarterly review");
+        assert!(!rows.is_empty() && !bytes.is_empty(), "{name} keeps the admitted revision's text");
+    }
+}

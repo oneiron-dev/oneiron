@@ -60,7 +60,18 @@ pub(crate) fn waiting_key(event: EntityId, system: &str) -> RowKey {
 
 /// The revision of `system` that waits on the event, as the act's view gives it inside the call's place.
 pub(crate) fn waiting_row(call: &Call, event: EntityId, system: &str) -> Option<SourceTextRow> {
-    call.view.get(&waiting_key(event, system)).filter(|row| row.place.is_inside(&call.cx.place)).and_then(|row| row.read_in_form().ok())
+    let row: Option<SourceTextRow> = call.view.get(&waiting_key(event, system)).filter(|row| row.place.is_inside(&call.cx.place)).and_then(|row| row.read_in_form().ok());
+    // A row that states nothing and keeps no text is the terminal state of a revision that was settled ([`end_waiting`]).
+    row.filter(|row| !(row.claims.is_empty() && row.kept.is_none()))
+}
+
+/// Ends the waiting revision of `system` on the event: its row is put again as a terminal state WITHOUT content (no
+/// word, no text, no claim) in place of a delete. A body's plain delete does not travel between machines: the row
+/// another machine still held came back at the next exchange, with a declined revision's words and bytes. A put
+/// travels, and the bytes go with the last row that used them.
+pub(crate) fn end_waiting(call: &Call, event: EntityId, place: Place, system: &str, batch: Batch) -> Result<Batch, Refusal> {
+    let ended = SourceTextRow { system: system.to_owned(), start_utc: 0, end_utc: 0, summary: String::new(), description: String::new(), kept: None, claims: Vec::new(), seen_as: None };
+    put_text_row(call, waiting_key(event, system), event, place, &ended, batch.delete(waiting_key(event, system)))
 }
 
 /// The claims that the waiting revision `row` stated and that still wait: one source's, and no other's.
@@ -357,7 +368,7 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
                     for claim in stated {
                         batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
                     }
-                    batch = batch.delete(waiting_key(event.id, system));
+                    batch = end_waiting(call, event.id, event.place, system, batch)?;
                     output.restored += 1;
                 }
                 (Some(event), waiting, _) => {
@@ -418,7 +429,7 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         let at = if settles.is_some() { text_key(id, system) } else { waiting_key(id, system) };
         batch = put_text_row(call, at, id, existing.as_ref().map_or(place, |event| event.place), &kept, batch.and(written.batch))?;
         if settles.is_some() && waits.is_some() {
-            batch = batch.delete(waiting_key(id, system));
+            batch = end_waiting(call, id, existing.as_ref().map_or(place, |event| event.place), system, batch)?;
         }
         written_here.insert(id);
         if written.created {
@@ -491,7 +502,7 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
                 };
                 batch = put_text_row(call, text_key(event.id, system), event.id, event.place, &row, batch.and(written.batch))?;
                 if waits.is_some() {
-                    batch = batch.delete(waiting_key(event.id, system));
+                    batch = end_waiting(call, event.id, event.place, system, batch)?;
                 }
                 output.cancelled += u32::from(ended);
                 continue;
@@ -499,7 +510,9 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
             let written = write_event_from(call, Some(&event), event.uid(), origin, None, state, withdraw, Source::Imported, Vec::new(), Land::Proposed, &[])?;
             batch = batch.and(written.batch);
             if written.stated.is_empty() {
-                batch = batch.delete(waiting_key(event.id, system));
+                if waits.is_some() {
+                    batch = end_waiting(call, event.id, event.place, system, batch)?;
+                }
                 continue;
             }
             // The absence is this system's waiting revision now: no text, and the claims it stated.
@@ -586,7 +599,8 @@ pub(crate) fn review_list(call: &Call, args: ReviewRef) -> Result<Answer, Refusa
 /// The settle names the list's version: a list that changed since it was read is refused, and nothing moves.
 /// Accepted, each event moves in this commit: the claims its waiting revision stated are believed, the claims they
 /// replace are closed, its words are written from the waiting revision's text, and that text becomes the admitted
-/// one. Declined, those claims are closed and the waiting text is deleted; the admitted revision keeps its text and
+/// one. Declined, those claims are closed and the waiting row is put again with no content ([`end_waiting`]: a state
+/// every machine takes, where a delete would let the declined text come back from another machine); the admitted revision keeps its text and
 /// the event stays as it set it. No claim, text or passport of another source is touched.
 pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
     let (memory, writer) = (call.core.memory(), call.writer());
@@ -602,7 +616,7 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         let own_claims: Vec<ClaimId> = own.as_ref().map_or(Vec::new(), |own| own.claims.clone());
         output.events += 1;
         output.claims += u32::try_from(waiting.len()).unwrap_or(u32::MAX);
-        batch = batch.delete(waiting_key(event.id, &args.system));
+        batch = end_waiting(call, event.id, event.place, &args.system, batch)?;
         if !args.accept {
             for claim in &waiting {
                 batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim.id))?);

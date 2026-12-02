@@ -330,7 +330,7 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
         let at = if admitted { text_key(event.id, &to.system) } else { waiting_key(event.id, &to.system) };
         batch = put_text_row(call, at, event.id, event.place, &text, batch)?;
         if admitted && !waited.is_empty() {
-            batch = batch.delete(waiting_key(event.id, &to.system));
+            batch = super::import::end_waiting(call, event.id, event.place, &to.system, batch)?;
         }
     }
     let word = if row.state == PushState::Settled { words::PUSHED } else { words::CONFLICT };

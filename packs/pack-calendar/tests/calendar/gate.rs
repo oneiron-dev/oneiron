@@ -129,7 +129,9 @@ fn erase_an_event_its_claims_its_passports_and_its_kept_calendar_text_are_gone_i
     // First, where the event's content sits: its row, its claims (the passport among them) and its kept text.
     let rows = stored(&mut vault);
     let of_review = |rows: &[(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)], table: &str| rows.iter().filter(|(key, _)| key.table.as_str() == table && key.key.starts_with(&review.to_stored())).count();
-    assert!(of_review(&rows, "memory.entity") == 1 && of_review(&rows, "memory.claim") >= 5 && of_review(&rows, "calendar.source_text") == 1, "the event, its claims and its kept text are stored");
+    // One row keeps the admitted text; the row of the revision that waited is its terminal state, with no content.
+    let texts = rows.iter().filter(|(key, _)| key.table == kinds::SOURCE_TEXT && key.key.starts_with(&review.to_stored())).filter_map(|(_, row)| row.read_in_form::<pack_calendar::forms::SourceTextRow>().ok()).filter(|row| row.kept.is_some()).count();
+    assert!(of_review(&rows, "memory.entity") == 1 && of_review(&rows, "memory.claim") >= 5 && texts == 1, "the event, its claims and its kept text are stored");
     assert!(rows.iter().any(|(key, row)| key.table == TABLE_CLAIM && row.kind == kinds::PASSPORT && key.key.starts_with(&review.to_stored())), "its passport is a claim about it");
 
     // EVERY key that stood under the event before the erase: its row, each claim (the passport among them), its
