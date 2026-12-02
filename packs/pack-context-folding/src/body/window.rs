@@ -3,7 +3,7 @@
 use super::ledger_rows::run_rows;
 use super::{Call, output};
 use crate::fold_ledger::{FoldKind, FoldRecord};
-use crate::forms::{EpochRef, Mode, Pressure, StubLine, Window, WindowArgs};
+use crate::forms::{Mode, Pressure, StubLine, Window, WindowArgs};
 use crate::keys;
 use crate::pressure::MarginLaw;
 use core_pack_api::Answer;
@@ -74,8 +74,7 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
         window.epoch = rows
             .stubs
             .iter()
-            .filter_map(|(_, row)| row.epoch.clone())
-            .filter_map(|epoch| call.view.get(&epoch.key).map(|stored| EpochRef { version: stored.version(), ..epoch }))
+            .filter_map(|(_, row)| row.epoch.as_ref().and_then(|epoch| super::ledger_rows::epoch_as_read(call, epoch)))
             .max_by_key(|epoch| epoch.number);
         window.raw_from = window.epoch.as_ref().map_or(0, |epoch| epoch.through.saturating_add(1));
         window.stubs = rows

@@ -201,15 +201,21 @@ fn line_of_mark(row: &PendingRow) -> FoldLine {
     FoldLine { fold: row.mark.fold, from: row.mark.from, through: row.mark.through, kind: row.mark.kind, pending: true, stub: None, epoch: None, unfolded: false }
 }
 
-fn line_of_stub(key: &RowKey, row: &StubRow) -> FoldLine {
+/// The epoch a stub belongs to, by key and by its row's version as the call's view gives it; none if not shown.
+pub(crate) fn epoch_as_read(call: &Call<'_>, epoch: &EpochRef) -> Option<EpochRef> {
+    call.view.get(&epoch.key).map(|stored| EpochRef { version: stored.version(), ..epoch.clone() })
+}
+
+fn line_of_stub(call: &Call<'_>, key: &RowKey, row: &StubRow) -> FoldLine {
     let record = &row.record;
-    FoldLine { fold: record.fold, from: record.from, through: record.through, kind: record.kind, pending: false, stub: Some(key.clone()), epoch: row.epoch.clone(), unfolded: !row.unfolds.is_empty() }
+    let epoch = row.epoch.as_ref().and_then(|epoch| epoch_as_read(call, epoch));
+    FoldLine { fold: record.fold, from: record.from, through: record.through, kind: record.kind, pending: false, stub: Some(key.clone()), epoch, unfolded: !row.unfolds.is_empty() }
 }
 
 /// `fold.list`: the run's folds and pending marks the caller is shown, in handle order.
 pub(crate) fn list(call: &Call<'_>, args: ListArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
-    let mut folds: Vec<FoldLine> = rows.marks.iter().map(|(_, row)| line_of_mark(row)).chain(rows.stubs.iter().map(|(key, row)| line_of_stub(key, row))).collect();
+    let mut folds: Vec<FoldLine> = rows.marks.iter().map(|(_, row)| line_of_mark(row)).chain(rows.stubs.iter().map(|(key, row)| line_of_stub(call, key, row))).collect();
     folds.sort_by_key(|line| line.fold);
     answer(&FoldList { folds }, Batch::new())
 }
@@ -220,7 +226,7 @@ pub(crate) fn describe(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal
     let description = if let Some((key, row)) = rows.stub(args.fold) {
         let record = &row.record;
         let text = record.summary.as_ref().map(|_| record.stub()).or_else(|| record.kind.map(|_| record.stub()));
-        FoldDescription { line: line_of_stub(key, row), note: record.note.clone(), text, handles: record.handles.clone(), ids: record.ids.clone(), sources: row.sources.clone() }
+        FoldDescription { line: line_of_stub(call, key, row), note: record.note.clone(), text, handles: record.handles.clone(), ids: record.ids.clone(), sources: row.sources.clone() }
     } else if let Some((_, row)) = rows.mark(args.fold) {
         FoldDescription { line: line_of_mark(row), note: row.mark.note.clone(), text: None, handles: Vec::new(), ids: Vec::new(), sources: row.sources.clone() }
     } else {

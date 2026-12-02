@@ -29,6 +29,16 @@ pub(crate) struct CompactAsk {
     pub asked_on: Vec<RowKey>,
 }
 
+/// The run's asks to fold at the call's place.
+fn asks_of(call: &Call<'_>, run: Id) -> Vec<(RowKey, CompactAsk)> {
+    call.view
+        .scan(&kinds::PENDING, &super::ledger_rows::prefix(run))
+        .into_iter()
+        .filter(|(_, row): &(Vec<u8>, Row)| row.place.is_inside(&call.cx.place) && row.kind == kinds::PENDING)
+        .filter_map(|(key, row)| row.read_in_form::<CompactAsk>().ok().filter(|ask| ask.run == run).map(|ask| (RowKey::new(kinds::PENDING, key), ask)))
+        .collect()
+}
+
 /// The newest steps that stay raw (`fold.hot_steps`).
 fn hot_steps(call: &Call<'_>) -> u64 {
     match call.cx.settings.get(&keys::HOT_STEPS) {
@@ -41,12 +51,7 @@ fn hot_steps(call: &Call<'_>) -> u64 {
 /// the hot tail. With nothing to fold, the ask stands and no work is owed.
 pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
-    let prefix = call.view.scan(&kinds::PENDING, &super::ledger_rows::prefix(args.run));
-    let asks: Vec<(RowKey, CompactAsk)> = prefix
-        .into_iter()
-        .filter(|(_, row): &(Vec<u8>, Row)| row.place.is_inside(&call.cx.place) && row.kind == kinds::PENDING)
-        .filter_map(|(key, row)| row.read_in_form::<CompactAsk>().ok().filter(|ask| ask.run == args.run).map(|ask| (RowKey::new(kinds::PENDING, key), ask)))
-        .collect();
+    let asks = asks_of(call, args.run);
     // A second ask before the fold starts joins its note to the first (old `folds.rs`, `SelfFoldCall::Compact`).
     let earlier = asks.iter().filter_map(|(_, ask)| ask.asked_note.clone()).reduce(|a, b| format!("{a}\n{b}"));
     let note = match (earlier, args.note) {
@@ -175,6 +180,10 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
     batch = batch.and(call.core.memory().put_table_row(call.view, call.kind(&kinds::STUB), &writer, draft, span)?);
     for (turn, version) in span.iter().zip(&order.versions) {
         batch = batch.expect(turn.clone(), Expected::Version(*version));
+    }
+    // The ask is answered: it goes with the landing (the old ledger took it when its fold started).
+    for (key, _) in asks_of(call, order.run) {
+        batch = batch.delete(key);
     }
     let written = Written { word: words::LANDED, epoch: Some(key), stubs: vec![StubPut { fold: ledger.last, key: stub_key }] };
     Ok(Answer { output: output(&written), batch, ..Answer::default() }.ending_in(words::LANDED))
