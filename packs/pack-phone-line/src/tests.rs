@@ -46,7 +46,8 @@ fn the_forms_of_the_two_ports_and_of_identity_read_are_byte_for_byte_those_of_th
 }
 
 /// `voice` has not landed: its `SessionPart` with `Start` as its names page writes it (fields in order, `Start` is
-/// variant 0 of `PartIn`, every `None` written).
+/// variant 0 of `PartIn`, every `None` written). Checked against voice's names page of bd81f25e only (the page is
+/// not in this tree and nothing of `voice` has landed): a stand-in shaped to that page until then.
 // NAMES[voice]: compared again with the landed pack in a run after its landing.
 #[test]
 fn the_start_of_a_session_is_spelt_as_the_names_page_of_voice_writes_it() {
@@ -155,15 +156,19 @@ fn only_a_ringing_call_on_a_line_that_is_on_is_answered() {
     assert_eq!((answered.state, answered.changed_at, answered.reach_at_answer), (CallState::Answered, Moment(5), Some(reach::WHOLE_VAULT)));
 }
 
-/// The three reaches: the caller's history is the narrowest and shows no warning; the whole vault and a custom scope
-/// are wider and show the plain warning; a value that is no name reads as the default, never wider.
+/// The three reaches (old `CallReach::of`): the whole vault and a custom scope are not within the caller's history; a
+/// value that is no name reads as the default, never wider, and the name kept at the answer reads the same way. The
+/// plain warning such a value shows is PHONE-N2 (not built).
 #[test]
-fn a_reach_wider_than_the_callers_history_shows_the_plain_warning() {
-    assert_eq!(reach::warning(&CallReach::of(None)), None);
-    assert_eq!(reach::warning(&CallReach::of(Some(&Value::Name(reach::CALLER_HISTORY)))), None);
-    assert_eq!(CallReach::of(Some(&Value::Int(3))), CallReach::of(None), "an unreadable value is the default");
-    assert!(reach::warning(&CallReach::of(Some(&Value::Name(reach::WHOLE_VAULT)))).is_some());
-    assert!(reach::warning(&CallReach::of(Some(&Value::Name(Name::new("support_docs"))))).is_some());
+fn a_value_that_is_no_name_reads_as_the_callers_history_and_the_other_reaches_are_wider() {
+    let history = CallReach::of(None);
+    assert_eq!(CallReach::of(Some(&Value::Name(reach::CALLER_HISTORY))), history);
+    assert_eq!(CallReach::of(Some(&Value::Int(3))), history, "an unreadable value is the default");
+    assert_eq!((reach::name_of(None), reach::name_of(Some(&Value::Int(3)))), (reach::CALLER_HISTORY, reach::CALLER_HISTORY));
+    for wider in [reach::WHOLE_VAULT, Name::new("support_docs")] {
+        assert!(!CallReach::of(Some(&Value::Name(wider.clone()))).within(&history), "{wider} is wider than the caller's history");
+        assert_eq!(reach::name_of(Some(&Value::Name(wider.clone()))), wider);
+    }
     // The Owner's narrowing during a call holds: whole vault at the answer, the caller's history now.
     let force = reach::in_force(&CallReach::of(Some(&Value::Name(reach::WHOLE_VAULT))), &CallReach::of(None));
     assert_eq!(force, CallReach::of(None));

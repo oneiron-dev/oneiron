@@ -15,7 +15,7 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, Audience};
 use pack_channel_identity::forms::{AddressShape, Changed, Face, RequestArgs};
 use pack_phone_line::forms::{CallChanged, CallRef, CallRow, CallState, Calls, ReadArgs, Report, Reported, ReviewArgs};
-use pack_phone_line::{entries, keys, kinds, verbs, words};
+use pack_phone_line::{keys, kinds, verbs, words};
 use proofs_host::{Build, LetIn, Vault, done, refused};
 
 fn home() -> Place {
@@ -297,7 +297,6 @@ fn sentence_7_part_a_number_asked_of_this_pack_is_not_made_while_the_rent_has_no
     assert_eq!(refused(vault.owner_answer(pack_channel_identity::verbs::MAKE, &at, home())).word, words::RENT_HAS_NO_HOLD);
     let withdrawn: Changed = vault.owner(pack_channel_identity::verbs::WITHDRAW, &at, home());
     assert_eq!(withdrawn.state, StateSeen::NotMade, "the make was opened and this provider proves nothing is held");
-    let _ = entries::PROVIDER_PROVE;
 }
 
 /// The port `channels.platform`: `channels` reads what the medium "call" carries from this pack, and it carries no
@@ -308,7 +307,6 @@ fn the_medium_call_is_described_to_channels_and_carries_no_word() {
     let asked = pack_channels::forms::ReadArgs::Carried { platform: pack_phone_line::PACK };
     let pack_channels::forms::ReadAnswer::Carried(described) = vault.owner(pack_channels::verbs::READ, &asked, home()) else { panic!("what a platform carries") };
     assert_eq!((described.platform, described.pushes, described.words.len()), (pack_phone_line::PACK, true, 0));
-    let _ = entries::PLATFORM_DESCRIBE;
 }
 
 /// The agent, under the Owner's Grant of `phone.answer` and of `voice.session` (every holder on the chain holds the

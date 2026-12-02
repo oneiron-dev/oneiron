@@ -330,7 +330,7 @@ pub mod voice {
         pub part: PartIn,
     }
 
-    /// Only the first variant is handed in by this pack; the others stand so the index of `Start` is the page's.
+    /// Only `Start` is spelt: it is variant 0 of the page's `PartIn`, so its index is the page's without the others.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub enum PartIn {
         Start(CallStart),

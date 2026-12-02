@@ -26,6 +26,7 @@ pub enum Scope {
 
 /// One reach (old `CallReach`): its scope, whether a row reads only in the current caller's thread, and whether the
 /// call is confined to the caller's history and the documents the Owner picked (old `confined`).
+// NEED G31: `confined` is read by no filter until Scope narrows the run's reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallReach {
     pub scope: Scope,
@@ -47,6 +48,7 @@ impl CallReach {
     }
 
     /// The narrower of two reaches (old `CallReach::meet`): the met scope, either caller rule, either confinement.
+    // NEED G31: no caller in the body until Scope narrows the run's reads; kept as the ported rule, with its property.
     pub fn meet(&self, other: &CallReach) -> CallReach {
         let scope = match (&self.scope, &other.scope) {
             (Scope::Whole, other) | (other, Scope::Whole) => other.clone(),
@@ -57,22 +59,23 @@ impl CallReach {
     }
 
     /// No wider than `other`: every row this reach gives, `other` gives too.
+    // NEED G31: as `meet`.
     pub fn within(&self, other: &CallReach) -> bool {
         self.meet(other) == *self
-    }
-
-    /// A reach wider than the caller's own history (the brief: such a value shows a plain warning).
-    pub fn wider_than_caller_history(&self) -> bool {
-        !self.within(&CallReach::of(None))
     }
 }
 
 /// The reach in force during a call: the one at the answer met with the one of now (old `current_reach_in`).
+// NEED G31: as `CallReach::meet`.
 pub fn in_force(at_answer: &CallReach, now: &CallReach) -> CallReach {
     at_answer.meet(now)
 }
 
-/// The plain warning a value wider than the caller's history shows (ruling (b): a default with its reason).
-pub fn warning(reach: &CallReach) -> Option<&'static str> {
-    reach.wider_than_caller_history().then_some("a caller nobody has proved may be told more than their own history with this line")
+/// The name kept on a call's row at its answer for a value of `phone.reach`: the value's name, or the default when
+/// it does not read as a name (never a wider reach; the same reading as [`CallReach::of`]).
+pub fn name_of(value: Option<&Value>) -> Name {
+    match value {
+        Some(Value::Name(name)) => name.clone(),
+        _ => CALLER_HISTORY,
+    }
 }

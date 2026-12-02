@@ -7,7 +7,7 @@ use crate::forms::platform::Described as PlatformDescribed;
 use crate::forms::provider::{self, AddressShape, Described as ProviderDescribed, ProveRequest, Proved, ProvisionRequest};
 use crate::forms::voice::{CallStart, PartIn, SessionPart, SessionStarted};
 use crate::forms::{Answered, CallChanged, CallRef, CallRow, CallSeen, Calls, ReadArgs as CallsAsked, Report, ReviewArgs};
-use crate::reach::{self, CallReach};
+use crate::reach;
 use crate::{call_id, call_key, declaration, entries, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -148,13 +148,7 @@ fn answer_call(declared: &Declaration, cx: &ActContext, view: &dyn View, input: 
         return Err(refuse(words::NO_SUCH_LINE, "the line is no longer bound to this call's agent and bridge"));
     }
     // The reach in force at the answer is kept; the narrowing during the call is Scope's (G31).
-    let reach_value = cx.settings.get(&keys::REACH);
-    let reach_name = match CallReach::of(reach_value).scope {
-        reach::Scope::Named(name) => name,
-        _ if CallReach::of(reach_value).caller_rule => reach::CALLER_HISTORY,
-        _ => reach::WHOLE_VAULT,
-    };
-    let next = call::on_answer(&row, setting_is_on(cx, &keys::LINE_ON), reach_name, cx.at)?;
+    let next = call::on_answer(&row, setting_is_on(cx, &keys::LINE_ON), reach::name_of(cx.settings.get(&keys::REACH)), cx.at)?;
     let start = CallStart { sample_rate: asked.sample_rate, channels: asked.channels, language: asked.language.clone(), thread: None, voice: None };
     let part = SessionPart { state: None, at_ms: 0, part: PartIn::Start(start) };
     // NEED PHONE-N4: the chief's rule of landing 61 has the request name the row its audience is made from, and the
