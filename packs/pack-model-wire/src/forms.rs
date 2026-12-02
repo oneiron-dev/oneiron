@@ -332,6 +332,9 @@ pub struct CloneMake {
     /// The make's act id: the provider finds the voice again by it.
     pub act: Id,
     pub provider: Name,
+    /// The route and login handle the make's input named (the port's `ProviderRoute`, field by field this crate's
+    /// [`Route`]): where the filler sends, signed in with the login named by its handle only.
+    pub route: Route,
     pub name: String,
     pub language: String,
     pub clips: Vec<Clip>,
@@ -347,6 +350,8 @@ pub struct CloneMade {
 pub struct CloneLook {
     pub act: Id,
     pub provider: Name,
+    /// The make's own route, kept in the caller's pointer.
+    pub route: Route,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,12 +365,41 @@ pub enum CloneSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneDelete {
     pub provider: Name,
+    /// The make's own route, kept in the caller's pointer.
+    pub route: Route,
     pub provider_voice_id: String,
+    /// The drop's act id: the delete's end is told under it (`agentvoice.cloner.told`).
+    pub act: Id,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneDeleted {
     pub deleted: bool,
+}
+
+/// A row of `wire_speech_hosted.clone_sent`: the offerer's act id of a make or a delete journalled to leave at the
+/// commit, until the core tells its end. No content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneSent {
+    pub act: Id,
+}
+
+/// Which request of this filler a told end is of (`agentvoice.cloner.told`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToldOf {
+    Made,
+    Deleted,
+}
+
+/// `agentvoice.cloner.told`: the end of a make or a delete that left after its act's commit. `act` is the make's
+/// (`CloneMake::act`) or the drop's (`CloneDelete::act`); `word`, when not done, a name; empty when done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneTold {
+    pub act: Id,
+    pub what: ToldOf,
+    pub done: bool,
+    pub provider_voice_id: Option<String>,
+    pub word: String,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
