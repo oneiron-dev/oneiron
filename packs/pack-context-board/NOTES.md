@@ -1,11 +1,11 @@
 # Notes of the context board (`pack-context-board`, pack name `board`)
 
 THE THREE NUMBERS, on the builders' machine while other builds ran (`tools/crate_seconds.sh pack-context-board`,
-twice, load 65 and 35): `cargo check -p pack-context-board` after a one-line edit 0.77 and 0.32 s; `cargo test -p
-pack-context-board` 11.8 and 3.7 s (57 tests: 29 unit tests and properties, 28 through the base host); lines of Rust
-3,978 (2,547 of code, 1,431 of tests).
+once at the end of the second mend run, load 30): `cargo check -p pack-context-board` after a one-line edit 0.51 s;
+`cargo test -p pack-context-board` 3.6 s (59 tests: 30 unit tests and properties, 29 through the base host); lines
+of Rust 4,097 (2,589 of code, 1,508 of tests).
 
-First build, then a mend run after a second reading (part 9). What it is: the pack builds what an agent sees of the vault's present state before a model
+First build, a mend run after a second reading (part 9), then a second, short mend run (part 10). What it is: the pack builds what an agent sees of the vault's present state before a model
 call (typed lines in sections, and their rendered text), and keeps a record of that frame. It names `core-pack-api` and
 no other crate of the core.
 
@@ -21,12 +21,13 @@ no other crate of the core.
 | 6 | An erase of one source seals the frame row in the same commit and the read refuses the whole frame; after a fold the read refuses with `board.beyond_fold` | first half PASSED as TAKEN; second half NOT PASSED: G10 | First half: `gate::an_erase_of_one_source_takes_the_frame_row_in_the_same_commit_and_the_read_answers_board_frame_gone`. The core TAKES a row that names an erased source; it does not seal it. The lead's ruling: taken stands (a row that is gone is stricter than a sealed one), so ruling (e), the Owner opens a sealed frame, has nothing to open here. Second half: `gate::a_fold_called_by_a_pack_from_its_own_job_is_held_for_the_owner_and_the_frame_is_not_folded` runs the fold on the path of its real caller and states the hold as it stands (see part 5, "the fold waits for a person"). The fold itself is proved on the Owner's own confirmed call: `gate::after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_the_build_refuse_board_beyond_fold_and_write_nothing` |
 | 7 | A staged layout edit applies on the first keeping build of the next turn; a peek writes no row and applies none; an absent or refused filler leaves its section out | PASSED | `gate::a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_peek_writes_no_row_and_applies_none_and_an_absent_or_refused_filler_leaves_its_section_out` |
 | 8 | A frame for an agent whose model runs outside holds no row its route does not admit; the fence's key is changed by the Owner only and the change stands in the list of changes | NOT PASSED | G94 (the route). The second half is proved: `owed::the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_in_a_stored_row` (a member who may set a NORMAL key of the pack is refused the risky one with `setting.risky_needs_owner`; the Owner's change is a row of `setting.change`) |
-| 9 | A build whose ranked search would need a paid stage with an ask is still built, nothing spent; a drop, a fold and a pin dropped change rows of the pack's three kinds only | NOT PASSED | the first half waits for the pack that ranks. The second half is proved: `gate::a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only` |
+| 9 | A build whose ranked search would need a paid stage with an ask is still built, nothing spent; a drop, a fold and a pin dropped change rows of the pack's three kinds only | NOT PASSED | the first half waits for the pack that ranks. Second half, `gate::a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only`: the drop and the pin dropped are proved; the fold is proved WHERE IT RUNS, on the Owner's own confirmed call (the stored row after it holds no served text and no key of a served row, and keeps its turn and its hash; that it keeps its token counts is the unit test `a_folded_frame_keeps_its_id_its_hash_its_turn_and_its_token_counts_and_nothing_else`). On the path of its real caller, a pack's own job, the fold is held: that part is NOT PASSED, G10 (sentence 6's test states the hold) |
 
 The four every pack owes: installed and used with no step by hand, and once after a close, a reopen and a tick
 (`owed::the_pack_is_installed_...`, `owed::after_a_close_a_reopen_and_a_tick_...`); a second reader who must not see
 (`owed::a_reader_without_the_power_and_a_member_of_another_place_...`, `owed::a_member_pins_at_one_place_...`); an
-erase that reaches everything with the body switched off (`owed::with_the_body_switched_off_an_erase_of_a_source_...`).
+erase that reaches everything with the body switched off, of a source (`owed::with_the_body_switched_off_an_erase_of_a_source_...`)
+and of a reader (`owed::with_the_body_switched_off_an_erase_of_a_member_...`).
 Other doors proved through the base host: the query part in a part of its own, the delta and the expand, the check of
 a filler's verbs, the Owner's two layouts, the ceilings of what a caller hands in, the preview of a long text cell
 and the count rows of a section with a row over the ceiling, the drop as the build's undo, and a frame built for an
@@ -76,7 +77,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 678 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
-Lines of Rust: 2,547 of code and 1,431 of tests (533 of unit tests and properties, 898 through the base host). The
+Lines of Rust: 2,589 of code and 1,508 of tests (548 of unit tests and properties, 960 through the base host). The
 old lines the built pieces stand for: about 8,400, of which the kept frame's 2,946 and the port's check's 725 are
 rewritten, not carried.
 
@@ -120,9 +121,11 @@ one-part `render` (see part 5, "cut until a caller exists").
   fold keeps open: no word of content. It goes with its reader's erase (below). A fold's NOTE is the agent's own
   words and is still refused: with the row now going with its agent a next run can keep it (see part 5).
 - After a fold a frame row keeps the fingerprint of the rendered text, its turn and its token counts, and NOTHING
-  ELSE (`// CHOICE[BOARD-7]`): no line, no text, no name of a section, no key of a served row. Its one source is then
-  its turn: it is read by the readers of the turn and goes with the turn's erase. Proved by a scan of every stored
-  row for a served line after the fold.
+  ELSE (`// CHOICE[BOARD-7]`): no line, no text, no name of a section, no key of a served row. The ROW holds no served key; MEMORY'S LINEAGE
+  ROW OF IT STILL NAMES EVERY SERVED ROW, because a row's lineage only grows when the row is put again. So a folded
+  frame is still read only by a reader of every row its build was served, and the erase of any one of them still
+  takes it, hash and all: the stricter side, and it stands. Proved in the fold's test: a scan of every stored row
+  for a served line after the fold, then the erase of a served row that is not the turn takes the folded row.
 - A frame row whose build applied waiting layout edits also holds the reader's layout row as it stood before (shares,
   section keys, state tokens, the keys of rows a fold keeps open: no word of content), for the drop to put back. An
   erase of a source takes the frame row whole; a fold drops that copy.
@@ -133,7 +136,20 @@ one-part `render` (see part 5, "cut until a caller exists").
   them in the same commit (`owed::a_members_pin_and_layout_row_go_with_the_erase_of_that_member_and_another_readers_stand`).
   The lead's ruling (g) had this as open "until the core gives the reader's own row": the core's `goes_with` gives
   it. Still open: a layout's `WhoFilter::Actor(id)` and the keys a fold keeps open name OTHER rows, which they
-  outlive (ids, no content); and a `board.frame` row does not go with its reader, only with its sources and turn.
+  outlive (ids, no content).
+- A `board.frame` row GOES WITH ITS READER too (the second mend run): its key starts with the reader's id and the
+  kind declares `goes_with` the kind `people.person`. Proved with the body off: after the erase of a member no row
+  of the pack's three tables and no lineage row of one holds her id, no stored row holds a word only she was
+  served, and the Owner's own frame stands
+  (`owed::with_the_body_switched_off_an_erase_of_a_member_takes_every_frame_she_was_served_and_no_row_of_the_packs_holds_her_id`).
+- WHAT STILL HOLDS THE ERASED READER'S ID, and is not the pack's to take: Memory's own mark of an erase
+  (`memory.mark`) is keyed by the key of each row the erase took, and a key of a pin or a frame starts with the
+  reader's id. One mark for each of her rows stays, with her id in its key and no content (need BOARD-N3).
+- A DROP LEAVES A LINEAGE ROW: `board.frame.drop` and `board.pin.drop` delete their row, and Memory's lineage row of
+  the deleted row stays (measured: two lineage rows of frames and one of a pin before a drop of each, the same
+  after). It holds the dropped row's key (the reader's id, the run, the frame's id or the pinned row's key) and the
+  keys of its sources: no content. A pack has no move that takes it (need BOARD-N4). Not established: whether such
+  a left row goes with the reader's erase.
 - The Gate keeps the answer of a write: `board.layout.set` answers a count, `board.pin.put` and `board.pin.drop` the
   pinned row's key, `board.frame.fold` a count, `board.frame.drop` an id and a flag. `board.frame.build` answers the
   frame's text and says `answer_not_kept`; a repeat reads the kept row.
@@ -177,10 +193,15 @@ one-part `render` (see part 5, "cut until a caller exists").
   lines and the keys of what they showed go for good, their hashes stay", once for every epoch that every agent's
   log folds. Until a pack's own one-way work may go under a row of the Owner's, no frame is folded without him.
 - A fold by a pack that reads less than the frame's reader is refused by Memory (BOARD-N2).
-- `board.frame.fold` still READS EVERY KEPT FRAME OF THE CALL'S PLACE: a turn names no reader and no run, and a
-  frame row's key starts with both. Read, drop, expand and a repeat of a build are one get; expand's "an older frame"
-  scans one reader's run; staging a layout scans one reader's frames at the place. The fold needs the reader and the
-  run in `FoldArgs`, or a row per turn: a line for the lead.
+- WHAT EACH VERB READS OF THE KEPT FRAMES. A frame row's key is the reader, the run, the frame's id and the
+  fingerprint of the step's turn (nothing for a step without one). Read, drop, expand, a repeat of a build and a
+  delta's base read the one row under the prefix that ends with the frame's id. `board.frame.fold` names the reader
+  (none: the reader the call is for) and the run in `FoldArgs`: it reads the rows under that one prefix and DECODES
+  only those whose key ends with a named turn. Expand's "an older frame" reads the stamps of one reader's run and
+  decodes none; staging a layout reads one reader's frames at the place and decodes the last. The rows of a prefix
+  still arrive whole (the view's scan hands rows, not keys).
+- A FOLDED FRAME IS NOT DROPPED: `board.frame.drop` of it refuses `board.beyond_fold`. The folded row is the step's
+  record; with it gone a repeat of the build would build the step again at today's rows.
 - CUT UNTIL A CALLER EXISTS (the lead's ruling on the second reading), each with the old code a later run brings
   back: the turn opener and its grammar text (`crates/oneiron/src/context_board/turn_opener.rs`, all 119 lines; its
   text for models named verbs of the old engine, and the crate `chrono` left with it); the reader's side of a delta,
@@ -210,7 +231,8 @@ All in `src/lib.rs` (names) and `src/forms.rs` (forms, postcard, fields in the o
   `CellValue`, `Count`, `SectionLayoutState`, `WhoFilter`;
 - the verbs `board.frame.build`, `board.frame.peek` (`BuildArgs` to `Frame`), `board.frame.read`, `board.frame.drop`
   (`FrameRef { run, frame }`: CHANGED in the mend run, the run comes first), `board.expand` (`ExpandArgs { run, frame,
-  row }`: CHANGED the same way), `board.frame.fold` (`FoldArgs` to `Folded`; the pack that folds the log calls it under its own Grant),
+  row }`: CHANGED the same way), `board.frame.fold` (`FoldArgs { reader: Option<Id>, run, turns }` to `Folded`: CHANGED in the second mend run, it
+  names the reader, none for the reader the call is for, and the run; the pack that folds the log calls it under its own Grant),
   `board.layout.set` (`LayoutEdits`), `board.pin.put`, `board.pin.drop`;
 - the kinds `board.frame`, `board.layout`, `board.pin`; the receipt word `board.none` (an empty build's receipt
   ends in it), the error words `board.frame_gone`,
@@ -221,7 +243,8 @@ All in `src/lib.rs` (names) and `src/forms.rs` (forms, postcard, fields in the o
 Known by their ids (not filed again): G66, G94, G28, G161, G83, G114, G82, and G10 (a pack's own one-way work without
 an ask: sentence 6, second half). The brief's two unnamed
 needs are met by the core as it stands: a table row names its sources, and a key carries its mark. Filed in
-`CORE-CHANGE-REQUESTS.md`: BOARD-N1 (a count of tokens), BOARD-N2 (a fold by a narrower reader).
+`CORE-CHANGE-REQUESTS.md`: BOARD-N1 (a count of tokens), BOARD-N2 (a fold by a narrower reader), BOARD-N3 (the
+mark of an erase keeps the erased reader's id), BOARD-N4 (a delete of a table row leaves its lineage row).
 
 ## 8. Points (`id | kind | weight | one line`)
 
@@ -245,3 +268,15 @@ ends in `board.none`; the legend says "a row names its own verbs"; the turn open
 of a pack's own job (held today: G10); the audience test builds as a member shown two worlds; sentence 8 proves the
 mark; sentence 9 compares every stored row outside the pack's tables (the Gate's record of acts and the lineage rows
 of the pack's own rows apart).
+
+## 10. The second mend run (after the second reading of the mended pack)
+
+Short, and it brings nothing new. A kept frame goes with its reader's erase (part 4). The notes now say what a fold
+leaves on Memory's side: the folded row's lineage still names every served row, so their erase still takes it
+(part 4). Sentence 9's test reads the fold's own effect from the stored row, on the path where the fold runs; the
+fold by a pack's own job stays NOT PASSED with G10 (part 1). A frame row's key ends with its turn and `FoldArgs`
+names the reader and the run: the fold reads one reader's run and decodes only the frames of the named turns
+(part 5). A drop of a folded frame is refused. Two things found on the way are the core's: BOARD-N3 and BOARD-N4
+(part 4). NOT DONE of the reading's LOW lines: the preview of a cell that is mostly quotes (`text_leaf`), the
+class named by the hold's ask, the ceiling of waiting edits after a take-back, and the four items reached by tests
+only (`with_hint_rows`, `with_held_rows`, `from_guest`, the one-part `render`).
