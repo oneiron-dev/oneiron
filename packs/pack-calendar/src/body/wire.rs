@@ -84,6 +84,11 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
         if standing.attached && (standing.calendar != row.calendar || standing.read_only != row.read_only || standing.own_address != row.own_address) {
             return Err(refuse(words::ACCOUNT_EXISTS, "the account is attached with another configuration: detach it, or attach the new one under its own system"));
         }
+        // The same attach of a live account writes nothing: its cursor, its state and its armed pull stay as they
+        // are. A paused account is taken up again by its attach (its person connected it again): that is written.
+        if standing.attached && !standing.paused {
+            return done(&AccountSeen { account: id, attached: true, paused: false }, Batch::new());
+        }
     }
     // An account does not take the system another account imports under.
     let taken = call.view.scan(&kinds::ACCOUNT, &[]).into_iter().any(|(other, stored)| other != key.key && stored.place.is_inside(&call.cx.place) && stored.read_in_form::<AccountRow>().is_ok_and(|other| other.attached && other.system == row.system));
@@ -161,8 +166,10 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     let stopped = |row: &AccountRow, listed: u32| -> Result<Answer, Refusal> {
         let batch = Batch::new().put(draft(key.clone(), stored.place, row)?);
         let output = PullOutput { listed, paused: row.paused, ..PullOutput::default() };
-        // A paused account is not pulled again by itself: its person connects it again and pulls by hand.
+        // A paused account is not pulled again by itself: its person connects it again and pulls by hand. The
+        // receipt says why in a word of the pack's: the armed job's pull is watched by nobody.
         let answer = done(&output, batch)?;
+        let answer = if row.paused && row.paused_by == Some(words::LOGIN_REFUSED) { answer.ending_in(words::PAUSED_LOGIN_REFUSED) } else { answer };
         Ok(if row.paused { answer.disarming(verbs::PULL, key.clone()) } else { answer.arming(verbs::PULL, key.clone(), again) })
     };
     if ended(&mut row, listing.end).is_some() {

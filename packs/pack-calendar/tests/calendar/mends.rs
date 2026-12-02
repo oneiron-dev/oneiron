@@ -352,3 +352,47 @@ fn a_passport_stated_as_an_import_through_memorys_own_verb_hides_no_waiting_revi
     let again = pull(&mut vault, account).import;
     assert_eq!((again.unchanged, again.updated, again.proposed), (1, 0, 0), "the waiting revision is known again as itself, whatever the stated passport says");
 }
+
+/// The reading's line 21 (old `calendar/ingest/admission/recurrence.rs`, "recurrence exception has no master"): a
+/// detached occurrence whose series is not here and not in the same text makes no event of its own; it is counted
+/// as refused and the rest of the text is imported. With its series in the text it lands under it.
+#[test]
+fn a_detached_occurrence_whose_series_is_not_here_makes_no_event_and_is_counted_as_refused() {
+    let mut vault = opened();
+    let orphan = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//rules//EN\r\nBEGIN:VEVENT\r\nUID:series-0001@example.com\r\nRECURRENCE-ID:20260309T090000Z\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260309T100000Z\r\nDTEND:20260309T103000Z\r\nSUMMARY:the stand-up, one hour later\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:plain-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260312T090000Z\r\nDTEND:20260312T100000Z\r\nSUMMARY:a plain event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let alone = import(&mut vault, orphan.into(), false);
+    assert_eq!((alone.landed, alone.refused), (1, 1), "the plain event lands, the occurrence with no series does not: {alone:?}");
+    assert_eq!(stored_events(&mut vault), 1);
+    let series = "BEGIN:VEVENT\r\nUID:series-0001@example.com\r\nDTSTAMP:20260301T000000Z\r\nDTSTART:20260302T090000Z\r\nDTEND:20260302T093000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:the stand-up\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let with_its_series = import(&mut vault, orphan.replace("END:VCALENDAR\r\n", series).into(), false);
+    assert_eq!((with_its_series.landed, with_its_series.refused, with_its_series.unchanged), (2, 0, 1), "{with_its_series:?}");
+    assert_eq!(stored_events(&mut vault), 3);
+}
+
+/// The reading's line 32: a pull that a refused login pauses says so in its receipt, by a word the pack declares,
+/// also when it is the armed job's own act that nobody watches.
+#[test]
+fn a_pull_that_a_refused_login_pauses_ends_in_a_declared_receipt_word_also_as_the_armed_job() {
+    let (mut vault, _account) = opened_with_an_account();
+    far_holds(&mut vault, true, &[]);
+    let report = vault.tick_after(901_000);
+    let own = |receipt: &&core_gate::types::Receipt| receipt.verb == verbs::PULL && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack;
+    let ended: Vec<_> = report.receipts.iter().filter(own).map(|receipt| receipt.word.clone()).collect();
+    assert_eq!(ended, vec![Some(words::PAUSED_LOGIN_REFUSED)], "the armed pull's receipt names the refused login: {report:?}");
+}
+
+/// The reading's line 39: an attach of a live account exactly as it is attached writes nothing: its cursor, its
+/// state and its armed pull stay as they are.
+#[test]
+fn an_attach_of_a_live_account_as_it_is_attached_writes_nothing_and_keeps_its_cursor() {
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    pull(&mut vault, account);
+    let row = |vault: &mut proofs_host::Vault| stored(vault).into_iter().find(|(key, _)| key.table == kinds::ACCOUNT).map(|(_, row)| (row.version(), row.read_in_form::<pack_calendar::forms::AccountRow>().expect("the account's row").cursor)).expect("the account's row is stored");
+    let before = row(&mut vault);
+    assert!(before.1.is_some(), "the pull kept the listing's cursor");
+    let same = AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: None };
+    let again: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &same);
+    assert!(again.attached && again.account == account);
+    assert_eq!(row(&mut vault), before, "the same attach wrote no row");
+}

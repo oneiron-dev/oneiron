@@ -27,7 +27,8 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    // The rows of the pack, and the read of a far calendar through the port (the pull's): neither is guarded.
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }, EffectDecl { name: effects::WIRE_READ, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // One pull for each attached account, armed by the attach and armed again by each pull (need G81).
@@ -35,7 +36,7 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![wire_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
-        receipt_words: Vec::new(),
+        receipt_words: words::RECEIPT_WORDS.to_vec(),
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
@@ -90,7 +91,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::ACCOUNT_ATTACH, form::ACCOUNT_ARGS, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_DETACH }),
         // A detach writes the row detached and drops its cursor; an attach after it writes the row attached again.
         write(verbs::ACCOUNT_DETACH, form::ACCOUNT_REF, form::ACCOUNT_SEEN, Undo::ByVerb { verb: verbs::ACCOUNT_ATTACH }),
-        write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, Undo::Unstated).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
+        // The pull writes rows and reads the far calendar through the port's `list` and `fetch`.
+        VerbDecl::write(verbs::PULL, form::ACCOUNT_REF, form::PULL_OUTPUT, REVERSIBLE_WORK, Undo::Unstated, &[effects::ROWS, effects::WIRE_READ]).calling(ports::WIRE, ports::LIST).calling(ports::WIRE, ports::FETCH),
     ]
 }
 

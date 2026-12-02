@@ -47,6 +47,9 @@ fn the_port_its_six_members_and_the_one_job_are_declared_as_the_gate_reads_them(
     let pull = decl.verbs.iter().find(|verb| verb.name == verbs::PULL).expect("declared");
     assert!(matches!(&pull.access, Access::Write { class, undo } if class == &classes::REVERSIBLE_WORK && *undo != Undo::OneWay));
     assert!(pull.ports.iter().all(|call| call.port == ports::WIRE && port.operation(&call.operation).is_some()));
+    // The pull reads the far calendar through the port: its effects say so (the reading's line 30), and the effect
+    // is not guarded, so the job still fires with no ask.
+    assert!(pull.effects.contains(&effects::WIRE_READ) && decl.effects.iter().any(|effect| effect.name == effects::WIRE_READ && !effect.guarded));
     assert!(decl.jobs.len() == 1 && decl.jobs[0].name == verbs::PULL && decl.grant_asked.powers.contains(&verbs::PULL));
     assert!(decl.verbs.iter().all(|verb| !matches!(&verb.access, Access::Write { class, .. } if class == &classes::OUTBOUND_SEND)), "nothing of this build sends");
     let keys: Vec<_> = decl.keys.iter().map(|key| key.name.clone()).collect();

@@ -21,7 +21,7 @@
 //! What an import brings is stated as an import, so Memory holds every claim of it for approval: the review is
 //! Memory's hold at birth and one `calendar.review.settle` for the system, not rows of the pack's own.
 
-use super::event::{ClaimSeen, EventState, Land, SAID_WHOLE, Said, anchored_span, check_uid, claims_by_subject, event_id, fields_of, load, load_all, write_event};
+use super::event::{ClaimSeen, EventState, Land, SAID_WHOLE, Said, anchored_span, check_uid, claims_by_subject, event_id, event_key, fields_of, load, load_all, write_event};
 use core_pack_api::base::fingerprint::Id;
 use super::{Call, bad_value, done, refuse};
 use crate::claim_checks::check_series_exception;
@@ -166,7 +166,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
     let now = call.now_secs();
     let mut claims = claims_by_subject(call);
     let (mut output, mut erased_here, mut batch) = (ImportOutput::default(), 0u32, Batch::new());
-    let mut carried: BTreeSet<EntityId> = BTreeSet::new();
+    let (mut carried, mut written_here): (BTreeSet<EntityId>, BTreeSet<EntityId>) = (BTreeSet::new(), BTreeSet::new());
     // Every event's values are checked before anything is written: one value out of bounds refuses the text.
     for parsed in events {
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
@@ -180,6 +180,15 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
         // A detached occurrence is an event of its own, keyed by its series and the start it replaces.
         let exception = parsed.properties.recurrence_id_utc.map(|original| CalendarSeriesExceptionValue { master_ref: event_id(&place, &parsed.uid).1, uid: parsed.uid.clone(), original_start_utc: original });
         let own_uid = exception.as_ref().map_or(parsed.uid.clone(), |exception| format!("{}/{}", parsed.uid, exception.original_start_utc));
+        // Old `ingest/admission/recurrence.rs` ("recurrence exception has no master"): a detached occurrence is admitted
+        // under the series its UID resolves. One whose series is neither here nor written by this text makes no event
+        // of its own: it is counted as refused, and the rest of the text is imported.
+        let series = event_id(&place, &parsed.uid).1;
+        let series_stands = || call.core.memory().read_row(call.view, &event_key(series)).is_some_and(|row| row.kind == kinds::EVENT && row.place.is_inside(&place));
+        if exception.is_some() && !written_here.contains(&series) && !series_stands() {
+            output.refused += 1;
+            continue;
+        }
         // A second event of one UID and one start in the same text adds nothing to the first.
         if !carried.insert(event_id(&place, &own_uid).1) {
             output.refused += 1;
@@ -239,6 +248,7 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
         let kept = SourceTextRow { system: system.to_owned(), start_utc: span.0, end_utc: span.1, text: kept_text(parsed), claims: written.stated };
         let row = Draft::in_form(waiting_key(id, system), kinds::SOURCE_TEXT, existing.as_ref().map_or(place, |event| event.place), &kept).map_err(|_| text_unreadable("the kept text does not write as its form"))?;
         batch = batch.and(written.batch).put(row);
+        written_here.insert(id);
         if written.created {
             output.landed += 1;
         } else {

@@ -98,6 +98,8 @@ pub mod verbs {
 pub mod effects {
     use core_pack_api::base::register::Name;
     pub const ROWS: Name = Name::new("calendar.rows");
+    /// A read of the far calendar through the port `calendar.wire`: what a pull does beside writing rows.
+    pub const WIRE_READ: Name = Name::new("calendar.wire_read");
 }
 
 /// The port a connector pack fills, one pack for each account (the account's row names it), and its six members.
@@ -167,6 +169,9 @@ pub mod words {
     pub const ACCOUNT_ELSEWHERE: Name = Name::new("calendar.account_elsewhere");
     /// The list a settle names changed since it was read: nothing moves; the caller reads the list again.
     pub const REVIEW_CHANGED: Name = Name::new("calendar.review_changed");
+    /// The word a pull's receipt ends in when the connector refused the kept login and the account is paused.
+    pub const PAUSED_LOGIN_REFUSED: Name = Name::new("calendar.paused_login_refused");
+    pub const RECEIPT_WORDS: &[Name] = &[PAUSED_LOGIN_REFUSED];
     pub const ERROR_WORDS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, ORIGIN_REQUIRED, NO_SUCH_EVENT, NO_SUCH_ACCOUNT, BAD_VALUE, TEXT_UNREADABLE, LOGIN_REFUSED, WIRE_UNREADABLE, SYSTEM_TAKEN, ACCOUNT_EXISTS, WIRE_LATER, SERIES_TOO_DENSE, PERSONS_WORD, ACCOUNT_ELSEWHERE, REVIEW_CHANGED];
 }
 
