@@ -48,7 +48,7 @@ pub fn declaration() -> Declaration {
     // `buildcache.lookup` and `buildcache.store` are asked when a verb calls them (the verdict file of a run off the
     // merge path is a `buildcache.result`; no read of it is built yet).
     d.grant_asked = GrantAsked {
-        powers: [verbs::STATEMENT_LIST, leaned::TASKS_CREATE, leaned::CODE_CHANGE_OPEN, leaned::QUEUE_ENTER, leaned::QUEUE_STATUS].into_iter().collect(),
+        powers: [verbs::STATEMENT_LIST, leaned::TASKS_CREATE, leaned::CODE_CHANGE_OPEN, leaned::QUEUE_ENTER, leaned::QUEUE_STATUS, leaned::QUEUE_CONTRACT_OUTPUT].into_iter().collect(),
     };
     let mut files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     files.extend(SKILLS.iter().map(|(path, bytes)| FileDecl::of(path, bytes)));

@@ -102,9 +102,7 @@ pub mod words {
     pub const NOT_ONE_RUNG_UP: Name = Name::new("verification.not_one_rung_up");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("verification.no_such_entry");
-    /// A nested call this act made before is done and its answer is not at hand: the act cannot name what it made.
-    pub const NOT_AT_HAND: Name = Name::new("verification.inner_answer_not_at_hand");
-    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY, NOT_AT_HAND];
+    pub const ERROR_ALL: &[Name] = &[NO_ADAPTER, NOT_CHECKED_HERE, INPUT_UNREADABLE, NOT_ONE_RUNG_UP, NO_SUCH_ENTRY];
 }
 
 /// Names of other packs this pack reaches: ports and verbs, spelled from their published names.
@@ -116,10 +114,10 @@ pub mod leaned {
     /// `merge-queue`'s verbs (section 2).
     pub const QUEUE_ENTER: Name = Name::new("queue.enter");
     pub const QUEUE_STATUS: Name = Name::new("queue.status");
-    pub const QUEUE_WITHDRAW: Name = Name::new("queue.withdraw");
+    /// The read of a tree's named contract output (section 0, point 1): in no preset, so the pack's Grant asks it.
+    pub const QUEUE_CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
     /// `tasks`' verbs (`shared/names/tasks.md`, section 2).
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
-    pub const TASKS_CANCEL: Name = Name::new("tasks.cancel");
     // NAMES[code-history]: not published yet; the brief's section 2.
     pub const CODE_CHANGE_OPEN: Name = Name::new("code.change.open");
 }

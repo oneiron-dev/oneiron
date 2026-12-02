@@ -148,6 +148,9 @@ pub enum Strength {
     /// Every input up to the bound, in the tool's own unit.
     UpToBound { bound: u64 },
     EveryInput,
+    /// Every input up to a bound the harness does not state: the command's or the package's own, outside the
+    /// statement's text. Never printed as "every input".
+    UpToTheCommandsBound,
 }
 
 /// What the statement was checked on.
@@ -159,7 +162,8 @@ pub enum Subject {
     Model,
 }
 
-/// The input a statement failed on, and the plain test that replays it.
+/// The input a statement failed on, and the plain test that replays it. An empty `test_path`: the plain test is
+/// owed (`replay` has not written it); the failure is a failure all the same.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Counterexample {
     pub input_digest: [u8; 32],
@@ -285,10 +289,11 @@ pub struct CampaignArgs {
     pub budget: String,
 }
 
-/// What the three verbs that start a task answer: the task's id and its state, as `tasks.create` gave them.
+/// What the three verbs that start a task answer: the task's id as `tasks.create` gave it. `None`: the act ran again
+/// and found its task started before, with the answer of `tasks.create` not at hand; the task exists, once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
-    pub task: Id,
+    pub task: Option<Id>,
 }
 
 /// `verification.keep_counterexample`: the plain test `replay` wrote, entered as a change.
@@ -303,8 +308,9 @@ pub struct KeepArgs {
 /// What `verification.keep_counterexample` answers: the change and the queue's proposal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
-    pub change: Id,
-    pub proposal: Id,
+    /// `None`: the act ran again and the answer of the step done before is not at hand; the step is done, once.
+    pub change: Option<Id>,
+    pub proposal: Option<Id>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------

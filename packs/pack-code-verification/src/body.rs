@@ -8,18 +8,17 @@ use crate::{keys, leaned, sentence, tokens, verbs, verdict, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-// NAMES[merge-queue]: no published read verb gives a tree's contract output (the statement list) or a run's verdict
-// file; `queue.status` answers verdict rows without their outputs. This is the read this pack needs, under a name
-// of this pack's reading (one line `READ-VERB` for the lead). It is in no Grant: until `merge-queue` declares it, the
-// nested call is refused, and the list and the entry say so.
-pub const QUEUE_CONTRACT_OUTPUT: Name = Name::new("queue.contract.output");
+// `merge-queue`'s read verb for a tree's named contract output (its published names, section 0, point 1): called at
+// the repository's project, in no preset, so this pack's own Grant asks its power. It answers the output the last
+// check of that tree left under the name; `None` when the queue holds none.
 
-/// The input of [`QUEUE_CONTRACT_OUTPUT`], this pack's reading: the named contract output of one tree.
+/// The input of [`QUEUE_CONTRACT_OUTPUT`] as published (`queue.form.contract_output_args`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ContractOutputArgs {
     pub repository: Id,
@@ -27,16 +26,20 @@ pub struct ContractOutputArgs {
     pub name: String,
 }
 
-/// The contract output's name when the queue's item names none (`verification`, not `verification:<name>`).
+/// The contract output's name when the queue's item names none (`verification`, not `verification:<name>`): the
+/// one steady name the filler answers the candidate's list under at every check, so that it is green's list later.
 pub const DEFAULT_LIST_OUTPUT: &str = "statements";
 
 pub struct VerificationBody {
     pin: Pin,
+    /// The verbs' own declarations, kept beside the pin: every entry the body runs is declared.
+    verbs: Vec<core_pack_api::VerbDecl>,
 }
 
 impl VerificationBody {
     pub fn new() -> VerificationBody {
-        VerificationBody { pin: declaration().pin() }
+        let d = declaration();
+        VerificationBody { pin: d.pin(), verbs: d.verbs }
     }
 }
 
@@ -50,30 +53,31 @@ fn unreadable(what: &str) -> Refusal {
     Refusal::new(words::INPUT_UNREADABLE, format!("{what} does not read as its form"))
 }
 
-/// The verb's own declaration (every entry the body runs is declared).
-fn decl_of(name: &Name) -> Option<core_pack_api::VerbDecl> {
-    declaration().verbs.into_iter().find(|v| &v.name == name)
-}
-
-fn args_of<T: DeserializeOwned>(name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-    let verb = decl_of(name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("no entry {name}")))?;
-    let frame = read_input(&verb, &cx.place, input)?;
-    postcard::from_bytes(&frame.args).map_err(|_| unreadable("the arguments"))
+impl VerificationBody {
+    /// The arguments of one of the pack's verbs, read through the verb's own declaration (kept beside the pin).
+    fn args_of<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let verb = self.verbs.iter().find(|v| &v.name == name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("no entry {name}")))?;
+        let frame = read_input(verb, &cx.place, input)?;
+        postcard::from_bytes(&frame.args).map_err(|_| unreadable("the arguments"))
+    }
 }
 
 /// How a nested call ended, for a body that needs its answer.
 enum Nested<T> {
     Done(T),
     Held(HeldAct),
+    /// The act ran again and found this inner act applied before, its answer not at hand. It is DONE, once (the
+    /// guide, part 4): never a refusal, which would have the caller start the same work a second time.
+    DoneBefore,
 }
 
-/// A nested call at the act's own place (the verbs it calls read their place from the call or the input).
-fn nested<A: Serialize, T: DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, place: Option<core_pack_api::rows::scope::Place>, args: &A) -> Result<Nested<T>, Refusal> {
+/// A nested call (the verbs it calls read their place from the call or from the input's frame).
+fn nested<A: Serialize, T: DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, place: Option<Place>, args: &A) -> Result<Nested<T>, Refusal> {
     let frame = ActInput { place, args: encode(args), ..ActInput::default() };
     match core.call_verb(verb, &frame.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map(Nested::Done).map_err(|_| unreadable(&format!("the answer of {verb}"))),
         InnerCall::Held(held) => Ok(Nested::Held(held)),
-        InnerCall::DoneNotAtHand(why) => Err(Refusal::new(words::NOT_AT_HAND, format!("{verb} is done and its answer is not at hand ({why:?})"))),
+        InnerCall::DoneNotAtHand(_) => Ok(Nested::DoneBefore),
         InnerCall::Refused(refusal) => Err(refusal),
     }
 }
@@ -95,7 +99,7 @@ fn setting_word(cx: &ActContext, key: &Name) -> String {
     }
 }
 
-/// The skill of the step from `from` one rung up.
+/// The skill of the step one rung up to `to`.
 fn skill_of(to: Rung) -> &'static str {
     match to {
         Rung::Property => "skills/write-a-property/SKILL.md",
@@ -104,7 +108,57 @@ fn skill_of(to: Rung) -> &'static str {
     }
 }
 
-fn task(line: String, objective: String, limits: Vec<String>, read_first: Vec<String>, done_means: Vec<String>) -> TaskCreateArgs {
+fn not_checked(why: String) -> Refusal {
+    Refusal::new(words::NOT_CHECKED_HERE, why)
+}
+
+/// Where a statement stands, as ROWS say it (never the caller's word): green's tree of the repository, and the
+/// statement's entry in that tree's list.
+struct Standing {
+    tree: Id,
+    entry: ListedEntry,
+}
+
+/// A read that may wait.
+enum Read<T> {
+    Got(T),
+    Waits(HeldAct),
+}
+
+/// The tree green names, through `queue.status` (published), read as the caller reads it, at the act's place.
+fn green_of(core: &dyn CoreCalls, place: Place, repository: Id) -> Result<Read<Id>, Refusal> {
+    match nested::<_, QueueStatusHead>(core, &leaned::QUEUE_STATUS, Some(place), &repository) {
+        Ok(Nested::Done(s)) => s.green.map(Read::Got).ok_or_else(|| not_checked("green names no tree".to_owned())),
+        Ok(Nested::Held(held)) => Ok(Read::Waits(held)),
+        Ok(Nested::DoneBefore) => Err(not_checked("the queue's status was read before and is not at hand: ask again".to_owned())),
+        Err(r) => Err(not_checked(format!("the queue's status could not be read: {}", r.word))),
+    }
+}
+
+/// The statement's entry in the list of green's tree. The act stays where it was judged: the repository's rows are
+/// read at the act's own place, and a repository that is not this place's answers no list.
+fn standing(core: &dyn CoreCalls, cx: &ActContext, repository: Id, statement: &StatementRef) -> Result<Read<Standing>, Refusal> {
+    let tree = match green_of(core, cx.place, repository)? {
+        Read::Got(tree) => tree,
+        Read::Waits(held) => return Ok(Read::Waits(held)),
+    };
+    let list = match read_list_of(core, Some(cx.place), repository, tree, DEFAULT_LIST_OUTPUT) {
+        ListRead::Read(list) => list,
+        ListRead::Absent => return Err(not_checked("green's tree has no statement list".to_owned())),
+        ListRead::Waits(why) | ListRead::Unreadable(why) => return Err(not_checked(why)),
+    };
+    let entry = list.entries.into_iter().find(|e| e.statement.file == statement.file && e.statement.symbol == statement.symbol);
+    let entry = entry.ok_or_else(|| not_checked(format!("the list of green's tree holds no statement {} in {}", statement.symbol, statement.file)))?;
+    if entry.statement.text_digest != statement.text_digest {
+        return Err(not_checked(format!("the text of {} in {} is not the one green's list holds", statement.symbol, statement.file)));
+    }
+    Ok(Read::Got(Standing { tree, entry }))
+}
+
+/// A task of one statement: it names the repository and the tree the statement was read at.
+fn task(line: String, objective: String, repository: Id, at: &Standing, mut limits: Vec<String>, mut read_first: Vec<String>, done_means: Vec<String>) -> TaskCreateArgs {
+    limits.push(format!("repository {} at the tree {} (green when this was asked)", repository.to_hex(), at.tree.to_hex()));
+    read_first.push(at.entry.statement.file.clone());
     TaskCreateArgs {
         line,
         role: TaskRole::Task,
@@ -120,10 +174,6 @@ fn task(line: String, objective: String, limits: Vec<String>, read_first: Vec<St
     }
 }
 
-fn hex(id: &Id) -> String {
-    id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A statement no adapter of this build reads is refused before any task starts.
 fn adapter_reads(s: &StatementRef) -> Result<(), Refusal> {
     if crate::adapters::reads(&s.file) {
@@ -133,104 +183,140 @@ fn adapter_reads(s: &StatementRef) -> Result<(), Refusal> {
     }
 }
 
-/// Starts one task through `tasks.create` and answers its id with the receipt word.
+/// Starts one task through `tasks.create` (at the act's place) and answers its id with the receipt word. A task
+/// started before whose answer is not at hand is done, once: the same receipt word and no id.
 fn start_task(core: &dyn CoreCalls, args: &TaskCreateArgs, word: Name) -> Result<Answer, Refusal> {
-    match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, args)? {
-        Nested::Held(held) => Ok(Answer::waiting_on(held)),
-        Nested::Done(created) => Ok(Answer { output: encode(&Started { task: created.task }), ..Answer::default() }.ending_in(word)),
+    let task = match nested::<_, TaskCreated>(core, &leaned::TASKS_CREATE, None, args)? {
+        Nested::Held(held) => return Ok(Answer::waiting_on(held)),
+        Nested::Done(created) => Some(created.task),
+        Nested::DoneBefore => None,
+    };
+    Ok(Answer { output: encode(&Started { task }), ..Answer::default() }.ending_in(word))
+}
+
+/// Reads a tree's statement list through `merge-queue`'s read verb, nested, under the caller's audience.
+fn read_list_of(core: &dyn CoreCalls, place: Option<Place>, repository: Id, tree: Id, name: &str) -> ListRead {
+    let args = ContractOutputArgs { repository, tree, name: name.to_owned() };
+    let output: Option<NamedOutput> = match nested(core, &leaned::QUEUE_CONTRACT_OUTPUT, place, &args) {
+        Ok(Nested::Done(o)) => o,
+        Ok(Nested::Held(_)) => return ListRead::Waits("the read of the statement list waits".to_owned()),
+        Ok(Nested::DoneBefore) => return ListRead::Waits("the statement list was read before and is not at hand".to_owned()),
+        Err(r) => return ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", r.word)),
+    };
+    let Some(output) = output else { return ListRead::Absent };
+    match direction::read_list(&output.bytes) {
+        Ok(list) => ListRead::Read(list),
+        Err(why) => ListRead::Unreadable(format!("the statement list does not read: {why:?}")),
     }
 }
 
 impl VerificationBody {
+    /// One statement one rung up. The rung it stands at is the list's of green's tree; the caller's `from` only
+    /// names the step asked for, and a `from` the list does not bear out is refused.
     fn raise(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let a: RaiseArgs = args_of(&verbs::RAISE, cx, input)?;
+        let a: RaiseArgs = self.args_of(&verbs::RAISE, cx, input)?;
         adapter_reads(&a.statement)?;
-        let to = a.from.up().ok_or_else(|| Refusal::new(words::NOT_ONE_RUNG_UP, "a proof is the top rung: nothing to raise it to"))?;
+        let at = match standing(core, cx, a.repository, &a.statement)? {
+            Read::Got(at) => at,
+            Read::Waits(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let from = at.entry.rung;
+        if a.from != from {
+            return Err(Refusal::new(words::NOT_ONE_RUNG_UP, format!("the list of green's tree holds the statement at rung {} ({}), not at rung {}", from.number(), from.word(), a.from.number())));
+        }
+        let to = from.up().ok_or_else(|| Refusal::new(words::NOT_ONE_RUNG_UP, "a proof is the top rung: nothing to raise it to"))?;
         let s = &a.statement;
         let limits = vec![format!("cap: {}", a.cap), format!("a solver's limit is counted in: {}", setting_word(cx, &keys::SOLVER_LIMIT_IN))];
         let done = vec![
             format!("the pinned checker gives `holds` at rung {} ({}) on the queue's run", to.number(), to.word()),
             "the result enters as a proposal through queue.enter; if it fails, no file changes and the result says what blocked it".to_owned(),
         ];
-        let t = task(format!("raise {} in {} to a {}", s.symbol, s.file, to.word()), format!("one statement one rung up, {} to {}", a.from.word(), to.word()), limits, vec![skill_of(to).to_owned(), s.file.clone()], done);
+        let t = task(format!("raise {} in {} to a {}", s.symbol, s.file, to.word()), format!("one statement one rung up, {} to {}", from.word(), to.word()), a.repository, &at, limits, vec![skill_of(to).to_owned()], done);
         start_task(core, &t, words::RAISED)
     }
 
+    /// A fault trial of a statement green's list holds, at the rung the list says (the caller's `rung` is not read).
     fn try_faults(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let a: FaultArgs = args_of(&verbs::TRY_FAULTS, cx, input)?;
+        let a: FaultArgs = self.args_of(&verbs::TRY_FAULTS, cx, input)?;
         adapter_reads(&a.statement)?;
+        let at = match standing(core, cx, a.repository, &a.statement)? {
+            Read::Got(at) => at,
+            Read::Waits(held) => return Ok(Answer::waiting_on(held)),
+        };
         let s = &a.statement;
         let one_down = setting_word(cx, &keys::BITES_PROOF_RUNG) == "one_rung_down";
-        let rung = if a.rung == Rung::Proof && one_down { Rung::Specification } else { a.rung };
+        let rung = if at.entry.rung == Rung::Proof && one_down { Rung::Specification } else { at.entry.rung };
         let mut limits = vec![format!("seeded faults: {}", setting_word(cx, &keys::BITES_SEEDED_FAULTS)), format!("tried at rung {} ({})", rung.number(), rung.word())];
-        limits.extend(a.fixing_commits.iter().map(|c| format!("the parent of the fixing commit {} is always tried", hex(c))));
+        limits.extend(a.fixing_commits.iter().map(|c| format!("the parent of the fixing commit {} is always tried", c.to_hex())));
         let done = vec!["the run's verdict file, kept as a buildcache.result, carries bites (k of n caught)".to_owned()];
-        let t = task(format!("try {} in {} against faults", s.symbol, s.file), "count the seeded faults the statement catches".to_owned(), limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned(), s.file.clone()], done);
+        let t = task(format!("try {} in {} against faults", s.symbol, s.file), "count the seeded faults the statement catches".to_owned(), a.repository, &at, limits, vec!["skills/try-a-statement-against-faults/SKILL.md".to_owned()], done);
         start_task(core, &t, words::FAULTS_TRIED)
     }
 
     fn campaign(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let a: CampaignArgs = args_of(&verbs::CAMPAIGN, cx, input)?;
+        let a: CampaignArgs = self.args_of(&verbs::CAMPAIGN, cx, input)?;
         adapter_reads(&a.statement)?;
+        let at = match standing(core, cx, a.repository, &a.statement)? {
+            Read::Got(at) => at,
+            Read::Waits(held) => return Ok(Answer::waiting_on(held)),
+        };
         let s = &a.statement;
         let done = vec![
             "every counterexample comes back replayed as a plain test".to_owned(),
             "the grown corpus is a new blob whose digest enters .oneiron/checks.json as a change".to_owned(),
         ];
-        let t = task(format!("fuzz {} in {} with fresh seeds", s.symbol, s.file), "a campaign off the merge path".to_owned(), vec![format!("budget: {}", a.budget)], vec![s.file.clone()], done);
+        let t = task(format!("fuzz {} in {} with fresh seeds", s.symbol, s.file), "a campaign off the merge path".to_owned(), a.repository, &at, vec![format!("budget: {}", a.budget)], Vec::new(), done);
         start_task(core, &t, words::CAMPAIGN_STARTED)
     }
 
+    /// The plain test `replay` wrote, opened as a change and entered. A kept counterexample counts only when it
+    /// fails on the tree where its input was found: this verb reads no file and runs no test, so it hands the tree
+    /// (`found_on`) and the input's digest on in the change's intent, and the queue's check of that change (the
+    /// adapter's `run` over the pinned tree) is what checks it. A step done before whose answer is not at hand is
+    /// done, once: the answer then names no id of it.
     fn keep_counterexample(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let a: KeepArgs = args_of(&verbs::KEEP_COUNTEREXAMPLE, cx, input)?;
+        let a: KeepArgs = self.args_of(&verbs::KEEP_COUNTEREXAMPLE, cx, input)?;
         let place = Some(cx.place);
-        let open = ChangeOpenArgs { repository: a.repository, intent: format!("keep the counterexample {} as a plain test", a.counterexample.test_path), paths: vec![a.counterexample.test_path.clone()] };
+        let kept = |change, proposal| Ok(Answer { output: encode(&Kept { change, proposal }), ..Answer::default() }.ending_in(words::COUNTEREXAMPLE_KEPT));
+        let intent = format!(
+            "keep the counterexample {} as a plain test; it counts only when it fails on the tree {} where its input {} was found: the queue's check of this change runs it there",
+            a.counterexample.test_path,
+            a.found_on.to_hex(),
+            a.counterexample.input_digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        let open = ChangeOpenArgs { repository: a.repository, intent, paths: vec![a.counterexample.test_path.clone()] };
         let opened: ChangeOpened = match nested(core, &leaned::CODE_CHANGE_OPEN, place, &open)? {
             Nested::Held(held) => return Ok(Answer::waiting_on(held)),
             Nested::Done(o) => o,
+            // The change was opened by this act before; its id is not at hand, so this run cannot name it to the
+            // queue. It is `code-history`'s row: whoever holds it enters it with `queue.enter`.
+            Nested::DoneBefore => return kept(None, None),
         };
         let enter = QueueEnterArgs { repository: a.repository, change: opened.change, base: opened.base, files: Vec::new(), symbols: Vec::new(), made_by_try: None };
         match nested::<_, QueueMoved>(core, &leaned::QUEUE_ENTER, place, &enter)? {
             Nested::Held(held) => Ok(Answer::waiting_on(held)),
-            Nested::Done(moved) => {
-                Ok(Answer { output: encode(&Kept { change: opened.change, proposal: moved.proposal }), ..Answer::default() }.ending_in(words::COUNTEREXAMPLE_KEPT))
-            }
-        }
-    }
-
-    /// Reads a tree's statement list through `merge-queue`'s read verb, nested, under the caller's audience.
-    fn read_list_of(core: &dyn CoreCalls, place: Option<core_pack_api::rows::scope::Place>, repository: Id, tree: Id, name: &str) -> ListRead {
-        let args = ContractOutputArgs { repository, tree, name: name.to_owned() };
-        let output: Option<NamedOutput> = match nested(core, &QUEUE_CONTRACT_OUTPUT, place, &args) {
-            Ok(Nested::Done(o)) => o,
-            Ok(Nested::Held(_)) => return ListRead::Waits("the read of the statement list waits".to_owned()),
-            Err(r) => return ListRead::Unreadable(format!("the statement list of the tree could not be read: {}", r.word)),
-        };
-        let Some(output) = output else { return ListRead::Unreadable(format!("the tree has no contract output named {name}")) };
-        match direction::read_list(&output.bytes) {
-            Ok(list) => ListRead::Read(list),
-            Err(why) => ListRead::Unreadable(format!("the statement list does not read: {why:?}")),
+            Nested::Done(moved) => kept(Some(opened.change), Some(moved.proposal)),
+            Nested::DoneBefore => kept(Some(opened.change), None),
         }
     }
 
     fn list(&self, cx: &ActContext, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let a: ListArgs = args_of(&verbs::LIST, cx, input)?;
-        let place = Some(cx.place);
-        // The tree green names when the caller names none: through `queue.status` (published), as the caller reads it.
+        let a: ListArgs = self.args_of(&verbs::LIST, cx, input)?;
+        // The tree green names when the caller names none.
         let tree = match a.tree {
             Some(t) => t,
-            None => match nested::<_, QueueStatusHead>(core, &leaned::QUEUE_STATUS, place, &a.repository) {
-                Ok(Nested::Done(s)) => s.green.ok_or_else(|| Refusal::new(words::NOT_CHECKED_HERE, "green names no tree"))?,
-                Ok(Nested::Held(held)) => return Ok(Answer::waiting_on(held)),
-                Err(r) => return Err(Refusal::new(words::NOT_CHECKED_HERE, format!("the queue's status could not be read: {}", r.word))),
+            None => match green_of(core, cx.place, a.repository)? {
+                Read::Got(tree) => tree,
+                Read::Waits(held) => return Ok(Answer::waiting_on(held)),
             },
         };
-        let list = match Self::read_list_of(core, place, a.repository, tree, DEFAULT_LIST_OUTPUT) {
+        let list = match read_list_of(core, Some(cx.place), a.repository, tree, DEFAULT_LIST_OUTPUT) {
             ListRead::Read(list) => list,
-            ListRead::Waits(why) | ListRead::Unreadable(why) => return Err(Refusal::new(words::NOT_CHECKED_HERE, why)),
+            ListRead::Absent => return Err(not_checked(format!("the tree has no contract output named {DEFAULT_LIST_OUTPUT}"))),
+            ListRead::Waits(why) | ListRead::Unreadable(why) => return Err(not_checked(why)),
         };
-        // NAMES[merge-queue]: the last verdict file of the tree is read the same way when a read verb gives it; until
-        // then every statement reads "not checked on this tree".
+        // NAMES[merge-queue]: the last verdict file of the tree is read the same way once a check leaves it as a
+        // contract output; until then every statement reads "not checked on this tree".
         let statements = listing(&list, &VerdictFile::default(), cx.settings.get(&keys::OFFER_AUTOHARNESS) != Some(&Value::Bool(false)));
         Ok(Answer { output: encode(&Listing { repository: a.repository, tree: Some(tree), statements }), ..Answer::default() })
     }
@@ -241,7 +327,7 @@ impl VerificationBody {
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable("the frame"))?.args;
         let request: CheckRequest = postcard::from_bytes(&args).map_err(|_| unreadable("the check request"))?;
         let person_sees = text_list(cx, &keys::PERSON_SEES, &tokens::WEAKENING);
-        let answer = judge_request(&request, person_sees, |tree, name| Self::read_list_of(core, Some(cx.place), request.repository, tree, name));
+        let answer = judge_request(&request, person_sees, |tree, name| read_list_of(core, Some(cx.place), request.repository, tree, name));
         Ok(Answer { output: encode(&answer), ..Answer::default() })
     }
 }
@@ -294,51 +380,60 @@ pub fn listing(list: &StatementList, file: &VerdictFile, autoharness: bool) -> V
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListRead {
     Read(StatementList),
+    /// The queue holds no list of that tree: no check left one there.
+    Absent,
     /// The read waits (it was held): the queue asks again with the same request.
     Waits(String),
-    /// No list, or one that does not read: the configuration failed.
+    /// The read was refused, or the list does not read: a run that could not run.
     Unreadable(String),
 }
+
+/// What the log says when green's tree has no list: the first list of a repository is its baseline.
+pub const ADOPTED_HERE: &str = "adopted here: green's tree has no statement list, so the candidate's list is the baseline and nothing is held against an absent list";
 
 /// The filler's judgement of one request (pure but for `read`, which reads one tree's list). The same request gives
 /// the same answer, and the entry starts no work, so a request asked again starts nothing a second time.
 /// - a read that waits: `NoVerdict` (the queue asks again at its next step);
-/// - a list that cannot be read: `CouldNotRun` (never a pass, never a red; it waits for `queue.recheck`);
-/// - green names no tree: every statement is new, `Pass`;
+/// - a read that was refused, a list that does not read, and a candidate's tree with no list (the adapter's `list`
+///   did not run on it): `CouldNotRun` (never a pass, never a red; it waits for `queue.recheck`);
+/// - green names no tree, or green's tree has NO list (the repository adopts the check with this candidate): the
+///   candidate's list is the baseline, `Pass`, nothing held, and the log says "adopted here";
 /// - else `Pass`, with `person_sees` naming each weakening difference the Setting lists. A weakening is held for a
 ///   person, never a red.
+/// Every `Pass` answers the candidate's list in `outputs` under the same name, so that the queue keeps it for this
+/// tree: it is green's list when this tree is green.
 pub fn judge_request(request: &CheckRequest, person_sees: Vec<String>, read: impl Fn(Id, &str) -> ListRead) -> CheckAnswer {
     let name = if request.check.is_empty() { DEFAULT_LIST_OUTPUT } else { request.check.as_str() };
-    let answer = |outcome, log: String, person_sees| CheckAnswer {
+    let answer = |outcome, log: String, person_sees, outputs| CheckAnswer {
         tree: request.tree,
         inputs: request.inputs,
         outcome,
         machine: None,
         fence: Fence::default(),
         log: log.into_bytes(),
-        outputs: Vec::new(),
+        outputs,
         person_sees,
         accepts: 0,
         votes: 0,
     };
-    let read_or_end = |tree| match read(tree, name) {
-        ListRead::Read(list) => Ok(list),
-        ListRead::Waits(why) => Err(answer(CheckOutcome::NoVerdict, why, Vec::new())),
-        ListRead::Unreadable(why) => Err(answer(CheckOutcome::CouldNotRun, why, Vec::new())),
+    let ended = |outcome, why: String| answer(outcome, why, Vec::new(), Vec::new());
+    let candidate = match read(request.tree, name) {
+        ListRead::Read(list) => list,
+        ListRead::Absent => return ended(CheckOutcome::CouldNotRun, format!("the candidate's tree has no contract output named {name}: no list of its statements was made")),
+        ListRead::Waits(why) => return ended(CheckOutcome::NoVerdict, why),
+        ListRead::Unreadable(why) => return ended(CheckOutcome::CouldNotRun, why),
     };
-    let candidate = match read_or_end(request.tree) {
-        Ok(list) => list,
-        Err(ended) => return ended,
-    };
-    let green = match request.green.map(read_or_end) {
-        None => StatementList::default(),
-        Some(Ok(list)) => list,
-        Some(Err(ended)) => return ended,
+    let kept = vec![NamedOutput { name: name.to_owned(), status: 0, bytes: encode(&candidate) }];
+    let green = match request.green.map(|tree| read(tree, name)) {
+        None | Some(ListRead::Absent) => return answer(CheckOutcome::Pass, ADOPTED_HERE.to_owned(), Vec::new(), kept),
+        Some(ListRead::Read(list)) => list,
+        Some(ListRead::Waits(why)) => return ended(CheckOutcome::NoVerdict, why),
+        Some(ListRead::Unreadable(why)) => return ended(CheckOutcome::CouldNotRun, why),
     };
     let found = direction::differences(&green, &candidate);
     let held = direction::held_for_person(&found, &person_sees);
     let log = found.iter().map(|f| format!("{} {}: {:?}", f.file, f.symbol, f.difference)).collect::<Vec<_>>().join("\n");
-    answer(CheckOutcome::Pass, log, held)
+    answer(CheckOutcome::Pass, log, held, kept)
 }
 
 impl CompiledBody for VerificationBody {

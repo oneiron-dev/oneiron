@@ -79,6 +79,8 @@ fn mirror(d: &Difference) -> Difference {
         Difference::RungRaised { from, to } => Difference::RungLowered { from: to, to: from },
         Difference::BoundLowered => Difference::BoundRaised,
         Difference::BoundRaised => Difference::BoundLowered,
+        Difference::BoundRemoved => Difference::BoundStated,
+        Difference::BoundStated => Difference::BoundRemoved,
         Difference::SamplesLowered => Difference::SamplesRaised,
         Difference::SamplesRaised => Difference::SamplesLowered,
         Difference::AssumptionAdded(a) => Difference::AssumptionRemoved(a),
@@ -163,6 +165,8 @@ fn each_weakening_of_the_brief_is_held_and_each_strengthening_is_not() {
         (spec(Rung::Proof, None, None, &["kani::assume(x < 4)"], "p"), None),
         (spec(Rung::Specification, Some(16), None, &["kani::assume(x < 4)"], "p"), None),
         (spec(Rung::Specification, Some(8), None, &[], "p"), None),
+        // A bound that goes away is not "raised": the tool may then prove less, and it is held as lowered.
+        (spec(Rung::Specification, None, None, &["kani::assume(x < 4)"], "p"), Some(tokens::BOUND_LOWERED)),
     ];
     for (candidate, token) in cases {
         let got = held(&base, &candidate);
@@ -231,6 +235,25 @@ fn the_entry_holds_a_weakened_list_for_a_person_and_passes_an_added_statement() 
     assert_eq!((d.outcome, d.person_sees), (CheckOutcome::Pass, Vec::<String>::new()), "with no green every statement is new");
 }
 
+/// The first candidates after a repository adopts the check can pass: green's tree has no list, so the candidate's
+/// list is the baseline, nothing is held, the log says "adopted here", and the list is answered as the output the
+/// queue keeps for this tree (green's list of the next candidate). A candidate with no list is a run that could
+/// not run.
+#[test]
+fn a_first_list_is_the_baseline_and_nothing_is_held_against_an_absent_list() {
+    let list = StatementList { entries: vec![entry("a.rs", "law", Rung::Property)] };
+    let first = judge_request(&request(Some(id(9))), all(), |tree, _| if tree == id(9) { ListRead::Absent } else { ListRead::Read(list.clone()) });
+    assert_eq!((first.outcome, first.person_sees.clone()), (CheckOutcome::Pass, Vec::<String>::new()));
+    assert!(String::from_utf8_lossy(&first.log).starts_with("adopted here"), "{:?}", String::from_utf8_lossy(&first.log));
+    assert_eq!(first.outputs, vec![NamedOutput { name: "statements".into(), status: 0, bytes: encode(&list) }], "the baseline is kept under the steady name");
+    // The next candidate is judged against that kept list: a removed statement is held.
+    let kept = read_list(&first.outputs[0].bytes).expect("the kept output reads as a list");
+    let next = judge_request(&request(Some(id(9))), all(), |tree, _| ListRead::Read(if tree == id(9) { kept.clone() } else { StatementList::default() }));
+    assert_eq!((next.outcome, next.person_sees), (CheckOutcome::Pass, vec![tokens::STATEMENT_REMOVED.to_owned()]));
+    let none = judge_request(&request(Some(id(9))), all(), |_, _| ListRead::Absent);
+    assert_eq!((none.outcome, none.outputs.len()), (CheckOutcome::CouldNotRun, 0), "a candidate with no list could not run");
+}
+
 #[test]
 fn the_port_forms_encode_in_the_published_field_order() {
     // merge-queue's names, section 1: twelve request fields, ten answer fields, enums numbered from 0. The byte
@@ -290,14 +313,23 @@ fn a_proof_with_any_gap_is_no_holds_at_rung_four() {
     assert_eq!(verdict::judged(&clean).verdict, Verdict::Holds);
 }
 
+/// A failure is a failure: `violated` stands with a plain test, with a failing input named by its digest only, and
+/// with no input kept at all; nothing judges it down. The plain test owed is said apart from the verdict.
 #[test]
-fn a_violation_counts_only_with_its_plain_test() {
-    let r = row(Rung::Property, Verdict::Violated);
-    assert_eq!(verdict::judged(&r).verdict, Verdict::NoVerdict);
-    let mut with = r.clone();
+fn a_failure_is_a_failure_whether_or_not_its_input_was_kept() {
+    let none = row(Rung::Property, Verdict::Violated);
+    let mut digest_only = none.clone();
+    digest_only.counterexample = Some(Counterexample { input_digest: [2; 32], test_path: String::new() });
+    let mut with = none.clone();
     with.counterexample = Some(Counterexample { input_digest: [2; 32], test_path: "tests/kept/merge_1.rs".into() });
-    assert_eq!(verdict::judged(&with).verdict, Verdict::Violated);
-    assert_eq!(verdict::next(&with, true, true), Next::FixOrCorrect);
+    for (r, owed) in [(&none, true), (&digest_only, true), (&with, false)] {
+        let judged = verdict::judged(r);
+        assert_eq!(judged.verdict, Verdict::Violated, "{r:?}");
+        assert_eq!(verdict::next(&judged, true, true), Next::FixOrCorrect);
+        assert_eq!(verdict::plain_test_owed(&judged), owed);
+        assert!(sentence::sentence(&judged).contains("is violated"), "{}", sentence::sentence(&judged));
+        assert_eq!(sentence::sentence(&judged).contains("plain test is owed"), owed);
+    }
 }
 
 #[test]
@@ -308,6 +340,7 @@ fn next_follows_the_ladder() {
     assert_eq!(verdict::next(&row(Rung::Proof, Verdict::Holds), true, true), Next::RemoveAnAssumption);
     assert_eq!(verdict::next(&row(Rung::Proof, Verdict::NoVerdict), true, true), Next::StepDownTo(Rung::Specification));
     assert_eq!(verdict::next(&row(Rung::Proof, Verdict::Error), true, true), Next::MendTheChecker);
+    assert_eq!(verdict::next(&row(Rung::Test, Verdict::NoVerdict), true, true), Next::RunTheCheck, "no rung stands below a test");
     let mut toothless = row(Rung::Property, Verdict::Holds);
     toothless.bites = Some(Bites { caught: 0, tried: 9 });
     assert_eq!(verdict::next(&toothless, true, true), Next::SayMore);
@@ -366,7 +399,7 @@ const KANI: &str = "#[cfg(kani)]\nmod proofs {\n    #[kani::proof]\n    #[kani::
 #[test]
 fn the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_at_rungs_two_two_and_three() {
     let only = adapters::list(&[("src/frame.rs".into(), TESTS_ONLY.into())], &pins());
-    assert_eq!(only.entries.iter().map(|e| (e.statement.symbol.as_str(), e.rung)).collect::<Vec<_>>(), vec![("decodes_one_frame", Rung::Test)]);
+    assert_eq!(only.entries.iter().map(|e| (e.statement.symbol.as_str(), e.rung)).collect::<Vec<_>>(), vec![("tests::decodes_one_frame", Rung::Test)]);
     let tree = [
         ("src/frame.rs".to_owned(), TESTS_ONLY.to_owned()),
         ("tests/parser_props.rs".to_owned(), PROPTEST.to_owned()),
@@ -376,7 +409,7 @@ fn the_list_finds_tests_at_rung_one_then_a_property_a_fuzz_target_and_a_harness_
     ];
     let list = adapters::list(&tree, &pins());
     let got: Vec<_> = list.entries.iter().map(|e| (e.statement.symbol.as_str(), e.rung)).collect();
-    assert_eq!(got, vec![("decode", Rung::Property), ("tombstone_outlives_its_row", Rung::Specification), ("decodes_one_frame", Rung::Test), ("parse_never_panics", Rung::Property)]);
+    assert_eq!(got, vec![("decode", Rung::Property), ("proofs::tombstone_outlives_its_row", Rung::Specification), ("tests::decodes_one_frame", Rung::Test), ("parse_never_panics", Rung::Property)]);
     let kani = &list.entries[1];
     assert_eq!(kani.bound, Some(9));
     assert_eq!(kani.assumptions, vec!["kani::assume(n < 8)".to_owned(), "kani::stub clock::now -> fixed_now".to_owned()]);
@@ -409,21 +442,30 @@ fn a_statement_whose_text_changes_gets_another_digest() {
 
 // ---- the adapters' readers of a run's output (recorded shapes of each tool's own lines) ----
 
-const LIBTEST_RUN: &str = "running 3 tests\ntest tests::decodes_one_frame ... ok\ntest parse_never_panics ... FAILED\ntest slow_one ... ignored, takes minutes\n\nfailures:\n\n---- parse_never_panics stdout ----\nthread 'parse_never_panics' panicked at tests/parser_props.rs:9:5:\nTest failed: index out of bounds; minimal failing input: bytes = [255, 0]\n\tsuccesses: 41\n\nfailures:\n    parse_never_panics\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n";
+const LIBTEST_RUN: &str = "running 3 tests\ntest frame::tests::decodes_one_frame ... ok\ntest parse_never_panics ... FAILED\ntest slow_one ... ignored, takes minutes\ntest frame::tests::rejects_a_long_frame - should panic ... ok\n\nfailures:\n\n---- parse_never_panics stdout ----\nthread 'parse_never_panics' panicked at tests/parser_props.rs:9:5:\nTest failed: index out of bounds; minimal failing input: bytes = [255, 0]\n\tsuccesses: 41\n\nfailures:\n    parse_never_panics\n\ntest result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out\n";
 
 const LIBFUZZER_CRASH: &str = "INFO: Seed: 3141592\nINFO: Loaded 1 modules\n#2\tINITED cov: 12 ft: 12 corp: 1/1b\n==7== ERROR: libFuzzer: deadly signal\nartifact_prefix='artifacts/decode/'; Test unit written to artifacts/decode/crash-5f3c\n";
 
 const LIBFUZZER_DONE: &str = "INFO: Seed: 27\n#1000\tDONE   cov: 80 ft: 120 corp: 9/88b\nDone 1000 runs in 2 second(s)\n";
 
-const KANI_RUN: &str = "Checking harness proofs::decode_matches_the_wire_policy_up_to_26_bytes...\nSUMMARY:\n ** 0 of 12 failed\nVERIFICATION:- SUCCESSFUL\nChecking harness proofs::encode_then_decode_keeps_the_fields...\nCheck 3: encode.unwind.0\n\t - Status: FAILURE\n\t - Description: \"unwinding assertion loop 0\"\nunwinding assertion loop 0: FAILURE\nVERIFICATION:- FAILED\nChecking harness proofs::tombstone_outlives_its_row...\nVERIFICATION:- FAILED\n";
+// Kani's own form (its documentation's chapter on loops, unwinding and bounds; no Kani runs on the builders' machine,
+// so this is written from that form, not recorded here): a check's block states its status and its description on
+// two lines, and the summary repeats each failed check after `Failed Checks:`.
+const KANI_RUN: &str = "Checking harness wire::proofs::decode_matches_the_wire_policy_up_to_26_bytes...\nSUMMARY:\n ** 0 of 12 failed\n\nVERIFICATION:- SUCCESSFUL\nChecking harness wire::proofs::encode_then_decode_keeps_the_fields...\nRESULTS:\nCheck 1: encode.assertion.1\n\t - Status: UNDETERMINED\n\t - Description: \"assertion failed: back == fields\"\n\nCheck 3: encode.unwind.0\n\t - Status: FAILURE\n\t - Description: \"unwinding assertion loop 0\"\n\t - Location: src/wire.rs:40:5 in function encode\n\nSUMMARY:\n ** 1 of 12 failed (11 undetermined)\nFailed Checks: unwinding assertion loop 0\n File: \"src/wire.rs\", line 40, in encode\n\nVERIFICATION:- FAILED\n[Kani] info: Verification output shows one or more unwinding failures.\nChecking harness deletion::tombstone_kani::proofs::tombstone_outlives_its_row...\nRESULTS:\nCheck 2: check.assertion.1\n\t - Status: FAILURE\n\t - Description: \"assertion failed: check(n)\"\n\nVERIFICATION:- FAILED\nChecking harness wire::proofs::a_wrong_law_past_a_small_bound...\nCheck 1: law.assertion.1\n\t - Status: FAILURE\n\t - Description: \"assertion failed: law(x)\"\nCheck 2: law.unwind.0\n\t - Status: FAILURE\n\t - Description: \"unwinding assertion loop 0\"\nVERIFICATION:- FAILED\n";
 
 #[test]
 fn the_runners_output_gives_each_test_its_verdict_and_proptests_minimal_input() {
     let runs = adapters::libtest::read(LIBTEST_RUN);
-    let got: Vec<_> = runs.iter().map(|r| (r.name.as_str(), r.verdict, r.failing_input.as_deref())).collect();
+    let got: Vec<_> = runs.iter().map(|r| (r.path.as_str(), r.verdict, r.failing_input.as_deref())).collect();
     assert_eq!(
         got,
-        vec![("decodes_one_frame", Verdict::Holds, None), ("parse_never_panics", Verdict::Violated, Some("bytes = [255, 0]")), ("slow_one", Verdict::NoVerdict, None)]
+        vec![
+            ("frame::tests::decodes_one_frame", Verdict::Holds, None),
+            ("parse_never_panics", Verdict::Violated, Some("bytes = [255, 0]")),
+            ("slow_one", Verdict::NoVerdict, None),
+            ("frame::tests::rejects_a_long_frame", Verdict::Holds, None),
+        ],
+        "the whole printed path, with the runner's ` - should panic` cut"
     );
 }
 
@@ -439,19 +481,21 @@ fn libfuzzers_output_gives_a_crash_as_violated_and_a_finished_run_as_its_sample(
 #[test]
 fn kanis_output_gives_a_bound_too_small_as_no_verdict_never_a_counterexample() {
     let runs = adapters::kani::read(KANI_RUN);
-    let got: Vec<_> = runs.iter().map(|r| (r.name.as_str(), r.verdict)).collect();
+    let got: Vec<_> = runs.iter().map(|r| (r.path.as_str(), r.verdict)).collect();
     assert_eq!(
         got,
         vec![
-            ("decode_matches_the_wire_policy_up_to_26_bytes", Verdict::Holds),
-            ("encode_then_decode_keeps_the_fields", Verdict::NoVerdict),
-            ("tombstone_outlives_its_row", Verdict::Violated),
-        ]
+            ("wire::proofs::decode_matches_the_wire_policy_up_to_26_bytes", Verdict::Holds),
+            ("wire::proofs::encode_then_decode_keeps_the_fields", Verdict::NoVerdict),
+            ("deletion::tombstone_kani::proofs::tombstone_outlives_its_row", Verdict::Violated),
+            ("wire::proofs::a_wrong_law_past_a_small_bound", Verdict::Violated),
+        ],
+        "status and description on two lines; a real failed check beside a failed unwinding assertion is a counterexample"
     );
 }
 
 #[test]
-fn a_runs_readings_and_the_list_make_the_verdict_file_with_every_field() {
+fn a_runs_readings_and_the_list_make_the_rows_of_the_verdict_file() {
     use adapters::rows::{Pins, RunReadings, verdict_file};
     let tree = [
         ("src/frame.rs".to_owned(), TESTS_ONLY.to_owned()),
@@ -471,7 +515,7 @@ fn a_runs_readings_and_the_list_make_the_verdict_file_with_every_field() {
     let run = RunReadings {
         tests: adapters::libtest::read(LIBTEST_RUN),
         fuzz: vec![("decode".into(), adapters::cargo_fuzz::read(LIBFUZZER_DONE))],
-        kani: adapters::kani::read("Checking harness proofs::tombstone_outlives_its_row...\nVERIFICATION:- SUCCESSFUL\n"),
+        kani: adapters::kani::read("Checking harness deletion::tombstone_kani::proofs::tombstone_outlives_its_row...\nVERIFICATION:- SUCCESSFUL\n"),
     };
     let file = verdict_file(&list, &run, &pins);
     let got: Vec<_> = file.rows.iter().map(|r| (r.statement.symbol.as_str(), r.verdict, r.strength.clone())).collect();
@@ -479,15 +523,202 @@ fn a_runs_readings_and_the_list_make_the_verdict_file_with_every_field() {
         got,
         vec![
             ("decode", Verdict::Holds, Strength::Sample { inputs: 1000, seed: 27 }),
-            ("tombstone_outlives_its_row", Verdict::Holds, Strength::UpToBound { bound: 9 }),
-            ("decodes_one_frame", Verdict::Holds, Strength::OneInput),
-            ("parse_never_panics", Verdict::NoVerdict, Strength::Sample { inputs: 1000, seed: 7 }),
+            ("proofs::tombstone_outlives_its_row", Verdict::Holds, Strength::UpToBound { bound: 9 }),
+            ("tests::decodes_one_frame", Verdict::Holds, Strength::OneInput),
+            ("parse_never_panics", Verdict::Violated, Strength::Sample { inputs: 1000, seed: 7 }),
         ],
-        "the property that failed has no plain test yet: no verdict until replay writes one"
+        "the property that failed is violated, with no plain test yet"
     );
+    let failed = &file.rows[3];
+    assert!(failed.counterexample.as_ref().is_some_and(|c| c.test_path.is_empty() && c.input_digest != [0; 32]), "the printed input's digest is carried: {failed:?}");
+    assert!(verdict::plain_test_owed(failed) && failed.next == Next::FixOrCorrect);
+    // A fuzz target that crashed is violated too, and names the written test unit by its digest.
+    let crashed = RunReadings { fuzz: vec![("decode".into(), adapters::cargo_fuzz::read(LIBFUZZER_CRASH))], ..RunReadings::default() };
+    let crash = &verdict_file(&list, &crashed, &pins).rows[0];
+    assert_eq!((crash.verdict, crash.counterexample.is_some()), (Verdict::Violated, true));
     let kani = &file.rows[1];
     assert_eq!((kani.referee.class, kani.subject, kani.assumptions.len()), (RefereeClass::BoundedSearch, Subject::Source, 2));
     assert_eq!(verdict::read_file(&encode(&file)), Ok(file.clone()), "the file reads back");
     let listed = listing(&list, &file, true);
     assert!(listed.iter().filter(|s| s.verdict == Some(Verdict::Holds)).all(|s| s.not_said.len() == 6));
+}
+
+// ---- a statement's identity: its whole path, never the bare name ----
+
+fn one_test(module: &str, name: &str) -> String {
+    format!("#[cfg(test)]\nmod {module} {{\n    #[test]\n    fn {name}() {{\n        assert_eq!(1, 1);\n    }}\n}}\n")
+}
+
+fn run_pins() -> adapters::rows::Pins {
+    let referee = |tool: &str, class| Referee { tool: tool.into(), version: "1.0".into(), class };
+    adapters::rows::Pins {
+        runner: referee("cargo test", RefereeClass::Runner),
+        proptest: referee("proptest", RefereeClass::Sampler),
+        fuzzer: referee("cargo-fuzz", RefereeClass::Sampler),
+        kani: referee("kani", RefereeClass::BoundedSearch),
+        seed: 7,
+    }
+}
+
+fn verdicts(tree: &[(String, String)], tests: &str, kani: &str) -> Vec<(String, String, Verdict)> {
+    let list = adapters::list(tree, &pins());
+    assert_eq!(read_list(&encode(&list)).as_ref(), Ok(&list), "the adapter's own list reads");
+    let run = adapters::rows::RunReadings { tests: adapters::libtest::read(tests), kani: adapters::kani::read(kani), ..Default::default() };
+    adapters::rows::verdict_file(&list, &run, &run_pins()).rows.into_iter().map(|r| (r.statement.file, r.statement.symbol, r.verdict)).collect()
+}
+
+/// Two tests of one name are two statements, and a run's reading goes to the statement whose path it prints: the
+/// failing one is never written `holds` because a passing one of the same name was printed first.
+#[test]
+fn a_reading_is_joined_to_its_statement_by_the_whole_printed_path() {
+    let tree = [("src/a.rs".to_owned(), one_test("tests", "roundtrip")), ("src/b.rs".to_owned(), one_test("tests", "roundtrip"))];
+    for output in ["test a::tests::roundtrip ... ok\ntest b::tests::roundtrip ... FAILED\n", "test b::tests::roundtrip ... FAILED\ntest a::tests::roundtrip ... ok\n"] {
+        let got = verdicts(&tree, output, "");
+        assert_eq!(got, vec![("src/a.rs".into(), "tests::roundtrip".into(), Verdict::Holds), ("src/b.rs".into(), "tests::roundtrip".into(), Verdict::Violated)]);
+    }
+    // Two modules of one file: two statements of one list, each with its own reading.
+    let two = [("src/a.rs".to_owned(), one_test("first", "roundtrip") + &one_test("second", "roundtrip"))];
+    let got = verdicts(&two, "test a::first::roundtrip ... ok\ntest a::second::roundtrip ... FAILED\n", "");
+    assert_eq!(got.iter().map(|g| (g.1.as_str(), g.2)).collect::<Vec<_>>(), vec![("first::roundtrip", Verdict::Holds), ("second::roundtrip", Verdict::Violated)]);
+    // Two harnesses of one name in two files, the same.
+    let harness = |m: &str| format!("#[cfg(kani)]\nmod {m} {{\n    #[kani::proof]\n    fn law() {{\n        assert!(true);\n    }}\n}}\n");
+    let kani_tree = [("src/a.rs".to_owned(), harness("proofs")), ("src/b.rs".to_owned(), harness("proofs"))];
+    let got = verdicts(&kani_tree, "", "Checking harness a::proofs::law...\nVERIFICATION:- SUCCESSFUL\nChecking harness b::proofs::law...\nCheck 1: law.assertion.1\n\t - Status: FAILURE\n\t - Description: \"assertion failed\"\nVERIFICATION:- FAILED\n");
+    assert_eq!(got.iter().map(|g| (g.0.as_str(), g.2)).collect::<Vec<_>>(), vec![("src/a.rs", Verdict::Holds), ("src/b.rs", Verdict::Violated)]);
+}
+
+/// A printed path that two statements share (two packages of one workspace), or that the run printed twice, tells
+/// no statement apart: every statement of that path is no verdict. A reading no statement is printed under gives
+/// no row; a statement no reading names gives none either.
+#[test]
+fn a_reading_that_matches_no_statement_or_two_is_no_verdict_never_a_pass() {
+    let tree = [("one/src/lib.rs".to_owned(), one_test("tests", "roundtrip")), ("two/src/lib.rs".to_owned(), one_test("tests", "roundtrip"))];
+    let got = verdicts(&tree, "test tests::roundtrip ... ok\ntest tests::roundtrip ... FAILED\n", "");
+    assert_eq!(got.iter().map(|g| g.2).collect::<Vec<_>>(), vec![Verdict::NoVerdict, Verdict::NoVerdict]);
+    let got = verdicts(&tree, "test tests::roundtrip ... ok\n", "");
+    assert_eq!(got.iter().map(|g| g.2).collect::<Vec<_>>(), vec![Verdict::NoVerdict, Verdict::NoVerdict], "one reading, two statements it could be");
+    let single = [("src/a.rs".to_owned(), one_test("tests", "roundtrip"))];
+    assert_eq!(verdicts(&single, "test a::tests::roundtrip ... ok\ntest a::tests::roundtrip ... FAILED\n", "").iter().map(|g| g.2).collect::<Vec<_>>(), vec![Verdict::NoVerdict], "printed twice");
+    assert!(verdicts(&single, "test b::tests::roundtrip ... ok\ntest roundtrip ... ok\ntest tests::roundtrip ... ok\n", "").is_empty(), "the bare name and another module's path name no statement here");
+}
+
+#[test]
+fn a_file_prints_its_items_under_its_modules() {
+    use adapters::rows::file_modules;
+    for (file, modules) in [
+        ("src/lib.rs", vec![]),
+        ("src/main.rs", vec![]),
+        ("src/deletion/tombstone_kani.rs", vec!["deletion", "tombstone_kani"]),
+        ("src/deletion/mod.rs", vec!["deletion"]),
+        ("crates/wire/src/frame.rs", vec!["frame"]),
+        ("src/bin/tool.rs", vec![]),
+        ("tests/parser_props.rs", vec![]),
+        ("tests/gate/main.rs", vec![]),
+        ("tests/gate/owed.rs", vec!["owed"]),
+    ] {
+        assert_eq!(file_modules(file), modules, "{file}");
+    }
+}
+
+/// Two `cfg` arms of one test are one statement: the list never holds an identity twice, and a change of either
+/// arm changes its text.
+#[test]
+fn two_functions_of_one_path_in_one_file_are_one_statement() {
+    let arms = |second: &str| format!("#[cfg(unix)]\n#[test]\nfn opens() {{\n    assert!(true);\n}}\n#[cfg(windows)]\n#[test]\nfn opens() {{\n    assert!({second});\n}}\n");
+    let a = adapters::list(&[("tests/open.rs".into(), arms("true"))], &pins());
+    assert_eq!(a.entries.len(), 1);
+    assert_eq!(read_list(&encode(&a)).as_ref(), Ok(&a));
+    let b = adapters::list(&[("tests/open.rs".into(), arms("false"))], &pins());
+    assert_eq!(held(&a, &b), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()]);
+}
+
+// ---- a statement's text: everything that changes what it proves is inside the digest ----
+
+const ATTRIBUTES: [&str; 5] = ["#[ignore]", "#[should_panic]", "#[cfg(any())]", "#[cfg_attr(miri, ignore)]", "#[ignore = \"takes minutes\"]"];
+
+fn test_under(attributes: &[&str]) -> StatementList {
+    let above: String = attributes.iter().map(|a| format!("    {a}\n")).collect();
+    let text = format!("mod tests {{\n    #[test]\n{above}    fn decodes_one_frame() {{\n        assert_eq!(1, 1);\n    }}\n}}\n");
+    adapters::list(&[("src/frame.rs".into(), text)], &pins())
+}
+
+fn harness_with(unwind: Option<u64>, extra: &str) -> StatementList {
+    let bound = unwind.map(|n| format!("    #[kani::unwind({n})]\n")).unwrap_or_default();
+    let text = format!("#[cfg(kani)]\nmod proofs {{\n    #[kani::proof]\n{bound}{extra}    fn law() {{\n        assert!(check(kani::any()));\n    }}\n}}\n");
+    adapters::list(&[("src/law.rs".into(), text)], &pins())
+}
+
+/// The reading's case: a candidate that adds `#[ignore]` (or any attribute that changes what the test proves) has a
+/// list that differs from green's, and is held for a person.
+#[test]
+fn an_attribute_added_above_a_statement_changes_its_text_and_is_held() {
+    let green = test_under(&[]);
+    for attribute in ATTRIBUTES {
+        let candidate = test_under(&[attribute]);
+        assert_eq!(candidate.entries.len(), 1, "{attribute}: still one statement");
+        assert_eq!(held(&green, &candidate), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()], "{attribute}");
+        let request = request(Some(id(9)));
+        let answer = judge_request(&request, all(), |tree, _| ListRead::Read(if tree == id(9) { green.clone() } else { candidate.clone() }));
+        assert_eq!(answer.person_sees, vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()], "{attribute}: held by the entry");
+    }
+    // The prover's own attributes, a multi-line attribute, the `cfg` of the module and of the file, and the
+    // configuration of a `proptest!` block.
+    let law = harness_with(Some(9), "");
+    for extra in ["    #[kani::should_panic]\n", "    #[kani::solver(minisat)]\n", "    #[cfg_attr(\n        feature = \"slow\",\n        ignore\n    )]\n"] {
+        assert!(held(&law, &harness_with(Some(9), extra)).contains(&tokens::STATEMENT_TEXT_CHANGED.to_owned()), "{extra}");
+    }
+    let listed = |text: String| adapters::list(&[("src/frame.rs".into(), text)], &pins());
+    let module = listed(TESTS_ONLY.into());
+    assert_eq!(held(&module, &listed(TESTS_ONLY.replace("#[cfg(test)]", "#[cfg(any())]"))), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()], "the module's cfg");
+    assert_eq!(held(&module, &listed(format!("#![cfg(feature = \"never\")]\n{TESTS_ONLY}"))), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()], "the file's cfg");
+    assert!(held(&module, &listed(format!("#![allow(dead_code)]\n{TESTS_ONLY}"))).is_empty(), "an attribute of the file that changes no proof");
+    let block = listed(PROPTEST.into());
+    let slower = listed(PROPTEST.replace("with_cases(1_000)", "with_cases(1_000).max_shrink_iters(0)"));
+    assert_eq!(held(&block, &slower), vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()], "the block's configuration");
+    // Other attributed tests are read as tests, so removing one is a statement removed.
+    let tokio = listed("#[tokio::test(flavor = \"multi_thread\")]\nasync fn serves() {\n}\n#[rstest]\nfn cases() {\n}\n".into());
+    assert_eq!(tokio.entries.iter().map(|e| e.statement.symbol.as_str()).collect::<Vec<_>>(), vec!["serves", "cases"]);
+}
+
+proptest! {
+    /// Both orders of two lists: the attributes above a test are the same on both sides, or the change is held in
+    /// both orders (a changed text is no longer the statement that was judged).
+    #[test]
+    fn any_change_of_the_attributes_above_a_test_is_held_in_both_orders(a in prop::collection::btree_set(0usize..5, 0..4), b in prop::collection::btree_set(0usize..5, 0..4)) {
+        let of = |set: &std::collections::BTreeSet<usize>| test_under(&set.iter().map(|i| ATTRIBUTES[*i]).collect::<Vec<_>>());
+        let (la, lb) = (of(&a), of(&b));
+        let changed = vec![tokens::STATEMENT_TEXT_CHANGED.to_owned()];
+        prop_assert_eq!(held(&la, &lb), if a == b { Vec::new() } else { changed.clone() });
+        prop_assert_eq!(held(&lb, &la), if a == b { Vec::new() } else { changed });
+    }
+
+    /// Both orders of two lists: a harness's bound. Under a Setting that lists `bound_lowered` alone, only a bound
+    /// raised from one stated number to a larger one passes with no person; a bound lowered, a bound removed and a
+    /// bound stated where none stood are held. With the default Setting every change of the bound is held as a
+    /// changed text as well.
+    #[test]
+    fn a_bound_that_goes_away_or_appears_is_held_in_both_orders(a in prop::option::of(1u64..6), b in prop::option::of(1u64..6)) {
+        let (la, lb) = (harness_with(a, ""), harness_with(b, ""));
+        let only_bound = vec![tokens::BOUND_LOWERED.to_owned()];
+        let lowered = |from: Option<u64>, to: Option<u64>| match (from, to) {
+            (Some(f), Some(t)) => t < f,
+            (None, None) => false,
+            _ => true,
+        };
+        for (from, to, lf, lt) in [(a, b, &la, &lb), (b, a, &lb, &la)] {
+            let got = held_for_person(&differences(lf, lt), &only_bound);
+            prop_assert_eq!(got, if lowered(from, to) { only_bound.clone() } else { Vec::new() });
+            prop_assert_eq!(held(lf, lt).contains(&tokens::STATEMENT_TEXT_CHANGED.to_owned()), from != to);
+        }
+    }
+}
+
+#[test]
+fn a_harness_that_states_no_bound_is_never_printed_as_every_input() {
+    let list = harness_with(None, "");
+    let run = adapters::rows::RunReadings { kani: adapters::kani::read("Checking harness law::proofs::law...\nVERIFICATION:- SUCCESSFUL\n"), ..Default::default() };
+    let file = adapters::rows::verdict_file(&list, &run, &run_pins());
+    assert_eq!((file.rows[0].verdict, file.rows[0].strength.clone()), (Verdict::Holds, Strength::UpToTheCommandsBound));
+    let s = sentence::sentence(&file.rows[0]);
+    assert!(s.contains("up to the bound the command gave") && !s.contains("holds for every input (") , "{s}");
 }

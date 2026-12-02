@@ -13,6 +13,7 @@ fn strength(s: &Strength) -> String {
         Strength::Sample { inputs, seed } => format!("a sample of {inputs} inputs (seed {seed})"),
         Strength::UpToBound { bound } => format!("every input up to the bound {bound}"),
         Strength::EveryInput => "every input".to_owned(),
+        Strength::UpToTheCommandsBound => "every input up to the bound the command gave (the harness states none)".to_owned(),
     }
 }
 
@@ -49,7 +50,11 @@ pub fn sentence(row: &VerdictRow) -> String {
             format!("{who} holds for {} ({by}), on {}, at this tree, assuming: {assumed}.{bites}", strength(&row.strength), subject(row.subject))
         }
         Verdict::Violated => {
-            let replay = row.counterexample.as_ref().map(|c| format!(": the plain test {} replays the input", c.test_path)).unwrap_or_default();
+            let replay = match row.counterexample.as_ref() {
+                Some(c) if !c.test_path.is_empty() => format!(": the plain test {} replays the input", c.test_path),
+                Some(_) => ": the failing input is named by its digest; its plain test is owed".to_owned(),
+                None => ": the tool kept no failing input; its plain test is owed".to_owned(),
+            };
             format!("{who} is violated ({by}){replay}.")
         }
         Verdict::NoVerdict => format!("{who}: no verdict ({by}); neither passed nor failed."),

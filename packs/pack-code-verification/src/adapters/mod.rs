@@ -76,5 +76,31 @@ pub fn list(files: &[(String, String)], pins: &ToolPins) -> StatementList {
         e.checker_pin.clone_from(pin);
     }
     entries.sort_by(|a, b| (&a.statement.file, a.statement.line).cmp(&(&b.statement.file, b.statement.line)));
-    StatementList { entries }
+    StatementList { entries: fold_twins(entries) }
+}
+
+/// Two functions of one path in one file (two `cfg` arms of one test) are ONE statement: the list never holds an
+/// identity twice. Its text is both texts in the file's order, and it stands at the weaker of each measure.
+fn fold_twins(entries: Vec<ListedEntry>) -> Vec<ListedEntry> {
+    let mut folded: Vec<ListedEntry> = Vec::new();
+    let mut at: std::collections::BTreeMap<(String, String), usize> = std::collections::BTreeMap::new();
+    for e in entries {
+        match at.get(&(e.statement.file.clone(), e.statement.symbol.clone())) {
+            None => {
+                at.insert((e.statement.file.clone(), e.statement.symbol.clone()), folded.len());
+                folded.push(e);
+            }
+            Some(&i) => {
+                let first = &mut folded[i];
+                first.statement.text_digest = *Id::of(PURPOSE_STATEMENT_TEXT, &[&first.statement.text_digest, &e.statement.text_digest]).as_bytes();
+                first.rung = first.rung.min(e.rung);
+                first.bound = first.bound.zip(e.bound).map(|(a, b)| a.min(b));
+                first.samples = first.samples.zip(e.samples).map(|(a, b)| a.min(b));
+                first.assumptions.extend(e.assumptions);
+                first.assumptions.sort();
+                first.assumptions.dedup();
+            }
+        }
+    }
+    folded
 }

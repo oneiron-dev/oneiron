@@ -3,7 +3,8 @@
 //! direction. Weakening (held for a person when `verification.person_sees` lists it): a statement removed, its text
 //! changed, a rung lowered, a bound lowered, a sample count lowered, an assumption added, a checker's pin moved.
 //! Strengthening (never held): a statement added, a rung raised, a bound or a sample count raised, an assumption
-//! removed. A text change and a moved pin weaken both ways: the statement is no longer the one that was judged.
+//! removed. A text change, a moved pin and a bound that appears or goes away weaken both ways: the statement is no
+//! longer the one that was judged. A statement's identity is its file and its whole path inside the file.
 //! `// CHOICE[FV-direction]`: this pack judges the statement list (the brief's section 8).
 
 use crate::forms::{ListedEntry, Rung, StatementList};
@@ -25,6 +26,10 @@ pub enum Difference {
     RungRaised { from: Rung, to: Rung },
     BoundLowered,
     BoundRaised,
+    /// The statement stated a bound and states none now: held as a bound lowered.
+    BoundRemoved,
+    /// The statement states a bound where it stated none: held as a bound lowered.
+    BoundStated,
     SamplesLowered,
     SamplesRaised,
     AssumptionAdded(String),
@@ -43,7 +48,7 @@ impl Difference {
             Difference::Removed => Some(tokens::STATEMENT_REMOVED),
             Difference::TextChanged => Some(tokens::STATEMENT_TEXT_CHANGED),
             Difference::RungLowered { .. } => Some(tokens::RUNG_LOWERED),
-            Difference::BoundLowered => Some(tokens::BOUND_LOWERED),
+            Difference::BoundLowered | Difference::BoundRemoved | Difference::BoundStated => Some(tokens::BOUND_LOWERED),
             Difference::SamplesLowered => Some(tokens::SAMPLE_COUNT_LOWERED),
             Difference::AssumptionAdded(_) => Some(tokens::ASSUMPTION_ADDED),
             Difference::PinMoved => Some(tokens::CHECKER_PIN_MOVED),
@@ -68,7 +73,8 @@ pub enum ListUnreadable {
     TooManyStatements,
     TooManyAssumptions,
     TextTooLong,
-    /// Two entries with one identity: the adapter never writes one, and a judge must not pick between them.
+    /// Two entries with one identity (one file, one path inside it): a judge must not pick between them. The
+    /// adapter folds two functions of one path in one file (two `cfg` arms) into one statement before it writes.
     StatementTwice { file: String, symbol: String },
 }
 
@@ -105,13 +111,15 @@ fn by_identity(list: &StatementList) -> BTreeMap<(&str, &str), &ListedEntry> {
     map
 }
 
-/// `None` is no bound: every input (the strongest).
+/// `None` is a bound the statement does not state: the tool then takes the command's or the package's own, which
+/// the list cannot see. So a bound that goes away is never "raised": the tool may prove less, and it is held as
+/// lowered; a bound stated where none stood is held the same way (the command's may have been larger).
 fn bound_moved(green: Option<u64>, candidate: Option<u64>) -> Option<Difference> {
     match (green, candidate) {
         (Some(g), Some(c)) if c < g => Some(Difference::BoundLowered),
         (Some(g), Some(c)) if c > g => Some(Difference::BoundRaised),
-        (None, Some(_)) => Some(Difference::BoundLowered),
-        (Some(_), None) => Some(Difference::BoundRaised),
+        (Some(_), None) => Some(Difference::BoundRemoved),
+        (None, Some(_)) => Some(Difference::BoundStated),
         _ => None,
     }
 }

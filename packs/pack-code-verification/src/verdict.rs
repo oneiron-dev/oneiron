@@ -32,19 +32,23 @@ pub fn read_file(bytes: &[u8]) -> Result<VerdictFile, FileUnreadable> {
 }
 
 /// The row as it stands after the rules no adapter can talk past:
-/// - a proof (rung 4) with any gap (`sorry`, `admit`, `Admitted`) is no `holds`: it is no verdict;
-/// - a `violated` with no counterexample is no red: a failure counts only when it comes back as a plain test, so it
-///   is no verdict until one does.
+/// - a proof (rung 4) with any gap (`sorry`, `admit`, `Admitted`) is no `holds`: it is no verdict.
+///
+/// A FAILURE IS A FAILURE: nothing here judges a `violated` down. A failed property, a fuzz crash and a prover's
+/// counterexample are `violated` whether or not the failing input's bytes were kept; the plain test that replays it
+/// is owed apart from the verdict ([`plain_test_owed`]).
 pub fn judged(row: &VerdictRow) -> VerdictRow {
     let mut row = row.clone();
     let gap = row.rung == Rung::Proof && row.assumptions.iter().any(|a| audit::is_proof_gap(a));
     if row.verdict == Verdict::Holds && gap {
         row.verdict = Verdict::NoVerdict;
     }
-    if row.verdict == Verdict::Violated && row.counterexample.is_none() {
-        row.verdict = Verdict::NoVerdict;
-    }
     row
+}
+
+/// True for a failure whose plain test `replay` has not written yet (no counterexample, or one with no test path).
+pub fn plain_test_owed(row: &VerdictRow) -> bool {
+    row.verdict == Verdict::Violated && row.counterexample.as_ref().is_none_or(|c| c.test_path.is_empty())
 }
 
 /// The one step open from where the row stands (the design, part 3.3). `rust` and `autoharness`: Kani's
@@ -52,7 +56,8 @@ pub fn judged(row: &VerdictRow) -> VerdictRow {
 pub fn next(row: &VerdictRow, rust: bool, autoharness: bool) -> Next {
     match row.verdict {
         Verdict::Violated => Next::FixOrCorrect,
-        Verdict::NoVerdict => Next::StepDownTo(row.rung.down().unwrap_or(row.rung)),
+        // No verdict at rung 1 has no rung below it: the check is run again.
+        Verdict::NoVerdict => row.rung.down().map_or(Next::RunTheCheck, Next::StepDownTo),
         Verdict::Error => Next::MendTheChecker,
         Verdict::Holds => {
             if row.bites.is_some_and(|b| b.tried > 0 && b.caught == 0) {
