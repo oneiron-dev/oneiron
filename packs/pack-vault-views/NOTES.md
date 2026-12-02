@@ -1,14 +1,14 @@
-# pack-vault-views (declared name `views`): first build, then two mend runs, each after a second reading
+# pack-vault-views (declared name `views`): first build, then three mend runs, each after a second reading
 
-- Lines of Rust, tests apart: 1,054 (`tools/check_budget.py`: 1,973 lines, 919 of them tests: `src/tests.rs` and
-  `tests/vault_views/`). The first mend run added 113 lines of code and 260 of tests; the second 42 of code (81
-  added, 39 removed) and 174 of tests.
-- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (26 tests):
-  0.22 s and 3.84 s (`tools/crate_seconds.sh`, on the builders' machine under load, load average about 16); the
-  tests' binary itself runs 1.3 s.
+- Lines of Rust, tests apart: 1,092 (`tools/check_budget.py`: 2,192 lines, 1,100 of them tests: `src/tests.rs` and
+  `tests/vault_views/`). The first mend run added 113 lines of code and 260 of tests; the second 42 of code and 174
+  of tests; the third 39 of code (88 added, 49 removed) and 180 of tests (251 added, 71 removed).
+- `cargo check -p pack-vault-views` after a one-line edit and `cargo test -p pack-vault-views` (31 tests):
+  0.33 s and 10.21 s (`tools/crate_seconds.sh`, on the builders' machine; the test figure holds the build of the
+  test binary with the board and lens packs as dev-dependencies; its run is about 3 to 8 s under load).
 - Old lines the built pieces stand for: 4,327 (table below; 783 more dropped). The gate passes 3 sentences whole
-  (4, 5, 6) and proves the half the core allows of 2 more (2, 3); 3 wait for the core or for the pack lens. The
-  table says for each sentence exactly what the tests prove.
+  (4, 5, 6) and proves the half the core allows of 3 more (2, 3, 7); 1 and 8 wait for G15. The table says for each
+  sentence exactly what the tests prove.
 
 ## The gate (the brief's section 6)
 
@@ -18,9 +18,9 @@
 | 2 | A read writes no row; "done" hides an item; a newer event on it shows it again; the ask is still open in Check-in | NOT PASSED: G15 (the ask). PROVED of the item half: the read is compared by the keys and bytes of every stored row of the pack's two tables; ONE item is marked done, hidden, shown again by a newer event on its thread, set done again (a write), hidden again, also after a close and a reopen; an item with no newer event stays hidden; an event addressed to another person lifts nothing | `gate::a_read_writes_no_row_done_hides_an_item_and_a_newer_event_on_it_shows_it_again`, `gate::a_done_that_gave_way_to_a_newer_event_is_set_again_and_hides_the_item_again_after_a_close_and_a_reopen_too`, `gate::a_newer_event_addressed_to_another_person_lifts_no_done_of_this_reader` |
 | 3 | One call of `views.activity.add` and the end of one run each give one item; the same end heard twice gives one; a reader outside the place does not get it | NOT PASSED: the end of a run waits for the core (G2, in its narrow form VIEWS-N4); the add half passes | `gate::one_call_gives_one_item_the_same_event_twice_gives_one_and_a_reader_outside_its_place_does_not_get_it` |
 | 4 | After a close, a reopen and a tick the marks stand; a "later" that passed shows again with no job; no item twice | PASSED | `gate::after_a_close_a_reopen_and_a_tick_the_marks_stand_a_later_that_passed_shows_again_and_no_item_exists_twice` |
-| 5 | `views.agent_inbox` gives the owner's rows cut to the agent, in the same order | PASSED for activity items: the Owner's rows cut to the agent in the same order, the read state the agent's marks (two marks an agent set, none of the Owner's). PROVED beside it: a member holds no power of it and is refused whoever he names; an agent that holds the power reads its own inbox and an empty page for the Owner's id, a member's and another agent's. NOT proved: a human who holds the power by the Owner's Grant and names a HUMAN's id is still answered (VIEWS-N6). The events of an agent's identity from `channels` are not read | `gate::the_rows_agent_inbox_answers_for_an_agent_are_the_owners_rows_cut_to_that_agent_in_the_same_order`, `gate::a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_state_of_them` |
+| 5 | `views.agent_inbox` gives the owner's rows cut to the agent, in the same order | PASSED for activity items: the Owner's rows cut to the agent in the same order, the read state the agent's marks, held against the events delivered to the AGENT in the agent's read and in the Owner's (third mend run). PROVED beside it: a reader reads their own inbox (the power is in the member and guest presets); another reader's is read by the Owner alone (landing 31's Owner check); a member and an agent who name another id are refused `views.not_your_mark`. NOT proved: the read state for a vault with TWO agents (an agent's held mark reaches the Owner's asks a day late: VIEWS-N7); the class of a named id (VIEWS-N6, first half). The events of an agent's identity from `channels` are not read | `gate::the_rows_agent_inbox_answers_for_an_agent_are_the_owners_rows_cut_to_that_agent_in_the_same_order`, `gate::a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_state_of_them`, `gate::after_an_agents_done_an_event_that_concerns_the_agent_alone_shows_the_item_again_to_the_agent_and_in_the_owners_read_of_its_slice` |
 | 6 | Erasing the row an item is about removes it; erasing a reader removes their marks; a second reader gets `views.not_your_mark` | PASSED: the marks are counted by their KEYS before and after the reader's erase (no filter on the body), every stored row is scanned for the erased reader's id (no row of the pack's holds it), another reader's mark stands; after the erase of the row no key of the pack's two tables stands and no stored row holds the line | `gate::erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_that_readers_marks_and_a_second_reader_gets_not_your_mark` |
-| 7 | Every button of a "needs you" card resolves to a verb, called as the clicker; the pack writes no row but a mark | NOT PASSED: waits for the pack lens (`lens.action.resolve`), and G15 | none |
+| 7 | Every button of a "needs you" card resolves to a verb, called as the clicker; the pack writes no row but a mark | NOT PASSED: G15 (the asks on the card). PROVED of the item half against the pack `lens` itself: a card's button bound to `views.mark` resolves through `lens.action.resolve` to one call with the card's input and writes no row; called as the clicker it writes her mark and no other row; another person's same call is refused `views.not_your_mark` | `lens::a_button_of_a_needs_you_card_resolves_through_the_lens_to_views_mark_called_as_the_clicker_and_the_pack_writes_no_row_but_her_mark` |
 | 8 | Letting one ask of a group go leaves the others open and the group shown | NOT PASSED: G15 | none |
 
 The four every pack owes: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`;
@@ -90,13 +90,23 @@ The section's bounds: `section::a_row_of_the_section_quotes_a_bounded_line_a_cou
   two agents in the vault an agent's held mark opens its ask to the Owner only at rung 1, about a day later: the
   core's Check-in, filed as VIEWS-N7. So "the read state is the agent's marks" is proved for a vault with ONE agent.
 - The board pack is a dev-dependency: the port's forms are compared with its crate's own types; the test against
-  the published bytes went. NOT DONE: the call through the board's own `board.frame.build` with this pack named as
-  the filler (a first try answered the Owner `none: true` with an item that names him; not found in the run's time).
-  The stand-in of the board's call stays for the section's other tests.
-- NOT DONE in this run: the pack `lens` (on `rebuild`: sentences 1, 7, 8 still say "waits for the pack lens"); the
-  Owner check of landing 31 (`core.owners()`, `cx.actor_is_owner`) for `views.agent_inbox` (VIEWS-N6's second half
-  has landed; the class of a NAMED id has not); `put_table_row_in_batch` changes no storage (VIEWS-N3's rows, a mark
-  going with its item, would use it).
+  the published bytes went. NOT PROVED: the call through the board's own `board.frame.build` with this pack named as
+  the filler. The fill answers the item, but the board draws a line only for a row ITS act's view gives, and a pack's
+  act is given no row of `views.activity_item` (read by readers of its sources): the frame answers `none: true`
+  (VIEWS-N8). The stand-in of the board's call stays for the section's other tests.
+- The pack `lens` is a dev-dependency: sentence 7's item half is proved against it (a card's button resolves to one
+  call of `views.mark`, made as the clicker).
+- Landing 31: `views.agent_inbox` answers another reader's inbox to the Owner alone (`core.owners()`,
+  `cx.actor_is_owner`, `core.called_by_a_body()`); every other caller who names an id not their own is refused
+  `views.not_your_mark` (it was an empty page for an agent, and the named person's marks for a human holding the
+  power). The power is back in the member and guest presets. VIEWS-N6 keeps its first half (the class of a named id).
+  The pack hears nothing and starts no job: C-9, TASK-FILL-PLACE and VOL-HEARD-ERASE do not apply.
+- The reading's LOW lines: a "seen" over a "done" or a "later" that hides writes nothing (old `inbox_mark`); an
+  `after` that names another table is refused `views.input_unreadable`; `MarkRow::kept` is the kept row,
+  `activity::in_force` says whether it stands. Carried, untouched: `PERSON` written by hand, the undo of
+  `views.activity.add`, `views.needs_you` answering what `views.activity` answers.
+- Landing 29: `put_table_row_in_batch` changes no storage in this run; the rows that will use it are VIEWS-N3's (an
+  item about a row of a pack's own table, a mark going with its item).
 
 ## Old lines (old repository, commit fc850abbb26; `IB/` is `crates/oneiron/src/inbox/`)
 
@@ -156,24 +166,20 @@ content: VIEWS-N1, what is left of it). A delete of an item alone leaves the mar
   read now.)
 - `views.activity.add` declares no undo (the brief names `memory.delete` of the item): a plain delete of the item
   leaves its marks and a replay writes the item again (VIEWS-N3; a line for the lead).
-- `views.agent_inbox` cannot tell whether the id named is an agent's: a human who holds the power (the Owner, or a
-  person his Grant names for it) and names a human's id is answered that person's slice with their marks (ids and
-  marks, no content). It waits for VIEWS-N6.
-- An agent's `views.mark` is held for a person's confirm (the core's rule for an agent's write through a pack's
-  verb). Seen once in a test and not chased: with a SECOND agent let in before the first one marked, the mark came
-  back held, the Owner's list of open asks was empty, the ticks applied a notice of Check-in's and the mark was
-  not stored. The tests set an agent's marks while it is the one agent of the vault. A line for the lead.
-- A fill of the board's section whose window holds no row the layout shows answers no row, though rows may lie
-  past the window: the answer's form has no cursor of its own.
+- `views.agent_inbox` cannot tell whether the id named is an agent's: the Owner who names a person's id is answered
+  that person's slice with their marks (he opens every row). It waits for VIEWS-N6 (first half).
+- An agent's `views.mark` is held for a person's confirm. With a SECOND agent in the vault the held mark's ask is
+  written but reaches the Owner's open asks only at rung 1, about a day later (VIEWS-N7, the core's Check-in). The
+  tests set an agent's marks while it is the one agent of the vault, and `settle` asserts the ask of THIS act, its
+  one application and its stored row.
 - The read of a thread's newest event reads that thread's rows whole (no ceiling on the events of one thread).
-- One lens file for each of the four views and the buttons through `lens.action.resolve`: the lens names (commit
-  9e606d3a) give `LensFile { slot, tree, reads, actions, intent }` with `tree` the JSON of the old wire's
-  `GeneratedLens`, but not where a pack ships its file, and no checker of a tree is at hand until `pack-lens` lands.
-  Not built: a tree written blind would be a stand-in shaped to fit.
-- The filler's request and answer are compared byte for byte with the bytes the board's published names give, not
-  yet with `pack-context-board` itself (not landed here): that test is owed after its landing. The filler is called
-  through a stand-in of the board's call (`tests/vault_views/board_caller.rs`), built from the board's published names. The board's names give the section key `vault-views`; the pack the caller names is `views` (the
-  declared name): a line for the lead.
+- One lens file for each of the four views: not shipped (the pack `lens` gives no place where a pack ships its
+  file for a slot of its own). The buttons through `lens.action.resolve` are proved with a card a test proposes.
+- The filler's request and answer are the board crate's own forms, byte for byte (a test with `pack-context-board`
+  as a dev-dependency). The board's own `board.frame.build` draws no line of this section today (VIEWS-N8), so the
+  section's other tests call the filler through a stand-in of the board's call (`tests/vault_views/board_caller.rs`).
+  The board's names give the section key `vault-views`; the board keys a section by the filler's declared name,
+  `views`: a line for the lead.
 - The events of an agent's identity in `views.agent_inbox`: `channels.read` gives threads, and its names say the
   events of a thread are added when they are built; nothing to call yet.
 - The `who` filter of the board's section shows no row for `Class` and `Group`: an item keeps no class of its producer.
