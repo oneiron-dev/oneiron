@@ -4,7 +4,7 @@
 
 Numbers on the builders' machine at the last commit of code of this run (shared, load 22 to 31): `cargo check -p
 pack-calendar` after a warm one-line edit 0.53, 0.58 and 0.78 s; `cargo test -p pack-calendar` by the wall clock 3.2
-and 3.5 s for 105 tests: 40 in the crate, 65 through the base host. The crate holds 9,125 lines of Rust under `src/`
+and 3.5 s for 106 tests: 40 in the crate, 66 through the base host. The crate holds 9,125 lines of Rust under `src/`
 apart from its two test files (the run before left 8,216: 1,012 added, 103 taken away) and 2,922 lines of tests
 (the run before left 2,073: 886 added, 37 taken away).
 
@@ -78,8 +78,9 @@ What it built and mended, each with a door that failed before its mend unless sa
   each on its basis as the old code had it (`ingest/admission.rs`, `sweep_resource`): an event whose resource the
   service says is GONE (a tombstone) is the source's own report of a cancel, basis "imported cancel", which a later
   live revision does not end (old `admission/recurrence.rs`: a live revision ends an absence's cancel and no other);
-  an event the vault holds under a resource whose new text no longer carries it is an omission, basis "absent". An
-  absence forgets the resource, so the event seen again is fetched. A cursor the service no longer knows is dropped,
+  an event the vault holds under a resource whose new text CAME and no longer carries it is an omission, basis
+  "absent" (a resource that was listed again and not handed over proves nothing of its events: found by a second
+  look at this mend, with its own door). An absence forgets the resource, so the event seen again is fetched. A cursor the service no longer knows is dropped,
   nothing is read as changed or gone, and the next pull lists the calendar whole. The cursor moves only with a batch
   in which every resource asked for came, as before. SAID PLAINLY: the first commit of this line ended a tombstone
   as an absence, built before the old file was read; the commit after it corrects it.
@@ -100,7 +101,8 @@ NOT DONE in this run, each with its reason:
 - Of line 25: the dating of a cancel by the source's first report (the old passport's `cancelled_since`, and the
   cancel a pull held back while a write was in flight) is not kept; the tombstone of a resource the vault itself
   WROTE (a pushed event's resource deleted at the service) ends nothing here, where the old code cancelled an event
-  that no inbound source carried; a listing the service cut short (the old wire's status 507) has no word in the
+  that no inbound source carried; what waited for a review before its account was admitted still waits for its
+  settle (a replay of a waiting revision moves nothing); a listing the service cut short (the old wire's status 507) has no word in the
   port's forms; the scan of the kept texts for each pull is a cost a row for each resource would take away.
 - Line 31 (where the pull's job fires; the cursor in the shared row): NEEDS THE CORE (CAL-N5). A body is told
   nothing of its machine; an armed job fires where its arming act ran, and a job for the home machine armed
