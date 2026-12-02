@@ -1,11 +1,11 @@
 # pack-hubs: notes of the first build
 
-`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.52 s. `cargo test -p pack-hubs`: 2.9 to 3.2 s (50 unit
-tests, 16 doors through the base host, which run in 1.4 s). Lines of Rust: 4,739, of which code 3,243 and tests 1,496.
-Measured on the builders' machine with `tools/crate_seconds.sh pack-hubs`, three times, while other builds ran.
-Files opened outside the crate: 61 (the guide, the rules, the brief, 9 pages of the core's news, 3 names pages, 14
-files of the old repository, 6 example packs, 9 files of the contract and its rows, 4 of the test set-up, 13 of four
-landed packs).
+`cargo check -p pack-hubs` after a one-line edit: 0.40 to 0.52 s. `cargo test -p pack-hubs`: 2.9 to 3.8 s (50 unit
+tests, 18 doors through the base host). Lines of Rust: 4,818, of which code 3,270 and tests 1,548. Measured on the
+builders' machine with `tools/crate_seconds.sh pack-hubs`, six times, while other builds ran. Files opened outside
+the crate: about 90 (the rules, the guide, the brief, three names pages, fifteen pages of the core's news, the
+contract and its rows, the test set-up and five of its example packs, files of seven landed packs, ten files of
+the old repository).
 
 ## The gate, sentence by sentence (the brief, section 6)
 
@@ -24,6 +24,8 @@ landed packs).
 The four every pack owes: `installed_and_used_with_no_step_by_hand`;
 `after_a_close_a_reopen_and_a_tick_the_same_hub_ref_and_package_stand_once`; the second reader is sentence 6's test;
 `an_erase_of_a_hub_reaches_its_name_its_endpoint_its_ref_and_its_update_row_with_the_body_switched_off`.
+A key an erase closed: `an_origin_and_a_signal_the_owner_erased_are_written_again_at_new_keys`,
+`a_proposal_the_owner_erased_is_proposed_again_at_a_new_key_by_the_next_look`.
 Beside the gate: `bytes_saved_by_hand_are_scanned_through_the_scanners_port_by_another_pack` (the port `hubs.scanner`
 from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_transport_and_keeps_no_row`,
 `with_the_scan_before_a_take_switched_off_a_take_writes_no_signal`.
@@ -34,16 +36,16 @@ from another pack's seat), `a_discover_lists_what_the_hub_holds_through_its_tran
 | --- | --- | --- | --- | --- |
 | the adapter's shape and the index over HTTP (`adapter.rs`, `http_fetch.rs`) | PORT | 596 | 403 (`hub_index.rs`, `body/http_index.rs`) | DONE as code; sentence 1 waits for G19 |
 | pins and the policy of each ref (`ref_sync.rs`) | PORT | 317 | 177 (`ref_policy.rs`) and `ref_set` | DONE; a mirror of the hub has no ref row and is not fetched yet |
-| origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 182 (`body/package.rs`) | DONE: the keys carry the rule (a package by its hash; an origin by hash, hub and ref); custody is the core's large bytes |
-| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 622 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
+| origin rows and source custody (`index.rs`, `source_carrier.rs`, `source_custody.rs`) | PORT | 951 | 183 (`body/package.rs`) | DONE: the keys carry the rule (a package by its hash; an origin by hash, hub and ref); custody is the core's large bytes |
+| signals by hash (`verdict.rs`, `../skill_scan.rs`, `osv.rs`) | PORT | 1,516 | 626 (`signal.rs`, `static_scan.rs`, `advisory.rs`, `body/scan.rs`) | PART: the credential check waits for HUB-N1 |
 | the package: an archive under its bounds (`skill_archive.rs`, `package_codec.rs`, `package_work.rs`) | PORT | 667 | 368 (`skill_archive.rs`, `package_tree.rs`) | DONE; the tree hash is the old one, pinned by the old kept vectors |
-| the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 243 (`update_proposal.rs`, `body/update.rs`) | PART: the job proposes and takes nothing by itself |
+| the proposal of an update and its answer (`doors/update_settlement.rs`, `doors/sync_query.rs`) | PORT | 510 | 251 (`update_proposal.rs`, `body/update.rs`) | PART: the job proposes and takes nothing by itself |
 | the first hub and the restore of defaults (`default_hub.rs`, `archive.rs`, the store's seed) | PORT | 879 | 60 (`first_hub.rs`, pure rules) | NOT STARTED (sentence 8) |
 | the declaration and the rows (`tables.rs`, `mod.rs`, `import_rows.rs`, the verb wire) | REWRITE | 1,139 | 712 (`lib.rs`, `declaration.rs`, `forms.rs`) | DONE for what is built |
-| the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 476 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
+| the verbs (`doors.rs`, `hub_owner.rs`) | REWRITE | 1,104 | 490 (`body/mod.rs`, `body/hub_rows.rs`, `body/take.rs`) | DONE but `hubs.restore_defaults` |
 | the git transport and the local folder (`git_fetch.rs`, `git_process.rs`, `local_dir.rs`) | REWRITE | 590 | 0 | NOT STARTED: the brief's NEW need; such a hub is refused `hubs.transport_not_built` |
-| its sentences in a real vault | REWRITE | 0 | 763 lines of tests under `tests/hubs/` | 16 doors |
-| Sum | | 8,269 | 3,243 | |
+| its sentences in a real vault | REWRITE | 0 | 815 lines of tests under `tests/hubs/` | 18 doors |
+| Sum | | 8,269 | 3,270 | |
 
 Rules of the old files that this build does NOT keep, each with its reason (the second reader's first question):
 - `skill_scan.rs`, the credential check of the static pass: the detector is the core's own write-time scan and no
@@ -71,6 +73,12 @@ Rules of the old files that this build does NOT keep, each with its reason (the 
   the ref's text, and a package fetched and never taken, outlive their hub until `hubs.drop` or an erase of their
   own row (line L3 for the lead: the stricter reading would key them out with the hub).
 - A signal row holds a scanner's name, enums, times and advisory ids; no word of a package.
+- A KEY AN ERASE CLOSED STAYS SHUT. An origin, a signal and a proposed update are written at a key of their own
+  act, under a prefix they are read by: after an erase the same bytes fetched again, a scanner asked again and the
+  job's next look write at a new key and nothing is refused. A hub's id is made from the act that put it, so no
+  hub is written at an erased key. Fixed keys that stay: a package (its hash: an erased package's bytes cannot be
+  fetched into this vault again) and a followed ref (the hub's id and the ref's text: an erased ref is followed
+  again only under a hub put anew). Both are the thing an Owner erased, not rows made from it (line L4).
 - No verb's kept answer holds content: writes answer ids, hashes, counts and states. `hubs.discover` is a read.
 
 ## Not done, each with its reason
