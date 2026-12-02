@@ -6,6 +6,14 @@ mod diagnostics;
 mod issues;
 mod repairs;
 
+pub(crate) use cases::case_id as case_of_try;
+#[cfg(test)]
+pub(crate) use cases::task_and_result_of;
+#[cfg(test)]
+pub(crate) use diagnostics::observed_tier;
+#[cfg(test)]
+pub(crate) use repairs::repair_id;
+
 use crate::{PACK, declaration, jobs, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;

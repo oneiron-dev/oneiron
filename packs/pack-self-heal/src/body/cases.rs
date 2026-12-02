@@ -32,10 +32,12 @@ pub fn case_id(try_id: Id) -> Id {
     Act::entity_id(&kinds::CASE, &case_origin(try_id))
 }
 
-/// The task a key of `tasks.result` names: its stored id before the first `/` (`<task>/<result>`).
-fn task_and_result_of(key: &[u8]) -> Option<(Id, Id)> {
-    let at = key.iter().position(|byte| *byte == b'/')?;
-    Some((Id::from_stored(&key[..at])?, Id::from_stored(&key[at + 1..])?))
+/// The task and the result a key of `tasks.result` names (`<task stored id>/<result stored id>`). A stored id is
+/// 33 bytes and may hold the byte `/` itself: the key is cut at the id's length, never at the first `/`.
+pub fn task_and_result_of(key: &[u8]) -> Option<(Id, Id)> {
+    const STORED: usize = 33;
+    (key.get(STORED) == Some(&b'/')).then_some(())?;
+    Some((Id::from_stored(key.get(..STORED)?)?, Id::from_stored(key.get(STORED + 1..)?)?))
 }
 
 impl Act<'_> {
@@ -74,7 +76,9 @@ impl Act<'_> {
             let InnerCall::Done(output) = self.call_at(&calls::TASKS_GET, row.place, &TaskRef { task }) else { continue };
             let Ok(seen) = postcard::from_bytes::<TaskSeenHead>(&output) else { continue };
             let Some(ended) = seen.result.filter(|result| result.outcome == Outcome::Failed) else { continue };
-            let Some(try_id) = ended.attempt else { continue };
+            // `tasks.fail` (the owner's) writes its failed result with no try named: the result that ended the try
+            // stands for it, so the same failed end is still one case (a line for the lead: HEAL-TRY-OF-FAIL).
+            let try_id = ended.attempt.unwrap_or(result);
             let case = case_id(try_id);
             if self.case(case).is_some() {
                 out.already_stood += 1;

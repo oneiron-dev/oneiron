@@ -19,3 +19,45 @@ fn heal_auto_is_the_one_risky_key() {
     let risky: Vec<_> = declaration().keys.into_iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name).collect();
     assert_eq!(risky, vec![keys::AUTO]);
 }
+
+mod properties {
+    use crate::body::{observed_tier, repair_id, task_and_result_of};
+    use crate::forms::{Mended, MendedBy};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use proptest::prelude::*;
+
+    fn id(seed: u64) -> Id {
+        Id::of(Purpose::new("heal.test.spine"), &[&seed.to_le_bytes()])
+    }
+
+    proptest! {
+        /// A key of `tasks.result` is cut at the stored id's length: an id that holds the byte `/` reads back whole.
+        #[test]
+        fn a_heard_results_key_gives_back_its_task_and_result_whatever_bytes_the_ids_hold(task in any::<u64>(), result in any::<u64>()) {
+            let (task, result) = (id(task), id(result));
+            let key = [task.to_stored().as_slice(), b"/", &result.to_stored()].concat();
+            prop_assert_eq!(task_and_result_of(&key), Some((task, result)));
+            prop_assert_eq!(task_and_result_of(&key[1..]), None);
+        }
+
+        /// `heal.observe` writes tier 2 or 3, whatever the caller's wish.
+        #[test]
+        fn an_observed_finding_is_tier_2_or_3_whatever_the_input_says(wish in any::<u8>()) {
+            let tier = observed_tier(wish);
+            prop_assert!(tier == 2 || tier == 3);
+            prop_assert_eq!(tier == 3, wish >= 3);
+        }
+
+        /// A repair is keyed by what it mends and by the act or the proposal: the same id as an act and as a
+        /// proposal are two repairs (the bug the gate's test of sentence 5 found), and another mended thing is
+        /// another repair.
+        #[test]
+        fn an_act_and_a_proposal_of_one_id_are_two_repairs(mended in any::<u64>(), by in any::<u64>(), other in any::<u64>()) {
+            prop_assume!(mended != other);
+            let (mended, by, other) = (id(mended), id(by), id(other));
+            let case = Mended::Case(mended);
+            prop_assert_ne!(repair_id(&case, &MendedBy::Act(by)), repair_id(&case, &MendedBy::Proposal(by)));
+            prop_assert_ne!(repair_id(&case, &MendedBy::Act(by)), repair_id(&Mended::Case(other), &MendedBy::Act(by)));
+        }
+    }
+}

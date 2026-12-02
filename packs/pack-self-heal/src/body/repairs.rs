@@ -27,9 +27,14 @@ fn mended_id(mends: &Mended) -> Id {
     }
 }
 
+/// The id of a repair: what it mends, and whether an act or a proposal mends it, and which (an act and a proposal
+/// of the same id are two repairs).
 pub fn repair_id(mends: &Mended, by: &MendedBy) -> Id {
-    let (MendedBy::Act(by) | MendedBy::Proposal(by)) = by;
-    Id::of(purposes::REPAIR, &[&mended_id(mends).to_stored(), &by.to_stored()])
+    let (sort, by) = match by {
+        MendedBy::Act(by) => (b"act", by),
+        MendedBy::Proposal(by) => (b"pro", by),
+    };
+    Id::of(purposes::REPAIR, &[&mended_id(mends).to_stored(), sort, &by.to_stored()])
 }
 
 fn repair_key(mends: &Mended, repair: Id) -> RowKey {

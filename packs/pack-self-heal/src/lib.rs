@@ -209,6 +209,11 @@ pub mod words {
     ];
 }
 
+/// The id of the case of one failed try: the entity `heal.case.open` makes from the try's id.
+pub fn case_of_try(try_id: core_pack_api::base::fingerprint::Id) -> core_pack_api::base::fingerprint::Id {
+    body::case_of_try(try_id)
+}
+
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> HealBody {
     HealBody::new()
