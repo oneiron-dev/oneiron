@@ -152,7 +152,7 @@ proptest! {
             let removed = removals.iter().any(|r| r.message.as_ref() == Some(&p.message));
             let chosen = picked.contains(&p.message);
             prop_assert!(!(removed && chosen));
-            prop_assert!(whole || removed || chosen || picked.is_empty());
+            prop_assert!(whole || removed || chosen, "a message vanished without a reason");
             if chosen {
                 prop_assert!(!p.imported && p.visible && !p.carries_metadata && p.world.is_some());
                 prop_assert!(matches!(p.speaker, Speaker::Agent) || matches!(p.speaker, Speaker::Person(x) if !judge.out.contains(&x)));
