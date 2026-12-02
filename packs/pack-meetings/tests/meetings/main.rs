@@ -237,3 +237,29 @@ fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
     let left: Vec<_> = scan(&mut vault).into_iter().filter(|(_, row)| row.kind.as_str().starts_with("meetings.") && row.body.windows(marker.len()).any(|w| w == marker)).collect();
     assert!(left.is_empty(), "no row of this pack names the erased event: {left:?}");
 }
+
+/// The hearing (the brief, section 2): a cancel said before the start states `cancelled_pre_start` on the machine's
+/// basis, its source the status claim, and no question is asked and no brief delivered for that meeting. NEED
+/// MEET-N1: the claim the pack's own job states lands proposed (an outside writer may label only a tool's output or
+/// an import, both held for approval), so the head reads it only after a person accepts it; not asserted here.
+#[test]
+fn a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked() {
+    let mut vault = vault();
+    let event = put_event(&mut vault, "uid-cancel", 2 * HOUR, &["ada@example.com"]);
+    vault.ticks(2);
+    let _: Id = vault.owner(calendar_stand_in::CANCEL, &EventRef { event }, home());
+    let mut receipts = vault.ticks(3);
+    let stated: Vec<String> = scan(&mut vault)
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::OUTCOME)
+        .filter_map(|(_, row)| row.read::<ClaimBody>())
+        .filter(|c| c.subject.0 == event)
+        .map(|c| c.value.split(';').take(2).collect::<Vec<_>>().join(";"))
+        .collect();
+    assert_eq!(stated, vec!["cancelled_pre_start;machine".to_string()], "one outcome, on the machine's basis");
+    receipts.extend(vault.tick_after(4 * HOUR * 1_000).receipts);
+    receipts.extend(vault.ticks(2));
+    assert_eq!(fired(&receipts, &jobs::OUTCOME_ASK, &receipts::ASKED), 0, "no question for a cancelled meeting");
+    assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 0, "no brief for a cancelled meeting");
+    assert!(watch_of(&mut vault, event).is_none(), "the watch went with the cancel");
+}

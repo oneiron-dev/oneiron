@@ -1,10 +1,166 @@
-//! The pure parts and the declaration.
+//! The pure parts and the declaration: every rule a ported file kept is a property or a case here.
 
-use crate::declaration;
+use crate::brief::{Item, Section, assemble, take_words, word_count};
+use crate::declaration::defaults;
+use crate::forms::{Basis, Evidence, MeetingReason, Outcome, OutcomeValue};
+use crate::meeting_test::{ClaimSaid, brief_eligible, facts, reasons};
+use crate::{declaration, keys, ladder};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use proptest::prelude::*;
+
+const TEST: Purpose = Purpose::new("meetings.pure_test");
+
+fn id(n: u8) -> Id {
+    Id::of(TEST, &[&[n]])
+}
 
 #[test]
 fn the_declaration_validates_and_its_pin_is_stable() {
     let d = declaration();
     core_pack::validate(&d).expect("the meetings pack's declaration validates");
     assert_eq!(d.pin(), declaration().pin());
+}
+
+#[test]
+fn every_key_is_normal_and_holds_todays_number() {
+    let d = declaration();
+    let int = |name: core_pack_api::base::register::Name| d.keys.iter().find(|k| k.name == name).and_then(|k| k.default.as_int());
+    assert_eq!(int(keys::BRIEF_LEAD_SECS), Some(2_700), "DEFAULT_PREP_LEAD_SECS, 45 minutes");
+    assert_eq!(int(keys::BRIEF_MAX_WORDS), Some(250), "DEFAULT_PREP_MAX_WORDS");
+    assert_eq!(int(keys::OUTCOME_GRACE_SECS), Some(1_800), "the manifest's grace");
+    assert_eq!(int(keys::OUTCOME_CATCH_UP_SECS), Some(86_400), "CHECK_IN_CATCH_UP_SECS");
+    assert_eq!(int(keys::OUTCOME_RE_ASK_LOCAL_HOUR), Some(9), "CHECK_IN_RE_ASK_LOCAL_HOUR");
+    assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal), "ruling (a): no key is risky");
+    assert_eq!(defaults::BRIEF_EXTERNAL_ONLY, true);
+}
+
+fn outcome() -> impl Strategy<Value = Outcome> {
+    prop_oneof![Just(Outcome::Held), Just(Outcome::NoShow), Just(Outcome::CancelledPreStart), Just(Outcome::Unknown)]
+}
+
+fn basis() -> impl Strategy<Value = Basis> {
+    prop_oneof![Just(Basis::Machine), Just(Basis::OwnerAttested)]
+}
+
+fn claims() -> impl Strategy<Value = Vec<(Id, OutcomeValue)>> {
+    prop::collection::vec((any::<u8>(), outcome(), basis(), 0u64..1_000), 0..8)
+        .prop_map(|v| v.into_iter().map(|(n, outcome, basis, recorded_at)| (id(n), OutcomeValue { outcome, basis, recorded_at })).collect())
+}
+
+proptest! {
+    /// The claim's value is read back as it was written; any other text reads as none (the old exact key set).
+    #[test]
+    fn an_outcome_value_reads_back_and_nothing_else_reads(outcome in outcome(), basis in basis(), at in any::<u64>(), junk in ".{0,40}") {
+        let value = OutcomeValue { outcome, basis, recorded_at: at };
+        prop_assert_eq!(OutcomeValue::decode(&value.encode()), Some(value));
+        prop_assert_eq!(OutcomeValue::decode(&format!("{};extra", value.encode())), None);
+        if let Some(read) = OutcomeValue::decode(&junk) {
+            prop_assert_eq!(read.encode(), junk);
+        }
+    }
+
+    /// MEET-I2: an owner's answer other than unknown is the head over every machine claim, whatever its moment.
+    #[test]
+    fn the_owners_answer_stands_over_every_machine_claim(claims in claims()) {
+        let answers: Vec<_> = claims.iter().filter(|(_, v)| ladder::is_owner_answer(v)).collect();
+        match ladder::head(&claims) {
+            None => prop_assert!(claims.is_empty()),
+            Some((_, head)) => prop_assert_eq!(ladder::is_owner_answer(&head), !answers.is_empty()),
+        }
+        // The disputing claims are machine claims that disagree with an owner's answer at the head, oldest first.
+        let disputing = ladder::disputing(&claims);
+        if let Some((_, head)) = ladder::head(&claims).filter(|(_, v)| ladder::is_owner_answer(v)) {
+            prop_assert!(disputing.iter().all(|(_, v)| v.basis == Basis::Machine && v.outcome != head.outcome));
+            prop_assert!(disputing.windows(2).all(|w| (w[0].1.recorded_at, w[0].0) <= (w[1].1.recorded_at, w[1].0)));
+        } else {
+            prop_assert!(disputing.is_empty());
+        }
+    }
+
+    /// The same rows give the same head in any order (the contest is total: rank, moment, then the id).
+    #[test]
+    fn the_head_does_not_hang_on_the_order_of_arrival(mut claims in claims()) {
+        let head = ladder::head(&claims);
+        claims.reverse();
+        prop_assert_eq!(ladder::head(&claims), head);
+    }
+
+    /// A cancellation earns cancelled_pre_start only before the start; time alone earns nothing.
+    #[test]
+    fn a_cancellation_earns_an_outcome_only_before_the_start(start in any::<u64>(), at in any::<u64>()) {
+        let earned = ladder::earned(start, Evidence::CancelReceived, at);
+        prop_assert_eq!(earned.map(|v| v.outcome), (at < start).then_some(Outcome::CancelledPreStart));
+        prop_assert_eq!(ladder::earned(start, Evidence::Transcript, at).map(|v| (v.outcome, v.basis)), Some((Outcome::Held, Basis::Machine)));
+        prop_assert_eq!(ladder::earned(start, Evidence::ExplicitNoShow, at).map(|v| v.outcome), Some(Outcome::NoShow));
+    }
+
+    /// The re-ask lands on the next local day at the hour, after the first ask, for any fixed offset.
+    #[test]
+    fn the_re_ask_is_the_next_local_mornings_hour(asked in 0u64..4_000_000_000, hour in 0u8..24, offset in -720i16..=840) {
+        let at = ladder::re_ask_secs(asked, hour, |_| offset);
+        let local = |t: u64| i64::try_from(t).unwrap() + i64::from(offset) * 60;
+        prop_assert!(at > asked);
+        prop_assert_eq!(local(at).rem_euclid(86_400), i64::from(hour) * 3_600);
+        prop_assert_eq!(local(at).div_euclid(86_400), local(asked).div_euclid(86_400) + 1);
+    }
+
+    /// The word ceiling is spent top-down: never more words than the ceiling, promises before anything else.
+    #[test]
+    fn the_brief_holds_at_most_the_ceiling_promises_first(texts in prop::collection::vec(("[a-z ]{0,30}", 0u8..3, any::<u8>()), 0..10), max in 0usize..40) {
+        let items: Vec<Item> = texts.iter().enumerate().map(|(n, (text, section, at))| Item {
+            section: [Section::PriorCommitment, Section::AttendeeThread, Section::DossierDelta][usize::from(*section)],
+            observed_at: u64::from(*at),
+            id: id(n as u8),
+            text: text.clone(),
+        }).collect();
+        match assemble(items.clone(), max) {
+            None => prop_assert!(max == 0 || items.iter().all(|i| word_count(&i.text) == 0)),
+            Some(brief) => {
+                prop_assert!(brief.words <= max && brief.words > 0);
+                let kept: Vec<&Item> = brief.kept.iter().map(|k| items.iter().find(|i| &i.id == k).unwrap()).collect();
+                prop_assert!(kept.windows(2).all(|w| w[0].section <= w[1].section));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_that_only_partly_fits_is_cut_to_the_words_that_remain() {
+    let item = |section, at, n, text: &str| Item { section, observed_at: at, id: id(n), text: text.into() };
+    let brief = assemble(vec![item(Section::AttendeeThread, 9, 1, "ada at the orchard"), item(Section::PriorCommitment, 1, 2, "send the lease back")], 6).unwrap();
+    assert_eq!(brief.text, "Promises:\n- send the lease back\n\nWith:\n- ada at\n");
+    assert_eq!(brief.words, 6);
+    assert_eq!(take_words("  a  b c ", 2), "a b");
+}
+
+#[test]
+fn the_test_says_why_and_a_cancelled_untimed_or_backward_event_is_none() {
+    let claim = |predicate, value| ClaimSaid { predicate, value };
+    let timed = || claim("calendar.time_kind", "zoned;busy");
+    let with = facts([timed(), claim("calendar.attendee", "req;accepted;ada@example.com")], None);
+    assert_eq!(reasons(&with, 100, 200), vec![MeetingReason::Attendee]);
+    assert!(reasons(&with, 200, 100).is_empty(), "an end before the start");
+    assert!(reasons(&with, 0, 100).is_empty(), "a start at the epoch");
+    let all_day = facts([claim("calendar.time_kind", "all_day;free"), claim("calendar.attendee", "req;accepted;ada@example.com")], None);
+    assert!(reasons(&all_day, 100, 200).is_empty(), "all day is no meeting");
+    let cancelled = facts([timed(), claim("calendar.attendee", "r;a;x"), claim("calendar.status", "cancelled;owner;5")], None);
+    assert!(reasons(&cancelled, 100, 200).is_empty(), "a cancelled event is no meeting");
+    let tied = facts([timed(), claim("campaign.step", "x"), claim("commitments.promise", "y")], Some("on"));
+    assert_eq!(reasons(&tied, 100, 200), vec![MeetingReason::Campaign, MeetingReason::Commitment, MeetingReason::OptedIn]);
+    let solo = facts([timed()], Some("off"));
+    assert!(reasons(&solo, 100, 200).is_empty(), "only the owner, opted out");
+    assert!(!brief_eligible(&solo, 100, 200, true), "external only: no brief");
+    assert!(brief_eligible(&solo, 100, 200, false), "external only off: every timed event gets one, as the old policy had it");
+}
+
+#[test]
+fn the_question_is_due_only_for_a_meeting_not_cancelled_with_no_outcome() {
+    let answer = vec![(id(1), OutcomeValue { outcome: Outcome::Unknown, basis: Basis::OwnerAttested, recorded_at: 1 })];
+    assert!(ladder::ask_is_due(true, false, &[]));
+    assert!(!ladder::ask_is_due(false, false, &[]));
+    assert!(!ladder::ask_is_due(true, true, &[]));
+    assert!(!ladder::ask_is_due(true, false, &answer), "a reschedule's unknown answers the question");
+    assert!(!ladder::is_owner_answer(&answer[0].1), "and stands over no evidence");
+    assert_eq!(ladder::brief_due_secs(100, 2_700), None, "a moment before the epoch is none");
+    assert!(ladder::ask_lapsed(100, 10, 111) && !ladder::ask_lapsed(100, 10, 110));
 }
