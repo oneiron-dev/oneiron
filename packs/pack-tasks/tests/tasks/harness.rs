@@ -2,7 +2,7 @@
 //! verb and one tick. Every row is written through a verb, and nothing is lifted by hand. Two tests GIVE A GRANT BY
 //! HAND with the set-up's own `give` (the one `member` itself uses for a role), each to the one who must then be
 //! refused or shown nothing: sentence 8 (a member is given `setting.set`, so that the risky mark is what stops her)
-//! and sentence 5's board half (a reader is given the board fixture's one power and no read at the project).
+//! and sentence 5's board half (a reader is given the board's power to build a frame and no read at the project).
 
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -47,11 +47,10 @@ impl Tasks {
         Tasks { vault }
     }
 
-    /// The same vault with the fixture that offers the board's port and calls its filler.
+    /// The same vault with the board pack itself, which asks this pack's entry for its section through its port.
     pub fn open_with_the_board() -> Tasks {
-        use super::board_caller;
-        let mut vault = Vault::open(Build::default().with_pack(board_caller::declaration(), board_caller::body()).with_pack(declaration(), body()));
-        vault.install(&board_caller::declaration());
+        let mut vault = Vault::open(Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(declaration(), body()));
+        vault.install(&pack_context_board::declaration());
         vault.install(&declaration());
         Tasks { vault }
     }

@@ -263,49 +263,58 @@ fn two_assigned_facts_that_name_different_people_close_the_task_and_the_refusal_
     assert_eq!(tasks.moved(Some(&dan), verbs::ACCEPT, &TaskRef { task }).state, TaskState::Taken, "and the one named goes on");
 }
 
-/// Sentence 5, for the rows given to `board.section`: the entry is reached as the port is called (the fixture
-/// `board_caller` offers `board.section` by the board pack's published forms and calls it filled by this pack), at
-/// the project, for a reader who is NAMED on both rows, so that this pack's own cuts (the call's place, "the
-/// reader's own tasks") pass both and only the Gate's view can hide them. The reader holds the fixture's one power,
-/// GIVEN BY HAND, and no Grant that reads at the project: he is given no row and no count. The control is the same
-/// reader once he is a member of the project: the same call gives him both rows.
+/// Sentence 5, for the rows given to `board.section`, against the board pack itself: its `board.frame.build`, with
+/// this pack named as the filler, calls this pack's entry through the port at the project, for a reader who is NAMED
+/// on both rows, so that this pack's own cuts (the call's place, "the reader's own tasks") pass both and only the
+/// Gate's view can hide them. The reader holds the board's power to peek at a frame, GIVEN BY HAND, and no Grant that
+/// reads at the project: `board.frame.peek` is the build's own assembly with nothing kept (a kept frame is a write,
+/// which the Gate holds for the Owner's word when its writer has no role at the place), and his frame holds no line,
+/// no count and no word of the task or its ask. The control is the same reader once he is a member of the project:
+/// the same peek shows him both rows. The member who owns both rows is shown them by `board.frame.build`.
 #[test]
 fn a_reader_with_no_grant_at_the_project_is_given_no_row_of_the_task_or_its_ask_by_the_boards_section() {
-    use super::board_caller::PEEK;
+    use core_pack_api::base::fingerprint::Purpose;
     use core_pack_api::decls::grant::roles;
-    use pack_tasks::board_forms::{CellValue, Part, SectionAnswer, SectionLayoutState, SectionRequest, WhoFilter};
+    use pack_context_board::forms::{BuildArgs, Frame, LayoutEdit, LayoutEdits, LayoutStaged, Part, WhoFilter};
+    use pack_context_board::verbs::{FRAME_BUILD, FRAME_PEEK, LAYOUT_SET};
     let here = super::harness::project;
     let mut tasks = Tasks::open_with_the_board();
     let bea = tasks.member("Bea", Some(here()));
     let dan = tasks.member("Dan", None);
-    tasks.vault.give(Holder::person(dan.id), None, &[PEEK], core_grant::Reach::Vault);
+    tasks.vault.give(Holder::person(dan.id), None, &[FRAME_PEEK], core_grant::Reach::Vault);
     let task = tasks.create(Some(&bea), &CreateArgs { assignee: Some(dan.id), ..CreateArgs::line("prune the old apple tree") });
     let ask = tasks.ask_first(Some(&bea), "may the big branch come down?", &[bea.id, dan.id]);
-    let request = SectionRequest { part: Part::State, message: None, budget_tokens: 400, rows_max: 50, after: None, layout: SectionLayoutState { folded: false, keep: Vec::new(), who: None, status: Vec::new() } };
+    let step = |name: &str, part: Part| {
+        let of = |words: &[&[u8]]| Id::of(Purpose::new("tasks.tests"), words);
+        BuildArgs { run: of(&[b"run"]), step: of(&[b"step", name.as_bytes()]), turn: None, part, message: (part == Part::Query).then(|| "apple".to_string()), budget_tokens: None, base: None, filler: Some(pack_tasks::PACK) }
+    };
     let both = [super::harness::task_row(task), super::harness::task_row(ask)];
-    let rows_of = |section: &SectionAnswer| both.iter().filter(|key| section.rows.iter().any(|row| &row.key == *key)).count();
-    // He holds the power to call the board and is named on both rows; the Gate's view gives his act neither.
-    let hidden: SectionAnswer = tasks.vault.done_by(Some(dan.key), PEEK, &request, here());
-    assert_eq!((hidden.rows.len(), hidden.total, hidden.counts.len()), (0, 0, 0), "no row and no count of the task or its ask: {hidden:?}");
-    // The owner of both rows, a member of the project, is given both.
-    let owners: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &request, here());
-    assert_eq!((rows_of(&owners), owners.total), (2, 2), "the member is given her task and her ask: {owners:?}");
-    // THE CONTROL: the same reader with a member's Grant at the project is given both rows by the same call.
+    let ours = |frame: &Frame| frame.sections.iter().filter(|section| section.key == pack_tasks::PACK.as_str()).cloned().collect::<Vec<_>>();
+    let rows_of = |frame: &Frame| both.iter().filter(|key| ours(frame).iter().flat_map(|section| &section.lines).any(|line| line.row.as_ref() == Some(*key))).count();
+    let total = |frame: &Frame| ours(frame).iter().map(|section| section.total).sum::<u64>();
+    // He holds the power to peek at a frame and is named on both rows; the Gate's view gives his act neither.
+    let hidden: Frame = tasks.vault.done_by(Some(dan.key), FRAME_PEEK, &step("hidden", Part::State), here());
+    assert!(ours(&hidden).is_empty() && hidden.cut.sections_left_out.is_empty(), "no section of this pack, and none left out: the filler answered him nothing: {hidden:?}");
+    assert!(!hidden.state_text.contains("apple") && !hidden.state_text.contains("branch"), "no word of either row: {}", hidden.state_text);
+    // The owner of both rows, a member of the project, is shown both.
+    let owners: Frame = tasks.vault.done_by(Some(bea.key), FRAME_BUILD, &step("owner", Part::State), here());
+    assert_eq!((rows_of(&owners), total(&owners)), (2, 2), "the member is shown her task and her ask: {owners:?}");
+    assert!(owners.state_text.contains("apple") && owners.state_text.contains("branch"), "{}", owners.state_text);
+    // THE CONTROL: the same reader with a member's Grant at the project is shown both rows by the same peek.
     tasks.vault.give(Holder::person(dan.id), Some(roles::MEMBER), &[], core_grant::Reach::At(here()));
-    let shown: SectionAnswer = tasks.vault.done_by(Some(dan.key), PEEK, &request, here());
-    assert_eq!((rows_of(&shown), shown.total), (2, 2), "with the Grant he is given the task assigned to him and the ask that names him: {shown:?}");
-    let row = shown.rows.iter().find(|row| row.key == both[0]).expect("the task's row");
-    assert!(row.cells.iter().any(|cell| cell.label == "state" && cell.value == CellValue::Text("assigned".into())) && row.verbs.contains(&verbs::ACCEPT), "a typed row with its state and the verbs he may call: {row:?}");
-    assert!(row.verbs.iter().all(|verb| verb.is_under(&pack_tasks::PACK)) && row.cells.len() <= 16 && row.verbs.len() <= 8, "inside the board's check of an answer");
-    // The other part of the frame holds no task.
-    let query: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &SectionRequest { part: Part::Query, message: Some("apple".into()), ..request.clone() }, here());
-    assert_eq!((query.rows.len(), query.total), (0, 0));
-    // A filter of the board this pack does not read is refused, never read as "everyone"; "mine" is the section.
-    let layout = |who| SectionRequest { layout: SectionLayoutState { who: Some(who), ..request.layout.clone() }, ..request.clone() };
-    let by_group = proofs_host::refused(tasks.vault.call_as(&bea.key, PEEK, &layout(WhoFilter::Group(task)), here()));
-    assert_eq!(by_group.word, words::NOT_BUILT, "{}", by_group.why);
-    let mine: SectionAnswer = tasks.vault.done_by(Some(bea.key), PEEK, &layout(WhoFilter::Mine), here());
-    assert_eq!(rows_of(&mine), 2);
+    let shown: Frame = tasks.vault.done_by(Some(dan.key), FRAME_PEEK, &step("shown", Part::State), here());
+    assert_eq!((rows_of(&shown), total(&shown)), (2, 2), "with the Grant he is shown the task assigned to him and the ask that names him: {shown:?}");
+    let line = ours(&shown).into_iter().flat_map(|section| section.lines).find(|line| line.row.as_ref() == Some(&both[0])).expect("the task's line");
+    assert!(line.text.contains("state=\"assigned\"") && line.verbs.contains(&verbs::ACCEPT), "a typed row with its state and the verbs he may call: {line:?}");
+    // The query part of the frame holds no task: only the state part shows this pack's section.
+    let query: Frame = tasks.vault.done_by(Some(bea.key), FRAME_BUILD, &step("query", Part::Query), here());
+    assert!(ours(&query).iter().all(|section| section.part == Part::State) && rows_of(&query) == 2, "{query:?}");
+    // A filter of the board this pack does not read is refused, never read as "everyone": the board leaves the
+    // section out and says so.
+    let staged: LayoutStaged = tasks.vault.done_by(Some(bea.key), LAYOUT_SET, &LayoutEdits { edits: vec![LayoutEdit::Filter { section: pack_tasks::PACK.as_str().to_owned(), who: Some(WhoFilter::Group(task)), status: Vec::new() }] }, here());
+    assert_eq!(staged.staged, 1);
+    let by_group: Frame = tasks.vault.done_by(Some(bea.key), FRAME_BUILD, &step("by-group", Part::State), here());
+    assert!(ours(&by_group).is_empty() && by_group.cut.sections_left_out == vec![pack_tasks::PACK.as_str().to_owned()], "{by_group:?}");
 }
 
 /// The reading's line on the walk: a list goes on after its cursor, so a live task is never hidden behind ended

@@ -88,7 +88,7 @@ fn the_same_event_added_at_another_place_is_another_item_and_each_replay_finds_i
 fn a_page_counts_rows_ends_at_a_threads_boundary_and_the_cursor_reads_on_to_every_item_once() {
     let mut v = vault();
     let window = v.set(None, pack_vault_views::keys::SCAN_WINDOW, core_pack_api::decls::setting::Value::Int(1));
-    settle(&mut v, window);
+    settle(&mut v, window, setting_row(pack_vault_views::keys::SCAN_WINDOW));
     let notes: Vec<RowKey> = ["the seed order", "the tool list", "the water plan"].iter().map(|text| note(&mut v, text, home())).collect();
     let mut all = Vec::new();
     for (n, about) in [&notes[0], &notes[0], &notes[1], &notes[2]].into_iter().enumerate() {
@@ -174,8 +174,8 @@ fn the_rows_agent_inbox_answers_for_an_agent_are_the_owners_rows_cut_to_that_age
 
     // The agent marks one of its rows done and one seen; the Owner sets no mark.
     for (item, mark) in [(cut[0].clone(), Mark::Done), (cut[1].clone(), Mark::Seen)] {
-        let marked = v.call_as(&scout.key, verbs::MARK, &MarkArgs { reader: agent, item, mark, until: None }, home());
-        settle(&mut v, marked);
+        let marked = v.call_as(&scout.key, verbs::MARK, &MarkArgs { reader: agent, item: item.clone(), mark, until: None }, home());
+        settle(&mut v, marked, mark_row(agent, &item));
     }
     let slice: ViewPage = v.owner(verbs::AGENT_INBOX, &AgentInboxArgs { agent, page: None, after: None }, home());
     assert_eq!(keys_of(&slice), cut[1..].to_vec(), "the agent's done hides the row in the agent's slice, the order kept");
@@ -239,9 +239,10 @@ fn erasing_the_row_an_item_is_about_removes_the_item_erasing_a_reader_removes_th
 }
 
 /// A person or an agent named in the input of `views.agent_inbox` is a wish of the caller, not a right. A member
-/// holds no power of it and is answered the Gate's one word whoever he names (the Owner, another member, an
-/// agent); an agent the Owner gave the power reads its own inbox, and for every other id it names an empty page,
-/// as if that reader had no items; the Owner reads an agent's slice with the agent's marks.
+/// reads their own inbox and is refused `views.not_your_mark` whoever else they name (the Owner, another member, an
+/// agent), though the power is in their role; an agent the Owner gave the power reads its own inbox and is refused
+/// the same for every other id; the Owner reads an agent's slice with the agent's marks (landing 31's Owner check:
+/// the open half of the second reading, a human holder who names a human, is closed).
 #[test]
 fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_state_of_them() {
     let mut v = vault();
@@ -254,11 +255,12 @@ fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_s
     let hidden = add(&mut v, &add_args(&other, b"e2", "second", vec![]), home()).item;
     v.tick_after(1_000);
     // The agent Scout, the member Cleo and the Owner each mark one item seen and the other done. (An agent's mark
-    // is held for a person's confirm; Scout's are set before a second agent is let in: `NOTES.md`, "What is NOT done".)
+    // is held for a person's confirm and its ask reaches the Owner at once only while it is the one agent in the
+    // vault: Scout's are set before a second agent is let in. Need VIEWS-N7 in CORE-CHANGE-REQUESTS.md.)
     let marks = |who: Id| [(seen.clone(), Mark::Seen), (hidden.clone(), Mark::Done)].map(|(item, mark)| MarkArgs { reader: who, item, mark, until: None });
     for args in marks(scout_id) {
         let marked = v.call_as(&scout.key, verbs::MARK, &args, home());
-        settle(&mut v, marked);
+        settle(&mut v, marked, mark_row(scout_id, &args.item));
     }
     let rover = v.let_in_agent("Rover", Some(home()));
     let rover_id: Id = rover.person.into();
@@ -272,27 +274,32 @@ fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_s
         let _: Marked = v.owner(verbs::MARK, &args, home());
     }
     let inbox = |agent: Id| AgentInboxArgs { agent, page: None, after: None };
-
-    // A member holds no power of an agent's inbox: the same word whoever he names, and no page.
-    for named in [owner, cleo_id, scout_id] {
-        let read = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home()));
-        assert_eq!(read, Err("grant.missing_power".to_string()), "a member reads no agent's inbox and no other reader's marks");
-    }
-
-    // An agent the Owner gave the power: its own inbox, and an empty page for the Owner's id, a member's and
-    // another agent's (each of whom keeps a seen and a done that the page would tell).
-    v.give(Holder::person(rover.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
-    for named in [owner, cleo_id, scout_id] {
-        let page: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home())).expect("the agent holds the power");
-        assert_eq!(page, ViewPage::default(), "as if the reader named had no items: no mark, no item's state");
-    }
-    let own: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(rover_id), home())).expect("the agent reads its own inbox");
-    let mut own_keys = keys_of(&own);
-    own_keys.sort();
     let mut both = vec![seen.clone(), hidden.clone()];
     both.sort();
-    assert_eq!(own_keys, both, "its own inbox: both items");
+    let sorted = |page: ViewPage| {
+        let mut keys = keys_of(&page);
+        keys.sort();
+        keys
+    };
+
+    // A member holds the power by her role: her own inbox, and the one word whoever else she names.
+    for named in [owner, cleo_id, scout_id] {
+        let read = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home()));
+        assert_eq!(read, Err(pack_vault_views::words::NOT_YOUR_MARK.as_str().to_string()), "a member reads no other reader's inbox and no other reader's marks");
+    }
+    let bens = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(ben.person.into()), home())).expect("a member reads her own inbox");
+    assert_eq!(sorted(bens), both, "his own inbox: both items, unmarked");
+
+    // An agent the Owner gave the power: its own inbox, and the same word for the Owner's id, a member's and
+    // another agent's (each of whom keeps a seen and a done that a page would tell).
+    v.give(Holder::person(rover.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
+    for named in [owner, cleo_id, scout_id] {
+        let read = outcome::<ViewPage>(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home()));
+        assert_eq!(read, Err(pack_vault_views::words::NOT_YOUR_MARK.as_str().to_string()), "no mark and no item's state of the reader named");
+    }
+    let own: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(rover_id), home())).expect("the agent reads its own inbox");
     assert!(own.groups.iter().all(|g| g.items.iter().all(|i| i.mark.is_none())), "with its own marks: it set none");
+    assert_eq!(sorted(own), both, "its own inbox: both items");
 
     // The Owner reads an agent's slice, with the agent's marks.
     let slice: ViewPage = v.owner(verbs::AGENT_INBOX, &inbox(scout_id), home());
@@ -367,4 +374,74 @@ fn a_newer_event_addressed_to_another_person_lifts_no_done_of_this_reader() {
     let mut both = vec![item, for_all];
     both.sort();
     assert_eq!(page, both, "an event this reader is given lifts the done; the other person's item stays off the page");
+}
+
+/// One rule for the read and the write in an agent's slice: the agent's done is held against the events delivered
+/// to the AGENT, in the agent's own read and in the Owner's read of that slice. An event for the Owner alone lifts
+/// it in neither; an event that concerns the agent alone shows the item again in both (the Owner is shown the read
+/// state the agent has), and that event's own item is the agent's, not on the Owner's page of the slice.
+#[test]
+fn after_an_agents_done_an_event_that_concerns_the_agent_alone_shows_the_item_again_to_the_agent_and_in_the_owners_read_of_its_slice() {
+    let mut v = vault();
+    let owner: Id = v.owner_person().into();
+    let scout = v.let_in_agent("Scout", Some(home()));
+    let agent: Id = scout.person.into();
+    v.give(Holder::person(scout.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
+    let about = note(&mut v, "the seed order", home());
+    let item = add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).item;
+    v.tick_after(1_000);
+    let marked = v.call_as(&scout.key, verbs::MARK, &MarkArgs { reader: agent, item: item.clone(), mark: Mark::Done, until: None }, home());
+    settle(&mut v, marked, mark_row(agent, &item));
+    let inbox = AgentInboxArgs { agent, page: None, after: None };
+    let agents = |v: &mut Vault| -> Vec<RowKey> {
+        let mut keys = keys_of(&outcome::<ViewPage>(v.call_as(&scout.key, verbs::AGENT_INBOX, &inbox, home())).expect("the agent reads its own inbox"));
+        keys.sort();
+        keys
+    };
+    let owners = |v: &mut Vault| -> Vec<RowKey> { keys_of(&v.owner::<_, ViewPage>(verbs::AGENT_INBOX, &inbox, home())) };
+    assert_eq!((agents(&mut v), owners(&mut v)), (vec![], vec![]), "the agent's done hides the item in both reads");
+
+    v.tick_after(1_000);
+    add(&mut v, &add_args(&about, b"e2", "for the Owner alone", vec![owner]), home());
+    assert_eq!((agents(&mut v), owners(&mut v)), (vec![], vec![]), "an event the agent is not delivered lifts its done in neither read");
+
+    v.tick_after(1_000);
+    let for_agent = add(&mut v, &add_args(&about, b"e3", "for the agent alone", vec![agent]), home()).item;
+    let mut both = vec![item.clone(), for_agent];
+    both.sort();
+    assert_eq!(agents(&mut v), both, "the agent is shown the item again, and the event that concerns it");
+    assert_eq!(owners(&mut v), vec![item], "the Owner's read of the slice shows the item again too: the read state is the agent's");
+}
+
+/// The old door's order (old `inbox/list.rs`, `inbox_mark`): a "seen" over a "done" or a "later" that hides the item
+/// writes nothing and answers the mark that stands, so a "seen" a client sends as it draws never takes a done back.
+#[test]
+fn a_seen_sent_after_a_done_writes_nothing_and_the_item_stays_hidden() {
+    let mut v = vault();
+    let owner: Id = v.owner_person().into();
+    let about = note(&mut v, "the seed order", home());
+    let item = add(&mut v, &add_args(&about, b"e1", "first", vec![]), home()).item;
+    let mark = |mark| MarkArgs { reader: owner, item: item.clone(), mark, until: None };
+    let _: Marked = v.owner(verbs::MARK, &mark(Mark::Done), home());
+    let stored = pack_rows(&mut v);
+    let seen: Marked = v.owner(verbs::MARK, &mark(Mark::Seen), home());
+    assert_eq!((seen.mark, seen.before), (Mark::Done, Mark::Done), "the answer names the done that stands");
+    assert_eq!(pack_rows(&mut v), stored, "no row was written or changed");
+    assert!(activity(&mut v, home()).groups.is_empty(), "the item stays hidden");
+}
+
+/// A cursor is a position among the items: an `after` that names a row of another table is refused with the
+/// pack's word, on a page and in the board's section, never read from the start.
+#[test]
+fn an_after_that_names_a_row_of_another_table_is_refused_on_a_page_and_in_the_section() {
+    use pack_vault_views::forms::{ActivityArgs, Part, SectionLayoutState, SectionRequest};
+    let mut v = vault();
+    let about = note(&mut v, "the seed order", home());
+    add(&mut v, &add_args(&about, b"e1", "first", vec![]), home());
+    let word = Err(pack_vault_views::words::INPUT_UNREADABLE.as_str().to_string());
+    let page = v.owner_answer(verbs::ACTIVITY, &ActivityArgs { after: Some(about.clone()), ..ActivityArgs::default() }, home());
+    assert_eq!(outcome::<ViewPage>(page), word, "a page");
+    let request = SectionRequest { part: Part::State, message: None, budget_tokens: 1_000, rows_max: 16, after: Some(about), layout: SectionLayoutState::default() };
+    let section = v.owner_answer(crate::board_caller::ASK, &request, home());
+    assert!(matches!(&section, core_gate::CallAnswer::Refused { .. }), "the section: {section:?}");
 }
