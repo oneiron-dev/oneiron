@@ -899,6 +899,27 @@ fn a_head_that_already_carries_a_prefix_the_rows_do_not_know_is_settled_from_the
     assert_eq!(pointer(&mut vault, repository, "head"), code_stand_in::PointerRow { to: full, moves: 3 }, "the set-up, the move the rows did not know, the second prefix: no prefix moved twice");
 }
 
+/// The twin of the test above on the second pointer. Green's move is a nested act that is applied apart from the
+/// step's rows: after a stop between the two, or a person's yes to a held move, green already names the landed
+/// commit and the rows do not know. The step reads the real green first and settles from it once the slow check
+/// passed: the batch turns green and no second move is asked for. (Before, that move was refused
+/// `code.pointer_moved` at every step and the batch stayed landed for good, with every later batch behind it.)
+#[test]
+fn a_green_pointer_that_already_names_the_landed_commit_is_settled_from_the_pointer_and_green_moves_no_second_time() {
+    let (mut vault, repository) = checked_vault(&["checker"], &["checker:slow"]);
+    let tree = commit_id(repository, base(), &[id("change one")]);
+    let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
+    // The move the rows do not know: green names the commit the batch is about to land.
+    let _: PointerAdvanced = owner(&mut vault, POINTER_ADVANCE, &PointerAdvanceArgs { repository, pointer: "green".into(), expected: Some(base()), to: tree });
+    let words = run_and_words(&mut vault, 12);
+    assert_eq!(words.iter().filter(|word| word.as_str() == "queue.landed" || word.as_str() == "queue.green").collect::<Vec<_>>(), vec!["queue.landed", "queue.green"], "the receipts say that it landed and turned green, once each");
+    let after = status(&mut vault, repository);
+    assert_eq!((after.batches[0].state, after.batches[0].landed, after.head, after.green), (BatchState::Green, Some(tree), Some(tree), Some(tree)), "settled from the pointer");
+    assert!(after.proposals.iter().all(|row| row.state == ProposalState::Green));
+    assert_eq!(after.verdicts.iter().filter(|row| row.phase == CheckPhase::Slow).map(|row| row.outcome).collect::<Vec<_>>(), vec![CheckOutcome::Pass], "the pointer's word alone turned nothing green: the slow check passed first");
+    assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: tree, moves: 2 }, "the set-up and the move the rows did not know: the queue asked for no second move");
+}
+
 /// The old rule of the contract review (old `merge_queue/contract_review.rs`, fix 4365): a removed public name is
 /// routed to a person on a RED verdict too, and the verdict stays red. The bad change goes back to its writer with
 /// its failing verdict AND with the reason a person must see; nothing lands.

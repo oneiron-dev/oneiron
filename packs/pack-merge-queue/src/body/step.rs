@@ -777,10 +777,18 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
             again => ask(act, batch, &again, green).map(Some),
         };
     }
+    // THE POINTER FIRST, as for the head: green's move is a nested act applied apart from this step's rows. After a
+    // stop between the two, or a person's yes to a held move, green already names this batch's commit and the rows
+    // do not know: the step settles from the real pointer and asks for no second move. Only here, after every
+    // slow check of the tree passed: the pointer's word alone turns nothing green.
     let args = PointerAdvanceArgs { repository, pointer: POINTER_GREEN.to_owned(), expected: Some(green.unwrap_or(batch.base)), to: landed };
-    let advanced = match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args) {
-        Ok(advanced) => advanced,
-        Err(refusal) => return or_waits_on_a_moved_pointer(Err(refusal), batch.batch).map(Some),
+    let advanced = if pointer(act, repository, POINTER_GREEN) == Some(landed) {
+        Called::DoneBefore
+    } else {
+        match leaned::call::<_, PointerAdvanced>(act.cx, act.core, &names::CODE_POINTER_ADVANCE, &args) {
+            Ok(advanced) => advanced,
+            Err(refusal) => return or_waits_on_a_moved_pointer(Err(refusal), batch.batch).map(Some),
+        }
     };
     match advanced {
         Called::Held(held) => Ok(Some(StepEnd::WaitsOn(held, Batch::new()))),
