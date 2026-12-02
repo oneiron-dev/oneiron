@@ -216,7 +216,8 @@ fn a_member_with_no_power_causes_no_request_and_the_key_is_in_no_row() {
     assert!(compute.iter().all(|seen| seen.header("host") == Some(wire::HOST)), "every compute request names GCE's host");
     assert!(compute.iter().all(|seen| !String::from_utf8_lossy(&seen.body).contains(refresh) && seen.headers.iter().all(|(_, v)| !v.contains(refresh))), "the kept value never goes to GCE");
     assert!(issuer.iter().all(|seen| seen.method == "POST" && seen.path == "/token" && seen.header("host") == Some(ISSUER) && String::from_utf8_lossy(&seen.body).contains(refresh)), "the kept value goes to the issuer alone");
-    for value in [refresh, SHORT_LIVED] {
+    assert!(compute.iter().all(|seen| !String::from_utf8_lossy(&seen.body).contains(CLIENT_ID)), "nor the client");
+    for value in [refresh, SHORT_LIVED, std::str::from_utf8(CLIENT_SECRET).expect("text")] {
         assert!(vault.tables_holding(value.as_bytes()).is_empty(), "the login is in no stored row: {:?}", vault.tables_holding(value.as_bytes()));
         assert!(answers.iter().all(|answer| !format!("{answer:?}").contains(value)), "nor in an answer");
     }

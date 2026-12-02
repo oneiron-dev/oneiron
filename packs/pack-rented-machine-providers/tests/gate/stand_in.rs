@@ -9,7 +9,9 @@ use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
+use core_secret::Handle;
 use core_secret::broker::{Binding, Destination, Placement};
+use core_secret::renewal::RenewalClient;
 use pack_rented_machine_providers::gce::forms::{AccountSeen, ConnectArgs};
 use pack_rented_machine_providers::gce::{body::account_id, keys, verbs, wire, wire::HOST};
 use proofs_host::{Answer, Build, Route, Seen, Service};
@@ -25,6 +27,9 @@ pub const ZONE: &str = "us-central1-a";
 pub const IMAGE: &str = "projects/example-images/global/images/oneiron-box-1";
 /// Made-up logins: never a real token.
 pub const REFRESH: &[u8] = b"stand-in-refresh-0001";
+/// A made-up OAuth client of the issuer (Google's refresh names the client by `client_id` and `client_secret`).
+pub const CLIENT_ID: &str = "stand-in-client-0001.apps.example.invalid";
+pub const CLIENT_SECRET: &[u8] = b"stand-in-client-secret-0001";
 pub const SHORT_LIVED: &str = "stand-in-access-";
 
 pub fn home() -> Place {
@@ -114,8 +119,12 @@ fn query(seen: &Seen, name: &str) -> Option<String> {
 pub fn issuer_routes(far: &Arc<Mutex<Gce>>) -> Vec<Route> {
     let issuer = far.clone();
     vec![Route::new("POST", "/token", move |seen| {
+        // Google's token endpoint: a form with exactly these fields for a refresh by a confidential client.
         let body = String::from_utf8_lossy(&seen.body).to_string();
-        if !body.contains("grant_type=refresh_token") || !body.contains(std::str::from_utf8(REFRESH).expect("text")) {
+        let fields: BTreeMap<&str, &str> = body.split('&').filter_map(|pair| pair.split_once('=')).collect();
+        let text = |bytes: &'static [u8]| std::str::from_utf8(bytes).expect("text");
+        let wanted = BTreeMap::from([("grant_type", "refresh_token"), ("refresh_token", text(REFRESH)), ("client_id", CLIENT_ID), ("client_secret", text(CLIENT_SECRET))]);
+        if fields != wanted || seen.header("content-type") != Some("application/x-www-form-urlencoded") {
             return Answer::new(400, json!({ "error": "invalid_grant", "error_description": "Bad Request" }).to_string());
         }
         let mut far = issuer.lock().expect("the stand-in");
@@ -234,12 +243,16 @@ impl Vault {
         account_id(PROJECT)
     }
 
-    /// The Owner keeps the account's login (one that renews itself at the issuer) with the core's own verb, bound to
+    /// The Owner keeps the account's login (one that renews itself at the issuer, by a confidential client whose secret
+    /// the Owner keeps too) with the core's own verb, bound to
     /// GCE's compute host for the three entries that use it, and connects the account at the home world.
     pub fn connect(&mut self) -> AccountSeen {
         let account = Vault::account();
         let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
-        let placement = Placement::BearerRenewed { issuer: Destination { host: ISSUER.into(), subdomains: false }, path: "/token".into() };
+        let issuer = Destination { host: ISSUER.into(), subdomains: false };
+        let client: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings: Vec::new(), placement: Placement::ClientSecret { issuer: issuer.clone() }, paid: false, value: CLIENT_SECRET.to_vec() }, core_vault::log::log_place());
+        let client = RenewalClient::Confidential { id: CLIENT_ID.into(), secret: Handle(client.secret) };
+        let placement = Placement::BearerRenewedByClient { issuer, path: "/token".into(), client };
         let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement, paid: false, value: REFRESH.to_vec() }, core_vault::log::log_place());
         self.owner(verbs::ACCOUNT_CONNECT, &ConnectArgs { project: PROJECT.into(), login: kept.secret.0 }, home())
     }

@@ -41,7 +41,9 @@ Against a real GCE account every sentence is NOT PASSED: no real account in this
 | 8 | a secret leaving: only the boot image; a member cannot change it; the login only to the table's hosts | PART: a member who sets the normal key is refused the boot image with `setting.risky_needs_owner`, PASSED `a_member_cannot_change_the_boot_image`; the login only to the compute host PASSED in test 5; the image in a create that leaves NOT PASSED (G103/MW-1). The provider's own end keeps the disk (`instanceTerminationAction: STOP`, `CHOICE[GQ-4]`) | |
 
 The login: a service account key that SIGNS a token is need G5: NOT PASSED for that login. Built: a login that renews
-itself at its issuer (`Placement::BearerRenewed`, the stand-in's token endpoint), named by its handle in the account row.
+itself at its issuer by a confidential client (`Placement::BearerRenewedByClient`, the client's secret kept with
+`Placement::ClientSecret`), named by its handle in the account row; the stand-in's token endpoint takes only Google's
+refresh form (`grant_type`, `refresh_token`, `client_id`, `client_secret`, form-encoded), on a service of its own.
 
 ## The four every pack owes
 - Installed and used with no step by hand: every test installs with the core's verb and a tick, and sets keys with
@@ -113,7 +115,7 @@ reached by no erase, on purpose: nothing of a person's words is in it.
 - The sweep that lists the boxes under the tag and reports an unknown one: gpu-jobs has no report verb, and the tag
   waits for the vault's id (RP-2).
 - From the second reading, not done in the mend run: MED 1, 5, 6 (a gpu-jobs order; gpu-jobs has not landed here),
-  MED 10 (the refresh by client), MED 11 to 13 in part (exact routes, pages), MED 15 (`guestAccelerators`), MED 16
+  MED 11 to 13 in part (exact routes, pages), MED 15 (`guestAccelerators`), MED 16
   (G53), MED 17 (the quote's revision), LOW 4 (a byte-for-byte test against the gpu-jobs crate).
 - The main path, a close between the create's intent and its answer, the image in a create that leaves, the quota
   word at the outcome: the create cannot leave (G103/MW-1).
