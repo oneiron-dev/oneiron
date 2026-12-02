@@ -1,10 +1,10 @@
 # pack-linkedin: notes of the first build
 
 ## The three numbers
-- Lines of Rust: 1,261 of code (`src/`, tests apart), 867 of tests; the old rows it stands for: 4,344 lines (the
+- Lines of Rust: 1,291 of code (`src/`, tests apart), 892 of tests; the old rows it stands for: 4,344 lines (the
   table below), of which 855 more are dropped.
 - Seconds, on the builders' machine shared with other builders (`tools/crate_seconds.sh`, three runs): the check
-  after a one-line edit 0.37, 0.87, 0.70 s; the tests 4.97, 4.88, 4.34 s; 2,128 lines with the tests.
+  after a one-line edit 0.37, 0.87, 0.70 s; the tests 4.97, 4.88, 4.34 s (measured at 2,128 lines, before the last two commits added 55).
 - Tests: 22 (16 in `src/`, 6 doors in `tests/linkedin/`), all passing; 0 ignored.
 - The composer is the text box named as the message box: the page's search box above it is never typed into (found by
   this build's own reading; the bench's page carries a search box first).
