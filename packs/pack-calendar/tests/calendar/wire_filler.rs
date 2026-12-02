@@ -22,12 +22,22 @@ const FETCH: Name = Name::new("caldavstandin.fetch");
 const ROWS: Name = Name::new("caldavstandin.rows");
 const UNREADABLE: Name = Name::new("caldavstandin.unreadable");
 const FORM_FAR: Name = Name::new("caldavstandin.form.far");
+/// The collection the stand-in holds also when it is empty; any other is held while a resource sits under it.
+pub const CALENDAR: &str = "/calendars/team-0001/";
+/// Resources under this path are in no listing, and every fetch hands them over.
+pub const UNLISTED: &str = "/unlisted/";
 
 /// What the far calendar holds: each resource's href, ETag and calendar text; and whether it refuses the login.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Far {
     pub login_refused: bool,
     pub resources: Vec<(String, String, Vec<u8>)>,
+}
+
+impl Far {
+    fn holds(&self, calendar: &str) -> bool {
+        calendar == CALENDAR || self.resources.iter().any(|(href, _, _)| href.starts_with(calendar))
+    }
 }
 
 pub fn filler() -> (Declaration, Filler) {
@@ -68,19 +78,27 @@ impl CompiledBody for Filler {
         let far = view.get(&far_key()).and_then(|row| row.read::<Far>()).unwrap_or_default();
         if name == &LIST {
             let asked: WireList = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-            let listing = if far.login_refused {
+            // A collection lists its own members and no other's. A request for a collection the service does not
+            // hold finds none there (a 404), so a pull that asks with the wrong calendar is seen.
+            let listing = if !far.holds(&asked.calendar) {
+                WireListing { end: WireEnd::NotThere, whole_view: false, resources: Vec::new(), gone: Vec::new(), cursor: None }
+            } else if far.login_refused {
                 WireListing { end: WireEnd::LoginRefused, whole_view: false, resources: Vec::new(), gone: Vec::new(), cursor: None }
             } else {
-                let resources = far.resources.iter().map(|(href, etag, _)| WireListed { resource: href.clone(), revision: etag.clone() }).collect();
+                let resources = far.resources.iter().filter(|(href, _, _)| href.starts_with(&asked.calendar)).map(|(href, etag, _)| WireListed { resource: href.clone(), revision: etag.clone() }).collect();
                 WireListing { end: WireEnd::Done, whole_view: asked.cursor.is_none(), resources, gone: Vec::new(), cursor: Some("sync-token-0001".into()) }
             };
             return answer(postcard::to_allocvec(&listing).expect("plain data"));
         }
         let asked: WireFetch = postcard::from_bytes(&request).map_err(|_| unreadable())?;
-        let fetched = if far.login_refused {
+        let fetched = if !far.holds(&asked.calendar) {
+            WireFetched { end: WireEnd::NotThere, resources: Vec::new() }
+        } else if far.login_refused {
             WireFetched { end: WireEnd::LoginRefused, resources: Vec::new() }
         } else {
-            let resources = far.resources.iter().filter(|(href, _, _)| asked.resources.contains(href)).map(|(href, etag, text)| WireResource { resource: href.clone(), revision: etag.clone(), text: text.clone() }).collect();
+            // A resource with no text is listed and not handed over (a fetch that came short); one under `UNLISTED`
+            // is handed over though nobody asked for it. Both are what a connector may answer: a pull checks them.
+            let resources = far.resources.iter().filter(|(href, _, text)| (asked.resources.contains(href) && href.starts_with(&asked.calendar) && !text.is_empty()) || href.starts_with(UNLISTED)).map(|(href, etag, text)| WireResource { resource: href.clone(), revision: etag.clone(), text: text.clone() }).collect();
             WireFetched { end: WireEnd::Done, resources }
         };
         answer(postcard::to_allocvec(&fetched).expect("plain data"))

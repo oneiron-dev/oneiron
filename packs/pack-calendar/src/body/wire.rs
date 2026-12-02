@@ -190,8 +190,12 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     }
     // A text that does not read, or a value out of bounds, fails the pull whole: nothing lands, nothing is read as
     // removed, the word is kept on the account's row for its reader, and the next pull is armed.
+    // What a connector hands over is data: only a resource the listing named is this calendar's word, and one it
+    // hands over beside them is not imported. One pass over each side.
+    let named: std::collections::BTreeSet<&str> = resources.iter().map(String::as_str).collect();
+    let came: Vec<&crate::forms::WireResource> = fetched.resources.iter().filter(|resource| named.contains(resource.resource.as_str())).collect();
     let mut events = Vec::new();
-    for resource in &fetched.resources {
+    for resource in &came {
         match parsed(&resource.text) {
             Ok(of_resource) => events.extend(of_resource),
             Err(refusal) => {
@@ -201,7 +205,8 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
         }
     }
     // Absence means something only when the listing was whole AND every listed resource came.
-    let whole = listing.whole_view && resources.iter().all(|listed| fetched.resources.iter().any(|resource| &resource.resource == listed));
+    let every_listed_came = came.iter().map(|resource| resource.resource.as_str()).collect::<std::collections::BTreeSet<_>>().len() == named.len();
+    let whole = listing.whole_view && every_listed_came;
     let (import, batch) = match import_events(call, &row.system, &events, whole) {
         Ok(landed) => landed,
         Err(refusal) => {
@@ -211,8 +216,12 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     };
     row.paused = false;
     row.paused_by = None;
-    row.cursor = listing.cursor.clone();
+    // The cursor moves only with a batch that covered what was listed: after a fetch that came short the next
+    // pull lists from where this one did.
+    if every_listed_came {
+        row.cursor = listing.cursor.clone();
+    }
     let batch = batch.put(draft(key.clone(), stored.place, &row)?);
-    let output = PullOutput { listed, fetched: u32::try_from(fetched.resources.len()).unwrap_or(u32::MAX), import: import.counts, paused: false, erased_here: import.erased_here };
+    let output = PullOutput { listed, fetched: u32::try_from(came.len()).unwrap_or(u32::MAX), import: import.counts, paused: false, erased_here: import.erased_here };
     done(&output, batch).map(|answer| answer.arming(verbs::PULL, key, again))
 }

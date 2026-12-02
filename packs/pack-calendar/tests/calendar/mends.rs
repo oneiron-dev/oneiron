@@ -420,3 +420,36 @@ fn an_event_found_in_talk_with_no_uid_is_named_by_its_evidence_and_found_again_i
     let other = put(&mut vault, &EventPut { evidence: vec![one], ..found });
     assert!(other.created && other.event != first.event, "other evidence is another event");
 }
+
+/// The reading's line 26: what a connector hands over is data. A resource the listing did not name is not imported,
+/// and the listing's cursor is kept only when every listed resource came (a fetch that came short is no whole view
+/// and moves no cursor).
+#[test]
+fn a_pull_imports_only_what_its_listing_named_and_keeps_the_cursor_only_when_every_listed_resource_came() {
+    let (mut vault, account) = opened_with_an_account();
+    let cursor = |vault: &mut proofs_host::Vault| stored(vault).into_iter().find(|(key, _)| key.table == kinds::ACCOUNT).and_then(|(_, row)| row.read_in_form::<pack_calendar::forms::AccountRow>().ok()).expect("the account's row").cursor;
+    let listed = ("/calendars/team-0001/kept.ics".to_owned(), "\"etag-1\"".to_owned(), resource(KEPT, "the event the listing names", "20260312T090000Z", "20260312T100000Z"));
+    let short = ("/calendars/team-0001/lost.ics".to_owned(), "\"etag-1\"".to_owned(), Vec::new());
+    let unlisted = (format!("{}other.ics", crate::wire_filler::UNLISTED), "\"etag-1\"".to_owned(), resource(LOST, "an event nobody listed", "20260313T090000Z", "20260313T100000Z"));
+    let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources: vec![listed.clone(), short, unlisted.clone()] });
+    let came_short = pull(&mut vault, account);
+    assert_eq!((came_short.listed, came_short.import.landed), (2, 1), "the listed event lands, the one nobody listed does not: {came_short:?}");
+    assert_eq!(stored_events(&mut vault), 1);
+    assert_eq!(cursor(&mut vault), None, "a fetch that came short moves no cursor");
+    let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources: vec![listed, unlisted] });
+    pull(&mut vault, account);
+    assert_eq!(cursor(&mut vault).as_deref(), Some("sync-token-0001"), "every listed resource came: the cursor is kept");
+    assert_eq!(stored_events(&mut vault), 1);
+}
+
+/// The reading's line 50, the stand-in's side: a pull asks the connector for its account's own calendar. An account
+/// of another calendar gets nothing of the first one's.
+#[test]
+fn a_pull_asks_the_connector_for_its_own_calendar_and_lands_nothing_of_another() {
+    let (mut vault, _account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    let other: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { connector: crate::wire_filler::FILLER, system: "caldav:other-0001".to_owned(), calendar: "/calendars/other-0001/".to_owned(), read_only: true, own_address: None });
+    let pulled = pull(&mut vault, other.account);
+    assert_eq!((pulled.listed, pulled.import.landed), (0, 0), "{pulled:?}");
+    assert_eq!(stored_events(&mut vault), 0);
+}
