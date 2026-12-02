@@ -576,6 +576,39 @@ fn s7_an_erase_marks_the_ask_that_named_the_caller_owed_and_the_sweep_withdraws_
     assert_eq!(rows_holding(&mut vault, gone), 0, "no stored row of the pack holds the erased id");
 }
 
+/// The lead's ruling on a HELD withdrawal (MED 1), in a vault: the first ask is made under the Owner's row
+/// "reversible work never asks"; the erase marks the ask owed; the Owner then writes that row back to "always
+/// ask", so the sweep's nested withdrawal is held. Two sweeps later the question is still owed, ONE ask stands
+/// and no second ask went out (the entry that hears called nothing; the sweep waited on the held withdrawal).
+#[test]
+fn s7_a_held_withdrawal_leaves_the_ask_owed_and_one_ask_standing_and_sends_no_second_ask() {
+    use core_checkin::{Author, Mode, ModeRow, Subject as About, Whom, classes as checkin_classes, mode_row_id};
+    use core_gate::core_body::part_b::checkin::{self as checkin_verbs, ModeChange};
+    let mut vault = with_tasks(true);
+    let owner = vault.owner_person();
+    let gone = a_caller(&mut vault, "named, then erased");
+    let stays = a_caller(&mut vault, "named and kept");
+    let verb = Subject::Verb(Name::new("notes.note.put"));
+    let names = vec![Named { name: Subject::Caller(gone), count: 9 }, Named { name: Subject::Caller(stays), count: 5 }];
+    let _: Reported = vault.owner(verbs::REPORT, &ReportArgs { subject: verb.clone(), kind: crossing::CALLS, tally: 50_000_000, machine: None, names }, place());
+    let of = QuestionRef { subject: verb.id(), kind: crossing::CALLS };
+    sweep_and_confirm(&mut vault);
+    let QuestionState::Asked { ask: Some(first) } = the_question(&mut vault, &of).state else { panic!("asked") };
+    let (about, whom, author) = (About::Class(checkin_classes::REVERSIBLE_WORK), Whom::Everyone, Author::PolicyHolder(owner));
+    let row = ModeRow { id: mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: Mode::AlwaysAsk, author };
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, gone), place());
+    vault.ticks(1);
+    assert_eq!(the_question(&mut vault, &of).state, QuestionState::Withdrawing { ask: first }, "the hearing marked the ask owed");
+    let written = vault.owner_answer(checkin_verbs::WRITE_MODE_ROW, &ModeChange::Put(row), place());
+    vault.done_or_confirmed(written, &checkin_verbs::WRITE_MODE_ROW);
+    let ticks = [vault.tick_after(15_000), vault.tick_after(15_000)];
+    let sweeps_held = ticks.iter().flat_map(|t| t.receipts.iter()).filter(|r| r.verb == verbs::SWEEP && r.end == core_gate::ReceiptEnd::Held).count();
+    assert!(sweeps_held >= 1, "the sweep's act waited on its held withdrawal");
+    let held = the_question(&mut vault, &of);
+    assert_eq!((held.state, held.asks), (QuestionState::Withdrawing { ask: first }, 1), "still owed while the withdrawal is held");
+    assert_eq!(asks_open_with(&mut vault, owner.into()), vec![first], "one ask stands and no second went out");
+}
+
 /// The second LOW: a report naming a row of `memory.entity` that is no person (a task of `tasks`) opens no
 /// question and names it nowhere.
 #[test]
