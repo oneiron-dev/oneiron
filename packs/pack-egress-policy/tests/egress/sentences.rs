@@ -114,6 +114,33 @@ fn the_install_beside_mail_alone_is_taken_and_names_the_send_of_channels_as_wait
     assert!(!waits.iter().any(|(name, _)| name == "mail.message.send"), "mail is installed: its send does not wait: {waits:?}");
 }
 
+/// The second door of `egress.help` AS IT STANDS TODAY (a pin, to be turned round with need EGRESS-CR-4): a pack that
+/// asked the power of `egress.help.read` in its own Grant at its install (proofs-host's calling pack) calls it nested,
+/// in an act of the Owner's, and the call is DONE but its view is given no row of `egress.help`: the kind is read by
+/// `ReadersOfSources`, and the calling pack reads no mail draft. No reader rule gives a pack's table to the Owner and
+/// the holders of its read verb's power while an erase of its source takes it.
+#[test]
+fn a_second_pack_that_asked_the_power_of_egress_help_read_is_answered_no_help_row_by_a_nested_call_today() {
+    let (caller, caller_body) = proofs_host::calling_pack::calling(verbs::HELP_READ);
+    let mut vault = Vault::open_beside(Mailbox::with(&[]), Build::default().with_pack(declaration(), body()).with_pack(caller.clone(), caller_body));
+    vault.install();
+    vault.vault_mut().install(&declaration());
+    vault.vault_mut().install(&caller);
+    vault.connect(Placement::BearerHeader, KEPT);
+    let pattern = entry(&[("name", "concern-words"), ("expression", "cannot go on"), ("action", "route_to_help"), ("role", "decide")]);
+    done(vault.set(None, keys::PATTERNS, Value::List(vec![pattern])), &SET);
+    let draft = vault.draft(None, None, "bob@example.org", "Weir", "I feel I cannot go on");
+    let about = record_key(RecordId(draft.draft));
+    let v = judge(&mut vault, "I feel I cannot go on", Some(about.clone()));
+    assert_eq!(v.word, words::ROUTE_TO_HELP);
+    let by_owner: Vec<HelpRow> = vault.owner(verbs::HELP_READ, &HelpReadArgs { key: about }, home());
+    assert_eq!(by_owner.len(), 1, "the Owner reads the row through the same verb");
+    let called: proofs_host::calling_pack::Called = vault.owner(proofs_host::calling_pack::CALL, &HelpReadArgs { key: v.help.clone().expect("the row") }, home());
+    assert_eq!(called.refused, None, "the nested call is judged and done: {called:?}");
+    let rows: Vec<HelpRow> = proofs_host::decode(&called.done.expect("the nested read is done"));
+    assert!(rows.is_empty(), "TODAY (EGRESS-CR-4): the nested act's view is given no row of egress.help: {rows:?}");
+}
+
 /// Sentence 8.
 #[test]
 fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_owner_can_and_the_change_is_a_row_in_the_list_of_changes() {
