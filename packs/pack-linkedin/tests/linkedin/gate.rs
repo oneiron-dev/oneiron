@@ -50,6 +50,26 @@ fn today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_n
     }
 }
 
+/// THE DOORS AGAINST THE REAL BOX (the second mend run, item 3), pinned ONCE as it stands on `rebuild` after landing
+/// 70: with the browser-automation pack itself in place of the stand-in, the Owner opens a seat (`browser.open`), and
+/// `linkedin.seat.set`, called by the same Owner for his own address, reads it through the real `browser.seat.read`:
+/// the box answers `browser.no_such_seat` (lead line LI-RB1: the seat's row is not given to a read this pack's verb
+/// makes). No seat can be named, so a send through this filler is refused before its look, behind which G74 still
+/// stands (`today_a_send_through_this_filler_is_refused_at_the_look_at_the_members_seat_need_g74`). Nothing is
+/// journalled. When the seat reads and G74 lands, this test is TURNED ROUND into sentences 1 and 2 with the real box.
+#[test]
+fn today_the_real_box_answers_this_packs_read_of_the_members_own_seat_as_no_seat() {
+    use pack_browser_automation::forms::{OpenArgs, SeatSeen};
+    let mut vault = vault_with_the_real_box();
+    let _: Id = vault.owner(BIND, &(), home());
+    let seen: SeatSeen = vault.owner(pack_browser_automation::verbs::OPEN, &OpenArgs::default(), home());
+    let refusal = refused(vault.owner_answer(pack_linkedin::verbs::SEAT_SET, &SeatArgs { identity: identity(), seat: seen.seat }, home()));
+    assert_eq!(refusal.word.as_str(), "browser.no_such_seat", "{refusal:?}");
+    let frame = send_frame("send", &a_thread(&mut vault, the_box::THREAD), &a_turn(&mut vault, WORDS));
+    assert!(matches!(send_under(&mut vault, "one send", &frame), CallAnswer::Refused { .. }), "no seat: the send is refused");
+    assert!(own_rows(&mut vault).iter().all(|(key, _)| key.table != pack_linkedin::kinds::SEND), "nothing journalled");
+}
+
 /// The port's answer through the real channels pack: `channels.read` (`Carried`) asks this filler's `describe`, and
 /// what it answers is what this pack declares it carries, read with the channels pack's own form.
 #[test]

@@ -49,6 +49,25 @@ pub fn vault_with(site: Site) -> Vault {
     vault
 }
 
+/// A rooted vault as [`vault_with`], with the browser-automation pack ITSELF in place of the stand-in box (and the
+/// views pack its asks are shown through); no driver is reached: nothing here gets past the look.
+pub fn vault_with_the_real_box() -> Vault {
+    let (selector, selecting) = selector();
+    let build = Build::default()
+        .with_pack(pack_channels::declaration(), pack_channels::body())
+        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(selector.clone(), selecting)
+        .with_pack(pack_web_access::declaration(), pack_web_access::body())
+        .with_pack(pack_vault_views::declaration(), pack_vault_views::body())
+        .with_pack(pack_browser_automation::declaration(), pack_browser_automation::body())
+        .with_pack(pack_linkedin::declaration(), pack_linkedin::body());
+    let mut vault = Vault::open(build);
+    for declaration in [selector, pack_vault_views::declaration(), pack_browser_automation::declaration(), pack_channels::declaration(), pack_notes::declaration(), pack_linkedin::declaration()] {
+        vault.install(&declaration);
+    }
+    vault
+}
+
 /// The member's seat, opened in the box and named for the LinkedIn address, by the Owner (the member is him here):
 /// the address is bound to him first, as his own delegated account.
 pub fn a_seat(vault: &mut Vault) -> Id {
