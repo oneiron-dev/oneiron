@@ -1064,3 +1064,34 @@ fn while_green_waits_for_a_slow_check_that_has_not_decided_a_second_change_is_ch
     assert!(green.batches.iter().all(|batch| batch.state == BatchState::Green), "green follows both, in the order of commits: {:?}", green.batches.iter().map(|batch| batch.state).collect::<Vec<_>>());
     assert_eq!(pointer(&mut vault, repository, "green"), code_stand_in::PointerRow { to: second, moves: 3 });
 }
+
+/// A red first group of a split request. Sixty-four changes are one request of two groups (a mask is 63 wide); the
+/// last change of the first group is bad. It goes back to its writer; the survivors of the first group take that
+/// group's place in the line, are staged before the group that follows, and land; then the following group is
+/// staged on the head the survivors reached, and lands. (Before, the following group, formed earlier than the
+/// survivors' batch, was taken first, waited for the survivors, and the survivors were never staged.)
+#[test]
+fn a_red_first_group_of_a_split_request_its_survivors_take_its_place_in_the_line_and_the_group_that_follows_lands() {
+    let (mut vault, repository) = checked_vault(&["checker"], &[]);
+    for (key, value) in [(keys::SPECULATION_WIDTH, 1), (keys::CHECKS_AT_ONCE, 64)] {
+        done(vault.set(None, key.clone(), Value::Int(value)), &key);
+    }
+    for n in 0..64 {
+        let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, &format!("change {n}"), &[], None));
+    }
+    run(&mut vault, 1);
+    let formed = status(&mut vault, repository);
+    let first_group = formed.batches.iter().position(|batch| batch.follows.is_none()).expect("the first group");
+    assert_eq!((formed.batches.len(), formed.batches[first_group].proposals.len()), (2, 63), "one request, two groups");
+    let (in_order, follower) = (changes_in_batch_order(&formed, first_group), changes_in_batch_order(&formed, 1 - first_group));
+    let _: () = owner(&mut vault, MARK_RED, &commit_id(repository, base(), &in_order));
+
+    run(&mut vault, 160);
+    let after = status(&mut vault, repository);
+    let state_of = |change: Id| after.proposals.iter().find(|row| row.change == change).expect("the proposal").state;
+    assert_eq!(state_of(in_order[62]), ProposalState::Returned, "the bad change went back to its writer");
+    assert!(in_order[..62].iter().all(|change| state_of(*change) == ProposalState::Green), "the survivors of the first group landed");
+    assert_eq!(state_of(follower[0]), ProposalState::Green, "and the group that followed it landed after them");
+    let survivors_head = commit_id(repository, base(), &in_order[..62]);
+    assert_eq!(pointer(&mut vault, repository, "head").to, commit_id(repository, survivors_head, &follower), "the following group was staged on the head the survivors reached");
+}

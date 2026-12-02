@@ -914,8 +914,11 @@ fn queue_survivors(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Op
     let survivors_batch = Id::of(purposes::BATCH, &[&repository.to_stored(), b"survivors", &batch.batch.to_stored()]);
     let end = match survivors::form_survivors(&source, SurvivorCaller::Step, head, green, survivors_batch) {
         SurvivorFormation::Decided { link: SurvivorLink::Batch(id), survivors, .. } => {
-            // The survivors take their source's place in its request: they follow what it followed.
-            let formed = BatchRow { batch: id, repository, base: batch.base, proposals: survivors.clone(), paths: Vec::new(), state: BatchState::Queued, follows: batch.follows, landed: None, landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: act.cx.at, owes: Owes::default(), moving: None };
+            // The survivors take their source's place in its request AND IN THE LINE (the old `survivors.rs` kept the
+            // source's sequence, and `batch_split.rs` follows the survivor link): they follow what it followed and
+            // carry the moment it was formed at, so the group that follows the source in a split request, formed
+            // before these survivors were, is not taken first and left waiting for them for ever.
+            let formed = BatchRow { batch: id, repository, base: batch.base, proposals: survivors.clone(), paths: Vec::new(), state: BatchState::Queued, follows: batch.follows, landed: None, landed_through: 0, decisions: Vec::new(), quarantine: None, survivors: None, formed_at: batch.formed_at, owes: Owes::default(), moving: None };
             let rows = put_batch_as_read(act, &BatchRow { survivors: Some(id), ..batch.clone() })?.and(put_batch_as_read(act, &formed)?).and(move_proposals(act, repository, &survivors, |row| ProposalRow { batch: Some(id), ..row })?);
             did(Step::Requeued, Some(id), rows, true)?
         }
