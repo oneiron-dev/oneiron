@@ -6,8 +6,6 @@
 //! each answer's shape comes. It makes no page and runs no browser: it keeps a page as rows and counts what it is
 //! asked to do. No request goes to any other machine.
 
-#![allow(dead_code)]
-
 use core_gate::tick::TickReport;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -404,9 +402,13 @@ impl Vault {
         steps.steps
     }
 
+    /// One call with a verb's arguments, by the Owner (`None`) or a person on the device: the set-up's own two
+    /// calls, chosen by who calls.
     pub fn call_with<T: serde::Serialize>(&mut self, who: Option<KeyHandle>, verb: core_pack_api::base::register::Name, args: &T, place: Place) -> CallAnswer {
-        let frame = ActInput { args: postcard::to_allocvec(args).expect("a test's arguments encode"), ..ActInput::default() };
-        self.vault.call(who, verb, frame, place)
+        match who {
+            Some(key) => self.vault.call_as(&key, verb, args, place),
+            None => self.vault.owner_answer(verb, args, place),
+        }
     }
 
     pub fn presses_seen(&self) -> usize {
