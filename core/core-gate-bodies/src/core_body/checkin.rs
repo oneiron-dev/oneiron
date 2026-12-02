@@ -187,7 +187,7 @@ pub fn open_sudo_proved(strength: Strength, cx: &ActContext, view: &dyn View, in
     let a: OpenSudoArgs = args(&OPEN_SUDO, input)?;
     let person = person_of(cx)?;
     let login_at = match &a.login {
-        Some(login) => Some(core_people::proof::prove_fresh_login(&facts.folded.rooting(), facts.folded.vault.vault(), person, login)?),
+        Some(login) => Some(core_people::proof::prove_fresh_login(&facts.folded.rooting(), facts.folded.vault.vault(), facts.machine, person, login)?),
         None => None,
     };
     let batch = core_checkin::open_sudo(view, person, a.by, strength, login_at, cx.at, core_vault::log::log_place())?;
