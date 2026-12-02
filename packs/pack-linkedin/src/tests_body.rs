@@ -51,6 +51,8 @@ enum Site {
     /// The message box holds other words than were typed (the page changed them).
     ComposerDiffers,
     SignedOut,
+    /// The box refuses the look: the seat ended.
+    SeatEnded,
     ProfilePending,
     ProfileConnectable,
     PersonHoldsTheSeat,
@@ -205,6 +207,9 @@ impl CoreCalls for TheBox {
         if verb == &browser::OBSERVE {
             if self.site.get() == Site::PersonHoldsTheSeat {
                 return InnerCall::Refused(Refusal::new(Name::new(browser::HELD_BY_PERSON), "a person holds the seat"));
+            }
+            if self.site.get() == Site::SeatEnded {
+                return InnerCall::Refused(Refusal::new(Name::new(browser::SEAT_ENDED), "the seat ended"));
             }
             return done(&self.observed());
         }
@@ -546,6 +551,9 @@ fn a_session_that_ended_presses_nothing_and_the_send_and_the_pull_are_refused_wi
     assert_eq!(bench.send("send 1").unwrap_err().word, words::SESSION_ENDED);
     let pull = bench.act(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: Some("fallback-0011223344556677".into()) }, Vec::new()).unwrap_err();
     assert_eq!(pull.word, words::SESSION_ENDED, "the pull stops; a refusal moves no cursor");
+    // The box's own word for a seat that ended is the member's session that ended (the reading's MED conversation.rs:54).
+    bench.core.site.set(Site::SeatEnded);
+    assert_eq!(bench.send("send 2").unwrap_err().word, words::SESSION_ENDED);
     assert!(bench.pressed() == 0 && bench.journal().is_empty());
 }
 
@@ -595,7 +603,7 @@ fn a_pull_hands_on_only_the_messages_of_other_members_and_they_decode_the_same_t
     let mut bench = Bench::new(Site::Shows);
     *bench.core.composer.borrow_mut() = Some("a draft not sent".into());
     let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
-    assert!(pulled.cursor.is_some_and(|c| c.starts_with("fallback-")), "the cursor is the last message's id");
+    assert_eq!(pulled.cursor.as_deref(), Some("urn:li:msg:1"), "the cursor is the id of the last message handed on: LinkedIn's own, not the member's own turn after it");
     let page: PulledPage = postcard::from_bytes(&pulled.bytes).expect("the pulled bytes are the allowlist's form");
     assert_eq!(page.messages.iter().map(|m| (m.from.as_str(), m.text.as_str())).collect::<Vec<_>>(), vec![(ADA.1, "Are you free on Thursday?")]);
     for kept_out in [A_SECRET, "a draft not sent", "Search", "linkedin.com", ME.1] {
@@ -606,6 +614,19 @@ fn a_pull_hands_on_only_the_messages_of_other_members_and_they_decode_the_same_t
     assert_eq!(decoded.events.iter().map(|e| (e.thread.as_str(), e.from.as_str(), e.text.as_str())).collect::<Vec<_>>(), vec![(THREAD, ADA.1, "Are you free on Thursday?")], "the seat's own turn is no event");
     let again: Decoded = bench.run(&verbs::DECODE, &request, Vec::new()).unwrap();
     assert_eq!(decoded.events.iter().map(|e| &e.id).collect::<Vec<_>>(), again.events.iter().map(|e| &e.id).collect::<Vec<_>>());
+}
+
+/// The reading's MED body.rs:292 and :296: the pull takes LinkedIn's own ids where the box attributes the rows; where
+/// it reads the page's text, a display name that two members of the conversation share binds no message to either.
+#[test]
+fn a_pull_takes_linkedins_own_ids_and_a_display_name_two_members_share_names_nobody() {
+    let mut bench = Bench::new(Site::Shows);
+    let pulled: Pulled = bench.run(&verbs::PULL_PLAN, &PullRequest { identity: id("identity"), from: ME.1.into(), cursor: None }, Vec::new()).unwrap();
+    let page: PulledPage = postcard::from_bytes(&pulled.bytes).unwrap();
+    assert_eq!(page.messages.iter().map(|m| (m.id.as_str(), m.from.as_str())).collect::<Vec<_>>(), vec![("urn:li:msg:1", ADA.1)]);
+    let members = vec![("Ada Example".to_string(), "ada-example".to_string()), ("Ada Example".to_string(), "ada-example-2".to_string()), ("Bo Sample".to_string(), "bo-sample".to_string())];
+    let index = body::member_index(&members);
+    assert_eq!((index.get("ada example"), index.get("bo sample")), (Some(&None), Some(&Some("bo-sample".to_string()))));
 }
 
 /// HIGH body.rs:130 (A3), the entry's half: a seat taken back is UNBOUND at the same key with its moment (a put,

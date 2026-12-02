@@ -487,18 +487,42 @@ fn pull_plan(request: PullRequest, view: &dyn View, cx: &ActContext, core: &dyn 
     let Some(thread) = page.thread.clone() else {
         return answer(&Pulled { bytes: encode_form(&PulledPage { thread: String::new(), messages: Vec::new() }), cursor: request.cursor, more: false }, Batch::new());
     };
-    let all = conversation::page_messages(&thread, &page.text);
-    let last = all.last().map(|message| message.id.clone());
-    let messages = all
-        .into_iter()
-        .filter_map(|message| {
-            let sender = message.sender?;
-            let (_, from) = page.members.iter().find(|(name, _)| name.eq_ignore_ascii_case(&sender))?;
-            Some(PulledMessage { id: conversation::normalize_message_id(&message.id)?, from: from.clone(), text: message.text })
-        })
-        .take(MAX_PULLED_MESSAGES)
-        .collect();
-    answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages }), cursor: last.or(request.cursor), more: false }, Batch::new())
+    // LinkedIn's own ids and senders where the box attributes the rows (BA-1); the page's text and its fallback ids
+    // only where it attributes none.
+    let attributed = conversation::attributed_messages(&observed);
+    let messages: Vec<PulledMessage> = if attributed.is_empty() {
+        let senders = member_index(&page.members);
+        conversation::page_messages(&thread, &page.text)
+            .into_iter()
+            .filter_map(|message| {
+                let from = senders.get(&message.sender?.to_ascii_lowercase())?.clone()?;
+                Some(PulledMessage { id: conversation::normalize_message_id(&message.id)?, from, text: message.text })
+            })
+            .take(MAX_PULLED_MESSAGES)
+            .collect()
+    } else {
+        attributed.into_iter().filter(|(_, from)| !from.eq_ignore_ascii_case(&member)).map(|(message, from)| PulledMessage { id: message.id, from, text: message.text }).take(MAX_PULLED_MESSAGES).collect()
+    };
+    // The cursor moves only over what is handed on.
+    let cursor = messages.last().map(|message| message.id.clone()).or(request.cursor);
+    answer(&Pulled { bytes: encode_form(&PulledPage { thread, messages }), cursor, more: false }, Batch::new())
+}
+
+/// Each other member's link name (folded) with their profile key, read once; a name that two members share names
+/// nobody (its message is not handed on: it cannot be bound to its author).
+pub fn member_index(members: &[(String, String)]) -> std::collections::BTreeMap<String, Option<String>> {
+    let mut index = std::collections::BTreeMap::new();
+    for (name, member) in members {
+        index
+            .entry(name.to_ascii_lowercase())
+            .and_modify(|seen: &mut Option<String>| {
+                if seen.as_deref().is_some_and(|seen| !seen.eq_ignore_ascii_case(member)) {
+                    *seen = None
+                }
+            })
+            .or_insert_with(|| Some(member.clone()));
+    }
+    index
 }
 
 /// The events of a pulled conversation (`channels.platform.decode`), keyed by LinkedIn's own ids: each message of

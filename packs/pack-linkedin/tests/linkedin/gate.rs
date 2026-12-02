@@ -101,6 +101,35 @@ fn the_forms_of_the_port_read_byte_for_byte_as_the_channels_packs_own() {
     same::<_, pack_channels::forms::Decoded>(&mine::Decoded { events: vec![event] });
 }
 
+/// The forms of `identity.read.own` spelled again in this pack read as the channel-identity pack's own, byte for
+/// byte: the request this pack sends and the answer it reads (the pack has landed).
+#[test]
+fn the_forms_of_the_identity_read_read_byte_for_byte_as_the_channel_identity_packs_own() {
+    use pack_channel_identity::{address_life, forms as theirs, selection, standing};
+    use pack_linkedin::forms as mine;
+    let ask = postcard::to_allocvec(&mine::ReadArgs::Address { identity: identity() }).unwrap();
+    assert_eq!(postcard::to_allocvec(&theirs::ReadArgs::Address { identity: identity() }).unwrap(), ask);
+    let seen = theirs::AddressSeen {
+        identity: identity(),
+        platform: pack_linkedin::PACK,
+        address: "mo-member".into(),
+        shape: address_life::AddressShape::Delegated,
+        face: selection::Face::OwnerAccount,
+        speaks_for: identity(),
+        facet: None,
+        provider: None,
+        state: theirs::StateSeen::Bound,
+        held_back_until: None,
+        standing: standing::Standing::Good,
+        start_mode: Some(Name::new("identity.always_ask")),
+    };
+    let bytes = postcard::to_allocvec(&theirs::ReadAnswer::Addresses(vec![seen])).unwrap();
+    let read: mine::ReadAnswer = postcard::from_bytes(&bytes).expect("this pack reads the channel-identity pack's answer");
+    let mine::ReadAnswer::Addresses(read) = &read;
+    assert_eq!((read[0].shape, read[0].state, read[0].address.as_str()), (mine::AddressShape::Delegated, mine::StateSeen::Bound, "mo-member"));
+    assert_eq!(postcard::to_allocvec(&mine::ReadAnswer::Addresses(read.clone())).unwrap(), bytes, "byte for byte");
+}
+
 /// Sentence 3, the half this pack holds: the rows it would bring to `delivery.pace` are taken by that key as the
 /// Owner sets them. The sixteenth send waiting by them is NOT PASSED (LI-N1, and the delivery pack's G33).
 #[test]

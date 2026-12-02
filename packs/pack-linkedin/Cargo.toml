@@ -29,6 +29,8 @@ core-store = { workspace = true }
 core-vault = { workspace = true }
 pack-delivery-policy = { path = "../pack-delivery-policy" }
 pack-channels = { path = "../pack-channels" }
+# Landed: its forms of `identity.read.own` are compared byte for byte with this pack's spelling (`tests/`).
+pack-channel-identity = { path = "../pack-channel-identity" }
 pack-notes = { path = "../pack-notes" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
