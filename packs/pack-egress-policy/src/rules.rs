@@ -120,7 +120,7 @@ fn action_of(key: &Name, index: usize, f: &BTreeMap<&str, &str>) -> Result<Actio
 
 fn list<'a>(key: &Name, value: Option<&'a Value>) -> Result<&'a [Value], Refusal> {
     match value {
-        None => Ok(&[]),
+        None => Err(Refusal::new(words::RULES_NOT_HANDED, format!("{key} was not handed to the act: no rule was read"))),
         Some(Value::List(entries)) => Ok(entries),
         Some(_) => Err(Refusal::new(words::RULE_UNREADABLE, format!("{key} is not a list; the Owner mends it with {key}"))),
     }

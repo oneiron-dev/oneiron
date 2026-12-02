@@ -38,27 +38,43 @@ fn int_or(settings: &SettingsInForce, key: &Name, default: i64) -> usize {
     }
 }
 
-/// The guard as it stands in this act's Settings: on, the rules, the patterns. `None` when the act's Settings do not
-/// hold this pack's keys (a hook is handed the Settings of the verb's pack: EGRESS-CR-1).
-pub fn in_force(settings: &SettingsInForce) -> Result<Option<(bool, Vec<Rule>, Vec<Pattern>)>, Refusal> {
-    let Some(on) = settings.get(&keys::ON) else { return Ok(None) };
+/// The guard as it stands in this act's Settings: on, the rules, the patterns. An act handed none of this pack's keys,
+/// or `egress.on` without both lists, read no rule: it is refused (`egress.rules_not_handed`, naming `entry`), never
+/// judged as if no rule were in force.
+pub fn in_force(settings: &SettingsInForce, entry: &Name) -> Result<(bool, Vec<Rule>, Vec<Pattern>), Refusal> {
+    let not_handed = || Refusal::new(words::RULES_NOT_HANDED, format!("the act of {entry} was handed no key of {PACK}: no rule was read; the keys are {} and {}", keys::RULES, keys::PATTERNS));
+    let on = settings.get(&keys::ON).ok_or_else(not_handed)?;
+    if settings.get(&keys::RULES).is_none() || settings.get(&keys::PATTERNS).is_none() {
+        return Err(not_handed());
+    }
     let on = !matches!(on, Value::Bool(false));
     let bounds = Bounds {
         name_max_bytes: int_or(settings, &keys::NAME_MAX_BYTES, NAME_MAX_BYTES),
         pattern_max_bytes: int_or(settings, &keys::PATTERN_MAX_BYTES, PATTERN_MAX_BYTES),
     };
     if !on {
-        return Ok(Some((false, Vec::new(), Vec::new())));
+        return Ok((false, Vec::new(), Vec::new()));
     }
     let (rules, patterns) = rules::read(settings.get(&keys::RULES), settings.get(&keys::PATTERNS), bounds)?;
-    Ok(Some((true, rules, patterns)))
+    Ok((true, rules, patterns))
 }
 
-/// The line a note, a skip or an ask carries: the word, the rule that stands, the rules not judged. No text of the act.
-fn line_of(j: &Judgement) -> String {
+/// The key an entry of the guard is written in: names are one across both lists ([`rules::read`]).
+fn key_of(name: &str, patterns: &[Pattern]) -> Name {
+    if patterns.iter().any(|p| p.name == name) { keys::PATTERNS } else { keys::RULES }
+}
+
+/// The line a note or a skip carries: the word, the entry that stands and its key, the entries not judged. No text of
+/// the act.
+fn line_of(j: &Judgement, patterns: &[Pattern]) -> String {
     let mut line = j.word.to_string();
-    if let Some((_, rule)) = &j.standing {
-        line.push_str(&format!(": the rule `{rule}`"));
+    if let Some((_, name)) = &j.standing {
+        let key = key_of(name, patterns);
+        let what = if key == keys::PATTERNS { "pattern" } else { "rule" };
+        line.push_str(&format!(": the {what} `{name}` of {key}"));
+        if j.word == words::NOT_JUDGED {
+            line.push_str(", which could not be judged: the words of this send are not handed to the pack");
+        }
     }
     if !j.not_judged.is_empty() {
         line.push_str(&format!("; not judged: {}", j.not_judged.join(", ")));
@@ -66,14 +82,16 @@ fn line_of(j: &Judgement) -> String {
     line
 }
 
-/// What the hook answers for a judgement: a delivery goes on (with the word when there is one to say), a hold asks,
-/// every other end skips the send with the rule's name and the key that would let it through.
-pub fn outcome_of(j: &Judgement) -> Vec<HookOutcome> {
+/// What the hook answers for a judgement: a delivery goes on (with a note that names what was not judged), every end
+/// that does not deliver skips the send with the entry's name and the key that would let it through. A hold skips too:
+/// a hook's ask is not built (G68), and an ask would end in a refusal that names no rule.
+pub fn outcome_of(j: &Judgement, patterns: &[Pattern]) -> Vec<HookOutcome> {
     match &j.standing {
-        Some((Action::Hold, _)) => vec![HookOutcome::Ask { question: format!("{}; the Owner may change it with {}", line_of(j), keys::RULES) }],
-        Some((action, _)) if !action.delivers() => vec![HookOutcome::Skip { reason: format!("{}; the Owner may change it with {}", line_of(j), keys::RULES) }],
+        Some((action, name)) if !action.delivers() => {
+            vec![HookOutcome::Skip { reason: format!("{}; the Owner may change it with {}", line_of(j, patterns), key_of(name, patterns)) }]
+        }
         _ if j.word == words::PASSED => vec![HookOutcome::Continue],
-        _ => vec![HookOutcome::AddNote(line_of(j))],
+        _ => vec![HookOutcome::AddNote(line_of(j, patterns))],
     }
 }
 
@@ -86,15 +104,19 @@ impl EgressBody {
         if args.text.len() > TEXT_CEILING_BYTES {
             return Err(Refusal::new(words::TEXT_TOO_LONG, format!("the text has {} bytes; the pack reads at most {TEXT_CEILING_BYTES}", args.text.len())));
         }
-        // The Gate hands the act of the pack's own verb the pack's keys. An act handed none read no rule: it is refused,
-        // and never judged as if no rule were in force.
-        let (on, rules, patterns) = in_force(&cx.settings)?.ok_or_else(|| {
-            Refusal::new(words::RULES_NOT_HANDED, format!("the act of {} was handed no key of {PACK}: no rule was read; the keys are {} and {}", verbs::JUDGE, keys::RULES, keys::PATTERNS))
-        })?;
+        let (on, rules, patterns) = in_force(&cx.settings, &verbs::JUDGE)?;
         let j = verdict::judge(on, &rules, &patterns, Some(&args.text));
         let mut batch = Batch::new();
         let mut help = None;
-        if let (Some((Action::RouteToHelp(tier), rule)), Some(source)) = (&j.standing, &args.about) {
+        if let Some((Action::RouteToHelp(tier), rule)) = &j.standing {
+            // The row of `egress.help` hangs on the judged row, so that its erase takes it (sentence 7).
+            let source = args.about.as_ref().ok_or_else(|| {
+                Refusal::new(words::SOURCE_REQUIRED, format!("the rule `{rule}` routes to help, and a route to help needs the row the text comes from (`about`) so that its row goes with that row's erase"))
+            })?;
+            // The person concerned is the one the act is for, and only a person (or an agent) is one.
+            if cx.for_whom.kind != HolderKind::Person {
+                return Err(Refusal::new(words::NO_PERSON_CONCERNED, format!("the rule `{rule}` routes to help, and the act is for a {:?}, not a person: a help row names a person concerned", cx.for_whom.kind)));
+            }
             let row = HelpRow { act: cx.act, rule: rule.clone(), tier: *tier, person: cx.for_whom.id };
             let key = RowKey::by_id(kinds::HELP, cx.act);
             let kind = self.declaration.kinds.iter().find(|k| k.name == kinds::HELP).ok_or_else(|| no_such_entry(kinds::HELP))?;
@@ -123,15 +145,14 @@ impl EgressBody {
         if point.phase != Phase::Before {
             return Err(no_such_entry(format!("{} after {}", hooks::BEFORE_SEND, point.verb)));
         }
-        let Some((on, rules, patterns)) = in_force(&cx.settings)? else {
-            // NEED EGRESS-CR-1: the hook is handed the Settings of the verb's pack, not its own keys: no rule was read.
-            return Ok(vec![HookOutcome::AddNote(format!("{}: the hook was not handed the keys of {PACK}; no rule was read", words::NOT_JUDGED))]);
-        };
+        // A blocking hook's refusal stops the act: handed no key of its own, it refuses as the verb does.
+        let (on, rules, patterns) = in_force(&cx.settings, &hooks::BEFORE_SEND)?;
         if !on || !matches!(cx.settings.get(&keys::REACH), Some(Value::List(reach)) if reach.contains(&Value::Name(class.clone()))) {
             return Ok(vec![HookOutcome::Continue]);
         }
-        // NEED G33: the hook is not handed the content the verb will show; every rule and pattern in force is not judged.
-        Ok(outcome_of(&verdict::judge(on, &rules, &patterns, None)))
+        // NEED G33: the hook is not handed the content the verb will show (`mail.message.send` carries ids): a `decide`
+        // pattern that stops or holds refuses the send, every rule goes by its own `when_not_judged`.
+        Ok(outcome_of(&verdict::judge(on, &rules, &patterns, None), &patterns))
     }
 }
 

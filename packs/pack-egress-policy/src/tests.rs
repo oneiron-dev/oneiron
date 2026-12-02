@@ -102,8 +102,12 @@ fn the_hook_stands_before_the_two_sends_alone_and_may_stop_them() {
     let others = [Name::new("mail.message.find"), Name::new("mail.draft.put"), Name::new("channels.cancel"), Name::new("mail.message.sender")];
     assert!(others.iter().all(|v| selector.verbs.iter().all(|p| !p.matches(v))), "as narrow as its work");
     assert!(hook.outcomes.contains(&core_pack_api::OutcomeKind::Skip), "a declared blocking hook");
-    let asked: Vec<_> = d.grant_asked.powers.iter().cloned().collect();
-    assert_eq!(asked.len(), SENDS_JUDGED.len());
+    assert!(!hook.outcomes.contains(&core_pack_api::OutcomeKind::Ask), "no ask until G68: a hold is a skip");
+    // The power to run before each send, and nothing else: no power of the sends themselves.
+    let asked: Vec<Name> = d.grant_asked.powers.iter().cloned().collect();
+    let mut expected: Vec<Name> = SENDS_JUDGED.iter().map(|(verb, _)| core_pack_api::run_before(verb)).collect();
+    expected.sort();
+    assert_eq!(asked, expected);
 }
 
 #[test]
@@ -125,11 +129,20 @@ fn a_log_pattern_is_recorded_and_gates_nothing_and_an_escalated_hit_is_not_judge
 }
 
 #[test]
-fn a_text_not_handed_matches_no_pattern_and_judges_nothing() {
-    let p = [pattern("p", ".*", Action::Stop, Role::Decide), pattern("l", ".*", Action::Stop, Role::Log)];
-    let j = judge(true, &[], &p, None);
-    assert!(j.matched.is_empty());
-    assert_eq!((j.word.clone(), j.not_judged.clone(), j.delivers()), (words::NOT_JUDGED, vec!["p".to_string()], true));
+fn a_text_not_handed_matches_no_pattern_and_a_decided_stop_or_hold_it_cannot_read_does_not_deliver() {
+    // TURNED ROUND by the lead's ruling on G33: a `decide` pattern that stops or holds, put in force by the Owner, fails
+    // closed where the words are not handed; a decided warning, an escalated pattern and a rule that delivers when not
+    // judged go with a note; a `log` pattern does nothing.
+    for a in [Action::Stop, Action::Hold] {
+        let p = [pattern("p", ".*", a, Role::Decide), pattern("l", ".*", Action::Stop, Role::Log)];
+        let j = judge(true, &[], &p, None);
+        assert!(j.matched.is_empty());
+        assert_eq!((j.word.clone(), j.not_judged.clone(), j.delivers()), (words::NOT_JUDGED, vec!["p".to_string()], false), "{a:?}");
+        assert_eq!(j.standing.map(|(_, n)| n), Some("p".to_string()));
+    }
+    let p = [pattern("w", ".*", Action::Warn, Role::Decide), pattern("e", ".*", Action::Stop, Role::Escalate), pattern("l", ".*", Action::Stop, Role::Log)];
+    let j = judge(true, &[rule("r", WhenNotJudged::Deliver)], &p, None);
+    assert_eq!((j.word.clone(), j.not_judged.clone(), j.delivers()), (words::NOT_JUDGED, vec!["w".to_string(), "e".to_string(), "r".to_string()], true));
 }
 
 #[test]
@@ -139,12 +152,18 @@ fn a_rule_that_says_hold_when_not_judged_holds_and_reads_not_judged() {
 }
 
 #[test]
-fn a_decided_hold_spares_the_scorer_and_a_weaker_decision_does_not() {
+fn a_decide_hit_is_the_verdict_and_no_rule_goes_to_the_scorer_so_a_decided_stop_stays_a_stop() {
+    // Old classify.rs (`owner_pattern_only_pass`): the scorer is asked only when the acting role is not `decide`.
     let r = [rule("r", WhenNotJudged::Hold)];
+    let stop = judge(true, &r, &[pattern("p", "x", Action::Stop, Role::Decide)], Some("x"));
+    assert_eq!((stop.word.clone(), stop.standing.clone().map(|(a, n)| (a, n)), stop.not_judged.len()), (words::STOPPED, Some((Action::Stop, "p".to_string())), 0));
     let hold = judge(true, &r, &[pattern("p", "x", Action::Hold, Role::Decide)], Some("x"));
     assert_eq!((hold.word.clone(), hold.not_judged.len()), (words::HELD, 0));
     let warn = judge(true, &r, &[pattern("p", "x", Action::Warn, Role::Decide)], Some("x"));
-    assert_eq!((warn.word.clone(), warn.delivers(), warn.not_judged.clone()), (words::NOT_JUDGED, false, vec!["r".to_string()]));
+    assert_eq!((warn.word.clone(), warn.delivers(), warn.not_judged.len()), (words::WARNED, true, 0));
+    // With no decide hit the rules go to the scorer, which is not there (G9).
+    let none = judge(true, &r, &[pattern("p", "y", Action::Stop, Role::Decide)], Some("x"));
+    assert_eq!((none.word.clone(), none.delivers(), none.not_judged.clone()), (words::NOT_JUDGED, false, vec!["r".to_string()]));
 }
 
 proptest! {
@@ -182,6 +201,14 @@ proptest! {
             r2.push(rule("extra", if extra.2 { WhenNotJudged::Hold } else { WhenNotJudged::Deliver }));
         }
         let after = judge(true, &r2, &p2, Some("x"));
+        // The one case the old order gives: a first `decide` hit is the verdict and spares the rules (old classify.rs);
+        // then the decision stands, whatever the rules would have held.
+        let decided = |p: &[Pattern]| p.iter().any(|p| p.role == Role::Decide && p.expression.is_match("x"));
+        if decided(&p2) && !decided(&p) {
+            prop_assert!(after.not_judged.iter().all(|n| !n.starts_with('r')), "no rule goes to the scorer: {:?}", after);
+            prop_assert_eq!(after.standing.map(|(_, n)| n), Some("extra".to_string()));
+            return Ok(());
+        }
         prop_assert!(strictness(&after) >= strictness(&before));
         prop_assert!(before.delivers() || !after.delivers());
         // A rule in force that could not be judged never reads as passed.
@@ -249,12 +276,13 @@ fn an_entry_that_does_not_read_is_refused_and_the_refusal_names_its_key() {
 }
 
 #[test]
-fn the_hook_answers_a_stop_with_a_skip_a_hold_with_an_ask_and_a_warning_with_a_note() {
+fn the_hook_answers_a_stop_or_a_hold_with_a_skip_that_names_the_entry_and_its_key_and_a_warning_with_a_note() {
     let d = declaration();
     let hook = &d.hooks[0];
-    let on = |a: Action| judge(true, &[], &[pattern("the-rule", "x", a, Role::Decide)], Some("x"));
-    for (a, expected) in [(Action::Stop, "skip"), (Action::WriteAgain, "skip"), (Action::RouteToHelp(Tier::Concern), "skip"), (Action::Hold, "ask"), (Action::Warn, "note")] {
-        let outcomes = outcome_of(&on(a));
+    let on = |a: Action| (judge(true, &[], &[pattern("the-rule", "x", a, Role::Decide)], Some("x")), vec![pattern("the-rule", "x", a, Role::Decide)]);
+    for (a, expected) in [(Action::Stop, "skip"), (Action::WriteAgain, "skip"), (Action::RouteToHelp(Tier::Concern), "skip"), (Action::Hold, "skip"), (Action::Warn, "note")] {
+        let (j, p) = on(a);
+        let outcomes = outcome_of(&j, &p);
         check_outcomes(hook, &outcomes).expect("declared");
         let (kind, line) = match &outcomes[..] {
             [HookOutcome::Skip { reason }] => ("skip", reason.clone()),
@@ -263,27 +291,53 @@ fn the_hook_answers_a_stop_with_a_skip_a_hold_with_an_ask_and_a_warning_with_a_n
             other => panic!("{other:?}"),
         };
         assert_eq!(kind, expected, "{a:?}");
-        assert!(line.contains("the-rule") && line.contains(a.word().as_str()), "{line}");
+        assert!(line.contains("the-rule") && line.contains(a.word().as_str()) && line.contains(keys::PATTERNS.as_str()), "{line}");
     }
-    assert_eq!(outcome_of(&judge(true, &[], &[], Some("x"))), vec![HookOutcome::Continue]);
+    assert_eq!(outcome_of(&judge(true, &[], &[], Some("x")), &[]), vec![HookOutcome::Continue]);
 }
 
 #[test]
-fn the_hook_handed_no_key_of_its_own_says_not_judged_and_the_send_goes_on() {
+fn the_hook_handed_no_key_of_its_own_refuses_as_the_verb_does_and_handed_its_keys_answers_by_the_ruling_on_g33() {
     let point = HookPoint { verb: SENDS_JUDGED[0].0.clone(), phase: Phase::Before, args: Vec::new(), result: None };
     let view = NoRows;
-    let outcomes = body().hook(&hooks::BEFORE_SEND, &cx(SettingsInForce::new()), &view, &point).unwrap();
-    let [HookOutcome::AddNote(note)] = &outcomes[..] else { panic!("{outcomes:?}") };
-    assert!(note.starts_with(words::NOT_JUDGED.as_str()), "{note}");
-    // Handed its keys (when the core hands them), a hold rule holds the send though its text is not handed (G33).
-    let mut settings = defaults();
-    settings.insert(keys::RULES, Value::List(vec![entry(&[("name", "r"), ("rule", "no secret"), ("action", "stop"), ("when_not_judged", "hold")])]));
-    let outcomes = body().hook(&hooks::BEFORE_SEND, &cx(settings.clone()), &view, &point).unwrap();
-    assert!(matches!(&outcomes[..], [HookOutcome::Ask { .. }]), "{outcomes:?}");
+    let hook = |settings: &SettingsInForce| body().hook(&hooks::BEFORE_SEND, &cx(settings.clone()), &view, &point);
+    // TURNED ROUND: the branch that let the send go with a note fails closed now, as the verb does.
+    let refusal = hook(&SettingsInForce::new()).expect_err("a hook handed no key refuses");
+    assert_eq!(refusal.word, words::RULES_NOT_HANDED);
+    assert!(in_force(&SettingsInForce::new(), &hooks::BEFORE_SEND).is_err());
+    // `egress.on` without one of the lists read no rule: refused, never "no rule".
+    for absent in [keys::RULES, keys::PATTERNS] {
+        let mut settings = defaults();
+        settings.remove(&absent);
+        assert_eq!(hook(&settings).expect_err("a list key absent").word, words::RULES_NOT_HANDED, "{absent}");
+    }
+    // Nothing in force: Continue, no note.
+    assert_eq!(hook(&defaults()).unwrap(), vec![HookOutcome::Continue]);
+    let with = |rules: Vec<Value>, patterns: Vec<Value>| {
+        let mut settings = defaults();
+        settings.insert(keys::RULES, Value::List(rules));
+        settings.insert(keys::PATTERNS, Value::List(patterns));
+        settings
+    };
+    // A decide pattern that stops: the send does not go, and the line names the pattern, its key, and why.
+    let stop = with(Vec::new(), vec![entry(&[("name", "card-number"), ("expression", "4[0-9]{15}"), ("action", "stop"), ("role", "decide")])]);
+    let [HookOutcome::Skip { reason }] = &hook(&stop).unwrap()[..] else { panic!("a skip") };
+    assert!(reason.contains("card-number") && reason.contains(keys::PATTERNS.as_str()) && reason.contains("not handed to the pack"), "{reason}");
+    // A rule that holds when not judged: a skip that names the rule and its key, never an ask (G68).
+    let hold = with(vec![entry(&[("name", "r"), ("rule", "no secret"), ("action", "stop"), ("when_not_judged", "hold")])], Vec::new());
+    let [HookOutcome::Skip { reason }] = &hook(&hold).unwrap()[..] else { panic!("a skip") };
+    assert!(reason.contains("`r`") && reason.contains(keys::RULES.as_str()), "{reason}");
+    // A rule that delivers when not judged: the send goes with the note that names it.
+    let deliver = with(vec![entry(&[("name", "r"), ("rule", "no secret"), ("action", "stop")])], Vec::new());
+    let [HookOutcome::AddNote(note)] = &hook(&deliver).unwrap()[..] else { panic!("a note") };
+    assert!(note.starts_with(words::NOT_JUDGED.as_str()) && note.contains('r'), "{note}");
+    // A log pattern: nothing.
+    let log = with(Vec::new(), vec![entry(&[("name", "seen"), ("expression", "x"), ("action", "stop"), ("role", "log")])]);
+    assert_eq!(hook(&log).unwrap(), vec![HookOutcome::Continue]);
     // An empty reach is the guard switched off.
-    settings.insert(keys::REACH, Value::List(Vec::new()));
-    assert_eq!(body().hook(&hooks::BEFORE_SEND, &cx(settings), &view, &point).unwrap(), vec![HookOutcome::Continue]);
-    assert!(in_force(&SettingsInForce::new()).unwrap().is_none());
+    let mut off = stop.clone();
+    off.insert(keys::REACH, Value::List(Vec::new()));
+    assert_eq!(hook(&off).unwrap(), vec![HookOutcome::Continue]);
 }
 
 /// A stand-in of the core that answers no call: a refusal that comes before any call of the core needs no other.
@@ -318,4 +372,23 @@ fn the_verb_handed_no_key_of_its_own_is_refused_and_never_reads_as_no_rule() {
     let answer = body().call(&verbs::JUDGE, &cx(defaults()), &NoRows, &input, &NoCore).expect("the act is judged");
     let verdict: crate::forms::Verdict = postcard::from_bytes(&answer.output).expect("the verdict reads");
     assert_eq!(verdict.word, words::PASSED);
+}
+
+#[test]
+fn a_route_to_help_needs_the_row_the_text_comes_from_and_an_act_for_a_person() {
+    let mut settings = defaults();
+    settings.insert(keys::PATTERNS, Value::List(vec![entry(&[("name", "concern-words"), ("expression", "cannot go on"), ("action", "route_to_help"), ("role", "decide")])]));
+    let input = |about: Option<core_pack_api::rows::store::RowKey>| {
+        let args = postcard::to_allocvec(&crate::forms::JudgeArgs { text: "I cannot go on".into(), about }).expect("the arguments encode");
+        postcard::to_allocvec(&core_pack_api::ActInput { args, ..Default::default() }).expect("the frame encodes")
+    };
+    let refusal = body().call(&verbs::JUDGE, &cx(settings.clone()), &NoRows, &input(None), &NoCore).expect_err("no source row");
+    assert_eq!(refusal.word, words::SOURCE_REQUIRED);
+    assert!(refusal.why.contains("concern-words") && refusal.why.contains("about"), "{refusal:?}");
+    // An act for a pack (or a machine) names no person concerned: refused before any row is written.
+    let about = core_pack_api::rows::store::RowKey::by_id(kinds::HELP, id("turn"));
+    let mut for_a_pack = cx(settings);
+    for_a_pack.for_whom = Holder { kind: HolderKind::Pack, id: id("pack") };
+    let refusal = body().call(&verbs::JUDGE, &for_a_pack, &NoRows, &input(Some(about)), &NoCore).expect_err("no person concerned");
+    assert_eq!(refusal.word, words::NO_PERSON_CONCERNED);
 }

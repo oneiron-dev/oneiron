@@ -50,17 +50,33 @@ fn stricter(standing: &mut Option<(Action, String)>, action: Action, name: &str)
 }
 
 /// Judges `text` (`None`: the text is not handed to the pack) by the rules and patterns in force.
+///
+/// With no text (the hook before a send, need G33) no pattern can be read against the words: a `decide` pattern that
+/// stops or holds stands as not judged and the send does not go (it fails closed only where the Owner put such a
+/// pattern in force); every other pattern but a `log` one, and every rule, is not judged and goes by its own
+/// `when_not_judged`.
 pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>) -> Judgement {
     let mut j = Judgement { standing: None, word: words::PASSED, matched: Vec::new(), not_judged: Vec::new() };
     if !on || (rules.is_empty() && patterns.is_empty()) {
         return j;
     }
-    // A hold that stands because its rule could not be judged ends in `egress.not_judged`, not in `egress.held`.
-    let mut held_unjudged: Option<String> = None;
+    // The entry that stands because it could not be judged: its verdict ends in `egress.not_judged`.
+    let mut standing_unjudged: Option<String> = None;
+    let mut unjudged = |j: &mut Judgement, action: Action, name: &str| {
+        let before = j.standing.clone();
+        stricter(&mut j.standing, action, name);
+        if j.standing != before {
+            standing_unjudged = Some(name.to_string());
+        }
+    };
     for p in patterns {
         let Some(text) = text else {
-            if p.role != Role::Log {
-                j.not_judged.push(p.name.clone());
+            if p.role == Role::Log {
+                continue;
+            }
+            j.not_judged.push(p.name.clone());
+            if p.role == Role::Decide && matches!(p.action, Action::Stop | Action::Hold) {
+                unjudged(&mut j, p.action, &p.name);
             }
             continue;
         };
@@ -75,27 +91,23 @@ pub fn judge(on: bool, rules: &[Rule], patterns: &[Pattern], text: Option<&str>)
             Role::Log => {}
         }
     }
-    // A decided hold spares the rules: no rule is put to the scorer when nothing a rule says could be stricter than it
-    // (old `owner_pattern_only_pass`, crates/oneiron/src/policy_model/classify.rs, where every `decide` hit spared the
-    // rules; here only a hold does, so that the strictest still stands). FIX 10033 of the old code (classify.rs, the
+    // A `decide` hit is the verdict and no rule is put to the scorer (old `owner_pattern_only_pass`,
+    // crates/oneiron/src/policy_model/classify.rs: the scorer is asked only when the acting role is not `decide`), so a
+    // decided stop stays a stop beside a rule that holds when not judged. FIX 10033 of the old code (classify.rs, the
     // stateless owner classification: an ordinary hold or block is never turned into an allow while the policy moves)
-    // is not this branch: every entry joins by `stricter`, which never loosens (the property test
+    // holds among the entries that join: each joins by `stricter`, which never loosens (the property test
     // `no_entry_added_beside_the_others_loosens_the_verdict`).
-    if !matches!(j.standing, Some((Action::Hold, _))) {
+    if j.standing.is_none() {
         for r in rules {
             // NEED G9: no typed decision a pack can call; the rule could not be judged.
             j.not_judged.push(r.name.clone());
             if r.when_not_judged == WhenNotJudged::Hold {
-                let before = j.standing.clone();
-                stricter(&mut j.standing, Action::Hold, &r.name);
-                if j.standing != before {
-                    held_unjudged = Some(r.name.clone());
-                }
+                unjudged(&mut j, Action::Hold, &r.name);
             }
         }
     }
     j.word = match &j.standing {
-        Some((Action::Hold, name)) if held_unjudged.as_deref() == Some(name.as_str()) => words::NOT_JUDGED,
+        Some((_, name)) if standing_unjudged.as_deref() == Some(name.as_str()) => words::NOT_JUDGED,
         Some((action, _)) => action.word(),
         None if !j.not_judged.is_empty() => words::NOT_JUDGED,
         None => words::PASSED,

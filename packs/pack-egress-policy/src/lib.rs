@@ -49,7 +49,7 @@ pub const EFFECT_HELP_ROWS: Name = Name::new("egress.help_rows");
 /// Its hooks.
 pub mod hooks {
     use core_pack_api::base::register::Name;
-    /// Before each sending verb of [`crate::SENDS_JUDGED`]: stop is a skip with the rule's name, hold is an ask.
+    /// Before each sending verb of [`crate::SENDS_JUDGED`]: a stop or a hold is a skip that names the entry and its key.
     pub const BEFORE_SEND: Name = Name::new("egress.before_send");
 }
 
@@ -95,10 +95,14 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("egress.no_such_entry");
     /// Refusal: the act of the pack's own verb was handed no key of the pack, so no rule was read; never "no rule".
     pub const RULES_NOT_HANDED: Name = Name::new("egress.rules_not_handed");
+    /// Refusal: a rule routes to help and the input names no row the text comes from (`about`).
+    pub const SOURCE_REQUIRED: Name = Name::new("egress.source_required");
+    /// Refusal: a rule routes to help and the act is for a holder that is not a person (nor an agent).
+    pub const NO_PERSON_CONCERNED: Name = Name::new("egress.no_person_concerned");
     /// The words a verdict ends in.
     pub const OUTCOMES: &[Name] = &[PASSED, WARNED, WRITE_AGAIN, ROUTE_TO_HELP, STOPPED, HELD, NOT_JUDGED];
     /// The words a refusal of this pack ends in.
-    pub const REFUSALS: &[Name] = &[RULE_UNREADABLE, TEXT_TOO_LONG, NO_SUCH_ENTRY, RULES_NOT_HANDED];
+    pub const REFUSALS: &[Name] = &[RULE_UNREADABLE, TEXT_TOO_LONG, NO_SUCH_ENTRY, RULES_NOT_HANDED, SOURCE_REQUIRED, NO_PERSON_CONCERNED];
 }
 
 /// The sending verbs the hook stands before, each with the class its own pack declares for it.

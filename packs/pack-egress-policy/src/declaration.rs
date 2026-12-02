@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -39,8 +39,9 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.hooks = vec![before_send()];
     d.words = Words { purposes: Vec::new(), receipt_words: words::OUTCOMES.to_vec(), error_words: words::REFUSALS.to_vec(), role_presets: Vec::new() };
-    // A hook on another pack's verb is run only when this pack's own Grant gives that verb's power at the act's place.
-    d.grant_asked = GrantAsked { powers: SENDS_JUDGED.iter().map(|(verb, _)| verb.clone()).collect() };
+    // The power to run before each send it judges, and no power of the sends themselves: the hook answers Continue,
+    // AddNote and Skip only (shared/core page 13, line 2).
+    d.grant_asked = GrantAsked { powers: SENDS_JUDGED.iter().map(|(verb, _)| run_before(verb)).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -60,18 +61,16 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// Before each sending verb, by name until need G33. It stops (skip, with the rule's name) and holds (ask), so it is
-/// a blocking hook: it stops the act when it fails.
-/// The selector names each send as a prefix (`Under`: the verb itself and only names under it), not `Exact`: an exact
-/// name must be declared by a pack in the same build, and this pack is built and installed beside mail alone, or
-/// beside channels alone (EGRESS-CR-2).
+/// Before each sending verb, by its exact name until need G33. A stop or a hold is a skip with the entry's name, so it
+/// is a blocking hook: it stops the act when it fails. A send of a pack that is not installed waits: the hook runs
+/// from the act after that pack declares the verb (shared/core page 13, line 4).
 fn before_send() -> HookDecl {
-    let verbs: Vec<VerbPattern> = SENDS_JUDGED.iter().map(|(verb, _): &(Name, Name)| VerbPattern::Under(verb.clone())).collect();
+    let verbs: Vec<VerbPattern> = SENDS_JUDGED.iter().map(|(verb, _): &(Name, Name)| VerbPattern::Exact(verb.clone())).collect();
     HookDecl {
         name: hooks::BEFORE_SEND,
         at: HookAt::Before(VerbSelector { verbs, keys: Vec::new() }),
         actors: Vec::new(),
         priority: 0,
-        outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote, OutcomeKind::Skip, OutcomeKind::Ask],
+        outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote, OutcomeKind::Skip],
     }
 }
