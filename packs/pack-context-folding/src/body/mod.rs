@@ -3,6 +3,7 @@
 
 mod ledger_rows;
 mod owed_fold;
+mod packet;
 mod section;
 mod window;
 
@@ -83,6 +84,7 @@ impl CompiledBody for FoldBody {
             "fold.stub.put" => ledger_rows::stub_put(&call, args(&bytes, "the stub's arguments")?),
             "fold.unfold" => ledger_rows::unfold(&call, args(&bytes, "the unfold's arguments")?),
             "fold.list" => ledger_rows::list(&call, args(&bytes, "the list's arguments")?),
+            "fold.packet.put" => packet::packet_put(&call, args(&bytes, "the packet's arguments")?),
             "fold.compact" => owed_fold::compact(&call, args(&bytes, "the ask's arguments")?),
             "fold.describe" => ledger_rows::describe(&call, args(&bytes, "the description's arguments")?),
             "fold.section.fill" => section::fill(&call, args(&bytes, "the section's request")?),

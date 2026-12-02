@@ -89,3 +89,16 @@ fn an_erase_of_one_covered_turn_removes_the_stubs_text_in_that_commit() {
     assert!(holding(&mut vault, note.as_bytes()).is_empty(), "the erase of one covered turn took the stub's text");
     assert!(list(&mut vault, home()).folds.is_empty(), "and the stub");
 }
+
+/// The packet a fork writes (the brief's section 2): an entity whose words go with any row it was read from.
+#[test]
+fn a_packet_names_the_rows_it_was_read_from_and_an_erase_of_one_takes_its_words() {
+    let mut vault = vault();
+    let turns = log(&mut vault, &["read the seed catalogue", "console of the soil test"], home());
+    let text = "keep the order of the heirloom seed trays";
+    let put: pack_context_folding::forms::PacketPut = vault.owner(verbs::PACKET_PUT, &pack_context_folding::forms::PacketArgs { run: run(), text: text.into(), read: turns.clone() }, home());
+    assert_eq!(put.key.table, core_pack_api::rows::memory::TABLE_ENTITY);
+    assert_eq!(holding(&mut vault, text.as_bytes()), vec!["memory.document (memory.document_edit)".to_string()], "the words sit in the packet's document before the erase");
+    vault.erase(&turns[1], home());
+    assert!(holding(&mut vault, text.as_bytes()).is_empty(), "the erase of a row it was read from took the packet's words: {:?}", holding(&mut vault, text.as_bytes()));
+}
