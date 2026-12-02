@@ -311,3 +311,32 @@ fn a_filler_switched_off_after_its_fill_ran_under_the_yes_ends_the_walk_that_wai
     assert_eq!((requests_at(&mut vault, "filler-a"), requests_at(&mut vault, "filler-b")), (1, 0), "ONE request in all: the walk did not go to the next offer");
     assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "no rest is counted against the offer");
 }
+
+// Under the default asking policy, for a member who calls off the record. The attempt is admitted under the
+// filler's report of its first run (its entry keeps no answer) and waits on the held fill. DURING the hold the
+// filler's next report says that its answer is kept. The fill was started under the first report: after the yes the
+// attempt that waited is handed the answer of the request the yes sent, with ONE request, and no row holds its
+// words. (A NEW call off the record is not handed to that filler any more.)
+#[test]
+fn off_the_record_an_attempt_whose_fillers_report_turned_to_kept_while_its_fill_was_held_is_handed_the_answer_of_the_request_the_yes_sent_with_one_request() {
+    let turns = Offered { asks_and_keeps_no_answer: true, describes_its_answer_as_kept_from: Some(DAY_MS + DAY_MS / 2), ..asks_first("filler-b") };
+    let mut vault = vault_with(&[turns]);
+    assert!(vault.tick_after(DAY_MS).refused.is_empty(), "the daily report has run: the filler has said that it keeps no answer");
+    let asked = AttemptAsked { offer: offer_of("filler-b"), kind: CallKind::Generate, call: chat(), ends_when_held: false, rung_of_walk: false };
+    let member = vault.let_in("member-a", Some(home()));
+    let held = vault.call_as(&member.key, verbs::ATTEMPT_FREE_UNKEPT, &asked, home());
+    let CallAnswer::Held { receipt: waiting, .. } = held else { panic!("the attempt waits on its filler's held entry: {held:?}") };
+    // A day passes during the hold: the daily report runs again, and the filler's row says "kept" now.
+    assert!(vault.tick_after(DAY_MS).refused.is_empty());
+    let reports = rows_in_form::<pack_model_routing::forms::Here>(&mut vault, &kinds::HERE);
+    assert!(!reports.is_empty() && reports.iter().all(|here| !here.serve_keeps_no_answer), "the report turned during the hold: {reports:?}");
+    let receipts = vault.confirm_the_one_open_ask();
+    assert_eq!(receipts.iter().filter(|receipt| receipt.call == waiting.call && receipt.end == ReceiptEnd::Applied).count(), 1, "the attempt that waited was handed the answer and is done: {receipts:?}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1, "ONE request: the one the yes sent");
+    assert_eq!(vault.tables_holding(ANSWER_WORDS.as_bytes()), Vec::<String>::new(), "no row holds the answer of a call off the record");
+    vault.reopen();
+    // The report as it stands now binds a NEW call off the record: it is not handed to this filler.
+    let refusal = refused(vault.call_as(&member.key, verbs::ATTEMPT_FREE_UNKEPT, &asked, home()));
+    assert_eq!(refusal.word, words::ANSWER_KEPT, "{refusal}");
+    assert_eq!(requests_at(&mut vault, "filler-b"), 1);
+}

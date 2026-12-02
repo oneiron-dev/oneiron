@@ -51,6 +51,10 @@
   (it asserts `model.offer_changed` and that no `model.not_confirmed` is said, beside its 0 requests; its second
   case erases the provider's row too, so that no row names a filler: the same word). A walk does not hand on for
   `model.offer_changed` today: it ends with the rung's word, and the caller may call again.
+- OFF THE RECORD, the filler's report during the hold (the eleventh run's door): `held_fill::off_the_record_an_
+  attempt_whose_fillers_report_turned_to_kept_while_its_fill_was_held_…`: the fill was started under the report of
+  the first run, so the attempt that waited is handed the answer of the request the yes sent (one request, no row
+  holds its words), and a NEW call off the record is refused `model.answer_kept` at that filler.
 - NOT ASKED OF `fill_outcome`: a try of a pack's work (the core answers `gate.not_available_here` there). An attempt
   verb is always a call's act or a nested one, never a work try itself.
 - NO PUBLISHED NAME OR FORM CHANGED: `Bound`, `AttemptAsked` and every verb stand as they were.
