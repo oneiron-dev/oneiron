@@ -275,9 +275,11 @@ pub struct RowsCut {
     pub rows: u32,
 }
 
-/// The arguments of `board.frame.read` and `board.frame.drop`: a kept frame, by its id.
+/// The arguments of `board.frame.read` and `board.frame.drop`: a kept frame of the caller's own, by its run and
+/// its id (a frame row's key starts with its reader and its run).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameRef {
+    pub run: Id,
     pub frame: Id,
 }
 
@@ -304,6 +306,7 @@ pub struct Dropped {
 /// The arguments of `board.expand`: one line of the reader's last frame, by the row it shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpandArgs {
+    pub run: Id,
     pub frame: Id,
     pub row: RowKey,
 }

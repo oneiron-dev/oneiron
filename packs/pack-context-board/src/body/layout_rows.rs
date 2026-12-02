@@ -26,6 +26,9 @@ pub(crate) struct LayoutRow {
     /// The turn of the reader's last kept frame when the first waiting edit was staged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_during: Option<RowKey>,
+    /// The frame whose build last made waiting edits the layout in force: a drop of that frame takes them back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_by: Option<Id>,
 }
 
 /// The layout row of the one the call is for, at the call's place.
@@ -88,7 +91,7 @@ pub(crate) fn stage(call: &Call<'_>, edits: LayoutEdits) -> Result<(LayoutStaged
         return Err(refused("a fold's note is not kept yet: name the fold without a note"));
     }
     if row.staged.is_empty() {
-        row.staged_during = kept::last_turn_of(call, call.cx.for_whom.id);
+        row.staged_during = kept::last_turn(call);
     }
     row.staged.extend(edits.edits);
     with_staged(&row)?;
@@ -105,8 +108,21 @@ pub(crate) fn in_force(row: &LayoutRow, keeps: bool, turn: &Option<RowKey>) -> (
     }
 }
 
-/// The batch that makes the applied edits the layout in force; a fold that just applied keeps the counts the
-/// build saw as its baseline.
-pub(crate) fn applied(call: &Call<'_>, layout: Layout, seen: &BTreeMap<String, FoldCounts>) -> Result<Batch, Refusal> {
-    put(call, &LayoutRow { applied: layout.with_fold_baselines(seen), staged: Vec::new(), staged_during: None })
+/// The batch that makes the applied edits the layout in force, by the build of `frame`; a fold that just applied
+/// keeps the counts the build saw as its baseline.
+pub(crate) fn applied(call: &Call<'_>, layout: Layout, seen: &BTreeMap<String, FoldCounts>, frame: Id) -> Result<Batch, Refusal> {
+    put(call, &LayoutRow { applied: layout.with_fold_baselines(seen), staged: Vec::new(), staged_during: None, applied_by: Some(frame) })
+}
+
+/// The batch that takes back what the build of `frame` applied: the layout row as it stood before that build, with
+/// the edits staged since waiting after its own. Nothing when a later build applied edits: the layout in force is
+/// then that later build's.
+pub(crate) fn taken_back(call: &Call<'_>, frame: Id, mut before: LayoutRow) -> Result<Batch, Refusal> {
+    match row(call) {
+        Some(now) if now.applied_by == Some(frame) => {
+            before.staged.extend(now.staged);
+            put(call, &before)
+        }
+        _ => Ok(Batch::new()),
+    }
 }

@@ -90,18 +90,27 @@ fn the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_
     use pack_context_board::keys;
     let key = keys::OUTSIDE_TEXT_FENCED_AS_DATA;
     let mut vault = vault(&[]);
-    let before = holding(&mut vault, key.as_str().as_bytes());
     let member = vault.let_in("Bea", Some(home()));
-    let by_member = vault.set(Some(member.key), key.clone(), Value::Bool(false));
-    assert!(matches!(by_member, CallAnswer::Refused { .. }), "a member does not switch the fence off: {by_member:?}");
+    // The member may change Settings (the Owner gives her the core's power for it): a NORMAL key of the pack goes
+    // through for her, the RISKY one is refused with the word that names the mark.
+    vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let normal = vault.set(Some(member.key), keys::FOLD_ATTENTION_ROWS, Value::Int(2));
+    assert!(!matches!(normal, CallAnswer::Refused { .. }), "a normal key is not refused to her: {normal:?}");
+    let before = holding(&mut vault, key.as_str().as_bytes());
+    let by_member = refused(vault.set(Some(member.key), key.clone(), Value::Bool(false)));
+    assert_eq!(by_member.word.as_str(), "setting.risky_needs_owner", "a member does not switch the fence off: {by_member}");
     assert_eq!(holding(&mut vault, key.as_str().as_bytes()), before, "a refused change leaves no row");
     match vault.set(None, key.clone(), Value::Bool(false)) {
         CallAnswer::Done { .. } => {}
         CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
         other => panic!("the Owner changes the risky Setting: {other:?}"),
     }
-    let after = holding(&mut vault, key.as_str().as_bytes());
-    assert!(after.len() > before.len() && after.iter().any(|table| table.starts_with("setting.")), "the Owner's change stands in a row of Setting's: {before:?} then {after:?}");
+    // The list of changes is Setting's own table of signed acts: the Owner's change is one more row of it.
+    let mut after = holding(&mut vault, key.as_str().as_bytes());
+    for row in &before {
+        after.remove(after.iter().position(|table| table == row).expect("no row that held the key's name is gone"));
+    }
+    assert!(after.contains(&"setting.change (setting.change)".to_string()) && after.contains(&"setting.value (setting.value)".to_string()), "the Owner's change stands in Setting's list of changes, and its value: {after:?}");
 }
 
 /// A probe of the wall the gate's sentence 2 stands on: a member pins, at a place she works in, a row of another

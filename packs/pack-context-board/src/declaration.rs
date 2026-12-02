@@ -47,7 +47,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let frame_rows = [effects::FRAME_ROWS];
     let pin_rows = [effects::PIN_ROWS];
     // A build answers the frame's text: content, so its answer is not kept; a repeat reads the kept frame row.
-    // It also makes the reader's waiting layout edits the layout in force, at the first build of a next turn.
+    // It also makes the reader's waiting layout edits the layout in force, at the first build of a next turn. Its
+    // undo is the drop of its frame: the row goes, and the edits that build applied wait again.
     let mut build = VerbDecl::write(verbs::FRAME_BUILD, form::BUILD_ARGS, form::FRAME, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::FRAME_DROP }, &[effects::FRAME_ROWS, effects::LAYOUT_ROWS]).calling(port::SECTION, port::FILL);
     build.answer_not_kept = true;
     // A turn that is spoken shows its frame to an audience: the caller names the people and contacts in the frame of
@@ -61,7 +62,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         peek,
         VerbDecl::read(verbs::FRAME_READ, form::FRAME_REF, form::FRAME),
         VerbDecl::write(verbs::FRAME_FOLD, form::FOLD_ARGS, form::FOLDED, classes::REVERSIBLE_WORK, Undo::OneWay, &frame_rows),
-        VerbDecl::write(verbs::FRAME_DROP, form::FRAME_REF, form::DROPPED, classes::REVERSIBLE_WORK, Undo::OneWay, &frame_rows),
+        VerbDecl::write(verbs::FRAME_DROP, form::FRAME_REF, form::DROPPED, classes::REVERSIBLE_WORK, Undo::OneWay, &[effects::FRAME_ROWS, effects::LAYOUT_ROWS]),
         VerbDecl::read(verbs::EXPAND, form::EXPAND_ARGS, form::EXPANDED),
         VerbDecl::write(verbs::LAYOUT_SET, form::LAYOUT_EDITS, form::LAYOUT_STAGED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::LAYOUT_SET }, &[effects::LAYOUT_ROWS]),
         VerbDecl::write(verbs::PIN_PUT, form::PIN_ARGS, form::PINNED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::PIN_DROP }, &pin_rows),

@@ -88,7 +88,7 @@ impl CompiledBody for BoardBody {
             let (folded, batch) = kept::fold(&call, args::<FoldArgs>(&bytes, "the turns to fold")?)?;
             done(&folded, batch)
         } else if name == &verbs::FRAME_DROP {
-            let (dropped, batch) = kept::drop(&call, args::<FrameRef>(&bytes, "the frame to drop")?);
+            let (dropped, batch) = kept::drop(&call, args::<FrameRef>(&bytes, "the frame to drop")?)?;
             done(&dropped, batch)
         } else if name == &verbs::EXPAND {
             done(&kept::expand(&call, args::<ExpandArgs>(&bytes, "the line asked for")?)?, Batch::new())

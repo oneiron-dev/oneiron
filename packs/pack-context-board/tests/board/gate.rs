@@ -1,6 +1,6 @@
 //! The sentences of the board's gate (the pack brief, section 6), one test per sentence, named as the sentence.
 
-use crate::set_up::{Fills, LEDGE, SHELF, SHELF_OPEN, holding, home, lines, note, owner_confirming, owner_sets, rows_in, step, vault};
+use crate::set_up::{Fills, FoldAnswer, LEDGE, SHELF, SHELF_OPEN, holding, home, lines, note, owner_confirming, owner_sets, rows_in, run, step, vault, vault_with_a_folding_pack};
 use core_pack_api::decls::setting::Value;
 use pack_context_board::forms::{Dropped, FoldArgs, Folded, Frame, FrameRef, LayoutEdit, LayoutEdits, LayoutStaged, Part, PinArgs, PinRef, Pinned, SectionView};
 use pack_context_board::{keys, kinds, verbs};
@@ -11,7 +11,9 @@ use proofs_host::refused;
 fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its_row_and_a_caller_with_nothing_to_read_gets_board_none_and_no_row() {
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     // Nothing to read yet: no note, no pin.
-    let none: Frame = vault.owner(verbs::FRAME_BUILD, &step("empty", Part::State, Some(SHELF)), home());
+    let (output, receipt) = proofs_host::done(vault.owner_answer(verbs::FRAME_BUILD, &step("empty", Part::State, Some(SHELF)), home()), &verbs::FRAME_BUILD);
+    assert_eq!(receipt.word, Some(pack_context_board::words::NONE), "the act's receipt ends in board.none");
+    let none: Frame = proofs_host::decode(&output);
     assert!(none.none && none.frame.is_none() && none.sections.is_empty() && none.state_text.is_empty() && none.rendered_tokens == 0, "nothing to read: {none:?}");
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "board.none keeps no row");
 
@@ -24,8 +26,11 @@ fn a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its
     assert_eq!((line.row.as_ref(), line.verbs.as_slice()), (Some(&seeds), [SHELF_OPEN].as_slice()), "a typed line names its row and its verb");
     assert!(line.version.is_some() && line.text.contains("buy seeds for the tomatoes"));
     assert!(frame.state_text.contains("buy seeds for the tomatoes") && frame.query_text.is_none(), "the state part is rendered, and no query part");
-    // The row exists when the build answers, before any model call: one row for the step.
+    // The row exists when the build answers, before any model call: one row for the step. And a frame that was
+    // built does not end in the word of an empty one.
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1);
+    let (_, receipt) = proofs_host::done(vault.owner_answer(verbs::FRAME_BUILD, &step("two", Part::State, Some(SHELF)), home()), &verbs::FRAME_BUILD);
+    assert_eq!(receipt.word, None, "a built frame's receipt names no word");
 }
 
 /// Sentence 2.
@@ -57,8 +62,9 @@ fn two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_co
     assert!(beas.state_text.contains(&east.world.short()) && adas.state_text.contains(&west.world.short()), "each is shown the label of her own second world");
     let worlds = |frame: &Frame| frame.sections.iter().find(|section| section.key == "worlds").map(|section| section.total);
     assert_eq!((worlds(&beas), worlds(&adas)), (Some(2), Some(2)), "each counts her own two worlds and not the third");
-    // The kept frame of one is not read by the other: its row names a source she is not shown.
-    let refusal = refused(vault.call_as(&ada.key, verbs::FRAME_READ, &FrameRef { frame: beas.frame.expect("kept") }, home()));
+    // The kept frame of one is not read by the other: a frame row's key starts with its reader, so Ada's read of
+    // Bea's id looks at a key of Ada's own, where no row stands.
+    let refusal = refused(vault.call_as(&ada.key, verbs::FRAME_READ, &FrameRef { run: run(), frame: beas.frame.expect("kept") }, home()));
     assert_eq!(refusal.word.as_str(), "board.frame_gone", "{refusal}");
 }
 
@@ -149,33 +155,132 @@ fn after_a_close_a_reopen_and_a_tick_a_read_of_an_earlier_step_returns_the_same_
     assert_ne!(lines(&second), lines(&first), "the next step sees the later note");
     vault.reopen();
     vault.ticks(1);
-    let read: Frame = vault.owner(verbs::FRAME_READ, &FrameRef { frame: first.frame.expect("kept") }, home());
+    let read: Frame = vault.owner(verbs::FRAME_READ, &FrameRef { run: run(), frame: first.frame.expect("kept") }, home());
     assert_eq!(read, first, "the earlier step reads back as it was served");
     assert_eq!(rows_in(&mut vault, &kinds::FRAME), 2, "one frame row for each step");
 }
 
-/// Sentence 6.
+/// Sentence 5, a step that builds both parts: the part is in a frame's id.
 #[test]
-fn an_erase_of_one_source_takes_the_frame_row_with_it_and_the_read_refuses_the_whole_frame_and_after_a_fold_the_read_refuses_with_board_beyond_fold() {
+fn a_query_build_of_a_step_keeps_a_row_of_its_own_and_a_repeat_of_the_state_build_answers_the_first_state_frame() {
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    note(&mut vault, "the seeds are in the shed", home());
+    let state: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    let query: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::Query, Some(SHELF)), home());
+    assert!(query.query_text.is_some() && query.frame != state.frame, "the query build of the step is a frame of its own");
+    note(&mut vault, "a later note", home());
+    let state_again: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    let query_again: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::Query, Some(SHELF)), home());
+    assert_eq!((state_again, query_again), (state.clone(), query), "a repeat of each build answers its first frame, without the later note");
+    let read: Frame = vault.owner(verbs::FRAME_READ, &FrameRef { run: run(), frame: state.frame.expect("kept") }, home());
+    assert_eq!(read, state, "the state frame of the step was not written over by its query build");
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 2, "one frame row for each part of the step, and none more for the repeats");
+}
+
+/// Sentence 6, its first half, as the core does it: the frame row is TAKEN with an erased source, not sealed.
+#[test]
+fn an_erase_of_one_source_takes_the_frame_row_in_the_same_commit_and_the_read_answers_board_frame_gone() {
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
-    let other = note(&mut vault, "water the beds", home());
+    note(&mut vault, "water the beds", home());
     let frame: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
-    let asked = FrameRef { frame: frame.frame.expect("kept") };
-    assert!(!holding(&mut vault, b"water the beds").is_empty() && holding(&mut vault, b"buy seeds for the tomatoes").contains(&"board.frame (board.frame)".to_string()), "the served lines sit in the frame row");
+    let asked = FrameRef { run: run(), frame: frame.frame.expect("kept") };
+    assert!(holding(&mut vault, b"water the beds").contains(&"board.frame (board.frame)".to_string()) && holding(&mut vault, b"buy seeds for the tomatoes").contains(&"board.frame (board.frame)".to_string()), "the served lines sit in the frame row");
     vault.erase(&seeds, home());
     assert!(holding(&mut vault, b"buy seeds for the tomatoes").is_empty(), "no stored row holds the erased words");
+    assert!(!holding(&mut vault, b"water the beds").contains(&"board.frame (board.frame)".to_string()), "the frame row went whole, with the lines of its other sources");
     let refusal = refused(vault.owner_answer(verbs::FRAME_READ, &asked, home()));
-    assert!(["board.frame_gone", "board.source_hidden"].contains(&refusal.word.as_str()), "the whole frame is refused: {refusal}");
+    assert_eq!(refusal.word.as_str(), "board.frame_gone", "the whole frame is refused: {refusal}");
+}
 
-    // A fold of a turn: the frames built for it keep their hash and lose their lines.
-    let mut of_turn = step("two", Part::State, Some(SHELF));
-    of_turn.turn = Some(other.clone());
+/// Sentence 6, its second half, on the path of its real caller: NOT PASSED, need G10. A pack's own job calls
+/// `board.frame.fold` under the pack's own Grant. The fold is one-way (it drops lines and keys), and a one-way
+/// act of a pack's own job does not go on silence: the Gate holds it for the Owner, and nothing is folded. This
+/// test states the hold as it stands; when a pack's own one-way work may go without an ask, it turns red at the
+/// first assertion, and the fold's count and the read's `board.beyond_fold` are asserted here in its place.
+#[test]
+fn a_fold_called_by_a_pack_from_its_own_job_is_held_for_the_owner_and_the_frame_is_not_folded() {
+    let mut vault = vault_with_a_folding_pack(&[(SHELF, Fills::Notes)]);
+    let turn = note(&mut vault, "water the beds", home());
+    let mut of_turn = step("one", Part::State, Some(SHELF));
+    of_turn.turn = Some(turn);
     let kept: Frame = vault.owner(verbs::FRAME_BUILD, &of_turn, home());
-    let folded: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![other] }, home());
+    // The pack's job is due every minute; nothing by hand.
+    vault.tick_after(61_000);
+    vault.ticks(4);
+    let answers: Vec<FoldAnswer> = vault.rows_of(&crate::set_up::FOLDER_ANSWERS);
+    vault.reopen();
+    assert_eq!(answers, Vec::new(), "no firing of the pack's job was answered by the fold: its call waits");
+    let asks = vault.open_asks();
+    assert!(asks.len() == 1 && asks[0].class == core_pack_api::decls::checkin::classes::REVERSIBLE_WORK, "the Owner is asked: {asks:?}");
+    let read: Frame = vault.owner(verbs::FRAME_READ, &FrameRef { run: run(), frame: kept.frame.expect("kept") }, home());
+    assert_eq!(read, kept, "until his answer the frame is not folded: it reads back whole");
+}
+
+/// The fold itself, called by the Owner and confirmed by him (a one-way verb waits for its caller's own yes): the
+/// folded row keeps its hash and no served word, the read refuses, and a repeat of the build builds nothing again.
+#[test]
+fn after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_the_build_refuse_board_beyond_fold_and_write_nothing() {
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let turn = note(&mut vault, "water the beds", home());
+    let mut of_turn = step("one", Part::State, Some(SHELF));
+    of_turn.turn = Some(turn.clone());
+    let kept: Frame = vault.owner(verbs::FRAME_BUILD, &of_turn, home());
+    let in_the_frame_row = |vault: &mut proofs_host::Vault, words: &[u8]| holding(vault, words).contains(&"board.frame (board.frame)".to_string());
+    assert!(in_the_frame_row(&mut vault, b"water the beds"), "before the fold the frame row holds the served line: a check that can see");
+    let folded: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![turn] }, home());
     assert!(folded.is_none_or(|folded| folded.frames == 1), "one frame of the turn is folded");
-    let beyond = refused(vault.owner_answer(verbs::FRAME_READ, &FrameRef { frame: kept.frame.expect("kept") }, home()));
+    assert!(!in_the_frame_row(&mut vault, b"water the beds"), "after the fold the frame row holds no served word");
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1, "the folded row stands: its hash is the step's record");
+    let beyond = refused(vault.owner_answer(verbs::FRAME_READ, &FrameRef { run: run(), frame: kept.frame.expect("kept") }, home()));
     assert_eq!(beyond.word.as_str(), "board.beyond_fold", "{beyond}");
+    note(&mut vault, "a later note", home());
+    let again = refused(vault.owner_answer(verbs::FRAME_BUILD, &of_turn, home()));
+    assert_eq!(again.word.as_str(), "board.beyond_fold", "a repeat of the build for a folded step builds nothing: {again}");
+    assert!(!in_the_frame_row(&mut vault, b"water the beds") && !in_the_frame_row(&mut vault, b"a later note"), "and the folded row was not written again");
+}
+
+/// One long cell of outside text does not hide its section (the old frame's preview of a long label, and its
+/// count rows for a row still over the ceiling, FIX 9757).
+#[test]
+fn a_long_text_cell_is_cut_to_a_preview_and_a_section_with_a_row_over_the_ceiling_shows_its_counts_and_names_the_cut() {
+    let mut vault = vault(&[(SHELF, Fills::OneLongText), (LEDGE, Fills::TwoLongTexts)]);
+    let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
+    // A cap wide enough for one row at the ceiling: the cut under test is the row ceiling's, not the budget's.
+    owner_sets(&mut vault, keys::BUDGET_TOTAL, Value::Int(20_000));
+    let previewed: Frame = vault.owner(verbs::FRAME_PEEK, &step("one", Part::State, Some(SHELF)), home());
+    let shelf = previewed.sections.iter().find(|section| section.key == "shelf").expect("the section is in the frame");
+    let line = &shelf.lines[0];
+    assert!(previewed.cut.sections_left_out.is_empty() && line.row.as_ref() == Some(&seeds), "the row keeps its line: {:?}", previewed.cut);
+    assert!(line.text.contains("buy seeds for the tomatoes") && line.text.contains('…') && line.text.len() <= 16 * 1024, "its long cell is a preview that ends in an ellipsis: {} bytes", line.text.len());
+    let counted: Frame = vault.owner(verbs::FRAME_BUILD, &step("two", Part::State, Some(LEDGE)), home());
+    let ledge = counted.sections.iter().find(|section| section.key == "ledge").expect("the section is in the frame");
+    assert_eq!((ledge.view, ledge.total, ledge.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>()), (SectionView::Counts, 1, vec!["count: 1"]), "a row over the ceiling: the section shows its count rows");
+    assert!(counted.cut.sections_left_out.is_empty() && !counted.state_text.contains("buy seeds"), "the section is not left out, and no part of the row is drawn");
+    assert_eq!(counted.cut.rows_cut.iter().map(|rows| (rows.section.as_str(), rows.rows)).collect::<Vec<_>>(), vec![("ledge", 1)], "the frame names the cut");
+    assert!(counted.state_text.lines().any(|line| line == "cut: 1 rows of ledge cut"), "in a line of its text: {}", counted.state_text);
+    // The row was read for the frame: it is a source of the kept row, and its erase takes the frame.
+    vault.erase(&seeds, home());
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "the frame row goes with the row it counted");
+}
+
+/// The build's undo is the drop of its frame: the row goes, and the layout edits that build applied wait again.
+#[test]
+fn a_drop_of_a_frame_takes_its_row_and_makes_the_layout_edits_its_build_applied_wait_again() {
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    note(&mut vault, "buy seeds for the tomatoes", home());
+    let folded = |frame: &Frame| frame.sections.iter().any(|section| section.key == "shelf" && section.view == SectionView::Folded);
+    let _: LayoutStaged = vault.owner(verbs::LAYOUT_SET, &LayoutEdits { edits: vec![LayoutEdit::Fold { section: "shelf".into(), note: None, keep: Vec::new() }] }, home());
+    let built: Frame = vault.owner(verbs::FRAME_BUILD, &step("one", Part::State, Some(SHELF)), home());
+    let peek: Frame = vault.owner(verbs::FRAME_PEEK, &step("peek", Part::State, Some(SHELF)), home());
+    assert!(folded(&built) && folded(&peek), "the build applied the waiting fold, and it is the layout in force");
+    let dropped: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: built.frame.expect("kept") }, home());
+    assert!(dropped.is_none_or(|dropped| dropped.was_there), "the frame was there");
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 0, "the frame row is gone");
+    let after: Frame = vault.owner(verbs::FRAME_PEEK, &step("after", Part::State, Some(SHELF)), home());
+    assert!(!folded(&after), "the fold is not in force any more: a peek applies no waiting edit");
+    let next: Frame = vault.owner(verbs::FRAME_BUILD, &step("two", Part::State, Some(SHELF)), home());
+    assert!(folded(&next), "the edit waits again, and the next keeping build applies it");
 }
 
 /// Sentence 7.
@@ -233,25 +338,31 @@ fn a_reader_who_set_no_layout_renders_under_the_owners_default_and_the_owners_ov
     assert_eq!(shelf_view(&overridden), Some(SectionView::Folded), "the Owner's override is laid over the reader's own layout");
 }
 
-/// A turn that is spoken: the frame is built for an audience, and holds nothing one of them may not read.
+/// A turn that is spoken: the frame is built for an audience, and holds nothing one of them may not read. The
+/// builder is a member who is shown two worlds; the audience is a member of one.
 #[test]
-fn a_frame_built_for_an_audience_holds_no_row_that_one_of_the_audience_may_not_read() {
-    use core_pack_api::{ActInput, Audience};
+fn a_frame_built_for_an_audience_holds_no_row_no_label_and_no_count_of_a_world_one_of_the_audience_may_not_read() {
     use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::decls::grant::{Holder, roles};
+    use core_pack_api::{ActInput, Audience};
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let east = crate::set_up::elsewhere();
     let at_home = note(&mut vault, "a note at home", home());
     let in_east = note(&mut vault, "the east orchard ledger", east);
-    let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: in_east.clone(), reason: "east".into() }, home());
-    let bea = vault.let_in("Bea", Some(home()));
+    let (bea, ada) = (vault.let_in("Bea", Some(home())), vault.let_in("Ada", Some(home())));
+    vault.give(Holder::person(bea.person), Some(roles::MEMBER), &[], core_grant::Reach::At(east));
+    let _: Pinned = vault.done_by(Some(bea.key), verbs::PIN_PUT, &PinArgs { row: in_east.clone(), reason: "east".into() }, home());
     let shows = |frame: &Frame, row: &core_pack_api::rows::store::RowKey| frame.sections.iter().flat_map(|section| &section.lines).any(|line| line.row.as_ref() == Some(row));
-    let alone: Frame = vault.owner(verbs::FRAME_PEEK, &step("alone", Part::State, Some(SHELF)), home());
-    assert!(shows(&alone, &at_home) && shows(&alone, &in_east), "the Owner alone is shown both rows: a check that can see");
-    let spoken = ActInput { audience: vec![Audience::Person(Id::from(bea.person))], args: postcard::to_allocvec(&step("spoken", Part::State, Some(SHELF))).expect("plain data"), ..ActInput::default() };
-    let (output, _) = proofs_host::done(vault.owner_frame(verbs::FRAME_PEEK, spoken, home()), &verbs::FRAME_PEEK);
-    let to_bea: Frame = proofs_host::decode(&output);
-    assert!(shows(&to_bea, &at_home), "the row the audience may read is in the frame: {to_bea:?}");
-    assert!(!shows(&to_bea, &in_east) && !to_bea.state_text.contains("east"), "the row of a world the audience may not read is not: {}", to_bea.state_text);
+    let worlds = |frame: &Frame| frame.sections.iter().find(|section| section.key == "worlds").map(|section| section.total);
+    let label = east.world.short();
+    let alone: Frame = vault.done_by(Some(bea.key), verbs::FRAME_PEEK, &step("alone", Part::State, Some(SHELF)), home());
+    assert!(shows(&alone, &at_home) && shows(&alone, &in_east) && alone.state_text.contains(&label) && worlds(&alone) == Some(2), "Bea alone is shown both rows, the label of the east and two worlds: a check that can see: {}", alone.state_text);
+    let spoken = ActInput { audience: vec![Audience::Person(Id::from(ada.person))], args: postcard::to_allocvec(&step("spoken", Part::State, Some(SHELF))).expect("plain data"), ..ActInput::default() };
+    let (output, _) = proofs_host::done(vault.call(Some(bea.key), verbs::FRAME_PEEK, spoken, home()), &verbs::FRAME_PEEK);
+    let to_ada: Frame = proofs_host::decode(&output);
+    assert!(shows(&to_ada, &at_home), "the row the audience may read is in the frame: {to_ada:?}");
+    assert!(!shows(&to_ada, &in_east) && !to_ada.state_text.contains("east"), "the row of a world the audience may not read is not: {}", to_ada.state_text);
+    assert!(!to_ada.state_text.contains(&label) && worlds(&to_ada) == Some(1), "nor that world's label, nor a count that holds it: {}", to_ada.state_text);
 }
 
 /// The check of a filler's rows: a line names a verb of the filler's own pack and of no other.
@@ -287,30 +398,44 @@ fn a_build_that_names_an_earlier_frame_answers_only_the_changed_lines_an_unknown
     let third: Frame = vault.owner(verbs::FRAME_PEEK, &against_nothing, home());
     assert!(third.delta.is_none(), "an unknown base gives a full frame");
 
-    let expanded: Expanded = vault.owner(verbs::EXPAND, &ExpandArgs { frame: second.frame.expect("kept"), row: later.clone() }, home());
+    let expanded: Expanded = vault.owner(verbs::EXPAND, &ExpandArgs { run: run(), frame: second.frame.expect("kept"), row: later.clone() }, home());
     assert!(expanded.line.row == Some(later) && expanded.line.text.contains("water the beds"));
-    let stale = refused(vault.owner_answer(verbs::EXPAND, &ExpandArgs { frame: first.frame.expect("kept"), row: seeds }, home()));
+    let stale = refused(vault.owner_answer(verbs::EXPAND, &ExpandArgs { run: run(), frame: first.frame.expect("kept"), row: seeds }, home()));
     assert_eq!(stale.word.as_str(), "board.stale_frame", "{stale}");
 }
 
 /// Sentence 9, its second half.
 #[test]
 fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
+    use std::collections::BTreeSet;
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
     let seeds = note(&mut vault, "buy seeds for the tomatoes", home());
     let _: Pinned = vault.owner(verbs::PIN_PUT, &PinArgs { row: seeds.clone(), reason: "keep".into() }, home());
     let mut args = step("one", Part::State, Some(SHELF));
     args.turn = Some(seeds.clone());
     let frame: Frame = vault.owner(verbs::FRAME_BUILD, &args, home());
+    // Every stored row outside the pack's three tables, by table: the tables in which a row was put, changed or
+    // taken between two scans.
     let others = |vault: &mut proofs_host::Vault| -> Vec<_> {
-        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| ["notes.", "memory.record", "memory.index", "shelf."].iter().any(|table| key.table.as_str().starts_with(table))).collect();
+        let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| !key.table.as_str().starts_with("board.")).collect();
         vault.reopen();
         rows
     };
     let before = others(&mut vault);
     let _: Option<Folded> = owner_confirming(&mut vault, verbs::FRAME_FOLD, &FoldArgs { turns: vec![seeds.clone()] }, home());
-    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { frame: frame.frame.expect("kept") }, home());
+    assert_eq!(rows_in(&mut vault, &kinds::FRAME), 1, "the fold keeps the frame's row");
+    let _: Option<Dropped> = owner_confirming(&mut vault, verbs::FRAME_DROP, &FrameRef { run: run(), frame: frame.frame.expect("kept") }, home());
     let _: Pinned = vault.owner(verbs::PIN_DROP, &PinRef { row: seeds }, home());
-    assert_eq!(others(&mut vault), before, "no row of another pack or of Memory's content changed");
+    let after = others(&mut vault);
+    // A lineage row of Memory's that names one of the pack's own rows is that row's side row, written and taken by
+    // Memory's move with it.
+    let of_the_packs_own = |key: &core_pack_api::rows::store::RowKey| key.table.as_str() == "memory.lineage" && [kinds::FRAME, kinds::PIN].iter().any(|kind| key.key.windows(kind.as_str().len()).any(|bytes| bytes == kind.as_str().as_bytes()));
+    let changed: BTreeSet<String> = before.iter().filter(|row| !after.contains(row)).chain(after.iter().filter(|row| !before.contains(row))).filter(|(key, _)| !of_the_packs_own(key)).map(|(key, _)| key.table.as_str().to_string()).collect();
+    // What the Gate and Memory keep of every act, whatever the act is: no row of another pack, no content.
+    let record_of_acts: BTreeSet<String> = RECORD_OF_ACTS.iter().map(|table| table.to_string()).collect();
+    assert_eq!(changed.difference(&record_of_acts).collect::<Vec<_>>(), Vec::<&String>::new(), "no row of another pack, of Memory's content, of Setting or of Grant changed");
     assert_eq!((rows_in(&mut vault, &kinds::FRAME), rows_in(&mut vault, &kinds::PIN)), (0, 0));
 }
+
+/// The tables in which the core records an act of any verb (its receipt, its ask, the log).
+const RECORD_OF_ACTS: &[&str] = &["gate.call", "gate.measurement", "gate.receipt", "gate.receipt_line", "gate.receipt_line_here", "grant.nonce"];

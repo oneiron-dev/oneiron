@@ -25,6 +25,9 @@ pub const COUNTS_MAX: usize = 8;
 pub const ATTENTION_ROWS_MAX: usize = 64;
 /// The rows of a section that `board.rows.section` does not name.
 pub const ROWS_DEFAULT: usize = 16;
+/// The most bytes of one text cell in a row: the row ceiling less a kibibyte for the row's other tokens. A longer
+/// text shows as a preview (the old task label's rule, `crates/oneiron/src/context_board/frame.rs`).
+pub const TEXT_CELL_MAX_BYTES: usize = frame::MAX_ROW_BYTES - 1024;
 /// The most times a frame is rendered again for the line that names its cut.
 const CUT_LINE_ROUNDS: usize = 4;
 
@@ -59,6 +62,8 @@ struct Drafted {
     total: u64,
     policy: SectionPolicy,
     lines: Vec<Line>,
+    /// Rows the build read whose line is over the row ceiling: the section shows its count rows in their place.
+    undrawn: Vec<RowKey>,
     count_rows: Vec<String>,
     summary: Option<FoldSummary>,
 }
@@ -66,8 +71,9 @@ struct Drafted {
 impl Drafted {
     fn section(&self, rules: &RenderRules<'_>) -> Option<Section> {
         let rows = |pinned: bool| self.lines.iter().filter(move |line| line.pinned == pinned);
-        let section = Section::new(self.heading.clone(), rows(true).map(|line| line.text.clone()).collect(), rows(false).map(|line| line.text.clone()).collect(), self.count_rows.clone(), self.policy, rules).ok()?;
-        let section = section.with_row_keys(rows(false).map(|line| line.row.clone()).collect());
+        // A section with a row over the ceiling is not refused: it renders its count rows (the old frame, FIX 9757).
+        let (detail, keys) = if self.undrawn.is_empty() { (rows(false).map(|line| line.text.clone()).collect(), rows(false).map(|line| line.row.clone()).collect()) } else { (self.count_rows.clone(), vec![None; self.count_rows.len()]) };
+        let section = Section::new(self.heading.clone(), rows(true).map(|line| line.text.clone()).collect(), detail, self.count_rows.clone(), self.policy, rules).ok()?.with_row_keys(keys);
         Some(match &self.summary {
             Some(summary) => section.with_fold_summary(summary.clone()),
             None => section,
@@ -108,7 +114,7 @@ impl Settings {
 /// The reader's pins: a pinned section, never collapsed and never cut.
 fn pins_section(call: &Call<'_>) -> Option<Drafted> {
     let lines: Vec<Line> = pins::shown(call).into_iter().map(|(pin, row)| Line { text: format!("{} reason={}", handle(&pin.row), frame::quoted_leaf(&pin.reason)), version: Some(row.version()), row: Some(pin.row), verbs: Vec::new(), pinned: true }).collect();
-    (!lines.is_empty()).then(|| Drafted { key: "pins".into(), heading: "PINS".into(), part: Part::State, total: lines.len() as u64, policy: SectionPolicy { pinned: true, rank: None }, lines, count_rows: Vec::new(), summary: None })
+    (!lines.is_empty()).then(|| Drafted { key: "pins".into(), heading: "PINS".into(), part: Part::State, total: lines.len() as u64, policy: SectionPolicy { pinned: true, rank: None }, lines, undrawn: Vec::new(), count_rows: Vec::new(), summary: None })
 }
 
 /// The worlds the reader's scope reaches, as the Gate made it for this act: a world the reader may not see is in
@@ -124,7 +130,7 @@ fn worlds_section(call: &Call<'_>, settings: &Settings) -> Option<Drafted> {
     if total > shown {
         lines.push(Line { text: format!("+{} more", total - shown), row: None, version: None, verbs: Vec::new(), pinned: false });
     }
-    (total > 0).then(|| Drafted { key: "worlds".into(), heading: "WORLDS".into(), part: Part::State, total: total as u64, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::Worlds) }, lines, count_rows: vec![format!("count: {total}")], summary: Some(FoldSummary::total(total)) })
+    (total > 0).then(|| Drafted { key: "worlds".into(), heading: "WORLDS".into(), part: Part::State, total: total as u64, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::Worlds) }, lines, undrawn: Vec::new(), count_rows: vec![format!("count: {total}")], summary: Some(FoldSummary::total(total)) })
 }
 
 /// A cell's label, and a count's: a section key token.
@@ -132,8 +138,21 @@ fn is_token(label: &str) -> bool {
     layout::is_section_key(label)
 }
 
+/// A text cell as a quoted leaf of at most [`TEXT_CELL_MAX_BYTES`]: a longer text is cut to a preview at a
+/// character boundary and ended with an ellipsis, so one long cell of outside text never takes its row, and with
+/// it its section, out of the frame.
+fn text_leaf(words: &str) -> String {
+    let mut quoted = frame::quoted_leaf(words);
+    let mut room = TEXT_CELL_MAX_BYTES - 2;
+    while quoted.len() > TEXT_CELL_MAX_BYTES {
+        quoted = frame::quoted_leaf(&frame::one_line_prefix(words, room));
+        room = room.saturating_sub(quoted.len().saturating_sub(TEXT_CELL_MAX_BYTES).max(1));
+    }
+    quoted
+}
+
 /// One typed row as a line: the row's handle, each cell as `label=value`, then the verbs. `None`: a cell or a
-/// verb breaks the port's rules, and the whole section is left out.
+/// verb breaks the port's rules, and the whole section is left out. The row ceiling is the caller's to check.
 fn drawn(call: &Call<'_>, filler: &Name, row: &TypedRow) -> Option<String> {
     if row.cells.len() > CELLS_PER_ROW_MAX || row.verbs.len() > VERBS_PER_ROW_MAX || row.verbs.iter().any(|verb| !verb.is_under(filler) || verb == filler) {
         return None;
@@ -144,7 +163,7 @@ fn drawn(call: &Call<'_>, filler: &Name, row: &TypedRow) -> Option<String> {
             return None;
         }
         let value = match &cell.value {
-            CellValue::Text(words) => frame::quoted_leaf(words),
+            CellValue::Text(words) => text_leaf(words),
             CellValue::Int(number) => number.to_string(),
             CellValue::Flag(flag) => flag.to_string(),
             CellValue::At(moment) => moment.0.to_string(),
@@ -161,7 +180,7 @@ fn drawn(call: &Call<'_>, filler: &Name, row: &TypedRow) -> Option<String> {
     if !row.verbs.is_empty() {
         text.push_str(&format!(" verbs={}", row.verbs.iter().map(Name::as_str).collect::<Vec<_>>().join(",")));
     }
-    (text.len() <= frame::MAX_ROW_BYTES).then_some(text)
+    Some(text)
 }
 
 /// The section of ONE other pack, asked through the port. `Ok(None)`: the reader has nothing in it. `Err`: the
@@ -183,20 +202,22 @@ fn filled_section(call: &Call<'_>, filler: &Name, request: &SectionRequest) -> R
         let Some(stored) = call.view.get(&row.key) else { continue };
         lines.push(Line { text, row: Some(row.key.clone()), version: Some(stored.version()), verbs: row.verbs.clone(), pinned: row.pinned });
     }
-    if lines.is_empty() && answer.total == 0 {
+    // A row still over the ceiling after its previews: no line of the section is drawn, its counts are.
+    let undrawn: Vec<RowKey> = if lines.iter().any(|line| line.text.len() > frame::MAX_ROW_BYTES) { lines.drain(..).filter_map(|line| line.row).collect() } else { Vec::new() };
+    if lines.is_empty() && undrawn.is_empty() && answer.total == 0 {
         return Ok(None);
     }
     let total = answer.total as usize;
     let summary = answer.counts.iter().fold(FoldSummary::total(total), |summary, count| summary.count_rows(count.label.clone(), count.count as usize, count.rows.iter().take(ATTENTION_ROWS_MAX).filter(|row| call.view.get(row).is_some()).map(handle).collect()));
     let key = filler.as_str().to_owned();
-    Ok(Some(Drafted { heading: key.to_uppercase(), key, part: request.part, total: answer.total, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::OtherPacks) }, lines, count_rows: vec![format!("count: {total}")], summary: Some(summary) }))
+    Ok(Some(Drafted { heading: key.to_uppercase(), key, part: request.part, total: answer.total, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::OtherPacks) }, lines, undrawn, count_rows: vec![format!("count: {total}")], summary: Some(summary) }))
 }
 
 /// The line that names what the cap cost a frame: the steps of the collapse that were taken, the rows cut below a
 /// pinned floor by section, shares that were scaled, a floor that is over the cap. No line when nothing was cut.
 fn cut_line(settled: &Settled, drafted: &[Drafted], shares_scaled: bool) -> Vec<String> {
     let mut said: Vec<String> = settled.applied.iter().map(|rank| format!("collapsed {}", rank.as_str())).collect();
-    said.extend(drafted.iter().zip(&settled.sections).filter(|(_, section)| section.rows_cut > 0).map(|(draft, section)| format!("{} rows of {} cut", section.rows_cut, draft.key)));
+    said.extend(drafted.iter().zip(&settled.sections).map(|(draft, section)| (draft, section.rows_cut + draft.undrawn.len())).filter(|(_, rows)| *rows > 0).map(|(draft, rows)| format!("{rows} rows of {} cut", draft.key)));
     said.extend(shares_scaled.then(|| "shares scaled to the cap".to_owned()));
     said.extend(settled.floor_exceeds_cap.then(|| "the pinned floor is over the cap".to_owned()));
     if said.is_empty() { Vec::new() } else { vec![format!("cut: {}", said.join(" · "))] }
@@ -225,11 +246,11 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     if args.message.as_ref().is_some_and(|message| message.len() > MESSAGE_MAX_BYTES) {
         return Err(unreadable("a message of more than 65,536 bytes"));
     }
-    let reader = call.cx.for_whom.id;
-    let id = kept::id_of(reader, args.run, args.step);
-    // A repeat for the same step and part answers the frame that was kept: one row stands for each step.
-    if keeps && let Some((_, before)) = kept::find(call, id).filter(|(_, before)| before.part == args.part && !before.folded) {
-        return done(&before.frame, Batch::new());
+    let id = kept::id_of(call.cx.for_whom.id, args.run, args.step, args.part);
+    // A repeat for the same step and part answers the frame that was kept and writes nothing: one row stands for
+    // each part of a step. Past a fold nothing is built again: the step's record is its hash.
+    if keeps && let Some((_, before)) = kept::find(call, args.run, id) {
+        return if before.folded { Err(kept::beyond_fold()) } else { done(&before.frame, Batch::new()) };
     }
     let settings = Settings::read(call);
     let count = |text: &str| count_tokens(text);
@@ -309,8 +330,9 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     cut.floor_exceeds_cap = settled.floor_exceeds_cap;
     let mut frame_sections = Vec::new();
     for ((draft, settled), laid) in drafted.iter().zip(&settled.sections).zip(&laid.sections) {
-        if settled.rows_cut > 0 {
-            cut.rows_cut.push(RowsCut { section: draft.key.clone(), rows: settled.rows_cut as u32 });
+        // Rows cut below a pinned floor, and rows read whose line is over the row ceiling.
+        if settled.rows_cut + draft.undrawn.len() > 0 {
+            cut.rows_cut.push(RowsCut { section: draft.key.clone(), rows: (settled.rows_cut + draft.undrawn.len()) as u32 });
         }
         let by_text: BTreeMap<&str, &Line> = draft.lines.iter().rev().map(|line| (line.text.as_str(), line)).collect();
         let shown = |text: &String| if settings.fenced { frame::escape_text(text) } else { text.clone() };
@@ -320,6 +342,7 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
         });
         let view = match settled.view {
             _ if laid.is_folded() => SectionView::Folded,
+            _ if !draft.undrawn.is_empty() => SectionView::Counts,
             SettledView::Full => SectionView::Full,
             SettledView::Counts => SectionView::Counts,
         };
@@ -339,22 +362,24 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
         cut,
     };
     // What this build was served: every row a drafted section holds, shown in the end or folded, collapsed or cut.
-    let served: Vec<RowKey> = drafted.iter().flat_map(|draft| &draft.lines).filter_map(|line| line.row.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let served: Vec<RowKey> = drafted.iter().flat_map(|draft| draft.lines.iter().filter_map(|line| line.row.clone()).chain(draft.undrawn.iter().cloned())).collect::<BTreeSet<_>>().into_iter().collect();
     if served.is_empty() {
         // Nothing to read: no frame, no row, and the step's record says `board.none`.
         let cut = Cut { sections_left_out: built.cut.sections_left_out, ..Cut::default() };
-        return done(&Frame { frame: None, none: true, sections: Vec::new(), state_text: String::new(), query_text: None, text_hash: Id::of(PURPOSE_TEXT, &[b""]), delta: None, rendered_tokens: 0, cut, ..built }, Batch::new());
+        let none = Frame { frame: None, none: true, sections: Vec::new(), state_text: String::new(), query_text: None, text_hash: Id::of(PURPOSE_TEXT, &[b""]), delta: None, rendered_tokens: 0, cut, ..built };
+        return Ok(done(&none, Batch::new())?.ending_in(crate::words::NONE));
     }
     let mut batch = Batch::new();
     if keeps {
-        batch = kept::put(call, &kept::KeptFrame { run: args.run, step: args.step, turn: args.turn.clone(), reader, part: args.part, folded: false, served, frame: built.clone() }, call.cx.place)?;
+        let layout_before = if applies { layout_row.clone() } else { None };
+        batch = kept::put(call, args.run, id, &kept::KeptFrame { turn: args.turn.clone(), folded: false, served, frame: built.clone(), layout_before })?;
         if applies {
-            batch = batch.and(layout_rows::applied(call, stored_layout, &laid.fold_counts)?);
+            batch = batch.and(layout_rows::applied(call, stored_layout, &laid.fold_counts, id)?);
         }
     }
     // A delta against the base the caller named: a kept frame of the same reader and run that is not folded.
     if let Some(base) = args.base {
-        let known = kept::find(call, base).filter(|(_, kept)| kept.reader == reader && kept.run == args.run && !kept.folded).map(|(_, kept)| snapshot(&kept.frame));
+        let known = kept::find(call, args.run, base).filter(|(_, kept)| !kept.folded).map(|(_, kept)| snapshot(&kept.frame));
         let against = known.as_ref().map_or(Base::NotABase, Base::Known);
         if let FrameKind::Delta(lines) = snapshot(&built).frame_against(against).kind {
             built.delta = Some(Delta { base, lines });

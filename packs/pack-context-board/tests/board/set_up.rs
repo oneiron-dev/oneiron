@@ -6,9 +6,11 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers;
 use core_pack_api::rows::memory::{Filter, RecordBody, RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::{Place, Window};
-use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, VerbDecl, Version};
-use pack_context_board::forms::{BuildArgs, Cell, CellValue, Count, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
+use pack_context_board::forms::{BuildArgs, Cell, CellValue, Count, FoldArgs, Folded, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form};
 use pack_context_board::port;
 use pack_notes::forms::{PutArgs, PutOutput};
 use core_gate::types::CallAnswer;
@@ -50,6 +52,10 @@ pub enum Fills {
     Notes,
     /// The same rows, each offering a verb of ANOTHER pack: the board leaves the section out.
     VerbOfAnotherPack,
+    /// The notes, each with one text cell 20,000 bytes longer than the row ceiling's half: the cell is cut to a preview.
+    OneLongText,
+    /// The notes, each with two such cells: the row is over the ceiling, and the section shows its counts.
+    TwoLongTexts,
     /// It refuses.
     Refuses,
 }
@@ -88,9 +94,68 @@ impl CompiledBody for Shelf {
         let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
         seen.retain(|seen| request.part == Part::State || (!asked_word.is_empty() && text_of(&seen.row).contains(&asked_word)));
         let verb = if self.1 == Fills::VerbOfAnotherPack { Name::new("notes.note.archive") } else { under(&self.0.name, "open") };
-        let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: vec![Cell { label: "text".into(), value: CellValue::Text(text_of(&seen.row)) }], verbs: vec![verb.clone()], pinned: false }).collect();
+        let long = |row: &core_pack_api::rows::store::Row| CellValue::Text(format!("{} {}", text_of(row), "x".repeat(20_000)));
+        let cells = |row: &core_pack_api::rows::store::Row| match self.1 {
+            Fills::OneLongText => vec![Cell { label: "text".into(), value: long(row) }],
+            Fills::TwoLongTexts => vec![Cell { label: "text".into(), value: long(row) }, Cell { label: "more".into(), value: long(row) }],
+            _ => vec![Cell { label: "text".into(), value: CellValue::Text(text_of(row)) }],
+        };
+        let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: cells(&seen.row), verbs: vec![verb.clone()], pinned: false }).collect();
         let answer = SectionAnswer { rows, total: seen.len() as u64, counts: vec![Count { label: "open".into(), count: seen.len() as u64, rows: Vec::new() }] };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), ..Answer::default() })
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The stand-in pack that folds: its name, its one verb (also its job), and the table of what each firing was
+/// answered.
+pub const FOLDER: Name = Name::new("folder");
+pub const FOLDER_FOLD: Name = Name::new("folder.fold_turns");
+pub const FOLDER_ANSWERS: Name = Name::new("folder.answer");
+
+/// What `board.frame.fold` answered one firing of the stand-in's job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub enum FoldAnswer {
+    Done(Folded),
+    Refused(String),
+}
+
+pub struct Folder(Declaration);
+
+/// A stand-in for the pack that folds the log, as `board.frame.fold` meets it in a vault: a pack whose OWN job,
+/// fired at a tick under the pack's own Grant, calls the fold for every note its view gives as a turn. It asks at
+/// install for its job's power, the fold's power and the core's read power.
+pub fn folder() -> (Declaration, Folder) {
+    let mut d = Declaration::new(FOLDER, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(FOLDER_ANSWERS, FOLDER_ANSWERS, Shape::Table)];
+    d.effects = vec![EffectDecl { name: under(&FOLDER, "answer_rows"), guarded: false }];
+    d.verbs = vec![VerbDecl::write(FOLDER_FOLD, under(&FOLDER, "form.none"), under(&FOLDER, "form.answer"), classes::REVERSIBLE_WORK, Undo::Unstated, &[under(&FOLDER, "answer_rows")])];
+    d.jobs = vec![JobDecl::new(FOLDER_FOLD, When::Every { period_ms: 60_000 }).on_the_home_machine().may_be_taken_again()];
+    d.grant_asked.powers = [FOLDER_FOLD, pack_context_board::verbs::FRAME_FOLD, powers::READ].into_iter().collect();
+    (d.clone(), Folder(d))
+}
+
+impl CompiledBody for Folder {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let filter = Filter { kinds: vec![pack_notes::kinds::NOTE], inside: None, written: Window::ALWAYS };
+        let turns: Vec<RowKey> = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0).into_iter().map(|seen| seen.key).collect();
+        let args = postcard::to_allocvec(&FoldArgs { turns }).expect("plain data");
+        let answer = match core.call_verb(&pack_context_board::verbs::FRAME_FOLD, &ActInput { args, ..ActInput::default() }.encode()) {
+            InnerCall::Done(output) => FoldAnswer::Done(postcard::from_bytes(&output).expect("the fold's output")),
+            InnerCall::Refused(refusal) => FoldAnswer::Refused(refusal.word.as_str().to_string()),
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => FoldAnswer::Refused("done, and its answer is not at hand".into()),
+        };
+        let batch = Batch::new().put(Draft::of(RowKey::new(FOLDER_ANSWERS, cx.at.0.to_be_bytes().to_vec()), FOLDER_ANSWERS, cx.place, &answer));
+        Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), batch, ..Answer::default() })
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -101,10 +166,24 @@ impl CompiledBody for Shelf {
 /// A rooted vault with the board, the notes pack and these stand-in fillers: each installed with the core's verb
 /// and one tick, nothing by hand.
 pub fn vault(fillers: &[(Name, Fills)]) -> Vault {
+    vault_of(fillers, false)
+}
+
+/// The same vault with the stand-in pack that folds, installed last in the same way.
+pub fn vault_with_a_folding_pack(fillers: &[(Name, Fills)]) -> Vault {
+    vault_of(fillers, true)
+}
+
+fn vault_of(fillers: &[(Name, Fills)], folds: bool) -> Vault {
     let mut build = Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(pack_notes::declaration(), pack_notes::body());
     let mut declarations = vec![pack_context_board::declaration(), pack_notes::declaration()];
     for (pack, fills) in fillers {
         let (declaration, body) = shelf(pack.clone(), *fills);
+        build = build.with_pack(declaration.clone(), body);
+        declarations.push(declaration);
+    }
+    if folds {
+        let (declaration, body) = folder();
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
@@ -149,9 +228,14 @@ pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
     record_key(RecordId(put.note))
 }
 
+/// The tests' one run.
+pub fn run() -> Id {
+    Id::of(TEST, &[b"run"])
+}
+
 /// The arguments of a build for the step named `step` of the tests' one run.
 pub fn step(step: &str, part: Part, filler: Option<Name>) -> BuildArgs {
-    BuildArgs { run: Id::of(TEST, &[b"run"]), step: Id::of(TEST, &[b"step", step.as_bytes()]), turn: None, part, message: (part == Part::Query).then(|| "what about the seeds?".to_string()), budget_tokens: None, base: None, filler }
+    BuildArgs { run: run(), step: Id::of(TEST, &[b"step", step.as_bytes()]), turn: None, part, message: (part == Part::Query).then(|| "what about the seeds?".to_string()), budget_tokens: None, base: None, filler }
 }
 
 /// Every line of a frame, as text.
