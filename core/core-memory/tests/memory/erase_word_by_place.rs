@@ -43,15 +43,15 @@ fn an_erased_key_of_the_packs_own_kind_answers_the_erases_word_only_to_a_reader_
     assert_eq!(asks(sees(room())), Some(w::NOT_SHOWN));
 }
 
-/// The door (the walk of the second reading): an erased row of pack A's kind, and pack B asks to make a row of its
-/// own kind at that key. The kind the mark keeps is not B's, so B is answered the one word, as for a row that
+/// The door (the walk of the second reading), with the judgement both doors hand in (`could_see_erased`): an erased
+/// row of pack A's kind, and pack B asks to make a row of its own kind at that key. The kind the mark keeps is not B's, so B is answered the one word, as for a row that
 /// stands unseen, whatever place it holds; A, at the whole world, is told the key is closed.
 #[test]
 fn an_erased_row_of_another_packs_kind_answers_the_one_word_at_its_key() {
     let (v, _, erased) = erased_card();
     let vault = v.view();
     let word_for = |pack: Name| {
-        closed_by_a_mark_for(SideRows(&vault), &erased, &|kind, place| kind.is_some_and(|kind| kind.is_under(&pack)) && place.is_inside(&whole())).map(|refused| refused.word)
+        closed_by_a_mark_for(SideRows(&vault), &erased, &|kind, place| could_see_erased(&sees(whole()), &pack, kind, place)).map(|refused| refused.word)
     };
     assert_eq!(word_for(Name::new("another")), Some(w::NOT_SHOWN));
     assert_eq!(word_for(Name::new("test")), Some(w::ROW_ERASED));
