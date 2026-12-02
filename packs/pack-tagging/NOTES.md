@@ -4,7 +4,7 @@ Three numbers, on the builders' machine, after the fourth mend run (one run each
 `cargo check -p pack-tagging` after a one-line edit 1.1 s (earlier runs measured 0.36 to 0.87 s);
 the pack's tests 8.1 s, build 1.3 s and run 6.8 s (45 tests: 10 in the crate, 35 through the base host, which now
 installs the real serving pack and its catalogue in every vault); 3,727 lines of Rust, 1,955 of code and
-1,772 of tests (the fourth mend run added 22 of code and took 12 away; in the tests 318 and 195).
+1,772 of tests (the fourth mend run added 22 of code and took 11 away; in the tests 318 and 195).
 
 The pack `tag` keeps what a tagger model observed in a turn of talk as the ONE current observation of that turn,
 with the identity of what made it. Design: the pack design "Pack tagging", chapters 1 to 3; brief: `tagging`.
