@@ -141,6 +141,8 @@ impl CompiledBody for AgentDefinitionsBody {
             self.list(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::MADE_FROM {
             self.made_from(cx, view, self.args_of(name, cx, input)?)
+        } else if name == &verbs::SEAT_OF {
+            self.seat_of(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::TAKE_FETCHED {
             self.take_fetched(cx, view, memory, self.args_of(name, cx, input)?)
         } else {

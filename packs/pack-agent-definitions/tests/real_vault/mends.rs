@@ -136,3 +136,16 @@ fn a_second_machine_without_the_power_to_switch_on_is_refused_and_it_stays_off_o
         other => assert_eq!(refusal_of(other).word, words::NO_SUCH_DEFINITION, "the second machine is not shown it, and holds nothing on"),
     }
 }
+
+/// `agentdef.seat_of`, asked by `agent-dispatch`: declared and answered through the base host. No verb writes a `made`
+/// row yet (G6-15), so for an agent of the vault it answers `agentdef.no_such_agent` rather than a guessed mapping.
+/// (The door for an agent made from a definition, on, then off, then retired, waits for that writer.)
+#[test]
+fn seat_of_an_agent_no_definition_names_answers_no_such_agent() {
+    let mut vault = Vault::installed();
+    let _ = vault.save_new(heron_counter());
+    let agent = vault.let_in_agent("resident", Some(home()));
+    let agent_id: core_pack_api::base::fingerprint::Id = agent.person.into();
+    let answer = vault.owner_answer(verbs::SEAT_OF, &pack_agent_definitions::forms::SeatOfArgs { agent: agent_id }, home());
+    assert_eq!(refusal_of(answer).word, words::NO_SUCH_AGENT);
+}

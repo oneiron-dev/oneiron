@@ -10,7 +10,7 @@
 //!   the version's erase;
 //!   [`kinds::STATE`], one row per definition (on or off, retired, the newest version: ids and states only);
 //!   [`kinds::MADE`], one row per resident or child run made from a version, written once;
-//! - verbs: save, fork, set_off, set_on, retire, admit, get, list, made_from ([`verbs`]), under four powers
+//! - verbs: save, fork, set_off, set_on, retire, admit, get, list, made_from, seat_of ([`verbs`]), under five powers
 //!   ([`powers`]);
 //! - Setting key: the default seat ([`keys`]); a field a caller writes has one ceiling in code ([`rules`]);
 //! - the port it fills: `hubs.taker`, for the kind "agent definition" ([`HUB_TAKER`]).
@@ -62,6 +62,8 @@ pub mod verbs {
     pub const GET: Name = Name::new("agentdef.get");
     pub const LIST: Name = Name::new("agentdef.list");
     pub const MADE_FROM: Name = Name::new("agentdef.made_from");
+    /// Which definition, version, state and seat an agent runs from, by the agent's id (asked by `agent-dispatch`).
+    pub const SEAT_OF: Name = Name::new("agentdef.seat_of");
     /// The entry that fills `hubs.taker` for a fetched agent definition; only the core calls it.
     pub const TAKE_FETCHED: Name = Name::new("agentdef.take_fetched");
 }
@@ -79,6 +81,8 @@ pub mod powers {
     pub const ADMIT: Name = Name::new("agentdef.admit");
     /// get, list, made_from. The brief's `agentdef.read`: a power is a verb's name in the core, so it is `get`'s.
     pub const READ: Name = Name::new("agentdef.get");
+    /// seat_of, under its own name (as `agent-dispatch` asks it).
+    pub const SEAT_OF: Name = Name::new("agentdef.seat_of");
 }
 
 /// Its Setting key: the default seat (the brief, section 2, names this one key).
@@ -126,6 +130,9 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("agentdef.input_unreadable");
     /// No definition (or no such version of it) at the call's place.
     pub const NO_SUCH_DEFINITION: Name = Name::new("agentdef.no_such_definition");
+    /// No `made` row at the call's place names this agent: the pack cannot tell which definition it runs from (one
+    /// the caller is not shown answers the same).
+    pub const NO_SUCH_AGENT: Name = Name::new("agentdef.no_such_agent");
     /// A write called at another place than the definition's own: the message names the place to call at.
     pub const NOT_AT_ITS_PLACE: Name = Name::new("agentdef.not_at_its_place");
     /// A field is over its ceiling in code (bytes or entries a caller chose); the message names the ceiling.
@@ -151,6 +158,7 @@ pub mod words {
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
         NO_SUCH_DEFINITION,
+        NO_SUCH_AGENT,
         NOT_AT_ITS_PLACE,
         OVER_CEILING,
         FIELD_EMPTY,

@@ -29,6 +29,8 @@ pub mod names {
     pub const LISTED: Name = Name::new("agentdef.form.listed");
     pub const MADE_FROM_ARGS: Name = Name::new("agentdef.form.made_from_args");
     pub const MADE_SEEN: Name = Name::new("agentdef.form.made_seen");
+    pub const SEAT_OF_ARGS: Name = Name::new("agentdef.form.seat_of_args");
+    pub const SEAT_OF: Name = Name::new("agentdef.form.seat_of");
     // NAMES[hubs]: the forms of `hubs.taker` as the brief of `hubs` gives them (section 2).
     pub const FETCHED: Name = Name::new("hubs.form.fetched");
     pub const TAKEN: Name = Name::new("hubs.form.taken");
@@ -220,6 +222,23 @@ pub struct MadeSeen {
     pub made_as: MadeAs,
     pub by: Id,
     pub at: Moment,
+}
+
+/// `agentdef.seat_of`: the agent, by its id (a person of People's, or a run's id).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatOfArgs {
+    pub agent: Id,
+}
+
+/// What `agentdef.seat_of` answers: the definition and the version the agent was made from, the definition's state,
+/// and the seat resolved (the version's seat, or the default seat in force, `agentdef.default_seat`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatOf {
+    pub definition: Id,
+    pub version: u32,
+    pub on: bool,
+    pub retired: bool,
+    pub seat: Name,
 }
 
 // NAMES[hubs]: the input of `hubs.taker` ("fetched bytes of one kind") and its output ("the taker's new version and

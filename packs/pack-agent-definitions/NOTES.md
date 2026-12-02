@@ -5,7 +5,7 @@
 - `cargo check -p pack-agent-definitions` after a one-line edit: 0.30, 0.28, 0.25 s; `cargo test -p
   pack-agent-definitions` after a one-line edit (build and run): 2.1, 2.0 s. On the builders' machine, shared with other
   builders (load about 14 to 17).
-- Tests: 18 (5 of the pure rules, 3 of them properties; 13 through the base host in a rooted vault).
+- Tests: 19 (5 of the pure rules, 3 of them properties; 14 through the base host in a rooted vault).
 
 ## What the pack is
 A definition is a saved recipe for an agent (the pack brief, section 1). Each version is an entity of Memory's
@@ -158,5 +158,13 @@ ADEF-NEW-4 ("answered by the core's page 14, waits for the Gate's door").
 `fields.seat` the default seat in force when the definition names none). The ids: a definition's is
 `Id::of(Purpose "agentdef.definition", &[the first act's stored id])`, a version's is Memory's entity id of the kind
 `agentdef.definition` with the origin `<definition id, hex>/v<number>`. Powers: `agentdef.save`, `agentdef.set_on`,
-`agentdef.admit`, `agentdef.get`. It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
+`agentdef.admit`, `agentdef.get`, `agentdef.seat_of`.
+
+`agentdef.seat_of` (asked by `agent-dispatch`): a read by the agent's id, under its own name as its power, in
+`SeatOfArgs { agent }`, out `SeatOf { definition, version, on, retired, seat }`, the seat resolved (the version's, or
+the default seat in force). It reads the `made` row that names the agent at the call's place; NO verb writes a `made`
+row yet (the admit waits for G6-15; a spawn is `agent-dispatch`'s act, and this pack offers it no verb to note one),
+so today it answers `agentdef.no_such_agent` (test `seat_of_an_agent_no_definition_names_answers_no_such_agent`); the
+door for an agent made from a definition (on, then off, then retired) waits for that writer. A look-up by the agent
+reads the `made` table at the place (it is keyed by the definition first) until that writer adds a key by the agent. It fills `hubs.taker` (operation `hubs.taker.take`) with `agentdef.take_fetched`.
 The whole list: `NAMES.md` of the run.

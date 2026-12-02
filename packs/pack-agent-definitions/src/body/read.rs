@@ -3,8 +3,8 @@
 
 use super::{AgentDefinitionsBody, FormRow, StateRow, encoded, entity_fields, form_key, no_such_definition, own_row, state_key, stored, version_id, version_key};
 use crate::declaration::DEFAULT_SEAT;
-use crate::forms::{Definition, DefinitionListed, DefinitionSeen, GetArgs, ListArgs, MadeFromArgs, MadeSeen, VersionRef};
-use crate::{keys, kinds};
+use crate::forms::{Definition, DefinitionListed, DefinitionSeen, GetArgs, ListArgs, MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs, VersionRef};
+use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
@@ -22,13 +22,7 @@ impl AgentDefinitionsBody {
             None => self.newest_shown(view, cx, &state).ok_or_else(|| no_such_definition(&args.definition))?,
         };
         let (mut fields, form) = self.version_of(view, cx, memory, &made)?;
-        // A definition that names no seat runs on the default seat in force at the call.
-        if fields.seat.is_none() {
-            fields.seat = Some(match cx.settings.get(&keys::DEFAULT_SEAT) {
-                Some(Value::Name(seat)) => seat.clone(),
-                _ => DEFAULT_SEAT,
-            });
-        }
+        fields.seat = Some(seat_in_force(cx, fields.seat));
         let seen = DefinitionSeen {
             made,
             version_id: version_id(&made).0,
@@ -66,6 +60,22 @@ impl AgentDefinitionsBody {
         self.state_seen(view, cx, &args.definition)?;
         let made = own_rows::<MadeSeen>(view, cx, &kinds::MADE, &args.definition.to_stored()).collect::<Vec<_>>();
         Ok(Answer { output: encoded(&made), ..Answer::default() })
+    }
+
+    /// Which definition, version, state and seat an agent runs from: read from the `made` row that names it at the
+    /// call's place. No verb writes a `made` row yet (the admit: G6-15; a spawn is `agent-dispatch`'s), so today it
+    /// answers `agentdef.no_such_agent`. The rows are keyed by the definition first: a look-up by the agent reads the
+    /// table at the place until the writer of `made` rows adds a key by the agent.
+    pub(super) fn seat_of(&self, cx: &ActContext, view: &dyn View, args: SeatOfArgs) -> Result<Answer, Refusal> {
+        let made = own_rows::<MadeSeen>(view, cx, &kinds::MADE, b"")
+            .find(|m| m.made == args.agent)
+            .ok_or_else(|| Refusal::new(words::NO_SUCH_AGENT, format!("no definition at the call's place names the agent {} as made from it", args.agent.short())))?;
+        let (state, _) = self.state_seen(view, cx, &made.from.definition)?;
+        let missing = || no_such_definition(&made.from.definition);
+        own_row(view, &cx.place, &version_key(&made.from)).ok_or_else(missing)?;
+        let form: FormRow = stored(&own_row(view, &cx.place, &form_key(&made.from)).ok_or_else(missing)?)?;
+        let out = SeatOf { definition: made.from.definition, version: made.from.version, on: state.on, retired: state.retired, seat: seat_in_force(cx, form.references.seat) };
+        Ok(Answer { output: encoded(&out), ..Answer::default() })
     }
 
     /// The ids of the residents and runs made from a definition, as the call may see them: the `made` rows under
@@ -114,6 +124,14 @@ impl AgentDefinitionsBody {
         };
         Ok((fields, form))
     }
+}
+
+/// The seat a definition runs on: its own, or the default seat in force at the call when it names none.
+fn seat_in_force(cx: &ActContext, seat: Option<core_pack_api::base::register::Name>) -> core_pack_api::base::register::Name {
+    seat.unwrap_or_else(|| match cx.settings.get(&keys::DEFAULT_SEAT) {
+        Some(Value::Name(seat)) => seat.clone(),
+        _ => DEFAULT_SEAT,
+    })
 }
 
 /// The rows of a table of the pack's own under a key prefix, cut to the call's place. A row that does not read as

@@ -87,6 +87,9 @@ let save = work(verbs::SAVE, form::SAVE_ARGS, form::SAVED, Undo::ByVerb { verb: 
     admit.power = powers::ADMIT;
     // Called at the project it admits into: an act stays where it was judged (the chief's five rules, 4).
     admit.shows_to = ShownTo::Input { people: true, contacts: false };
+    // Asked by `agent-dispatch` (its names page): a read by the agent's id, under its own name as its power.
+    let mut seat_of = VerbDecl::read(verbs::SEAT_OF, form::SEAT_OF_ARGS, form::SEAT_OF);
+    seat_of.power = powers::SEAT_OF;
     // NAMES[hubs]: the filler's entry of `hubs.taker`; fetched bytes land as a saved version that is off.
     let take = VerbDecl::write(verbs::TAKE_FETCHED, form::FETCHED, form::TAKEN, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::RETIRE }, &fx)
         .filling(HUB_TAKER, HUB_TAKER_TAKE);
@@ -100,6 +103,7 @@ let save = work(verbs::SAVE, form::SAVE_ARGS, form::SAVED, Undo::ByVerb { verb: 
         read(verbs::GET, form::GET_ARGS, form::DEFINITION_SEEN),
         read(verbs::LIST, form::LIST_ARGS, form::LISTED),
         read(verbs::MADE_FROM, form::MADE_FROM_ARGS, form::MADE_SEEN),
+        seat_of,
         take,
     ]
 }
@@ -110,12 +114,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![KeyDecl::new(keys::DEFAULT_SEAT, seat.clone(), seat, CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project])]
 }
 
-/// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read and admit. Member and an
-/// agent's Grant (the delegate's row): save and read.
+/// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read, seat_of and admit. Member
+/// and an agent's Grant (the delegate's row): save, read and seat_of.
 fn role_presets() -> Vec<RolePreset> {
-    let save_and_read = vec![powers::SAVE, powers::READ];
+    let save_and_read = vec![powers::SAVE, powers::READ, powers::SEAT_OF];
     vec![
-        RolePreset { role: ADMIN, powers: vec![powers::SAVE, powers::READ, powers::ADMIT] },
+        RolePreset { role: ADMIN, powers: vec![powers::SAVE, powers::READ, powers::SEAT_OF, powers::ADMIT] },
         RolePreset { role: MEMBER, powers: save_and_read.clone() },
         RolePreset { role: DELEGATE, powers: save_and_read },
     ]
