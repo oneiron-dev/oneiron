@@ -8,6 +8,7 @@ mod step;
 use crate::declaration::{DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, EffortProfile};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
+use crate::linear_blend::BlendWeights;
 use crate::forms::{Mark, Reply};
 use crate::reply_presentation::{CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, READER_TOKEN_BUDGET};
 use crate::{PACK, declaration, keys, verbs, words};
@@ -80,6 +81,7 @@ pub(crate) struct Keys {
     pub list_depth: usize,
     pub floors: NoMatchFloors,
     pub half_lives: BTreeMap<String, Value>,
+    pub blend_weights: BlendWeights,
 }
 
 impl Keys {
@@ -107,6 +109,7 @@ impl Keys {
             list_depth: usize::try_from(int(&keys::FUSION_LIST_DEPTH, FUSION_LIST_DEPTH)).unwrap_or(usize::MAX),
             floors: floors_of(&map(&keys::FLOOR)),
             half_lives: map(&keys::DECAY_HALF_LIFE),
+            blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),
         }
     }
 
@@ -144,6 +147,22 @@ impl Keys {
             Some(Value::Int(days)) if *days > 0 => *days as f64,
             _ => f64::from(DEFAULT_HALF_LIFE_DAYS),
         }
+    }
+}
+
+/// The weights of `recall.blend.w` in thousandths; an entry missing or below zero leaves its seed weight.
+fn weights_of(map: &BTreeMap<String, Value>) -> BlendWeights {
+    let seed = BlendWeights::seed();
+    let weight = |name: &str, seed: f32| match map.get(name) {
+        Some(Value::Int(n)) if *n >= 0 => *n as f32 / 1000.0,
+        _ => seed,
+    };
+    BlendWeights {
+        recency: weight("recency", seed.recency),
+        salience: weight("salience", seed.salience),
+        confidence: weight("confidence", seed.confidence),
+        gravity: weight("gravity", seed.gravity),
+        relevance: weight("relevance", seed.relevance),
     }
 }
 

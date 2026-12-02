@@ -44,8 +44,11 @@ Expand (degraded, NEW), and each refusal's own word.
 5. The floors before the blend, by the old `reply_abstains` whole: a malformed question, or vector scores all under
    their space's and kind's floors with no word hit (or a uniformly mediocre list), abstain (`abstained`, no row). A row found only by the vector
    under its weak floor is withheld and counted in `withheld_by_floor`.
-6. The blend: the two raw scores and the time score summed, as the core's one search sums them; decay applied once,
-   `2^(-age/half_life)` by the kind's `recall.decay.half_life`; time lowers the score, never a claim's confidence.
+6. The blend: the old linear-log blend (`linear_blend`, ported in this run from `oneiron-retrieval/src/fusion.rs`):
+   each read's list z-scored against its own top `recall.fusion.list_depth` rows, a row a list missed at that list's
+   lowest z, summed as the channel relevance; recency `2^(-age/half_life)` by the kind's `recall.decay.half_life`
+   as one of four modulators; the weights of `recall.blend.w`; `exp`, then the access factor once. Salience,
+   confidence and gravity stay neutral and the access factor 1 (they read a claim's access policy: not ported).
    Rows the question did not match go below those it did (FIX 22182). Each row once (`check_rows_distinct`).
 7. The cut to the rows asked (the rest named in `cut`), each served row with its key, version, kind, place, sources
    (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its words as the view gives
@@ -59,6 +62,7 @@ Expand (degraded, NEW), and each refusal's own word.
 |---|---|---|
 | Declaration and forms (REWRITE) | `oneiron-verb-wire/src/memory/recall/` 394; `context_pack/builder/` 2,804, `context_pack/mod.rs` 65, `types.rs` 63 (the input and reply forms: the cases) | 223 (forms 145, declaration 78) |
 | The body of `recall.ask` (PORT, partial) | the parts it runs of `pipeline/builder/` 1,137, `builder_effort.rs` 98, `execution/pack.rs` 880, the collectors of `pipeline/channels.rs` 1,031 and `scoped_channels.rs` 795, `blend.rs` 416, `budget.rs` 627; `memory/recall/mod.rs` 879, `selection.rs` 311, `call_mode.rs` 75 | 411 (ask 246, render 22, keys and dispatch 143) |
+| The linear-log blend (PORT, whole) | `oneiron-retrieval/src/fusion.rs` lines 40 to 175, 226 to 300, 340 to 430 (about 310), the seed weights of `retrieval_telemetry.rs` (19); cases `fusion/tests.rs` 1 to 158 | 136 |
 | `recall.step` (PORT, partial) | `pipeline/retrieval_loop.rs` 585 | 65 |
 | Pure modules (the pre-port, `PORTED.md`) | about 4,250 | 2,923 |
 A clean count of the old lines behind the body is not possible: it runs the rules of the pure modules over the core's
@@ -79,8 +83,8 @@ holds the caller's question and a count); it is never stored by the pack.
 - The rerank in two passes, the model-written second question: G41 (and G113 for pass 2, G83 for the line). No call
   of `model-routing` is made, so it is no dev-dependency yet.
 - The affect signal through `affect.read` (`recall.signal.affect.on`): buildable now (affect has landed; its names are
-  in `shared/names/affect.md`), not reached in this run's minutes. The community signal, the learned blend weights
-  and `recall.fit.*` (G141), the learned choice of the next read (`recall.policy.*`), `recall.rows.ask_above` (G9).
+  in `shared/names/affect.md`), not reached in this run's minutes. The community signal, the blend weights
+  learned over the seeds of `recall.blend.w` and `recall.fit.*` (G141), the learned choice of the next read (`recall.policy.*`), `recall.rows.ask_above` (G9).
 - The reader's budget in tokens: `none` skips and 0 cuts nothing, but a number does not cut yet. The old count is
   `tiktoken-rs` (`oneiron-base/src/tokenizer.rs`); bringing it is a measured first build of its own.
 - Six of the eight reply forms (toon, json, yaml, three provider forms): refused as not written by this build.

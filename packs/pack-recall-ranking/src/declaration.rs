@@ -69,6 +69,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::FUSION_LIST_DEPTH, Value::Int(FUSION_LIST_DEPTH)),
         key(keys::FLOOR, map([(DEFAULT_ENTRY.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG))])),
         key(keys::DECAY_HALF_LIFE, half_lives_today()),
+        key(keys::BLEND_WEIGHTS, seed_weights()),
     ]
 }
 
@@ -93,6 +94,19 @@ fn profiles_today() -> Value {
         ]);
         (effort.name().to_owned(), numbers)
     }))
+}
+
+/// The five seed weights of the blend in thousandths (old `oneiron-contracts/src/retrieval_telemetry.rs` 76 to 86).
+fn seed_weights() -> Value {
+    let seed = crate::linear_blend::BlendWeights::seed();
+    let thousandths = |weight: f32| Value::Int((weight * 1000.0).round() as i64);
+    map([
+        ("relevance".to_owned(), thousandths(seed.relevance)),
+        ("recency".to_owned(), thousandths(seed.recency)),
+        ("salience".to_owned(), thousandths(seed.salience)),
+        ("confidence".to_owned(), thousandths(seed.confidence)),
+        ("gravity".to_owned(), thousandths(seed.gravity)),
+    ])
 }
 
 /// Today's half-lives in whole days (old `pipeline/types.rs` 49 to 85); `default` for a kind not listed.

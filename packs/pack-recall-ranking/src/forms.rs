@@ -208,9 +208,9 @@ pub enum Signal {
     Words,
     /// The vector read's raw cosine.
     Vector,
-    /// The fused rank of the two reads.
+    /// The channel relevance: each read's z in its own list, summed.
     Fused,
-    /// The factor of recency by the kind's half-life.
+    /// Recency by the kind's half-life, `2^(-age/half_life)`: one modulator of the blend.
     Recency,
     /// The question matched it (1) or did not (0).
     Matched,

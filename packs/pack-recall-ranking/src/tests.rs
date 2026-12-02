@@ -42,6 +42,7 @@ mod keys_in_force {
         assert_eq!(k.half_life_days("person"), 365.0);
         assert_eq!(k.half_life_days("notification"), 7.0);
         assert_eq!(k.half_life_days("a-kind-no-row-names"), 28.0);
+        assert_eq!(k.blend_weights, crate::linear_blend::BlendWeights::seed(), "the five seed weights read back from thousandths");
         for effort in Effort::ALL {
             assert_eq!(k.profile(effort), EffortProfile::today(effort), "{effort:?}");
         }

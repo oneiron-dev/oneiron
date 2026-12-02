@@ -18,6 +18,7 @@ pub mod document_ladder;
 pub mod effort_plan;
 pub mod empty_reply;
 pub mod evidence_floors;
+pub mod linear_blend;
 pub mod match_rank;
 pub mod next_read_policy;
 pub mod ranking_numbers;
@@ -73,6 +74,8 @@ pub mod keys {
     pub const FLOOR: Name = Name::new("recall.floor");
     /// The half-life of recency in days by kind (`default` for a kind not listed).
     pub const DECAY_HALF_LIFE: Name = Name::new("recall.decay.half_life");
+    /// The five weights of the blend in thousandths: relevance, recency, salience, confidence, gravity.
+    pub const BLEND_WEIGHTS: Name = Name::new("recall.blend.w");
 }
 
 /// The words a receipt or a refusal of this pack ends in.

@@ -1,7 +1,7 @@
 //! `recall.ask`: one ranked search over the rows the act's view gives (the design's 3.8, steps 1 to 7, as far as
 //! the core's reads go today). The word read and the vector read are made apart, so each keeps its own raw score
-//! for the floors; they are blended as the core's one search blends them (their scores summed), then decay is
-//! applied once, rows the question did not match go below those it did, and the reply is cut to the rows asked.
+//! for the floors; their lists are blended by the old linear-log blend (`linear_blend`), rows the question did not
+//! match go below those it did, and the reply is cut to the rows asked.
 
 use super::{Keys, refused, render};
 use crate::effort_plan::plan_reads;
@@ -13,6 +13,7 @@ use crate::reply_presentation::{AskedEffort, reply_form_from_name, resolve_effor
 use crate::time_score::{AnchorClock, DEFAULT_SIGMA_SECS, RECENCY_DECAY_TAU_SECS, RowClocks, TEMPORAL_FLOOR, TimeScoring, fusion_fetch_limit, score_by_time};
 use crate::{purposes, words};
 use crate::blend_signals::recency;
+use crate::linear_blend::{candidates_from_ranked_lists, linear_log_blend};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
@@ -142,18 +143,22 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
         !weak
     });
 
-    // (4) The blend: the two reads' scores summed as the core's search sums them, the time score beside them, then
-    // decay applied once by the kind's half-life. Time lowers the score, never a claim's confidence.
-    let mut ranked: Vec<(RowKey, Candidate, f32, f32)> = found
-        .into_iter()
-        .map(|(key, c)| {
-            let fused = c.words + c.vector + c.time;
-            let decay = recency(now_secs, c.row.stamp.when.0 / 1000, keys.half_life_days(c.row.kind.as_str())) as f32;
-            let score = fused * decay;
-            (key, c, decay, score)
-        })
+    // (4) The blend (old `oneiron-retrieval` `fusion.rs`, `linear_blend`): each read's list z-scored against its own
+    // top `recall.fusion.list_depth` rows, a row a list missed at that list's lowest z; recency by the kind's
+    // half-life as one of the four modulators; the weights of `recall.blend.w`. Salience, confidence and gravity
+    // stay neutral and the access factor 1: they read a claim's access policy, which is not ported (NOTES.md).
+    let lists: Vec<Vec<(&RowKey, f32)>> = [|c: &Candidate| c.words, |c: &Candidate| c.vector, |c: &Candidate| c.time]
+        .iter()
+        .map(|score_of| found.iter().map(|(key, c)| (key, score_of(c))).filter(|(_, score)| *score > 0.0).collect())
         .collect();
-    ranked.sort_by(|a, b| b.3.total_cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+    let mut inputs = candidates_from_ranked_lists(&lists, &[], keys.list_depth);
+    for input in &mut inputs {
+        let row = &found[input.id].row;
+        input.recency = recency(now_secs, row.stamp.when.0 / 1000, keys.half_life_days(row.kind.as_str()));
+    }
+    let relevance: HashMap<&RowKey, (f64, f64)> = inputs.iter().map(|input| (input.id, (input.relevance, input.recency))).collect();
+    let blended = linear_log_blend(&inputs, keys.blend_weights);
+    let ranked: Vec<(RowKey, &Candidate, (f64, f64), f32)> = blended.into_iter().map(|(key, score)| (key.clone(), &found[key], relevance[key], score)).collect();
     // Rows the question did not match rank below those it did (FIX 22182), while the order is the blend's.
     let mut order: Vec<MatchRow<usize>> = ranked
         .iter()
@@ -175,12 +180,12 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     let mut served = Vec::new();
     let mut cut = Vec::new();
     for (place, m) in order.iter().enumerate().skip(pass_over) {
-        let (key, c, decay, _) = &ranked[m.row];
+        let (key, c, signals, _) = &ranked[m.row];
         if place - pass_over >= rows_wanted && rows_wanted != 0 {
             cut.push(Cut { key: key.clone(), why: CutWhy::Rows });
             continue;
         }
-        served.push(served_row(core, view, key, c, *decay, m));
+        served.push(served_row(core, view, key, c, *signals, m));
     }
     let empty = empty_reason(!served.is_empty(), None, considered).map(empty_of);
     let mark = if why.is_empty() { Mark::Full } else { Mark::Degraded };
@@ -242,7 +247,7 @@ fn read_by_learned_time(core: &dyn CoreCalls, view: &dyn View, from_ms: Option<u
 }
 
 /// A served row: its key, version, kind, place, sources and words as the reader is given them.
-fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate, decay: f32, m: &MatchRow<usize>) -> Served {
+fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate, (relevance, recency): (f64, f64), m: &MatchRow<usize>) -> Served {
     let sources = core.memory().sources_of(view, key).unwrap_or_default();
     let mut parts = Vec::new();
     for (signal, value) in [(Signal::Words, c.words), (Signal::Vector, c.vector)] {
@@ -250,8 +255,8 @@ fn served_row(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, c: &Candidate
             parts.push(Part { signal, value });
         }
     }
-    parts.push(Part { signal: Signal::Fused, value: c.words + c.vector + c.time });
-    parts.push(Part { signal: Signal::Recency, value: decay });
+    parts.push(Part { signal: Signal::Fused, value: relevance as f32 });
+    parts.push(Part { signal: Signal::Recency, value: recency as f32 });
     parts.push(Part { signal: Signal::Matched, value: if m.matched { 1.0 } else { 0.0 } });
     Served {
         key: key.clone(),
