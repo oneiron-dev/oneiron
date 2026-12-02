@@ -416,15 +416,21 @@ impl LinearBody {
         let revision = link.task_revision;
         let mut inbound = merge::inbound(&link, &task, &fields, revision, &change, seen_before);
         let Some(mut next) = inbound.link.take() else { return done(&Applied { task: Some(task), how: inbound.how }, Batch::new()) };
-        // CHOICE[linear-apply-verbs]: the assignee and the status are applied through the verbs of `tasks`; the
-        // title, the description and the priority have no verb of `tasks` that edits them (need NEW): they stay on
-        // the link as a clash, and the base keeps what it had.
+        // The assignee and the status are applied through the moves of `tasks`; the title and the description in ONE
+        // call of `tasks.revise` (its line and its brief's objective). A priority is not applied: `tasks.get` gives
+        // none, so the vault's side of it is unknown here. A field `tasks` refuses stays on the link as a clash.
         let mut how = inbound.how;
+        let revised = if inbound.wins.contains(&Field::Title) || inbound.wins.contains(&Field::Description) {
+            self.apply_revise(core, &task, &inbound.wins, &inbound.merged)?
+        } else {
+            false
+        };
         for field in inbound.wins.clone() {
             let applied = match field {
                 Field::AssigneeRef => self.apply_assignee(core, &task, &seen, inbound.merged.assignee_ref.as_deref())?,
                 Field::Status => self.apply_status(core, &task, &inbound.merged.status)?,
-                Field::Title | Field::Description | Field::Priority => false,
+                Field::Title | Field::Description => revised,
+                Field::Priority => false,
             };
             if !applied {
                 let clash = FieldClash { field, task_hash: merge::field_hash(fields.value(field).as_deref()), issue_hash: merge::field_hash(change.fields.value(field).as_deref()) };
@@ -442,6 +448,14 @@ impl LinearBody {
             batch = batch.and(more);
         }
         done(&Applied { task: Some(task), how }, batch)
+    }
+
+    /// A title and a description edited in Linear, through `tasks.revise` (by the task's owner: a refusal leaves both
+    /// as a clash).
+    fn apply_revise(&self, core: &dyn CoreCalls, task: &Id, wins: &std::collections::BTreeSet<Field>, merged: &Fields) -> Result<bool, Refusal> {
+        let line = wins.contains(&Field::Title).then(|| merged.title.clone());
+        let objective = wins.contains(&Field::Description).then(|| merged.description.clone().unwrap_or_default());
+        self.call_tasks(core, "tasks.revise", &crate::tasks_forms::ReviseArgs::of(*task, line, objective))
     }
 
     /// A new assignee through `tasks.reassign` (or `tasks.assign` for a task no one holds). An assignee Linear names

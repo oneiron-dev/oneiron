@@ -57,3 +57,17 @@ fn an_issue_a_hidden_task_links_cannot_be_bound_again() {
     // The Owner, who sees both, is told the issue is taken.
     assert_eq!(refused(vault.owner_answer(verbs::BIND, &BindArgs { task: mine, issue: Some(issue("issue-1")) }, home())).word, words::ISSUE_TAKEN);
 }
+
+/// The forms this pack spells for `tasks` are the published ones, byte for byte: a revise this pack sends reads
+/// in the real pack's form, and the real `tasks.get`'s answer reads in this pack's `TaskSeen`.
+#[test]
+fn the_forms_of_tasks_this_pack_spells_are_the_real_packs_byte_for_byte() {
+    let task = Id::of(TEST, &[b"a task"]);
+    let ours = pack_linear::tasks_forms::ReviseArgs::of(task, Some("a line".into()), Some(String::new()));
+    let theirs: pack_tasks::forms::ReviseArgs = postcard::from_bytes(&postcard::to_allocvec(&ours).expect("bytes")).expect("the real form");
+    assert_eq!((theirs.task, theirs.line.as_deref(), theirs.objective.as_deref(), theirs.priority), (task, Some("a line"), Some(""), None));
+    let mut vault = installed_with_tasks();
+    let made = a_task(&mut vault, "read me back", home());
+    let seen: pack_linear::tasks_forms::TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task: made }, home());
+    assert_eq!((seen.task, seen.line.as_str()), (made, "read me back"));
+}

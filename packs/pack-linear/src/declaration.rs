@@ -47,7 +47,7 @@ pub fn declaration() -> Declaration {
     };
     // NAMES[tasks]: the verbs of `tasks` that an inbound change calls (its names, section 2: "a change from
     // outside is a call of these verbs ... under the caller's own Grant").
-    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel"].map(Name::new);
+    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel", "tasks.revise"].map(Name::new);
     d.grant_asked = GrantAsked { powers: [JOB_PULL, verbs::APPLY, verbs::PUSH, verbs::PUSH_OUTCOME, verbs::TASK_CHANGED].into_iter().chain(tasks).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = crate::wire::requests();

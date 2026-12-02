@@ -266,3 +266,25 @@ pub struct TrackerTold {
     /// False when the filler keeps no mirror of this task.
     pub mirrored: bool,
 }
+
+/// `tasks.revise` (NAMES[tasks], the forms of its mend run): a tracker's title is `line`, its description
+/// `objective`; `None` leaves a part as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviseArgs {
+    pub task: Id,
+    pub line: Option<String>,
+    pub objective: Option<String>,
+    pub intent: Option<String>,
+    pub limits: Option<Vec<String>>,
+    pub read_first: Option<Vec<String>>,
+    pub done_means: Option<Vec<String>>,
+    pub ask_when: Option<Vec<String>>,
+    pub priority: Option<u8>,
+}
+
+impl ReviseArgs {
+    /// A revise of the line and the objective alone.
+    pub fn of(task: Id, line: Option<String>, objective: Option<String>) -> ReviseArgs {
+        ReviseArgs { task, line, objective, intent: None, limits: None, read_first: None, done_means: None, ask_when: None, priority: None }
+    }
+}

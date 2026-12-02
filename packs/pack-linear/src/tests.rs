@@ -44,7 +44,7 @@ fn no_verb_spends_deletes_a_task_or_touches_a_grant() {
     use core_pack_api::Undo;
     let decl = declaration();
     assert!(decl.effects.iter().all(|e| !e.guarded), "no guarded effect");
-    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel"];
+    let tasks = ["tasks.get", "tasks.assign", "tasks.reassign", "tasks.finish", "tasks.cancel", "tasks.revise"];
     assert!(decl.grant_asked.powers.iter().all(|p| p.is_under(&PACK) || tasks.contains(&p.as_str())), "{:?}", decl.grant_asked.powers);
     let sends: Vec<_> = decl.verbs.iter().filter_map(|v| match &v.access {
         core_pack_api::Access::Write { class, undo } if class == &classes::OUTBOUND_SEND => Some((v.name.clone(), undo.clone())),
