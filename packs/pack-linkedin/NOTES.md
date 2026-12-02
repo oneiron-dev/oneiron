@@ -5,13 +5,14 @@
   table below), of which 855 more are dropped.
 - Seconds, on the builders' machine shared with other builders (`tools/crate_seconds.sh`, three runs): the check
   after a one-line edit 0.37, 0.87, 0.70 s; the tests 4.97, 4.88, 4.34 s; 2,128 lines with the tests.
-- Tests: 21 (16 in `src/`, 5 doors in `tests/linkedin/`), all passing; 0 ignored.
+- Tests: 22 (16 in `src/`, 6 doors in `tests/linkedin/`), all passing; 0 ignored.
 - The composer is the text box named as the message box: the page's search box above it is never typed into (found by
   this build's own reading; the bench's page carries a search box first).
 
 ## What the pack is, as built
 It fills `channels.platform` (entries `linkedin.describe`, `.encode`, `.lookup`, `.pull_plan`, `.decode`) and runs one
-verb of its own, `linkedin.seat.set` (which seat of the box a LinkedIn address of the caller's is signed in at). The
+verb of its own, `linkedin.seat.set` (which seat of the box a LinkedIn address of the caller's is signed in at), and
+`linkedin.seat.unset` (the member takes it back). The
 send (`encode`) reads the seat's page through `browser.observe`, journals what the conversation showed before (the
 fingerprints of every message id on the page) in a row of its own, types the words with `browser.act` and presses the
 Send control with `browser.press.send`, in ONE commit: the journal stands before the press leaves, and a repeat under
@@ -52,7 +53,7 @@ The four every pack owes:
 - A reader who must not see: `a_member_without_the_power_names_no_seat_and_a_send_elsewhere_finds_no_seat` (an agent
   with no power names no seat; a send at another place finds no seat and presses nothing).
 - An erase reaches everything with the body switched off: NOT PASSED through the door (no journal row can be made:
-  G74). The journal names the turn as its source; the seat row stays (below).
+  G74). The journal names the turn as its source; the seat row stays and its own verb removes it (below).
 
 ## The old code, row by row
 | piece (brief) | old lines | new | lines |
@@ -78,8 +79,9 @@ A ceiling in code keeps the process alive on a hostile page (`MAX_ROWS_READ`, 10
 ## What stays after an erase, and why
 - `linkedin.send`: goes with the erase of the turn it was written from (`ReadersOfSources`, source the turn). It holds
   fingerprints of the conversation's id, of the words and of the ids seen before; never a word.
-- `linkedin.seat`: stays. It holds two ids (the seat, under a fingerprint of the identity and the person), no word,
-  no address. It is replaced by the next `linkedin.seat.set`; no verb removes it yet (NOT DONE below).
+- `linkedin.seat`: stays after an erase. It holds two ids (the seat, under a fingerprint of the identity and the
+  person), no word, no address. The member takes it back with `linkedin.seat.unset` (the core's delete refuses a row
+  of a pack's own table): `a_member_takes_back_the_seat_they_named_and_the_row_goes`.
 
 ## What is NOT done, each with its reason
 - Every sentence through the base host: G74 (above). The entries' rules are proved on the bench (`src/tests_body.rs`,
@@ -88,7 +90,7 @@ A ceiling in code keeps the process alive on a hostile page (`MAX_ROWS_READ`, 10
 - Opening the conversation before a send: the seat must already show it (`Failed { seat_not_at_conversation }`):
   the box gives one act no step chain (open, then look) (BA-3).
 - A note with a request to connect: refused `note_not_carried_yet` (the note is typed into a dialog the press opens).
-- A verb that removes a seat row; a check that the identity of `linkedin.seat.set` speaks for the caller (the row is
+- A check that the identity of `linkedin.seat.set` speaks for the caller (through `identity.read.own`; the row is
   keyed by the person the act is for, so a seat one person names is pressed only in sends made for that person).
 - The inbox page (the list of conversations) and the first read's window: the pull reads the page the seat shows.
 - The table of outside requests' row of the use `session`: G5.

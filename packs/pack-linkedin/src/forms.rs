@@ -30,6 +30,8 @@ pub mod names {
     /// The pack's own: the input and the answer of `linkedin.seat.set`.
     pub const SEAT_ARGS: Name = Name::new("linkedin.form.seat_args");
     pub const SEAT_SET: Name = Name::new("linkedin.form.seat_set");
+    pub const SEAT_UNSET_ARGS: Name = Name::new("linkedin.form.seat_unset_args");
+    pub const SEAT_UNSET: Name = Name::new("linkedin.form.seat_unset");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -304,6 +306,19 @@ pub struct SeatSet {
 pub struct PulledPage {
     pub own_member: String,
     pub observed: Observed,
+}
+
+/// The input of `linkedin.seat.unset`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatUnsetArgs {
+    pub identity: Id,
+}
+
+/// The answer of `linkedin.seat.unset`: whether a row of the caller's stood and went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatUnset {
+    pub identity: Id,
+    pub removed: bool,
 }
 
 /// The row of `linkedin.seat`: which seat an identity speaks through. Stored by name.

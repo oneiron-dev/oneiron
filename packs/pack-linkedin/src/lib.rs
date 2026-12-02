@@ -55,6 +55,9 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// A member names the seat of the box their LinkedIn address is signed in at.
     pub const SEAT_SET: Name = Name::new("linkedin.seat.set");
+    /// A member takes back the seat they named for a LinkedIn address: the row goes (the core's delete refuses a
+    /// row of a pack's own table).
+    pub const SEAT_UNSET: Name = Name::new("linkedin.seat.unset");
     /// The entries that fill `channels.platform`, one per operation; only the core calls them.
     pub const DESCRIBE: Name = Name::new("linkedin.describe");
     pub const ENCODE: Name = Name::new("linkedin.encode");

@@ -9,7 +9,7 @@
 
 use crate::conversation::{self, ORIGIN};
 use crate::forms::{
-    Act, ActArgs, AfterSend, Decoded, DecodeRequest, Described, EncodeRequest, Encoded, EventIn, EventSort, LookedUp, LookupRequest, Observed, ObserveArgs, PressArgs, PullRequest, Pulled, PulledPage, Repeat, SeatArgs, SeatRef, SeatRow, SeatSet,
+    Act, ActArgs, AfterSend, Decoded, DecodeRequest, Described, EncodeRequest, Encoded, EventIn, EventSort, LookedUp, LookupRequest, Observed, ObserveArgs, PressArgs, PullRequest, Pulled, PulledPage, Repeat, SeatArgs, SeatRef, SeatRow, SeatSet, SeatUnset, SeatUnsetArgs,
     SendRow, SendState, WordCarried, browser,
 };
 use crate::proof::{self, ConnectBefore, SendSeen};
@@ -65,6 +65,7 @@ impl CompiledBody for LinkedInBody {
         let frame = self.frame(name, cx, input)?;
         match name {
             n if n == &verbs::SEAT_SET => seat_set(self, cx, decode(&frame.args)?, core),
+            n if n == &verbs::SEAT_UNSET => seat_unset(cx, view, decode(&frame.args)?),
             n if n == &verbs::DESCRIBE => answer(&described(), Batch::new()),
             n if n == &verbs::ENCODE => encode(self, cx, view, decode(&frame.args)?, frame.recipients.len(), core),
             n if n == &verbs::LOOKUP => lookup(cx, view, decode(&frame.args)?, core),
@@ -120,6 +121,14 @@ fn seat_set(body: &LinkedInBody, cx: &ActContext, args: SeatArgs, core: &dyn Cor
     let _: crate::forms::SeatSeen = inner(core, &browser::SEAT_READ, &SeatRef { seat: args.seat }, Vec::new())?.ok_or_else(|| unreadable("the seat"))?;
     let row = Draft::in_form(seat_key(&args.identity, &cx.for_whom.id), body.kind(&kinds::SEAT).name.clone(), cx.place, &SeatRow { seat: args.seat }).map_err(|_| unreadable("the seat row"))?;
     answer(&SeatSet { identity: args.identity, seat: args.seat }, Batch::new().put(row))
+}
+
+/// `linkedin.seat.unset`: the caller's own row for the identity goes, when it stands inside the call's place.
+fn seat_unset(cx: &ActContext, view: &dyn View, args: SeatUnsetArgs) -> Result<Answer, Refusal> {
+    let key = seat_key(&args.identity, &cx.for_whom.id);
+    let removed = own_row::<SeatRow>(cx, view, &key).is_some();
+    let batch = if removed { Batch::new().delete(key) } else { Batch::new() };
+    answer(&SeatUnset { identity: args.identity, removed }, batch)
 }
 
 /// A row of the pack's own table by its key, cut to the call's place: a row out of reach is one that is not there.

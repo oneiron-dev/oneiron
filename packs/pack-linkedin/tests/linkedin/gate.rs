@@ -16,7 +16,7 @@ fn presses(vault: &mut Vault) -> Vec<Pressed> {
     vault.rows_of::<Pressed>(&PRESSED)
 }
 
-/// Every stored row of this pack's own two tables.
+/// Every stored row of this pack's own two tables. The read closes the vault: reopen it.
 fn own_rows(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>)> {
     let tables = [pack_linkedin::kinds::SEND, pack_linkedin::kinds::SEAT];
     vault.stored_rows().into_iter().filter(|(key, _)| tables.contains(&key.table)).map(|(key, row)| (key, row.body.clone())).collect()
@@ -119,3 +119,23 @@ fn a_member_without_the_power_names_no_seat_and_a_send_elsewhere_finds_no_seat()
     assert_eq!(presses(&mut vault).len(), 0);
 }
 
+
+/// What every pack owes, for the one row this pack keeps that no erase reaches: the member takes their seat back with
+/// the pack's own verb, and the row goes from the store; a send then finds no seat.
+#[test]
+fn a_member_takes_back_the_seat_they_named_and_the_row_goes() {
+    let mut vault = vault_with(Site::Shows);
+    a_seat(&mut vault);
+    assert_eq!(own_rows(&mut vault).len(), 1, "the seat row stands");
+    vault.reopen();
+    let unset: pack_linkedin::forms::SeatUnset = vault.owner(pack_linkedin::verbs::SEAT_UNSET, &pack_linkedin::forms::SeatUnsetArgs { identity: identity() }, home());
+    assert!(unset.removed);
+    assert!(own_rows(&mut vault).is_empty(), "no row of the pack is left");
+    vault.reopen();
+    let frame = {
+        let (turn, thread) = (a_turn(&mut vault, WORDS), a_thread(&mut vault, the_box::THREAD));
+        send_frame("send", &thread, &turn)
+    };
+    let refusal = refused(send_under(&mut vault, "after unset", &frame));
+    assert!(refusal.why.contains(pack_linkedin::words::NO_SEAT.as_str()), "{refusal:?}");
+}

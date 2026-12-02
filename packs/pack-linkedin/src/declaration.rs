@@ -31,6 +31,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     d.verbs = vec![
         VerbDecl::write(verbs::SEAT_SET, form::SEAT_ARGS, form::SEAT_SET, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+        VerbDecl::write(verbs::SEAT_UNSET, form::SEAT_UNSET_ARGS, form::SEAT_UNSET, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
         VerbDecl::read(verbs::DESCRIBE, form::NOTHING, form::DESCRIBED).filling(port::PLATFORM, port::DESCRIBE),
         // The send at the platform: the class of a send, one-way. Its answer is not kept (the port's rule): the id of
         // a message holds the conversation's, and a kept answer is not taken by an erase. It reads the frame's
@@ -48,7 +49,7 @@ pub fn declaration() -> Declaration {
         purposes: crate::purposes::ALL.iter().map(|p| core_pack_api::base::register::Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
         receipt_words: Vec::new(),
         error_words: words::ERROR_WORDS.to_vec(),
-        role_presets: vec![RolePreset { role: core_pack_api::base::register::Name::new("member"), powers: vec![verbs::SEAT_SET] }],
+        role_presets: vec![RolePreset { role: core_pack_api::base::register::Name::new("member"), powers: vec![verbs::SEAT_SET, verbs::SEAT_UNSET] }],
     };
     // Its entries, and the box's verbs its entries call on the member's seat: the look and the read of a seat for
     // the read-back and the pull, the act that types the words, the press of a send.
