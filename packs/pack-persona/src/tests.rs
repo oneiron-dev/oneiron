@@ -361,6 +361,9 @@ mod the_owner_decided_the_call {
         fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
             InnerCall::Refused(Refusal::new(Name::new("persona.test.no_call"), format!("no verb {verb} in this test")))
         }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
         fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
             PortAnswer::Refused(Refusal::new(Name::new("persona.test.no_call"), format!("no port {} in this test", call.port)))
         }
