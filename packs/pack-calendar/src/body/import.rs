@@ -181,6 +181,8 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[ParsedVEvent], 
         let (admitted, waiting) = existing.as_ref().map_or((None, None), |event| passports_of(event, system, Some(&parsed.uid)));
         // What this system's waiting revision stated on the event: the one thing an import of this system replaces.
         let waits = existing.as_ref().and_then(|event| waiting_row(call, event.id, system).map(|row| ids(&waiting_claims(event, &row))));
+        // The passport that waits is one this system's waiting revision stated, never a claim of that kind from elsewhere.
+        let waiting = waiting.filter(|(claim, _)| waits.as_ref().is_some_and(|stated| stated.contains(&claim.id)));
         if let PassportDecision::SkipUnchanged { .. } = classify_against_admitted(existing.as_ref().map(|event| event.id), admitted.map(head_of), waiting.map(head_of), parsed.sequence, parsed.content_hash) {
             match (existing.as_ref(), waiting, waits) {
                 // The system carries the event again as its admitted revision says it: the absence that still

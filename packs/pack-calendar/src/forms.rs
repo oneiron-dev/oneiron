@@ -209,9 +209,20 @@ pub struct EventSeen {
     pub meeting_link: Option<String>,
     pub status: StatusSaid,
     pub status_basis: Option<StatusBasis>,
-    /// True: at least one fact of the event waits for approval and is not built on.
+    /// True: at least one fact of the event waits for approval and is not built on. While an event or an attendee
+    /// is proposed a reader builds NOTHING on it: no timer, no stored word, no message.
     pub proposed: bool,
     pub passports: Vec<PassportSeen>,
+    // What follows was added at the END of the form after it was first published: a reader that holds the first
+    // form reads its prefix, and no element of a list changed.
+    /// One for each of `attendees`, in their order: true when the attendee is OUTSIDE the vault. An attendee is the
+    /// vault's own when `who` is the hex id of an Owner, or when its address (`mailto:` or bare) is the own address
+    /// of an attached account at the call's place (old `calendar/prep/home_node.rs`: an owner's entity, or an
+    /// address the vault holds as its own). Everyone else is outside, also when nothing is known.
+    pub attendee_outside: Vec<bool>,
+    /// The moment the status in `status` was said, in UNIX seconds (the status claim's own moment); `None` when no
+    /// status was ever said of the event.
+    pub status_said_at: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -356,6 +367,9 @@ pub struct AccountArgs {
     /// The calendar at the service, as the connector's `discover` names it.
     pub calendar: String,
     pub read_only: bool,
+    /// The address this calendar's person is invited by (`mailto:` or bare), when it is known: an attendee with it
+    /// is the vault's own. Added at the end of the form.
+    pub own_address: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -560,6 +574,9 @@ pub struct AccountRow {
     pub paused_by: Option<Name>,
     /// The connector's cursor after the last listing.
     pub cursor: Option<String>,
+    /// The address this calendar's person is invited by, bare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_address: Option<String>,
 }
 
 /// `calendar.source_text`: keyed by the event's stored id, then `/text/`, then a fingerprint of the system: the calendar

@@ -74,10 +74,14 @@ pub(crate) fn attach(call: &Call, new: AccountArgs) -> Result<Answer, Refusal> {
     check_opaque_id(&new.calendar)?;
     let id = account_id(call, &new);
     let key = account_key(id);
-    let row = AccountRow { connector: new.connector.clone(), system: new.system.clone(), calendar: new.calendar.clone(), read_only: new.read_only, attached: true, paused: false, paused_by: None, cursor: None };
+    let own_address = match &new.own_address {
+        Some(said) => Some(super::event::address_of(said).filter(|address| crate::claim_checks::check_bounded_text(address).is_ok()).ok_or_else(|| refuse(words::BAD_VALUE, "the account's own address is an address: `mailto:` or bare, with an at sign"))?.to_owned()),
+        None => None,
+    };
+    let row = AccountRow { connector: new.connector.clone(), system: new.system.clone(), calendar: new.calendar.clone(), read_only: new.read_only, attached: true, paused: false, paused_by: None, cursor: None, own_address };
     if let Ok((_, standing)) = account(call, id) {
         // An attached account's configuration does not change: a new one is a new account.
-        if standing.attached && (standing.calendar != row.calendar || standing.read_only != row.read_only) {
+        if standing.attached && (standing.calendar != row.calendar || standing.read_only != row.read_only || standing.own_address != row.own_address) {
             return Err(refuse(words::ACCOUNT_EXISTS, "the account is attached with another configuration: detach it, or attach the new one under its own system"));
         }
     }

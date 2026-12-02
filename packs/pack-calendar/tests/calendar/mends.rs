@@ -81,7 +81,7 @@ fn account_rows(vault: &mut proofs_host::Vault) -> Vec<pack_calendar::forms::Acc
 #[test]
 fn an_account_is_named_by_an_opaque_id_and_a_link_a_login_a_handles_spelling_and_a_files_source_are_refused() {
     let (mut vault, _account) = opened_with_an_account();
-    let named = |system: &str, calendar: &str| AccountArgs { connector: crate::wire_filler::FILLER, system: system.to_owned(), calendar: calendar.to_owned(), read_only: true };
+    let named = |system: &str, calendar: &str| AccountArgs { connector: crate::wire_filler::FILLER, system: system.to_owned(), calendar: calendar.to_owned(), read_only: true, own_address: None };
     let refused_names = [
         ("caldav:other-0001", "https://calendar.example.com/feeds/stand-in-token-0001/basic.ics"),
         ("webcal://calendar.example.com/stand-in-token-0001.ics", "/calendars/other-0001/"),
@@ -105,7 +105,7 @@ fn an_account_is_named_by_an_opaque_id_and_a_link_a_login_a_handles_spelling_and
 fn a_pull_runs_at_the_accounts_own_place_and_from_the_place_above_it_is_refused_and_lands_nothing() {
     let (mut vault, _home_account) = opened_with_an_account();
     let project = vault.start_project("team calendar", home().world);
-    let args = AccountArgs { connector: crate::wire_filler::FILLER, system: "caldav:project-0001".to_owned(), calendar: "/calendars/project-0001/".to_owned(), read_only: true };
+    let args = AccountArgs { connector: crate::wire_filler::FILLER, system: "caldav:project-0001".to_owned(), calendar: "/calendars/project-0001/".to_owned(), read_only: true, own_address: None };
     let attached: pack_calendar::forms::AccountSeen = done_as(vault.owner_answer(verbs::ACCOUNT_ATTACH, &args, project));
     let resources = vec![("/calendars/project-0001/a.ics".to_owned(), "\"etag-a\"".to_owned(), resource(KEPT, "an event of the project", "20260312T090000Z", "20260312T100000Z"))];
     let _: crate::wire_filler::Far = done_as(vault.owner_answer(crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources }, project));
@@ -244,4 +244,53 @@ fn a_settle_names_the_list_it_reviewed_and_a_list_that_changed_since_is_refused_
     assert!(waits.proposed && waits.summary.is_empty(), "nothing moved: {waits:?}");
     assert_eq!(settle(&mut vault, true).events, 2);
     assert_eq!(read(&mut vault, event_of(REVIEW_UID)).summary, "the review, changed after the list was read");
+}
+
+/// What `meetings` reads at the end of `calendar.read`'s answer: for each attendee whether they are outside the
+/// vault (an Owner by id and the attached account's own address are the vault's own), and the moment the status
+/// was said.
+#[test]
+fn calendar_read_tells_for_each_attendee_whether_they_are_outside_the_vault_and_the_moment_the_status_was_said() {
+    let (filler_declaration, filler) = crate::wire_filler::filler();
+    let mut vault = proofs_host::Vault::open(proofs_host::Build::default().with_pack(pack_calendar::declaration(), pack_calendar::body()).with_pack(filler_declaration.clone(), filler));
+    vault.install(&pack_calendar::declaration());
+    vault.install(&filler_declaration);
+    let _: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: Some("mailto:team-0001@example.com".to_owned()) });
+    let owner_id = vault.owner_person().0.to_hex();
+    let said = |who: &str| AttendeeSaid { who: who.to_owned(), role: "REQ-PARTICIPANT".into(), partstat: "NEEDS-ACTION".into() };
+    let attendees = vec![said("MAILTO:Team-0001@example.com"), said("mailto:guest-0001@example.com"), said(&owner_id), said("guest-0002@example.com")];
+    let event = put(&mut vault, &EventPut { attendees: attendees.clone(), ..timed("guests-0002@example.com", "with guests", clock(2026, 3, 4, 10, 0), clock(2026, 3, 4, 11, 0)) }).event;
+    let seen = read(&mut vault, event);
+    let outside: Vec<(&str, bool)> = seen.attendees.iter().map(|attendee| attendee.who.as_str()).zip(seen.attendee_outside.iter().copied()).collect();
+    let mut expected = vec![("MAILTO:Team-0001@example.com", false), ("mailto:guest-0001@example.com", true), (owner_id.as_str(), false), ("guest-0002@example.com", true)];
+    let mut outside_sorted = outside.clone();
+    outside_sorted.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(outside_sorted, expected, "{seen:?}");
+    assert_eq!(seen.status_said_at, None, "no status was said of an event as it was made");
+    let _: pack_calendar::forms::EventPutOutput = owner(&mut vault, verbs::EVENT_CANCEL, &EventRef { event });
+    let cancelled = read(&mut vault, event);
+    assert!(cancelled.status == StatusSaid::Cancelled && cancelled.status_said_at.is_some(), "the cancel's own moment, on the vault's clock: {cancelled:?}");
+}
+
+/// A claim of the pack's kinds that Memory's own verb stated is not the publisher's word: a passport so stated,
+/// with a revision far ahead, steers no pull (the claim is judged by its source class, never by its value).
+#[test]
+fn a_passport_stated_through_memorys_own_verb_is_not_the_publishers_word_and_steers_no_pull() {
+    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    use pack_calendar::claim_text::{Fact, PassportValue};
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let forged = Fact::Passport(PassportValue { system: TEAM.to_owned(), uid: KEPT.to_owned(), revision: 99, content_hash: [0; 32], outbound: false, seen_at: 1, present: true });
+    let stated = StateClaimInput { kind: kinds::PASSPORT, subject: EntityId(event_of(KEPT)), predicate: kinds::PASSPORT, value: forged.text(), holds: core_pack_api::rows::scope::Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a claim stated by hand".to_vec() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&stated).expect("plain data"), ..Default::default() };
+    assert!(matches!(vault.owner_frame(STATE_CLAIM, frame, home()), core_gate::CallAnswer::Done { .. }), "Memory's own verb takes the claim");
+    // The calendar says the event anew, at a revision below the forged one: the pull takes it.
+    let text = String::from_utf8(resource(KEPT, "the event, said anew", "20260312T140000Z", "20260312T150000Z")).expect("text").replace("DTSTAMP:", "SEQUENCE:1\r\nDTSTAMP:").into_bytes();
+    let resources = vec![("/calendars/team-0001/kept.ics".to_owned(), "\"etag-2\"".to_owned(), text)];
+    let _: crate::wire_filler::Far = owner(&mut vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources });
+    assert_eq!(pull(&mut vault, account).import.updated, 1, "the stated passport steered nothing");
 }

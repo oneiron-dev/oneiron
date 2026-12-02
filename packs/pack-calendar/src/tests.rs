@@ -129,6 +129,72 @@ mod properties {
         }
     }
 
+    /// What was added to the answer of `calendar.read` stands at its end: the bytes of the answer as it is now
+    /// read as the form that was first published, field for field (another pack holds a copy of that form).
+    #[test]
+    fn the_answer_of_calendar_read_still_reads_as_the_form_first_published() {
+        use crate::forms::*;
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct EventSeenFirstPublished {
+            event: Id,
+            version: Id,
+            uid: String,
+            revision: u32,
+            origin: OriginSaid,
+            summary: String,
+            description: String,
+            time_kind: TimeKindSaid,
+            free: bool,
+            start: WallClock,
+            end: Option<WallClock>,
+            span_utc: Option<(u64, u64)>,
+            zone: Option<String>,
+            rrule: Option<String>,
+            exception_of: Option<ExceptionOf>,
+            attendees: Vec<AttendeeSaid>,
+            meeting_link: Option<String>,
+            status: StatusSaid,
+            status_basis: Option<StatusBasis>,
+            proposed: bool,
+            passports: Vec<PassportSeen>,
+        }
+        let id = Id::of(Purpose::new("calendar.property_test"), &[b"an event"]);
+        let clock = WallClock { y: 2026, mo: 3, d: 4, h: 10, mi: 0, s: 0 };
+        let guest = AttendeeSaid { who: "mailto:guest-0001@example.com".into(), role: "REQ-PARTICIPANT".into(), partstat: "ACCEPTED".into() };
+        let passport = PassportSeen { system: "caldav:team-0001".into(), uid: "review-0001@example.com".into(), revision: 2, content_hash: [7; 32], outbound: false, seen_at: 9, present: true, admitted: true };
+        let now = EventSeen {
+            event: id,
+            version: id,
+            uid: "review-0001@example.com".into(),
+            revision: 3,
+            origin: OriginSaid::Imported,
+            summary: "quarterly review".into(),
+            description: "bring the figures".into(),
+            time_kind: TimeKindSaid::Zoned,
+            free: false,
+            start: clock,
+            end: Some(clock),
+            span_utc: Some((1, 2)),
+            zone: Some("Europe/Berlin".into()),
+            rrule: None,
+            exception_of: None,
+            attendees: vec![guest.clone()],
+            meeting_link: Some("https://meet.example.com/stand-in-0001".into()),
+            status: StatusSaid::Cancelled,
+            status_basis: Some(StatusBasis::Owner),
+            proposed: true,
+            passports: vec![passport.clone()],
+            attendee_outside: vec![true],
+            status_said_at: Some(1_772_614_800),
+        };
+        let bytes = postcard::to_allocvec(&now).expect("plain data");
+        let (first, rest): (EventSeenFirstPublished, &[u8]) = postcard::take_from_bytes(&bytes).expect("the first form reads the prefix");
+        assert!(!rest.is_empty(), "what was added stands after the first form's last field");
+        assert_eq!((first.event, first.uid.as_str(), first.revision, first.attendees, first.passports, first.proposed, first.status_basis), (id, "review-0001@example.com", 3, vec![guest], vec![passport], true, Some(StatusBasis::Owner)));
+        assert_eq!((first.summary.as_str(), first.span_utc, first.zone.as_deref(), first.meeting_link.as_deref(), first.status), ("quarterly review", Some((1, 2)), Some("Europe/Berlin"), Some("https://meet.example.com/stand-in-0001"), StatusSaid::Cancelled));
+        assert_eq!(postcard::from_bytes::<EventSeen>(&bytes).expect("the form as it is now"), now);
+    }
+
     /// A series master's text parts its fields with `;` and its zone stands before its rule: a zone that holds one
     /// is refused before it is written, so no zone shifts the rule.
     #[test]

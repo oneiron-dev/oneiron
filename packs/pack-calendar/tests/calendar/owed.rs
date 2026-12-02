@@ -92,7 +92,7 @@ fn an_attached_accounts_configuration_does_not_change_its_system_is_not_taken_tw
     far_holds(&mut vault, false, &["stays-0001@example.com"]);
     pull(&mut vault, account);
     settle_system(&mut vault, TEAM);
-    let same = AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true };
+    let same = AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: None };
     let changed = vault.owner_answer(verbs::ACCOUNT_ATTACH, &AccountArgs { calendar: "/calendars/another-0001/".to_owned(), ..same.clone() }, home());
     assert_eq!(refused(changed).word, words::ACCOUNT_EXISTS);
     let taken = vault.owner_answer(verbs::ACCOUNT_ATTACH, &AccountArgs { connector: core_pack_api::base::register::Name::new("anotherconnector"), ..same.clone() }, home());

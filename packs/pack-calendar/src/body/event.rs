@@ -466,6 +466,17 @@ pub(crate) fn set_status(call: &Call, event: &EventState, status: CalendarStatus
     write_event(call, Some(event), event.uid(), origin, None, state, standing.iter().map(|claim| claim.id).collect(), source, Vec::new(), Land::Now)
 }
 
+/// The address of an attendee as it is compared: `mailto:` taken off, trimmed; none for a text with no at sign
+/// (old `calendar/prep/home_node.rs`, `own_address_in_txn`).
+pub(crate) fn address_of(who: &str) -> Option<&str> {
+    let who = who.trim();
+    let address = match who.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("mailto:") => &who[7..],
+        _ => who,
+    };
+    address.contains('@').then_some(address)
+}
+
 /// `calendar.read`: the event as it stands, its time as it was said.
 pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     let event = load_one(call, EntityId(args.event)).ok_or_else(no_such_event)?;
@@ -496,7 +507,14 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
     let meeting_link = pick(&|fact| matches!(fact, Fact::MeetingLink(_))).and_then(|fact| if let Fact::MeetingLink(link) = fact { Some(link) } else { None });
     let exception_of = pick(&|fact| matches!(fact, Fact::SeriesException(_))).and_then(|fact| if let Fact::SeriesException(value) = fact { Some(ExceptionOf { master: value.master_ref.0, original_start_utc: value.original_start_utc }) } else { None });
     let status = event.believed().filter_map(|fact| if let Fact::Status(value) = fact { Some(*value) } else { None }).max_by_key(|value| value.recorded_at);
-    let attendees = event.claims.iter().filter(|claim| claim.stands()).filter_map(|claim| if let Fact::Attendee(value) = &claim.fact { Some(AttendeeSaid { who: value.who.clone(), role: value.role.clone(), partstat: value.partstat.clone() }) } else { None }).collect();
+    let attendees: Vec<AttendeeSaid> = event.claims.iter().filter(|claim| claim.stands()).filter_map(|claim| if let Fact::Attendee(value) = &claim.fact { Some(AttendeeSaid { who: value.who.clone(), role: value.role.clone(), partstat: value.partstat.clone() }) } else { None }).collect();
+    // The vault's own: an Owner by id, or the own address of an attached account here. Everyone else is outside,
+    // also when the core tells of no Owners.
+    let owners = call.core.owners().unwrap_or_default();
+    let accounts = call.view.scan(&kinds::ACCOUNT, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&call.cx.place)).filter_map(|(_, row)| row.read_in_form::<crate::forms::AccountRow>().ok());
+    let own_addresses: Vec<String> = accounts.filter(|account| account.attached).filter_map(|account| account.own_address).collect();
+    let own = |who: &str| owners.iter().any(|owner| owner.to_hex().eq_ignore_ascii_case(who.trim())) || address_of(who).is_some_and(|address| own_addresses.iter().any(|own| own.eq_ignore_ascii_case(address)));
+    let attendee_outside = attendees.iter().map(|attendee| !own(&attendee.who)).collect();
     let passports = event
         .claims
         .iter()
@@ -539,6 +557,8 @@ pub(crate) fn read(call: &Call, args: EventRef) -> Result<Answer, Refusal> {
         }),
         proposed: event.claims.iter().any(|claim| claim.proposed),
         passports,
+        attendee_outside,
+        status_said_at: status.map(|value| value.recorded_at),
     };
     done(&seen, Batch::new())
 }

@@ -177,7 +177,7 @@ pub fn opened_with_an_account() -> (Vault, Id) {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(filler_declaration.clone(), filler));
     vault.install(&declaration());
     vault.install(&filler_declaration);
-    let attached: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &pack_calendar::forms::AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true });
+    let attached: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &pack_calendar::forms::AccountArgs { connector: crate::wire_filler::FILLER, system: TEAM.to_owned(), calendar: "/calendars/team-0001/".to_owned(), read_only: true, own_address: None });
     (vault, attached.account)
 }
 
