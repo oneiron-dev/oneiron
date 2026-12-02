@@ -139,7 +139,7 @@ impl TrainBody {
     /// Both parts of the run's set as they stand NOW, record and large bytes: an erased or discarded part stops a
     /// start (old `connector.rs` line 247 read the pinned corpus before the dispatch); the stored hash admits nothing.
     fn parts_stand(&self, view: &dyn View, core: &dyn CoreCalls, body: &RunRow) -> Result<(), Refusal> {
-        let gone = || refuse(words::PART_GONE, "a part of the run's set was erased or discarded: prepare the run again");
+        let gone = || refuse(words::PART_GONE, "a part of the run's set was erased or discarded, or is sealed from this act (a member's own part waits for OWN-SEALED): prepare the run again");
         if body.sets.len() != 2 {
             return gone();
         }
@@ -233,7 +233,9 @@ impl TrainBody {
                 text: format!("train.set {part}"),
                 fields: Default::default(),
                 source: Source::UserStated,
-                level: level::PRIVATE,
+                // Sealed: written by this person's own act, a part is given to them and to the Owner alone (the
+                // core's page 11, item 7); another member at the same place reads none of it.
+                level: level::SEALED,
                 written_from: sources.clone(),
                 origin: part_origin(run, part),
             };
@@ -395,10 +397,16 @@ impl TrainBody {
             return refuse(words::WRONG_STATE, "a bound or running run is unbound or cancelled first");
         }
         // A record of Memory's goes only by Memory's own verb, as an act of its own; a held delete holds the discard.
+        let owner = core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners));
         for id in &body.sets {
             let key = record_key(RecordId(*id));
             if core.memory().read_row(view, &key).is_none() {
-                continue;
+                // The Owner is given every sealed part: what he is not given is gone. A member is not given even her
+                // own sealed part until the Gate's OWN-SEALED lands: refused, so that no part's words stay behind.
+                if owner {
+                    continue;
+                }
+                return refuse(words::PART_GONE, "a part of the run's set is not given to this act (it waits for OWN-SEALED): the Owner discards the run");
             }
             match nested_at(core, &core_pack_api::decls::grant::powers::DELETE, Some(cx.place), &key) {
                 InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}

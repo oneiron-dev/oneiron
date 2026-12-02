@@ -95,6 +95,19 @@ fn a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_it
     assert_eq!(refused(vault.call_as(&member.key, verbs::READ, &RunRef { run: owners.run }, home())).word, words::NO_SUCH_RUN);
     let runs: Runs = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::LIST, &(), home()), &verbs::LIST).0);
     assert!(runs.runs.is_empty(), "the member lists no run of the Owner's");
+    // Nor a part of its set, by the core's own read of Memory's rows.
+    let parts_of = |vault: &mut proofs_host::Vault| -> Vec<_> {
+        let parts = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::SET).map(|(key, _)| key).collect();
+        vault.reopen();
+        parts
+    };
+    let owners_parts = parts_of(&mut vault);
+    assert_eq!(owners_parts.len(), 2);
+    for key in &owners_parts {
+        let answer = vault.call_as(&member.key, core_pack_api::base::register::Name::new("memory.read_row"), key, home());
+        let (output, _) = crate::harness::done(answer, &core_pack_api::base::register::Name::new("memory.read_row"));
+        assert_eq!(output, vec![0], "a member is given no part of the Owner's set (the read answers no row)");
+    }
     vault.give(core_pack_api::decls::grant::Holder::person(member.person.0), None, &[verbs::PREPARE], core_grant::Reach::At(home()));
     vault.never_ask_for_reversible_work();
     let theirs: Vec<_> = (0..12).map(|i| crate::harness::note(&mut vault, Some(member.key), &format!("a member's own words {i}"))).collect();
