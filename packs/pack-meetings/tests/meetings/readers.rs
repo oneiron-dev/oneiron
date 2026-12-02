@@ -88,8 +88,9 @@ fn the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words() {
 
 /// The HALF line of the third reading on writes.rs 71 (HIGH 3 of the reading before): the Owner's answer and his
 /// opt-in name the event as their source and sit at the EVENT's place, never at the place the Owner acted at. The event
-/// sits at the home place; the Owner acting at a started project inside it writes neither (the core refuses a write
-/// outside the place it judged the act at, `gate.outside_the_place`); acting at the event's place writes both there. A
+/// sits at the home place; the Owner acting at a started project inside it writes neither (the real `calendar.read`
+/// shows no event there, so the body refuses `meetings.no_such_event` before it writes; behind it the core refuses a
+/// write outside the judged place, `gate.outside_the_place`); acting at the event's place writes both there. A
 /// reader whose Grant reaches only the project is not shown the event, and the core's generic reads (by kind, by key)
 /// give that reader neither claim.
 #[test]
@@ -101,12 +102,12 @@ fn the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_t
     let event = put_event(&mut vault, "uid-place", MINUTE, &["ada@example.com"]);
     vault.ticks(2);
     let opt_in = OptIn { event, wanted: true };
-    assert_eq!(refused(vault.owner_answer(verbs::OPT_IN_SET, &opt_in, inner)).word.as_str(), "gate.outside_the_place", "not written where he acted");
+    assert_eq!(refused(vault.owner_answer(verbs::OPT_IN_SET, &opt_in, inner)).word.as_str(), "meetings.no_such_event", "not written where he acted");
     let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &opt_in, home());
     let end_ms = watch_of(&mut vault, event).expect("watched").end_ms;
     vault.tick_after(end_ms + 30 * MINUTE * 1_000 - vault.now());
     let held = OutcomeAnswer { event, outcome: Outcome::Held };
-    assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_ANSWER, &held, inner)).word.as_str(), "gate.outside_the_place", "not written where he acted");
+    assert_eq!(refused(vault.owner_answer(verbs::OUTCOME_ANSWER, &held, inner)).word.as_str(), "meetings.no_such_event", "not written where he acted");
     let _: OutcomeStated = vault.owner(verbs::OUTCOME_ANSWER, &held, home());
     let claims: Vec<(RowKey, Row)> = scan(&mut vault).into_iter().filter(|(_, row)| row.kind == kinds::OUTCOME || row.kind == kinds::OPT_IN).collect();
     assert_eq!(claims.len(), 2, "the opt-in and the answer, once each");
