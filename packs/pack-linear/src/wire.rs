@@ -225,7 +225,7 @@ pub fn read_look_up(answer: &FarAnswer) -> LookUpVerdict {
     match body.pointer("/data/created") {
         Some(node) if node.get("id").and_then(Value::as_str).is_some() => {
             let taken = json!({ "data": { "issueCreate": { "success": true, "issue": node } } });
-            LookUpVerdict::Taken(FarAnswer { status: answer.status, body: serde_json::to_vec(&taken).expect("a JSON value encodes") })
+            LookUpVerdict::Taken(FarAnswer { status: answer.status, body: serde_json::to_vec(&taken).expect("a JSON value encodes"), ..Default::default() })
         }
         _ => LookUpVerdict::CannotTell,
     }

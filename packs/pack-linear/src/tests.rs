@@ -263,7 +263,7 @@ mod wire_shapes {
 
     #[test]
     fn a_refused_login_a_rate_limit_and_a_failure_answer_as_linear_documents_them() {
-        let word = |status: u16, body: Value| wire::read_answer(&FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON") }).expect_err("refused").word;
+        let word = |status: u16, body: Value| wire::read_answer(&FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON"), ..Default::default() }).expect_err("refused").word;
         assert_eq!(word(401, json!({ "errors": [{ "message": "Authentication required" }] })), words::LOGIN_REFUSED);
         assert_eq!(word(400, json!({ "errors": [{ "message": "Rate limit exceeded", "extensions": { "code": "RATELIMITED" } }] })), words::RATE_LIMITED);
         assert_eq!(word(503, json!({})), words::SERVICE_ERROR);
@@ -280,7 +280,7 @@ mod wire_shapes {
         assert_eq!(create["variables"]["input"]["id"], json!(id));
         let asked: Value = serde_json::from_slice(&wire::look_up_body(&id, true)).expect("JSON");
         assert_eq!(asked["variables"]["id"], json!(id));
-        let answer = |status: u16, body: Value| FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON") };
+        let answer = |status: u16, body: Value| FarAnswer { status, body: serde_json::to_vec(&body).expect("JSON"), ..Default::default() };
         let mut found = node(&id, "2026-01-01T00:00:00Z", "t");
         found["identifier"] = json!("ENG-2");
         let LookUpVerdict::Taken(taken) = wire::read_look_up(&answer(200, json!({ "data": { "created": found } }))) else { panic!("taken") };

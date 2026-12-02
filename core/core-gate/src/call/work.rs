@@ -7,7 +7,7 @@ use crate::judge::Judged;
 use crate::types::{Origin, ReadState, Times};
 use crate::Gate;
 use core_base::fingerprint::Id;
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
 use core_pack_api::{EnqueueWork, NextMove};
 use core_rows::scope::Moment;
@@ -19,30 +19,21 @@ use core_run::{PackTryEnd, StartedUnder, WorkId};
 /// A body enqueues only a kind its OWN pack declared, from a write. The work is made at the act's place; its
 /// entry runs there, as the pack's own act. For a try's own act: the running try of its work is ended as the
 /// entry's next move says, in this same commit, behind Run's fence.
+/// An enqueue of a key whose work stands failed and is not asked again here (`core_run::pack_work_not_asked_again`)
+/// makes nothing and refuses nothing: the act goes on, and a note on the act says so, with Run's word.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, enqueued: &[EnqueueWork], next: &NextMove, under: &[Id], times: Times) -> Result<Batch, Refusal> {
+pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, enqueued: &[EnqueueWork], next: &NextMove, under: &[Id], times: Times, notes: &mut Vec<super::measurement::HookNote>) -> Result<Batch, Refusal> {
     let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
     let view = &read.snapshot;
     let mut out = Batch::new();
     if !enqueued.is_empty() && !judged.verb.is_write() {
         return Err(Refusal::new(words::ENQUEUE_REFUSED, format!("the read {} answered with work to enqueue; a read enqueues nothing", judged.verb.name)));
     }
-    let lease_ms = if enqueued.is_empty() { 0 } else { crate::tick::lease_ms(gate)? };
     for piece in enqueued {
-        let Some((_, decl)) = read.tables.work.get(&piece.kind).filter(|(owner, _)| owner == &judged.owner) else {
-            return Err(Refusal::new(words::ENQUEUE_REFUSED, format!("the pack {} declares no kind of work {}: a body enqueues only a kind its own pack declared", judged.owner, piece.kind)));
-        };
-        let new = core_run::NewPackWork {
-            pack: &judged.owner,
-            kind: &decl.name,
-            may_be_taken_again: decl.may_be_taken_again,
-            tried_again_on: &decl.tried_again_on,
-            key: &piece.key,
-            bytes: &piece.bytes,
-            place: judged.input.place,
-            started_under: StartedUnder { act: f.call.0, grant: under.first().copied() },
-        };
-        out = out.and(core_run::enqueue_pack_work(view, &here, new, lease_ms)?);
+        out = out.and(enqueue_one(gate, read, &here, &judged.owner, piece, judged.input.place, StartedUnder { act: f.call.0, grant: under.first().copied() }, Some(core_run::Asker::Person(f.actor.holder().id)))?);
+        if let Some(word) = core_run::pack_work_not_asked_again(view, &here, core_run::pack_work_id(&judged.owner, &piece.kind, &piece.key)) {
+            notes.push(super::measurement::HookNote::of(&piece.kind, format!("the enqueue made nothing: work of this kind and key stands failed and is not asked again here ({word})")));
+        }
     }
     let Origin::Work { work, .. } = &f.origin else { return Ok(out) };
     let work = WorkId(*work);
@@ -56,4 +47,46 @@ pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judge
         NextMove::GiveUp { word } => PackTryEnd::GaveUp { word },
     };
     Ok(out.and(core_run::pack_try_ended(view, &here, work, tr, &holder, how)?))
+}
+
+/// Run's batch for one piece of work of a kind that `pack` itself declared, made at `place`.
+fn enqueue_one(gate: &Gate, read: &ReadState, here: &core_run::Here, pack: &Name, piece: &EnqueueWork, place: core_rows::scope::Place, started_under: StartedUnder, asker: Option<core_run::Asker>) -> Result<Batch, Refusal> {
+    let Some((_, decl)) = read.tables.work.get(&piece.kind).filter(|(owner, _)| owner == pack) else {
+        return Err(Refusal::new(words::ENQUEUE_REFUSED, format!("the pack {pack} declares no kind of work {}: a body enqueues only a kind its own pack declared", piece.kind)));
+    };
+    let new = core_run::NewPackWork {
+        pack,
+        kind: &decl.name,
+        may_be_taken_again: decl.may_be_taken_again,
+        tried_again_on: &decl.tried_again_on,
+        key: &piece.key,
+        bytes: &piece.bytes,
+        place,
+        started_under,
+        asker,
+    };
+    core_run::enqueue_pack_work(&read.snapshot, here, new, crate::tick::lease_ms(gate)?)
+}
+
+/// The calls the hooks after the verb enqueued (`hooks::HookWork`), as Run's batch for this act's commit: each is
+/// one piece of work of the hook's own pack, at the act's place, started by this act. A hook after the verb
+/// refuses nothing: a call that is not taken (after a read; a verb that is no kind of work of the hook's own
+/// pack) is a note on the act, and the act goes on.
+pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judged, owed: &[super::hooks::HookWork], times: Times, notes: &mut Vec<super::measurement::HookNote>) -> Batch {
+    let here = core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.authority };
+    let mut out = Batch::new();
+    for work in owed {
+        let made = if judged.verb.is_write() {
+            // No Grant is recorded as the start's: the act that started it ran under its CALLER's Grant, which is
+            // not the hook's pack's, and each try of the work is judged anew under the pack's own Grant at the tick.
+            enqueue_one(gate, read, &here, &work.pack, &work.piece, judged.input.place, StartedUnder { act: f.call.0, grant: None }, None)
+        } else {
+            Err(Refusal::new(words::ENQUEUE_REFUSED, format!("a hook after the read {} enqueues nothing", judged.verb.name)))
+        };
+        match made {
+            Ok(batch) => out = out.and(batch),
+            Err(refusal) => notes.push(super::measurement::HookNote::of(&work.hook, format!("the hook's enqueued call was not taken: {}", refusal.why))),
+        }
+    }
+    out
 }

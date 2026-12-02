@@ -34,12 +34,14 @@
 //!   ([`propose_default`], [`accept_proposed`]);
 //! - the signed slot and its standing ([`SLOT_LIFE`]), [`ACT_KINDS`], [`SettingPart`],
 //!   the one fold rule ([`SettingFold`]), the rooting batch act ([`rooting_payload`], and [`rooting_row_writes`] for the
-//!   values at rows) and the rows as a view of the fold ([`projection`]).
+//!   values at rows) and the rows as a view of the fold ([`projection`]; at the open of a rooted vault, under a table of
+//!   keys that may be new, [`projection_at_open`]).
 //!
 //! A key's one hook ([`ChangeHook`]) is data: the Gate arms the jobs and clears the waits in the
 //! commit of the change, and Setting calls nothing for it (SG-4). A change reaches a pack as an
 //! entry of the feed for the row's key ([`slot_of_row_key`]); nothing more is built for it.
 
+mod body_read;
 mod change;
 mod compare;
 mod fit;
@@ -51,6 +53,7 @@ mod row;
 mod rules;
 mod slot;
 
+pub use body_read::{Origin, PersonReader, value_at_place, value_of_person, value_with_origin};
 pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
@@ -58,7 +61,7 @@ pub use change::{
 pub use compare::{Direction, direction, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
 pub use core_decls::setting::{
     AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
-    SetBy, SuppliedRule, Sync, Value, ValueType, WorkBound,
+    SetBy, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueType, WorkBound,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
@@ -73,13 +76,13 @@ pub use pack_default::{
 pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
 pub use row::{
     AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
+    accepted_key_row_key, accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
     row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, store_place, value_row_key, values_at_row,
 };
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
     ACT_BATCH, ACT_KINDS, ACT_SET, ACT_SET_AT_ROW, ActProofs, CountsFor, Doubt, RowWrite, SLOT_LIFE, SettingActPayload,
-    SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, projection,
+    SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, projection, projection_at_open,
     recount, rooting_payload, rooting_row_writes, row_named,
 };
 
@@ -95,7 +98,7 @@ pub const KIND_VALUE_CONTENT: Name = Name::new("setting.value_content");
 /// The table of the defaults the vault accepted, one row per key.
 pub const TABLE_DEFAULT: Name = Name::new("setting.default");
 pub const KIND_DEFAULT: Name = Name::new("setting.default");
-/// The table of the one list of keys whose default the vault accepted.
+/// The table of the keys whose default the vault accepted: the first commit's row, and one row for each key accepted since.
 pub const TABLE_ACCEPTED: Name = Name::new("setting.accepted");
 pub const KIND_ACCEPTED: Name = Name::new("setting.accepted");
 /// The table of the marks the Owner moved, one row per key; no row: the key's declared mark.
@@ -212,6 +215,10 @@ pub mod words {
     pub const PROPOSAL_MOVED: Name = Name::new("setting.proposal_moved");
     /// No row of the kind named stands at the key named within the caller's reach.
     pub const NO_ROW_THERE: Name = Name::new("setting.no_row_there");
+    /// A body asked for a value at a place that is not inside the place its act was judged at.
+    pub const OUTSIDE_THE_JUDGED_PLACE: Name = Name::new("setting.outside_the_judged_place");
+    /// An act by hand asked for the value of a person who is neither its actor nor the one it is made for.
+    pub const ANOTHER_PERSONS_VALUE: Name = Name::new("setting.another_persons_value");
 }
 
 /// Every word a refusal of Setting can end in.
@@ -236,6 +243,8 @@ pub fn words() -> Vec<Name> {
         NO_PROPOSAL,
         PROPOSAL_MOVED,
         NO_ROW_THERE,
+        OUTSIDE_THE_JUDGED_PLACE,
+        ANOTHER_PERSONS_VALUE,
     ]
 }
 

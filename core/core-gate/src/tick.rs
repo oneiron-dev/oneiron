@@ -29,14 +29,14 @@ mod armed_tests;
 pub(crate) mod deposits;
 mod due;
 mod erase;
-mod hear;
+pub(crate) mod hear;
 #[cfg(test)]
 pub(crate) mod hear_tests;
 #[cfg(test)]
 mod joined;
 mod markers;
 mod owed;
-mod pack_work;
+pub(crate) mod pack_work;
 #[cfg(test)]
 pub(crate) mod pack_work_tests;
 #[cfg(test)]
