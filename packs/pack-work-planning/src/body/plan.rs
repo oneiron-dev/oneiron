@@ -79,11 +79,10 @@ impl Act<'_> {
         // The goal is a task the caller is shown at this place; the plan is written from it and goes with it.
         let mut written_from = args.written_from.clone();
         if let Some(goal) = args.goal {
-            let key = task_key(goal);
-            if !self.view.get(&key).is_some_and(|row| row.place.is_inside(&self.cx.place)) {
-                return Err(refuse(words::INPUT_UNREADABLE, "the goal is no task at this place"));
+            if let Some(held) = self.task_stands(goal)? {
+                return Ok(Answer::waiting_on(held));
             }
-            written_from.insert(0, key);
+            written_from.insert(0, task_key(goal));
         }
         written_from.sort();
         written_from.dedup();

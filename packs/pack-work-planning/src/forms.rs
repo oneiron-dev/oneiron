@@ -338,7 +338,7 @@ pub struct BallotPut {
 
 /// `plan.team.record`: the pick, by the team's lead. In a market, by the referee: its verdict with the score and
 /// the units of its own run that are charged to the member's share.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordArgs {
     pub task: Id,
     pub team: Id,
@@ -349,6 +349,9 @@ pub struct RecordArgs {
     pub score: Option<u32>,
     /// A market's verdict: the units the referee's run cost, charged to the picked member's share.
     pub charged: Option<u64>,
+    /// A market's verdict: the digest of the contract the score was checked against. It counts only when it is
+    /// the digest fixed at the team's start.
+    pub digest: Option<String>,
 }
 
 /// What `plan.team.record` answers.
@@ -593,6 +596,13 @@ pub mod tasks {
 
     /// What `tasks.create` answers. The state is read as its number in the order of the names page (a variant
     /// with no field is written as that number); this pack reads the id and the mark.
+    /// The input of `tasks.get`. This pack asks it whether a task stands at the call's place for the caller, and
+    /// reads nothing of the answer.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskRef {
+        pub task: Id,
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Created {
         pub task: Id,

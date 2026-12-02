@@ -1,58 +1,73 @@
-//! A market inside one hold: the halving round and the award, read from values. SIGNATURES ONLY in this commit:
-//! the rules are ported by the builder who takes this file, with the old file open (the old team folder's
-//! `market.rs`: the bounty share, `spend_share`, `referee_scores`, `halving_round`, `close_market`).
+//! A market inside one hold, as far as values go: the equal shares of a pool beside its bounty, and a charge to
+//! one member's share. Ported from the old team folder's `market.rs` (`open_market`: the granted part, the share
+//! and the bounty that keeps the remainder; `spend_share`: the share is the limit). The pack keeps no ledger: a
+//! member's spend is the sum of the referee's verdicts charged to it, read from the rows.
+//!
+//! NOT ported here (the old modes beside "the best refereed submission wins"): the bounty mode (the first
+//! submission the referee passed), the halving round with its wildcard, the islands and the peek price.
 
-/// One member of a market, as the ballots and the referee's verdicts give it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MarketMember {
-    pub member: String,
-    /// Still in the market (not retired by a halving).
-    pub active: bool,
-    /// Kept through a halving as protected exploration.
-    pub protected: bool,
-    /// The member's share of the pool, what it earned and what its submissions were charged, in the line's unit.
-    pub share: u64,
-    pub earned: u64,
-    pub spent: u64,
-    /// The best score the referee gave one of its submissions, and when that submission was made.
-    pub best_score: Option<f64>,
-    pub submitted_at: Option<u64>,
-}
-
-/// How a market pays.
+/// The shares of a market's pool: what each member may be charged, and the bounty that is granted to no share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MarketMode {
-    /// The first submission the referee passed takes the bounty.
-    Bounty,
-    /// The best refereed submission is paid.
-    Best,
-    /// Rounds halve the field and keep `wildcard_slots` of the lower half.
-    HalvingWildcard { wildcard_slots: u32 },
+pub struct Shares {
+    pub each: u64,
+    pub bounty: u64,
 }
 
-/// A member's share cannot pay a verdict's charge.
+/// A member's share cannot pay a charge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShareSpent {
     pub left: u64,
     pub asked: u64,
 }
 
-/// How a market closed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MarketClose {
-    pub winner: Option<String>,
-    /// The bounty paid to the winner (0 with no winner: it stays unpaid).
-    pub paid: u64,
+/// The pool cut into equal shares beside the bounty: the granted part is the pool less the bounty share, rounded
+/// down; each of `members` gets an equal share of it, rounded down; the bounty is everything no share was
+/// granted (so the remainders stay with it). `None`: no member, or a bounty share outside `0..=999` per mille
+/// (the old rule: a bounty share lies in [0, 1)).
+pub fn shares_of(pool: u64, bounty_share_per_mille: i64, members: usize) -> Option<Shares> {
+    let members = u64::try_from(members).ok().filter(|members| *members > 0)?;
+    let kept = u128::try_from(bounty_share_per_mille).ok().filter(|share| *share < 1_000)?;
+    // floor(pool * (1 - share)) in whole numbers: the pool less the bounty's part rounded UP.
+    let granted = u64::try_from(u128::from(pool) * (1_000 - kept) / 1_000).ok()?;
+    let each = granted / members;
+    Some(Shares { each, bounty: pool - each * members })
 }
 
-/// What is left of a member's share after a charge of `units`, or the refusal `plan.market_share_spent`.
-pub fn charge_share(member: &MarketMember, units: u64) -> Result<u64, ShareSpent> {
-    let left = member.share.saturating_add(member.earned).saturating_sub(member.spent);
+/// What is left of a share after a charge of `units`: the share and what the member earned, less what it spent,
+/// is the limit; a charge past it is refused and changes nothing.
+pub fn charge_share(share: u64, earned: u64, spent: u64, units: u64) -> Result<u64, ShareSpent> {
+    let left = share.saturating_add(earned).saturating_sub(spent);
     if units > left { Err(ShareSpent { left, asked: units }) } else { Ok(left - units) }
 }
 
-/// The part of a pool kept for the bounty, from the key `plan.market.bounty_share` (per mille).
-pub fn bounty_of(pool: u64, bounty_share_per_mille: i64) -> u64 {
-    let share = bounty_share_per_mille.clamp(0, 1_000) as u128;
-    (pool as u128 * share / 1_000) as u64
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn the_bounty_keeps_its_share_and_every_remainder_and_a_share_outside_its_range_opens_no_market() {
+        assert_eq!(shares_of(1_000, 200, 2), Some(Shares { each: 400, bounty: 200 }));
+        assert_eq!(shares_of(1_000, 200, 3), Some(Shares { each: 266, bounty: 202 }), "800 in three shares of 266: two more stay with the bounty");
+        assert_eq!(shares_of(7, 0, 2), Some(Shares { each: 3, bounty: 1 }));
+        assert_eq!((shares_of(1_000, 1_000, 2), shares_of(1_000, -1, 2), shares_of(1_000, 200, 0)), (None, None, None));
+    }
+
+    #[test]
+    fn a_charge_up_to_what_is_left_goes_and_one_past_it_is_refused() {
+        assert_eq!(charge_share(400, 0, 100, 300), Ok(0));
+        assert_eq!(charge_share(400, 0, 100, 301), Err(ShareSpent { left: 300, asked: 301 }));
+        assert_eq!(charge_share(400, 200, 500, 100), Ok(0), "what a member earned is spendable");
+        assert_eq!(charge_share(400, 0, 900, 1), Err(ShareSpent { left: 0, asked: 1 }), "an overspent share has nothing left, never a negative");
+    }
+
+    proptest! {
+        /// The shares and the bounty add up to the pool, and no share is larger than an equal part of the pool.
+        #[test]
+        fn shares_and_bounty_add_up_to_the_pool(pool in 0u64..u64::MAX / 2, share in 0i64..1_000, members in 1usize..500) {
+            let cut = shares_of(pool, share, members).expect("in range");
+            prop_assert_eq!(u128::from(cut.each) * members as u128 + u128::from(cut.bounty), u128::from(pool));
+            prop_assert!(cut.each <= pool / members as u64);
+        }
+    }
 }

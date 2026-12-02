@@ -84,6 +84,7 @@ pub mod leans_on {
     use core_pack_api::base::register::Name;
     // NAMES[tasks]
     pub const TASKS_CREATE: Name = Name::new("tasks.create");
+    pub const TASKS_GET: Name = Name::new("tasks.get");
     // NAMES[agent-dispatch]
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
 }

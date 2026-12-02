@@ -102,6 +102,20 @@ impl<'a> Act<'a> {
     }
 }
 
+impl Act<'_> {
+    /// Asks the tasks pack, through its own read verb and under the caller's audience, whether this task stands
+    /// at the call's place for the caller. The answer is not read: a task that is not there is refused in the
+    /// tasks pack's own word. `Some`: the read is held and the act waits on it.
+    pub fn task_stands(&self, task: Id) -> Result<Option<HeldAct>, Refusal> {
+        let frame = ActInput { args: encode(&crate::forms::tasks::TaskRef { task }), ..ActInput::default() };
+        match self.core.call_verb(&crate::leans_on::TASKS_GET, &frame.encode()) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(None),
+            InnerCall::Held(held) => Ok(Some(held)),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
+    }
+}
+
 impl PlanBody {
     pub fn new() -> PlanBody {
         PlanBody { declaration: declaration() }

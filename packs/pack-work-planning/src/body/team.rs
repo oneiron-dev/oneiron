@@ -5,7 +5,7 @@
 use super::plan::task_key;
 use super::{Act, done, encode, refuse};
 use crate::forms::{BallotPut, BallotRow, BallotSeen, BallotSort, RecordArgs, Recorded, RefereeTerms, SubmitArgs, TeamRef, TeamRow, TeamSeen, TeamStartArgs, TeamStarted, VoteArgs};
-use crate::market::{MarketMember, bounty_of, charge_share};
+use crate::market::{charge_share, shares_of};
 use crate::team_shape::CoordinationPattern;
 use crate::{ceilings, keys, kinds, purposes, receipts, words};
 use core_pack_api::Answer;
@@ -114,14 +114,21 @@ impl Act<'_> {
             (Some(terms), true) => {
                 self.reference("the referee's rule", &terms.rule)?;
                 self.reference("the referee's digest", &terms.digest)?;
-                if terms.rule.trim().is_empty() || terms.digest.trim().is_empty() {
-                    return Err(malformed("a referee has a rule and the digest of its contract".into()));
+                // The old market's bound on a reference: not empty, and no NUL.
+                if [&terms.rule, &terms.digest].iter().any(|text| text.trim().is_empty() || text.contains('\0')) {
+                    return Err(malformed("a referee has a rule and the digest of its contract, each without NUL".into()));
+                }
+                if shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), args.members.len()).is_none() {
+                    return Err(malformed(format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)));
                 }
             }
             (None, false) => {}
         }
-        let task = task_key(args.task);
-        let place = self.view.get(&task).filter(|row| row.place.is_inside(&self.cx.place)).map(|row| row.place).ok_or_else(|| refuse(words::NO_SUCH_TEAM, "no task with that id at this place"))?;
+        if let Some(held) = self.task_stands(args.task)? {
+            return Ok(Answer::waiting_on(held));
+        }
+        // The team's rows are written at the place the act was judged at, from the task: its readers read them.
+        let (task, place) = (task_key(args.task), self.cx.place);
         let lead = self.me();
         // The team's id is made from its terms: the same terms name the same team, other terms another one.
         let terms = encode(&(&args.pattern, &args.lead_run, &args.members, &args.referee));
@@ -247,14 +254,16 @@ impl Act<'_> {
             let batch = self.put_ballot(team, &[b"override/".as_slice(), &by].concat(), &BallotRow { ballot, ..blank })?;
             return Ok(done(&Recorded { team: team.row.team, pick: award_of(terms, ballots), votes: 0, archived: 0 }, batch)?.ending_in(receipts::FINISHED));
         }
+        // Only the referee fixed before the work scores a market: its own identity, and the digest pinned at the start.
+        if args.digest.as_deref() != Some(terms.digest.as_str()) {
+            return Err(refuse(words::TEAM_MALFORMED, "the verdict's digest is not the one fixed at the team's start"));
+        }
         let submission = ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == member).ok_or_else(|| refuse(words::NOTHING_TO_PICK, "the member has no submission the referee could score"))?;
         let charged = args.charged.unwrap_or(0);
-        // The member's share is its part of what the pool holds beside the bounty; every verdict so far is charged to it.
-        let width = u64::try_from(team.row.members.len()).unwrap_or(u64::MAX).max(1);
-        let share = terms.pool.saturating_sub(bounty_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE))) / width;
+        // The member's share is its equal part of what the pool grants beside the bounty; every verdict so far is charged to it.
+        let shares = shares_of(terms.pool, self.setting(&keys::MARKET_BOUNTY_SHARE), team.row.members.len()).ok_or_else(|| refuse(words::TEAM_MALFORMED, format!("the key {} lies in 0..=999 per mille", keys::MARKET_BOUNTY_SHARE)))?;
         let spent = ballots.iter().filter(|ballot| is_verdict(terms, ballot) && ballot.row.member == member).fold(0u64, |sum, ballot| sum.saturating_add(ballot.row.charged.unwrap_or(0)));
-        let standing = MarketMember { member: String::new(), active: true, protected: false, share, earned: 0, spent, best_score: None, submitted_at: None };
-        if let Err(short) = charge_share(&standing, charged) {
+        if let Err(short) = charge_share(shares.each, 0, spent, charged) {
             return Err(refuse(words::MARKET_SHARE_SPENT, format!("the member's share has {} left and the verdict charges {}", short.left, short.asked)));
         }
         let (by, act) = (member.to_stored(), self.cx.act.to_stored());
@@ -311,12 +320,13 @@ fn best_score(terms: &RefereeTerms, ballots: &[Ballot], member: Id) -> Option<u3
     ballots.iter().filter(|ballot| is_verdict(terms, ballot) && ballot.row.member == member).filter_map(|ballot| ballot.row.score).max()
 }
 
-/// The member the award follows: the best score the referee gave; of equal scores the earlier verdict, then the
-/// member whose id sorts first. An override moves nothing.
+/// The member the award follows: the best score the referee gave; of equal scores the member who submitted
+/// earlier (the old market's rule), then the member whose id sorts first. An override moves nothing.
 fn award_of(terms: &RefereeTerms, ballots: &[Ballot]) -> Option<Id> {
+    let submitted_at = |member: Id| ballots.iter().find(|ballot| ballot.row.sort == BallotSort::Submission && ballot.row.member == member).map(|ballot| ballot.at);
     ballots
         .iter()
         .filter(|ballot| is_verdict(terms, ballot))
-        .max_by(|a, b| a.row.score.cmp(&b.row.score).then_with(|| b.at.cmp(&a.at)).then_with(|| b.row.member.cmp(&a.row.member)))
+        .max_by(|a, b| a.row.score.cmp(&b.row.score).then_with(|| submitted_at(b.row.member).cmp(&submitted_at(a.row.member))).then_with(|| b.row.member.cmp(&a.row.member)))
         .map(|ballot| ballot.row.member)
 }

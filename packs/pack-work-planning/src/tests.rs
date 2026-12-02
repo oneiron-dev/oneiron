@@ -14,7 +14,7 @@ impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => [core_pack_api::decls::grant::powers::READ, leans_on::TASKS_CREATE, leans_on::DISPATCH_SPAWN].contains(name),
+            NameTable::Power => [core_pack_api::decls::grant::powers::READ, leans_on::TASKS_CREATE, leans_on::TASKS_GET, leans_on::DISPATCH_SPAWN].contains(name),
             _ => false,
         }
     }
