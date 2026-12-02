@@ -647,3 +647,42 @@ fn the_take_back_of_a_later_answer_goes_one_step_back_and_never_restores_the_ent
         assert_eq!(need_of(&mut vault, &named[0]), Need::Asked { candidates: vec![] });
     }
 }
+
+#[test]
+fn a_confirm_stands_when_the_first_turn_that_said_the_name_is_erased_and_its_take_back_takes_every_link_back() {
+    let mut vault = vault();
+    let robert = person(&mut vault, "Robert Smith", home());
+    let (first, message) = turn_and_message(&mut vault, "Bobby called");
+    let one = observe(&mut vault, &first, &[(0, 5)]);
+    let second = turn(&mut vault, "Bobby wrote");
+    let two = observe(&mut vault, &second, &[(0, 5)]);
+    let other = turn(&mut vault, "Bobby came");
+    let three = observe(&mut vault, &other, &[(0, 5)]);
+    vault.tick_after(1_000);
+    let made = links(&mut vault, &second)[0].binding.clone();
+    assert!(matches!(made, Binding::Provisional(_)));
+    let confirmed: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: one[0].clone(), choice: Choice::Entity(robert) }, home());
+    assert_eq!(confirmed.binding, Binding::Known(robert));
+    assert_eq!(need_of(&mut vault, &two[0]), Need::Settled(robert));
+
+    vault.erase(&message, home());
+    vault.erase(&first, home());
+    assert_eq!(stored_of_kind(&mut vault, &kinds::PROVISIONAL), 0, "the row went with the first turn that said the name");
+    let later = turn(&mut vault, "Bobby left");
+    let four = observe(&mut vault, &later, &[(0, 5)]);
+    vault.tick_after(1_000);
+    assert_eq!(need_of(&mut vault, &four[0]), Need::Settled(robert), "the person's answer is not lost by the erase of one turn: a later mention is known through the row made anew");
+
+    // The take-back of the confirm, on another turn's link, takes back every link the confirm wrote and the later one.
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: two[0].clone() }, home());
+    assert!(undone.restored);
+    for mention in [&two[0], &three[0], &four[0]] {
+        assert_eq!(need_of(&mut vault, mention), Need::Asked { candidates: vec![] }, "after the take-back no sender acts for the person on any mention of the name");
+    }
+    let stored = stored_links(&mut vault);
+    assert!(stored.len() == 3 && stored.iter().all(|link| link.binding == made), "every link names the provisional row again: {stored:?}");
+    let last = turn(&mut vault, "Bobby is back");
+    observe(&mut vault, &last, &[(0, 5)]);
+    vault.tick_after(1_000);
+    assert_eq!(links(&mut vault, &last)[0].binding, made, "and the next mention finds nobody known");
+}

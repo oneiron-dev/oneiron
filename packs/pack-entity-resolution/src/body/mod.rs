@@ -5,7 +5,10 @@ mod lookup;
 mod verbs;
 
 
-use crate::forms::{Link, MentionAt, link_key};
+use crate::forms::{Binding, Link, LinkState, MentionAt, link_key};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Place;
+use std::collections::BTreeMap;
 use crate::rungs::RoleWords;
 use crate::{PACK, kinds, verbs as v, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -117,10 +120,10 @@ fn shows(view: &dyn View, core: &dyn CoreCalls, entity: &EntityId) -> bool {
     core.memory().read_row(view, &entity_key(entity)).is_some()
 }
 
-/// The links this act's view gives inside its place that `keep` keeps, in key order (a row of this pack's own table
+/// The links this act's view gives inside `place` that `keep` keeps, in key order (a row of this pack's own table
 /// is cut to the act's place here). The table is read in pages, each from the key after the last one read, so no
 /// number of links refuses an act; only the kept links are held.
-fn links_where(view: &dyn View, cx: &ActContext, keep: impl Fn(&Link) -> bool) -> Vec<(Row, Link)> {
+fn links_where(view: &dyn View, place: &Place, keep: impl Fn(&Link) -> bool) -> Vec<(Row, Link)> {
     let (mut kept, mut from) = (Vec::new(), Vec::new());
     loop {
         let page = view.scan_range(&kinds::LINK, &from, None, ROWS_CEILING);
@@ -128,9 +131,23 @@ fn links_where(view: &dyn View, cx: &ActContext, keep: impl Fn(&Link) -> bool) -
         // The smallest key after the last one read.
         from = [last.as_slice(), &[0]].concat();
         let full = page.len() == ROWS_CEILING;
-        kept.extend(page.into_iter().filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(&cx.place)).filter_map(|(_, row)| row.read_in_form::<Link>().ok().filter(&keep).map(|link| (row, link))));
+        kept.extend(page.into_iter().filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(place)).filter_map(|(_, row)| row.read_in_form::<Link>().ok().filter(&keep).map(|link| (row, link))));
         if !full {
             return kept;
         }
     }
+}
+
+/// The entity each provisional row inside `place` was CONFIRMED as, by the stored links that still say so: a link a
+/// person's answer settled as one entity, which names the row's id as what it was before. The row goes with the
+/// turn that first said the name; the answer stands in the links of the turns that still say it, and a row made anew
+/// carries it (one read of the links; the caller keeps it for its act). The caller asks `shows` of the entity.
+fn confirmed(view: &dyn View, place: &Place) -> BTreeMap<Id, EntityId> {
+    links_where(view, place, |link| link.state == LinkState::Settled && matches!(link.binding, Binding::Known(_)))
+        .into_iter()
+        .filter_map(|(_, link)| match (link.before?.binding, link.binding) {
+            (Binding::Provisional(id), Binding::Known(entity)) => Some((id, entity)),
+            _ => None,
+        })
+        .collect()
 }

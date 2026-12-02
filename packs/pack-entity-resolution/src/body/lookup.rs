@@ -29,6 +29,8 @@ pub(super) struct Named<'a> {
 /// is written once (old `T/provisional.rs` lines 228 to 250: the first row is found by its hint inside the write).
 pub(super) struct Mint<'a> {
     made: &'a mut BTreeMap<Id, (Place, Provisional)>,
+    /// The entity each provisional id was confirmed as (`confirmed`), read when the act makes its first row.
+    confirmed: &'a mut Option<BTreeMap<Id, EntityId>>,
     observation: &'a RowKey,
     at: Moment,
 }
@@ -40,7 +42,7 @@ impl ResolveBody {
         let heard = HeardChanges::read(input)?;
         let mut batch = Batch::new();
         let mut out = HearOutput::default();
-        let mut made = BTreeMap::new();
+        let (mut made, mut confirmed) = (BTreeMap::new(), None);
         for change in &heard.changes {
             if !matches!(change.how, HeardHow::Written | HeardHow::Changed) {
                 continue;
@@ -52,7 +54,7 @@ impl ResolveBody {
             out.observations += 1;
             // The job acts at the vault's level. A provisional row is its observation's place's own; the key searches
             // every entity this act is shown, and `resolve.read` cuts a link to what its reader reads.
-            let mint = Mint { made: &mut made, observation: &change.key, at: cx.at };
+            let mint = Mint { made: &mut made, confirmed: &mut confirmed, observation: &change.key, at: cx.at };
             let decisions = self.decide_turn(view, core, observed.place, &turn, &observation, &labels, Some(mint));
             for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
                 let Some((binding, rung, confidence)) = decision else { continue };
@@ -139,9 +141,12 @@ impl ResolveBody {
             (Decided::Bound(binding @ Binding::Known(_), Rung::ExactKey), _) => (binding, Rung::ExactKey, 1.0),
             (Decided::Bound(binding, rung), _) => (binding, rung, 0.5),
             (Decided::Mint, Some(mint)) if own => {
-                let row = Provisional { id, kind: named.kind.into(), label: named.label.into(), name: named.name.into(), possessor, observation: mint.observation.clone(), someone: None, made_at: mint.at };
+                // The row of the name went with the turn that first said it: the one made anew carries the entity a
+                // person confirmed the name as, and the mention is known through it as it was through the first.
+                let someone = mint.confirmed.get_or_insert_with(|| super::confirmed(view, &place)).get(&id).copied().filter(|entity| shows(view, core, entity));
+                let row = Provisional { id, kind: named.kind.into(), label: named.label.into(), name: named.name.into(), possessor, observation: mint.observation.clone(), someone, made_at: mint.at };
                 mint.made.insert(id, (place, row));
-                (Binding::Provisional(id), Rung::Minted, 0.0)
+                someone.map_or((Binding::Provisional(id), Rung::Minted, 0.0), |entity| (Binding::Known(entity), Rung::ExactKey, 1.0))
             }
             (Decided::Mint, _) => (Binding::Candidates(Vec::new()), Rung::Minted, 0.0),
         }
