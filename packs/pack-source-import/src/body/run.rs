@@ -1,3 +1,6 @@
+// PORTED FROM crates/oneiron/src/ingest/history/ledger.rs @ fc850abbb26 (landing once for each id of the source; what stays after an erase)
+// PORTED FROM crates/oneiron/src/ingest/history/plan.rs @ fc850abbb26 (the dry run)
+// PORTED FROM crates/oneiron/src/note/folder_source/reconcile.rs @ fc850abbb26 (new lands, changed supersedes, missing retracts; a person's edit and a person's own archive stand)
 //! One run of one source, and its undo. Landing once for each id of the source: the key of an item is the source
 //! and the source's own id of it, and the hash of what was landed decides between known, changed and new.
 //!

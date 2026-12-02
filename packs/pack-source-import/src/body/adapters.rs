@@ -1,3 +1,4 @@
+// PORTED FROM crates/oneiron/src/ingest/registry.rs @ fc850abbb26 (which reader reads which source: here one function for each format)
 //! The shipped adapters: the bytes of one upload in, the items of the source out. Values in, values out: no row,
 //! no call of the core. Every decoder is one of the pure modules; an adapter names its ceilings and gives each
 //! item the source's own id of it.
