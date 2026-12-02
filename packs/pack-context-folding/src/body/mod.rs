@@ -2,11 +2,11 @@
 //! the call's place; every row it writes is in the answer's batch.
 
 mod idle;
-mod ledger_rows;
+pub(crate) mod ledger_rows;
 mod owed_fold;
 mod packet;
 mod section;
-mod window;
+pub(crate) mod window;
 
 use crate::{declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};

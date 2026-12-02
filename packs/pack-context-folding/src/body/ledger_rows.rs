@@ -9,6 +9,7 @@ use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use serde::{Deserialize, Serialize};
 
@@ -109,7 +110,7 @@ fn refused(refusal: FoldRefusal) -> Refusal {
 }
 
 /// The turns `from..=through` of the log: the sources of a span. A span past the log names a turn it does not hold.
-fn span_sources(turns: &[RowKey], from: u64, through: u64) -> Result<Vec<RowKey>, Refusal> {
+pub(crate) fn span_sources(turns: &[RowKey], from: u64, through: u64) -> Result<Vec<RowKey>, Refusal> {
     let (first, last) = (usize::try_from(from).ok(), usize::try_from(through).ok());
     match (first, last) {
         (Some(first), Some(last)) if first <= last && last < turns.len() => Ok(turns[first..=last].to_vec()),
@@ -117,8 +118,9 @@ fn span_sources(turns: &[RowKey], from: u64, through: u64) -> Result<Vec<RowKey>
     }
 }
 
-fn put_row<T: Serialize>(call: &Call<'_>, key: RowKey, kind: &Name, value: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
-    let draft = Draft::in_form(key, kind.clone(), call.cx.place, value).map_err(|_| unreadable("a row of the run"))?;
+/// A row of the run put at `place`: the call's place for a new row, the row's own place when it is written again.
+fn put_row<T: Serialize>(call: &Call<'_>, place: Place, key: RowKey, kind: &Name, value: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
+    let draft = Draft::in_form(key, kind.clone(), place, value).map_err(|_| unreadable("a row of the run"))?;
     call.core.memory().put_table_row(call.view, call.kind(kind), &call.writer(), draft, sources)
 }
 
@@ -133,7 +135,7 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
     let marked = ledger.mark(args.from, args.through, args.note, args.kind, args.step, rows.prefix_end()).map_err(refused)?;
     let sources = span_sources(&args.turns, marked.from, marked.through)?;
     let mark = ledger.marks.last().cloned().expect("the mark just made");
-    let batch = put_row(call, new_key(kinds::PENDING, args.run, call.cx.act), &kinds::PENDING, &PendingRow { run: args.run, mark, sources: sources.clone() }, &sources)?;
+    let batch = put_row(call, call.cx.place, new_key(kinds::PENDING, args.run, call.cx.act), &kinds::PENDING, &PendingRow { run: args.run, mark, sources: sources.clone() }, &sources)?;
     answer(&Marked { fold: marked.fold, from: marked.from, through: marked.through }, batch)
 }
 
@@ -173,7 +175,7 @@ pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusa
     let record = FoldRecord::of_kind(&pending.mark, kind, outputs);
     let key = new_key(kinds::STUB, args.run, call.cx.act);
     let stub = StubRow { run: args.run, record, unfolds: Vec::new(), sources: pending.sources.clone(), epoch: None };
-    let batch = Batch::new().delete(mark_key.clone()).and(put_row(call, key.clone(), &kinds::STUB, &stub, &pending.sources)?);
+    let batch = Batch::new().delete(mark_key.clone()).and(put_row(call, call.cx.place, key.clone(), &kinds::STUB, &stub, &pending.sources)?);
     answer(&StubPut { fold: args.fold, key }, batch)
 }
 
@@ -190,7 +192,8 @@ pub(crate) fn unfold(call: &Call<'_>, args: UnfoldArgs) -> Result<Answer, Refusa
         row.unfolds.push(at);
     }
     let sources = row.sources.clone();
-    let batch = put_row(call, key.clone(), &kinds::STUB, &row, &sources)?;
+    let place = call.view.get(key).map_or(call.cx.place, |stored| stored.place);
+    let batch = put_row(call, place, key.clone(), &kinds::STUB, &row, &sources)?;
     answer(&Unfolded { fold: args.fold, from, through, at }, batch)
 }
 

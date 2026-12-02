@@ -20,8 +20,9 @@ fn mode(call: &Call<'_>) -> Mode {
     }
 }
 
-fn percent_of(window: u64, percent: i64) -> u64 {
-    u64::try_from(percent).map_or(0, |percent| (u128::from(window) * u128::from(percent) / 100) as u64)
+/// `percent` of the window, rounded down; a share past the largest count is the largest count, one below zero none.
+pub(crate) fn percent_of(window: u64, percent: i64) -> u64 {
+    u64::try_from(percent).map_or(0, |percent| u64::try_from(u128::from(window) * u128::from(percent) / 100).unwrap_or(u64::MAX))
 }
 
 /// None below the soft threshold, Soft from it, Hard from the hard one. The soft threshold is `fold.pressure.soft`
