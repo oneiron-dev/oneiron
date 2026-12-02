@@ -242,7 +242,7 @@ pub struct Taken {
 pub const FETCHED_KIND: Name = Name::new("agentdef.definition");
 
 /// The state a taken definition lands in: off (inert; ADEF-I7).
-pub const TAKEN_STATE_OFF: Name = Name::new("agentdef.receipt.off");
+pub const TAKEN_STATE_OFF: Name = crate::receipt_words::OFF;
 
 /// The origin of a version's entity: who named the thing (the definition, by its id) and by what (its number).
 pub fn version_origin(definition: &Id, version: u32) -> Vec<u8> {

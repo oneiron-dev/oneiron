@@ -149,7 +149,8 @@ ADEF-NEW-4 ("answered by the core's page 14, waits for the Gate's door").
 - No count of definitions or of versions is carried (the design's choice 4; the lead's ruling).
 - Two machines that each save the same definition before an exchange make two versions of one number with one entity
   key (the origin `<definition>/v<n>`); the version number is a count. To be settled with the second machine's tests.
-- `agentdef.made` is written by no verb yet: the admit (G6-15) and the spawn (`agent-dispatch`).
+- `agentdef.made` is written by no verb yet: the admit (G6-15) and the spawn (`agent-dispatch`). The admit's forms
+  `AdmitArgs` (read, then refused `agentdef.not_built`) and `Admitted` (its answer) wait for G6-15.
 
 ## Names other packs lean on
 `agentdef.get` answers `DefinitionSeen` (in `src/forms.rs`, field order fixed; `place` is the definition's own place,
