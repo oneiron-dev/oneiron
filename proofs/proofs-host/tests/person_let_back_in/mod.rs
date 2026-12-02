@@ -15,8 +15,8 @@ use core_people::acts::PutOutHow;
 use proofs_host::{Vault, Build, refused};
 use serde::Serialize;
 
-/// The Gate's verb and its arguments (`people.let_back_in`), named here until the Gate's crates carry them (the
-/// lines for the Gate's next run, `GATE-LINES.patch` of the branch fo/c-people-3): the same name and fields.
+/// The Gate's verb and its arguments (`people.let_back_in`), named here until the Gate's crates carry them: the
+/// same name and fields as the Gate's own.
 const LET_BACK_IN: Name = Name::new("people.let_back_in");
 
 #[derive(Serialize)]
@@ -38,7 +38,7 @@ fn proved_as(answer: CallAnswer) -> Option<Holder> {
 }
 
 #[test]
-#[ignore = "waits for the Gate's verb people.let_back_in (GATE-LINES.patch of fo/c-people-3); passes with it applied"]
+#[ignore = "waits for the Gate's verb people.let_back_in, which lands with the Gate's next run"]
 fn the_owner_lets_a_person_who_was_put_out_back_in_as_the_same_identity_and_an_admin_cannot() {
     let mut vault = Vault::open(Build::default());
     let dana = vault.let_in("Dana", Some(a_world()));
