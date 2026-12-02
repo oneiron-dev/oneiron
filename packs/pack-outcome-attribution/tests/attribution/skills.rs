@@ -9,7 +9,7 @@ use pack_outcome_attribution::forms::{LabelArgs, Judged, RankAnswer, RankCandida
 use pack_outcome_attribution::keys;
 use pack_outcome_attribution::labels::OutcomeLabel;
 
-fn open_with_skills() -> Vault {
+pub fn open_with_skills() -> Vault {
     let mut vault = Vault::open(
         Build::default()
             .with_pack(skills_fixture::declaration(), skills_fixture::SkillsFixture::new())
@@ -22,7 +22,7 @@ fn open_with_skills() -> Vault {
     vault
 }
 
-fn version(word: &[u8]) -> Id {
+pub fn version(word: &[u8]) -> Id {
     Id::of(Purpose::new("attribution.tests.skill"), &[word])
 }
 
@@ -31,7 +31,7 @@ fn hash_of(skill: &Id) -> String {
 }
 
 /// The run of `task` is shown `skill` (a `skills.load` record) and the Owner witnesses the use; the load's key.
-fn ride(vault: &mut Vault, task: Id, skill: Id) -> RowKey {
+pub fn ride(vault: &mut Vault, task: Id, skill: Id) -> RowKey {
     let shown: RowKey = vault.owner(SHOW, &LoadSeen { run: task, skill, hash: hash_of(&skill), whole: true, at: Moment(0) }, home());
     let _: Witnessed = vault.owner(verbs::WITNESS, &WitnessArgs { load: shown.clone(), how: UseHow::StepTaken }, home());
     shown
@@ -41,7 +41,7 @@ fn ranked(answer: &RankAnswer, skill: Id) -> i64 {
     answer.scores.iter().find(|score| score.skill == skill).expect("every version handed in is scored").score
 }
 
-fn request(skills: &[Id]) -> RankRequest {
+pub fn request(skills: &[Id]) -> RankRequest {
     RankRequest { task_type: None, found: skills.iter().map(|skill| RankCandidate { skill: *skill, name: "a-skill".into(), hash: hash_of(skill) }).collect() }
 }
 

@@ -94,6 +94,41 @@ fn a_reader_who_may_not_read_an_outcomes_row_reads_no_judgment_of_it() {
     assert!(seen.outcomes.is_empty() && !seen.more, "nothing of home is shown elsewhere: {seen:?}");
 }
 
+/// Sentence 5 (first half), by sources: a member AT HOME who holds `attribution.outcomes` (the Member preset) and may
+/// not read the task a judgment is written from (its entity is written from a row at another place) is shown nothing
+/// of that try by `outcomes`, `reliability` or the rank through `skills.rank`; the Owner, who reads the task, is.
+#[test]
+fn a_home_member_who_holds_the_read_and_may_not_read_the_task_is_shown_nothing_of_its_try() {
+    let mut vault = super::skills::open_with_skills();
+    let member = vault.let_in("Member", Some(home()));
+    let away: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &pack_tasks::forms::CreateArgs::line("a task at another place"), elsewhere());
+    let args = pack_tasks::forms::CreateArgs { open_to_take: Some(true), written_from: vec![key_of_task(away.task)], ..pack_tasks::forms::CreateArgs::line("a try from a row at another place") };
+    let created: pack_tasks::forms::Created = vault.owner(pack_tasks::verbs::CREATE, &args, home());
+    let task = created.task;
+    let used = super::skills::version(b"used");
+    let taken = vault.owner_answer(pack_tasks::verbs::TAKE, &pack_tasks::forms::TaskRef { task }, home());
+    vault.done_or_confirmed(taken, &pack_tasks::verbs::TAKE);
+    super::skills::ride(&mut vault, task, used);
+    let args = pack_tasks::forms::FinishArgs { task, attempt: None, result: "done".into(), behind: None, judged: None };
+    let finished = vault.owner_answer(pack_tasks::verbs::FINISH, &args, home());
+    vault.done_or_confirmed(finished, &pack_tasks::verbs::FINISH);
+    vault.ticks(2);
+    let owner: Id = vault.owner_person().into();
+    assert_eq!(outcomes(&mut vault).len(), 1, "the Owner reads the try");
+    assert_eq!(reliability(&mut vault, owner).runs, 1, "the Owner's estimate counts it");
+    let read = vault.call_as(&member.key, pack_tasks::verbs::GET, &pack_tasks::forms::TaskRef { task }, home());
+    assert!(!matches!(read, CallAnswer::Done { .. }), "the member may not read the task: {read:?}");
+    let asked = OutcomesAsked { type_id: None, rows: Vec::new(), count: 0 };
+    let seen: OutcomesSeen = decoded(vault.call_as(&member.key, verbs::OUTCOMES, &asked, home()), &verbs::OUTCOMES);
+    assert!(seen.outcomes.is_empty() && !seen.more, "the member is shown no judgment of a task he may not read: {seen:?}");
+    let estimate: ReliabilityAnswer = decoded(vault.call_as(&member.key, verbs::RELIABILITY, &ReliabilityAsked { executor: owner, work_type: None }, home()), &verbs::RELIABILITY);
+    assert_eq!(estimate.runs, 0, "the member's estimate of the doer counts nothing of it: {estimate:?}");
+    let unseen = super::skills::version(b"unseen");
+    let ranked: pack_outcome_attribution::forms::RankAnswer =
+        decoded(vault.call_as(&member.key, super::skills_fixture::FIND, &super::skills::request(&[used, unseen]), home()), &super::skills_fixture::FIND);
+    assert_eq!(ranked.scores[0].score, ranked.scores[1].score, "the rank moves nothing for the member: {ranked:?}");
+}
+
 /// Sentence 6 (first half) and the fourth of the four: an erase of a judged outcome, with this pack switched off,
 /// takes its judgment; the estimate is read again without it.
 #[test]
