@@ -6,7 +6,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::Place;
-use pack_skills::forms::{CallArgs, FilePart, GetArgs, Got, ListArgs, LoadArgs, LoadSeen, Loaded, LoadsArgs, Moved, Origin, Resolved, SaveArgs, Saved, SkillSeen, SkillState, Tier, VersionArgs};
+use pack_skills::forms::{CallArgs, FilePart, ForkArgs, GetArgs, Got, ListArgs, LoadArgs, LoadSeen, Loaded, LoadsArgs, Moved, Origin, Resolved, SaveArgs, Saved, SkillSeen, SkillState, Tier, VersionArgs};
 use pack_skills::{body, declaration, receipt_words, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 
@@ -32,7 +32,11 @@ pub fn installed() -> Vault {
 
 /// A skill file of the name `name` whose instruction text is `body`.
 pub fn skill_file(name: &str, body: &str) -> String {
-    format!("---\nname: {name}\ndescription: Sorts new mail into three piles.\nversion: 1.0.0\nallowed-tools: [\"mail.message.list\"]\n---\n# {name}\n{body}\n")
+    skill_file_at(name, "1.0.0", body)
+}
+
+pub fn skill_file_at(name: &str, version: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: Sorts new mail into three piles.\nversion: {version}\nallowed-tools: [\"mail.message.list\"]\n---\n# {name}\n{body}\n")
 }
 
 pub fn save_args(file: String) -> SaveArgs {
@@ -102,7 +106,9 @@ fn a_run_loads_the_exact_hash_it_names_and_after_a_changed_byte_is_saved_that_ru
     let record: Vec<LoadSeen> = vault.owner(verbs::LOADS, &LoadsArgs { run: Some(run("monday")), skill: None }, home());
     assert_eq!(record.iter().map(|load| (load.skill, load.hash.as_str(), load.whole)).collect::<Vec<_>>(), [(first.skill, first.hash.as_str(), true)], "the record names the exact hash");
 
-    let second: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest two.")), home());
+    // A changed skill carries a new version label (the old supersede door's refusal).
+    assert_eq!(refused(vault.owner_answer(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest two.")), home())).word, words::VERSION_KEPT);
+    let second: Saved = vault.owner(verbs::SAVE, &save_args(skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
     assert!(second.skill != first.skill && second.hash != first.hash && second.state == SkillState::InUse, "a changed byte is a new version beside the old one");
     assert_eq!(get(&mut vault, first.skill).seen.state, SkillState::Replaced);
 
@@ -125,7 +131,7 @@ fn the_writing_agents_own_run_is_refused_at_admit_of_its_candidate_a_person_admi
     let first: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
     let scout = vault.let_in_agent("Scout", Some(home()));
     vault.give(Holder::person(scout.person), None, &[verbs::ADMIT], Reach::At(home()));
-    let answer = vault.call_as(&scout.key, verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest two.")), home());
+    let answer = vault.call_as(&scout.key, verbs::SAVE, &save_args(skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
     ended(&mut vault, answer).expect("the agent's save lands as a candidate");
     let candidate = list(&mut vault, &[SkillState::Candidate]).pop().expect("the agent's candidate");
     assert_eq!(candidate.writer, Id::from(scout.person));
@@ -180,4 +186,22 @@ fn a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arg
     assert_eq!((resolved.script.as_str(), resolved.tier, resolved.returns.as_str()), ("const skillArgs = {\"a\":1,\"b\":2};\nreturn skillArgs.a + skillArgs.b;\n", Tier::Native, "\"number\""));
     assert_eq!(refused(vault.owner_answer(verbs::CALL, &call("{\"a\":\"one\",\"b\":2}"), home())).word, words::ARGUMENTS_UNFIT);
     assert_eq!(refused(vault.owner_answer(verbs::CALL, &CallArgs { hash: "0".repeat(64), ..call("{\"a\":1,\"b\":2}") }, home())).word, words::HASH_MOVED);
+}
+
+/// Fork (the old one fork law): a fork takes a name of its own and names its parent, the body below the
+/// frontmatter stays byte for byte, the parent's needs are declared again, and the fork keeps its parent's tier.
+#[test]
+fn a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands() {
+    let mut vault = installed();
+    let parent: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file("triage-inbox", "Read the newest ten.")) }, home());
+    let fork = |name: &str| ForkArgs { parent: parent.skill, name: name.to_owned(), version: "1".to_owned(), file: None };
+    assert_eq!(refused(vault.owner_answer(verbs::FORK, &fork("triage-inbox"), home())).word, words::FORK_KEEPS_NAME);
+    let forked: Saved = vault.owner(verbs::FORK, &fork("triage-inbox-mine"), home());
+    let got = get(&mut vault, forked.skill);
+    assert_eq!((got.seen.name.as_str(), got.seen.version.as_str(), got.seen.parent, got.seen.protected), ("triage-inbox-mine", "1", Some(parent.skill), true));
+    assert_eq!(got.seen.needs, get(&mut vault, parent.skill).seen.needs, "the parent's needs are declared again");
+    assert!(got.text.expect("the fork's text").ends_with("---\n# triage-inbox\nRead the newest ten.\n"), "the text below the frontmatter is the parent's, byte for byte");
+    assert_eq!((got.seen.state, get(&mut vault, parent.skill).seen.state), (SkillState::InUse, SkillState::InUse), "a fork stands beside its parent");
+    let again: Saved = vault.owner(verbs::FORK, &fork("triage-inbox-mine"), home());
+    assert_eq!((again.skill, again.wrote), (forked.skill, false), "the same fork again writes nothing");
 }

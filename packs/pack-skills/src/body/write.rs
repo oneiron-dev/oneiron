@@ -86,7 +86,8 @@ pub fn content_hash(text: &str, files: &[FilePart]) -> String {
 struct Birth {
     text: String,
     files: Vec<FilePart>,
-    protect: bool,
+    /// The tier mark this birth brings: a save's `protected: true`, or the mark of a fork's parent.
+    mark: Option<bool>,
     origin: Origin,
     parent: Option<Id>,
 }
@@ -98,13 +99,16 @@ pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
         Some(pack) if act.cx.is_own_act_of(&pack) => Origin::Shipped { pack },
         _ => Origin::Written,
     };
-    birth(act, Birth { text: args.file, files: args.files, protect: args.protected, origin, parent: None })
+    birth(act, Birth { text: args.file, files: args.files, mark: args.protected.then_some(true), origin, parent: None })
 }
 
 /// `skills.fork`: the parent's real files under a name and a version of the fork's own. The identity is changed
 /// in `SKILL.md` before the tree is hashed, and the parent's stored needs are declared again in it.
 pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let parent = act.version(args.parent).ok_or_else(no_such_skill)?;
+    if args.name == parent.name {
+        return refuse(words::FORK_KEEPS_NAME, "a fork takes a name of its own; the parent keeps its name");
+    }
     let text = match args.file {
         Some(text) => text,
         None => act.memory().read_document(act.view, EntityId(parent.id)).ok_or_else(no_such_skill)?,
@@ -117,7 +121,8 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
         let blob = super::read::file_bytes(act, parent.id, &file)?;
         files.push(FilePart { path: file.path, bytes: blob });
     }
-    birth(act, Birth { text, files, protect: false, origin: Origin::Written, parent: Some(parent.id) })
+    // The fork keeps its parent's tier: a protected skill's fork is protected.
+    birth(act, Birth { text, files, mark: parent.meta.protected, origin: Origin::Written, parent: Some(parent.id) })
 }
 
 fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
@@ -138,6 +143,10 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         return done(&saved, Batch::new(), receipt_words::DUPLICATE);
     }
     let head = in_use(&versions, &file.name, &cx.place);
+    let version = file.version.clone().unwrap_or_else(|| hash[..16].to_owned());
+    if head.is_some_and(|head| head.meta.version == version) {
+        return Err(version_kept());
+    }
     let proved = act.memory().writer();
     let by_a_person = proved.as_ref().is_some_and(|writer| writer.class == WriterClass::Human);
 
@@ -160,10 +169,10 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     let hits = u32::from(!ready);
 
     // A name's tier is a person's mark: a save may set it, and no save clears it.
-    let protected = if born.protect { Some(true) } else { here.iter().filter_map(|version| version.meta.protected).max() };
+    let protected = here.iter().filter_map(|version| version.meta.protected).chain(born.mark).max();
     let list = |set: &std::collections::BTreeSet<String>| set.iter().cloned().collect();
     let meta = Meta {
-        version: file.version.clone().unwrap_or_else(|| hash[..16].to_owned()),
+        version,
         description: file.description.clone(),
         hash: hash.clone(),
         parent: born.parent.map(|parent| hex(&parent.to_stored())),
@@ -216,6 +225,11 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     done(&Saved { skill: id, hash, state, wrote: true, hits }, batch, word)
 }
 
+/// A version that replaces another of its name carries a version label of its own.
+fn version_kept() -> Refusal {
+    Refusal::new(words::VERSION_KEPT, "a changed skill carries a new version: the version in use of this name has the same version label and other bytes")
+}
+
 /// The batch that moves `version` by `by` in the life, written only while its state row is the one read.
 fn moved(act: &Act, version: &Version, by: Move, earlier: Option<Id>) -> Result<Batch, Refusal> {
     let Some(state) = life::next(version.state.state, by) else {
@@ -246,6 +260,9 @@ pub(crate) fn life_move(act: &Act, verb: &Name, args: VersionArgs) -> Result<Ans
         }
         if !by_a_person && version.meta.protected == Some(true) && !act.flag(&keys::PROTECTED_AGENT_ADMIT) {
             return refuse(words::PROTECTED, format!("a protected skill is admitted by a person; the Setting {} would let an agent admit it", keys::PROTECTED_AGENT_ADMIT));
+        }
+        if head.is_some_and(|head| head.meta.version == version.meta.version) {
+            return Err(version_kept());
         }
         let mut batch = moved(act, &version, Move::Admit, head.map(|head| head.id))?;
         if let Some(head) = head {

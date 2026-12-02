@@ -166,8 +166,12 @@ pub mod words {
     pub const ARGUMENTS_UNFIT: Name = Name::new("skills.arguments_unfit");
     /// A revert of a version that replaced none.
     pub const NOTHING_EARLIER: Name = Name::new("skills.nothing_earlier");
+    /// A fork under its parent's name: a fork takes a name of its own and the parent keeps its name.
+    pub const FORK_KEEPS_NAME: Name = Name::new("skills.fork_keeps_name");
+    /// Changed bytes under the version label of the version in use: a changed skill carries a new version.
+    pub const VERSION_KEPT: Name = Name::new("skills.version_kept");
 
-    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_SKILL, FILE_UNREADABLE, PAST_CEILING, NOT_IN_LIFE, NOT_IN_USE, HASH_MOVED, SOURCE_GONE, WRITER_ADMITS, PROTECTED, NOT_CALLABLE, ARGUMENTS_UNFIT, NOTHING_EARLIER];
+    pub const ALL: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_SKILL, FILE_UNREADABLE, PAST_CEILING, NOT_IN_LIFE, NOT_IN_USE, HASH_MOVED, SOURCE_GONE, WRITER_ADMITS, PROTECTED, NOT_CALLABLE, ARGUMENTS_UNFIT, NOTHING_EARLIER, FORK_KEEPS_NAME, VERSION_KEPT];
 }
 
 /// The compiled body a host adds beside [`declaration`].
