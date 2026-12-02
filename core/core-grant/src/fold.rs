@@ -368,10 +368,10 @@ impl GrantPart {
         if e.state != GrantState::Standing {
             return false;
         }
-        match (e.grant.kind, e.grant.parent) {
-            (GrantKind::Delegate { .. }, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
-            (GrantKind::Delegate { .. }, None) => false,
-            _ => true,
+        match (e.grant.kind.is_delegate(), e.grant.parent) {
+            (true, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
+            (true, None) => false,
+            (false, _) => true,
         }
     }
     /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
@@ -854,7 +854,11 @@ fn check_kind(kind: &GrantKind, at: Moment, by: PersonId, part: &GrantPart, peop
     match kind {
         // A Delegate's end is the one its giver writes, however far (the design's register of the Delegate's
         // envelope: an end one chooses); the core sets no ceiling on it.
-        GrantKind::Ordinary | GrantKind::ComputePermit { .. } | GrantKind::Delegate { .. } => Ok(()),
+        GrantKind::Ordinary
+        | GrantKind::OrdinaryEnding { .. }
+        | GrantKind::ComputePermit { .. }
+        | GrantKind::Delegate { .. }
+        | GrantKind::DelegateEnding { .. } => Ok(()),
         GrantKind::Support { .. } => {
             if owner_grant_of(by, part, people).is_none() {
                 return Err(refuse(words::OWNER_ONLY, "only an Owner gives a support Grant"));

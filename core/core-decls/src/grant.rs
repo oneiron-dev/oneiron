@@ -79,8 +79,8 @@ impl From<Place> for Reach {
 /// The closed list of kinds of Grant. A pack may ship presets for its own verbs; it may not ship a
 /// kind of Grant (DESIGN.md 3.6 "Roles").
 ///
-/// GR-7: an ordinary Grant has no end date, and this type gives it no field to hold one. Only the
-/// three kinds the docs name carry an end (DESIGN.md 3.6 "No end date is added").
+/// GR-7: an ordinary Grant has no end date unless the Owner sets `keys::PERSON_ACCESS_ENDS_AFTER_MS` or its
+/// giver writes one (`OrdinaryEnding`, S19-PERSON, the owner's ruling of 2 Dec 2026 on how long access lasts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GrantKind {
     /// Stands until it is taken back.
@@ -94,6 +94,23 @@ pub enum GrantKind {
     /// A free-form compute permit (DESIGN.md 3.6).
     // TRIAL[grant-6]: choice C65 keeps this permit's end in the compute pack, but a pack may not ship a kind of Grant; built here as the third kind step 1 3.6 names.
     ComputePermit { ends: Moment },
+    /// An ordinary Grant whose end is chosen at its give (S19-PERSON): the vault's default for a person
+    /// (`keys::PERSON_ACCESS_ENDS_AFTER_MS`), an end of the giver's, or none. Added last, so the bytes of
+    /// every older kind read as before. It can NOT end a Grant given before it: a give carries its own end.
+    OrdinaryEnding { end: EndChoice },
+    /// A Delegate's Grant whose end is chosen at its give (S19-DELEGATE): the vault's default
+    /// (`keys::DELEGATE_ENDS_AFTER_MS`), an end of the giver's, or none. One hop and met with its parent, as
+    /// `Delegate`. Added last.
+    DelegateEnding { end: EndChoice },
+}
+
+/// The end a giver writes on a give (S19). `Default` is resolved at the give into `At` or `Never` from the
+/// vault's Setting for that kind of holder; a Grant that still says `Default` after its give has no end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndChoice {
+    Default,
+    At(Moment),
+    Never,
 }
 
 impl GrantKind {
@@ -104,12 +121,24 @@ impl GrantKind {
             GrantKind::Delegate { ends } | GrantKind::Support { ends } | GrantKind::ComputePermit { ends } => {
                 Some(*ends)
             }
+            GrantKind::OrdinaryEnding { end } | GrantKind::DelegateEnding { end } => match end {
+                EndChoice::At(ends) => Some(*ends),
+                EndChoice::Default | EndChoice::Never => None,
+            },
         }
+    }
+    /// Whether this is a Delegate's Grant: one hop, met with its parent Grant at each use.
+    pub fn is_delegate(&self) -> bool {
+        matches!(self, GrantKind::Delegate { .. } | GrantKind::DelegateEnding { .. })
+    }
+    /// Whether this is an ordinary Grant, with or without an end.
+    pub fn is_ordinary(&self) -> bool {
+        matches!(self, GrantKind::Ordinary | GrantKind::OrdinaryEnding { .. })
     }
     /// Whether the holder may pass on what this Grant gives (step 3, 1.8 row "give": "a Delegate
     /// cannot"). Only an ordinary Grant lets its holder give.
     pub fn may_pass_on(&self) -> bool {
-        matches!(self, GrantKind::Ordinary)
+        self.is_ordinary()
     }
 }
 
@@ -264,9 +293,12 @@ pub mod powers {
 pub mod keys {
     use core_base::register::Name;
     /// The end a give to a PERSON gets when its giver writes none, in ms after the give. Absent (the default): none,
-    /// a person keeps what they are given until it is taken back. Nothing reads another value yet: an ordinary Grant
-    /// carries no end (GR-7), so a default end for a person waits for the owner's word on the form it takes.
+    /// a person keeps what they are given until it is taken back (GR-7). Set: written into the Grant at the give
+    /// as `GrantKind::OrdinaryEnding`; a Grant given before it was set keeps no end.
     pub const PERSON_ACCESS_ENDS_AFTER_MS: Name = Name::new("grant.person_access_ends_after_ms");
+    /// The end a Delegate's Grant gets when its giver writes none, in ms after the give. Default 90 days; absent:
+    /// no default end. The giver may write any end, or none (S19-DELEGATE).
+    pub const DELEGATE_ENDS_AFTER_MS: Name = Name::new("grant.delegate_ends_after_ms");
     /// How long a Grant of an APP OR AGENT (a machine, a pack, a person of the agent kind) may go unused before it
     /// pauses, in ms. Absent: no pause. Paused is not ended: the Owner resumes it with one act.
     pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS: Name = Name::new("grant.agent_access_pauses_after_unused_ms");
@@ -274,7 +306,9 @@ pub mod keys {
     pub const SHARE_LINK_LASTS_MS: Name = Name::new("grant.share_link_lasts_ms");
 }
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = crate::schedule::DAY_MS as i64;
+/// The default of [`keys::DELEGATE_ENDS_AFTER_MS`]: 90 days.
+pub const DELEGATE_ENDS_AFTER_DEFAULT_MS: i64 = 90 * DAY_MS;
 /// The default of [`keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS`]: six months, as 183 days.
 pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS: i64 = 183 * DAY_MS;
 /// The default of [`keys::SHARE_LINK_LASTS_MS`]: seven days.
