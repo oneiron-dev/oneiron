@@ -318,9 +318,12 @@ pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_vi
             let mut state = Vec::new();
             // The admitted passport already says absent: the revision that waited is closed and nothing is stated.
             if let Some((_, value)) = admitted.filter(|_| carries(admitted)).or(waiting.filter(|_| admitted.is_none())) {
-                // Only this system's passport flips. The event is cancelled only when no other inbound passport that
-                // stands still carries it, and never over a cancel that already stands: an absence is the weakest evidence.
-                let carried_elsewhere = event.claims.iter().any(|claim| claim.imported && claim.stands() && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
+                // Only this system's passport flips. The event is cancelled only when no admitted inbound passport of
+                // another system still carries it, and never over a cancel that already stands: an absence is the
+                // weakest evidence.
+                // Of another system only an ADMITTED passport is evidence: one that waits for a review (a file a member
+                // handed in) keeps no event alive.
+                let carried_elsewhere = event.claims.iter().any(|claim| claim.imported && claim.believed && matches!(&claim.fact, Fact::Passport(other) if other.system != system && other.present && !other.outbound));
                 let cancelled_already = event.claims.iter().any(|claim| claim.believed && matches!(&claim.fact, Fact::Status(status) if status.status == CalendarStatus::Cancelled));
                 state.push(Fact::Passport(PassportValue { present: false, seen_at: now, ..value.clone() }));
                 if !carried_elsewhere && !cancelled_already {

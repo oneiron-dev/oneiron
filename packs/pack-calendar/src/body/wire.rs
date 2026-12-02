@@ -131,8 +131,9 @@ pub(crate) fn detach(call: &Call, named: AccountRef) -> Result<Answer, Refusal> 
 }
 
 /// `calendar.account.pause`: a STATE of the account's row, as a detach is: the row says "paused", with no word of
-/// the wire (a person held it out of service), and its pull is disarmed. Its cursor and its events stay. The
-/// attach of the same account takes it up again; a pull by hand of a paused account is still its person's own act.
+/// the wire (a person held it out of service), and its pull is disarmed. Its cursor and its events stay. ONLY the
+/// attach of the same account takes it up again: a pull by hand of a paused account is its person's one pull and
+/// leaves it paused, and a firing of the armed job that finds it paused does nothing.
 pub(crate) fn pause(call: &Call, named: AccountRef) -> Result<Answer, Refusal> {
     let (stored, row) = account(call, named.account)?;
     if !row.attached {
@@ -172,6 +173,11 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
         }
         return Err(refuse(words::NO_SUCH_ACCOUNT, "the account is detached"));
     }
+    // A pull does not undo a pause, a person's or a refused login's. A firing that outlived the pause's disarm
+    // (armed on another machine) asks the connector nothing, leaves the row as it is and is not armed again.
+    if row.paused && call.cx.is_own_act_of(&PACK) {
+        return done(&PullOutput { paused: true, ..PullOutput::default() }, Batch::new()).map(|answer| answer.disarming(verbs::PULL, key));
+    }
     // A pull runs at the account's own place and nowhere else: its import and its sweep read and write at the
     // call's place, and from a wider place they would make the account's events there a second time and reach
     // the events of other places that share the system's name.
@@ -198,8 +204,8 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     let stopped = |row: &AccountRow, listed: u32| -> Result<Answer, Refusal> {
         let batch = Batch::new().put(draft(key.clone(), stored.place, row)?);
         let output = PullOutput { listed, paused: row.paused, ..PullOutput::default() };
-        // A paused account is not pulled again by itself: its person connects it again and pulls by hand. The
-        // receipt says why in a word of the pack's: the armed job's pull is watched by nobody.
+        // A paused account is not pulled again by itself: its person attaches it again. The receipt says why in
+        // a word of the pack's: the armed job's pull is watched by nobody.
         let answer = done(&output, batch)?;
         let answer = if row.paused && row.paused_by == Some(words::LOGIN_REFUSED) { answer.ending_in(words::PAUSED_LOGIN_REFUSED) } else { answer };
         Ok(if row.paused { answer.disarming(verbs::PULL, key.clone()) } else { answer.arming(verbs::PULL, key.clone(), again) })
@@ -246,7 +252,8 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
             return stopped(&row, listed);
         }
     };
-    row.paused = false;
+    // The pull came through: the row keeps no word of a refusal. Whether it is paused does not change here: only
+    // the attach takes a paused account up again, so a pull by hand of one arms nothing.
     row.paused_by = None;
     // The cursor moves only with a batch that covered what was listed: after a fetch that came short the next
     // pull lists from where this one did.
@@ -254,6 +261,6 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
         row.cursor = listing.cursor.clone();
     }
     let batch = batch.put(draft(key.clone(), stored.place, &row)?);
-    let output = PullOutput { listed, fetched: u32::try_from(came.len()).unwrap_or(u32::MAX), import: import.counts, paused: false, erased_here: import.erased_here };
-    done(&output, batch).map(|answer| answer.arming(verbs::PULL, key, again))
+    let output = PullOutput { listed, fetched: u32::try_from(came.len()).unwrap_or(u32::MAX), import: import.counts, paused: row.paused, erased_here: import.erased_here };
+    done(&output, batch).map(|answer| if row.paused { answer.disarming(verbs::PULL, key) } else { answer.arming(verbs::PULL, key, again) })
 }

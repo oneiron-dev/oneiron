@@ -80,3 +80,73 @@ fn a_whole_view_pulled_at_a_place_ends_no_event_of_a_place_inside_it_and_a_settl
         assert!(!seen.proposed && seen.status == StatusSaid::Confirmed && seen.passports.len() == 1 && seen.passports[0].present, "the project's event stands as its own account left it: {seen:?}");
     }
 }
+
+/// The third reading's line 44: only an ADMITTED passport of another system keeps an event that a whole view omits
+/// from being ended. A file a member handed in that names the event, and that nobody has reviewed, is no evidence
+/// that another calendar carries it. (An admitted one keeps it: `owed::an_absence_is_the_weakest_evidence_...`.)
+#[test]
+fn a_passport_of_another_source_that_only_waits_does_not_keep_an_event_a_whole_view_omits_from_being_ended() {
+    use pack_calendar::forms::{ImportArgs, ImportOutput, StatusBasis};
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT, LOST]);
+    pull(&mut vault, account);
+    settle_system(&mut vault, TEAM);
+    let text = resource(LOST, "the event as a file says it", "20260312T090000Z", "20260312T100000Z");
+    let handed_in: ImportOutput = owner(&mut vault, verbs::IMPORT, &ImportArgs { system: "handed-in-0001.ics".to_owned(), text, whole_view: false });
+    assert_eq!(handed_in.proposed, 1, "the file's revision waits: {handed_in:?}");
+    far_holds(&mut vault, false, &[KEPT]);
+    let swept = pull(&mut vault, account);
+    assert_eq!(swept.import.cancelled, 1, "the whole view that omits it ends it: {swept:?}");
+    settle_system(&mut vault, TEAM);
+    let ended = read(&mut vault, event_of(LOST));
+    assert_eq!((ended.status, ended.status_basis), (StatusSaid::Cancelled, Some(StatusBasis::ImportedAbsence)), "{ended:?}");
+}
+
+fn own_pulls(report: &core_gate::tick::TickReport) -> usize {
+    report.receipts.iter().filter(|receipt| receipt.verb == verbs::PULL && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack).count()
+}
+
+fn account_row(vault: &mut Vault) -> pack_calendar::forms::AccountRow {
+    stored(vault).into_iter().find(|(key, _)| key.table == pack_calendar::kinds::ACCOUNT).and_then(|(_, row)| row.read_in_form().ok()).expect("the account's row is stored")
+}
+
+/// The third reading's line 45, by hand: a pull does not undo a person's pause. A pull by hand of a paused account
+/// is its person's one pull: the row stays paused and no pull is armed. Only the attach takes the account up again.
+#[test]
+fn a_pull_by_hand_of_a_paused_account_leaves_it_paused_and_arms_no_pull_and_only_its_attach_takes_it_up_again() {
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    let _: AccountSeen = owner(&mut vault, verbs::ACCOUNT_PAUSE, &AccountRef { account });
+    let by_hand = pull(&mut vault, account);
+    assert!(by_hand.paused && by_hand.import.landed == 1, "the one pull ran, and the account is still paused: {by_hand:?}");
+    assert!(account_row(&mut vault).paused, "the row still says paused");
+    assert_eq!(own_pulls(&vault.tick_after(901_000)), 0, "the pull by hand armed nothing");
+    let again: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &team_account());
+    assert!(again.attached && !again.paused);
+    assert_eq!(own_pulls(&vault.tick_after(901_000)), 1, "taken up again by its attach, its pull fires");
+}
+
+/// The third reading's line 45, the armed firing that outlives the disarm: the pull was armed on the machine the
+/// account was attached on, and its person pauses it on ANOTHER machine, whose disarm finds nothing armed. The
+/// firing on the first machine then finds the row paused: it asks the connector nothing, lands nothing, leaves the
+/// row paused and is not armed again.
+#[test]
+fn an_armed_pull_that_outlives_a_pause_made_on_another_machine_lands_nothing_and_leaves_the_account_paused() {
+    use core_pack_api::decls::grant::Holder;
+    let (mut vault, account) = opened_with_an_account();
+    far_holds(&mut vault, false, &[KEPT]);
+    vault.never_ask_for_reversible_work();
+    let person = vault.let_in("a person who holds the calendars", Some(home()));
+    vault.give(Holder::person(person.person), None, &[verbs::ACCOUNT_PAUSE], core_pack_api::decls::grant::Reach::At(home()));
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    let paused: AccountSeen = done_as(second.call_signed(&person.key, verbs::ACCOUNT_PAUSE, &AccountRef { account }, home()));
+    assert!(paused.paused);
+    vault.exchange_with(&mut second);
+    assert!(account_row(&mut vault).paused, "the pause reached the machine that pulls");
+    let fired = vault.tick_after(901_000);
+    assert_eq!(own_pulls(&fired), 1, "the pull armed before the pause still fires here: {fired:?}");
+    assert_eq!(stored_events(&mut vault), 0, "and lands nothing");
+    assert!(account_row(&mut vault).paused, "the firing did not undo the pause");
+    assert_eq!(own_pulls(&vault.tick_after(901_000)), 0, "and it is not armed again");
+}
