@@ -1,9 +1,9 @@
 //! The compiled body of the tag pack: the entry that hears turns (`tag.mark`), the job for one turn (`tag.pay`),
 //! the job that arms what is missing (`tag.remark`), a person's `tag.turn` and `tag.forget`, and the two reads.
 //!
-//! A turn is in one of four states by the pack's own rows: a firing is on its way for it (`tag.armed`, with what
-//! it is still owed), it holds a current observation (`tag.current`), the pack's own job passes it over
-//! (`tag.passed_over`: no text, or forgotten), or it has no row.
+//! A turn is in one of four states by the pack's own rows: a reading is owed it (`tag.armed`: a firing is on its
+//! way, or its reading was refused and the sweep arms it again), it holds a current observation (`tag.current`),
+//! the pack's own job passes it over (`tag.passed_over`: no text, forgotten, or declined), or it has no row.
 //!
 //! A body does not write: every entry answers output bytes and a batch. Both kinds of row are written with
 //! Memory's move for a table row with sources, so the view gives them only to whoever reads every source, and an
@@ -73,11 +73,20 @@ pub enum ArmedState {
     Forgotten,
     /// The turn showed no text.
     NothingToRead,
+    /// The firing's answer was refused for good and the firing ended. NO firing is on its way for this row: the
+    /// reading is still owed, `tag.remark` arms the row again as a new act, and any other verb that ends what
+    /// the turn is owed takes the row away itself.
+    ReadingRefused,
 }
 
 impl ArmedState {
     fn is_owed(&self) -> bool {
         *self == ArmedState::Owed
+    }
+
+    /// A reading is still owed: by the firing that is on its way, or by the sweep that arms a refused one again.
+    fn owes(&self) -> bool {
+        matches!(self, ArmedState::Owed | ArmedState::ReadingRefused)
     }
 }
 
@@ -86,26 +95,41 @@ impl ArmedState {
 pub enum PassedOver {
     NoText,
     Forgotten,
+    /// The Owner said no to the firing's call of the tag slot: a no is a no, and the job asks him no more.
+    Declined,
 }
 
-/// A reading that saved nothing. `for_good`: every later try of the same act would end the same way, since a try
-/// taken again is handed the answer its inner act already has (request TAG-N2). A firing then ends DONE in the
-/// word `tag.reading_refused` and gives its row up, and `tag.remark` arms the turn as a new act. Otherwise the try is
-/// refused and taken again after the back-off: the turn stays armed.
+/// A reading that saved nothing, and how a firing ends by it.
 struct Unsaved {
     refusal: Refusal,
-    for_good: bool,
+    ends: Ends,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// A later try of the same act can pass: the try is refused and taken again after the back-off.
+    TriedAgain,
+    /// Every later try of the same act would end the same way, since a try taken again is handed the answer its
+    /// inner act already has (request TAG-N2). The firing ends DONE in the word `tag.reading_refused` and leaves
+    /// its row as [`ArmedState::ReadingRefused`]; `tag.remark` arms the row again as a new act.
+    ForGood,
+    /// The Owner said no to the act's call of the tag slot. The firing ends done and the turn is passed over.
+    Declined,
 }
 
 impl From<Refusal> for Unsaved {
     fn from(refusal: Refusal) -> Unsaved {
-        Unsaved { refusal, for_good: false }
+        Unsaved { refusal, ends: Ends::TriedAgain }
     }
 }
 
-/// The Gate's word for an inner call whose request is not the one its act asked before (a turn edited while its
-/// reading waited for a person): every try of that act is refused it.
-const REQUEST_CHANGED_WORD: &str = "gate.call_id_reused";
+/// The Gate's words for an inner call whose request is not the one its act asked before (a turn edited while its
+/// reading waited for a person): every try of that act is refused it. The first is the word of a verb call, the
+/// second the word a fill hands the same refusal on as.
+const REQUEST_CHANGED_WORDS: [&str; 2] = ["gate.call_id_reused", "gate.fill_changed"];
+
+/// The Gate's word for a held inner act whose ask the Owner answered with a no.
+const ASK_DENIED_WORD: &str = "gate.ask_denied";
 
 /// Which observation is the current one of a turn: the key of its record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,24 +265,34 @@ impl Act<'_> {
 
     /// The turn waits for a reading: its row stands and no verb ended what it is owed.
     fn owed(&self, turn: &RowKey) -> bool {
-        self.armed(turn).is_some_and(|armed| armed.state.is_owed())
+        self.armed(turn).is_some_and(|armed| armed.state.owes())
+    }
+
+    /// The turn's reading was refused for good: its row stands and no firing is on its way for it.
+    fn refused(&self, turn: &RowKey) -> bool {
+        self.armed(turn).is_some_and(|armed| armed.state == ArmedState::ReadingRefused)
     }
 
     fn passed_over(&self, turn: &RowKey) -> bool {
         self.view.get(&own_key(kinds::PASSED_OVER, turn)).is_some()
     }
 
-    /// `batch`, which also ends what the row of the turn's arming is owed: the firing takes its own row away;
-    /// any other verb marks the row with what it did and leaves it to the firing (see [`ArmedState`]).
+    /// `batch`, which also ends what the row of the turn's arming is owed: the firing takes its own row away,
+    /// and so does any verb for a row no firing is on its way for (a refused reading); any other verb marks the
+    /// row with what it did and leaves it to the firing (see [`ArmedState`]).
     fn settled(&self, batch: Batch, turn: &RowKey, state: ArmedState) -> Result<Batch, Refusal> {
-        let key = own_key(kinds::ARMED, turn);
-        let Some(row) = self.view.get(&key) else { return Ok(batch) };
-        if self.firing {
-            return Ok(batch.delete(key));
+        if self.firing || self.refused(turn) {
+            return Ok(self.without(batch, kinds::ARMED, turn));
         }
-        let Ok(armed) = row.read_in_form::<Armed>() else { return Ok(batch) };
-        let draft = Draft::in_form(key, kinds::ARMED, row.place, &Armed { state, ..armed }).expect("plain data");
-        Ok(batch.and(self.core.memory().put_table_row(self.view, self.kind(&kinds::ARMED), &self.writer(), draft, std::slice::from_ref(turn))?))
+        Ok(batch.and(self.marked(turn, state)?))
+    }
+
+    /// A batch that writes the row of the turn's arming again with `state`, the rest as it stands.
+    fn marked(&self, turn: &RowKey, state: ArmedState) -> Result<Batch, Refusal> {
+        let key = own_key(kinds::ARMED, turn);
+        let Some((place, armed)) = self.view.get(&key).and_then(|row| Some((row.place, row.read_in_form::<Armed>().ok()?))) else { return Ok(Batch::new()) };
+        let draft = Draft::in_form(key, kinds::ARMED, place, &Armed { state, ..armed }).expect("plain data");
+        self.core.memory().put_table_row(self.view, self.kind(&kinds::ARMED), &self.writer(), draft, std::slice::from_ref(turn))
     }
 
     /// `batch`, which also writes the row that keeps the pack's own job from the turn, where none stands.
@@ -302,7 +336,7 @@ impl Act<'_> {
             nobody_waits,
             voice: None,
         };
-        let for_good = |word: Name, why: String| Unsaved { refusal: Refusal::new(word, why), for_good: true };
+        let for_good = |word: Name, why: String| Unsaved { refusal: Refusal::new(word, why), ends: Ends::ForGood };
         let unread = || for_good(words::OUTPUT_REFUSED, "the answer of model.tag does not read as the tag slot's answer; nothing was saved".into());
         match self.core.call_verb(&theirs::MODEL_TAG, &ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode()) {
             InnerCall::Done(bytes) => {
@@ -315,8 +349,12 @@ impl Act<'_> {
             InnerCall::Refused(refusal) if NO_TAGGER_WORDS.contains(&refusal.word.as_str()) => {
                 Err(Refusal::new(words::NO_TAGGER_HERE, format!("no tagger serves the tag slot on this machine ({}); the turn stays armed", refusal.word)).into())
             }
-            InnerCall::Refused(refusal) if refusal.word.as_str() == REQUEST_CHANGED_WORD => {
+            InnerCall::Refused(refusal) if REQUEST_CHANGED_WORDS.contains(&refusal.word.as_str()) => {
                 Err(for_good(words::TAGGER_REFUSED, format!("the turn reads otherwise than when this act asked model.tag ({}); nothing was saved", refusal.word)))
+            }
+            InnerCall::Refused(refusal) if refusal.word.as_str() == ASK_DENIED_WORD => {
+                let refusal = Refusal::new(words::TAGGER_REFUSED, format!("the Owner said no to this call of model.tag ({}); nothing was saved", refusal.word));
+                Err(Unsaved { refusal, ends: Ends::Declined })
             }
             InnerCall::Refused(refusal) => Err(Refusal::new(words::TAGGER_REFUSED, format!("model.tag refused ({}); nothing was saved and the turn stays armed", refusal.word)).into()),
         }
@@ -387,7 +425,7 @@ impl Act<'_> {
             Some(seen) => batch = self.settled(self.pass_over(batch, turn, seen.place, PassedOver::NoText)?, turn, ArmedState::NothingToRead)?,
             None => {
                 batch = self.without(batch, kinds::PASSED_OVER, turn);
-                if self.firing {
+                if self.firing || self.refused(turn) {
                     batch = self.without(batch, kinds::ARMED, turn);
                 }
             }
@@ -402,7 +440,7 @@ impl Act<'_> {
         let Some(shown) = self.shown(turn, &later, true) else { return Ok(self.owes_nothing(turn)?) };
         match self.ask_tagger(&shown, nobody_waits)? {
             // An answer that breaks the form is the answer this act keeps: no later try of it reads another.
-            Ok((model, answer)) => self.save(&shown, reading, MadeBy::Tagger, model, &answer, true).map_err(|refusal| Unsaved { for_good: refusal.word == words::OUTPUT_REFUSED, refusal }),
+            Ok((model, answer)) => self.save(&shown, reading, MadeBy::Tagger, model, &answer, true).map_err(|refusal| Unsaved { ends: if refusal.word == words::OUTPUT_REFUSED { Ends::ForGood } else { Ends::TriedAgain }, refusal }),
             Err(held) => Ok(Answer::waiting_on(held)),
         }
     }
@@ -416,21 +454,25 @@ impl Act<'_> {
         let turn = turn_of(&armed_about(input)?);
         let row = own_key(kinds::ARMED, &turn);
         let ended = |outcome: Outcome, batch: Batch| output(&TurnOutput { turn: turn.clone(), outcome, mentions: 0 }, batch);
-        match self.armed(&turn).map(|armed| armed.state) {
-            // The row went with its turn while the firing waited: nothing is owed, no row is written, none removed.
-            None => Ok(ended(Outcome::OwesNothing, Batch::new())),
-            Some(ArmedState::Owed) => match self.read_by_tagger(&turn, true) {
-                Err(Unsaved { for_good: true, .. }) => {
-                    // An observation of the turn's earlier text would stay stale with nothing armed: it leaves
-                    // the reads, so that `tag.remark` finds the turn missing and arms it as a new act.
-                    let stale = self.observation(&turn).is_some_and(|(_, _, held)| !self.is_current(&turn, &held.envelope));
-                    let batch = if stale { self.retire(&turn)? } else { Batch::new() };
-                    Ok(ended(Outcome::Refused, batch.delete(row)).ending_in(words::READING_REFUSED))
-                }
-                other => other.map_err(|unsaved| unsaved.refusal),
-            },
-            // A verb ended what the turn was owed while the firing was on its way or waited for a person.
-            Some(_) => Ok(ended(Outcome::OwesNothing, Batch::new().delete(row))),
+        // The row went with its turn while the firing waited: nothing is owed, no row is written, none removed.
+        let Some(armed) = self.armed(&turn) else { return Ok(ended(Outcome::OwesNothing, Batch::new())) };
+        if !armed.state.owes() || !self.on() {
+            // A verb ended what the turn was owed while the firing was on its way or waited for a person; or
+            // `tag.on` was switched off since the arming: nothing is read, and `tag.remark` arms the turn when
+            // the key is on again.
+            return Ok(ended(Outcome::OwesNothing, Batch::new().delete(row)));
+        }
+        match self.read_by_tagger(&turn, true) {
+            // The row stays, with which reading it was and its later turns: the sweep arms it again. The
+            // observation that stood before stays in the reads: stale after an edit, current otherwise.
+            Err(Unsaved { ends: Ends::ForGood, .. }) => Ok(ended(Outcome::Refused, self.marked(&turn, ArmedState::ReadingRefused)?).ending_in(words::READING_REFUSED)),
+            // A no is a no: the turn is passed over like a forgotten one, and the job asks the Owner no more.
+            Err(Unsaved { ends: Ends::Declined, .. }) => {
+                let place = self.view.get(&row).map(|stored| stored.place);
+                let batch = place.map_or(Ok(Batch::new()), |place| self.pass_over(Batch::new(), &turn, place, PassedOver::Declined))?;
+                Ok(ended(Outcome::OwesNothing, batch.delete(row)))
+            }
+            other => other.map_err(|unsaved| unsaved.refusal),
         }
     }
 
@@ -478,19 +520,25 @@ impl Act<'_> {
     }
 
     /// Puts the row an arming is about, owed, and, for a turn that has no row yet, arms `tag.pay` for it, due at
-    /// once. A turn whose row stands keeps its arming and only its row is written again: the firing that is on
-    /// its way reads the row and the turn as they are when it runs. (Arming a row again while a firing for it
-    /// waits for a person leaves the job unable to fire for that row for good: request TAG-N7. No entry of the
-    /// pack arms a key whose row stands, and only the firing takes a row away.) The row that kept the pack's
-    /// own job from the turn goes: the turn is written again.
-    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, reading: Reading, later: Vec<RowKey>) -> Result<Answer, Refusal> {
+    /// once. `second`: the later turns of a second reading that is due now; without it a row that stands keeps
+    /// its reading and its later turns. A turn whose row stands keeps its arming and only its row is written
+    /// again: the firing that is on its way reads the row and the turn as they are when it runs. (No entry of the
+    /// pack arms a key whose firing is on its way or waits for a person: request TAG-N7.) A row whose reading was
+    /// refused has no firing on its way: the `sweep` (`tag.remark`) alone arms it again, as a new act, and any
+    /// other entry leaves it refused. The row that kept the pack's own job from the turn goes: the turn is
+    /// written again.
+    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, second: Option<Vec<RowKey>>, sweep: bool) -> Result<Answer, Refusal> {
         let key = own_key(kinds::ARMED, turn);
         let waits = self.armed(turn);
+        let refused = waits.as_ref().is_some_and(|waits| waits.state == ArmedState::ReadingRefused);
+        let state = if refused && !sweep { ArmedState::ReadingRefused } else { ArmedState::Owed };
         let armed_at = waits.as_ref().map_or(self.cx.at, |waits| waits.armed_at);
-        let draft = Draft::in_form(key.clone(), kinds::ARMED, place, &Armed { reading, armed_at, later, state: ArmedState::Owed }).expect("plain data");
+        let stands = waits.as_ref().map_or((Reading::First, Vec::new()), |waits| (waits.reading, waits.later.clone()));
+        let (reading, later) = second.map_or(stands, |later| (Reading::Second, later));
+        let draft = Draft::in_form(key.clone(), kinds::ARMED, place, &Armed { reading, armed_at, later, state }).expect("plain data");
         let put = self.core.memory().put_table_row(self.view, self.kind(&kinds::ARMED), &self.writer(), draft, std::slice::from_ref(turn))?;
         let answer = Answer { batch: self.without(answer.batch.and(put), kinds::PASSED_OVER, turn), ..answer };
-        Ok(if waits.is_some() { answer } else { answer.arming(verbs::PAY, key, self.cx.at) })
+        Ok(if waits.is_some() && !(refused && sweep) { answer } else { answer.arming(verbs::PAY, key, self.cx.at) })
     }
 
     /// `tag.mark`: the entry that hears turns and messages. A new or changed turn of a vault that is on is armed
@@ -502,7 +550,7 @@ impl Act<'_> {
     fn mark(&self, heard: HeardChanges) -> Result<Answer, Refusal> {
         let memory = self.core.memory();
         let again_after = self.int(&keys::AGAIN_AFTER, defaults::AGAIN_AFTER);
-        let mut arm: Vec<(RowKey, Place, Reading, Vec<RowKey>)> = Vec::new();
+        let mut arm: Vec<(RowKey, Place, Option<Vec<RowKey>>)> = Vec::new();
         let mut answer = Answer::default();
         let mut marked = Marked::default();
         let mut talk_went = false;
@@ -524,9 +572,8 @@ impl Act<'_> {
                 continue;
             }
             if !arm.iter().any(|(armed, ..)| *armed == turn) {
-                // An edit keeps the reading the turn already waits for.
-                let (reading, later) = self.armed(&turn).map_or((Reading::First, Vec::new()), |armed| (armed.reading, armed.later));
-                arm.push((turn.clone(), seen.place, reading, later));
+                // An edit keeps the reading the turn already waits for ([`Act::arm`]).
+                arm.push((turn.clone(), seen.place, None));
             }
             if change.kind == theirs::TURN && change.how == HeardHow::Written && again_after > 0 {
                 // Walk back `again_after` turns: the turn found there has that many later turns now.
@@ -537,7 +584,7 @@ impl Act<'_> {
                         let read_twice = self.observation(&earlier.key).is_some_and(|(_, _, held)| held.envelope.reading == Reading::Second);
                         if !read_twice && !self.passed_over(&earlier.key) {
                             arm.retain(|(armed, ..)| *armed != earlier.key);
-                            arm.push((earlier.key, earlier.place, Reading::Second, later));
+                            arm.push((earlier.key, earlier.place, Some(later)));
                         }
                         break;
                     }
@@ -554,12 +601,12 @@ impl Act<'_> {
                 if stands || self.passed_over(&turn) || arm.iter().any(|(armed, ..)| *armed == turn) {
                     continue;
                 }
-                arm.extend(read_turn(self.view, memory, &turn, 0).map(|seen| (turn, seen.place, Reading::First, Vec::new())));
+                arm.extend(read_turn(self.view, memory, &turn, 0).map(|seen| (turn, seen.place, None)));
             }
         }
         marked.armed = arm.len() as u32;
-        for (turn, place, reading, later) in arm {
-            answer = self.arm(answer, &turn, place, reading, later)?;
+        for (turn, place, second) in arm {
+            answer = self.arm(answer, &turn, place, second, false)?;
         }
         Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
     }
@@ -567,8 +614,10 @@ impl Act<'_> {
     /// The turns that have no current observation and are owed no reading yet: `tag.remark.turns_per_run` of
     /// them at most, the rest at a later pass. A turn that lacks one and already waits is left as it is and
     /// counted (the old sweep: "a turn already owed a pass is left as it is"); a turn that was read and shows
-    /// no text, and one a person forgot, is passed over. With `tagger`, the model that serves the tag slot now,
-    /// an observation that model did not make is not current: held tags are no reading of it, whatever they name.
+    /// no text, and one a person forgot or the Owner declined, is passed over. A turn whose reading was refused
+    /// for good is among them whatever observation it holds: no firing is on its way for it. With `tagger`, the
+    /// model that serves the tag slot now, an observation that model did not make is not current: held tags are
+    /// no reading of it, whatever they name.
     fn missing(&self, tagger: Option<String>, marked: &mut Marked) -> Vec<(RowKey, Place)> {
         let own = self.cx.is_own_act_of(&PACK);
         let limit = self.int(&keys::REMARK_TURNS_PER_RUN, defaults::REMARK_TURNS_PER_RUN);
@@ -582,28 +631,35 @@ impl Act<'_> {
             if self.passed_over(&seen.key) || !(own || seen.row.place.is_inside(&self.cx.place)) {
                 continue;
             }
+            let state = self.armed(&seen.key).map(|armed| armed.state);
             let current = self.observation(&seen.key).is_some_and(|(_, _, held)| {
                 let by_this_tagger = tagger.as_ref().is_none_or(|now| held.envelope.made_by == MadeBy::Tagger && *now == held.envelope.model);
                 held.envelope.labels_hash == labels && by_this_tagger
             });
-            if current {
+            if state == Some(ArmedState::ReadingRefused) {
+                missing.push((seen.key, seen.row.place));
+            } else if current {
                 continue;
+            } else if state == Some(ArmedState::Owed) {
+                marked.waiting += 1
+            } else {
+                missing.push((seen.key, seen.row.place))
             }
-            if self.owed(&seen.key) { marked.waiting += 1 } else { missing.push((seen.key, seen.row.place)) }
         }
         missing
     }
 
     /// `tag.remark`: arms the turns whose observation is missing, or was made under another label map or by
-    /// another tagger than the tag slot's now ([`Act::missing`]). It arms ONLY a turn that has no row: a turn
-    /// that waits is counted in the answer and left alone, since its firing may wait for a person; a turn whose
-    /// row a verb marked has that row written again as owed, for the firing that is still on its way.
+    /// another tagger than the tag slot's now ([`Act::missing`]). It arms ONLY a turn that has no row or whose
+    /// reading was refused for good (the reading and its later turns kept): a turn that waits is counted in the
+    /// answer and left alone, since its firing may wait for a person; a turn whose row a verb marked has that
+    /// row written again as owed, for the firing that is still on its way.
     fn remark(&self) -> Result<Answer, Refusal> {
         let mut answer = Answer::default();
         let mut marked = Marked::default();
         if self.on() {
             for (turn, place) in self.missing(self.tagger_now(), &mut marked) {
-                answer = self.arm(answer, &turn, place, Reading::First, Vec::new())?;
+                answer = self.arm(answer, &turn, place, None, true)?;
                 marked.armed += 1;
             }
         }
@@ -648,7 +704,7 @@ impl Act<'_> {
         };
         let armed = keys.into_iter().filter_map(|turn| {
             let row = self.view.get(&own_key(kinds::ARMED, &turn)).filter(|row| row.place.is_inside(&self.cx.place))?;
-            let armed = row.read_in_form::<Armed>().ok().filter(|armed| armed.state.is_owed())?;
+            let armed = row.read_in_form::<Armed>().ok().filter(|armed| armed.state.owes())?;
             Some(TurnArmed { turn, reading: armed.reading, armed_at: armed.armed_at })
         });
         Ok(output(&StatusOutput { armed: armed.collect() }, Batch::new()))

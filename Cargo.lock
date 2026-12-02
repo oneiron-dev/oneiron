@@ -2437,6 +2437,7 @@ dependencies = [
 name = "pack-tagging"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-pack",
  "core-pack-api",
