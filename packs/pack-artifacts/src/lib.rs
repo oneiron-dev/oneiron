@@ -66,6 +66,8 @@ pub mod verbs {
     pub const LIST: Name = Name::new("artifacts.list");
     pub const VERSIONS: Name = Name::new("artifacts.versions");
     pub const READ: Name = Name::new("artifacts.read");
+    /// The units of one version with their locators: the address of each part, as the kind's filler answers it.
+    pub const UNITS: Name = Name::new("artifacts.units");
     pub const THREADS: Name = Name::new("artifacts.threads");
     pub const UPLOAD: Name = Name::new("artifacts.upload");
     pub const EXPORT: Name = Name::new("artifacts.export");

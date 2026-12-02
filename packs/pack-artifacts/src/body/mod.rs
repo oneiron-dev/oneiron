@@ -138,6 +138,8 @@ impl CompiledBody for ArtifactsBody {
             act.versions(decode(args, "the artifact asked")?)
         } else if name == &verbs::READ {
             act.read(decode(args, "the read asked")?)
+        } else if name == &verbs::UNITS {
+            act.units(decode(args, "the version asked")?)
         } else if name == &verbs::UPLOAD {
             act.upload(decode(args, "the upload")?)
         } else if name == &verbs::EXPORT {

@@ -51,3 +51,71 @@ fn an_export_of_a_plain_file_and_of_a_test_kind_each_reach_their_own_filler_and_
 
     assert_eq!(word(vault.owner_answer(verbs::EXPORT, &VersionAsked { artifact: doodle, version: 1 }, home())), words::NO_FILLER);
 }
+
+const HERON: &str = "the heron stands in the reeds";
+
+/// The threads of an artifact, as the Owner reads them.
+fn threads(vault: &mut Vault, artifact: &RowKey) -> Vec<ThreadSeen> {
+    vault.owner(verbs::THREADS, &ArtifactAsked { artifact: artifact.clone() }, home())
+}
+
+/// The locator of the line that holds exactly `words` at one version, as `artifacts.units` answers it.
+fn locator_of(vault: &mut Vault, artifact: &RowKey, version: u64, words: &str) -> Vec<u8> {
+    let units: Vec<Unit> = vault.owner(verbs::UNITS, &VersionAsked { artifact: artifact.clone(), version }, home());
+    units.into_iter().find(|unit| unit.text.as_deref() == Some(words)).expect("the line is a unit of that version").locator
+}
+
+/// Sentence 3.
+#[test]
+fn a_comment_on_a_unit_at_version_1_is_carried_at_2_where_the_unit_moved_and_detached_at_3_where_it_is_gone_with_its_text_and_its_task() {
+    let mut vault = vault();
+    let (file, first) = uploaded(&mut vault, None, &format!("alpha\n{HERON}\nomega\n"));
+    uploaded(&mut vault, Some(first.file), &format!("zero\nalpha\n{HERON}\nomega\n"));
+    // At version 3 the line is gone, and a line that only looks like it stands at another place. (A line edited
+    // where it stands is another case: the kind's rule carries a span while most of its words are kept.)
+    uploaded(&mut vault, Some(first.file), "zero\nthe heron stood in the weeds\nalpha\nomega\n");
+    let at_1 = locator_of(&mut vault, &file, 1, HERON);
+    let commented: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at_1.clone() }, text: "is it a heron or an egret?".into() }, home());
+    let task = Id::of(TEST, &[b"a task the caller made"]);
+    let assigned: Assigned = vault.owner(verbs::THREAD_ASSIGN, &Assign { artifact: file.clone(), thread: commented.thread, task: Some(task) }, home());
+    assert_eq!(assigned, Assigned { thread: commented.thread, task: Some(task), before: None });
+
+    let carry = |to| CarryThread { artifact: file.clone(), thread: commented.thread, to, pick: None };
+    let at_two: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &carry(2), home());
+    assert_eq!(at_two, ThreadCarried { thread: commented.thread, version: 2, anchor: Anchor::Attached, moved: true, offers: 0 });
+    let moved_to = locator_of(&mut vault, &file, 2, HERON);
+    assert_ne!(moved_to, at_1, "the unit moved between the two versions");
+    assert_eq!(threads(&mut vault, &file)[0].locator, moved_to, "the thread stands on the same words at version 2");
+
+    let at_three: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &carry(3), home());
+    assert_eq!(at_three, ThreadCarried { thread: commented.thread, version: 3, anchor: Anchor::Detached, moved: false, offers: 0 }, "nothing is moved by a guess: the look-alike line is no offer");
+    let [thread] = threads(&mut vault, &file).try_into().expect("one thread");
+    assert_eq!((thread.anchor, thread.detached_text.as_deref(), thread.task, thread.version), (Anchor::Detached, Some(HERON), Some(task), 3), "detached with its text and its task");
+    assert_eq!((thread.locator, thread.comments.len(), thread.comments[0].text.as_str()), (moved_to, 1, "is it a heron or an egret?"), "it keeps its last locator and its comment");
+
+    // The carry back is the undo: at version 2 the words stand where they stood.
+    let back: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &carry(2), home());
+    assert_eq!((back.anchor, back.version), (Anchor::Attached, 2));
+}
+
+/// Sentence 3, the other half of "a person is offered the places where the exact words stand": a detached thread is
+/// put back only at a place it was offered.
+#[test]
+fn a_detached_thread_is_offered_the_places_where_its_exact_words_stand_and_is_put_back_only_at_one_of_them() {
+    let mut vault = vault();
+    let (file, first) = uploaded(&mut vault, None, &format!("alpha\n{HERON}\nomega\n"));
+    // The line is rewritten, and its exact words stand again inside another line, further down.
+    uploaded(&mut vault, Some(first.file), &format!("alpha\na bird was here\nomega\nshe wrote: {HERON}\n"));
+    let at_1 = locator_of(&mut vault, &file, 1, HERON);
+    let commented: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at_1 }, text: "keep this line".into() }, home());
+    let carried: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: commented.thread, to: 2, pick: None }, home());
+    assert_eq!((carried.anchor, carried.offers), (Anchor::Detached, 1));
+    let offered = threads(&mut vault, &file)[0].offers[0].clone();
+    let elsewhere = postcard::to_allocvec(&TextSpan { start: 0, end: 5 }).expect("plain data");
+    let pick = |pick: Vec<u8>| CarryThread { artifact: file.clone(), thread: commented.thread, to: 2, pick: Some(pick) };
+    assert_eq!(word(vault.owner_answer(verbs::THREAD_CARRY, &pick(elsewhere), home())), words::CARRY_REFUSED, "a place that was not offered is refused");
+    let put_back: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &pick(offered.clone()), home());
+    assert_eq!((put_back.anchor, put_back.version, put_back.moved), (Anchor::Attached, 2, true));
+    let [thread] = threads(&mut vault, &file).try_into().expect("one thread");
+    assert_eq!((thread.locator, thread.detached_text, thread.offers.len()), (offered, None, 0));
+}

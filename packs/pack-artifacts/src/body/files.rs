@@ -96,6 +96,13 @@ impl Act<'_> {
         Ok(done(&versions, Batch::new()))
     }
 
+    /// `artifacts.units`: the address of each part of one version, as the kind's filler answers it.
+    pub(super) fn units(&self, asked: VersionAsked) -> Result<Answer, Refusal> {
+        let artifact = self.artifact(&asked.artifact)?;
+        let units: Vec<Unit> = self.ask(&artifact, port::UNITS, &asked)?;
+        Ok(done(&units, Batch::new()))
+    }
+
     /// `artifacts.read`: a stretch of one version. A plain file's bytes are this pack's own rows'; another kind's
     /// filler answers its file whole.
     pub(super) fn read(&self, asked: ReadAsked) -> Result<Answer, Refusal> {

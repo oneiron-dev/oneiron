@@ -88,6 +88,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::LIST, form::LIST_ASKED, form::FILES),
         VerbDecl::read(verbs::VERSIONS, form::ARTIFACT_ASKED, form::VERSIONS).calling(port::KIND, port::VERSIONS),
         VerbDecl::read(verbs::READ, form::READ_ASKED, form::BYTES_READ).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::FILE),
+        VerbDecl::read(verbs::UNITS, form::VERSION_ASKED, form::UNITS).calling(port::KIND, port::UNITS),
         VerbDecl::read(verbs::THREADS, form::ARTIFACT_ASKED, form::THREADS),
         work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)),
         work(verbs::EXPORT, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::FILE),
@@ -130,7 +131,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::THREADS, verbs::SERVE];
+    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::SERVE];
     let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
     vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
 }
