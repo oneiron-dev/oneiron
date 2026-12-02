@@ -182,7 +182,10 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let landed = run_rows(call, order.run).stubs.iter().find_map(|(_, row)| row.epoch.as_ref().filter(|epoch| epoch.from == order.from && epoch.through <= order.through).map(|epoch| epoch.through));
     let board_from = tried.left.as_deref().and_then(|left| left.strip_prefix(BOARD_STEP)).map(|rest| <[u8; 8]>::try_from(rest).map_or(0, u64::from_be_bytes));
     if landed.is_some() || board_from.is_some() {
-        let folded = usize::try_from(landed.unwrap_or(order.through) - order.from).map_or(span.len(), |last| last.saturating_add(1)).min(span.len());
+        // A board step that finds no epoch (an erase took it after the landing or between two pieces) ends the work
+        // and folds nothing: the uncut order's `through` is no epoch's, and no frame past the cut goes on its word.
+        let Some(through) = landed else { return Ok(Answer::default()) };
+        let folded = usize::try_from(through - order.from).map_or(span.len(), |last| last.saturating_add(1)).min(span.len());
         return board_fold(call, &order, &span[..folded], board_from.unwrap_or(0));
     }
     let mut texts = Vec::with_capacity(span.len());

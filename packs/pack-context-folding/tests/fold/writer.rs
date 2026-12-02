@@ -521,6 +521,36 @@ fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_
     assert_eq!(epoch_spans(&mut vault).get(1), Some(&(2, 5, 5)), "the step whose pin passes its span's budget lands alone, never a cut of zero steps");
 }
 
+/// The third reading's MED (owed_fold.rs 185): a board step whose try finds no epoch (an erase took it after the
+/// landing) ends the work and folds nothing. The landed span was cut before the order's `through`; the kept frame of
+/// a turn past the cut, inside the uncut order, still reads: no frame is dropped on the uncut order's word.
+#[test]
+fn a_board_step_that_finds_no_epoch_ends_the_work_and_folds_no_frame_past_the_cut() {
+    use pack_context_board::forms as board;
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let silent: Vec<String> = (1..=60).map(|probe| format!("probe{probe}")).collect();
+    let failed = format!("{}\nHost bridge call failed: no answer from {}\nretried the reading by hand and wrote the moisture down", TEXTS[2], silent.join(" "));
+    let texts: Vec<&str> = [TEXTS[0], TEXTS[1], TEXTS[2], MORE[0], MORE[1], failed.as_str(), MORE[2], MORE[3], MORE[4], TEXTS[4]].into_iter().collect();
+    let turns = log(&mut vault, &texts, home());
+    let _ = crate::set_up::marked(&mut vault, &crate::set_up::mark(&turns, 9, 9, None, "the newest turn", 10), home());
+    let step = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("fold.real_vault_test"), &[b"step of turn six"]);
+    let of_turn = board::BuildArgs { run: run(), step, turn: Some(turns[6].clone()), part: board::Part::State, message: None, budget_tokens: None, base: None, filler: Some(pack_context_folding::PACK) };
+    let kept: board::Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &of_turn, home());
+    let frame = board::FrameRef { run: run(), frame: kept.frame.expect("a kept frame") };
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
+    // The landing's try, alone: the board step is the next try.
+    for _ in 0..6 {
+        if tries_of_the_work(&vault.ticks(1)) > 0 {
+            break;
+        }
+    }
+    vault.erase(&turns[1], home());
+    let _ = vault.ticks_and_refusals(6);
+    assert_eq!(epochs(&mut vault), 0, "the erase took the epoch of t0-t4");
+    let read: board::Frame = vault.owner(pack_context_board::verbs::FRAME_READ, &frame, home());
+    assert_eq!(read, kept, "the frame of t6, past the cut, is not folded on the uncut order's word");
+}
+
 /// The third reading's case (HIGH): a log whose first turn is only a short failure line folds. Its pin is measured
 /// against the share of the whole span read, as the old driver held its pins to the request's budget, not against a
 /// share of the first step alone.
