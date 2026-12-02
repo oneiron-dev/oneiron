@@ -6,7 +6,8 @@
 //! Design: the pack design "standing-questions" (designed, read, revised); its brief, sections 2, 3 and 6.
 //!
 //! What it declares:
-//! - the kinds [`kinds::QUESTION`] (an entity of Memory's, one version a row), [`kinds::ANSWER`] (a claim of
+//! - the kinds [`kinds::QUESTION`] (an entity of Memory's for each version, its claims beside it, and a row of its
+//!   ids written from it), [`kinds::ANSWER`] (a claim of
 //!   Memory's about its unit), [`kinds::LABEL`] and [`kinds::WINDOW`] (rows of tables of its own, derived);
 //! - the verbs of [`verbs`], each the power a caller's Grant names;
 //! - the Setting keys of [`keys`], every one NORMAL;
@@ -42,10 +43,20 @@ pub const PACK: Name = Name::new("standq");
 /// Its kinds and the tables of its own.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One version of a question: words, answer type, criteria, units, schedule, binding. A row of a table of its
-    /// own, keyed under the question's first version (CHOICE[STANDQ-QUESTION-TABLE]).
+    /// One version of a question: an entity of Memory's, its label the question's words (so the core's search finds
+    /// it), with its answer type, options and criteria as claims about it of the kinds below. The first version's id
+    /// is the question's id; a later version names the first as its source, so an erase of the first takes it.
     pub const QUESTION: Name = Name::new("standq.question");
-    pub const TABLE_QUESTION: Name = Name::new("standq.question");
+    /// What a version keeps of ids, selectors, numbers and moments: its units, joins, binding, keeping, writer and
+    /// the ids of its claims. A row of a table of its own, written from the version's entity in the same batch.
+    pub const VERSION: Name = Name::new("standq.version");
+    pub const TABLE_VERSION: Name = Name::new("standq.version");
+    /// The claims about a version's entity: its answer type, a choice's options, and its three lists of criteria.
+    pub const ANSWER_TYPE: Name = Name::new("standq.answer_type");
+    pub const OPTION: Name = Name::new("standq.option");
+    pub const YES_IF_ALL: Name = Name::new("standq.yes_if_all");
+    pub const NO_IF_ANY: Name = Name::new("standq.no_if_any");
+    pub const NOT_A_REASON_TO_SAY_NO: Name = Name::new("standq.not_a_reason_to_say_no");
     /// One answer: a claim about its unit, with the question's version and the rows it was read from as sources.
     pub const ANSWER: Name = Name::new("standq.answer");
     /// One label of one answer by one fact (or by silence). A row of a table of its own, read by the readers of
@@ -56,7 +67,7 @@ pub mod kinds {
     pub const WINDOW: Name = Name::new("standq.window");
     pub const TABLE_WINDOW: Name = Name::new("standq.window");
     /// The state of one question across its versions (current version, paused, ended, last refresh, retry):
-    /// ids, states and moments only.
+    /// ids, states and moments only, written from the first version's entity.
     pub const HEAD: Name = Name::new("standq.head");
     pub const TABLE_HEAD: Name = Name::new("standq.head");
 }
@@ -134,7 +145,7 @@ pub mod form_names {
     pub const LABELS_WRITTEN: Name = Name::new("standq.form.labels_written");
     pub const WINDOW_CLOSED: Name = Name::new("standq.form.window_closed");
     /// Stored forms.
-    pub const QUESTION_ROW: Name = Name::new("standq.form.question_row");
+    pub const VERSION_ROW: Name = Name::new("standq.form.version_row");
     pub const HEAD_ROW: Name = Name::new("standq.form.head_row");
     pub const ANSWER_VALUE: Name = Name::new("standq.form.answer_value");
     pub const LABEL_ROW: Name = Name::new("standq.form.label_row");

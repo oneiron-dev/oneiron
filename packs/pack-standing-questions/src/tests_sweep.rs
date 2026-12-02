@@ -4,15 +4,16 @@
 //! pack's own job (or by hand) would call it. The stand-in records each row the body puts with the sources it names.
 
 use crate::body::labels::{label_key, window_key};
-use crate::body::{question_id, version_key};
-use crate::forms::{AnswerRoute, AnswerType, Keeping, QuestionAuthored, QuestionRow, WindowClosed, WindowRow, question_name};
+use crate::body::{entity_key, version_key};
+use crate::criteria::QuestionCriteria;
+use crate::forms::{AnswerForm, AnswerRoute, AnswerType, Keeping, QuestionAuthored, VersionRow, WindowClosed, WindowRow, question_name};
 use crate::outcome_binding::{OutcomeBinding, OutcomeSource, SILENCE_OUTCOME};
 use crate::{PACK, StandqBody, kinds, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::rows::memory::{
-    ApprovalState, BeliefState, ClaimBody, ClaimId, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source, WriteContext, Writer, WriterClass, claim_key,
+    ApprovalState, BeliefState, ClaimBody, ClaimId, EntityBody, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source, WriteContext, Writer, WriterClass, claim_key,
 };
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue, Window};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Stamp, View, Want};
@@ -41,7 +42,7 @@ fn unit() -> EntityId {
     EntityId(id(1))
 }
 fn question() -> EntityId {
-    question_id(&id(2))
+    EntityId(id(2))
 }
 fn answer() -> Id {
     id(20)
@@ -163,17 +164,23 @@ fn claim(predicate: &str, value: &str, holds_from: u64) -> ClaimBody {
 /// A question of `asker` with a binding, one answer of it about the unit at 1,000 ms, and its open window.
 fn standing(asker: Id) -> Rows {
     let mut rows = Rows::default();
-    let authored = QuestionAuthored {
-        words: "Will this deal close?".into(),
-        answer_type: AnswerType::YesNo,
-        criteria: Default::default(),
+    let entity = EntityBody { kind: kinds::QUESTION, label: "Will this deal close?".into(), fields: Default::default(), level: 0 };
+    rows.put(Draft::of(entity_key(&question()), kinds::QUESTION, place(), &entity), &());
+    let criteria = QuestionCriteria { yes_if_all: Vec::new(), no_if_any: Vec::new(), not_a_reason_to_say_no: Vec::new() };
+    let version = VersionRow {
+        question: question(),
+        version: 1,
+        entity: question(),
+        answer: AnswerForm::YesNo,
+        criteria,
         units: vec![unit()],
         joins: Vec::new(),
         keeping: Keeping::Once,
         binding: Some(binding()),
+        written_at: Moment(0),
+        asker,
     };
-    let version = QuestionRow { question: question(), version: 1, authored, written_at: Moment(0), asker };
-    rows.put(Draft::in_form(version_key(&question(), 1), kinds::QUESTION, place(), &version).expect("a form"), &());
+    rows.put(Draft::in_form(version_key(&question(), 1), kinds::VERSION, place(), &version).expect("a form"), &());
     let said = claim(&format!("{}.v1", question_name(&question())), "yes", 1_000);
     rows.put(Draft::of(claim_key(unit(), ClaimId(answer())), kinds::ANSWER, place(), &said), &());
     let window = WindowRow {
@@ -376,4 +383,17 @@ fn a_fact_past_the_first_page_of_a_units_claims_still_labels_the_answer() {
     let closed = window(&rows);
     assert!(closed.fact_came, "the fact past the first page labelled the answer");
     assert_eq!(labels(&rows).len(), 1, "and no label by silence was written");
+}
+
+/// Piece D, (4) at the body's door: a version's row is shown only with its entity. A view that does not give the
+/// version's entity (a reader who may not read it) gets the question as one that is not there.
+#[test]
+fn a_version_whose_entity_the_view_does_not_give_is_shown_as_not_there() {
+    let mut rows = standing(owner());
+    let stand = stand(vec![owner()]);
+    let cx = act(Holder::person(owner()), Holder::person(owner()), 1_000);
+    assert!(crate::body::version_of(&cx, &rows, &stand, &question(), 1).is_ok(), "with its entity the version reads");
+    rows.0.remove(&entity_key(&question()));
+    let refused = crate::body::version_of(&cx, &rows, &stand, &question(), 1).expect_err("no entity, no version");
+    assert_eq!(refused.word.as_str(), "standq.no_such_question");
 }

@@ -1,10 +1,11 @@
 //! The declaration of the standq pack: everything the core carries it by. Data only.
 
 use crate::{PACK, effects, form_names as form, keys, kinds, verbs, words};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::TABLE_CLAIM;
+use core_pack_api::rows::memory::{KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
@@ -47,18 +48,26 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds. A question's versions are rows of a table of the pack's own, keyed under its first version, so an
-/// erase of the first version takes every version, the head and (by their sources) the answers.
-// CHOICE[STANDQ-QUESTION-TABLE]: the brief says `Shape::Entity`; Memory's entity is one durable identity with a label,
-// small text fields and one document, and a version of a question is a form (criteria, units, binding) fixed for the
-// version. A row per version in a table of the pack's own keeps the form whole; the search over the words waits.
+/// The kinds. What a person wrote of a version is an entity of Memory's with claims about it (the lead's ruling
+/// SQ2-1 a); its ids, selectors, states and moments are rows of the pack's own tables written from that entity, read
+/// by its readers. The first version's entity is the question: an erase of it takes the version rows and the head
+/// keyed under it, every later version's entity (written from it) and the rows written from those.
 pub fn declared_kinds() -> Vec<KindDecl> {
-    let mut question = KindDecl::new(kinds::QUESTION, kinds::TABLE_QUESTION, Shape::Table);
-    question.erased_with = vec![kinds::QUESTION, kinds::HEAD];
+    let mut question = KindDecl::new(kinds::QUESTION, TABLE_ENTITY, Shape::Entity { document: None });
+    question.indexed.words = true;
+    question.erased_with = vec![kinds::VERSION, kinds::HEAD, KIND_LINEAGE];
+    let fact = |name| KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
+    let beside = |name: Name| KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         question,
-        KindDecl::new(kinds::HEAD, kinds::TABLE_HEAD, Shape::Table),
-        KindDecl::new(kinds::ANSWER, TABLE_CLAIM, Shape::Claim),
+        beside(kinds::VERSION),
+        beside(kinds::HEAD),
+        fact(kinds::ANSWER_TYPE),
+        fact(kinds::OPTION),
+        fact(kinds::YES_IF_ALL),
+        fact(kinds::NO_IF_ANY),
+        fact(kinds::NOT_A_REASON_TO_SAY_NO),
+        fact(kinds::ANSWER),
         KindDecl::new(kinds::LABEL, kinds::TABLE_LABEL, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::WINDOW, kinds::TABLE_WINDOW, Shape::Table).read_by(ReaderRule::ReadersOfSources),
     ]

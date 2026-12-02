@@ -27,9 +27,9 @@ fn installed_and_used_with_no_step_by_hand_a_question_is_created_listed_and_read
     let shown: QuestionShown = vault.owner(verbs::READ, &QuestionAsked { question: written.question, version: None }, home());
     assert_eq!((shown.row.version, shown.row.asker), (1, vault.owner_person().into()));
     assert!(shown.answers.is_empty() && shown.labels.is_empty() && shown.windows.is_empty());
-    let stored = rows_of_table(&mut vault, "standq.question");
-    let version: pack_standing_questions::forms::QuestionRow = stored[0].1.read_in_form().expect("a version row");
-    assert_eq!(version.authored.units, ten_units(), "the version keeps its ten units");
+    let stored = rows_of_table(&mut vault, "standq.version");
+    let version: pack_standing_questions::forms::VersionRow = stored[0].1.read_in_form().expect("a version row");
+    assert_eq!(version.units, ten_units(), "the version keeps its ten units");
 }
 
 /// Sentence 1, the half the core lets through: one question over ten units, asked. The core offers no typed decision
@@ -70,7 +70,7 @@ fn standq_edit_makes_version_2_and_version_1_still_reads_as_version_1() {
     assert_eq!(stale.word.as_str(), "standq.not_current");
     let back: QuestionWritten = vault.owner(verbs::EDIT, &QuestionEdited { question: written.question, from_version: 2, authored: first }, home());
     assert_eq!(back.version, 3);
-    assert_eq!(rows_of_table(&mut vault, "standq.question").len(), 3, "one row for each version");
+    assert_eq!(rows_of_table(&mut vault, "standq.version").len(), 3, "one row for each version");
 }
 
 /// Sentence 2, its second clause, through the pack's own job on its cadence: a paused question is not asked, and
@@ -104,7 +104,7 @@ fn after_a_close_a_reopen_and_a_tick_the_question_is_as_it_was_and_one_row_stand
     vault.ticks(3);
     let shown: QuestionShown = vault.owner(verbs::READ, &QuestionAsked { question: written.question, version: None }, home());
     assert_eq!((shown.row.version, shown.state, shown.row.authored.words.as_str()), (1, QuestionState::Paused, WORDS_1));
-    assert_eq!(rows_of_table(&mut vault, "standq.question").len(), 1);
+    assert_eq!(rows_of_table(&mut vault, "standq.version").len(), 1);
     assert_eq!(rows_of_table(&mut vault, "standq.head").len(), 1);
 }
 
@@ -133,8 +133,8 @@ fn a_reader_at_the_same_place_is_shown_no_unit_out_of_reach_and_one_elsewhere_no
     assert!(refusal.word.as_str().starts_with("grant."), "the member holds no power at the question's place: {refusal:?}");
 }
 
-/// Owed 4: with the pack's body switched off, the Owner's erase of a question's first version takes every version
-/// and the head, and no stored row holds the question's words.
+/// Owed 4: with the pack's body switched off, the Owner's erase of the question (its first version's entity) takes
+/// every version and the head, and no stored row holds the question's words.
 #[test]
 fn with_the_body_switched_off_an_erase_of_the_question_takes_every_version_and_its_head() {
     let mut vault = vault();
@@ -144,11 +144,11 @@ fn with_the_body_switched_off_an_erase_of_the_question_takes_every_version_and_i
     vault.reopen();
     let off = core_pack::verbs::SWITCH_OFF;
     done(vault.owner_answer(off.clone(), &PACK, core_vault::log::log_place()), &off);
-    let first = core_pack_api::rows::store::RowKey::new(kinds::TABLE_QUESTION, written.question.id().to_stored().to_vec());
+    let first = core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, written.question.0);
     vault.erase(&first, home());
     assert!(vault.tables_holding(b"heron").is_empty(), "rows that keep the question's words: {:?}", vault.tables_holding(b"heron"));
     vault.reopen();
-    assert!(rows_of_table(&mut vault, "standq.question").is_empty(), "every version went with the first");
+    assert!(rows_of_table(&mut vault, "standq.version").is_empty(), "every version went with the first");
     assert!(rows_of_table(&mut vault, "standq.head").is_empty(), "the head went with the first version");
 }
 

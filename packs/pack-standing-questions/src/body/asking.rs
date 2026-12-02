@@ -8,7 +8,7 @@
 //! answerer could not be made, and only a failed question is held for `standq.refresh.retry` seconds (the old
 //! `FAILED_REFRESH_HOLD_SECS`, `hold_failed`); a unit not evaluated is left for the next run.
 
-use super::{StandqBody, encode, head_key, in_form, owned, reached, runs_for, schedule_head, version_of, writer};
+use super::{StandqBody, encode, owned, put_head, reached, runs_for, schedule_head, version_of, writer};
 use crate::forms::{AnswerShown, AnswerType, AnswerValue, AskAsked, AskDone, HeadRow, QuestionRow, QuestionState, RefreshDone, WithdrawAsked, Withdrawn, question_name};
 use crate::refresh_plan::{RefreshInputs, RefreshTrigger, held_at, retry_at_after_failure, units_to_ask};
 use crate::{keys, kinds, words};
@@ -60,8 +60,8 @@ pub(crate) fn head_after_refresh(head: HeadRow, failed: bool, at: Moment, retry_
     if failed { HeadRow { retry_at: Some(retry_at_after_failure(at, retry_seconds)), ..head } } else { HeadRow { last_refresh: Some(at), retry_at: None, ..head } }
 }
 
-pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, asked: AskAsked) -> Result<Answer, Refusal> {
-    let (_, head, question) = owned(cx, view, &asked.question)?;
+pub(super) fn ask(_body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: AskAsked) -> Result<Answer, Refusal> {
+    let (_, head, question) = owned(cx, view, core, &asked.question)?;
     if head.state == QuestionState::Ended {
         return Err(Refusal::new(words::NOT_CURRENT, "the question is ended"));
     }
@@ -90,7 +90,7 @@ fn answers_about(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, units: 
 /// The answers of one version the act may read: claims of the kind `standq.answer` with the version's predicate.
 pub(super) fn answers_of(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, question: &EntityId, version: u32) -> Vec<AnswerShown> {
     let Some(predicate) = answer_predicate(question, version) else { return Vec::new() };
-    let Ok(row) = version_of(cx, view, question, version) else { return Vec::new() };
+    let Ok(row) = version_of(cx, view, core, question, version) else { return Vec::new() };
     let mut shown = Vec::new();
     for seen in answers_about(cx, view, core, &row.authored.units) {
         let (Some(claim), Some((unit, id))) = (seen.row.read::<ClaimBody>(), claim_of_key(&seen.key)) else { continue };
@@ -118,12 +118,12 @@ pub fn value_of_text(answer_type: &AnswerType, text: &str) -> Option<AnswerValue
 }
 
 pub(super) fn withdraw(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: WithdrawAsked) -> Result<Answer, Refusal> {
-    let (_, head, _) = owned(cx, view, &asked.question)?;
+    let (_, head, _) = owned(cx, view, core, &asked.question)?;
     if asked.version == 0 || asked.version > head.version {
         return Err(super::no_such_question(&asked.question));
     }
     let Some(predicate) = answer_predicate(&asked.question, asked.version) else { return Err(super::no_such_question(&asked.question)) };
-    let units = version_of(cx, view, &asked.question, asked.version)?.authored.units;
+    let units = version_of(cx, view, core, &asked.question, asked.version)?.authored.units;
     let writer = writer(cx, core);
     let mut batch = Batch::new();
     let mut withdrawn = 0u32;
@@ -158,7 +158,7 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
         if held_at(&schedule, cx.at) {
             continue;
         }
-        let Ok(question) = version_of(cx, view, &head.question, head.version) else { continue };
+        let Ok(question) = version_of(cx, view, core, &head.question, head.version) else { continue };
         if !runs_for(cx, &owners, question.asker) {
             continue;
         }
@@ -179,7 +179,7 @@ pub(super) fn refresh(body: &StandqBody, cx: &ActContext, view: &dyn View, core:
         done.units.landed = done.units.landed.saturating_add(asked.landed);
         done.units.not_evaluated = done.units.not_evaluated.saturating_add(asked.not_evaluated);
         let next = head_after_refresh(head, failed, cx.at, retry_seconds);
-        batch = batch.put(in_form(head_key(&head.question), kinds::HEAD, row.place, &next)?);
+        batch = put_head(body, cx, view, core, &next, row.place, batch)?;
     }
     let (_labelled, closed, close_batch) = super::labels::sweep(body, cx, view, core, &owners)?;
     done.windows_closed = closed;

@@ -4,7 +4,7 @@
 use crate::criteria::QuestionCriteria;
 use crate::outcome_binding::OutcomeBinding;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::memory::{ClaimId, EntityId};
 use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +88,8 @@ pub struct QuestionAsked {
     pub version: Option<u32>,
 }
 
-/// A stored version of a question (the entity's body, `standq.form.question_row`).
+/// One version of a question as `standq.read` shows it: the words, answer type and criteria read back from the
+/// version's entity and its claims, the rest from its row (`VersionRow`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuestionRow {
     pub question: EntityId,
@@ -98,6 +99,34 @@ pub struct QuestionRow {
     pub written_at: Moment,
     /// Who wrote this version: the asker its refreshes run for (fix 1588).
     pub asker: Id,
+}
+
+/// What the pack's own table keeps of one version (`standq.version`, `standq.form.version_row`): ids, selectors,
+/// numbers and moments only. The words are the label of `entity`; the answer type, the options and the criteria are
+/// claims about it, named here by id in the author's order (the lead's ruling SQ2-1 a).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VersionRow {
+    pub question: EntityId,
+    pub version: u32,
+    /// This version's entity of Memory's.
+    pub entity: EntityId,
+    pub answer: AnswerForm,
+    pub criteria: QuestionCriteria<ClaimId>,
+    pub units: Vec<EntityId>,
+    pub joins: Vec<JoinAuthored>,
+    pub keeping: Keeping,
+    pub binding: Option<OutcomeBinding>,
+    pub written_at: Moment,
+    pub asker: Id,
+}
+
+/// The answer type as the row keeps it: a choice's options by the ids of their claims, a score's bounds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnswerForm {
+    YesNo,
+    Choice { options: Vec<ClaimId> },
+    Score { lowest: i64, highest: i64 },
+    Location,
 }
 
 /// The state of a question across its versions (`standq.head`, `standq.form.head_row`): ids, states, moments only.

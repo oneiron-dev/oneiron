@@ -1,6 +1,6 @@
 //! The declaration, the forms other packs read, and the pure parts the body adds over the ported modules.
 
-use crate::body::{first_version_key, head_key, question_id, version_key};
+use crate::body::{entity_key, first_version_key, head_key, version_key};
 use crate::body::asking::value_of_text;
 use crate::body::labels::{label_key, window_key};
 use crate::body::question::{WORDS_BYTES_AT_MOST, check};
@@ -10,7 +10,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::ReaderRule;
+use core_pack_api::rows::store::{ReaderRule, RowKey};
 use pack_typed_judgments::forms::{AnswerRoute as JudgeRoute, LabelledAnswer};
 use pack_typed_judgments::values::Rung as JudgeRung;
 use proptest::prelude::*;
@@ -66,19 +66,23 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     }
 }
 
+/// A question's id in these tests: an entity's id, as Memory makes the first version's.
+fn question_id(of: &Id) -> EntityId {
+    EntityId(of.clone())
+}
+
 #[test]
-fn every_later_version_and_the_head_sit_under_the_first_versions_key() {
-    let question = question_id(&id(1));
+fn every_version_and_the_head_sit_under_the_questions_entity_id_so_its_erase_takes_them() {
+    let question = core_pack_api::rows::memory::EntityId(id(1));
     let first = first_version_key(&question);
-    assert_eq!(version_key(&question, 1).key, first);
-    for version in [2u32, 3, u32::MAX] {
+    for version in [1u32, 2, 3, u32::MAX] {
         let key = version_key(&question, version).key;
-        assert!(key.starts_with(&first) && key[first.len()] == b'/', "version {version} is under the first");
+        assert!(key.starts_with(&first) && key[first.len()] == b'/', "version {version} is under the question's id");
     }
-    assert_ne!(version_key(&question, 2), version_key(&question, 3));
+    assert_ne!(version_key(&question, 1), version_key(&question, 2));
     let head = head_key(&question).key;
     assert!(head.starts_with(&first) && head[first.len()] == b'/');
-    assert_ne!(question_id(&id(1)), question_id(&id(2)), "one question per act");
+    assert_eq!(entity_key(&question), RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, question.0), "the question is its first version's entity");
 }
 
 proptest! {

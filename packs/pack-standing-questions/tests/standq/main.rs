@@ -4,6 +4,7 @@
 //! label or a window is NOT PASSED and has no test here (the pack's NOTES.md, the gate's table).
 
 mod gate;
+mod question_entity;
 
 use core_gate::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};

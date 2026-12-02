@@ -138,7 +138,7 @@ pub(super) fn close(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
         return Err(not_due());
     }
     let owners = core.owners()?;
-    if !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, &owners, q.asker)) {
+    if !version_of(cx, view, core, &window.question, window.version).is_ok_and(|q| runs_for(cx, &owners, q.asker)) {
         return nothing();
     }
     // Every fact inside the window labels the answer, whenever it was recorded; a fact outranks silence at the close.
@@ -170,7 +170,7 @@ pub(super) fn sweep(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &
             break;
         }
         let Some(window) = reached(cx, &row).then(|| row.read_in_form::<WindowRow>().ok()).flatten() else { continue };
-        if !version_of(cx, view, &window.question, window.version).is_ok_and(|q| runs_for(cx, owners, q.asker)) {
+        if !version_of(cx, view, core, &window.question, window.version).is_ok_and(|q| runs_for(cx, owners, q.asker)) {
             continue;
         }
         let (written, more, facts) = label_by_facts(body, cx, view, core, row.place, &window)?;
@@ -208,7 +208,7 @@ pub fn fact_of_claim<'a>(claim: &'a ClaimBody, kind: &Name, written_at: core_pac
 /// that labelled it in this act. A label that stands for that fact already is not written again; the window is
 /// written only at its close.
 fn label_by_facts(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: core_pack_api::rows::scope::Place, window: &WindowRow) -> Result<(u32, Batch, Vec<RowKey>), Refusal> {
-    let question = version_of(cx, view, &window.question, window.version)?;
+    let question = version_of(cx, view, core, &window.question, window.version)?;
     let Some(binding) = question.authored.binding.as_ref() else { return Ok((0, Batch::new(), Vec::new())) };
     let answered_at = core_pack_api::rows::scope::Moment(window.ends_at.0.saturating_sub(binding.horizon.saturating_mul(1_000)));
     let answer_key = claim_key(window.unit, ClaimId(window.answer));
@@ -253,7 +253,7 @@ fn close_one(body: &StandqBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
     if window.closed_at.is_some() {
         return Ok((None, Batch::new()));
     }
-    let question = version_of(cx, view, &window.question, window.version)?;
+    let question = version_of(cx, view, core, &window.question, window.version)?;
     let answer_key = claim_key(window.unit, ClaimId(window.answer));
     let Some(binding) = question.authored.binding.as_ref() else { return Ok((None, Batch::new())) };
     let mut facts = facts_labelled(view, window);
