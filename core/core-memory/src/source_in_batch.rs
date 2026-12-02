@@ -52,7 +52,9 @@ impl View for Reading<'_> {
 /// `shown` does not give; a source `batch` deletes, wherever in it; a source `batch` puts at a key where a row
 /// stands that `shown` does not give; a source put by `batch`, or one in a plain table, of a kind `own_kind`
 /// refuses (a plain row that stands: `memory.source_not_memory`, as before); a ring, where a source `batch` puts
-/// is the row itself or is written from it. Every other rule is [`crate::put_table_row`]'s.
+/// is the row itself or is written from it; a source in a plain table whose own lineage names a row that `shown`
+/// does not give and `batch` does not put (the sentence says how many, and names none: the lineage answered would
+/// hand the body their keys, places, moments and bands). Every other rule is [`crate::put_table_row`]'s.
 #[allow(clippy::too_many_arguments)]
 pub fn put_table_row_in_batch(
     view: &dyn View,
@@ -106,6 +108,16 @@ pub fn put_table_row_in_batch(
     };
     if in_batch.iter().any(names_the_row) {
         return Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a source put by the same batch is the row itself or is written from it: two rows of one batch do not name each other"));
+    }
+    // The lineage of a plain source is read from the WHOLE view, and the draft answered names every key of it: the
+    // body is handed none that its act's view does not give or its own batch puts, and of the rest only how many.
+    let named = |source: &RowKey| {
+        let carried = lineage_carried(&reading, source);
+        carried.sources.into_keys().chain(carried.written_from)
+    };
+    let withheld = plain.iter().flat_map(named).filter(|key| !shown(key) && put(key).is_none()).collect::<BTreeSet<RowKey>>().len();
+    if withheld > 0 {
+        return Err(Refusal::new(words::SOURCE_NOT_SHOWN, format!("a source in a plain table was written from {withheld} row(s) this reader is not shown")));
     }
     let taken = |key: &RowKey| in_batch.contains(key) || shown(key);
     put_table_row_read(view, side, &taken, stands_shown, kind, cx, row, written_from, &|| lineage_read(&reading, written_from, &plain))

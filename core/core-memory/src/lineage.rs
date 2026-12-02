@@ -631,7 +631,7 @@ pub(crate) fn erase_statement_said(
             if seen.contains(&key) || !is_taken_by_key(&key.table) {
                 continue;
             }
-            if matches!(mark_of(view, &key), Some(Mark::Erased { .. })) {
+            if matches!(mark_of(view, &key), Some(Mark::Erased { .. })) && !crate::marks::made_again(view, &key) {
                 seen.insert(key.clone());
                 met.push(key);
                 continue;

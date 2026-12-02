@@ -102,11 +102,30 @@ impl Mark {
     pub fn keeps_out(&self) -> bool {
         self.rank() >= 2
     }
+    /// True when this mark keeps out a row at `row` written at `written` (`None`: a row put from now on, by a move
+    /// made here). A delete's mark, and the erase's mark of the row that was ITSELF erased (its `case`), close the
+    /// key for good. The erase's mark of a row that only WENT WITH another row's erase (a summary, a link, an index
+    /// row) keeps out what was written at or before that erase's moment (`at`, the same on every machine), and not
+    /// a row made again after it, once the erase is past its first stage (the lead's ruling of 2 Dec 2026, need
+    /// SUM-ERASED-KEY). Nothing of the erased row comes back by it: a source that does not stand is named by no put.
+    pub fn keeps_out_at(&self, row: &RowKey, written: Option<Moment>) -> bool {
+        match self {
+            Mark::Erased { at, case, stage, .. } if case != row && *stage != PresenceState::EraseBegun => written.is_some_and(|written| written <= *at),
+            other => other.keeps_out(),
+        }
+    }
     /// How strong the mark is: a redaction 1, a delete 2, an erase 3. A stronger mark replaces a
     /// weaker one, never the other way (third pass: Replica's merge copied this order).
     pub fn strength(&self) -> u8 {
         self.rank()
     }
+}
+
+/// True when a row stands at `row` that was MADE AGAIN after the erase it only went with: the mark there would keep
+/// a row out, and does not keep out this one as it was written ([`Mark::keeps_out_at`]). Such a row is read, walked
+/// by a later erase or delete, and marked again, as any row that stands.
+pub(crate) fn made_again(view: &dyn View, row: &RowKey) -> bool {
+    mark_of(view, row).is_some_and(|mark| mark.keeps_out() && view.get(row).is_some_and(|written| !mark.keeps_out_at(row, Some(written.stamp.when))))
 }
 
 /// The key of the mark of a row.
@@ -171,7 +190,9 @@ pub(crate) fn mark_draft(view: &dyn View, row: &RowKey, world: Id, mark: &Mark) 
     // while it stands, else from the mark this one replaces. So an erase after a delete still knows the kind.
     let kept = || view.get(row).map(|held| held.kind).or_else(|| old.as_ref().and_then(|old| old.kept_kind().cloned()));
     let mark = &mark.clone().keeping(if mark.kept_kind().is_none() { kept() } else { None });
-    if let Some(old) = old {
+    // Over the mark of a row made again after an erase it only went with, a later erase's mark is written whole:
+    // it keeps out every copy written before that later erase.
+    if let Some(old) = old.filter(|_| !made_again(view, row)) {
         if &old == mark || old.rank() > mark.rank() {
             return None;
         }
@@ -231,11 +252,14 @@ pub(crate) fn erase_marks_all_by_key(view: &dyn View) -> bool {
 
 /// The rows that carry an erase mark and whose BARE key is `key`, in whatever table, read from the rows beside
 /// the marks: as many rows read as there are such marks, however many marks the vault keeps. Each answer is proved
-/// on the mark itself. Whole only where [`erase_marks_all_by_key`] holds.
-pub(crate) fn erase_marks_at(view: &dyn View, key: &[u8]) -> Vec<RowKey> {
+/// on the mark itself, and handed back with it. Whole only where [`erase_marks_all_by_key`] holds.
+pub(crate) fn erase_marks_at(view: &dyn View, key: &[u8]) -> Vec<(RowKey, Mark)> {
     let table_of = |beside: Vec<u8>| Name::parse(std::str::from_utf8(beside.get(33..)?).ok()?).ok();
     let marked = view.scan(&TABLE_ERASED_BY_KEY, &by_key_prefix(key)).into_iter().filter_map(|(beside, _)| Some(RowKey::new(table_of(beside)?, key.to_vec())));
-    marked.filter(|marked| matches!(mark_of(view, marked), Some(Mark::Erased { .. }))).collect()
+    marked.filter_map(|marked| match mark_of(view, &marked) {
+        Some(mark @ Mark::Erased { .. }) => Some((marked, mark)),
+        _ => None,
+    }).collect()
 }
 
 /// The row beside every erase mark `view` holds, and the row that says they are all there (at `world`, any world
@@ -285,6 +309,7 @@ pub fn erase_case(view: &dyn View, asked: &RowKey) -> Option<(PresenceState, Era
 /// `None` when this machine has never held the row and holds no mark of it.
 pub fn presence(view: &dyn View, row: &RowKey) -> Option<PresenceState> {
     match mark_of(view, row) {
+        _ if made_again(view, row) => {}
         Some(Mark::Erased { case, stage, .. }) => {
             if &case == row {
                 return Some(stage);

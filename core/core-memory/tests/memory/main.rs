@@ -2,6 +2,7 @@
 //! there were eight. Each file is a module; a test's name is `<file>::<test>`.
 
 mod another_notions_row;
+mod archived_own_kind;
 mod asked_key;
 mod body_moves;
 mod claims_from_a_body;
@@ -9,6 +10,7 @@ mod derived_again;
 mod document_read_back;
 mod edit_key;
 mod erased_edit;
+mod erased_key_reopened;
 mod erased_with;
 mod fifth_mend;
 mod fourth_pass;
@@ -24,6 +26,7 @@ mod rows;
 mod second_pass;
 mod second_reading;
 mod source_in_batch;
+mod source_lineage_not_shown;
 mod sources_by_key;
 mod standing;
 mod third_pass;

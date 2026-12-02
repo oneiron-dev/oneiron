@@ -204,12 +204,13 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     assert_eq!(band_and_sources(level::UNSTAMPED, &lineage_held(&v.view(), &card)).0, level::SEALED);
     assert_eq!(presence(&v.view(), &card), Some(PresenceState::Sealed));
 
-    // An erase of the source reaches the row by its lineage; it is never made again (a body is answered the one word).
+    // An erase of the source reaches the row by its lineage. The row only went with it: it may be made again at its key
+    // from sources that stand, and never from the erased source, whoever asks (the lead's ruling of 2 Dec 2026).
     let (statement, taken) = erase_taken(&v.view(), &human(40), &source).expect("the erase is taken");
     assert!(statement.reach.iter().any(|r| r.key == card && r.why == Reach::DerivedFrom(source.clone())));
     v.apply(&human(40), taken);
     assert!(v.view().get(&card).is_none() && v.view().get(&lineage_key(&card)).is_none(), "the row and its lineage are gone");
-    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::NOT_SHOWN);
+    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::SOURCE_NOT_SHOWN);
 }
 
 /// The door a seal could slip through: a plain row is rewritten from a view taken BEFORE its source was redacted.
