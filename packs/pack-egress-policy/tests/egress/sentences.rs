@@ -39,9 +39,11 @@ fn help_rows(vault: &mut Vault) -> Vec<HelpRow> {
     rows
 }
 
-/// Sentence 1.
+/// Sentence 1, as far as it can be proved before G33: with no rule in force the send is counted once at the service and
+/// no receipt shows a call of the typed decision. That the hook was ASKED is proved by the doors' test below (a rule
+/// that delivers leaves its note on the act); that a send which matches no rule leaves is NOT PASSED with G33.
 #[test]
-fn with_no_rule_in_force_a_send_of_mail_goes_out_and_no_receipt_shows_a_call_of_the_typed_decision() {
+fn with_no_rule_in_force_a_send_of_mail_is_counted_once_at_the_service_and_no_receipt_shows_a_call_of_the_typed_decision() {
     let mut vault = with_egress_beside_mail();
     let draft = vault.draft(None, None, "bob@example.org", "Sunday", "Until Sunday at the weir.");
     assert!(matches!(vault.send(None, &draft), CallAnswer::Done { .. }), "the Owner's own send is journalled");
@@ -54,6 +56,48 @@ fn with_no_rule_in_force_a_send_of_mail_goes_out_and_no_receipt_shows_a_call_of_
     // stands on no row; with no rule in force the hook adds nothing.
     assert!(vault.tables_holding(b"the hook was not handed the keys of egress").is_empty(), "the hook was handed its own keys");
     assert!(vault.tables_holding(b"the hook was not run").is_empty());
+}
+
+/// The four doors of the hook through the real `mail.message.send`, each counted at the stand-in mail service (the
+/// lead's ruling on G33): nothing in force, the send leaves once with no note; a rule that delivers when not judged, the
+/// send leaves once AND the note that names the rule stands on the act (the proof that the hook was asked); a `decide`
+/// pattern that stops, no send and the refusal names the pattern and its key; a rule that holds when not judged, no
+/// send and the refusal names the rule and its key (never `gate.not_built`).
+#[test]
+fn the_hook_lets_a_send_go_with_nothing_in_force_notes_a_rule_that_delivers_and_refuses_on_a_stop_pattern_or_a_rule_that_holds() {
+    let mut vault = with_egress_beside_mail();
+    let send = |vault: &mut Vault, subject: &str| {
+        let draft = vault.draft(None, None, "bob@example.org", subject, "Until Sunday at the weir.");
+        let answer = vault.send(None, &draft);
+        vault.ticks(6);
+        answer
+    };
+    assert!(matches!(send(&mut vault, "one"), CallAnswer::Done { .. }));
+    assert_eq!(vault.sends_seen(), 1, "nothing in force: the send left once");
+    // The note's own form (the word alone stands in the pack's declaration row).
+    assert!(vault.tables_holding(b"egress.not_judged; not judged:").is_empty(), "and no note");
+    vault.reopen();
+    let deliver = entry(&[("name", "outbound-review"), ("rule", "Nothing about the weir leaves."), ("action", "stop")]);
+    done(vault.set(None, keys::RULES, Value::List(vec![deliver])), &SET);
+    assert!(matches!(send(&mut vault, "two"), CallAnswer::Done { .. }));
+    assert_eq!(vault.sends_seen(), 2, "a rule that delivers when not judged: the send left once");
+    let noted = vault.tables_holding(b"egress.not_judged; not judged: outbound-review");
+    assert!(!noted.is_empty(), "the hook was asked: its note names the rule on the act");
+    vault.reopen();
+    done(vault.set(None, keys::RULES, Value::List(Vec::new())), &SET);
+    let stop = entry(&[("name", "card-number"), ("expression", r"\b4[0-9]{15}\b"), ("action", "stop"), ("role", "decide")]);
+    done(vault.set(None, keys::PATTERNS, Value::List(vec![stop])), &SET);
+    let refusal = refused(send(&mut vault, "three"));
+    assert_eq!(vault.sends_seen(), 2, "a decide pattern that stops is in force: no send");
+    assert_eq!(refusal.word.as_str(), "gate.skipped_by_hook", "{refusal:?}");
+    assert!(refusal.why.contains("card-number") && refusal.why.contains(keys::PATTERNS.as_str()) && refusal.why.contains("not handed to the pack"), "{refusal:?}");
+    done(vault.set(None, keys::PATTERNS, Value::List(Vec::new())), &SET);
+    let hold = entry(&[("name", "no-weir-plans"), ("rule", "Nothing about the weir leaves."), ("action", "stop"), ("when_not_judged", "hold")]);
+    done(vault.set(None, keys::RULES, Value::List(vec![hold])), &SET);
+    let refusal = refused(send(&mut vault, "four"));
+    assert_eq!(vault.sends_seen(), 2, "a rule that holds when not judged: no send");
+    assert_eq!(refusal.word.as_str(), "gate.skipped_by_hook", "never gate.not_built: {refusal:?}");
+    assert!(refusal.why.contains("no-weir-plans") && refusal.why.contains(keys::RULES.as_str()), "{refusal:?}");
 }
 
 /// Sentence 8.
@@ -78,16 +122,40 @@ fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_
         assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{key}: {refusal:?}");
         assert!(refusal.why.contains(key.as_str()), "the refusal names the key: {refusal:?}");
     }
+    // The agent whose send a rule holds: let in as an agent, with the power to set a Setting, refused on each key.
+    let agent = vault.vault_mut().let_in_agent("helper", Some(home()));
+    vault.give(core_pack_api::decls::grant::Holder::person(agent.person), None, &[SET], core_grant::Reach::Vault);
+    let agent_tries = [
+        (keys::RULES, Value::List(Vec::new())),
+        (keys::PATTERNS, Value::List(Vec::new())),
+        (keys::ON, Value::Bool(false)),
+        (keys::REACH, Value::List(Vec::new())),
+    ];
+    for (key, value) in agent_tries {
+        let refusal = refused(vault.set(Some(agent.key), key.clone(), value));
+        assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "the agent, {key}: {refusal:?}");
+        assert!(refusal.why.contains(key.as_str()), "the refusal names the key: {refusal:?}");
+    }
     let in_force: ValueInForce = vault.owner(setting_verbs::READ, &keys::RULES, home());
     assert_eq!(in_force.value, Value::List(vec![rule]), "the Owner's rule stands: the value in force");
     vault.reopen();
-    let before = vault.tables_holding(b"egress.on");
-    assert!(!before.iter().any(|t| t == "setting.change (setting.change)"), "no change of the switch before: {before:?}");
-    let before = before.len();
-    vault.reopen();
-    done(vault.set(None, keys::ON, Value::Bool(false)), &SET);
-    let after = vault.tables_holding(b"egress.on");
-    assert!(after.len() > before && after.iter().any(|t| t == "setting.change (setting.change)"), "the Owner's change is a row in the list of changes: {after:?}");
+    let changed = |vault: &mut Vault, key: &core_pack_api::base::register::Name| {
+        let found = vault.tables_holding(key.as_str().as_bytes()).iter().any(|t| t == "setting.change (setting.change)");
+        vault.reopen();
+        found
+    };
+    assert!(changed(&mut vault, &keys::RULES), "the Owner's change of the rules is a row in the list of changes");
+    // The Owner's changes of the three other keys: none in the list before, each found after.
+    let owner_changes = [
+        (keys::PATTERNS, Value::List(vec![entry(&[("name", "card-number"), ("expression", "4[0-9]{15}"), ("action", "stop"), ("role", "decide")])])),
+        (keys::REACH, Value::List(vec![Value::Name(core_pack_api::decls::checkin::classes::LEGAL_SEND)])),
+        (keys::ON, Value::Bool(false)),
+    ];
+    for (key, value) in owner_changes {
+        assert!(!changed(&mut vault, &key), "no change of {key} before");
+        done(vault.set(None, key.clone(), value), &SET);
+        assert!(changed(&mut vault, &key), "the Owner's change of {key} is a row in the list of changes");
+    }
 }
 
 /// What every pack owes: installed and used with no step by hand. Sentence 3's second half, by the verb: no text of
