@@ -20,7 +20,7 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table), KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table), KindDecl::new(kinds::DELETE_TOLD, kinds::DELETE_TOLD, Shape::Table), KindDecl::new(kinds::BOX_STOPPED, kinds::BOX_STOPPED, Shape::Table)];
+    d.kinds = vec![KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table), KindDecl::new(kinds::CREATE, kinds::CREATE, Shape::Table), KindDecl::new(kinds::DELETE_ASKED, kinds::DELETE_ASKED, Shape::Table), KindDecl::new(kinds::BOX_STOPPED, kinds::BOX_STOPPED, Shape::Table)];
     d.effects = [effects::ACCOUNT_ROWS, effects::BOX_AT_GCE, effects::REQUEST_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
@@ -32,7 +32,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::new(verbs::BOX_SWEEP, When::Setting(keys::SWEEP_EVERY)).may_be_taken_again().under_power(verbs::BOX_SWEEP)];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
-        receipt_words: Vec::new(),
+        receipt_words: vec![words::SWEEP_NOT_WHOLE],
         error_words: words::ERROR_WORDS.iter().chain(words::STATE_WORDS.iter()).cloned().collect(),
         role_presets: Vec::new(),
     };
@@ -84,7 +84,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The sweep's listing for one account, read by the Owner.
     let boxes = VerbDecl::read(verbs::BOX_LIST, form::ACCOUNT_ASK, form::BOXES_SEEN).calling(ports::COMPUTE, ports::FIND);
     // The sweep job (an act of the pack's own, asked of nobody): the same listing, reported to gpu-jobs.
-    let sweep = VerbDecl::write(verbs::BOX_SWEEP, form::NOTHING, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::REQUEST_ROWS]).calling(ports::COMPUTE, ports::FIND).calling(rent::PORT, rent::REPORT);
+    let sweep = VerbDecl::write(verbs::BOX_SWEEP, form::NOTHING, form::NOT_SWEPT, REVERSIBLE_WORK, Undo::Unstated, &[effects::REQUEST_ROWS]).calling(ports::COMPUTE, ports::FIND).calling(rent::PORT, rent::REPORT);
     vec![quote, up, down, look_up, outcome, connect, list, boxes, sweep]
 }
 

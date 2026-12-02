@@ -8,10 +8,10 @@
 
 use super::classes::{self, ClassRow};
 use super::declaration::declaration;
-use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow, StoppedRow};
+use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow, DeleteAskedRow, NotSwept, StoppedRow};
 use super::wire::{self, Labels, Operation, Seen, Status};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
-use crate::rent_port::{self as rent, BOX_HAS_NO_END, TERMS_CHANGED, RentDown, RentLookUp, RentQuoteAsk, RentReport, RentState, RentTerms, RentUp, UpTold};
+use crate::rent_port::{self as rent, BOX_HAS_NO_END, DELETE_FAILED, TERMS_CHANGED, RentDown, RentLookUp, RentQuoteAsk, RentReport, RentState, RentTerms, RentUp, UpTold};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
@@ -108,26 +108,24 @@ fn next_delete_id(failed: &str) -> String {
 const MOST_DELETES: usize = 8;
 
 /// The key's deletes as they stand: the id of the newest that has not failed (or of the next to ask), its operation,
-/// and the newest failure before it with GCE's word. With the box `standing`, a delete DONE counts as failed.
+/// and whether a delete before it failed. With the box `standing`, a delete DONE counts as failed.
 struct Deletes {
     id: String,
     op: Operation,
-    failed: Option<(String, Name)>,
+    failed: bool,
 }
 
 fn deletes(core: &dyn CoreCalls, gce: &Gce, key: &Id, standing: bool) -> Result<Deletes, Refusal> {
-    let (mut id, mut failed) = (delete_id(key), None);
-    for _ in 0..MOST_DELETES {
-        let word = match operation(core, gce, &id)? {
-            Operation::Failed(word) => word,
-            Operation::Done { .. } if standing => words::PROVIDER_REFUSED,
-            op => return Ok(Deletes { id, op, failed }),
-        };
-        let next = next_delete_id(&id);
-        failed = Some((id, word));
-        id = next;
+    let mut id = delete_id(key);
+    for at in 0..MOST_DELETES {
+        match operation(core, gce, &id)? {
+            Operation::Failed(_) => {}
+            Operation::Done { .. } if standing => {}
+            op => return Ok(Deletes { id, op, failed: at > 0 }),
+        }
+        id = next_delete_id(&id);
     }
-    Ok(Deletes { id, op: Operation::CannotTell, failed })
+    Ok(Deletes { id, op: Operation::CannotTell, failed: true })
 }
 
 /// The account an entry acts under: its row, its id, and the labels a box of `key` carries under it.
@@ -278,12 +276,21 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
     let gce = Gce::of(cx, view, ask.account, &ask.key)?;
     let name = wire::box_name(&ask.key);
     let state = match seen_at_gce(core, &gce, &name, None)? {
-        Seen::Box { zone, status: Status::Ended, rate, .. } => match deletes(core, &gce, &ask.key, false)?.op {
-            // Stopped while our delete is out: on its way to gone.
-            Operation::NotDone => RentState::Asked,
-            _ => state_of_box(&name, &zone, Status::Ended, rate),
-        },
-        Seen::Box { zone, status, rate, .. } => state_of_box(&name, &zone, status, rate),
+        Seen::Box { zone, status, rate, .. } => {
+            let shown = state_of_box(&name, &zone, status, rate);
+            match own_row::<DeleteAskedRow>(cx, view, &asked_key(&ask.key)) {
+                // No delete of ours journalled: what GCE shows.
+                None => shown,
+                Some((_, asked)) => match deletes(core, &gce, &ask.key, true)? {
+                    // Stopped while our delete is out: on its way to gone.
+                    Deletes { op: Operation::NotDone, .. } if status == Status::Ended => RentState::Asked,
+                    // The last delete sent failed and no new one is journalled (gpu-jobs' fifteenth issue): the port's
+                    // word, and the offerer sends the next Down in the pass that reads it. Never a delete from here.
+                    Deletes { op: Operation::None, failed: true, id } if id != asked.delete => RentState::Refused { word: DELETE_FAILED },
+                    _ => shown,
+                },
+            }
+        }
         Seen::NotOurs => UNKNOWN_BOX,
         Seen::CannotTell => RentState::CannotTell,
         Seen::NotThere => absent(core, &gce, &ask.key, ask.up_told, stopped_at(cx, view, &ask.key), RentState::CannotTell)?,
@@ -291,9 +298,9 @@ fn look_up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentLook
     answer(&state, Batch::new())
 }
 
-/// The told row of the failed delete `failed`: its word was answered once.
-fn told_key(failed: &str) -> RowKey {
-    RowKey::by_id(kinds::DELETE_TOLD, Id::of(purposes::DELETE_TOLD, &[failed.as_bytes()]))
+/// The key of a box's asked row: the newest delete journalled for it.
+fn asked_key(key: &Id) -> RowKey {
+    RowKey::by_id(kinds::DELETE_ASKED, Id::of(purposes::DELETE_ASKED, &[key.as_bytes()]))
 }
 
 /// The key of a box's stop row.
@@ -306,25 +313,13 @@ fn stopped_at(cx: &ActContext, view: &dyn View, key: &Id) -> Option<u64> {
     own_row::<StoppedRow>(cx, view, &stopped_key(key)).map(|(_, row)| row.stopped_ms)
 }
 
-/// `batch` with the box's stop row deleted and with every told row of the key's chain of deletes deleted: once the
-/// box is gone nothing of it is kept.
-fn forget_box(cx: &ActContext, view: &dyn View, key: &Id, mut batch: Batch) -> Batch {
-    if let Some((row, _)) = own_row::<StoppedRow>(cx, view, &stopped_key(key)) {
-        batch = batch.expect(stopped_key(key), Expected::Version(row.version())).delete(stopped_key(key));
-    }
-    forget_told(cx, view, key, batch)
-}
-
-/// `batch` with every told row of the key's chain of deletes deleted: once a delete is asked again, or the box is
-/// gone, no failure before it is answered again.
-fn forget_told(cx: &ActContext, view: &dyn View, key: &Id, mut batch: Batch) -> Batch {
-    let mut id = delete_id(key);
-    for _ in 0..MOST_DELETES {
-        let told = told_key(&id);
-        if let Some((row, ())) = own_row::<()>(cx, view, &told) {
-            batch = batch.expect(told.clone(), Expected::Version(row.version())).delete(told);
+/// `batch` with the box's stop row and asked row deleted, each where `reach` lets the act meet it: once the box is
+/// gone nothing of it is kept.
+fn forget_box(view: &dyn View, key: &Id, reach: impl Fn(&Row) -> bool, mut batch: Batch) -> Batch {
+    for row_key in [stopped_key(key), asked_key(key)] {
+        if let Some(row) = view.get(&row_key).filter(|row| reach(row)) {
+            batch = batch.expect(row_key.clone(), Expected::Version(row.version())).delete(row_key);
         }
-        id = next_delete_id(&id);
     }
     batch
 }
@@ -346,7 +341,7 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
             RentState::NotThere | RentState::Refused { .. } => RentState::Gone { billed_ms: Some(0) },
             // Gone: no told row of the key outlives the box.
             gone @ RentState::Gone { .. } => {
-                batch = forget_box(cx, view, &ask.key, batch);
+                batch = forget_box(view, &ask.key, |row| row.place.is_inside(&cx.place), batch);
                 gone
             }
             // Asked, cannot tell, or taken away by GCE (its billed time unknown): as told.
@@ -358,20 +353,18 @@ fn down(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentDown) -
                 let draft = Draft::in_form(stopped_key(&ask.key), kinds::BOX_STOPPED, cx.place, &StoppedRow { stopped_ms }).map_err(|_| unreadable("the stop row"))?;
                 batch = batch.expect(stopped_key(&ask.key), Expected::Absent).put(draft);
             }
-            let asked = deletes(core, &gce, &ask.key, true)?;
-            let told = asked.failed.as_ref().map(|(failed, word)| (told_key(failed), word.clone()));
-            match (asked.op, told) {
-                (Operation::NotDone, _) => RentState::Asked,
-                (Operation::CannotTell, _) => RentState::CannotTell,
-                // GCE failed the last delete: its word is answered once (gpu-jobs decides); the Down after asks again.
-                (_, Some((key, word))) if own_row::<()>(cx, view, &key).is_none() => {
-                    let draft = Draft::in_form(key.clone(), kinds::DELETE_TOLD, cx.place, &()).map_err(|_| unreadable("the told row"))?;
-                    batch = batch.expect(key, Expected::Absent).put(draft);
-                    RentState::Refused { word }
-                }
+            let now = deletes(core, &gce, &ask.key, true)?;
+            match now.op {
+                Operation::NotDone => RentState::Asked,
+                Operation::CannotTell => RentState::CannotTell,
+                // No delete out, or the last one failed (GCE ignores a repeat of an id it knows): every Down is a new
+                // request, asked at once under the newest id; the asked row says which, so the look-up stops giving
+                // the failed word. A box GCE stopped is deleted with its disk (the create's boot disk is `autoDelete`).
                 _ => {
-                    batch = forget_told(cx, view, &ask.key, batch);
-                    core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &gce.login(wire::delete(&gce.row.project, &zone, &name, &asked.id)).encode(), None).journalled()?;
+                    core.call_port(&PortCall::new(ports::COMPUTE, ports::DELETE), &gce.login(wire::delete(&gce.row.project, &zone, &name, &now.id)).encode(), None).journalled()?;
+                    let expected = own_row::<DeleteAskedRow>(cx, view, &asked_key(&ask.key)).map_or(Expected::Absent, |(row, _)| Expected::Version(row.version()));
+                    let draft = Draft::in_form(asked_key(&ask.key), kinds::DELETE_ASKED, cx.place, &DeleteAskedRow { key: ask.key, account: gce.id, delete: now.id }).map_err(|_| unreadable("the asked row"))?;
+                    batch = batch.expect(asked_key(&ask.key), expected).put(draft);
                     RentState::Asked
                 }
             }
@@ -463,19 +456,41 @@ fn boxes(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, account: Id) ->
 
 /// The sweep job: each account its view gives (the pack's own job is judged for the whole vault; any other caller
 /// only inside its place), listed under the vault's tag and reported to gpu-jobs at the account's place (where its
-/// unknown boxes are written for the Owner). A listing that does not read is reported as not whole, with no box.
+/// unknown boxes are written for the Owner). A listing that does not read is reported as not whole, with no box. An
+/// account whose listing or report is refused stops no other: it is answered by its id and the refusal's word, and
+/// the receipt ends in `rented.gce.sweep_not_whole`. A WHOLE listing proves gone every box of the account it does
+/// not show: the rows this pack kept for it are deleted.
 fn sweep(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
     let own = cx.is_own_act_of(&PACK);
-    for (_, stored) in view.scan(&kinds::ACCOUNT, b"").into_iter().filter(|(_, row)| row.kind == kinds::ACCOUNT && (own || row.place.is_inside(&cx.place))) {
+    let reach = |row: &Row| own || row.place.is_inside(&cx.place);
+    let (mut batch, mut missed) = (Batch::new(), Vec::new());
+    for (_, stored) in view.scan(&kinds::ACCOUNT, b"").into_iter().filter(|(_, row)| row.kind == kinds::ACCOUNT && reach(row)) {
         let Ok(row) = stored.read_in_form::<AccountRow>() else { continue };
         let id = account_id(&row.project);
         let gce = Gce { id, labels: Labels { tag: wire::account_tag(&stored.place.world, &id), key: String::new() }, row };
-        let far = read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag)))?;
+        let far = match read_outside(core, ports::FIND, gce.login(wire::find_tagged(&gce.row.project, &gce.labels.tag))) {
+            Ok(far) => far,
+            Err(refusal) => {
+                missed.push(NotSwept { account: id, word: refusal.word });
+                continue;
+            }
+        };
         let (whole, boxes) = wire::read_tagged(&far, &gce.labels.tag).unwrap_or((false, Vec::new()));
+        if whole {
+            for (_, asked) in view.scan(&kinds::DELETE_ASKED, b"").into_iter().filter(|(_, row)| row.kind == kinds::DELETE_ASKED && reach(row)) {
+                let Ok(asked) = asked.read_in_form::<DeleteAskedRow>() else { continue };
+                if asked.account == id && !boxes.iter().any(|shown| shown.key_label == wire::key_label(&asked.key)) {
+                    batch = forget_box(view, &asked.key, reach, batch);
+                }
+            }
+        }
         let call = PortCall::new(rent::PORT, rent::REPORT).filled_by(rent::OFFERER).at(stored.place);
-        core.call_port(&call, &encode(&RentReport { account: id, whole, boxes }), None).answered()?;
+        if let Err(refusal) = core.call_port(&call, &encode(&RentReport { account: id, whole, boxes }), None).answered() {
+            missed.push(NotSwept { account: id, word: refusal.word });
+        }
     }
-    answer(&(), Batch::new())
+    let ends_in = (!missed.is_empty()).then_some(words::SWEEP_NOT_WHOLE);
+    Ok(Answer { output: encode(&missed), batch, ends_in, ..Answer::default() })
 }
 
 fn list(cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {

@@ -15,6 +15,7 @@ pub mod names {
     pub const OUTCOME_TOLD: Name = Name::new("rented.gce.form.outcome_told");
     pub const REQUEST_FRAME: Name = Name::new("rented.gce.form.request_frame");
     pub const FAR_ANSWER: Name = Name::new("rented.gce.form.far_answer");
+    pub const NOT_SWEPT: Name = Name::new("rented.gce.form.not_swept");
 }
 
 /// `rented.gce.account.connect`'s input: a GCE project id and the HANDLE of its kept login (never a value).
@@ -49,6 +50,23 @@ pub struct CreateRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoppedRow {
     pub stopped_ms: u64,
+}
+
+/// The row of the newest delete this pack journalled for a box (keyed by gpu-jobs' key): the key, the account, the
+/// delete's request id. Deleted with the box's stop row by a Down that finds the box gone, or by a sweep whose whole
+/// listing of the account no longer shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteAskedRow {
+    pub key: Id,
+    pub account: Id,
+    pub delete: String,
+}
+
+/// One account the sweep could not sweep, and the word of the refusal (no content).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotSwept {
+    pub account: Id,
+    pub word: core_pack_api::base::register::Name,
 }
 
 /// `rented.gce.box.list`'s answer: the boxes under the vault's tag, and whether GCE's listing was whole (a listing

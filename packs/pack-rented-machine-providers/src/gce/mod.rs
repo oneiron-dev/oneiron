@@ -40,18 +40,18 @@ pub mod verbs {
     pub const BOX_SWEEP: Name = Name::new("rented.gce.box.sweep");
 }
 
-/// Its four kinds of row: the account, a create not told yet, a failed delete told once, a box's own stop. It keeps
-/// NO row of a box's state (gpu-jobs' is the one); the last three go when told, asked again, or the box is gone.
+/// Its four kinds of row: the account, a create not told yet, the newest delete asked for a box, a box's own stop. It
+/// keeps NO row of a box's state (gpu-jobs' is the one); the last three go when told, or when the box is gone.
 pub mod kinds {
     use core_pack_api::base::register::Name;
     /// A GCE account: its project and the id of its kept login (never a value). Keyed by the account's id.
     pub const ACCOUNT: Name = Name::new("rented.gce.account");
     /// A create journalled and not told yet: the box's key under the create's request. Deleted when told.
     pub const CREATE: Name = Name::new("rented.gce.create");
-    /// A delete GCE failed whose failure Down has answered: the next Down asks again under a new request id.
-    pub const DELETE_TOLD: Name = Name::new("rented.gce.delete_told");
+    /// The newest delete journalled for a box: its request id (`forms::DeleteAskedRow`). Keyed by gpu-jobs' key.
+    pub const DELETE_ASKED: Name = Name::new("rented.gce.delete_asked");
     /// When GCE stopped a box of ours by itself (its `lastStopTimestamp`, read by a Down that saw it stopped): where
-    /// the machine's billing ended. Keyed by gpu-jobs' key; deleted by the Down that finds the box gone.
+    /// the machine's billing ended. Keyed by gpu-jobs' key; deleted with the asked row.
     pub const BOX_STOPPED: Name = Name::new("rented.gce.box_stopped");
 }
 
@@ -103,11 +103,11 @@ pub mod purposes {
     pub const VAULT_TAG: Purpose = Purpose::new("rented.gce.vault_tag");
     /// The id of a create's row: the create's request (its act and number).
     pub const CREATE: Purpose = Purpose::new("rented.gce.create");
-    /// The id of a failed delete's told row: the failed delete's request id.
-    pub const DELETE_TOLD: Purpose = Purpose::new("rented.gce.delete_told");
+    /// The id of a box's asked row: gpu-jobs' key.
+    pub const DELETE_ASKED: Purpose = Purpose::new("rented.gce.delete_asked");
     /// The id of a box's stop row: gpu-jobs' key.
     pub const BOX_STOPPED: Purpose = Purpose::new("rented.gce.box_stopped");
-    pub const ALL: [Purpose; 6] = [ACCOUNT, BOX, VAULT_TAG, CREATE, DELETE_TOLD, BOX_STOPPED];
+    pub const ALL: [Purpose; 6] = [ACCOUNT, BOX, VAULT_TAG, CREATE, DELETE_ASKED, BOX_STOPPED];
 }
 
 /// Its words.
@@ -138,6 +138,8 @@ pub mod words {
     pub const CREATE_NOT_CONFIRMED: Name = Name::new("rented.gce.create_not_confirmed");
     pub const ERROR_WORDS: [Name; 7] = [UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, BAD_PROJECT, NO_SUCH_CLASS, NO_BOOT_IMAGE, TERMS_NOT_HANDED];
     /// Words an answer carries in `RentState::Refused`, not a refusal of the act.
+    /// The receipt word of a sweep that could not sweep every account (its answer names which, and why).
+    pub const SWEEP_NOT_WHOLE: Name = Name::new("rented.gce.sweep_not_whole");
     pub const STATE_WORDS: [Name; 5] = [QUOTA, PROVIDER_REFUSED, LOGIN_REFUSED, UNKNOWN_BOX, CREATE_NOT_CONFIRMED];
 }
 

@@ -309,8 +309,15 @@ impl Vault {
 
     /// The same, for the account of `project`.
     pub fn connect_project(&mut self, project: &str) -> AccountSeen {
+        self.connect_bound(project, &[verbs::BOX_SWEEP])
+    }
+
+    /// The same, with the login bound for Up, Down, the look-up and the listing, and for the `more` purposes only (an
+    /// account connected before the sweep existed has no binding for it).
+    pub fn connect_bound(&mut self, project: &str, more: &[Name]) -> AccountSeen {
         let account = account_id(project);
-        let bindings = [verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_LIST, verbs::BOX_SWEEP].map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+        let purposes = [verbs::UP, verbs::DOWN, verbs::LOOK_UP, verbs::BOX_LIST].into_iter().chain(more.iter().cloned());
+        let bindings = purposes.map(|purpose| Binding { account, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).collect();
         let issuer = Destination { host: ISSUER.into(), subdomains: false };
         let client: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings: Vec::new(), placement: Placement::ClientSecret { issuer: issuer.clone() }, paid: false, value: CLIENT_SECRET.to_vec() }, core_vault::log::log_place());
         let client = RenewalClient::Confidential { id: CLIENT_ID.into(), secret: Handle(client.secret) };

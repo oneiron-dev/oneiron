@@ -88,3 +88,30 @@ fn the_sweep_reports_a_stray_under_the_vaults_tag_to_the_real_offerer_and_delete
     let far = vault.far.lock().unwrap();
     assert_eq!((far.deletes, far.instances.len()), (0, 2), "the sweep deletes nothing");
 }
+
+/// The reading's MED body.rs:473: one account whose listing is refused (here: a login connected with no binding for
+/// the sweep's purpose) stops no other. The sweep answers which account it could not sweep and the refusal's word,
+/// and the vault's own account (named for the Owner's line in `gpu.rent.accounts`) is listed and reported to the REAL offerer, which shows its stray as unknown.
+#[test]
+fn an_account_the_sweep_cannot_list_stops_no_other_and_is_named() {
+    use pack_gpu_jobs::forms::UnknownBoxSeen;
+    use pack_rented_machine_providers::gce::{forms::NotSwept, verbs};
+    let mut vault = Vault::with_the_real_offerer();
+    vault.connect();
+    an_order_waiting(&mut vault);
+    // An account scanned BEFORE the vault's own, so a sweep that stopped at it would never reach the other.
+    let first = (2..).map(|n| format!("example-project-{n}")).find(|p| pack_rented_machine_providers::gce::body::account_id(p).as_bytes() < Vault::account().as_bytes()).expect("a project id");
+    let unswept = vault.connect_bound(&first, &[]).account;
+    let tag = wire::account_tag(&home().world, &Vault::account());
+    vault.far.lock().unwrap().holds("oneiron-stray-1", serde_json::json!({ wire::VAULT_LABEL: tag, wire::KEY_LABEL: wire::key_label(&a_key("a key no order holds")) }));
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+    }
+    let unknown: Vec<UnknownBoxSeen> = vault.owner(gpu_verbs::UNKNOWN_BOX_LIST, &(), home());
+    assert_eq!(unknown.iter().map(|seen| seen.row.resource.clone()).collect::<Vec<_>>(), vec![format!("{ZONE}/oneiron-stray-1")], "the sweep job went on past the refused account: the next was listed and reported");
+    // The same verb called by the Owner answers which account it could not sweep and why (its report is refused too:
+    // gpu-jobs hears a report only in the provider's own act).
+    let missed: Vec<NotSwept> = vault.owner(verbs::BOX_SWEEP, &(), home());
+    let unswept_word = missed.iter().find(|m| m.account == unswept).map(|m| m.word.to_string());
+    assert_eq!(unswept_word.as_deref(), Some("secret.binding_not_on_record"), "the account by its id and the refusal's word: {missed:?}");
+}

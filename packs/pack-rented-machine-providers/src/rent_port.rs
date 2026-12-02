@@ -83,6 +83,9 @@ fn with_some(bytes: &[u8]) -> Option<Vec<u8>> {
 pub const BOX_HAS_NO_END: Name = Name::new("gpu.box_has_no_end");
 /// The port's word (gpu-jobs' tenth issue): the filler's price list no longer gives the handed terms; no box is made.
 pub const TERMS_CHANGED: Name = Name::new("gpu.rent_terms_changed");
+/// NAMES[gpu-jobs] (fifteenth issue): a look-up's word for a box still held whose LAST delete sent failed; the offerer
+/// sends one more `gpu.rent.down` in the pass that reads it.
+pub const DELETE_FAILED: Name = Name::new("gpu.rent_delete_failed");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sharing {

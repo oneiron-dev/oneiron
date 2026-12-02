@@ -303,30 +303,70 @@ fn a_call_at_another_place_does_not_reach_the_account_or_the_provider() {
     assert_eq!(vault.far.lock().unwrap().instances.len(), 1, "the box stands");
 }
 
-/// The lead's ruling of 3 Dec (line 4): GCE ignores a repeat of a request id it knows, so a delete it failed is never
-/// asked again under the same id. The failure is answered once by GCE's word (gpu-jobs decides); the Down after
-/// asks again under an id derived from the failed one, and the box is deleted.
+/// GCE's deletes and the boxes it holds.
+fn deletes_and_boxes(vault: &Vault) -> (usize, usize) {
+    let far = vault.far.lock().unwrap();
+    (far.deletes, far.instances.len())
+}
+
+/// Two passes of the sweep job (its cadence is ten minutes).
+fn sweeps(vault: &mut Vault) {
+    for _ in 0..2 {
+        vault.tick_after(601_000);
+    }
+}
+
+/// gpu-jobs' fifteenth issue (the reading's HIGH body.rs:366): GCE ignores a repeat of a request id it knows, so a
+/// delete it failed is never asked again under its own. The look-up answers the port's word `gpu.rent_delete_failed`
+/// only while the last delete sent failed and no newer one is journalled; the offerer's Down in that pass asks again
+/// at once under an id derived from the failed one; the box is deleted; a look-up (a read) deletes no row, and the
+/// next whole sweep deletes the rows kept for the gone box.
 #[test]
-fn a_failed_delete_is_told_by_its_word_and_the_next_takes_a_new_id() {
+fn a_failed_delete_is_told_by_the_ports_word_and_the_next_down_asks_again_at_once() {
     let mut vault = with_a_box_standing();
+    let shown = RentState::Up { resource: format!("{ZONE}/{}", wire::box_name(&a_key("attempt 1"))), rate: 3, machine: None };
     vault.far.lock().unwrap().fail_deletes = 1;
     assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked);
+    assert_eq!(look_up(&mut vault, "attempt 1"), shown, "a delete journalled, not failed: what GCE shows");
     vault.ticks(3);
-    let deletes_and_boxes = |vault: &Vault| {
-        let far = vault.far.lock().unwrap();
-        (far.deletes, far.instances.len())
-    };
     assert_eq!(deletes_and_boxes(&vault), (1, 1), "GCE took the delete and failed it: the box stands");
-    assert_eq!(down(&mut vault, "attempt 1"), RentState::Refused { word: words::PROVIDER_REFUSED }, "the failure, by its word");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Refused { word: DELETE_FAILED }, "the last delete sent failed: the port's word");
+    assert_eq!(deletes_and_boxes(&vault).0, 1, "the look-up sends no delete");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "the Down of that pass asks again at once");
+    assert_eq!(look_up(&mut vault, "attempt 1"), shown, "a newer delete is journalled: the word is given no more");
     vault.ticks(3);
-    assert_eq!(vault.far.lock().unwrap().deletes, 1, "nothing is sent with the refusal");
-    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked, "asked again, under a new id");
-    vault.ticks(3);
-    assert_eq!(deletes_and_boxes(&vault), (2, 0), "the second delete deleted the box");
+    assert_eq!(deletes_and_boxes(&vault), (2, 0), "the second delete, under a new id, deleted the box");
     assert!(matches!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "gone, with its billed time");
-    assert!(matches!(down(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(_) }), "a Down after: gone");
-    assert_eq!(rows_of_a_box(&mut vault), 0, "no told row outlives the box (the reading's MED body.rs:309)");
+    assert!(rows_of_a_box(&mut vault) > 0, "a look-up is a read: it deleted no row");
+    sweeps(&mut vault);
+    assert_eq!(rows_of_a_box(&mut vault), 0, "the whole sweep that no longer shows the box deleted its rows (the reading's MED body.rs:348)");
     assert!(matches!(up(&mut vault, "attempt 1"), RentState::Gone { .. }), "Up after our own delete says gone, as the look-up does");
+    assert_eq!(deletes_and_boxes(&vault).0, 2, "no delete is sent once GCE says the box is gone");
+}
+
+/// The twin for a box GCE stopped by itself (taken away, its disk kept): its failed delete is told by the same word,
+/// the next Down deletes it (the box with its `autoDelete` boot disk), its billed time ends at its own stop, and the
+/// stop row goes with the next whole sweep.
+#[test]
+fn a_stopped_box_whose_delete_failed_is_asked_again_and_its_rows_go_with_the_sweep() {
+    let mut vault = with_a_box_standing();
+    {
+        let mut far = vault.far.lock().unwrap();
+        far.clock_s += 600;
+        far.stops(&wire::box_name(&a_key("attempt 1")));
+        far.clock_s += 3_000;
+        far.fail_deletes = 1;
+    }
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::TakenAway, "stopped, no delete of ours: taken away");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked);
+    vault.ticks(3);
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Refused { word: DELETE_FAILED }, "not TakenAway: the last delete failed");
+    assert_eq!(down(&mut vault, "attempt 1"), RentState::Asked);
+    vault.ticks(3);
+    assert_eq!(deletes_and_boxes(&vault), (2, 0), "the stopped box is deleted");
+    assert_eq!(look_up(&mut vault, "attempt 1"), RentState::Gone { billed_ms: Some(600_000) }, "billed to the box's own stop");
+    sweeps(&mut vault);
+    assert_eq!(rows_of_a_box(&mut vault), 0, "no stop row and no asked row outlive the box");
 }
 
 /// The reading's MED body.rs:247: GCE stopped the box by itself (its end, or a spot box taken back) before gpu-jobs'

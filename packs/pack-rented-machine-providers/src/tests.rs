@@ -203,7 +203,7 @@ fn up_and_down_are_declared_one_way_with_their_losses() {
     assert_eq!(down.access, Access::Write { class: classes::DELETE_ITEMS, undo: Undo::OneWay });
     assert_eq!(down.losses, vec![Loss::DataWithNoCopy]);
     let kinds: Vec<Name> = decl.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(kinds, vec![crate::gce::kinds::ACCOUNT, crate::gce::kinds::CREATE, crate::gce::kinds::DELETE_TOLD, crate::gce::kinds::BOX_STOPPED], "no row of a box's state: the account, a create the core has not told, a failed delete told, the moment GCE stopped a box");
+    assert_eq!(kinds, vec![crate::gce::kinds::ACCOUNT, crate::gce::kinds::CREATE, crate::gce::kinds::DELETE_ASKED, crate::gce::kinds::BOX_STOPPED], "no row of a box's state: the account, a create the core has not told, the newest delete asked, the moment GCE stopped a box");
 }
 
 /// The lead's ruling of 3 Dec (line 1): `up_told` stands at the END of `RentDown` and `RentLookUp` and is left out
