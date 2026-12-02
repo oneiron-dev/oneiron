@@ -611,3 +611,39 @@ fn a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by
     let labels: Vec<String> = stored.iter().filter(|(_, row)| row.kind == tag_stand_in::PERSON).filter_map(|(_, row)| row.read::<core_pack_api::rows::memory::EntityBody>()).map(|body| body.label).collect();
     assert!(labels.len() == 2 && labels.contains(&"Ann Lee".to_string()) && labels.contains(&"Ann Li".to_string()), "both entities stand as they were: {labels:?}");
 }
+
+#[test]
+fn the_take_back_of_a_later_answer_goes_one_step_back_and_never_restores_the_entity_the_person_rejected() {
+    for someone_new_is_the_later_answer in [false, true] {
+        let mut vault = vault();
+        let ann = person(&mut vault, "Ann Lee", home());
+        let other = person(&mut vault, "Cy Dunn", home());
+        let sent = turn(&mut vault, "send it to Ann Lee");
+        let named = observe(&mut vault, &sent, &[(11, 18)]);
+        vault.tick_after(1_000);
+        assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(ann), "the lookup binds the name to the person");
+        // "Not Ann": the person's answer.
+        let not_ann: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: named[0].clone() }, home());
+        assert!(not_ann.restored);
+        // A later answer: another entity of the kind, or someone new.
+        let later = match someone_new_is_the_later_answer {
+            true => someone_new(&mut vault, &named[0]),
+            false => {
+                let chosen: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention: named[0].clone(), choice: Choice::Entity(other) }, home());
+                assert_eq!(chosen.binding, Binding::Known(other));
+                other
+            }
+        };
+        assert_eq!(need_of(&mut vault, &named[0]), Need::Settled(later));
+        // The later answer is taken back: one step back, to "not Ann", never past it to what the lookup had bound.
+        let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: named[0].clone() }, home());
+        assert!(undone.restored);
+        assert_eq!(need_of(&mut vault, &named[0]), Need::Asked { candidates: vec![] }, "no sender acts for the person rejected (someone new: {someone_new_is_the_later_answer})");
+        let stored = stored_links(&mut vault);
+        assert!(stored.iter().all(|link| link.binding != Binding::Known(ann)), "no stored link names the person rejected as known: {stored:?}");
+        observe_at(&mut vault, &sent, &[(11, 18)], Moment(1));
+        vault.tick_after(1_000);
+        assert_eq!(links(&mut vault, &sent)[0].binding, Binding::Candidates(vec![]), "the answer \"not Ann\" stands over a replay of the observation");
+        assert_eq!(need_of(&mut vault, &named[0]), Need::Asked { candidates: vec![] });
+    }
+}

@@ -90,7 +90,8 @@ pub struct Link {
     /// How sure the rung was, 0.0 to 1.0.
     pub confidence: f32,
     pub state: LinkState,
-    /// The link as the lookup left it before the first settle, kept so that `resolve.unsettle` can restore it.
+    /// The link before the last answer (the lookup's, or an earlier answer of a person), kept so that
+    /// `resolve.unsettle` goes ONE step back.
     pub before: Option<Earlier>,
     pub at: Moment,
 }

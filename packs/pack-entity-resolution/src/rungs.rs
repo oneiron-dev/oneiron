@@ -211,12 +211,11 @@ pub fn entities(binding: &Binding) -> Vec<EntityId> {
 }
 
 /// A person's answer applied to a link (old `I/settlement.rs`): a choice makes the link known and settled and keeps
-/// the binding before it; "apart" takes one entity out of the candidates. `someone` is the entity put for
+/// the link before it (the lookup's, or the person's answer it replaces); "apart" takes one entity out of the candidates. `someone` is the entity put for
 /// "someone new". `of_its_kind`: the body found the chosen entity to be of the mention's kind, for a provisional
 /// mention or a link with no candidate left. `None` when the choice does not apply (apart from an entity the link
 /// does not name).
 pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, of_its_kind: bool, at: core_pack_api::rows::scope::Moment) -> Option<Link> {
-    let before = Some(link.before.clone().unwrap_or(Earlier { binding: link.binding.clone(), rung: link.rung, confidence: link.confidence, state: link.state }));
     let binding = match choice {
         // Only one of the ask's candidates (old `I/settlement.rs` lines 34 to 43): the link's, or those it had before
         // an earlier answer. A provisional mention, and a link with no candidate left, takes an entity of its kind,
@@ -232,10 +231,19 @@ pub fn settled(link: &Link, choice: &Choice, someone: Option<EntityId>, of_its_k
             binding_of(named.into_iter().filter(|other| other != entity).collect())
         }
     };
+    // ONE step back for one take-back: a link that already holds a person's answer is itself what the next answer
+    // keeps, so a take-back never goes past a person's answer ("not that entity") to what the lookup had bound. The
+    // same answer given again changes nothing and keeps what the first one kept.
+    let own = Earlier { binding: link.binding.clone(), rung: link.rung, confidence: link.confidence, state: link.state };
+    let before = match link.state {
+        LinkState::Settled if binding == link.binding => link.before.clone(),
+        LinkState::Settled => Some(own),
+        LinkState::Suggested | LinkState::Unsure => Some(link.before.clone().unwrap_or(own)),
+    };
     Some(Link { binding, rung: Rung::Settled, confidence: 1.0, state: LinkState::Settled, before, at, ..link.clone() })
 }
 
-/// The entities a person may choose for a link: those it names and those it named before its first settle.
+/// The entities a person may choose for a link: those it names and those the link before its last answer named.
 pub fn candidates_of(link: &Link) -> Vec<EntityId> {
     let mut named = entities(&link.binding);
     named.extend(link.before.iter().flat_map(|before| entities(&before.binding)));

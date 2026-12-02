@@ -165,7 +165,7 @@ proptest! {
     }
 
     /// FIX 3327 of the old code: a take-back restores only what still stands as the settle left it, and restores
-    /// the decision the lookup made, whole.
+    /// the link before THAT settle, whole.
     #[test]
     fn a_take_back_restores_the_earlier_decision_only_while_the_settle_stands(named in entities(), pick in 0usize..20) {
         prop_assume!(!named.is_empty());
@@ -178,8 +178,14 @@ proptest! {
         prop_assert_eq!(rungs::settled(&before, &Choice::Entity(entity(200)), None, false, Moment(2)), None);
         prop_assert_eq!(rungs::settled(&settled, &Choice::Entity(entity(200)), None, false, Moment(3)), None);
         let again = rungs::settled(&settled, &Choice::Entity(second), None, false, Moment(3)).unwrap();
+        prop_assert_eq!(rungs::settled(&settled, &Choice::Entity(first), None, false, Moment(3)).unwrap().before, settled.before.clone(), "the same answer given again keeps what the first kept");
+        // One answer taken back: the decision the lookup made, whole.
+        let once = rungs::unsettled(&settled, Moment(3)).unwrap();
+        prop_assert_eq!(Link { at: before.at, ..once }, before.clone(), "the decision before the settle");
+        // The old take-back undoes ONE settle (each settle recorded its own inverse): the take-back of a second
+        // answer restores the first answer, never the lookup's decision past it.
         let restored = rungs::unsettled(&again, Moment(4)).unwrap();
-        prop_assert_eq!(Link { at: before.at, ..restored.clone() }, before.clone(), "the decision before the FIRST settle");
+        prop_assert_eq!(Link { at: settled.at, before: settled.before.clone(), ..restored.clone() }, settled.clone(), "one step back: the answer before the second settle");
         prop_assert_eq!(rungs::unsettled(&restored, Moment(5)), None, "nothing stands to take back");
         let rewritten = Link { state: LinkState::Suggested, rung: Rung::ExactKey, ..again };
         prop_assert_eq!(rungs::unsettled(&rewritten, Moment(5)), None, "a link changed since the settle is not taken back");
