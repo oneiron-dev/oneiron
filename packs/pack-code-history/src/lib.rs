@@ -4,6 +4,7 @@
 //! the body and the verbs are the spine's. `PORTED.md` beside this crate says what each module stands for.
 
 pub mod code_locator;
+pub mod cjs_symbols;
 pub mod code_refusal;
 pub mod commit_chain;
 pub mod conflict_claim;
