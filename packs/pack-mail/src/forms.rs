@@ -352,6 +352,7 @@ pub struct CalendarPart {
     pub text: Vec<u8>,
     /// The rows the caller made the text from (rows its act is shown); empty for text that came from no row of
     /// the vault. The erase of one of them takes the draft's parts, and a send approved with them does not leave.
+    /// It is the caller's word: nothing checks it against the bytes (NOTES.md, "The sources of a part").
     pub written_from: Vec<RowKey>,
 }
 
@@ -366,8 +367,10 @@ pub struct AttachedFile {
     pub written_from: Vec<RowKey>,
 }
 
-/// The parts of one draft as they are stored: ONE row for the draft, whatever the count of its revisions, at the
-/// outgoing message's id in the table `mail.draft_parts`. A revision's record names it by [`PartsRow::hash`].
+/// The parts of one revision of a draft as they are stored in the table `mail.draft_parts`: at the key of the
+/// outgoing message's id followed by the revision record's id, written from that record and from the parts'
+/// `written_from`. Only the current revision's row stands (a new revision deletes the earlier one in its batch);
+/// the revision's record names it by [`PartsRow::hash`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PartsRow {
     pub calendar: Option<CalendarPart>,

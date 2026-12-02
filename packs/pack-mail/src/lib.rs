@@ -47,8 +47,9 @@ pub mod kinds {
     pub const DRAFT: Name = Name::new("mail.draft");
     /// An outgoing message: its current revision, its recipients, its send and the send's settlement.
     pub const OUTGOING: Name = Name::new("mail.outgoing");
-    /// The parts of one draft (its calendar part, its files): one row for the draft, at the outgoing message's id,
-    /// whatever the count of its revisions. It goes with the erase of the outgoing row and of a row it was written from.
+    /// The parts of one revision of a draft (its calendar part, its files), keyed by the outgoing message's id and
+    /// the revision record's id; only the current revision's stands. It goes with the erase of the outgoing row, of
+    /// the revision's record and of a row a part was written from.
     pub const DRAFT_PARTS: Name = Name::new("mail.draft_parts");
     /// How far the import of one mail archive has come.
     pub const IMPORT: Name = Name::new("mail.import");
