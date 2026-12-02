@@ -20,6 +20,12 @@ A lens file has five parts:
 A file is checked with `lens.check`, frozen as a version with `lens.propose` (the caller names the place where the
 lens is read), drawn with `lens.render`, and taken back with `lens.withdraw`.
 
+A Member and a Delegate hold `lens.propose` by the pack's preset and do not hold `lens.withdraw`. The receipt of
+their proposal still names `lens.withdraw` as its undo: that undo is not theirs to call. The Owner takes such a
+proposal back for them, or a person whose Grant from the Owner names `lens.withdraw` at that place. Until then the
+version stands and is drawn only where a call names it or a slot is moved to it. `lens.export` names who proposed
+a version (`proposer`).
+
 ## The tree
 
 `{"kit_version": 3, "apps_contract_version": ..., "root": <node>}`. A node is
@@ -39,6 +45,10 @@ The closed set of atom kinds (kit version 3):
 
 An atom of any other kind is refused (`lens.unknown_atom`). No atom fetches an address, runs a script or makes a
 network call, and a leaf whose text holds one is refused while the Setting `lens.refuse_addresses_in_leaves` is on.
+The refusal names the word it refused (its first 40 bytes, as the guard read it) beside the Setting. A word shaped
+`letters:rest` is read as an address whatever its scheme: `Q3:revenue` is refused, `Q3: revenue` passes, and a
+double colon (`std::fmt`) passes. A host with a path or a port (`host.example/x`, `10.0.0.1:8080`, `localhost/x`)
+is refused with or without a scheme.
 
 ## Bounds
 
@@ -51,15 +61,19 @@ A card is a small tree sent into a conversation in parts (`lens.card.emit`), pat
 (`lens.card.respond`) and archived (`lens.card.archive`). Each change is a new row of the card; the card goes when
 its turn is erased.
 
-A part is stored only when the card's stream takes it after the parts already stored: a second `card_start`, a part
-out of order and a part for an archived card are refused and nothing is stored. A card is whole, and `active`, from
-the part that makes its stream whole. A card holds at most 4,096 rows and 64 MiB of parts and patches.
+A card's parts are taken only from its emitter: the writer of its first `card_start`. A part by anyone else is
+refused `lens.not_the_emitter` and nothing is stored; anyone who holds the verbs may still patch the card's state
+and respond to it. A part is stored only when the card's stream takes it after the emitter's parts already stored:
+a second `card_start`, a part out of order and a part for an archived card are refused and nothing is stored, and
+one act writes one part. A card is whole, and `active`, from the part that makes its stream whole. Its rows are
+read in the order their writes were accepted. A card holds at most 4,096 rows and 64 MiB of parts and patches.
 
 What a host may trust of a response: that the card was whole and not archived, and that the response named the
 tree its clicker saw (`saw`, the fingerprint `lens.card.read` answered). The receipt a response names is recorded
 as its caller said it and is checked by nothing, so `responded` means "a response was recorded" and closes
 nothing: a later response is taken on the same checks. A host that must know that a click really ran reads the
-receipt of the verb call itself. The writer of a response's row is the person or the agent that sent it.
+receipt of the verb call itself. The writer of a response's row is the person or the agent that sent it, and a
+writer holds one response row of a card: a later response of the same writer replaces it.
 
 A click on a drawing of a lens (`lens.action.resolve`) names the `fingerprint` that `lens.render` answered for
 that drawing. When the lens no longer gives it (the slot moved to a version that reads or resolves otherwise), the
