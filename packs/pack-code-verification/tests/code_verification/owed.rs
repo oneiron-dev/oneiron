@@ -118,6 +118,28 @@ fn installed_and_used_with_no_step_by_hand() {
     assert!(rows_of_the_pack(&mut vault).is_empty(), "the task is a row of the tasks pack; this pack keeps none");
 }
 
+/// Through the Gate, a tree with a plain test, a property, a fuzz target and a Kani harness lists them at rungs 1, 2,
+/// 2 and 3, each "not checked on this tree" with its next step: run the check (no verdict file is at hand before
+/// `sandbox-runner`).
+#[test]
+fn the_list_shows_rungs_one_two_two_three_and_the_next_step_through_the_gate() {
+    use pack_code_verification::forms::Next;
+    let files = [
+        ("src/merge.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn merge_rows_commute() {}\n}\n"),
+        ("tests/props.rs", "proptest! {\n    #[test]\n    fn merge_is_total(a in 0u8..9) {\n        merge(a, a);\n    }\n}\n"),
+        ("fuzz/fuzz_targets/decode.rs", "fuzz_target!(|data: &[u8]| {\n    let _ = decode(data);\n});\n"),
+        ("src/proofs.rs", "#[kani::proof]\n#[kani::unwind(4)]\nfn tombstone_outlives_its_row() {}\n"),
+    ];
+    let list = adapters::list(&files.map(|(path, text)| (path.to_owned(), text.to_owned())), &adapters::ToolPins::default());
+    let mut vault = installed_with_reads(queue_reads::body(repository(), repository_project(), green(), vec![(green(), encode(&list))]));
+    let place = repository_project();
+    let listed: Listing = postcard::from_bytes(&done(vault.owner_frame(verbs::LIST, at(&list_args(), place), place), &verbs::LIST).0).expect("the listing's form");
+    let mut got: Vec<_> = listed.statements.iter().map(|s| (s.rung, s.statement.file.as_str(), s.sentence.as_str(), s.next.clone())).collect();
+    got.sort_by_key(|g| (g.0, g.1));
+    let unchecked = |rung, file| (rung, file, "not checked on this tree", Next::RunTheCheck);
+    assert_eq!(got, [unchecked(Rung::Test, "src/merge.rs"), unchecked(Rung::Property, "fuzz/fuzz_targets/decode.rs"), unchecked(Rung::Property, "tests/props.rs"), unchecked(Rung::Specification, "src/proofs.rs")]);
+}
+
 /// The forms of `tasks.create` spelled in this crate are the landed pack's own, byte for byte: one request, one
 /// answer.
 #[test]
