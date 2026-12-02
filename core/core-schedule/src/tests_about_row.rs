@@ -127,3 +127,43 @@ fn a_lapse_of_the_occurrence_in_flight_keeps_the_arming_made_again_under_its_mar
     b.apply(finish(&b.view(), &key, m(later.0 + 1)));
     assert!(b.row(&key).is_none(), "the later arming fired once; a one-time row then leaves");
 }
+
+/// Need CHID-N3, the door of the dedupe: an arming of the same job, row and moment made by another act while the
+/// firing of that moment is in flight is the occurrence in flight itself. The run's end leaves nothing armed and
+/// nothing fires again: one firing for one due moment, however often that moment is armed meanwhile.
+#[test]
+fn another_acts_arming_of_the_moment_in_flight_is_that_occurrence_and_never_a_second_firing() {
+    let job = JobDecl::new(Name::new("merge_queue.hold_ends"), When::PerArming).at_its_subject();
+    let hold = RowKey::new(Name::new("merge_queue.hold"), b"one".to_vec());
+    let key = due_key_about(&job.name, &hold);
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &hold, m(100), &arming(0)));
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    assert!(arm_about(&b.view(), &job, &hold, m(100), &arming(105)).unwrap().is_empty(), "the same moment, armed by another act: nothing to write");
+    b.apply(arm_about(&b.view(), &job, &hold, m(100), &arming(106)));
+    b.apply(finish(&b.view(), &key, m(110)));
+    assert!(b.row(&key).is_none(), "the one-time row leaves with its one firing");
+    assert_eq!(b.tick(5_000, &here()).len(), 0, "never a second firing");
+}
+
+/// Need CHID-N3, the promise: the firing's own arming of the moment it serves is ONE new occurrence, due at once,
+/// that another act's arming of that moment does not take away; the firing of that occurrence arming the old moment
+/// again (an "ensure armed" habit) is no third firing.
+#[test]
+fn the_firings_own_arming_of_its_moment_fires_once_more_and_no_more() {
+    let job = JobDecl::new(Name::new("echoes.again"), When::PerArming).at_its_subject();
+    let echo = RowKey::new(Name::new("echoes.echo"), b"one".to_vec());
+    let key = due_key_about(&job.name, &echo);
+    let mut b = Bench::new();
+    b.apply(arm_about(&b.view(), &job, &echo, m(100), &arming(0)));
+    b.apply(start(&b.view(), &key, m(100), &here()));
+    b.apply(arm_about_by_its_own_firing(&b.view(), &job, &echo, m(100), &arming(101)));
+    assert!(arm_about(&b.view(), &job, &echo, m(100), &arming(102)).unwrap().is_empty(), "another act's same moment: the same arming");
+    b.apply(finish(&b.view(), &key, m(110)));
+    let again = b.row(&key).expect("a new occurrence after the one that ran").next_due();
+    assert!(again > m(100) && again <= m(111), "due at once: {again:?}");
+    b.apply(start(&b.view(), &key, again, &here()));
+    assert!(arm_about_by_its_own_firing(&b.view(), &job, &echo, m(100), &arming(112)).unwrap().is_empty(), "the old moment fired already");
+    b.apply(finish(&b.view(), &key, m(113)));
+    assert!(b.row(&key).is_none(), "two firings, then the one-time row leaves");
+}

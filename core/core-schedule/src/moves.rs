@@ -254,22 +254,38 @@ pub fn due_key_about(job: &Name, about: &RowKey) -> DueKey {
 /// Armed again for the same job and row, it stays ONE due row with the new due time. A due time in the past is
 /// kept as it is: the row is due at once and fires late (SC-3). `arming.place` is the place of the row at `about`.
 /// The job must take a trigger from its arming (`When::PerArming` or `When::Deadline`); whose job it is and
-/// whether the row may be named are the Gate's to judge.
+/// whether the row may be named are the Gate's to judge. An arming for the very moment whose firing is in flight
+/// is that occurrence: nothing more fires (need CHID-N3; the firing's own arming is [`arm_about_by_its_own_firing`]).
 pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming) -> Result<Batch, Refusal> {
+    arm_about_as(view, job, about, due_at, arming, false)
+}
+
+/// Need CHID-N3: [`arm_about`] as the firing in flight of `job` for the row at `about` arms its own job again,
+/// passed by the Gate only on that firing's answer. Its arming for the very moment it serves is a new occurrence
+/// after it, due at once, fired once. It can NOT make a second firing of a moment by any other act's arming.
+pub fn arm_about_by_its_own_firing(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming) -> Result<Batch, Refusal> {
+    arm_about_as(view, job, about, due_at, arming, true)
+}
+
+fn arm_about_as(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming, own_firing: bool) -> Result<Batch, Refusal> {
     let key = due_key_about(&job.name, about);
     let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &InForce::new(), &NO_ZONE)?;
     match find(view, &key)? {
         // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
-        // the firing waits for a person): the run's end keeps the row, due then at the time of this arming. An arming
-        // for the very moment in flight is an arming too (need CHID-N3): it fires at the next tick, once.
+        // the firing waits for a person): the run's end keeps the row, due then at the time of this arming (need CHID-N3):
+        // for the very moment in flight only the firing's own arming is a new occurrence; anyone else's is that occurrence.
         Some(found) if found.due.started_at.is_some() => {
-            let again = found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE);
-            if again.is_none() && found.due.armed_again_in_flight {
-                return Ok(Batch::new());
-            }
-            let mut row = again.unwrap_or_else(|| found.due.clone());
+            let in_flight = due_at == found.due.next_due;
+            let unmoved = found.due.trigger == trigger;
+            let (mut row, again) = match found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) {
+                // Another act armed the moment in flight: what was armed meanwhile ends with it, unless it is that moment.
+                Some(row) if in_flight && !own_firing => (row, unmoved && found.due.armed_again_in_flight),
+                Some(row) => (row, true),
+                None if in_flight && own_firing && !found.due.armed_again_in_flight => (found.due.clone(), true),
+                None => return Ok(Batch::new()),
+            };
             found.go(arming.now, Move::Arm, State::Started)?;
-            row.armed_again_in_flight = true;
+            row.armed_again_in_flight = again;
             Ok(write(Some(&found), &key, Some(&row), found.stored.place))
         }
         Some(found) => arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE),
