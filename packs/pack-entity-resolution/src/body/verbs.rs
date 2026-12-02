@@ -166,9 +166,15 @@ impl ResolveBody {
             }
             (Choice::SomeoneNew, Some((place, provisional))) => {
                 let who = writer(cx, core);
+                // One entity for one provisional row: the row's key (its id and its observation). An entity the row
+                // names that is gone (erased) closed that origin for good: a put there is answered and stores
+                // nothing. The answer given again is put at the row's key and this act's moment.
+                let mut origin = crate::forms::provisional_key(&provisional.id, &provisional.observation).key;
+                if provisional.someone.is_some_and(|gone| !shows(view, core, &gone)) {
+                    origin.extend_from_slice(&cx.at.0.to_be_bytes());
+                }
                 let new = NewEntity {
-                    // One entity for one provisional row: the row's key (its id and its observation).
-                    origin: crate::forms::provisional_key(&provisional.id, &provisional.observation).key,
+                    origin,
                     place: row.place,
                     label: provisional.name.clone(),
                     fields: [(KIND_FIELD.to_string(), provisional.kind.clone())].into(),
