@@ -371,7 +371,8 @@ pub enum Tier {
 
 /// `artifacts.publish`: point `pointer` of the artifact at `version` (`tier` none: the Setting
 /// `artifacts.publish.tier`). The people of the tier `Named` are the frame's audience. The frame of a call that
-/// may be held names the version's row in `ActInput::binds` ([`crate::version_key`] for a file of this pack).
+/// may be held names in `ActInput::binds` every row its pointer is made from: the version's row
+/// ([`crate::version_key`] for a file of this pack), the artifact's row and the pointer's ([`crate::pointer_key`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Publish {
     pub artifact: RowKey,

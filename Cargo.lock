@@ -2955,6 +2955,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-browser-automation"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-vault-views",
+ "pack-web-access",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
