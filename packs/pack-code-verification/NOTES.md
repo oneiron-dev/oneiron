@@ -1,8 +1,8 @@
 # pack-code-verification: notes (first build, then two mend runs after two second readings)
 
-**Three numbers** (on the builders' machine, shared, load 16 to 22 at the time; after the second mend run): 2,536 lines
-of Rust in `src/` apart from the tests (1,498 lines of tests); the second mend run added 321 lines of code (net) and
-318 of tests; `cargo check -p pack-code-verification` after a one-line edit 4.2 s; `cargo test -p
+**Three numbers** (on the builders' machine, shared, load 16 to 22 at the time; after the second mend run): 2,541 lines
+of Rust in `src/` apart from the tests (1,508 lines of tests); the second mend run added 392 lines of code and took 66
+away (net 326), and 337 of tests (26 away); `cargo check -p pack-code-verification` after a one-line edit 4.2 s; `cargo test -p
 pack-code-verification` 1.3 s for 54 tests (47 in the crate, 7 through the base host) once built.
 
 The pack has no old code (0 old lines: proposed by a design, no row of the old map). Every rule here is one its
