@@ -32,6 +32,9 @@ pub(crate) struct CompactAsk {
     pub asked_on: Vec<RowKey>,
     /// This ask owes the fold in flight (its work is keyed by this row's key).
     pub in_flight: bool,
+    /// Who asked: whose kept frames of the folded turns its fold folds (`WriteOrder::reader`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<Id>,
 }
 
 /// The run's asks to fold at the call's place.
@@ -81,7 +84,7 @@ fn owing(answer: Answer, order: &WriteOrder) -> Answer {
 pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     let asks = asks_of(call, args.run);
-    let in_flight = asks.iter().any(|(_, ask)| ask.in_flight);
+    let in_flight = asks.iter().find(|(_, ask)| ask.in_flight);
     // A second ask before its fold starts joins its note to the waiting one (old `folds.rs`, `SelfFoldCall::Compact`);
     // the ask in flight keeps its own: its note is in its order.
     let waiting: Vec<&(RowKey, CompactAsk)> = asks.iter().filter(|(_, ask)| !ask.in_flight).collect();
@@ -105,12 +108,19 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     }
     let key = new_key(kinds::PENDING, args.run, call.cx.act);
     let from = rows.prefix_end().map_or(0, |end| end.saturating_add(1));
-    let order = if in_flight { None } else { order_over(call, args.run, args.turns.clone(), from, (key.clone(), note.clone()), Some(call.cx.for_whom.id))? };
-    let ask = CompactAsk { run: args.run, asked_note: note, asked_on: args.turns, in_flight: order.is_some() };
+    let asker = Some(call.cx.for_whom.id);
+    // The fold in flight is owed again under its own key: the core makes nothing for work that is queued or open,
+    // and asks again work its entry refused (a try the Gate or the Store refused after this body answered), so the
+    // in-flight mark never outlives the work. Work cancelled for good is not asked again (NEED[FOLD-WORK-CANCELLED]).
+    let (order, again) = match in_flight {
+        Some((owed, ask)) => (None, order_over(call, args.run, ask.asked_on.clone(), from, (owed.clone(), ask.asked_note.clone()), ask.asker.or(asker)).ok().flatten()),
+        None => (order_over(call, args.run, args.turns.clone(), from, (key.clone(), note.clone()), asker)?, None),
+    };
+    let ask = CompactAsk { run: args.run, asked_note: note, asked_on: args.turns, in_flight: order.is_some(), asker };
     batch = batch.and(put_ask(call, key, call.cx.place, &ask)?);
     let folds = rows.marks.iter().map(|(_, row)| row.mark.fold).collect();
     let answer = Answer { output: output(&CompactAsked { folds }), batch, ..Answer::default() };
-    Ok(match order {
+    Ok(match order.or(again) {
         Some(order) => owing(answer, &order),
         None => answer,
     })
@@ -128,7 +138,7 @@ fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, mut answer:
         return Ok(answer);
     };
     let place = call.view.get(&key).map_or(call.cx.place, |row| row.place);
-    let Ok(Some(next)) = order_over(call, order.run, ask.asked_on.clone(), from, (key.clone(), ask.asked_note.clone()), order.reader) else {
+    let Ok(Some(next)) = order_over(call, order.run, ask.asked_on.clone(), from, (key.clone(), ask.asked_note.clone()), ask.asker.or(order.reader)) else {
         return Ok(answer);
     };
     answer.batch = std::mem::take(&mut answer.batch).and(put_ask(call, key, place, &CompactAsk { in_flight: true, ..ask })?);
@@ -173,7 +183,12 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
             None => return give_up(words::SOURCE_GONE),
             Some(row) if &row.version() != version => return give_up(words::STALE_REQUEST),
             // NAMES[talk]: a turn is a Memory record of the test set-up's kind until `talk` publishes its forms.
-            Some(row) => texts.push(row.read_in_form::<RecordBody>().map(|body| body.text).or_else(|_| row.read::<RecordBody>().map(|body| body.text).ok_or(())).map_err(|_| unreadable("a turn of the span"))?),
+            // A turn that does not read as one ends the work given up, its ask answered: never a refused try that
+            // leaves the ask in flight.
+            Some(row) => match row.read_in_form::<RecordBody>().map(|body| body.text).or_else(|_| row.read::<RecordBody>().map(|body| body.text).ok_or(())) {
+                Ok(text) => texts.push(text),
+                Err(()) => return give_up(words::INPUT_UNREADABLE),
+            },
         }
     }
     let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();

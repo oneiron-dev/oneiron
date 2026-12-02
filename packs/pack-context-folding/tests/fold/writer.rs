@@ -226,6 +226,34 @@ fn a_run_whose_fold_ended_kept_raw_folds_again_at_its_next_ask() {
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the next ask folded the span");
 }
 
+/// A row of Memory that is not a turn of a log: an entity the Owner puts at home.
+fn not_a_turn(vault: &mut Vault) -> core_pack_api::rows::store::RowKey {
+    use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput};
+    let input = PutEntityInput { kind: Name::new("memory.contact"), origin: b"contact one".to_vec(), label: "a neighbour who lends tools".into(), fields: Default::default(), level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&input).expect("encodes"), ..ActInput::default() };
+    proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_ENTITY, frame, home()), &PUT_ENTITY).0)
+}
+
+/// The in-flight mark does not outlive the work (second reading, HIGH): a try that cannot read a turn of its span
+/// ends the work given up `fold.input_unreadable` and answers its ask, so the next ask, over turns that read, folds.
+#[test]
+fn a_try_that_cannot_read_a_turn_of_its_span_gives_up_and_the_next_ask_folds() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let turns = log(&mut vault, &TEXTS, home());
+    let mut other = turns.clone();
+    other[1] = not_a_turn(&mut vault);
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: other, note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    assert_eq!(epochs(&mut vault), 0, "no epoch over a span with a row that is not a turn");
+    let tables = vault.tables_holding(b"fold.input_unreadable");
+    vault.reopen();
+    assert!(tables.iter().any(|table| table == "run.work (run.work)"), "the work ended given up fold.input_unreadable: {tables:?}");
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    vault.ticks(6);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2)], "the next ask folded the span");
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::PENDING), 0, "no ask stays in flight");
+}
+
 /// An ask made while a fold is in flight is not lost: the landing deletes only the asks its span answered, and the
 /// longer span is folded next, with the later ask's own note (the order of the fold in flight holds the first note).
 #[test]
