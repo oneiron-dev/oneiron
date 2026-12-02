@@ -49,6 +49,9 @@ pub mod names {
     pub const RENT_DOWN: Name = Name::new("gpu.form.rent_down");
     pub const RENT_LOOK_UP: Name = Name::new("gpu.form.rent_look_up");
     pub const UP_TOLD: Name = Name::new("gpu.form.up_told");
+    pub const RENT_REPORT: Name = Name::new("gpu.form.rent_report");
+    pub const UNKNOWN_BOX: Name = Name::new("gpu.form.unknown_box");
+    pub const UNKNOWN_BOXES: Name = Name::new("gpu.form.unknown_boxes");
     pub const RENT_STATE: Name = Name::new("gpu.form.rent_state");
     pub const SLOT_ASK: Name = Name::new("gpu.form.slot_ask");
     pub const SLOT_ANSWER: Name = Name::new("gpu.form.slot_answer");
@@ -828,6 +831,62 @@ pub enum RentState {
     /// The provider took the box away.
     TakenAway,
     CannotTell,
+}
+
+/// The request of `gpu.rent.report`, which this pack fills itself: what a provider's sweep shows under the vault's
+/// label at one account. No answer bytes. A report that is not `whole` proves no absence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RentReport {
+    pub account: Id,
+    pub whole: bool,
+    pub boxes: Vec<ReportedBox>,
+}
+
+/// One box a sweep shows: the provider's name of it, the label of its key (`key_label`) and the provider's status.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedBox {
+    pub resource: String,
+    pub key_label: String,
+    pub status: String,
+}
+
+/// The label a box carries of its key (`RentUp.key`): the key's 32 bytes in base32 (`a` to `z`, then `2` to `7`; no
+/// padding), 52 characters, so that it fits a provider's label of 63.
+pub fn key_label(key: Id) -> String {
+    const LETTERS: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let bits: Vec<usize> = key.as_bytes().iter().flat_map(|byte| (0..8).rev().map(move |bit| usize::from(byte >> bit & 1))).collect();
+    bits.chunks(5).map(|five| LETTERS[five.iter().fold(0, |index, bit| index << 1 | bit) << (5 - five.len())] as char).collect()
+}
+
+/// The state of a box a sweep showed that no row of the vault knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnknownBoxState {
+    /// A sweep showed it. Nothing was asked of its provider.
+    Shown,
+    /// The Owner let it go; the provider has not said that it is gone.
+    LettingGo,
+    /// The provider said it is gone, or a whole report no longer shows it.
+    Gone,
+}
+
+/// A `gpu.unknown_box` row: ids, the provider's name of the box and its status. No content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownBoxRow {
+    pub provider: Name,
+    pub account: Id,
+    pub resource: String,
+    pub key_label: String,
+    pub status: String,
+    /// The moment of the report that first showed it.
+    pub since: Moment,
+    pub state: UnknownBoxState,
+}
+
+/// One unknown box as `gpu.unknown_box.list` gives it; `unknown` is the id `gpu.unknown_box.let_go` takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownBoxSeen {
+    pub unknown: Id,
+    pub row: UnknownBoxRow,
 }
 
 // ---- The forms of the port `gpu.decide` ----

@@ -3,7 +3,7 @@
 //! `gpu.rent.accounts` names for the paying line, and only when it ends a box by itself.
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
-use crate::forms::{AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
+use crate::forms::{RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputRow, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
 use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -218,4 +218,91 @@ pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
     }
     let batch = call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &BoxRow { state: BoxState::Lost, let_go_owed: true, ..row.clone() })?);
     Ok(Answer { batch, ..answer(&BoxOutcome { box_id, state: BoxState::Lost, ends_at: row.ends_at }) })
+}
+
+/// The most boxes of one report and the most bytes of one of its texts. They bound what a filler's report makes this
+/// body read and store; they are no policy.
+const REPORT_BOXES_CEILING: usize = 4_096;
+const REPORT_TEXT_BYTES_CEILING: usize = 256;
+
+/// The labels of the keys of the boxes the vault's rows know, wherever this act's view reaches them.
+fn known_labels(call: &Call) -> std::collections::BTreeSet<String> {
+    call.view.scan(&kinds::BOX, &[]).into_iter().filter_map(|(key, _)| Id::from_stored(&key)).map(key_label).collect()
+}
+
+/// `gpu.box.report`, the entry that fills `gpu.rent.report`: a provider hands on what its sweep shows under the
+/// vault's label at one account. What a report shows is recorded and NOTHING is sent. Only a provider the Owner
+/// named for that account in `gpu.rent.accounts` is heard, in an act of its own. A box whose key's label a
+/// `gpu.box` row knows is left to its own loop. Any other becomes a `gpu.unknown_box` row, which the Owner is
+/// shown and which only his verb lets go. A whole report that no longer shows an unknown box proves it gone; a
+/// report that is not whole proves no absence.
+pub(super) fn report(call: &Call) -> Result<Answer, Refusal> {
+    let RentReport { account, whole, boxes } = call.args()?;
+    if boxes.len() > REPORT_BOXES_CEILING || boxes.iter().any(|shown| [&shown.resource, &shown.key_label, &shown.status].iter().any(|text| text.len() > REPORT_TEXT_BYTES_CEILING)) {
+        return Err(refuse(words::INPUT_UNREADABLE, format!("a report holds at most {REPORT_BOXES_CEILING} boxes, and each of a box's texts at most {REPORT_TEXT_BYTES_CEILING} bytes")));
+    }
+    let hex = account.to_hex();
+    let named = call.setting(&keys::RENT_ACCOUNTS).and_then(Value::as_map).map(|entries| entries.keys().filter_map(|entry| entry.strip_suffix(hex.as_str())?.strip_suffix('/')).filter_map(|name| core_pack_api::base::register::Name::parse(name).ok()).collect::<Vec<_>>()).unwrap_or_default();
+    let provider = named.into_iter().find(|provider| call.cx.is_own_act_of(provider)).ok_or_else(|| refuse(words::NO_ACCOUNT, format!("a report is heard only from a provider the Setting {} names for this account, in an act of its own", keys::RENT_ACCOUNTS)))?;
+    let known = known_labels(call);
+    let unknown_id = |resource: &str| Id::of(purposes::UNKNOWN_BOX, &[provider.as_str().as_bytes(), account.as_bytes(), resource.as_bytes()]);
+    let mut batch = Batch::new();
+    let mut shown_now = std::collections::BTreeSet::new();
+    for shown in boxes.into_iter().filter(|shown| !known.contains(&shown.key_label)) {
+        let id = unknown_id(&shown.resource);
+        if !shown_now.insert(id) {
+            continue;
+        }
+        let key = RowKey::by_id(kinds::UNKNOWN_BOX, id);
+        let before: Option<UnknownBoxRow> = call.row(&key);
+        // A box the Owner let go stays "letting go" while a report still shows it; a box that was gone is shown again.
+        let state = before.as_ref().map_or(UnknownBoxState::Shown, |row| if row.state == UnknownBoxState::LettingGo { row.state } else { UnknownBoxState::Shown });
+        let after = UnknownBoxRow { provider: provider.clone(), account, resource: shown.resource, key_label: shown.key_label, status: shown.status, since: before.as_ref().map_or(call.cx.at, |row| row.since), state };
+        if before.as_ref() != Some(&after) {
+            batch = call.put_as_read(batch, call.draft(key, &after)?);
+        }
+    }
+    for (key, row) in call.rows::<UnknownBoxRow>(&kinds::UNKNOWN_BOX, &[]).into_iter().filter(|_| whole) {
+        let Some(id) = Id::from_stored(&key) else { continue };
+        if row.provider == provider && row.account == account && row.state != UnknownBoxState::Gone && !shown_now.contains(&id) {
+            let key = RowKey::by_id(kinds::UNKNOWN_BOX, id);
+            batch = call.put_as_read(batch, call.draft_beside(&key, key.clone(), &UnknownBoxRow { state: UnknownBoxState::Gone, ..row })?);
+        }
+    }
+    Ok(Answer { batch, ..Answer::default() })
+}
+
+/// `gpu.unknown_box.list`: the boxes a sweep showed that no row knows, inside the place of the call.
+pub(super) fn unknown_list(call: &Call) -> Result<Answer, Refusal> {
+    let rows = call.rows::<UnknownBoxRow>(&kinds::UNKNOWN_BOX, &[]).into_iter();
+    Ok(answer(&rows.filter_map(|(key, row)| Some(UnknownBoxSeen { unknown: Id::from_stored(&key)?, row })).collect::<Vec<_>>()))
+}
+
+/// `gpu.unknown_box.let_go`: the Owner lets an unknown box go, with ONE request to its provider. The provider takes
+/// it down by its own name of the box (`resource`); the key of the request is the unknown box's id, since no row
+/// holds the box's key. A box a `gpu.box` row knows by now is refused: its own verb and loop let it go.
+pub(super) fn let_go_unknown(call: &Call) -> Result<Answer, Refusal> {
+    let BoxRef { box_id } = call.args()?;
+    let key = RowKey::by_id(kinds::UNKNOWN_BOX, box_id);
+    let row: UnknownBoxRow = call.row(&key).ok_or_else(|| refuse(words::NO_SUCH_BOX, "no unknown box of this id is shown here"))?;
+    if row.state != UnknownBoxState::Shown {
+        return Ok(answer(&row));
+    }
+    if known_labels(call).contains(&row.key_label) {
+        return Err(refuse(words::BOX_STANDS, format!("a row of the vault knows this box: it is let go with {}", verbs::BOX_LET_GO)));
+    }
+    let down = RentDown { key: box_id, account: row.account, resource: Some(row.resource.clone()), up_told: Some(true) };
+    let state = match call.core.call_port(&PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(row.provider.clone()), &encode(&down), None) {
+        PortAnswer::Answered(bytes) => match postcard::from_bytes::<RentState>(&bytes) {
+            Ok(RentState::Gone { .. } | RentState::NotThere) => UnknownBoxState::Gone,
+            // The provider took no request: the box is still shown, and the Owner may ask again.
+            Ok(RentState::Refused { word }) => return Err(refuse(word, "the provider refused to take the box down: it is still shown")),
+            _ => UnknownBoxState::LettingGo,
+        },
+        // The request was made and its outcome is not known: the next report settles the box.
+        PortAnswer::DoneNotAtHand(_) => UnknownBoxState::LettingGo,
+        other => return not_answered(other),
+    };
+    let after = UnknownBoxRow { state, ..row };
+    Ok(Answer { batch: call.put_as_read(Batch::new(), call.draft_beside(&key, key.clone(), &after)?), ..answer(&after) })
 }

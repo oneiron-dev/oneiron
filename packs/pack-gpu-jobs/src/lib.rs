@@ -71,7 +71,10 @@ pub mod kinds {
     pub const BOX: Name = Name::new("gpu.box");
     /// The moment the Owner last cleared a machine's drain, keyed by the machine's id; written by the clear alone.
     pub const DRAIN_CLEAR: Name = Name::new("gpu.drain_clear");
-    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR];
+    /// A box a provider's sweep showed under the vault's label that no `gpu.box` row knows, keyed by an id made of
+    /// its provider, its account and the provider's name of it. Ids, that name and a status: no content.
+    pub const UNKNOWN_BOX: Name = Name::new("gpu.unknown_box");
+    pub const ALL: &[Name] = &[WORKLOAD, ORDER, OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT, OFFER, BOX, DRAIN_CLEAR, UNKNOWN_BOX];
     /// The rows that go with an order's erase.
     pub const OF_AN_ORDER: &[Name] = &[OPEN, CANCEL, ORDER_STATE, PLACEMENT, ATTEMPT, OUTPUT];
 }
@@ -102,6 +105,12 @@ pub mod verbs {
     pub const BOX_WRITE_OFF: Name = Name::new("gpu.box.write_off");
     /// The entry that fills `gpu.rent.up_told`: only the core calls it, for a provider's own act.
     pub const BOX_UP_TOLD: Name = Name::new("gpu.box.up_told");
+    /// The entry that fills `gpu.rent.report`: what a provider's sweep shows is recorded, and nothing is sent.
+    pub const BOX_REPORT: Name = Name::new("gpu.box.report");
+    /// The boxes a sweep showed that no row knows. The Owner's.
+    pub const UNKNOWN_BOX_LIST: Name = Name::new("gpu.unknown_box.list");
+    /// The Owner lets an unknown box go: one request to its provider. Final.
+    pub const UNKNOWN_BOX_LET_GO: Name = Name::new("gpu.unknown_box.let_go");
     pub const MACHINE_CLEAR_DRAIN: Name = Name::new("gpu.machine.clear_drain");
 }
 
@@ -200,6 +209,9 @@ pub mod ports {
     /// The core's word on a create, handed on by the provider's pack from its outcome entry: request
     /// `forms::UpTold`, no answer bytes. THIS pack fills it (entry `gpu.box.up_told`); a provider calls it.
     pub const RENT_UP_TOLD: Name = Name::new("gpu.rent.up_told");
+    /// What a provider's sweep shows under the vault's label at one account: request `forms::RentReport`, no answer
+    /// bytes. THIS pack fills it (entry `gpu.box.report`); a provider calls it.
+    pub const RENT_REPORT: Name = Name::new("gpu.rent.report");
 
     /// A model that may choose among the lawful options of a slot. Filled by the pack `gpu.decide.filled_by` names.
     pub const DECIDE: Name = Name::new("gpu.decide");
@@ -220,7 +232,9 @@ pub mod purposes {
     pub const ATTEMPT_KEY: Purpose = Purpose::new("gpu.attempt_key");
     /// An order's id when its caller gave a key: from the place of the call, the one the act is for, and the key.
     pub const ORDER_BY_KEY: Purpose = Purpose::new("gpu.order_by_key");
-    pub const ALL: &[Purpose] = &[ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY];
+    /// An unknown box's id: from its provider, its account and the provider's name of it.
+    pub const UNKNOWN_BOX: Purpose = Purpose::new("gpu.unknown_box");
+    pub const ALL: &[Purpose] = &[ORDER, ORDER_BY_KEY, WORKLOAD, BOX, ATTEMPT_KEY, UNKNOWN_BOX];
 }
 
 /// The ONE list of words: what a refusal ends in, why an order waits (a blocker's word) and how an attempt ended

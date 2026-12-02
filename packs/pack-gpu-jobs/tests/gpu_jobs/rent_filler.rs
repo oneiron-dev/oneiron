@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Undo, VerbDecl, Version};
-use pack_gpu_jobs::forms::{RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, names as form};
+use pack_gpu_jobs::forms::{RentDown, RentLookUp, RentQuoteAsk, RentReport, RentState, RentTerms, RentUp, UpTold, names as form};
 use pack_gpu_jobs::ports;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,8 @@ pub struct Asked {
     pub down_told: Option<bool>,
     /// The core could not confirm the create: the word is handed on as a doubt (`not_confirmed`).
     pub doubt: bool,
+    /// The provider's name of the box that the last request to take a box down carried.
+    pub down_resource: Option<String>,
     /// The terms the last start was handed. The last field: the terms' own last field is left out when absent.
     pub terms: Option<RentTerms>,
 }
@@ -64,6 +66,11 @@ const TELL_EVERY: Name = Name::new("rent-stand-in.tell.every");
 /// on again at the provider's next own act).
 pub const CORE_TELLS: Name = Name::new("rent-stand-in.core_tells");
 
+/// A test's verb: what the provider's sweep shows, in the port's form `RentReport`. It is handed on at the
+/// provider's next own act, as a real provider's sweep job hands it on.
+pub const SWEEP_SHOWS: Name = Name::new("rent-stand-in.sweep_shows");
+const REPORTS: Name = Name::new("rent-stand-in.report");
+
 fn entry(last: &str) -> Name {
     Name::parse(&format!("{PROVIDER}.{last}")).expect("a name under the pack's own")
 }
@@ -77,17 +84,18 @@ pub fn provider(ends_box: bool) -> (Declaration, Provider) {
 pub fn provider_told(ends_box: bool, word: Option<bool>) -> (Declaration, Provider) {
     let mut d = Declaration::new(Name::new(PROVIDER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(BOXES, BOXES, Shape::Table)];
+    d.kinds = vec![KindDecl::new(BOXES, BOXES, Shape::Table), KindDecl::new(REPORTS, REPORTS, Shape::Table)];
+    let sweep_shows = VerbDecl::write(SWEEP_SHOWS, form::RENT_REPORT, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
     let read = |last: &str, operation: Name, request: Name, answer: Name| VerbDecl::read(entry(last), request, answer).filling(ports::RENT, operation);
     let write = |last: &str, operation: Name, request: Name| VerbDecl::write(entry(last), request, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(ports::RENT, operation);
     let becomes = VerbDecl::write(BECOMES, form::RENT_STATE, form::RENT_STATE, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
     let core_tells = VerbDecl::write(CORE_TELLS, form::UP_TOLD, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]);
-    let tell = VerbDecl::write(TELL, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(ports::RENT, ports::RENT_UP_TOLD);
+    let tell = VerbDecl::write(TELL, form::NOTHING, form::NOTHING, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).calling(ports::RENT, ports::RENT_UP_TOLD).calling(ports::RENT, ports::RENT_REPORT);
     let cadence = Trigger::Every { period_ms: 30_000, first: None }.to_value();
     d.keys = vec![KeyDecl::new(TELL_EVERY, cadence.clone(), cadence, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![TELL], waits_cleared: Vec::new() })];
     d.jobs = vec![JobDecl::new(TELL, When::Setting(TELL_EVERY)).may_be_taken_again().under_power(TELL)];
-    d.verbs = vec![core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
+    d.verbs = vec![sweep_shows, core_tells, tell, becomes, read("quote", ports::RENT_QUOTE, form::RENT_QUOTE_ASK, form::RENT_TERMS), write("up", ports::RENT_UP, form::RENT_UP), write("down", ports::RENT_DOWN, form::RENT_DOWN), read("look_up", ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE)];
     d.ports_filled = vec![ports::RENT];
     d.grant_asked.powers = ["quote", "up", "down", "look_up", "tell"].into_iter().map(entry).collect();
     d.words.error_words = vec![UNREADABLE];
@@ -128,7 +136,19 @@ impl CompiledBody for Provider {
                     batch = batch.put(Draft::of(RowKey::by_id(BOXES, id), BOXES, row.place, &Asked { handed_on: true, ..asked }));
                 }
             }
+            // And what the sweep showed, when it was not handed on yet.
+            for (key, row) in view.scan(&REPORTS, &[]) {
+                let Some((report, false)) = row.read::<(RentReport, bool)>() else { continue };
+                let shown = PortCall::new(ports::RENT, ports::RENT_REPORT).filled_by(pack_gpu_jobs::PACK).at(row.place);
+                if matches!(core.call_port(&shown, &postcard::to_allocvec(&report).expect("plain data"), None), PortAnswer::Answered(_)) {
+                    batch = batch.put(Draft::of(RowKey::new(REPORTS, key), REPORTS, row.place, &(report, true)));
+                }
+            }
             return Ok(Answer { batch, ..Answer::default() });
+        }
+        if name == &SWEEP_SHOWS {
+            let report: RentReport = read(input)?;
+            return Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(REPORTS, b"last".to_vec()), REPORTS, cx.place, &(report, false))), ..Answer::default() });
         }
         if name == &CORE_TELLS {
             let UpTold { key, sent, not_confirmed, .. } = read(input)?;
@@ -158,7 +178,7 @@ impl CompiledBody for Provider {
             let down: RentDown = read(input)?;
             let key = RowKey::by_id(BOXES, down.key);
             let before = kept(&key).unwrap_or_default();
-            let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, down_told: down.up_told, ..before });
+            let row = Draft::of(key, BOXES, cx.place, &Asked { downs: before.downs + 1, down_told: down.up_told, down_resource: down.resource, ..before });
             return Ok(Answer { batch: Batch::new().put(row), ..answer(&RentState::Gone { billed_ms: None }) });
         }
         if name == &BECOMES {

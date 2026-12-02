@@ -484,3 +484,40 @@ fn a_cancel_by_the_callers_key_with_none_standing_places_nothing_and_of_a_standi
     assert_eq!(refused(vault.owner_answer(verbs::ORDER_CANCEL, &by_key, home())).word, words::ORDER_CLOSED, "and a closed order is refused as by its id");
     assert_eq!((orders(&mut vault), counted(&mut vault, line)), (2, (0, 0)));
 }
+
+/// What a provider's sweep shows is recorded and sends nothing: a box no row knows may be a stranger's or a lost
+/// one of the vault's, and only the Owner's own verb takes it down.
+#[test]
+fn a_box_a_sweep_shows_that_no_row_knows_is_shown_to_the_owner_and_only_his_verb_takes_it_down_once_and_a_box_a_row_knows_is_left_alone() {
+    use pack_gpu_jobs::forms::{ReportedBox, RentReport, UnknownBoxSeen, UnknownBoxState::{Gone, Shown}, key_label};
+    let (mut vault, box_id) = a_box_whose_create_is_told(Some(true));
+    // The sweep shows the box a row knows and the named strays; the Owner's list after the provider's next own act.
+    let shows = |vault: &mut Vault, whole: bool, strays: &[&str]| {
+        let stray = |resource: &&str| ReportedBox { resource: resource.to_string(), key_label: key_label(Id::of(Purpose::new("gpu.test_stray"), &[resource.as_bytes()])), status: "RUNNING".into() };
+        let known = ReportedBox { resource: "box-known".into(), key_label: key_label(box_id), status: "RUNNING".into() };
+        let report = RentReport { account: account(), whole, boxes: std::iter::once(known).chain(strays.iter().map(stray)).collect() };
+        done(vault.owner_answer(rent_filler::SWEEP_SHOWS, &report, home()), &rent_filler::SWEEP_SHOWS);
+        vault.tick_after(31_000);
+        vault.tick_after(31_000);
+        let listed: Vec<UnknownBoxSeen> = vault.owner(verbs::UNKNOWN_BOX_LIST, &(), home());
+        listed.into_iter().map(|one| (one.row.resource, (one.row.state, one.unknown))).collect::<BTreeMap<_, _>>()
+    };
+    let states = |shown: &BTreeMap<String, (pack_gpu_jobs::forms::UnknownBoxState, Id)>| shown.iter().map(|(resource, (state, _))| (resource.clone(), *state)).collect::<Vec<_>>();
+    let shown = shows(&mut vault, false, &["box-other", "box-stray"]);
+    assert_eq!(states(&shown), vec![("box-other".to_string(), Shown), ("box-stray".to_string(), Shown)], "the boxes no row knows are shown; the box a row knows is not among them");
+    assert_eq!(downs(&mut vault), 0, "a report sends nothing");
+    // A report that is not whole proves no absence.
+    assert_eq!(states(&shows(&mut vault, false, &[])), states(&shown));
+    // Only the Owner's verb lets an unknown box go: one request, by the provider's name of the box.
+    for _ in 0..2 {
+        let let_go = vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id: shown["box-stray"].1 }, home());
+        vault.done_or_confirmed(let_go, &verbs::UNKNOWN_BOX_LET_GO);
+    }
+    let taken_down: Vec<_> = asked(&mut vault).into_iter().filter(|one| one.downs > 0).map(|one| (one.downs, one.down_resource, one.down_told)).collect();
+    assert_eq!(taken_down, vec![(1, Some("box-stray".to_string()), Some(true))], "one request, for the stray alone");
+    assert_eq!(refused(vault.owner_answer(verbs::UNKNOWN_BOX_LET_GO, &BoxRef { box_id }, home())).word, words::NO_SUCH_BOX, "a box a row knows is no unknown box");
+    // A whole report that no longer shows an unknown box proves it gone, and asks nothing.
+    assert_eq!(states(&shows(&mut vault, true, &[])), vec![("box-other".to_string(), Gone), ("box-stray".to_string(), Gone)]);
+    assert_eq!(downs(&mut vault), 1);
+    assert_eq!(boxes(&mut vault).iter().map(|row| row.state).collect::<Vec<_>>(), vec![BoxState::Asked], "the box a row knows is left to its own loop");
+}

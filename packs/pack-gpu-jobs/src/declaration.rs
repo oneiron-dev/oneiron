@@ -63,7 +63,7 @@ pub fn declaration() -> Declaration {
         role_presets: role_presets(),
     };
     // The work no person starts: the two loops.
-    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::BOX_UP_TOLD].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [jobs::LOOP_PLACE, jobs::LOOP_SERVE, verbs::BOX_UP_TOLD, verbs::BOX_REPORT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -103,6 +103,8 @@ fn rent_port() -> PortDecl {
         .with(op(ports::RENT_LOOK_UP, form::RENT_LOOK_UP, form::RENT_STATE))
         // Filled by this pack itself: a provider hands on the core's word on its create.
         .with(op(ports::RENT_UP_TOLD, form::UP_TOLD, form::NOTHING))
+        // Filled by this pack itself: a provider hands on what its sweep shows.
+        .with(op(ports::RENT_REPORT, form::RENT_REPORT, form::NOTHING))
 }
 
 /// A model that may choose among the lawful options of a slot.
@@ -125,6 +127,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // An output held only on the box goes with it.
     let mut let_go = rent_port(write(verbs::BOX_LET_GO, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
     let_go.losses = vec![Loss::DataWithNoCopy];
+    // A box no row knows may hold the only copy of what ran on it: the same loss, asked the same way. In no preset.
+    let mut let_go_unknown = rent_port(write(verbs::UNKNOWN_BOX_LET_GO, form::BOX_REF, form::UNKNOWN_BOX, Undo::OneWay, &[effects::ROWS, effects::RENT]), &[ports::RENT_DOWN]);
+    let_go_unknown.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.
     let mut place_loop = rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]);
@@ -164,6 +169,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::BOX_WRITE_OFF, form::BOX_REF, form::BOX_OUTCOME, Undo::OneWay, &rows),
         // The word on a create settles nothing at a provider and writes the box's row alone: it asks nobody.
         write(verbs::BOX_UP_TOLD, form::UP_TOLD, form::NOTHING, Undo::Unstated, &rows).filling(ports::RENT, ports::RENT_UP_TOLD),
+        // A sweep's report writes the rows of the boxes no row knows, and sends nothing.
+        write(verbs::BOX_REPORT, form::RENT_REPORT, form::NOTHING, Undo::Unstated, &rows).filling(ports::RENT, ports::RENT_REPORT),
+        // In no preset: the Owner's, or a Grant of his that names it.
+        VerbDecl::read(verbs::UNKNOWN_BOX_LIST, form::NOTHING, form::UNKNOWN_BOXES),
+        let_go_unknown,
         // One write clears a machine's drain and records the moment: a refused call clears neither half.
         write(verbs::MACHINE_CLEAR_DRAIN, form::MACHINE_REF, form::MACHINE_REF, Undo::OneWay, &rows),
         place_loop,

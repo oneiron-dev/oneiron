@@ -123,3 +123,16 @@ fn a_create_not_confirmed_and_a_cancels_key_stand_at_the_end_of_their_forms_and_
     assert_eq!(bytes(&by_key), [cancel_before.clone(), vec![1], bytes(&b"run-0001".to_vec())].concat());
     assert_eq!((postcard::from_bytes(&cancel_before), postcard::from_bytes(&bytes(&by_key))), (Ok(by_id), Ok(by_key)));
 }
+
+/// The label a provider puts on a box and reports back: the 32 bytes of the key in base32, 52 characters of `a` to
+/// `z` and `2` to `7`, which read back as the key's bytes.
+#[test]
+fn the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key() {
+    let key = core_pack_api::base::fingerprint::Id::of(purposes::BOX, &[b"a box"]);
+    let label = crate::forms::key_label(key);
+    assert_eq!(label.len(), 52);
+    let index = |letter: u8| b"abcdefghijklmnopqrstuvwxyz234567".iter().position(|own| *own == letter).expect("a letter of the alphabet") as u8;
+    let bits: Vec<u8> = label.bytes().flat_map(|letter| (0..5).rev().map(move |bit| index(letter) >> bit & 1)).collect();
+    let bytes: Vec<u8> = bits.chunks_exact(8).map(|eight| eight.iter().fold(0, |byte, bit| byte << 1 | bit)).collect();
+    assert_eq!(bytes, key.as_bytes().to_vec());
+}
