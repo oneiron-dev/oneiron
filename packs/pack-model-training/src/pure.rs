@@ -31,6 +31,9 @@ pub const LEFT_SEALED: Name = Name::new("train.left.sealed");
 pub const LEFT_UNPLACED: Name = Name::new("train.left.unplaced");
 /// A row with more than one parent somewhere in its lineage is left out until the cut accounts for every parent: its
 /// words could otherwise enter on one parent's family while another parent's family is off or on the other side.
+/// A row that is not a record of Memory's (an entity, a claim, an edge, a row of a plain table): the old export took
+/// one kind of row, and a body the pack does not know as words is never copied raw.
+pub const LEFT_KIND_NOT_TAKEN: Name = Name::new("train.left.kind_not_taken");
 pub const LEFT_MANY_PARENTS: Name = Name::new("train.left.many_parents");
 /// The id of a source family in `train.sources.others`: the hex of this purpose's id of the family root's key.
 pub const PURPOSE_SOURCE: Purpose = Purpose::new("train.source");

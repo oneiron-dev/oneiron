@@ -197,6 +197,12 @@ impl TrainBody {
                 *left.entry(pure::LEFT_NOT_SHOWN).or_default() += 1;
                 continue;
             };
+            // Only a record's text enters (old `export.rs` lines 86 to 95 took one kind of row): an entity, a claim,
+            // an edge or a set part of this pack is left out, and no body is copied raw, whatever its source's switch.
+            let Some(record) = (key.table == TABLE_RECORD && row.kind != kinds::SET).then(|| row.read::<RecordBody>()).flatten() else {
+                *left.entry(pure::LEFT_KIND_NOT_TAKEN).or_default() += 1;
+                continue;
+            };
             // The family the row's words came from decides its side; a row it cannot place stays out.
             let chain = match lineage(memory, view, key) {
                 Ok(chain) => chain,
@@ -212,7 +218,7 @@ impl TrainBody {
                 *left.entry(pure::LEFT_SEALED).or_default() += 1;
                 continue;
             }
-            let line = if key.table == TABLE_RECORD { row.read::<RecordBody>().map(|r| r.text.into_bytes()).unwrap_or_default() } else { row.body.clone() };
+            let line = record.text.into_bytes();
             // Another person's words, or words the pack cannot tell are the actor's own, enter only when the Owner
             // switched their source family on.
             let own = chain.iter().all(|k| own_words(memory, view, cx, k));

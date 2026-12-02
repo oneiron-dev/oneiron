@@ -2,7 +2,7 @@
 //! derived with the core's `memory.put_record` and its `written_from`, cut through the Gate.
 
 use crate::harness::{home, note, notes, open, prepare};
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::Source;
 
@@ -33,4 +33,24 @@ fn a_row_with_two_parents_is_left_out_by_its_own_word_and_its_words_are_in_no_pa
     let cut = prepare(&mut vault, rows);
     assert!(cut.left_out.contains(&(pack_model_training::pure::LEFT_MANY_PARENTS, 1)), "{:?}", cut.left_out);
     assert!(vault.large_bytes_holding(b"quail-cobalt-4417").is_empty(), "no stored part holds the row's words");
+}
+
+/// Only a record of Memory's enters a set, by its text (old `training_pack/export.rs` lines 86 to 95 took one kind of
+/// row and no other): an entity of the core's (a contact) is left out by its word, and its raw body is copied into
+/// no part. (A row of a plain table is not given by Memory's read at all: it is left out as not shown.)
+#[test]
+fn a_row_that_is_not_a_record_is_left_out_by_its_word_and_no_raw_body_is_copied() {
+    let mut vault = open();
+    let mut rows = notes(&mut vault, 12, "the owner's own words");
+    let input = PutEntityInput { kind: Name::new("memory.contact"), origin: b"a contact".to_vec(), label: "heron-slate-5521 a contact".into(), fields: Default::default(), level: level::PRIVATE, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&input).expect("encodes"), ..core_pack_api::ActInput::default() };
+    let contact: RowKey = proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_ENTITY, frame, home()), &PUT_ENTITY).0);
+    rows.push(contact.clone());
+    // Whatever its source's switch: the Owner switches the entity's family on.
+    let on = core_pack_api::decls::setting::Value::List(vec![core_pack_api::decls::setting::Value::Text(pack_model_training::pure::source_id(&contact))]);
+    let set = vault.set(None, pack_model_training::keys::SOURCES_OTHERS, on);
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
+    let cut = prepare(&mut vault, rows);
+    assert!(cut.left_out.contains(&(pack_model_training::pure::LEFT_KIND_NOT_TAKEN, 1)), "{:?}", cut.left_out);
+    assert!(vault.large_bytes_holding(b"heron-slate-5521").is_empty(), "no stored part holds the entity's body");
 }
