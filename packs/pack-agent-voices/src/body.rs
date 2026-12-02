@@ -48,8 +48,10 @@ fn answer<T: Serialize>(value: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(value), batch, ..Answer::default() })
 }
 
-fn writer(cx: &ActContext) -> WriteContext {
-    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at }
+/// The act's proved writer, as the Gate's door answers it; a body says no class of its own (an act no person made is
+/// never written as a person's).
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
 }
 
 /// A row of a table of this pack, as this act's view gives it, cut to the call's place: a row out of reach is a row
@@ -62,16 +64,25 @@ fn read_row<T: Serialize + DeserializeOwned>(row: &Row, what: &str) -> Result<T,
     row.read_in_form::<T>().map_err(|_| unreadable(what))
 }
 
-/// The packs of clips of `voice` this act is shown at the call's place, in key order (by register's fingerprint).
-fn packs_of(view: &dyn View, cx: &ActContext, voice: &str) -> Vec<(RowKey, RefRow)> {
+/// The packs of clips of `voice` this act is shown at the call's place, in key order (by register's fingerprint),
+/// captured table first. A generated pack is left out unless asked for, and it is never the only source: a voice
+/// with no captured or designed pack has none here. A stored pack that does not read is refused, not skipped (old
+/// `ref_bank.rs`: "corrupt voice reference pack").
+fn packs_of(view: &dyn View, cx: &ActContext, voice: &str, include_generated: bool) -> Result<Vec<(RowKey, RefRow)>, Refusal> {
     let prefix = ref_prefix(&cx.place, voice);
-    kinds::REF_TABLES
-        .iter()
-        .flat_map(|table| view.scan(table, &prefix).into_iter().map(move |(key, row)| (RowKey::new(table.clone(), key), row)))
-        .filter(|(_, row)| row.place.is_inside(&cx.place))
-        .filter_map(|(key, row)| row.read_in_form::<RefRow>().ok().map(|pack| (key, pack)))
-        .filter(|(_, pack)| pack.voice == voice)
-        .collect()
+    let mut packs = Vec::new();
+    for table in &kinds::REF_TABLES {
+        for (key, row) in view.scan(table, &prefix).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place)) {
+            let pack: RefRow = row.read_in_form().map_err(|_| Refusal::new(words::UNREADABLE, "corrupt voice reference pack"))?;
+            if pack.voice == voice && (include_generated || pack.origin != Origin::Generated) {
+                packs.push((RowKey::new(table.clone(), key), pack));
+            }
+        }
+    }
+    if packs.iter().all(|(_, pack)| pack.origin == Origin::Generated) {
+        packs.clear();
+    }
+    Ok(packs)
 }
 
 /// The persons the captured packs among these were recorded from, once each.
@@ -93,6 +104,10 @@ fn target_of(view: &dyn View, cx: &ActContext, voice: &str, provider: &Name) -> 
     kinds::TARGET_TABLES.iter().map(|table| target_key(table, &cx.place, voice, provider)).find_map(|key| shown(view, cx, &key).map(|row| (key, row)))
 }
 
+fn no_such_target() -> Refusal {
+    Refusal::new(words::NO_SUCH_TARGET, "no pointer for this voice at this provider here")
+}
+
 impl AgentVoicesBody {
     /// The batch that puts a pointer: in the table of a voice made from captured packs when it names a person. It
     /// expects the row as this act read it (`over`: none, or that row), so two acts that make the same pointer at
@@ -103,27 +118,33 @@ impl AgentVoicesBody {
         let key = target_key(&table, &cx.place, &target.voice, &target.provider);
         let draft = Draft::in_form(key.clone(), table.clone(), cx.place, target).map_err(|_| unreadable("the pointer row"))?;
         let expected = over.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        Ok(core.memory().put_table_row(view, self.kind(&table), &writer(cx), draft, &sources)?.expect(key, expected))
+        Ok(core.memory().put_table_row(view, self.kind(&table), &writer(cx, core), draft, &sources)?.expect(key, expected))
     }
 
     fn ref_add(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let add: RefAdd = decode(args, "the pack of clips")?;
         bank::check_pack(&add)?;
-        // One pack per voice and register, whichever table holds it (old: a register no other clip of the pack holds).
-        if kinds::REF_TABLES.iter().any(|table| view.get(&ref_key(table, &cx.place, &add.voice, &add.register)).is_some()) {
-            return Err(Refusal::new(words::REF_EXISTS, format!("this voice already holds a pack in this register: {} it first", verbs::REF_REMOVE)));
-        }
         let rows = intake::in_force(cx.settings.get(&keys::REF_INTAKE));
         let added = intake::measure(&add, &rows);
-        let sources: Vec<RowKey> = match add.origin {
-            Origin::Captured { person } => vec![RowKey::by_id(TABLE_ENTITY, person)],
-            Origin::Designed { .. } | Origin::Generated => Vec::new(),
-        };
         let table = table_of(&add.origin);
         let key = ref_key(&table, &cx.place, &add.voice, &add.register);
         let row = RefRow { voice: add.voice, register: add.register, origin: add.origin, clips: add.clips };
+        // One pack per voice and register, whichever table holds it (old: a register no other clip of the pack holds).
+        // The same pack sent again answers the first counts and writes nothing (old: "an immutable retry").
+        if let Some(stored) = shown(view, cx, &key) {
+            if read_row::<RefRow>(&stored, "the stored pack")? == row {
+                return answer(&added, Batch::new());
+            }
+        }
+        if kinds::REF_TABLES.iter().any(|table| view.get(&ref_key(table, &cx.place, &row.voice, &row.register)).is_some()) {
+            return Err(Refusal::new(words::REF_EXISTS, format!("this voice already holds a pack in this register: {} it first", verbs::REF_REMOVE)));
+        }
+        let sources: Vec<RowKey> = match row.origin {
+            Origin::Captured { person } => vec![RowKey::by_id(TABLE_ENTITY, person)],
+            Origin::Designed { .. } | Origin::Generated => Vec::new(),
+        };
         let draft = Draft::in_form(key, table.clone(), cx.place, &row).map_err(|_| unreadable("the pack row"))?;
-        let batch = core.memory().put_table_row(view, self.kind(&table), &writer(cx), draft, &sources)?;
+        let batch = core.memory().put_table_row(view, self.kind(&table), &writer(cx, core), draft, &sources)?;
         answer(&added, batch)
     }
 
@@ -135,6 +156,7 @@ impl AgentVoicesBody {
             .find_map(|key| shown(view, cx, &key).map(|row| (key, row)))
             .ok_or_else(|| Refusal::new(words::NO_SUCH_REF, "no pack of clips for this voice and register here"))?;
         let pack: RefRow = read_row(&row, "the stored pack")?;
+        // Every pointer made from this pack is stale in this commit: its fingerprint no longer meets the packs shown.
         answer(&RefRemoved { clips: pack.clips.len() as u32 }, Batch::new().delete(key))
     }
 
@@ -142,21 +164,17 @@ impl AgentVoicesBody {
         let make: TargetMake = decode(args, "the make")?;
         bank::check_label(&make.name, "the voice's name at the provider")?;
         bank::check_label(&make.language, "the language")?;
-        if let Some((_, row)) = target_of(view, cx, &make.voice, &make.provider) {
-            // A pointer stands: one still making or awaiting is asked about at the provider, by the act that made it;
-            // no second make is sent (CHOICE[WIRE-G1]: while the outcome of the filler's send does not reach this body).
-            let target: TargetRow = read_row(&row, "the stored pointer")?;
-            if target.state == TargetState::Verified {
-                return Err(Refusal::new(words::TARGET_EXISTS, format!("the voice is made at this provider: {} it first", verbs::TARGET_DROP)));
-            }
-            return self.look(cx, view, core, target, &row);
+        // A pointer stands: no second make is sent and no second price is held; its make is asked about with the
+        // look, which declares no money.
+        if target_of(view, cx, &make.voice, &make.provider).is_some() {
+            return Err(Refusal::new(words::TARGET_EXISTS, format!("the voice has a pointer at this provider: {} it, or {} it first", verbs::TARGET_LOOK, verbs::TARGET_DROP)));
         }
-        let packs = packs_of(view, cx, &make.voice);
+        let packs = packs_of(view, cx, &make.voice, make.include_generated)?;
         if packs.is_empty() {
-            return Err(Refusal::new(words::NO_VOICE, "the voice holds no clips here"));
+            return Err(Refusal::new(words::NO_VOICE, "the voice holds no captured or designed clips here (a generated pack is never the only source)"));
         }
         let clips = packs.iter().flat_map(|(_, pack)| pack.clips.iter().cloned()).collect();
-        let request = CloneMake { act: cx.act, provider: make.provider.clone(), name: make.name, language: make.language, clips };
+        let request = CloneMake { act: cx.act, provider: make.provider.clone(), route: make.route.clone(), name: make.name, language: make.language, clips };
         let to = PortCall::new(port::CLONER, port::MAKE).filled_by(make.filler.clone());
         let made: CloneMade = match core.call_port(&to, &encode(&request), None) {
             PortAnswer::Answered(bytes) => decode(&bytes, "the filler's answer")?,
@@ -167,59 +185,75 @@ impl AgentVoicesBody {
             PortAnswer::Journalled(_) => return Err(unreadable("the filler's answer")),
         };
         let state = bank::settled(&made)?;
-        let target = TargetRow { voice: make.voice, provider: make.provider, filler: make.filler, made_by_act: cx.act, provider_voice_id: made.provider_voice_id, state, persons: persons_of(&packs) };
+        let target = TargetRow {
+            voice: make.voice,
+            provider: make.provider,
+            filler: make.filler,
+            made_by_act: cx.act,
+            provider_voice_id: made.provider_voice_id,
+            state,
+            persons: persons_of(&packs),
+            route: make.route,
+            packs: packs.iter().map(|(key, pack)| PackSent { table: key.table.clone(), register: pack.register.clone() }).collect(),
+            clips_digest: Some(bank::clips_digest(&packs)),
+            include_generated: make.include_generated,
+        };
         answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &target, None)?)
     }
 
     /// What the provider says became of the make of a pointer, asked by the act that made it.
     fn seen_at_provider(&self, core: &dyn CoreCalls, target: &TargetRow) -> Result<CloneSeen, Refusal> {
         let to = PortCall::new(port::CLONER, port::LOOK).filled_by(target.filler.clone());
-        let request = CloneLook { act: target.made_by_act, provider: target.provider.clone() };
+        let request = CloneLook { act: target.made_by_act, provider: target.provider.clone(), route: target.route.clone() };
         decode(&core.call_port(&to, &encode(&request), None).answered()?, "the filler's look")
     }
 
-    /// Ask the provider what became of the make of a pointer that is not verified, and settle the row by it.
-    fn look(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, target: TargetRow, over: &Row) -> Result<Answer, Refusal> {
-        let state = match self.seen_at_provider(core, &target)? {
+    /// `agentvoice.target.look`: ask the provider what became of the make of a pointer that is not verified, and
+    /// settle the row by it. A make the provider documents it holds none of failed: the pointer goes in this batch.
+    fn target_look(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let look: TargetLook = decode(args, "the pointer to look at")?;
+        let (key, row) = target_of(view, cx, &look.voice, &look.provider).ok_or_else(no_such_target)?;
+        let target: TargetRow = read_row(&row, "the stored pointer")?;
+        if target.state == TargetState::Verified {
+            return answer(&TargetLooked::Stands { state: target.state }, Batch::new());
+        }
+        match self.seen_at_provider(core, &target)? {
             CloneSeen::Made { provider_voice_id, state } => {
                 let made = CloneMade { provider_voice_id: Some(provider_voice_id), state };
                 let state = bank::settled(&made)?;
                 let target = TargetRow { provider_voice_id: made.provider_voice_id, state, ..target };
-                return answer(&TargetStateSeen { state }, self.put_target(cx, view, core, &target, Some(over))?);
+                answer(&TargetLooked::Stands { state }, self.put_target(cx, view, core, &target, Some(&row))?)
             }
-            // The provider documents it holds none: the make failed, the pointer goes.
-            CloneSeen::NotThere => return Err(Refusal::new(words::MAKE_FAILED, "the provider holds no voice made by this pointer's act")),
-            CloneSeen::CannotTell => target.state,
-        };
-        answer(&TargetStateSeen { state }, Batch::new())
+            CloneSeen::NotThere => answer(&TargetLooked::Failed, Batch::new().delete(key)),
+            CloneSeen::CannotTell => answer(&TargetLooked::Stands { state: target.state }, Batch::new()),
+        }
     }
 
     fn target_drop(&self, cx: &ActContext, view: &dyn View, args: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let drop: TargetDrop = decode(args, "the pointer to drop")?;
-        let (key, row) = target_of(view, cx, &drop.voice, &drop.provider).ok_or_else(|| Refusal::new(words::NO_SUCH_TARGET, "no pointer for this voice at this provider here"))?;
+        let (key, row) = target_of(view, cx, &drop.voice, &drop.provider).ok_or_else(no_such_target)?;
         let target: TargetRow = read_row(&row, "the stored pointer")?;
         // A pointer still making names no id yet: the provider is asked by the make's act id first, so a copy it made
-        // is deleted too; one it does not tell of leaves nothing to delete by id.
-        let known = match &target.provider_voice_id {
-            Some(id) => Some(id.clone()),
+        // is deleted too. Only a make it documents it holds none of is dropped without a delete; an answer that does
+        // not tell keeps the pointer, the one handle to a copy the provider may hold.
+        let provider_voice_id = match &target.provider_voice_id {
+            Some(id) => id.clone(),
             None => match self.seen_at_provider(core, &target)? {
-                CloneSeen::Made { provider_voice_id, .. } => Some(provider_voice_id),
-                CloneSeen::NotThere | CloneSeen::CannotTell => None,
+                CloneSeen::Made { provider_voice_id, .. } => provider_voice_id,
+                CloneSeen::NotThere => return answer(&TargetDropped { asked_provider: false, deleted: None }, Batch::new().delete(key)),
+                CloneSeen::CannotTell => {
+                    return Err(Refusal::new(words::CANNOT_TELL, format!("the provider does not tell whether it holds this pointer's voice: the pointer stays; {} it later", verbs::TARGET_LOOK)));
+                }
             },
         };
-        let Some(provider_voice_id) = known else {
-            return answer(&TargetDropped { asked_provider: false }, Batch::new().delete(key));
-        };
         let to = PortCall::new(port::CLONER, port::DELETE).filled_by(target.filler);
-        match core.call_port(&to, &encode(&CloneDelete { provider: target.provider, provider_voice_id }), None) {
-            PortAnswer::Answered(bytes) => {
-                let _: CloneDeleted = decode(&bytes, "the filler's answer")?;
-            }
+        let deleted = match core.call_port(&to, &encode(&CloneDelete { provider: target.provider, route: target.route, provider_voice_id }), None) {
+            PortAnswer::Answered(bytes) => Some(decode::<CloneDeleted>(&bytes, "the filler's answer")?.deleted),
             PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
-            PortAnswer::DoneNotAtHand(_) => {}
+            PortAnswer::DoneNotAtHand(_) => None,
             other => return Err(other.answered().err().unwrap_or_else(|| unreadable("the filler's answer"))),
-        }
-        answer(&TargetDropped { asked_provider: true }, Batch::new().delete(key))
+        };
+        answer(&TargetDropped { asked_provider: true, deleted }, Batch::new().delete(key))
     }
 
     fn voice_for(&self, cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Answer, Refusal> {
@@ -227,24 +261,37 @@ impl AgentVoicesBody {
         let fallback = cx.settings.get(&keys::FALLBACK_VOICE).and_then(|value| value.as_text()).filter(|voice| !voice.is_empty());
         // The voice asked for first, then the fallback the Owner named; a voice this act is not shown is no voice.
         // NOT BUILT (need G35): the route of a clip to the provider is not asked before the attempt.
-        for voice in std::iter::once(asked.voice.as_str()).chain(fallback) {
-            if !asked.clip_each_call {
-                let made = target_of(view, cx, voice, &asked.provider).and_then(|(_, row)| row.read_in_form::<TargetRow>().ok());
-                if let Some(TargetRow { state: TargetState::Verified, provider_voice_id: Some(provider_voice_id), .. }) = made {
-                    return answer(&VoiceGiven::Target { provider_voice_id }, Batch::new());
-                }
+        let mut stale = false;
+        for (voice, is_fallback) in std::iter::once((asked.voice.as_str(), false)).chain(fallback.map(|voice| (voice, true))) {
+            // A fallback is a designed voice: one with a captured pack is passed over.
+            if is_fallback && packs_of(view, cx, voice, true)?.iter().any(|(key, _)| key.table == kinds::REF) {
                 continue;
             }
-            let packs = packs_of(view, cx, voice);
+            if !asked.clip_each_call {
+                let Some((_, row)) = target_of(view, cx, voice, &asked.provider) else { continue };
+                let target: TargetRow = read_row(&row, "the stored pointer")?;
+                let (TargetState::Verified, Some(provider_voice_id)) = (target.state, target.provider_voice_id) else { continue };
+                // Old `ref_bank.rs`: a pointer whose clips changed or were removed is evicted or stale, not handed.
+                if target.clips_digest != Some(bank::clips_digest(&packs_of(view, cx, voice, target.include_generated)?)) {
+                    stale = true;
+                    continue;
+                }
+                return answer(&VoiceGiven::Target { provider_voice_id }, Batch::new());
+            }
+            let packs = packs_of(view, cx, voice, asked.include_generated)?;
             let chosen = match &asked.register {
                 Some(register) => packs.into_iter().find(|(_, pack)| &pack.register == register),
                 None => packs.into_iter().next(),
             };
             if let Some((_, pack)) = chosen {
+                if !pack.clips.iter().all(bank::is_wav_with_words) {
+                    return Err(Refusal::new(words::REF_INVALID, "a voice reference is a WAV with its transcript"));
+                }
                 return answer(&VoiceGiven::Clips { voice: pack.voice, register: pack.register, clips: pack.clips }, Batch::new());
             }
         }
-        Err(Refusal::new(words::NO_VOICE, format!("no voice this call may use; {} names none that stands", keys::FALLBACK_VOICE)))
+        let why = if stale { "the voice's pointer is evicted or stale: its clips changed or were removed" } else { "no voice this call may use" };
+        Err(Refusal::new(words::NO_VOICE, format!("{why}; {} names none that stands", keys::FALLBACK_VOICE)))
     }
 }
 
@@ -260,6 +307,7 @@ impl CompiledBody for AgentVoicesBody {
             n if n == &verbs::REF_ADD => self.ref_add(cx, view, &args, core),
             n if n == &verbs::REF_REMOVE => self.ref_remove(cx, view, &args),
             n if n == &verbs::TARGET_MAKE => self.target_make(cx, view, &args, core),
+            n if n == &verbs::TARGET_LOOK => self.target_look(cx, view, &args, core),
             n if n == &verbs::TARGET_DROP => self.target_drop(cx, view, &args, core),
             _ => self.voice_for(cx, view, &args),
         }

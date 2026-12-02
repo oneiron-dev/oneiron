@@ -2,7 +2,7 @@
 //! `ref_bank/target_verification.rs`): which row a voice and register are, what makes a pack the row it says it is,
 //! and when a provider's answer settles a pointer. No clock, no store: values in, values out.
 
-use crate::forms::{CloneMade, Origin, RefAdd, TargetState};
+use crate::forms::{Clip, CloneMade, Origin, RefAdd, RefRow, TargetState};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -12,6 +12,9 @@ use core_pack_api::rows::store::RowKey;
 /// The purpose of a voice's fingerprint: the place it was named at and its label.
 pub const PURPOSE_VOICE: Purpose = Purpose::new("agentvoice.voice");
 pub const PURPOSE_VOICE_NAME: Name = Name::new("agentvoice.voice");
+/// The purpose of the fingerprint of the exact clips a make sent.
+pub const PURPOSE_CLIPS: Purpose = Purpose::new("agentvoice.clips");
+pub const PURPOSE_CLIPS_NAME: Name = Name::new("agentvoice.clips");
 
 /// Ceilings in code that no Setting lifts (bound what you take in): set high, they keep the process alive and are no
 /// policy; the six intake rows below them are today's bounds, and they measure and report. A refusal names the ceiling.
@@ -121,4 +124,17 @@ pub fn settled(made: &CloneMade) -> Result<TargetState, Refusal> {
         (Some(id), state) if !id.trim().is_empty() && !id.contains('\0') && id.len() <= CEILING_TEXT_BYTES => Ok(state),
         _ => Err(Refusal::new(words::UNREADABLE, "the provider's voice id is empty, holds a NUL or is past the ceiling")),
     }
+}
+
+/// The fingerprint of the exact packs a make sends, in the order it sends them (old `ref_bank.rs`: the pointer's digest
+/// of its refs): another clip, register or pack gives another fingerprint.
+pub fn clips_digest(packs: &[(RowKey, RefRow)]) -> Id {
+    let parts: Vec<Vec<u8>> = packs.iter().map(|(key, pack)| postcard::to_allocvec(&(&key.table, &pack.register, &pack.clips)).expect("plain data")).collect();
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    Id::of(PURPOSE_CLIPS, &parts)
+}
+
+/// A clip handed with a call is a WAV (`RIFF`, then `WAVE` at byte 8) with its words (old `voice_cascade/media/routes.rs`).
+pub fn is_wav_with_words(clip: &Clip) -> bool {
+    clip.audio.len() >= 12 && clip.audio.starts_with(b"RIFF") && &clip.audio[8..12] == b"WAVE" && !clip.words.trim().is_empty()
 }

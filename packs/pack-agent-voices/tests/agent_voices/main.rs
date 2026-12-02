@@ -9,7 +9,7 @@ use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
-use pack_agent_voices::forms::{Clip, Origin, RefAdd};
+use pack_agent_voices::forms::{Clip, Origin, ProviderLogin, ProviderRoute, RefAdd, TargetMake, VoiceFor};
 use proofs_host::{Build, Vault};
 use stand_in_cloner::{Answers, stand_in};
 
@@ -37,9 +37,30 @@ pub fn vault_with_no_line(answers: Answers) -> Vault {
     vault
 }
 
-/// A clip whose audio and words are distinctive bytes a scan of every stored row can find.
+/// A WAV clip whose audio and words are distinctive bytes a scan of every stored row can find (`<marker>-audio`).
 pub fn clip(marker: &str) -> Clip {
-    Clip { media_type: "audio/wav".into(), audio: format!("RIFF-{marker}-audio").into_bytes(), words: format!("words of {marker}") }
+    let audio = [b"RIFF\0\0\0\0WAVE".as_slice(), format!("{marker}-audio").as_bytes()].concat();
+    Clip { media_type: "audio/wav".into(), audio, words: format!("words of {marker}") }
+}
+
+/// The route to the example provider, with a made-up login, as a `model.provider` row would give it.
+pub fn route() -> ProviderRoute {
+    let login = Some(ProviderLogin { login: Id::of(Purpose::new("agentvoice.tests"), &[b"stand-in-login-0001"]), account: Id::of(Purpose::new("agentvoice.tests"), &[b"stand-in-account-0001"]) });
+    ProviderRoute { provider: "example-provider".into(), codec: "stand-in.clone".into(), host: Some("voices.example.com".into()), base_path: "/v1".into(), login }
+}
+
+/// A make of `voice` at the example provider through the stand-in filler.
+pub fn make(voice: &str) -> TargetMake {
+    TargetMake { voice: voice.into(), provider: name("example-provider"), filler: stand_in_cloner::STAND_IN, route: route(), name: "Narrator".into(), language: "en".into(), include_generated: false }
+}
+
+pub fn voice_for(voice: &str, clip_each_call: bool) -> VoiceFor {
+    VoiceFor { voice: voice.into(), provider: name("example-provider"), clip_each_call, register: None, include_generated: false }
+}
+
+/// The holds on every line, after a close.
+pub fn holds(vault: &mut Vault) -> Vec<core_line::HoldRow> {
+    rows_in_form(vault, &core_line::TABLE_HOLD)
 }
 
 pub fn designed(voice: &str, register: &str, marker: &str) -> RefAdd {
@@ -57,18 +78,6 @@ pub fn priced<T: serde::Serialize>(args: &T, amount: u64) -> ActInput {
 
 pub fn name(text: &str) -> Name {
     Name::parse(text).expect("a name")
-}
-
-/// Every stored row that holds `needle` anywhere in its bytes, by table.
-pub fn tables_holding(vault: &mut Vault, needle: &[u8]) -> Vec<Name> {
-    let mut tables: Vec<Name> = vault
-        .stored_rows()
-        .into_iter()
-        .filter(|(_, row)| postcard::to_allocvec(row).expect("plain data").windows(needle.len()).any(|w| w == needle))
-        .map(|(key, _)| key.table)
-        .collect();
-    tables.dedup();
-    tables
 }
 
 /// The rows of one table written in the stored form by name, after a close.

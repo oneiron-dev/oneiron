@@ -52,6 +52,8 @@ pub mod verbs {
     pub const REF_REMOVE: Name = Name::new("agentvoice.ref.remove");
     /// Make a voice's copy at a provider, through the filler named in the input. Money may leave.
     pub const TARGET_MAKE: Name = Name::new("agentvoice.target.make");
+    /// Ask the provider, through the pointer's filler, what became of its make, and settle the pointer by it. No money.
+    pub const TARGET_LOOK: Name = Name::new("agentvoice.target.look");
     /// Drop the pointer and ask the provider, through the same filler, to delete its copy.
     pub const TARGET_DROP: Name = Name::new("agentvoice.target.drop");
     /// Which voice a call to speak gets: the provider's id of the copy, or the clips to send with the call.
@@ -65,7 +67,7 @@ pub mod port {
     /// Make a voice at the provider from clips: request [`crate::forms::CloneMake`], answer [`crate::forms::CloneMade`].
     pub const MAKE: Name = Name::new("agentvoice.cloner.make");
     /// What became of a make, asked by the make's act id: request [`crate::forms::CloneLook`], answer
-    /// [`crate::forms::CloneSeen`]. A read.
+    /// [`crate::forms::CloneSeen`]. A read entry of the filler.
     pub const LOOK: Name = Name::new("agentvoice.cloner.look");
     /// Delete a voice at the provider by its id there: request [`crate::forms::CloneDelete`], answer
     /// [`crate::forms::CloneDeleted`].
@@ -96,6 +98,8 @@ pub mod effects {
     pub const REF_ROWS: Name = Name::new("agentvoice.ref_rows");
     /// A voice is made or deleted at a provider (through the filler of `agentvoice.cloner`).
     pub const VOICE_AT_PROVIDER: Name = Name::new("agentvoice.voice_at_provider");
+    /// A pointer's state is settled by what the provider tells of its make.
+    pub const TARGET_ROWS: Name = Name::new("agentvoice.target_rows");
 }
 
 /// The words a refusal of this pack can end in. `agentvoice.not_allowed` (the route to a provider closed) waits for
@@ -114,15 +118,17 @@ pub mod words {
     pub const NO_SUCH_REF: Name = Name::new("agentvoice.no_such_ref");
     /// No pointer for this voice and provider at the call's place.
     pub const NO_SUCH_TARGET: Name = Name::new("agentvoice.no_such_target");
-    /// The voice already has a pointer at this provider: drop it first.
+    /// The voice already has a pointer at this provider: look at it, or drop it first.
     pub const TARGET_EXISTS: Name = Name::new("agentvoice.target_exists");
+    /// The provider's answer does not tell whether it holds a voice made by the pointer's act: the pointer stays.
+    pub const CANNOT_TELL: Name = Name::new("agentvoice.cannot_tell");
     /// The filler refused, or answered that the make failed.
     pub const MAKE_FAILED: Name = Name::new("agentvoice.make_failed");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("agentvoice.no_such_entry");
 
     pub const ERRORS: &[Name] =
-        &[NO_VOICE, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, MAKE_FAILED, NO_SUCH_ENTRY];
+        &[NO_VOICE, UNREADABLE, REF_EXISTS, REF_INVALID, NO_SUCH_REF, NO_SUCH_TARGET, TARGET_EXISTS, CANNOT_TELL, MAKE_FAILED, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

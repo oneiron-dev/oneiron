@@ -24,10 +24,12 @@ fn clip_of(audio: usize, words: usize) -> Clip {
 }
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
+fn the_owners_confirmation_is_a_risky_vault_key_that_starts_false_and_restores_live() {
+    use core_pack_api::decls::setting::{Restore, SetBy, Sync};
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
-    assert!(d.keys.iter().any(|key| key.name == crate::keys::RIGHTS_CONFIRMED), "the Owner's confirmation is declared");
+    let key = d.keys.iter().find(|key| key.name == crate::keys::RIGHTS_CONFIRMED).expect("the Owner's confirmation is declared");
+    assert_eq!((&key.default, &key.strictest), (&Value::Bool(false), &Value::Bool(false)));
+    assert_eq!((key.set_by, key.sync, key.restore), (SetBy::Risky, Sync::Vault, Restore::Live));
 }
 
 #[test]

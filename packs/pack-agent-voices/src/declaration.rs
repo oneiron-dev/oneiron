@@ -34,7 +34,11 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::TARGET, kinds::TARGET, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::DESIGNED_TARGET, kinds::DESIGNED_TARGET, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
     ];
-    d.effects = vec![EffectDecl { name: effects::REF_ROWS, guarded: false }, EffectDecl { name: effects::VOICE_AT_PROVIDER, guarded: false }];
+    d.effects = vec![
+        EffectDecl { name: effects::REF_ROWS, guarded: false },
+        EffectDecl { name: effects::VOICE_AT_PROVIDER, guarded: false },
+        EffectDecl { name: effects::TARGET_ROWS, guarded: false },
+    ];
     d.ports_offered = vec![
         PortDecl::new(port::CLONER, port::FORM_MAKE_REQUEST, port::FORM_MADE)
             .with(PortOperation::new(port::MAKE, Reach::Inside, port::FORM_MAKE_REQUEST, port::FORM_MADE))
@@ -44,27 +48,31 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
-    d.words = Words { purposes: vec![crate::bank::PURPOSE_VOICE_NAME], receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
+    d.words = Words { purposes: vec![crate::bank::PURPOSE_VOICE_NAME, crate::bank::PURPOSE_CLIPS_NAME], receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let refs = [effects::REF_ROWS];
     let at_provider = [effects::VOICE_AT_PROVIDER];
-    let mut make = VerbDecl::write(verbs::TARGET_MAKE, form::TARGET_MAKE, form::TARGET_STATE, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::TARGET_DROP }, &at_provider)
-        .calling(port::CLONER, port::MAKE)
-        .calling(port::CLONER, port::LOOK);
+    // A send that spends: a make after a drop is a new voice for a new charge, not an undo (the guide wins over the
+    // brief's section 2, which named the two sends as each other's undo).
+    let mut make = VerbDecl::write(verbs::TARGET_MAKE, form::TARGET_MAKE, form::TARGET_STATE, classes::OUTBOUND_SEND, Undo::OneWay, &at_provider).calling(port::CLONER, port::MAKE);
     make.losses = vec![Loss::MoneyLeaving];
     make.money = Some(MoneyOut { quote: Quote::Input { unit: UNIT_PRICE }, payer: PayerLine::OfPlace });
+    // The look declares no money: it asks the provider what became of a make and writes what it tells of the pointer.
+    let look = VerbDecl::write(verbs::TARGET_LOOK, form::TARGET_LOOK, form::TARGET_LOOKED, classes::REVERSIBLE_WORK, Undo::OneWay, &[effects::TARGET_ROWS]).calling(port::CLONER, port::LOOK);
     let mut remove = VerbDecl::write(verbs::REF_REMOVE, form::REF_REMOVE, form::REF_REMOVED, classes::DELETE_ITEMS, Undo::OneWay, &refs);
     remove.losses = vec![Loss::DataWithNoCopy];
+    let drop = VerbDecl::write(verbs::TARGET_DROP, form::TARGET_DROP, form::TARGET_DROPPED, classes::DELETE_ITEMS, Undo::OneWay, &at_provider)
+        .calling(port::CLONER, port::LOOK)
+        .calling(port::CLONER, port::DELETE);
     vec![
         VerbDecl::write(verbs::REF_ADD, form::REF_ADD, form::REF_ADDED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::REF_REMOVE }, &refs),
         remove,
         make,
-        VerbDecl::write(verbs::TARGET_DROP, form::TARGET_DROP, form::TARGET_DROPPED, classes::OUTBOUND_SEND, Undo::ByVerb { verb: verbs::TARGET_MAKE }, &at_provider)
-            .calling(port::CLONER, port::LOOK)
-            .calling(port::CLONER, port::DELETE),
+        look,
+        drop,
         VerbDecl::read(verbs::VOICE_FOR, form::VOICE_FOR, form::VOICE_GIVEN),
     ]
 }
@@ -85,6 +93,6 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 fn role_presets() -> Vec<RolePreset> {
     let member = vec![verbs::VOICE_FOR, verbs::REF_ADD, verbs::REF_REMOVE];
-    let steward = member.iter().cloned().chain([verbs::TARGET_MAKE, verbs::TARGET_DROP]).collect();
+    let steward = member.iter().cloned().chain([verbs::TARGET_MAKE, verbs::TARGET_LOOK, verbs::TARGET_DROP]).collect();
     vec![RolePreset { role: roles::MEMBER, powers: member }, RolePreset { role: roles::STEWARD, powers: steward }]
 }
