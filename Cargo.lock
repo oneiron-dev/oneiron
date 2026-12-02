@@ -2688,6 +2688,7 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-vault",
+ "pack-native-mail",
  "pack-notes",
  "postcard",
  "proofs-host",

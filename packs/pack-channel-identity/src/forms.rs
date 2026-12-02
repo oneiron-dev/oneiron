@@ -416,6 +416,12 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+/// The body of an `identity.address_text` row: the address that has this text now. No word of the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextRow {
+    pub identity: Id,
+}
+
 /// The body of an `identity.passport` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassportRow {

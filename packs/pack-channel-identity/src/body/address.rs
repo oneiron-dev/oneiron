@@ -5,7 +5,7 @@ use super::{Run, address_id, address_key, decode, derived_local_part, done, enco
 use crate::address_form::AddressKey;
 use crate::address_life::{AddressLife, AddressShape, AddressState, AddressStep, AuthMode, FulfilmentLane, HoldWindow, LifeRefusal, hold_until};
 use crate::assignment::{AssignmentRefusal, KeyHolder, check_claim, holds_key};
-use crate::forms::{AddressRef, AddressRow, BindArgs, Changed, Described, MakeTold, ProveRequest, Proved, ProvisionRequest, Provisioned, ReleaseRequest, Released, RequestArgs, ReserveArgs, SignalArgs, SignalNoted, SignalRow, StateSeen};
+use crate::forms::{AddressRef, AddressRow, BindArgs, Changed, Described, MakeTold, ProveRequest, Proved, ProvisionRequest, Provisioned, ReleaseRequest, Released, RequestArgs, ReserveArgs, SignalArgs, SignalNoted, SignalRow, StateSeen, TextRow};
 use crate::selection::Face;
 use crate::{keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -78,6 +78,19 @@ impl Run<'_> {
         let draft = Draft::in_form(key.clone(), kinds::ADDRESS, place, row).map_err(|_| unreadable("the address row"))?;
         let put = self.core.memory().put_table_row(self.view, self.kind(&kinds::ADDRESS), &self.writer(), draft, &[])?;
         Ok(Batch::new().expect(key, was.map_or(Expected::Absent, |row| Expected::Version(row.version()))).and(put))
+    }
+
+    /// The row by the address's TEXT, put in the batch that puts the address's row and written from it: one row per
+    /// platform and address, under the text's fingerprint. An erase of the address takes it and shuts its key for
+    /// good, so the text of an erased address is reserved or bound by nobody again, under whatever key the request
+    /// comes: Memory refuses the put here (`memory.row_erased` or `memory.not_shown`: a key an erase shut), before any
+    /// provider is asked (the old fence at admission: an erased address of the vault's own still holds its address).
+    fn with_text_row(&self, text: &AddressKey, identity: Id, batch: Batch) -> Result<Batch, Refusal> {
+        let key = RowKey::by_id(kinds::ADDRESS_TEXT, address_id(text.platform(), text.address()));
+        let batch = batch.expect(key.clone(), self.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version())));
+        let draft = Draft::in_form(key, kinds::ADDRESS_TEXT, self.cx.place, &TextRow { identity }).map_err(|_| unreadable("the row by the address's text"))?;
+        let put = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::ADDRESS_TEXT), &self.writer(), draft, &[address_key(identity)], &batch)?;
+        Ok(batch.and(put))
     }
 
     /// The old rule of the mail provider's adapter, kept ONCE here for every provider: an address of the vault's
@@ -168,7 +181,7 @@ impl Run<'_> {
         // The mode its sends start at is the Setting's value at the binding.
         let start_mode = self.cx.settings.get(&keys::DELEGATED_START_MODE).and_then(Value::as_name).cloned().unwrap_or(crate::declaration::START_MODE_ALWAYS_ASK);
         let row = AddressRow { platform: args.platform, address: text.address().to_owned(), face: Face::OwnerAccount, speaks_for: self.cx.for_whom.id, facet: args.facet, login: Some(args.login), provider: None, life, asked_under: None, start_mode: Some(start_mode), reference: Vec::new(), provider_released: false, asked: false, reads: 0, no_make: false, assignment: Some(assignment), born_under: None };
-        let batch = self.put_address(identity, self.cx.place, was.as_ref(), &row)?;
+        let batch = self.with_text_row(&text, identity, self.put_address(identity, self.cx.place, was.as_ref(), &row)?)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::BOUND))
     }
 
@@ -249,7 +262,7 @@ impl Run<'_> {
                 (fresh, None, row)
             }
         };
-        let batch = self.put_address(identity, self.cx.place, was.as_ref(), &row)?;
+        let batch = self.with_text_row(&text, identity, self.put_address(identity, self.cx.place, was.as_ref(), &row)?)?;
         done(&Self::changed(identity, &row), Answer { batch, ..Answer::default() }.ending_in(words::REQUESTED))
     }
 

@@ -40,6 +40,9 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One row per platform and address: who it speaks for, its shape, its life, its standing.
     pub const ADDRESS: Name = Name::new("identity.address");
+    /// One row per platform and address TEXT, keyed by the text's fingerprint and holding the id of the address
+    /// that has it: written from that address's row, so an erase of the address takes it and shuts its key.
+    pub const ADDRESS_TEXT: Name = Name::new("identity.address_text");
     /// One row per thread: the address that speaks on it. Written from the thread's row, so it goes with it.
     pub const PASSPORT: Name = Name::new("identity.passport");
     /// One row per delivery, bounce, complaint or reply seen for an address. Ids, a sort and a moment.

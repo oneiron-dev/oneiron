@@ -44,6 +44,10 @@ fn an_erase_of_a_thread_removes_its_passport_and_an_erase_of_an_address_after_it
     vault.erase_confirmed(&address_key(own.identity), home());
     vault.ticks_and_refusals(4);
     assert!(stored::<SignalRow>(&mut vault, &kinds::SIGNAL).is_empty(), "the address's erase took its signals");
+    assert_eq!(stored::<TextRow>(&mut vault, &kinds::ADDRESS_TEXT).len(), 1, "the erased address's row by its text went with it; the bound account's stands");
+    let raw = vault.stored_rows();
+    vault.reopen();
+    assert!(raw.iter().all(|(key, _)| key.table != kinds::PASSPORT && key.table != kinds::SIGNAL), "no key of a passport or of a signal is stored, readable or not");
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).iter().all(|row| row.address != "kingfisher@example.net"), "the erased address has no row");
     let after = holding(&mut vault, b"kingfisher@example.net");
     assert!(!after.iter().any(|table| table.starts_with("identity.")), "no row of the pack holds the address: {after:?}");

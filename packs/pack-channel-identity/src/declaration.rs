@@ -62,7 +62,10 @@ fn declared_kinds() -> Vec<KindDecl> {
     // thread is what makes "one passport" hold when two machines write first.
     let passport = KindDecl::new(kinds::PASSPORT, kinds::PASSPORT, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     let signal = KindDecl::new(kinds::SIGNAL, kinds::SIGNAL, Shape::Table);
-    vec![address, passport, signal]
+    // The row by an address's text is written from the address's row: an erase of the address takes it and its
+    // key stays shut, so the text of an erased address is given to nobody again (the old fence at admission).
+    let text = KindDecl::new(kinds::ADDRESS_TEXT, kinds::ADDRESS_TEXT, Shape::Table);
+    vec![address, text, passport, signal]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {

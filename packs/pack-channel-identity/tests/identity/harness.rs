@@ -220,10 +220,11 @@ impl CompiledBody for Provider {
                 let asked: ProvisionRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
                 let (login, reference) = (login_handle(&asked.address), reference_of(asked.key));
                 // Under a key it holds a row for it makes nothing again and answers from that row.
+                // Every call is counted (`attempts`), whatever its key; a make (`provisions`) once per key.
                 if view.get(&made_key(asked.key)).is_some() {
-                    return out(&Provisioned::Held { login: Some(login), reference }, Batch::new());
+                    return out(&Provisioned::Held { login: Some(login), reference }, counted(view, cx, "attempts", Batch::new()));
                 }
-                let batch = counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login)));
+                let batch = counted(view, cx, "attempts", counted(view, cx, "provisions", Batch::new().put(Draft::of(made_key(asked.key), MADE, cx.place, &login))));
                 match self.1 {
                     Provides::AtOnce | Provides::Priced | Provides::AtOnceAndNoRelease => out(&Provisioned::Held { login: Some(login), reference }, batch),
                     Provides::WithNoAnswer | Provides::NeverTells => out(&Provisioned::Unknown { reference }, batch),
@@ -450,7 +451,8 @@ pub fn released_with(vault: &mut Vault) -> Option<Vec<u8>> {
     rows.into_iter().find(|(key, _)| key == &count_key("released_with")).and_then(|(_, row)| row.read::<Vec<u8>>())
 }
 
-/// How often the provider was asked to make (`provisions`) or to release (`releases`) an address.
+/// How often the provider made an address (`provisions`), was called to make one under any key (`attempts`), or
+/// was asked to release one (`releases`).
 pub fn provider_count(vault: &mut Vault, what: &str) -> u64 {
     let rows = vault.stored_rows();
     vault.reopen();

@@ -147,6 +147,7 @@ fn a_request_makes_one_request_at_the_provider_the_address_is_requested_then_pro
     vault.reopen();
     vault.ticks(3);
     assert_eq!((provider_count(&mut vault, "provisions"), state(&mut vault)), (1, Some(StateSeen::Bound)), "after a close, a reopen and a tick the provider was asked once");
+    assert_eq!(provider_count(&mut vault, "attempts"), 1, "and its entry was called once, under whatever key");
     // A second request for the address its person holds already asks nothing of the provider.
     let again: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(owner, "scout@example.net"));
     assert_eq!((again.identity, again.state), (asked.identity, StateSeen::Bound));
@@ -181,9 +182,11 @@ fn a_released_address_of_the_vaults_own_is_held_back_a_request_for_it_for_anothe
     // shape. Only the same giving, from the same provider, is taken again by its last holder.
     let bound = refusal(&mut vault, None, verbs::BIND, &BindArgs { platform: EMAIL, address: "Scout@Example.net".into(), login: login_handle("owner"), facet: None });
     assert_eq!(bound.word, words::HELD_BACK, "the held-back address is bound by nobody as an account: {bound:?}");
+    // The LAST HOLDER itself is inside the same rule: it takes the address again in no other shape (a binding
+    // as an account is another shape, read by the same claim).
     let other_shape = RequestArgs { shape: AddressShape::OwnHandle, ..request_for(id_of(&scout), "scout@example.net") };
     let reshaped = refusal(&mut vault, None, verbs::REQUEST, &other_shape);
-    assert!(reshaped.word == words::HELD_BACK || reshaped.word == words::NOT_OFFERED, "the last holder takes it again in no other shape: {reshaped:?}");
+    assert_eq!(reshaped.word, words::HELD_BACK, "the last holder takes it again in no other shape: {reshaped:?}");
     let rows: Vec<AddressRow> = stored(&mut vault, &kinds::ADDRESS);
     assert!(matches!(rows.as_slice(), [row] if matches!(row.life.state, AddressState::HeldBack { .. })), "the one row is held back as it was: {rows:?}");
     // An agent who may set Settings still cannot shorten the hold: the key is risky.
@@ -325,6 +328,7 @@ fn what_provision_answered_is_what_prove_and_release_are_handed_byte_for_byte_af
     vault.close();
     vault.reopen();
     vault.tick_after(60_000);
+    assert_eq!(provider_count(&mut vault, "attempts"), 1, "across the reopen with the outcome open, the provider's make was called once");
     assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Provisioned), "`prove` was handed the reference: the provider answered that it holds the address");
     vault.tick_after(1_000);
     assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Bound));
@@ -574,14 +578,18 @@ fn a_provider_that_answers_unreadably_after_it_made_the_address_leaves_the_reser
         assert_eq!(made.identity, asked.identity);
         vault.tick_after(1_000);
     }
-    assert_eq!(provider_count(&mut vault, "provisions"), 1, "no second make, by the request or by the make's own verb");
+    assert_eq!((provider_count(&mut vault, "provisions"), provider_count(&mut vault, "attempts")), (1, 1), "no second make, by the request or by the make's own verb");
+    // The job's verb is reached by no call by hand, the Owner's neither.
+    let by_hand = refusal(&mut vault, None, verbs::SETTLE, &AddressRef { identity: asked.identity });
+    assert_eq!(by_hand.word, words::NO_SUCH_ENTRY, "{by_hand:?}");
     assert_eq!(address(&mut vault, None, asked.identity).map(|seen| seen.state), Some(StateSeen::Unresolved), "the provider kept no reference it can prove by: the address is shown as unresolved");
 }
 
-/// The erase fence: a reservation is written through Memory's own put, so a key an erase shut refuses it before
-/// any provider is asked. The same request played again after its row was erased reaches no provider.
+/// The erase fence: a reservation is written through Memory's own put, with a row by the address's text written
+/// from it, so a key an erase shut refuses it before any provider is asked. After the erase of an address the same
+/// request played again reaches no provider, and neither does a fresh request or a binding of the same text.
 #[test]
-fn a_reservation_played_again_after_its_row_was_erased_is_refused_by_memory_before_any_provider_is_asked() {
+fn after_an_address_was_erased_the_same_reservation_played_again_and_a_fresh_request_or_binding_of_its_text_are_refused_by_memory_before_any_provider_is_asked() {
     let mut vault = open(Provides::AtOnce);
     let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
     let key = login_handle("the key of one request");
@@ -596,7 +604,19 @@ fn a_reservation_played_again_after_its_row_was_erased_is_refused_by_memory_befo
     assert_eq!(shut.word, Name::new("memory.row_erased"), "{shut:?}");
     let no_row = refusal(&mut vault, None, verbs::MAKE, &AddressRef { identity: reserved.identity });
     assert_eq!(no_row.word, words::NO_SUCH_ADDRESS, "a make is asked only from a reserved row: {no_row:?}");
-    assert_eq!(provider_count(&mut vault, "provisions"), 0, "no provider heard of it");
+    // The erased address still holds its TEXT: a fresh request for it, under a new key, for the same agent or for
+    // another, and a binding of it as an account, are refused by Memory at the row by the text, with one of its
+    // two words for a key an erase shut (neither names the erased row).
+    let shut_by_memory = |word: &Name| word == &Name::new("memory.row_erased") || word == &Name::new("memory.not_shown");
+    let other = id_of(&vault.let_in_agent("Courier", Some(home())));
+    for agent in [scout, other] {
+        let fresh = refusal(&mut vault, None, verbs::REQUEST, &request_for(agent, "Scout@Example.net"));
+        assert!(shut_by_memory(&fresh.word), "{fresh:?}");
+    }
+    let bound = refusal(&mut vault, None, verbs::BIND, &BindArgs { platform: EMAIL, address: "scout@example.net".into(), login: login_handle("owner"), facet: None });
+    assert!(shut_by_memory(&bound.word), "{bound:?}");
+    assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "nothing was reserved or bound");
+    assert_eq!((provider_count(&mut vault, "provisions"), provider_count(&mut vault, "attempts")), (0, 0), "no provider heard of it");
 }
 
 /// A provider that cannot tell what became of a make: the address is shown as unresolved (a state a list shows),
@@ -612,6 +632,8 @@ fn a_make_the_provider_cannot_tell_of_is_shown_as_unresolved_its_read_is_armed_a
     vault.tick_after(60_000);
     assert_eq!(reads(&mut vault), Some(1));
     assert!(matches!(addresses(&mut vault, None).as_slice(), [seen] if seen.state == StateSeen::Unresolved), "the list shows the address as unresolved");
+    let route: ReadAnswer = call(&mut vault, None, verbs::READ, &ReadArgs::Route { platform: EMAIL, address: "scout@example.net".into() });
+    assert_eq!(route, ReadAnswer::Route(None), "an address that is not made yet is handed nothing that arrives");
     vault.tick_after(60_000);
     assert_eq!(reads(&mut vault), Some(2), "the read was armed again");
     vault.tick_after(60_000);
@@ -635,6 +657,21 @@ fn a_provider_that_names_a_price_is_refused_before_a_row_is_reserved_or_a_make_a
     assert!(priced.why.contains("G73"), "{}", priced.why);
     assert_eq!(provider_count(&mut vault, "provisions"), 0);
     assert!(stored::<AddressRow>(&mut vault, &kinds::ADDRESS).is_empty(), "no row was reserved");
+}
+
+/// `identity.release.hold` under zero is no hold anyone set: a release is refused, never taken as "no hold", and
+/// the provider is asked nothing.
+#[test]
+fn a_release_under_a_hold_set_under_zero_is_refused_and_the_address_stays_live() {
+    let mut vault = open(Provides::AtOnce);
+    let scout = id_of(&vault.let_in_agent("Scout", Some(home())));
+    let asked: Changed = call(&mut vault, None, verbs::REQUEST, &request_for(scout, "scout@example.net"));
+    vault.ticks(3);
+    done(vault.set_signed(None, keys::RELEASE_HOLD, Value::Int(-5)), &setting_verbs::SET);
+    let refused = refusal(&mut vault, None, verbs::RELEASE, &AddressRef { identity: asked.identity });
+    assert_eq!(refused.word, words::UNREADABLE, "{refused:?}");
+    assert!(refused.why.contains(keys::RELEASE_HOLD.as_str()), "{}", refused.why);
+    assert_eq!((provider_count(&mut vault, "releases"), address(&mut vault, None, asked.identity).map(|seen| seen.state)), (0, Some(StateSeen::Bound)));
 }
 
 /// A passport pins one giving of an address, not the address: after the account is unbound and bound by another
