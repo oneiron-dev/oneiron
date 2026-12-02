@@ -48,7 +48,9 @@ refusals for a thread that is not there (`owed::a_resolved_thread_is_reopened_..
 ## What the proving showed (read these before trusting the table)
 
 1. THE GATE NARROWS A PUBLISH TO WHAT ITS AUDIENCE MAY SEE. A person whose scope does not admit the artifact cannot
-   be named: the ask is refused `gate.named_row_not_seen`. So the tier `Named` reaches only people who could already
+   be named: the publish is held, its ask shows each named row as a row not there, and after the yes the narrowed act
+   is not shown the artifact and ends `artifacts.no_such_artifact`, writing no pointer (the Gate's chain of c-gate-17
+   took the word `gate.named_row_not_seen` away). So the tier `Named` reaches only people who could already
    read the artifact's place, and a pointer is read only inside the act's place, by every tier. A reader outside the
    place (a contact, a link's holder, anyone) waits for G8 and G16. The first build of the serve let a named reader
    through from another place; that was wrong against the Gate and is gone.
