@@ -1,6 +1,6 @@
 # The merge queue (`pack-merge-queue`, pack name `queue`): notes of its first build and of the mend run after it
 
-- AT THE TIP OF THE LAST RUN (the newest section has its own numbers): about 3,760 lines of code and about 2,580 of
+- AT THE TIP OF THE LAST RUN (the newest section has its own numbers): about 3,800 lines of code and about 2,590 of
   tests; 103 tests. Before that run:
 - Lines of Rust: about 3,440 code and about 2,140 tests (1,110 beside the code, 1,030 through the base host); 5,554
   in all by `tools/check_budget.py`. The old code it stands for: 12,565 lines of the brief's row, and about 2,700 more that the brief
@@ -19,8 +19,8 @@
 An outside reader read the tip of the run below (13 heavy lines, 27 middle, 4 light). This run merged the core's
 newer base (one yes of the Gate: the money summed, a row put again) and mended the heavy lines in the lead's
 order. Every mend has a test through the base host that was run on the code before the mend and failed there.
-Numbers at this tip: this run +398 -78 lines of code and +451 -15 of tests; `body/step.rs` stands at 1,174 lines
-and `tests/queue/step.rs` at 1,162 (over the guide's 800: not cut, no restructuring was ordered); 103 tests (47
+Numbers at this tip: this run +438 -79 lines of code and +468 -21 of tests; `body/step.rs` stands at 1,213 lines
+and `tests/queue/step.rs` at 1,173 (over the guide's 800: not cut, no restructuring was ordered); 103 tests (47
 beside the code, 56 through the base host), run in 33 s by `tools/test_change.py` on the builders' machine under
 load (7 s when it is quiet; ten of those seconds, under load, are the one door that enters 64 changes). Files
 opened outside the crate in this run: about 27 (the rules and the core's news pages, the names page of `tasks`,
@@ -83,6 +83,15 @@ What changed in the rules:
   for no tree twice (sentence 2), and a verdict another request asked for on the same tree is found again for no
   landing: a change that is rolled back and formed again is checked again.
 
+- THE REVIEW OF A REMOVED PUBLIC NAME COMES BEFORE THE DIAGNOSIS (`check_or_land`, `removed_names_to_review`; old
+  `merge_queue/contract_review.rs`, fix 4365). The queue's own work finds no bad change of a red batch while a
+  standing verdict of one of its paths names a removed public name: the changes of those paths wait for a person
+  and say which name. A person's own `queue.drive` is the decision that lets the diagnosis run, in that act and
+  on those verdicts; it turns no verdict (the batch stays red, the bad change goes back with its failing verdict
+  and the name; `queue.land_reviewed` lands nothing of it). CHOICE: the old code kept review requests and their
+  decisions in a store of their own, which this pack has not; a person's own step is the narrowest carrier of
+  that decision among the verbs the pack has.
+
 THE GATE AS IT STANDS AFTER THIS RUN (the table further down is older; these lines hold):
 1. NOT PASSED: waits for the pack `code-history`; G10 on the default asking policy. The queue's side passes
    against the stand-in under the Owner's row.
@@ -106,8 +115,8 @@ THE GATE AS IT STANDS AFTER THIS RUN (the table further down is older; these lin
 8. NOT PASSED: G23 (the runner). 9. NOT PASSED: MQ-N1.
 
 NOT DONE IN THIS RUN, of the reading's heavy lines: review votes counted only from the review filler a
-proposal's catalog names (`body/step.rs`, the review branch; old `merge_queue/review_policy.rs`); the review of a
-removed public name asked before the diagnosis and bound to its evidence (old `merge_queue/contract_review.rs`);
+proposal's catalog names (`body/step.rs`, the review branch; old `merge_queue/review_policy.rs`: the old rule
+hangs on a catalog the proposal carries, and `queue.enter` carries none: a new field of a published form);
 of the fence line, what needs the runner: a verdict bound to the plan and to the runner's own evidence (G23,
 MQ-N1). Also not done: a held `code.commit.record` or a held fill
 of `queue.check` on the default asking policy still ends the step's work (G10); the reading's middle and light
