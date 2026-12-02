@@ -86,6 +86,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // the Owner calls it, and then the body reads only the rows inside the call's place.
     let job = |name| VerbDecl::write(name, form::NOTHING, form::JOB_DONE, REVERSIBLE_WORK, Undo::Unstated, &rows);
     let decode = |verb: VerbDecl| verb.calling(ports::RUNTIME, ports::RUNTIME_DECODE);
+    // A write, as the hub's page asks of this filler; it writes no row, but the core refuses a write that names no
+    // effect (`pack.write_without_effect`), so it names the pack's one effect.
     let mut serve = VerbDecl::write(verbs::SLOT_SERVE, slot_form::SLOT_REQUEST, slot_form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &rows)
         .filling(other::SLOT, other::SLOT_SERVE)
         .calling(ports::RUNTIME, ports::RUNTIME_DECODE);
@@ -103,8 +105,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The order it places is cancelled at `gpu-jobs`; the run's row stays as its record: no undo is named.
         write(verbs::TUNE, form::NOTHING, form::TUNE_ASKED, Undo::Unstated),
         VerbDecl::read(verbs::ADAPTERS_LIST, form::NOTHING, form::ADAPTERS_LISTED),
-        // `asr.adapter.back` puts the version before it in force again.
-        write(verbs::ADAPTER_PROMOTE, form::ADAPTER_REF, form::IN_FORCE, Undo::ByVerb { verb: verbs::ADAPTER_BACK }),
+        // No undo is named: `asr.adapter.back` brings the version before it back in force, but the promoted one is
+        // retired (not a candidate again), and a first promotion has no version before it to go back to.
+        write(verbs::ADAPTER_PROMOTE, form::ADAPTER_REF, form::IN_FORCE, Undo::Unstated),
         // Going back retires the version in force; promoting it again asks its numbers again: no undo is named.
         write(verbs::ADAPTER_BACK, form::NOTHING, form::IN_FORCE, Undo::Unstated),
         VerbDecl::read(verbs::RUN_READ, form::RUN_REF, form::RUN_SEEN),

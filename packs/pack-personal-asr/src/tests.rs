@@ -41,6 +41,10 @@ fn the_declaration_validates_and_says_what_is_true() {
     let retain = d.keys.iter().find(|k| k.name == keys::RETAIN_AUDIO).expect("declared");
     assert_eq!(retain.default.as_bool(), Some(false), "nothing is kept until the person turns it on");
     assert!(d.kinds.iter().any(|k| k.name == kinds::CLIP));
+    // The one undo named is true: a dropped clip is the kept one taken back whole.
+    let undo_of = |verb| d.verbs.iter().find(|v| v.name == verb).map(|v| v.access.clone());
+    assert!(matches!(undo_of(verbs::CLIP_KEEP), Some(core_pack_api::Access::Write { undo: core_pack_api::Undo::ByVerb { verb }, .. }) if verb == verbs::CLIP_DROP));
+    assert!(matches!(undo_of(verbs::ADAPTER_PROMOTE), Some(core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. })));
 }
 
 #[test]
