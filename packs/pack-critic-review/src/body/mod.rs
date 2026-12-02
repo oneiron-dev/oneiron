@@ -13,7 +13,6 @@ use crate::rules::Bounds;
 use crate::{keys, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
@@ -121,10 +120,12 @@ fn needs_anchor(cx: &ActContext) -> bool {
     !matches!(cx.settings.get(&keys::OUTCOME_NEEDS_ANCHOR), Some(Value::Bool(false)))
 }
 
-/// Who writes: a person writes as a human; a run, a pack or a machine as an agent.
-fn writer(cx: &ActContext) -> WriteContext {
-    let class = if cx.actor.kind == HolderKind::Person { WriterClass::Human } else { WriterClass::Agent };
-    WriteContext { writer: Writer { id: cx.actor.id, class }, at: cx.at }
+/// Who writes: the act's PROVED writer, as Memory's door reads it (a human, an agent, or outside the vault's
+/// people for a pack's own act); a body chooses no class. A Memory made for no act (a stand-in) names none: the
+/// proved actor is then written as an agent, which claims no person.
+fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent });
+    WriteContext { writer, at: cx.at }
 }
 
 /// An id made by this act for one of its rows.

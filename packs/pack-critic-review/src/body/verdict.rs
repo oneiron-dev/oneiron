@@ -66,7 +66,7 @@ impl CriticBody {
         };
         // Its source is the reviewed row, as for every row of a review (a derived row names rows of Memory's only).
         let row = draft(part_key(kinds::TRIAGE, &args.review, &triage_id), kinds::TRIAGE, review_row.place, &body)?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::TRIAGE), &writer(cx), row, &[review.subject.clone()])?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::TRIAGE), &writer(cx, core), row, &[review.subject.clone()])?;
         let out = Triaged { triage: triage_id, verdict: body.verdict, findings: findings.len() as u32, joined: body.joined.len() as u32 };
         Ok(Answer { output: output(&out), batch, ..Answer::default() }.ending_in(receipts::TRIAGED))
     }
@@ -124,7 +124,7 @@ impl CriticBody {
         }
         let body = OutcomeBody { review: *review, triage: *triage, held, anchor, by: cx.actor.id };
         let row = draft(key, kinds::OUTCOME, place, &body)?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::OUTCOME), &writer(cx), row, &[subject.clone()])?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::OUTCOME), &writer(cx, core), row, &[subject.clone()])?;
         Ok((outcome, batch))
     }
 

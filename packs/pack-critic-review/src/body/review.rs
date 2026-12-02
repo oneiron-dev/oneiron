@@ -32,10 +32,10 @@ impl CriticBody {
         let row_of = |body: &ReviewBody| -> Result<Batch, Refusal> {
             let sources = std::slice::from_ref(&body.subject);
             let row = draft(review_key(&review), kinds::REVIEW, cx.place, body)?;
-            let batch = core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx), row, sources)?;
+            let batch = core.memory().put_table_row(view, self.kind(&kinds::REVIEW), &writer(cx, core), row, sources)?;
             // The review under its reviewed row (ids only): what the entry that hears and `critic.list` read.
             let under = draft(review_of_key(&body.subject, &review), kinds::REVIEW_OF, cx.place, &review)?;
-            Ok(batch.and(core.memory().put_table_row(view, self.kind(&kinds::REVIEW_OF), &writer(cx), under, sources)?))
+            Ok(batch.and(core.memory().put_table_row(view, self.kind(&kinds::REVIEW_OF), &writer(cx, core), under, sources)?))
         };
         // Whatever refuses the review's row refuses here, BEFORE the first critic starts: an inner act commits by
         // itself, so from the first child on this act ends in a review that names every critic, never in an error
@@ -113,7 +113,7 @@ impl CriticBody {
                 sources.push(served);
             }
         }
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx), row, &sources)?;
+        let batch = core.memory().put_table_row(view, self.kind(&kinds::FINDING), &writer(cx, core), row, &sources)?;
         Ok(Answer { output: output(&FindingAdded { finding }), batch, ..Answer::default() }.ending_in(receipts::FOUND))
     }
 }
