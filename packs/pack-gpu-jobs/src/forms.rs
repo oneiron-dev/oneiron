@@ -459,7 +459,8 @@ pub struct BoxRow {
     pub hold: Option<Id>,
     /// The core's word on the box's create, as its provider's pack handed it on (`gpu.rent.up_told`): `None` until
     /// it came, `Some(true)` the create was sent, `Some(false)` it was not and no box was made. Until it came no
-    /// let-go is sent and no look-up settles the box as gone.
+    /// let-go is sent and no look-up settles the box as gone. A word "not confirmed" is no such word: it leaves
+    /// `None` here, and the state says `CreateNotKnown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up_told: Option<bool>,
     /// A let-go was asked before the create's word came: it is owed, and is sent in the pass after the word.

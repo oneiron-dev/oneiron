@@ -779,7 +779,7 @@ fn the_named_read_answers_one_outputs_stretch_with_its_row_alone_and_refuses_a_s
     let whole: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(0, log.len() as u64), home());
     assert_eq!(whole.bytes, log);
     let past = vault.owner_answer(verbs::OUTPUT_READ, &ask(4, log.len() as u64), home());
-    assert!(!refused(past).word.as_str().is_empty(), "a stretch that ends past the output's end is refused");
+    assert_eq!(refused(past).word.as_str(), "gate.range_past_the_end", "a stretch that ends past the output's end is refused with the core's word");
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &OutputAsk { name: Some("no-such.bin".into()), ..ask(0, 1) }, home())).word, words::NO_SUCH_ATTEMPT, "an output with no row is answered with its word");
     assert_eq!(refused(vault.owner_answer(verbs::OUTPUT_READ, &ask(0, 1), elsewhere())).word, words::NO_SUCH_ORDER, "an output the call is not shown is answered as not there");
 }
