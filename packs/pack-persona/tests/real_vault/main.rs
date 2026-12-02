@@ -507,3 +507,26 @@ fn an_erase_of_a_source_seals_the_kept_card() {
     let sealed = refused(vault.call(Some(bo.key), verbs::SNAPSHOT_GET, framed(&CardGetArgs { card: kept.clone() }, home()), home()));
     assert_eq!(sealed.word, words::NO_SUCH_ROW, "after the erase of its source the card is sealed from the member");
 }
+
+/// Sentence 7, its second part: a replay of an export under the same call id answers the first result and writes no
+/// second record. (Its first part is `after_a_close_and_a_reopen_the_claim_stands_and_a_tick_owes_nothing`.)
+#[test]
+fn a_replay_of_an_export_answers_the_first_result_and_writes_no_second_record() {
+    use core_gate::types::{CallAnswer, CallId};
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let _: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &style_of(me, STYLE));
+    let card = CardArgs { subject: me, for_contact: None, add: Vec::new(), strike: Vec::new() };
+    let preview: CardPreview = did(&mut vault, None, verbs::SNAPSHOT_PREVIEW, &card);
+    let input = framed(&CardExportArgs { card, stamp: preview.stamp }, home()).encode();
+    let call = CallId::of(&[b"the one export of this test"]);
+    let tell = |vault: &mut Vault| vault.host().call_with_this_machines_key(call, verbs::SNAPSHOT_EXPORT, input.clone(), home()).expect("this machine signs with the Owner's key");
+    let first = tell(&mut vault);
+    vault.done_or_confirmed(first, &verbs::SNAPSHOT_EXPORT);
+    let cards = kept_cards(&mut vault);
+    let [kept] = cards.as_slice() else { panic!("one card is kept: {cards:?}") };
+    let CallAnswer::Done { output, .. } = tell(&mut vault) else { panic!("the replay is answered as done") };
+    assert_eq!(decode::<pack_persona::forms::CardWritten>(&output).card, *kept, "the replay answers the first result");
+    vault.ticks(2);
+    assert_eq!(kept_cards(&mut vault), cards, "and writes no second record");
+}
