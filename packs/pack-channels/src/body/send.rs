@@ -1,5 +1,6 @@
 //! A send: one word of the vocabulary about one turn goes out into one thread, once. Its delivery row and its
-//! states, its cancel inside the undo window, its release, and the look-up of an outcome that is not known.
+//! states, and the look-up of an outcome that is not known. A send leaves in its own act or is held by the Gate:
+//! nothing waits in a row of this pack to be released.
 //!
 //! The order of a send: the thread and the turn are read through this act's view; the thread's platform says
 //! whether it carries the word; the delivery row is written in the state the platform's answer proves, in the
@@ -8,7 +9,7 @@
 
 use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, thread_at, unreadable, writer};
 use crate::event_check::MAX_OUTSIDE_ID_BYTES;
-use crate::forms::{Delivery, DeliveryRef, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
+use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, SendArgs, Sent, Thread};
 use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
@@ -25,9 +26,6 @@ enum Outcome {
     /// The platform pack's own act waits for a person: this act waits on it and writes nothing.
     Waits(Answer),
 }
-
-/// The reason of a waiting delivery whose thread no longer stands when its window closes.
-const NO_ROUTE: &str = "no_route";
 
 /// The most bytes of a word of the vocabulary, of a mark, and of the reason a platform gives. Ceilings that keep
 /// a row small: no policy.
@@ -154,30 +152,10 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     let key = RowKey::by_id(kinds::TABLE_DELIVERY, cx.act);
     // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
     let about = if args.word == vocabulary::REACT { Some(args.turn.clone()) } else { args.about };
-    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: thread.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Waiting, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about };
-    // CHOICE[chan-4]: inside the undo window the delivery waits and `channels.cancel` takes it back; its release
-    // is armed for the window's end. With the window at 0 the word leaves in this act.
-    let window_ms = body.number(cx, &keys::UNDO_WINDOW).saturating_mul(1000);
-    // CHOICE[chan-react-window]: a reaction does not wait: its own undo is the mark taken back.
-    if window_ms > 0 && delivery.word != vocabulary::REACT {
-        let batch = put_delivery(body, cx, view, core, &key, &delivery, Expected::Absent)?;
-        let due = Moment(cx.at.0.saturating_add(window_ms));
-        return Ok(done(&Sent { delivery: key.clone(), state: DeliveryState::Waiting, service_id: None }, batch).arming(verbs::RELEASE, key, due));
-    }
+    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: thread.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about };
     let request = request_of(cx, view, &key, &thread, &delivery, args.mark, args.take_back)?;
     let outcome = carry(core, &thread, &request)?;
     carried(body, cx, view, core, key, delivery, Expected::Absent, outcome)
-}
-
-/// `channels.cancel`: a delivery that still waits is cancelled and its release is disarmed.
-pub(super) fn cancel(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: DeliveryRef) -> Result<Answer, Refusal> {
-    let (delivery, version) = delivery_at(cx, view, &args.delivery)?;
-    if delivery.state != DeliveryState::Waiting {
-        return Err(Refusal::new(words::NOT_WAITING, "the delivery no longer waits: it left, or it was cancelled before"));
-    }
-    let delivery = Delivery { state: DeliveryState::Cancelled, changed_at: cx.at, ..delivery };
-    let batch = put_delivery(body, cx, view, core, &args.delivery, &delivery, Expected::Version(version))?;
-    Ok(done(&Sent { delivery: args.delivery.clone(), state: DeliveryState::Cancelled, service_id: None }, batch).disarming(verbs::RELEASE, args.delivery))
 }
 
 /// The delivery an armed job fires for. A call by hand carries the caller's own key: the row is cut to the
@@ -190,23 +168,6 @@ fn armed_delivery(cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<(Row
 
 fn unchanged(key: RowKey, delivery: &Delivery) -> Answer {
     done(&Sent { delivery: key, state: delivery.state, service_id: delivery.service_id.clone() }, Batch::new())
-}
-
-/// `channels.release`: the undo window of one waiting delivery has closed; its word leaves now. A delivery that
-/// no longer waits (cancelled, or released before) is left as it is.
-pub(super) fn release(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
-    let (key, delivery, was) = armed_delivery(cx, view, input)?;
-    if delivery.state != DeliveryState::Waiting {
-        return Ok(unchanged(key, &delivery));
-    }
-    // A thread that no longer stands (erased, or archived) will not come back: the delivery fails with no route
-    // and nothing is sent. Any other refusal ends this firing, and the Gate fires it again after its back-off.
-    let Ok(thread) = thread_at(cx, view, &delivery.thread) else {
-        return settled(body, cx, view, core, &key, delivery, was, Outcome::Is(DeliveryState::Failed, None, Some(NO_ROUTE.to_string())));
-    };
-    let request = request_of(cx, view, &key, &thread, &delivery, None, false)?;
-    let outcome = carry(core, &thread, &request)?;
-    carried(body, cx, view, core, key, delivery, was, outcome)
 }
 
 /// `channels.settle`: asks the platform what became of one send whose outcome is not known, by the send's key,

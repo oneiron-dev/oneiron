@@ -2,7 +2,7 @@
 //! moment and the input's frame, and answers with output bytes and a `Batch`. A body does not write, judges no
 //! permission and starts nothing.
 //!
-//! One module per group of verbs: [`send`] (a send, its cancel, its release and the look-up of its outcome),
+//! One module per group of verbs: [`send`] (a send and the look-up of its outcome),
 //! [`read`] (the binding of a thread and the reads).
 
 pub(crate) mod read;
@@ -132,10 +132,6 @@ impl CompiledBody for ChannelsBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &verbs::SEND {
             send::send(self, cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CANCEL {
-            send::cancel(self, cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::RELEASE {
-            send::release(self, cx, view, core, input)
         } else if name == &verbs::SETTLE {
             send::settle(self, cx, view, core, input)
         } else if name == &verbs::THREAD_BIND {

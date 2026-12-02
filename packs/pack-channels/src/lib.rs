@@ -9,8 +9,9 @@
 //! A host adds the pack with two calls: [`declaration`] and [`body`]. The pack holds no client, no socket and no
 //! login: the platform pack owns its wire, and this pack learns what became of a send from the filler's answer.
 //!
-//! Built so far: the binding of a thread, the send with its delivery row, its cancel, its release and the look-up
-//! of its outcome, and the reads of threads and deliveries. The names of what is not built yet (the landing of
+//! Built so far: the binding of a thread, the send with its delivery row and the look-up of its outcome, and the
+//! reads of threads and deliveries. A send leaves in its own act or is held by the Gate: nothing waits in a row of
+//! this pack to be released (undo send is the core's one window, request CHAN-R2). The names of what is not built yet (the landing of
 //! an event, the pull job, the reaction and their keys) stand here because other packs build against them; the
 //! declaration holds only what the body does.
 //!
@@ -68,8 +69,6 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// One word of the vocabulary about one turn goes out into one thread.
     pub const SEND: Name = Name::new("channels.send");
-    /// Takes a send back while its delivery still waits.
-    pub const CANCEL: Name = Name::new("channels.cancel");
     /// One event from outside lands, once for the platform's own id of it. Not built yet.
     // NAMES[talk]: a landed message is posted as the contact's turn with `talk.turn.post`.
     // NAMES[agent-dispatch]: and wakes the thread's agent with `dispatch.wake`, in the same batch.
@@ -77,8 +76,6 @@ pub mod verbs {
     /// Asks the platform what became of one send whose outcome is not known, and settles its delivery. It is the
     /// job armed for that one delivery; nobody hands an outcome in.
     pub const SETTLE: Name = Name::new("channels.settle");
-    /// Sends the word of one waiting delivery when its undo window has closed. The job armed for that delivery.
-    pub const RELEASE: Name = Name::new("channels.release");
     /// Binds one outside conversation to the place of the call.
     pub const THREAD_BIND: Name = Name::new("channels.thread.bind");
     /// Threads, deliveries, events, the reactions of a turn, and what a platform carries.
@@ -135,9 +132,6 @@ pub mod keys {
     pub const REACTION_CLOCK_SKEW: Name = Name::new("channels.reaction.clock_skew");
     /// The weight of a reaction as evidence, per mille.
     pub const REACTION_WEIGHT: Name = Name::new("channels.reaction.weight");
-    /// The seconds a send waits before it leaves and can be cancelled; 0 is off.
-    // CHOICE[chan-4]: declared only while the core has no undo-send key of its own for every channel.
-    pub const UNDO_WINDOW: Name = Name::new("channels.undo_window");
     /// The milliseconds after which a send with no known outcome is looked up at its platform.
     pub const LOOKUP_AFTER_MS: Name = Name::new("channels.lookup.after_ms");
 }
@@ -155,8 +149,6 @@ pub mod words {
     pub const NO_SUCH_TURN: Name = Name::new("channels.no_such_turn");
     /// The delivery named is not there, or the caller is not shown it.
     pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
-    /// The delivery no longer waits: it left, or it was cancelled.
-    pub const NOT_WAITING: Name = Name::new("channels.not_waiting");
     /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment. Declared with the reaction.
     pub const REACTION_OUT_OF_SKEW: Name = Name::new("channels.reaction_out_of_skew");
     /// An input, a row or a filler's answer does not read as its form.
@@ -164,7 +156,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NOT_WAITING, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

@@ -31,10 +31,7 @@ pub fn declaration() -> Declaration {
     d.effects = [effects::SEND, effects::DELIVERY_ROWS, effects::THREAD_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![
-        JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE),
-        JobDecl::new(verbs::RELEASE, When::PerArming).at_its_subject().under_power(verbs::RELEASE),
-    ];
+    d.jobs = vec![JobDecl::new(verbs::SETTLE, When::PerArming).at_its_subject().under_power(verbs::SETTLE)];
     d.ports_offered = vec![platform_port()];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -42,9 +39,8 @@ pub fn declaration() -> Declaration {
         error_words: words::ERROR_WORDS.to_vec(),
         role_presets: role_presets(),
     };
-    // The work no person starts: the look-up of one send and the release of one waiting send, each of which reads
-    // the delivery's turn and thread through Memory.
-    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, verbs::RELEASE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // The work no person starts: the look-up of one send, which reads the delivery through Memory.
+    d.grant_asked = GrantAsked { powers: [verbs::SETTLE, core_pack_api::decls::grant::powers::READ].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -73,38 +69,35 @@ fn platform_port() -> PortDecl {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let work = |name: Name, input: Name, output: Name, undo: Undo, fx: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, fx);
-    // CHOICE[chan-one-send]: one send verb for every identity. CHOICE[chan-4]: its undo is the cancel while the
-    // delivery waits inside the undo window; with the window at 0 the word leaves in the act and is one-way, and
-    // the Gate judges it so (it reads the value of the window the verb names). The window is the pack's own key
-    // because a body is handed only the keys its own pack declared: the core's one undo-send window cannot be
-    // read here, and naming a window the body cannot apply would be an untrue undo (request CHAN-R2).
-    let mut send = VerbDecl::write(verbs::SEND, form::SEND_ARGS, form::SENT, OUTBOUND_SEND, Undo::ByVerbWithin { verb: verbs::CANCEL, window: keys::UNDO_WINDOW }, &[effects::SEND, effects::DELIVERY_ROWS])
+    // CHOICE[chan-one-send]: one send verb for every identity. CHOICE[chan-4]: its undo is declared as it is today,
+    // one-way: a word that left cannot be taken back, and nothing waits in a row of this pack to be released. A
+    // send that waited in the pack's own row and was released by the pack's own act would leave without the
+    // sender's admission, his audience and the approved revision of its source: that wait is the core's one
+    // undo-send window (request CHAN-R2), and until it stands a send leaves in its own act or is held by the Gate.
+    let mut send = VerbDecl::write(verbs::SEND, form::SEND_ARGS, form::SENT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DELIVERY_ROWS])
         .calling(port::PLATFORM, port::DESCRIBE)
         .calling(port::PLATFORM, port::ENCODE);
     send.place = PlaceFrom::Input;
     send.losses = vec![Loss::SecretLeaving];
-    // No verb of the pack makes a cancelled send wait again: a new send is a new act.
-    let cancel = work(verbs::CANCEL, form::DELIVERY_REF, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]);
     // A settlement records what the platform answered: no verb takes it back.
     let settle = work(verbs::SETTLE, form::NOTHING, form::SENT, Undo::Unstated, &[effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::LOOKUP);
-    let release = VerbDecl::write(verbs::RELEASE, form::NOTHING, form::SENT, OUTBOUND_SEND, Undo::OneWay, &[effects::SEND, effects::DELIVERY_ROWS]).calling(port::PLATFORM, port::ENCODE);
     // A thread's row is a record: it is not bound again in place, and Memory's archive or erase takes it back.
     let bind = work(verbs::THREAD_BIND, form::BIND_ARGS, form::BOUND, Undo::Unstated, &[effects::THREAD_ROWS]);
     let read = VerbDecl::read(verbs::READ, form::READ_ARGS, form::READ_ANSWER).calling(port::PLATFORM, port::DESCRIBE);
-    vec![send, cancel, settle, release, bind, read]
+    vec![send, settle, bind, read]
 }
 
-/// The Setting keys, each with its default. Both are NORMAL.
+/// The Setting keys, each with its default. NORMAL. (No undo window of the pack's own: no code would read it.)
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
-    vec![int(keys::UNDO_WINDOW, 0), int(keys::LOOKUP_AFTER_MS, defaults::LOOKUP_AFTER_MS)]
+    vec![int(keys::LOOKUP_AFTER_MS, defaults::LOOKUP_AFTER_MS)]
 }
 
 /// Who may do what by default: a member reads and sends in the places they are in; a send still meets the mode of
 /// its class.
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
-    let member = vec![verbs::READ, verbs::SEND, verbs::CANCEL];
+    let member = vec![verbs::READ, verbs::SEND];
     let admin: Vec<Name> = member.iter().cloned().chain([verbs::THREAD_BIND]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }]
 }

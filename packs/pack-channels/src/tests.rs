@@ -33,28 +33,30 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     }
 }
 
-/// The promises of the declaration that other packs and the Owner lean on: the send is a send whose undo is the
-/// cancel inside the undo window; the two jobs are armed for one delivery and held by the pack's own Grant alone;
-/// every operation of the port answers inside the vault; no key is risky.
+/// The promises of the declaration that other packs and the Owner lean on: the send is a send and says truthfully
+/// that it is one-way; nothing of a send that waits in a row of the pack is declared (no cancel, no release, no
+/// undo window of the pack's own: undo send is the core's one window); the look-up is armed for one delivery and
+/// held by the pack's own Grant alone; every operation of the port answers inside the vault; no key is risky.
 #[test]
-fn the_send_is_declared_a_send_with_its_cancel_and_the_jobs_are_the_packs_own() {
+fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_is_the_packs_own() {
     use core_pack_api::decls::schedule::When;
     use core_pack_api::{Access, Reach, Undo};
     let decl = declaration();
     let verb = |name: &Name| decl.verbs.iter().find(|verb| &verb.name == name).expect("a declared verb").clone();
-    let send = verb(&verbs::SEND);
-    assert_eq!(send.access, Access::Write { class: classes::OUTBOUND_SEND, undo: Undo::ByVerbWithin { verb: verbs::CANCEL, window: keys::UNDO_WINDOW } });
-    assert!(matches!(verb(&verbs::RELEASE).access, Access::Write { class, undo: Undo::OneWay } if class == classes::OUTBOUND_SEND), "the release of a waiting send is a send");
-    for job in [verbs::SETTLE, verbs::RELEASE] {
-        assert!(decl.jobs.iter().any(|declared| declared.name == job && declared.when == When::PerArming), "{job} is armed for one delivery");
-        assert!(decl.grant_asked.powers.contains(&job), "{job} runs under the pack's own Grant");
-        assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&job)), "no role holds {job}");
+    assert_eq!(verb(&verbs::SEND).access, Access::Write { class: classes::OUTBOUND_SEND, undo: Undo::OneWay });
+    let declared = |name: &str| decl.verbs.iter().any(|verb| verb.name.as_str() == name) || decl.jobs.iter().any(|job| job.name.as_str() == name) || decl.keys.iter().any(|key| key.name.as_str() == name);
+    for gone in ["channels.cancel", "channels.release", "channels.undo_window"] {
+        assert!(!declared(gone), "{gone} is not declared: nothing waits in a row of the pack to be released");
     }
+    assert_eq!(decl.jobs.len(), 1, "one job: the look-up of one send");
+    assert!(decl.jobs.iter().any(|declared| declared.name == verbs::SETTLE && declared.when == When::PerArming), "the look-up is armed for one delivery");
+    assert!(decl.grant_asked.powers.contains(&verbs::SETTLE), "the look-up runs under the pack's own Grant");
+    assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::SETTLE)), "no role holds the look-up");
     let platform = &decl.ports_offered[0];
     assert_eq!(platform.operations.iter().map(|operation| operation.name.clone()).collect::<Vec<_>>(), vec![port::DESCRIBE, port::ENCODE, port::DECODE, port::SENDER_CHECK, port::PULL_PLAN, port::LOOKUP]);
     assert!(platform.operations.iter().all(|operation| operation.reach == Reach::Inside), "the platform pack owns its wire");
     assert!(decl.requests.shapes.is_empty(), "the pack shapes no outside request of its own");
-    assert_eq!(decl.keys.iter().map(|key| (key.name.clone(), key.default.as_int())).collect::<Vec<_>>(), vec![(keys::UNDO_WINDOW, Some(0)), (keys::LOOKUP_AFTER_MS, Some(60_000))]);
+    assert_eq!(decl.keys.iter().map(|key| (key.name.clone(), key.default.as_int())).collect::<Vec<_>>(), vec![(keys::LOOKUP_AFTER_MS, Some(60_000))]);
 }
 
 mod properties {

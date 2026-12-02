@@ -28,7 +28,6 @@ pub mod names {
     pub const LOOKED_UP: Name = Name::new("channels.form.looked_up");
     pub const SEND_ARGS: Name = Name::new("channels.form.send_args");
     pub const SENT: Name = Name::new("channels.form.sent");
-    pub const DELIVERY_REF: Name = Name::new("channels.form.delivery_ref");
     pub const LAND_ARGS: Name = Name::new("channels.form.land_args");
     pub const LANDED: Name = Name::new("channels.form.landed");
     pub const BIND_ARGS: Name = Name::new("channels.form.bind_args");
@@ -255,11 +254,11 @@ pub struct SendArgs {
     pub take_back: bool,
 }
 
-/// The states of a delivery. A delivery rests in `Delivered`, `Failed`, `Cancelled` or `Suppressed`.
+/// The states of a delivery. A delivery rests in `Delivered`, `Failed`, `Cancelled` or `Suppressed`. No state
+/// waits for a release: a send leaves in its own act or is held by the Gate, and the act that is held writes no
+/// row. `Cancelled` is written by no code until the core's undo-send window stands (request CHAN-R2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DeliveryState {
-    /// It waits for its undo window to close; `channels.cancel` takes it back.
-    Waiting,
     /// The platform pack journalled the request; the outcome is looked up.
     Sending,
     /// The service answered with its id of the message.
@@ -275,7 +274,7 @@ pub enum DeliveryState {
     Suppressed,
 }
 
-/// The output of `channels.send` and of `channels.cancel`: ids and states, no words.
+/// The output of `channels.send` and of the look-up of its outcome: ids and states, no words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sent {
     /// The key of the delivery row.
@@ -305,7 +304,7 @@ pub struct Delivery {
     /// When the send was made, and when its state last changed.
     pub made_at: Moment,
     pub changed_at: Moment,
-    /// The turn a reply, an edit or a retraction is about: a delivery that waits names it again when it leaves.
+    /// The turn a reply, an edit or a retraction is about.
     pub about: Option<RowKey>,
 }
 
@@ -328,12 +327,6 @@ pub struct ReactionEntry {
     pub occurred_at: Moment,
     /// For a mirrored reaction: the platform's own id of the add (a take-back names the add it removes).
     pub origin: Option<String>,
-}
-
-/// The input of `channels.cancel`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeliveryRef {
-    pub delivery: RowKey,
 }
 
 /// The input of `channels.land`: one event of one identity at one platform.
@@ -424,7 +417,7 @@ pub enum ReadArgs {
     /// What one installed platform carries.
     Carried { platform: Name },
     /// The deliveries inside the call's place that are in one state: the sends that rest `unknown`, for a person
-    /// to decide on; the ones that wait.
+    /// to decide on.
     DeliveriesIn { state: DeliveryState },
 }
 

@@ -6,9 +6,8 @@ use super::*;
 use core_gate::types::{CallAnswer, CallId, ReceiptEnd};
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::decls::setting::Value;
-use pack_channels::forms::{DeliveryRef, DeliveryState, Sent};
-use pack_channels::{keys, words};
+use pack_channels::forms::{DeliveryState, Sent};
+use pack_channels::words;
 use proofs_host::{decode, done, refused};
 
 /// The sends the service of `pack` took, as its rows are stored. The vault is closed by the read: reopen it.
@@ -134,51 +133,6 @@ fn a_send_in_a_thread_whose_platform_is_not_installed_is_refused_with_no_platfor
     assert!(deliveries(&mut vault).is_empty(), "a refused send leaves no delivery");
 }
 
-/// The undo of a send is true: inside the undo window the delivery waits, its cancel takes it back, and nothing
-/// reaches the platform, also after the window has closed.
-#[test]
-fn inside_the_undo_window_a_send_waits_and_its_cancel_takes_it_back_and_nothing_reaches_the_platform() {
-    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    done(vault.set(None, keys::UNDO_WINDOW, Value::Int(60)), &name("setting.set"));
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
-    let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
-    assert_eq!(sent.state, DeliveryState::Waiting);
-    let cancelled: Sent = vault.owner(verbs::CANCEL, &DeliveryRef { delivery: sent.delivery.clone() }, home());
-    assert_eq!(cancelled.state, DeliveryState::Cancelled);
-    let again = refused(vault.owner_answer(verbs::CANCEL, &DeliveryRef { delivery: sent.delivery.clone() }, home()));
-    assert_eq!(again.word, words::NOT_WAITING, "{again}");
-    vault.tick_after(61_000);
-    vault.ticks(3);
-    assert!(taken(&mut vault, "test-platform").is_empty(), "a cancelled send never reached the platform");
-    assert_eq!(deliveries(&mut vault)[0].state, DeliveryState::Cancelled);
-}
-
-/// When the undo window closes the word leaves, once. As the core stands the release is the pack's own act of
-/// the class of a send, so the Owner is asked again before it leaves (request CHAN-R2): nothing leaves before
-/// his yes, and one request leaves after it.
-#[test]
-fn when_the_undo_window_closes_the_word_leaves_once() {
-    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    done(vault.set(None, keys::UNDO_WINDOW, Value::Int(60)), &name("setting.set"));
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
-    let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
-    assert_eq!(sent.state, DeliveryState::Waiting);
-    assert!(taken(&mut vault, "test-platform").is_empty(), "nothing leaves inside the window");
-    vault.reopen();
-    vault.tick_after(61_000);
-    let mut asks = 0;
-    while !vault.open_asks().is_empty() && asks < 4 {
-        assert!(taken(&mut vault, "test-platform").is_empty(), "nothing leaves while the release waits for the Owner");
-        vault.reopen();
-        vault.answer_the_one_open_ask();
-        vault.ticks(4);
-        asks += 1;
-    }
-    vault.ticks(4);
-    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "the word left once when the window closed ({asks} asks answered)");
-    assert_eq!(deliveries(&mut vault)[0].state, DeliveryState::Delivered);
-}
-
 /// A member's send asks every time: it is held for the Owner, nothing reaches the platform before his yes, and
 /// after it the send leaves once.
 #[test]
@@ -250,47 +204,18 @@ fn an_edit_names_the_services_id_of_the_message_its_turn_became_in_the_same_thre
     assert_eq!((edits.len(), edits[0].conversation.as_str(), &edits[0].about), (1, "chat-42", &first.service_id), "one edit left, into the message's own conversation, naming the message");
 }
 
-/// A waiting delivery whose thread was erased before its window closed fails with no route: nothing is sent,
-/// and the delivery rests failed.
+/// Nothing waits in a row of the pack to be released: a release or a cancel called by hand finds no verb, also by
+/// the Owner; a send leaves in its own act (the Owner's) and its delivery is never in a state that waits.
 #[test]
-fn a_waiting_send_whose_thread_was_erased_fails_with_no_route_and_nothing_is_sent() {
+fn no_send_waits_in_a_row_of_the_pack_and_a_release_or_a_cancel_by_hand_finds_no_verb() {
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    done(vault.set(None, keys::UNDO_WINDOW, Value::Int(60)), &name("setting.set"));
     let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
     let sent = send_under(&mut vault, "one send", &send_args("send", &thread, &turn));
-    assert_eq!(sent.state, DeliveryState::Waiting);
-    vault.erase(&thread, home());
-    vault.tick_after(61_000);
-    let mut asks = 0;
-    while !vault.open_asks().is_empty() && asks < 4 {
-        vault.answer_the_one_open_ask();
-        vault.ticks(4);
-        asks += 1;
+    assert_eq!(sent.state, DeliveryState::Delivered, "the Owner's send left in its own act");
+    for gone in ["channels.release", "channels.cancel"] {
+        let frame = ActInput { args: postcard::to_allocvec(&sent.delivery).expect("plain data"), ..ActInput::default() };
+        let refusal = refused(vault.owner_frame(name(gone), frame, home()));
+        assert_eq!(refusal.word.as_str(), "gate.no_such_verb", "{gone} by hand is refused: {refusal}");
     }
-    vault.ticks(4);
-    assert!(taken(&mut vault, "test-platform").is_empty(), "nothing reached the platform");
-    let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].reason.as_deref()), (1, DeliveryState::Failed, Some("no_route")), "{rows:?}");
-}
-
-/// A word that waited inside the undo window still names the message it is about when it leaves.
-#[test]
-fn an_edit_that_waited_inside_the_undo_window_still_names_its_message_when_it_leaves() {
-    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
-    let first = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
-    done(vault.set(None, keys::UNDO_WINDOW, Value::Int(60)), &name("setting.set"));
-    let waiting = send_under(&mut vault, "its edit", &SendArgs { about: Some(turn.clone()), ..send_args("edit", &thread, &turn) });
-    assert_eq!(waiting.state, DeliveryState::Waiting);
-    vault.tick_after(61_000);
-    let mut asks = 0;
-    while !vault.open_asks().is_empty() && asks < 4 {
-        vault.answer_the_one_open_ask();
-        vault.ticks(4);
-        asks += 1;
-    }
-    vault.ticks(4);
-    let at_the_service = taken(&mut vault, "test-platform");
-    let edit = at_the_service.iter().find(|taken| taken.word == "edit").expect("the edit left when its window closed");
-    assert_eq!((at_the_service.len(), &edit.about), (2, &first.service_id), "one message, one edit, and the edit names the message");
+    assert_eq!(taken(&mut vault, "test-platform").len(), 1, "one request, and no second one by a release called by hand");
 }
