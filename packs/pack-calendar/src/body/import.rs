@@ -574,9 +574,18 @@ fn review_of(call: &Call, system: &str) -> Vec<(EventState, SourceTextRow)> {
     load_all(call).into_iter().filter(|event| event.place == call.cx.place).filter_map(waits).collect()
 }
 
+/// What Memory holds as PROPOSED of one system though the pack's own row says "admitted": each event at the call's
+/// place whose ADMITTED revision of that system names claims that wait. The pack writes that row on the value of
+/// the import Setting; the admission that counts is Memory's own (only the Owner's own set of the Setting admits),
+/// and its verdict stands on each claim. The review names these too, so that nothing waits unseen (need CAL-N6).
+fn held_back_of(call: &Call, system: &str) -> Vec<(EventState, SourceTextRow)> {
+    let held_back = |event: EventState| admitted_row(call, event.id, system).filter(|row| !waiting_claims(&event, row).is_empty()).map(|row| (event, row));
+    load_all(call).into_iter().filter(|event| event.place == call.cx.place).filter_map(held_back).collect()
+}
+
 /// The version of a review's list: a fingerprint of the system, the events and the claims that wait, in order of
 /// id. A revision that arrives, or one that is settled, changes it.
-fn version_of(system: &str, list: &[(EventState, SourceTextRow)]) -> Id {
+fn version_of<'l>(system: &str, list: impl Iterator<Item = &'l (EventState, SourceTextRow)>) -> Id {
     let mut waiting = Vec::new();
     for (event, row) in list {
         waiting.extend_from_slice(&event.id.0.to_stored());
@@ -590,9 +599,12 @@ fn version_of(system: &str, list: &[(EventState, SourceTextRow)]) -> Id {
 /// `calendar.review.list`: what waits for the review of one system at the call's place, as ids and a count, with
 /// the version a settle names.
 pub(crate) fn review_list(call: &Call, args: ReviewRef) -> Result<Answer, Refusal> {
-    let list = review_of(call, &args.system);
-    let claims = list.iter().map(|(event, row)| waiting_claims(event, row).len()).sum::<usize>();
-    done(&ReviewList { version: version_of(&args.system, &list), events: list.iter().map(|(event, _)| event.id.0).collect(), claims: u32::try_from(claims).unwrap_or(u32::MAX) }, Batch::new())
+    let (list, held_back) = (review_of(call, &args.system), held_back_of(call, &args.system));
+    let claims = list.iter().chain(&held_back).map(|(event, row)| waiting_claims(event, row).len()).sum::<usize>();
+    // Each event once: with a revision that waits first, then with claims Memory held back of an admitted row.
+    let mut once = BTreeSet::new();
+    let events = list.iter().chain(&held_back).map(|(event, _)| event.id).filter(|id| once.insert(*id)).map(|id| id.0).collect();
+    done(&ReviewList { version: version_of(&args.system, list.iter().chain(&held_back)), events, claims: u32::try_from(claims).unwrap_or(u32::MAX) }, Batch::new())
 }
 
 /// `calendar.review.settle`: one answer for the list of one system that the caller reviewed, at the call's place.
@@ -605,8 +617,8 @@ pub(crate) fn review_list(call: &Call, args: ReviewRef) -> Result<Answer, Refusa
 pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
     let (memory, writer) = (call.core.memory(), call.writer());
     let (mut output, mut batch) = (SettleOutput::default(), Batch::new());
-    let list = review_of(call, &args.system);
-    if version_of(&args.system, &list) != args.reviewed {
+    let (list, held_back) = (review_of(call, &args.system), held_back_of(call, &args.system));
+    if version_of(&args.system, list.iter().chain(&held_back)) != args.reviewed {
         return Err(refuse(words::REVIEW_CHANGED, "the list of this system changed since it was read: read calendar.review.list again and settle that version"));
     }
     for (event, row) in &list {
@@ -675,6 +687,16 @@ pub(crate) fn settle(call: &Call, args: SettleArgs) -> Result<Answer, Refusal> {
         }
         for claim in closed.into_iter().chain(weak.iter().map(|claim| claim.id)) {
             batch = batch.and(memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim))?);
+        }
+    }
+    // What Memory held back of a row the pack wrote as admitted: the answer is for exactly these claims. Accepted,
+    // Memory believes them; declined, they are closed. The row and the event's words stand as the import wrote them.
+    for (event, row) in &held_back {
+        let held = waiting_claims(event, row);
+        output.events += u32::from(!list.iter().any(|(listed, _)| listed.id == event.id));
+        output.claims += u32::try_from(held.len()).unwrap_or(u32::MAX);
+        for claim in held {
+            batch = batch.and(if args.accept { memory.accept_claim(call.view, call.kind(&claim.fact.predicate()), &writer, event.id, claim.id)? } else { memory.withdraw_claim(call.view, &writer, &claim_key(event.id, claim.id))? });
         }
     }
     done(&output, batch)

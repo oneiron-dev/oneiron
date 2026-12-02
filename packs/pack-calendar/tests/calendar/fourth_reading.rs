@@ -207,3 +207,42 @@ fn a_declined_revision_leaves_neither_its_text_nor_its_bytes_on_a_second_machine
         assert!(!rows.is_empty() && !bytes.is_empty(), "{name} keeps the admitted revision's text");
     }
 }
+
+/// The admission that counts is Memory's own verdict on each claim (the second reading's line; need CAL-N6). A
+/// member sets the import Setting at the account's row under a Grant of the Owner's that names the key: the pack
+/// reads the Setting as set, but Memory counts only the Owner's own set and holds what the pull states as
+/// PROPOSED. The review names every such event, so nothing waits unseen, and the Owner's settle accepts its claims.
+/// NOT DONE (CAL-N6): inside the pull's own act the pack cannot read that verdict, so the event's words are
+/// written there on the Setting's value.
+#[test]
+fn the_review_names_an_event_whose_claims_memory_holds_as_proposed_also_when_the_packs_own_row_says_admitted_and_the_owners_settle_accepts_them() {
+    use core_gate::CallAnswer;
+    use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET, SET_AT_ROW};
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_calendar::forms::{ReviewList, ReviewRef};
+    use pack_calendar::{keys, kinds, verbs};
+    let (mut vault, account) = opened_with_an_account();
+    let member = vault.let_in("a member with the key", Some(home()));
+    vault.give(Holder::person(member.person), None, &[SET, proofs_host::setting_key_power(&keys::IMPORT_SETTLES).expect("the power of a key")], Reach::At(home()));
+    let admission = RowSlotValue { at: RowSlot { key: keys::IMPORT_SETTLES, kind: kinds::ACCOUNT, row: core_pack_api::rows::store::RowKey::by_id(kinds::ACCOUNT, account), person: None }, value: core_pack_api::decls::setting::Value::Bool(true) };
+    match vault.call_as(&member.key, SET_AT_ROW, &admission, home()) {
+        CallAnswer::Done { .. } => {}
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            vault.ticks(8);
+        }
+        other => panic!("the member's set under a Grant that names the key: {other:?}"),
+    }
+    far_holds(&mut vault, false, &["delegated-0001@example.com"]);
+    let pulled = pull(&mut vault, account);
+    assert_eq!((pulled.import.landed, pulled.import.proposed), (1, 0), "the pack read the Setting as set and wrote its row as admitted: {pulled:?}");
+    let event = event_of("delegated-0001@example.com");
+    assert!(read(&mut vault, event).proposed, "Memory holds the claims as proposed: only the Owner's own set admits");
+    let waits: ReviewList = owner(&mut vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() });
+    assert_eq!(waits.events, vec![event], "the review names the event: nothing waits unseen");
+    assert_eq!(settle_system(&mut vault, TEAM).events, 1);
+    let seen = read(&mut vault, event);
+    assert!(!seen.proposed && seen.passports.len() == 1 && seen.passports[0].admitted, "the Owner's settle accepted what waited: {seen:?}");
+    let after: ReviewList = owner(&mut vault, verbs::REVIEW_LIST, &ReviewRef { system: TEAM.to_owned() });
+    assert!(after.events.is_empty());
+}
