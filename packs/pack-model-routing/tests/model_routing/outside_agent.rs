@@ -1,13 +1,13 @@
-//! An offer marked as an outside agent (`Offer::outside_agent`): every walk passes it over, and only an attempt
+//! An offer marked as an outside agent (`OfferRow::outside_agent`): every walk passes it over, and only an attempt
 //! that names it is served by it.
 
 use super::fillers::*;
-use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallKind, Offer, OffersAsked, OffersShown, PaidBy, PassedOver, RowsChanged, SlotAnswer, Unable};
+use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, Bind, CallAnswered, CallKind, OfferRow, OffersAsked, OffersShown, PaidBy, PassedOver, RowsChanged, SlotAnswer, Unable};
 use pack_model_routing::{kinds, verbs, words};
 use proofs_host::refused;
 
 fn mark(vault: &mut proofs_host::Vault, pack: &str) {
-    let marked = Offer { name: offer_of(pack), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: true };
+    let marked = OfferRow { name: offer_of(pack), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: true };
     let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &marked, home());
     assert_eq!(put.put, 1);
 }
@@ -21,7 +21,7 @@ fn an_offer_marked_as_an_outside_agent_and_bound_under_chat_is_passed_over_by_a_
     let before: CallAnswered = vault.done_by(Some(member.key), verbs::GENERATE, &chat(), home());
     assert_eq!((before.served.offer.clone(), before.served.passed_over.len()), (offer_of("filler-a"), 0));
     mark(&mut vault, "filler-a");
-    let marks: Vec<(String, bool)> = rows_in_form::<Offer>(&mut vault, &kinds::OFFER).into_iter().map(|row| (row.name, row.outside_agent)).collect();
+    let marks: Vec<(String, bool)> = rows_in_form::<OfferRow>(&mut vault, &kinds::OFFER).into_iter().map(|row| (row.name, row.outside_agent)).collect();
     assert_eq!(marks, vec![(offer_of("filler-a"), true), (offer_of("filler-b"), false)], "the stored rows: one marked, one written with no field and read as not marked");
     let passed_over = vec![PassedOver { offer: offer_of("filler-a"), why: Unable::OutsideAgent }];
     // The read and every walk: the marked offer is listed with the mark and handed no call.

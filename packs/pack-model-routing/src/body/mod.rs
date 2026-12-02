@@ -145,22 +145,22 @@ impl CompiledBody for ModelBody {
 #[cfg(test)]
 mod tests {
     use super::{read, read_with_last_flag};
-    use crate::forms::{CallKind, Offer, PaidBy};
+    use crate::forms::{CallKind, OfferRow, PaidBy};
 
     // The offer a caller puts is exactly the form with the mark or exactly the form from before it: bytes that go
     // on after either are refused, and so are bytes that end earlier.
     #[test]
     fn a_form_whose_last_flag_is_left_out_reads_in_exactly_its_old_shape_or_its_new_one_and_a_byte_after_either_is_refused() {
-        let offer = |outside_agent| Offer { name: "an-offer".into(), model: "family/a".into(), provider: "a".into(), wire_model: "a-model".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent };
+        let offer = |outside_agent| OfferRow { name: "an-offer".into(), model: "family/a".into(), provider: "a".into(), wire_model: "a-model".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent };
         let (marked, unmarked) = (postcard::to_allocvec(&offer(true)).unwrap(), postcard::to_allocvec(&offer(false)).unwrap());
         assert_eq!(marked.len(), unmarked.len() + 1, "the flag is left out of the bytes when it is not set");
-        assert_eq!(read_with_last_flag::<Offer>(&marked, "the row").unwrap(), offer(true));
-        assert_eq!(read_with_last_flag::<Offer>(&unmarked, "the row").unwrap(), offer(false));
-        assert_eq!(read_with_last_flag::<Offer>(&[unmarked.as_slice(), &[0]].concat(), "the row").unwrap(), offer(false));
+        assert_eq!(read_with_last_flag::<OfferRow>(&marked, "the row").unwrap(), offer(true));
+        assert_eq!(read_with_last_flag::<OfferRow>(&unmarked, "the row").unwrap(), offer(false));
+        assert_eq!(read_with_last_flag::<OfferRow>(&[unmarked.as_slice(), &[0]].concat(), "the row").unwrap(), offer(false));
         for after in [[marked.as_slice(), &[0][..]].concat(), [unmarked.as_slice(), &[0, 0][..]].concat(), [unmarked.as_slice(), &[7][..]].concat()] {
-            assert!(read_with_last_flag::<Offer>(&after, "the row").is_err(), "a byte after the form, or a flag that is no flag: {after:?}");
+            assert!(read_with_last_flag::<OfferRow>(&after, "the row").is_err(), "a byte after the form, or a flag that is no flag: {after:?}");
         }
-        assert!(read_with_last_flag::<Offer>(&unmarked[..unmarked.len() - 1], "the row").is_err(), "bytes that end before the old shape does");
-        assert!(read::<Offer>(&[marked.as_slice(), &[0][..]].concat(), "the row").is_err() && read::<Offer>(&marked, "the row").is_ok(), "every form of the pack is read exactly");
+        assert!(read_with_last_flag::<OfferRow>(&unmarked[..unmarked.len() - 1], "the row").is_err(), "bytes that end before the old shape does");
+        assert!(read::<OfferRow>(&[marked.as_slice(), &[0][..]].concat(), "the row").is_err() && read::<OfferRow>(&marked, "the row").is_ok(), "every form of the pack is read exactly");
     }
 }

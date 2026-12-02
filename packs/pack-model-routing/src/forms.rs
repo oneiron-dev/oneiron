@@ -706,7 +706,7 @@ pub enum Unable {
     /// The call is off the record and this offer's filler has not said that its entry keeps no answer
     /// (`model.answer_kept`): it is not asked.
     AnswerKept,
-    /// Its row is marked as an outside agent ([`Offer::outside_agent`]): no walk hands a call to it. An attempt that
+    /// Its row is marked as an outside agent ([`OfferRow::outside_agent`]): no walk hands a call to it. An attempt that
     /// names it is served.
     OutsideAgent,
 }

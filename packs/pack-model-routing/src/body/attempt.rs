@@ -5,7 +5,7 @@
 //! verbs refuse before anything is read or sent, and the Gate gives the hold of the refused act back. The pack's
 //! notes list what the paid attempt must do when the core carries it.
 
-use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, no_role, recovered_key};
+use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, fill_turn_key, no_role, recovered_key};
 use super::{Act, bounded_name, encode, read_with_last_flag, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
@@ -158,9 +158,14 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     if !ran_before && unkept && !catalogue.here.get(&provider.filler).is_some_and(|here| here.serve_keeps_no_answer) {
         return Err(Refusal::new(words::ANSWER_KEPT, format!("the filler of this offer has not said that its entry keeps no answer ({} asks it): a call off the record is not handed to it", verbs::HERE_REPORT)));
     }
-    // EVERY fill is bound to the offer's own row, at the version this act read: a change, a remove or an erase of
-    // the offer ends a held fill refused.
-    let (bound_row, revision) = act.offer_row(&asked.offer).ok_or_else(|| gone("the offer's row does not stand here"))?;
+    // EVERY fill is bound to a row of this pack, at the version this act read. A RUNG OF A WALK is bound to the
+    // place's fill turn, the one row a caller that is held first can name (`ActInput::binds`), so that a person's one
+    // yes carries the walk's fills: every verb that changes or removes a row a request is made from puts the turn
+    // again, and a held fill then ends refused with nothing sent. Any other attempt, and a rung at a place where no
+    // bind put a turn, is bound to the offer's own row: a change, a remove or an erase of the offer ends it refused.
+    let turn = fill_turn_key(&act.cx.place);
+    let on_the_turn = act.view.get(&turn).filter(|_| asked.rung_of_walk).map(|row| (turn, row.version()));
+    let (bound_row, revision) = on_the_turn.or_else(|| act.offer_row(&asked.offer)).ok_or_else(|| gone("the offer's row does not stand here"))?;
     let envelope = BoundEnvelope::of_row(bound_row, revision, act.cx.actor.id);
     // The offer's rest as this act counts it, whatever place's row carries it: a rest written above this place
     // binds an act here that has no row of its own (old `cooldown/offer_core.rs`: one state an offer). On probation
