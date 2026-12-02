@@ -2,9 +2,9 @@
 
 Three numbers, measured three times on the builders' machine (shared with other builders, load 22 to 28):
 `cargo check -p pack-channels` after a one-line edit 0.47, 0.48, 0.51 s; `cargo test -p pack-channels` 2.1, 2.3,
-2.3 s (54 tests); 3,606 lines of Rust in the crate: 1,362 the declaration, the forms and the body (1,226 before
+2.3 s (54 tests); 3,602 lines of Rust in the crate: 1,362 the declaration, the forms and the body (1,226 before
 this run), 959 the five pure modules ported from the old code with their own tests (not touched in this run), and
-1,277 tests.
+1,281 tests.
 
 ## What this run changed (a second reader read the first build against the old code)
 - THE PACK'S OWN WAITING SEND IS OUT. `channels.cancel`, `channels.release`, the state `Waiting` and the key
