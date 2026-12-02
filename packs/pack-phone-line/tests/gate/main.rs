@@ -333,3 +333,17 @@ fn sentences_3_and_5_part_a_call_goes_on_to_its_end_when_the_line_is_switched_of
     assert_eq!(refusals.iter().map(|refusal| refusal.word.clone()).collect::<Vec<_>>(), vec![words::NOT_RINGING], "nothing is answered twice");
     assert_eq!(sessions_started(&mut vault).len(), 1);
 }
+
+/// Old `StoredArrival::Erased`: a replay of an erased call does not bring it back; the core keeps an erased key shut.
+#[test]
+fn an_erased_call_stays_erased_on_a_replay() {
+    let (mut vault, _agent, line) = open();
+    let rang = report(line, "call-1", Some(CALLER), Reported::Rang);
+    let first = arrived(&mut vault, &rang);
+    vault.erase(&first.call, home());
+    assert!(call_rows(&mut vault).is_empty(), "the Owner's erase took the call");
+    let replay = refused(arrive(&mut vault, &rang));
+    assert_eq!(replay.word, Name::new("memory.row_erased"), "the erased key stays shut");
+    assert!(call_rows(&mut vault).is_empty(), "the replay wrote nothing");
+    assert!(tables_holding(&mut vault, CALLER.as_bytes()).is_empty(), "no stored row holds the caller's number");
+}
