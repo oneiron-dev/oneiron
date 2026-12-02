@@ -32,6 +32,10 @@ fn the_declaration_is_stable_true_and_every_key_is_normal() {
     }
     let rate = d.keys.iter().find(|k| k.name == keys::AUDIT_RATE).expect("the rate is a key");
     assert_eq!(rate.default, core_pack_api::decls::setting::Value::Int(50), "5 in 100, the owner's ruling");
+    // `health.card.ask` declares what it does: the wake, through a nested `dispatch.wake` the Grant asked names; no row.
+    let ask = d.verbs.iter().find(|v| v.name == verbs::CARD_ASK).expect("the ask is declared");
+    assert_eq!(ask.effects, vec![crate::EFFECT_WAKE_DRAFTER]);
+    assert!(d.grant_asked.powers.contains(&crate::others::DISPATCH_WAKE));
 }
 
 #[test]
