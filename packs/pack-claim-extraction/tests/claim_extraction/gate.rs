@@ -116,7 +116,9 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     let first_scored = page(&mut vault, home()).spans[0].scored_at;
     vault.reopen();
     vault.machine.later(60_000);
-    vault.ticks(4);
+    let heard = vault.ticks(4);
+    let scored = |receipts: &[core_gate::types::Receipt]| receipts.iter().filter(|r| r.verb == verbs::SWEEP && r.word == Some(pack_claim_extraction::words::SCORED)).count();
+    assert_eq!(scored(&heard), 0, "the stretch heard before the close is not heard again after the reopen: {heard:?}");
     assert_eq!(owed_rows(&mut vault), 1, "one row for the span");
     // The sweep goes on from its cursor: a later tick, after a close and a reopen, scores no unchanged row again.
     assert_eq!(page(&mut vault, home()).spans[0].scored_at, first_scored, "the unchanged row is not scored again");
@@ -142,7 +144,8 @@ fn after_a_close_a_reopen_and_a_tick_a_span_scored_twice_has_one_row_and_the_flo
     assert_eq!(refused(vault.owner_answer(verbs::OWED_DONE, &moved, home())).word, pack_claim_extraction::words::SOURCE_MOVED);
     // The list in pages, best first: one span a page, the next page after the last key given.
     note(&mut vault, "A second note, shorter.");
-    vault.ticks(4);
+    let heard = vault.ticks(4);
+    assert_eq!(scored(&heard), 1, "the next stretch after the reopen is heard: the new note, once: {heard:?}");
     let first: OwedPage = vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 1 }, home());
     let second: OwedPage = vault.owner(verbs::OWED_PAGE, &OwedPageAsked { state: None, after: first.next.clone(), limit: 1 }, home());
     assert_eq!((first.spans.len(), second.spans.len(), second.next.clone()), (1, 1, None));
@@ -220,6 +223,27 @@ fn a_reader_who_may_not_read_a_passage_gets_no_candidate_from_it() {
     let found: pack_claim_extraction::forms::CandidatesFound = postcard::from_bytes(&done(answer, &verbs::CANDIDATES).0).expect("the answer");
     assert!(found.candidates.is_empty());
     assert_eq!(found.unread[0].why, pack_claim_extraction::forms::UnreadWhy::NotShown, "the note reads as not there");
+    // A caller WITH the extraction power at the same place who is not shown the passage: the Owner's sealed note
+    // (his own words, put by the core's verb) gives her no candidate and no span, no feature of it.
+    let sealed = {
+        use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+        let args = PutRecordInput { kind: core_pack_api::base::register::Name::new("notes.note"), text: WORDS.into(), fields: Default::default(), source: core_pack_api::rows::memory::Source::UserStated, level: core_pack_api::rows::scope::level::SEALED, written_from: vec![], origin: b"extract-test-sealed".to_vec() };
+        let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&args).expect("plain"), ..core_pack_api::ActInput::default() };
+        let key: core_pack_api::rows::store::RowKey = postcard::from_bytes(&done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0).expect("the key");
+        key
+    };
+    vault.ticks(4);
+    let version = vault.stored_rows().into_iter().find(|(k, _)| k == &sealed).map(|(_, row)| row.version()).expect("stored");
+    vault.reopen();
+    let dee = vault.let_in("Dee", Some(home()));
+    let answer = vault.call_as(&dee.key, verbs::CANDIDATES, &pack_claim_extraction::forms::CandidatesAsked { sources: vec![SourceAt { key: sealed.clone(), version }] }, home());
+    let found: pack_claim_extraction::forms::CandidatesFound = postcard::from_bytes(&done(answer, &verbs::CANDIDATES).0).expect("the answer");
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![pack_claim_extraction::forms::UnreadWhy::NotShown]);
+    let answer = vault.call_as(&dee.key, verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 0 }, home());
+    let seen: OwedPage = postcard::from_bytes(&done(answer, &verbs::OWED_PAGE).0).expect("the page");
+    // The pack's own job is not shown a sealed row either: no owed row is made of it, for anyone.
+    assert!(seen.spans.iter().all(|s| s.source.key != sealed), "no span and no feature of the sealed note: {seen:?}");
     // The same place without the power: refused by the Gate.
     let cal = vault.let_in("Cal", None);
     let refusal = refused(vault.call_as(&cal.key, verbs::OWED_PAGE, &OwedPageAsked { state: None, after: None, limit: 0 }, home()));

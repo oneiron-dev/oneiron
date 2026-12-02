@@ -97,8 +97,10 @@ fn candidates(vault: &mut Vault, sources: Vec<SourceAt>) -> CandidatesFound {
     vault.owner(verbs::CANDIDATES, &CandidatesAsked { sources }, home())
 }
 
+/// Sentence 1, IN PART: a SEAM test on the stand-in `talk` (a turn and one message, the same place and writer); the
+/// sentence passes when a door runs on the real `talk`.
 #[test]
-fn extract_candidates_over_a_turn_with_saved_tags_and_no_model_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once() {
+fn seam_on_the_stand_in_talk_extract_candidates_over_a_turn_with_saved_tags_returns_candidates_each_with_its_passage_and_a_quote_found_exactly_once() {
     let mut vault = vault();
     let turn = tagged_turn(&mut vault, "t1", "A", WORDS);
     // The turn of talk is listed in the owed list too, after the tick that heard it.
@@ -152,10 +154,15 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     // A member who is no Owner does not change the risky key; the Owner does, and his change is in force.
     let own = tagged_turn(&mut vault, "p1", "A", WORDS);
     let bea = vault.let_in("Bea", Some(home()));
+    // She may set a NORMAL key of the pack (the Owner gives her the core's `setting.set`), and her set of the risky
+    // one is refused by its exact word.
+    vault.give(core_pack_api::decls::grant::Holder::person(bea.person.0), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
+    let answer = vault.set_signed(Some(bea.key.clone()), keys::HINTS_ASK, Value::Int(4));
+    vault.done_or_confirmed(answer, &Name::new("setting.set"));
     let only_agents = Value::List(vec![Value::Text("agent".into())]);
     let answer = vault.set_signed(Some(bea.key.clone()), keys::SPEAKERS, only_agents.clone());
     let refusal = refused(answer);
-    assert!(refusal.word.as_str().starts_with("setting.") || refusal.word.as_str().starts_with("grant."), "{refusal:?}");
+    assert_eq!(refusal.word.as_str(), "setting.risky_needs_owner", "{refusal:?}");
     assert_eq!(candidates(&mut vault, vec![own.clone()]).candidates.len(), 1, "unchanged by her");
     assert_eq!(changes_of_speakers(&mut vault), 0, "her refused change is not in the list of changes");
     let answer = vault.set_signed(None, keys::SPEAKERS, only_agents);
