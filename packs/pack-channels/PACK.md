@@ -14,6 +14,9 @@ Each platform is a pack of its own that fills this pack's port; this pack holds 
   the identity pack answers it, and where no identity fits nothing is sent.
 - Every send has one delivery row. It is `delivered` only when the service named the message; `failed` with the
   service's reason; `unknown` when no answer came. An unknown send is looked up, never sent again: if it stays
-  unknown, tell the person and let them decide. A new send is a new message.
+  unknown, tell the person and let them decide. A new send is a new message. Where a service took a send and its
+  answer was lost, and the platform cannot find the message again, the person is asked: until they answer, the
+  delivery rests `sending` (its look-up is asked again every `channels.lookup.after_ms`; no count and no age ends
+  it); on "send again" one more request leaves, on "leave it" the delivery rests `unknown`.
 - A send that left cannot be taken back here: there is no cancel and no undo window in this pack.
 - Nothing comes in through this pack yet: it sends, and it does not receive.

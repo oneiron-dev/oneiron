@@ -259,6 +259,75 @@ fn a_rate_limit_of_the_service_fails_the_delivery_and_nothing_is_sent_again() {
     assert_eq!((row.state, row.reason.as_deref(), &row.service_id), (DeliveryState::Failed, Some("gate.send_failed"), &None));
 }
 
+/// An answer of the service that is cut off: the status and the headers of a success, then the connection ends
+/// before the body they promise came. The service TOOK the request; nobody can tell what it made of it.
+const CUT_OFF: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 96\r\nconnection: close\r\n\r\n{\"ok\":tr";
+
+/// One send through the wire to `service`, whose first answer is lost, up to the point where it rests: one
+/// request was made and none again, the delivery rests `sending`, and THE OWNER IS ASKED (the Gate never settles
+/// an unknown outcome alone, and this wire has no route that finds a message by the send's key). The vault, open.
+fn a_send_whose_answer_was_lost(service: &Service) -> Vault {
+    let mut vault = vault_reaching(service);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
+    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
+    assert_eq!(sent.state, DeliveryState::Sending);
+    vault.ticks(4);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.ticks(3);
+    assert_eq!(service.seen().len(), 1, "the request was made once, and neither the Gate nor the look-up made it again");
+    let asks: Vec<Name> = vault.open_asks().into_iter().map(|ask| ask.class).collect();
+    assert_eq!(asks, vec![classes::OUTBOUND_SEND], "the Owner is asked about the send whose outcome nobody can tell");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, &rows[0].service_id), (1, DeliveryState::Sending, &None), "until he answers, the delivery rests sending");
+    vault.reopen();
+    vault
+}
+
+/// The ticks after the Owner's answer, and the look-up that is due after them.
+fn after_the_answer(vault: &mut Vault) {
+    vault.ticks(8);
+    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
+    vault.ticks(3);
+}
+
+/// Sentence 3 on a platform that owns a wire, the Owner's "send again": a send whose answer was lost rests until
+/// he answers; on his yes exactly ONE more request leaves, and the delivery is settled `delivered` with the
+/// service's id of the message that second request made.
+#[test]
+fn a_send_whose_answer_was_lost_on_the_wire_waits_for_the_owner_and_on_his_yes_one_more_request_leaves() {
+    let answered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let taken = r#"{"ok":true,"channel":"C0123456789","ts":"1700000000.000100"}"#;
+    let count = answered.clone();
+    let service = Service::start(vec![Route::new("POST", PATH, move |_| if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { proofs_host::Answer::as_written(CUT_OFF) } else { proofs_host::Answer::new(200, taken) })]);
+    let mut vault = a_send_whose_answer_was_lost(&service);
+    vault.answer_the_one_open_ask();
+    after_the_answer(&mut vault);
+    assert_eq!(service.seen().len(), 2, "one more request after the Owner's yes, and no third");
+    assert!(vault.open_asks().is_empty(), "nothing more is asked");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)));
+}
+
+/// Sentence 3 on a platform that owns a wire, the Owner's "leave it": the platform pack is told that the send is
+/// NOT CONFIRMED, its look-up answers that it cannot tell, and the delivery rests `unknown`: not `delivered`, not
+/// `failed`, and no request is made again.
+#[test]
+fn a_send_whose_answer_was_lost_on_the_wire_is_unknown_once_the_owner_says_leave_it_and_nothing_is_sent_again() {
+    use core_checkin::{ProofKind, Reply};
+    use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs};
+    let service = Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::as_written(CUT_OFF))]);
+    let mut vault = a_send_whose_answer_was_lost(&service);
+    let asks = vault.open_asks();
+    let [ask] = asks.as_slice() else { panic!("one open ask: {asks:?}") };
+    let leave_it = AnswerArgs { ask: ask.ask, reply: Reply::Deny, proof: ProofKind::ConfirmByHand, effect: ask.effect };
+    done(vault.owner_answer(checkin_verbs::ANSWER, &leave_it, core_vault::log::log_place()), &checkin_verbs::ANSWER);
+    after_the_answer(&mut vault);
+    assert_eq!(service.seen().len(), 1, "no request after the Owner's no");
+    assert!(vault.open_asks().is_empty(), "nothing more is asked");
+    let rows = deliveries(&mut vault);
+    assert_eq!((rows.len(), rows[0].state, &rows[0].service_id, &rows[0].reason), (1, DeliveryState::Unknown, &None, &None));
+}
+
 /// A look-up that is due before the platform pack has heard the outcome settles nothing wrongly: the platform
 /// says the request is still leaving, the look-up asks again, and the delivery is delivered once it was heard.
 #[test]
