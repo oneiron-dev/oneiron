@@ -49,8 +49,8 @@ pub fn declaration() -> Declaration {
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
-    // No verb of the pack undoes another: ending withdraws a consent and a fresh naming is a NEW consent that needs
-    // a new acceptance, never the old one revived (PACK.md). Each is `Unstated`.
+    // No verb of the pack undoes another: ending withdraws an agreement and a fresh naming is a NEW agreement that
+    // needs a new acceptance; the old acceptance is not revived (PACK.md). Each is `Unstated`.
     let write = |name: Name, input: Name| VerbDecl::write(name, input, form::RELATION_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     // `trust.propose` is a READ that refuses (TRUST-N4): a read is never held, so no hold keeps its frame.
     let propose = VerbDecl::read(verbs::PROPOSE, form::PROPOSE_BY_ID, form::NOTHING);

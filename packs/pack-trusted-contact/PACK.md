@@ -11,8 +11,8 @@ one fixed line in the contact's language, no transcript, no quote, no topic.
 - `trust.end`: either party ends the relation.
 - `trust.list`: your own relations.
 - Naming, accepting and ending are a person's own acts: an agent is refused, `trust.not_a_human`.
-- No act undoes another: ending withdraws a consent, and a fresh naming is a NEW consent that needs a new
-  acceptance. The old consent is never revived.
+- No act undoes another: ending withdraws an agreement, and a fresh naming is a NEW agreement that needs a new
+  acceptance. The old acceptance is not revived.
 - `trust.propose`: an agent with the person would hand in the id of one message, never its words. CLOSED TODAY: it
   is a read that refuses, `trust.propose_closed`; nothing is kept.
 - THE SEND IS CLOSED TODAY: a route to help about a person is heard, nothing is staged and nothing leaves
