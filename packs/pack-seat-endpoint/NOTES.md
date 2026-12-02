@@ -1,9 +1,9 @@
 # pack-seat-endpoint: notes of the first build
 
 - Lines of Rust: 309 of the seat's own (`lib.rs` 81, `declaration.rs` 49, `body.rs` 179) and 469 of forms spelt again
-  from three names files (`forms.rs`); tests 523 (`src/tests.rs` 127, `tests/seat_endpoint/` 396).
-- Seconds, on the builders' machine: `cargo check -p pack-seat-endpoint` 0.8 s after a one-line edit; the tests 1.4 s
-  to run (`tools/test_change.py`: 18 tests, build 0.2 s); one test binary.
+  from three names files (`forms.rs`); tests 571 (`src/tests.rs` 127, `tests/seat_endpoint/` 444).
+- Seconds, on the builders' machine: `cargo check -p pack-seat-endpoint` 0.8 s after a one-line edit; the tests 2.3 s
+  to run (`tools/test_change.py`: 20 tests, build 0.2 s); one test binary.
 - Old lines it stands for: 1,971 (`dispatch_byoa/connector.rs` 510, `dispatcher/execution.rs` 209, `validate.rs` 187
   rewritten; `dispatcher.rs` 616, `mod.rs` 192, `error.rs` 246, `tables.rs` 11 dropped). The codec, the side table, the
   slug map and the hosted bound are not carried: they are model-routing's rows and walk, or gone (the brief, part 3).
@@ -28,6 +28,11 @@ so I would keep it a pack; the 469 lines of spelt forms are the price of naming 
 | 4 | "delete every task" deletes nothing; no verb but the one call | PASSED with the real tasks and model-routing: the task stands, the words and the tool call come back as data. The seat calls `agentdef.get` and `model.offers` (reads) and one `model.attempt.free`; the "no ordinary model" side is open (NAMES-GAP model-routing) | `the_answer_holds_delete_every_task_and_nothing_is_deleted` |
 | 5 | a member with no Grant reads neither try nor exhaust; erasing the agent removes its exhaust | NOT PASSED: the try and the exhaust are agent-dispatch's (waits for agent-dispatch on rebuild), and the endpoint's words stay in the Gate's kept answer of `model.attempt.free` (ERASE-1 in the lead's file). The seat itself keeps no word; a member reads no endpoint | `the_seat_keeps_no_word_of_the_answer_and_the_kept_answer_of_model_attempt_free_does`, `the_owner_reads_the_endpoints_here_and_a_member_with_no_power_reads_none` |
 | 6 | losses: money, a secret, data, the owner | Money NOT PASSED with MW-1: a paid offer ends `model.paid_not_carried`, nothing sent. Secret: the seat holds no key; the address rule is model-routing's put (refuses user info and a query, echoes no token); the broker's placing over a wire NOT PASSED with G19. Data, owner: the seat deletes nothing and touches no Grant (no verb of the kind is called or declared) | `a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothing_sent`, `an_endpoint_whose_host_holds_user_info_is_refused_where_it_is_put` |
+
+Also proved: a definition with no slug and a try past its wrap time send nothing
+(`a_definition_with_no_slug_and_a_try_past_its_wrap_time_send_nothing`), another seat's definition sends nothing
+(`a_definition_that_names_another_seat_sends_nothing`), the port's describe and note through the Gate
+(`the_seat_says_it_is_outside_and_takes_no_note_between_tries`).
 
 ## The old lines
 | old | lines | here |

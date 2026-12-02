@@ -158,3 +158,30 @@ fn an_endpoint_whose_host_holds_user_info_is_refused_where_it_is_put() {
         assert!(!refusal.why.contains("stand-in-token-0001"), "not echoed: {refusal:?}");
     }
 }
+
+// The cases of the old run of one request that end before it: a definition with no slug, and a try past its wrap
+// time (the try's `wrap_at` is the call's one deadline; model-routing refuses an attempt past it, nothing sent).
+#[test]
+fn a_definition_with_no_slug_and_a_try_past_its_wrap_time_send_nothing() {
+    let mut vault = vault(Setup { definition: definition(Some("seatendpoint"), &[]), ..setup(answers) });
+    assert_eq!(try_once(&mut vault).end, SeatEnd::Failed { word: words::NO_ENDPOINT_NAMED });
+    let mut vault = crate::stand_ins::vault(setup(answers));
+    let late = SeatRun { wrap_at: Some(core_pack_api::rows::scope::Moment(1)), ..the_try() };
+    let ended: SeatEnded = vault.owner(TRY, &late, home());
+    assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("model.failure.timeout") });
+    assert_eq!(requests(&mut vault), 0);
+}
+
+// The two other operations of the port, through the Gate: the seat says it is an outside seat, and takes no note
+// between two tries (each try is one request).
+#[test]
+fn the_seat_says_it_is_outside_and_takes_no_note_between_tries() {
+    use pack_seat_endpoint::forms::{MessageClass, SeatDescribed, SeatNote, SeatNoted};
+    let mut vault = vault(setup(answers));
+    let described: SeatDescribed = vault.owner(ASK_SEAT, &(), home());
+    assert_eq!(described, SeatDescribed { outside: true });
+    let note = SeatNote { run: the_try().run, id: the_try().id, note: core_pack_api::rows::store::RowKey::new(Name::new("dispatch.note"), vec![1]), class: MessageClass::Steer };
+    let noted: SeatNoted = vault.owner(NOTE_SEAT, &note, home());
+    assert_eq!(noted, SeatNoted { taken: false });
+    assert_eq!(requests(&mut vault), 0);
+}

@@ -36,6 +36,9 @@ fn unreadable() -> Refusal {
 // ---- the stand-in of agent-dispatch's try ----
 
 pub const TRY: Name = Name::new("dispatch.try");
+/// Asks the seat what it is, and hands it a note, the way agent-dispatch does between two tries.
+pub const ASK_SEAT: Name = Name::new("dispatch.ask_seat");
+pub const NOTE_SEAT: Name = Name::new("dispatch.note_seat");
 
 pub fn dispatch() -> Declaration {
     let mut d = Declaration::new(Name::new("dispatch"), Version::new(0, 1, 0));
@@ -49,7 +52,11 @@ pub fn dispatch() -> Declaration {
     d.effects = vec![EffectDecl { name: Name::new("dispatch.try_handed"), guarded: false }];
     let mut try_verb = VerbDecl::write(TRY, form::SEAT_RUN, form::SEAT_ENDED, REVERSIBLE_WORK, Undo::Unstated, &[Name::new("dispatch.try_handed")]).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
     try_verb.answer_not_kept = true;
-    d.verbs = vec![try_verb];
+    d.verbs = vec![
+        try_verb,
+        VerbDecl::read(ASK_SEAT, form::SEAT_NOTHING, form::SEAT_DESCRIBED).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),
+        VerbDecl::read(NOTE_SEAT, form::SEAT_NOTE, form::SEAT_NOTED).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
+    ];
     d.words.error_words = vec![Name::new("dispatch.unreadable")];
     d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls.
@@ -64,9 +71,10 @@ impl CompiledBody for Dispatch {
         self.0.pin()
     }
 
-    fn call(&self, _: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, _: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
-        let filled = PortCall::new(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN).filled_by(pack_seat_endpoint::PACK);
+        let operation = if name == &ASK_SEAT { outside::DISPATCH_SEAT_DESCRIBE } else if name == &NOTE_SEAT { outside::DISPATCH_SEAT_NOTE } else { outside::DISPATCH_SEAT_RUN };
+        let filled = PortCall::new(outside::DISPATCH_SEAT, operation).filled_by(pack_seat_endpoint::PACK);
         match core.call_port(&filled, &request, None) {
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             other => Ok(Answer { output: other.answered()?, ..Answer::default() }),
