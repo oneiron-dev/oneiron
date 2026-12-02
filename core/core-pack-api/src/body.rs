@@ -120,6 +120,15 @@ pub struct Answer {
     pub work_about: Vec<WorkAbout>,
 }
 
+/// What a delete of an entity with children does with them (need TASK-DEL; [`CoreCalls::delete_own_kind_picked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChildPick {
+    /// The whole subtree goes with it, in the same commit, each row judged as its own delete.
+    Cascade,
+    /// Each child's parent becomes the deleted one's parent, or none.
+    Promote,
+}
+
 /// A row one piece of enqueued work is about ([`Answer::work_about`]): the piece by its kind and key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkAbout {
@@ -439,6 +448,16 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
+    /// Need TASK-DEL: the delete of an entity of the calling pack's own kind ([`MemoryCalls::delete_own_kind`],
+    /// with its checks) whose kind the pack declares with a parent field ([`crate::Declaration::parent_fields`]),
+    /// with the caller's pick for its children: [`ChildPick::Cascade`], the whole subtree goes in the same batch, each
+    /// row judged as its own delete; [`ChildPick::Promote`], each child is handed to the deleted one's parent (or
+    /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
+    /// that does not make this move refuses it (`memory.move_not_made`).
+    /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
+    fn delete_own_kind_picked(&self, _view: &dyn View, _cx: &core_rows::memory::WriteContext, _key: &RowKey, _pick: Option<ChildPick>) -> Result<Batch, Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move delete_own_kind_picked"))
+    }
     /// Need G80: the value in force of one of the calling pack's OWN keys at one row of a kind the pack declared
     /// (`person: None`), or one person's own value at that row. The key declares the kind (`KeyDecl::rows_of`); the
     /// row is named by its key, and the core reads it through the view it made for this act. A value at a row is

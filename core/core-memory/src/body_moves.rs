@@ -406,13 +406,34 @@ pub fn delete_of_table_row(side: SideRows<'_>, given: IsShown<'_>, kinds: &Regis
 /// for a row that is not there, not shown, or of a kind that is not the pack's. It can NOT reach: a row of another
 /// pack's kind or of the core's, a row its reader is not shown, or one an erase or a delete already took.
 pub fn delete_of_own_kind(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
+    delete_of_own_kind_by(side, shown, own_kind, kinds, cx, key, None)
+}
+
+/// [`delete_of_own_kind`] of an entity whose kind names its parent in `field` (need TASK-DEL), with the caller's
+/// pick for its children ([`crate::delete_with_children`]): every row a cascade takes, and every child a promote
+/// writes again, must be of the pack's own kinds and shown, as the deleted row must. It can NOT reach more than
+/// [`delete_of_own_kind`] can.
+#[allow(clippy::too_many_arguments)]
+pub fn delete_of_own_kind_with_children(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, field: &str, pick: Option<crate::ChildPick>) -> Result<Batch, Refusal> {
+    delete_of_own_kind_by(side, shown, own_kind, kinds, cx, key, Some((field, pick)))
+}
+
+fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn Fn(&Name) -> bool, kinds: &Register<KindDecl>, cx: &WriteContext, key: &RowKey, children: Option<(&str, Option<crate::ChildPick>)>) -> Result<Batch, Refusal> {
     let not_given = || Refusal::new(words::NOT_SHOWN, "no row of this pack's kinds that this reader is shown stands at this key");
     let given = |key: &RowKey| shown(key) && side.0.get(key).is_some_and(|row| own_kind(&row.kind) || key.table == TABLE_DOCUMENT);
     let standing = crate::presence(side.0, key).is_some_and(|state| state != PresenceState::Deleted && !state.is_erase());
     if !standing || key.table == TABLE_DOCUMENT || !given(key) {
         return Err(not_given());
     }
-    let (statement, batch) = crate::moves::delete_with(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked)?;
+    let (statement, batch) = match children {
+        None => crate::moves::delete_with(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked)?,
+        Some((field, pick)) => {
+            if pick == Some(crate::ChildPick::Promote) && !crate::children_of(side.0, key, field).iter().all(|child| given(child)) {
+                return Err(not_given());
+            }
+            crate::delete_with_children(side.0, kinds, cx, key, crate::moves::DeleteCause::Asked, field, pick)?
+        }
+    };
     let a_statement = |key: &RowKey| crate::keys::row_of_side_key(key).is_none() && !key.table.is_under(&crate::index::INDEX_PREFIX);
     if statement.reach.iter().all(|reached| !a_statement(&reached.key) || given(&reached.key)) { Ok(batch) } else { Err(not_given()) }
 }

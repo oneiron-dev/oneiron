@@ -110,3 +110,24 @@ fn a_kind_that_names_no_parent_deletes_as_before() {
     let (today, _) = delete_with(&v.view(), &kinds(), &human(20), &milestone, DeleteCause::Asked).unwrap();
     assert_eq!(today.keys(), [milestone.clone()], "without the declared field nothing names children");
 }
+
+#[test]
+fn a_bodys_own_kind_delete_takes_no_child_its_reader_is_not_shown_and_no_child_of_another_kind() {
+    let mut v = Vault::new();
+    let [_, milestone, one, two, step] = tree(&mut v);
+    let view = v.view();
+    let own = |kind: &core_base::register::Name| *kind == TASK;
+    let hidden = |key: &RowKey| *key != step;
+    for pick in [ChildPick::Cascade, ChildPick::Promote] {
+        let shut = |key: &RowKey| *key != two;
+        let refused = delete_of_own_kind_with_children(SideRows(&view), &shut, &own, &kinds(), &human(20), &milestone, PARENT, Some(pick)).unwrap_err();
+        assert_eq!(refused.word, words::NOT_SHOWN, "a child the reader is not shown ({pick:?})");
+    }
+    let refused = delete_of_own_kind_with_children(SideRows(&view), &hidden, &own, &kinds(), &human(20), &milestone, PARENT, Some(ChildPick::Cascade)).unwrap_err();
+    assert_eq!(refused.word, words::NOT_SHOWN, "a cascade does not take a grandchild the reader is not shown");
+    let not_ours = |_: &core_base::register::Name| false;
+    assert_eq!(delete_of_own_kind_with_children(SideRows(&view), &|_| true, &not_ours, &kinds(), &human(20), &milestone, PARENT, Some(ChildPick::Cascade)).unwrap_err().word, words::NOT_SHOWN);
+    let batch = delete_of_own_kind_with_children(SideRows(&view), &hidden, &own, &kinds(), &human(20), &milestone, PARENT, Some(ChildPick::Promote)).expect("the children it writes again are shown");
+    v.apply(&human(20), batch);
+    assert!(gone(&v, &milestone) && !gone(&v, &one) && !gone(&v, &step));
+}

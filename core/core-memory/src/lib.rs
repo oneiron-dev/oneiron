@@ -80,7 +80,7 @@ mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
 pub use children::{ChildPick, children_of, delete_with_children, erase_with_children};
-pub use body_moves::{SideRows, accept_claim_shown, closed_by_a_mark, closed_by_a_mark_for, could_see_erased, delete_of_own_kind, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_claims_admitted, put_entity_with_claims_over, put_entity_with_document, put_table_row, put_table_row_for, rows_written_from, sources_of, sources_seen, state_claim_from_shown, state_claim_from_shown_admitted, state_claim_from_shown_for, withdraw_claim_shown};
+pub use body_moves::{SideRows, accept_claim_shown, closed_by_a_mark, closed_by_a_mark_for, could_see_erased, delete_of_own_kind, delete_of_own_kind_with_children, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_claims_admitted, put_entity_with_claims_over, put_entity_with_document, put_table_row, put_table_row_for, rows_written_from, sources_of, sources_seen, state_claim_from_shown, state_claim_from_shown_admitted, state_claim_from_shown_for, withdraw_claim_shown};
 pub use belief::{approval_at_birth, approval_at_birth_admitted, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
