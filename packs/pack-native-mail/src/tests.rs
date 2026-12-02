@@ -139,52 +139,73 @@ fn report() -> crate::report::Report {
 }
 
 fn verified() -> crate::report::Told {
-    crate::report::Told { evidence_known: true, ..Default::default() }
+    crate::report::Told { evidence_record: Some(id("host-record")), ..Default::default() }
 }
 
-/// Old `reputation.rs` `project` 71-75 and `record_reputation` 170-177: a report is told only whole, and of the
-/// identity's own mailbox on the server's one domain (a regular name on another domain is refused).
+/// The identity's own facts: an email address of its own, not delegated, on the server's domain.
+fn me() -> crate::report::OwnIdentity {
+    crate::report::OwnIdentity { id: id("identity-1"), platform: PLATFORM_EMAIL, address: "agent@example.test".into(), delegated: false }
+}
+
+/// Old `reputation.rs` `project` 71-75: a report is told only whole.
 #[test]
-fn a_report_is_told_only_whole_and_of_the_identitys_own_mailbox_on_the_one_domain() {
+fn a_report_is_told_only_whole() {
     use crate::report::{Report, report_fits};
-    let (me, fit) = (id("identity-1"), report());
-    assert_eq!(report_fits(&fit, me, "example.test", &verified()), Ok(true));
+    let fit = report();
+    assert_eq!(report_fits(&fit, &me(), "example.test", &verified()), Ok(true));
     let unfit = [
         Report { observation: " ".into(), ..fit.clone() },
         Report { observation: "o".repeat(257), ..fit.clone() },
         Report { delivered: 0, bounces: 0, complaints: 0, replies: 0, out_of_office: 0, ..fit.clone() },
         Report { complaints: 11, ..fit.clone() },
-        Report { replies: 10, out_of_office: 1, ..fit.clone() },
+        Report { replies: 10, out_of_office: 1, ..fit },
     ];
     for report in unfit {
-        assert_eq!(report_fits(&report, me, "example.test", &verified()), Err(Fault::Unreadable), "{report:?}");
+        assert_eq!(report_fits(&report, &me(), "example.test", &verified()), Err(Fault::Unreadable), "{report:?}");
     }
-    let others = Report { address: format!("{}@example.test", wire::derived_local_part(id("identity-2"))), ..fit.clone() };
-    assert_eq!(report_fits(&others, me, "example.test", &verified()), Err(Fault::AddressUnfit), "a report of another identity's mailbox");
-    let elsewhere = Report { address: "agent@other.test".into(), ..fit };
-    assert_eq!(report_fits(&elsewhere, me, "example.test", &verified()), Err(Fault::AddressUnfit), "a mailbox outside the server's domain");
 }
 
-/// Old `reputation.rs` 178-184: a report whose evidence is no verified record of the host is refused.
+/// MED 9 of the third reading, old `reputation.rs` 158-177: the identity's OWN facts decide, one refusal each: a
+/// platform that is not email, a delegated account, an own address off the server's domain or another identity's
+/// derived mailbox, and a report whose address is not the identity's own.
+#[test]
+fn a_report_is_told_only_of_the_identitys_own_email_mailbox_on_the_servers_domain() {
+    use crate::report::{OwnIdentity, Report, report_fits};
+    let refused = |identity: OwnIdentity, report: Report| assert_eq!(report_fits(&report, &identity, "example.test", &verified()), Err(Fault::AddressUnfit), "{identity:?} {report:?}");
+    refused(OwnIdentity { platform: core_pack_api::base::register::Name::new("phone"), ..me() }, report());
+    refused(OwnIdentity { delegated: true, ..me() }, report());
+    refused(OwnIdentity { address: "agent@other.test".into(), ..me() }, Report { address: "agent@other.test".into(), ..report() });
+    let others = format!("{}@example.test", wire::derived_local_part(id("identity-2")));
+    refused(OwnIdentity { address: others.clone(), ..me() }, Report { address: others, ..report() });
+    refused(me(), Report { address: "someone@example.test".into(), ..report() });
+    let spelt = Report { address: "Agent@Example.Test".into(), ..report() };
+    assert_eq!(report_fits(&spelt, &me(), "example.test", &verified()), Ok(true), "one mailbox in two spellings");
+}
+
+/// MED 9, old `reputation.rs` 178-184: the evidence the report names must resolve to a record: none found, or a
+/// record of another id, is refused (no bare flag).
 #[test]
 fn a_report_without_verified_evidence_is_refused() {
-    let told = crate::report::Told { evidence_known: false, ..Default::default() };
-    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told), Err(Fault::NoEvidence));
+    use crate::report::{Told, report_fits};
+    let none = Told { evidence_record: None, ..verified() };
+    assert_eq!(report_fits(&report(), &me(), "example.test", &none), Err(Fault::NoEvidence));
+    let another = Told { evidence_record: Some(id("another-record")), ..verified() };
+    assert_eq!(report_fits(&report(), &me(), "example.test", &another), Err(Fault::NoEvidence));
 }
 
 /// Old `reputation.rs` 210-219: a report older than one already told is refused as stale; one as new is told.
 #[test]
 fn a_report_older_than_one_told_is_refused_as_stale() {
     let told = |at| crate::report::Told { newest: Some(Moment(at)), ..verified() };
-    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told(10)), Err(Fault::Stale));
-    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told(9)), Ok(true));
+    assert_eq!(crate::report::report_fits(&report(), &me(), "example.test", &told(10)), Err(Fault::Stale));
+    assert_eq!(crate::report::report_fits(&report(), &me(), "example.test", &told(9)), Ok(true));
 }
 
 /// Old `reputation.rs` 236-240: a report of an erased observation is refused, never told again.
 #[test]
 fn a_report_of_an_erased_observation_is_refused() {
     let told = crate::report::Told { erased: true, ..verified() };
-    assert_eq!(crate::report::report_fits(&report(), id("identity-1"), "example.test", &told), Err(Fault::Erased));
+    assert_eq!(crate::report::report_fits(&report(), &me(), "example.test", &told), Err(Fault::Erased));
 }
 
 /// Old `reputation.rs` 241-245: an observation told before with other counts is refused as reused; the same report
@@ -193,9 +214,9 @@ fn a_report_of_an_erased_observation_is_refused() {
 fn a_reused_observation_with_other_counts_is_refused_and_the_same_report_tells_nothing_new() {
     use crate::report::{Report, Told, report_fits};
     let other_counts = Told { same_key: Some(Report { bounces: 2, ..report() }), ..verified() };
-    assert_eq!(report_fits(&report(), id("identity-1"), "example.test", &other_counts), Err(Fault::Reused));
+    assert_eq!(report_fits(&report(), &me(), "example.test", &other_counts), Err(Fault::Reused));
     let same = Told { same_key: Some(report()), ..verified() };
-    assert_eq!(report_fits(&report(), id("identity-1"), "example.test", &same), Ok(false));
+    assert_eq!(report_fits(&report(), &me(), "example.test", &same), Ok(false));
 }
 
 /// LOW 21 of the reading: two observations of one identity have two keys, one observation of two identities has two
