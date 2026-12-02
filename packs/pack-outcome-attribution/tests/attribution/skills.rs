@@ -97,6 +97,17 @@ fn under_the_floor_one_question_goes_to_the_owners_and_nothing_is_archived() {
     let again: pack_outcome_attribution::forms::RetireAsked = vault.owner(verbs::RETIRE_PROPOSE, &args, home());
     assert!(!again.asked, "no second question on the same evidence");
     assert_eq!(asks(&mut vault), asks_before + 1, "still one question");
+    // A second crossing while the ask is open is the same question (old `skill_reliability/floor.rs`: "Returns the
+    // EXISTING proposal while one is open"), even when the evidence grows.
+    a_try_riding(&mut vault, Some(doer.key), "a second try on the weak version", true, |vault, task| {
+        ride(vault, task, weak);
+    });
+    vault.ticks(2);
+    let second = outcomes(&mut vault).into_iter().find(|outcome| outcome.state == pack_outcome_attribution::forms::OutcomeState::Unclear).expect("the second failure is held unclear");
+    let _: Judged = vault.owner(verbs::LABEL, &LabelArgs { judgment: second.row, label: OutcomeLabel::SkillDefect }, home());
+    let grown = vault.owner_answer(verbs::RETIRE_PROPOSE, &args, home());
+    vault.done_or_confirmed(grown, &verbs::RETIRE_PROPOSE);
+    assert_eq!(asks(&mut vault), asks_before + 1, "no second question while the first is open");
     assert!(skills_rows_unchanged(&mut vault), "nothing is archived");
 }
 

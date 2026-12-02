@@ -56,15 +56,11 @@ struct Asked {
     ask: Id,
 }
 
-/// The key of the question about one version on one body of evidence.
-fn retire_key(args: &RetireArgs, evidence: &[RowKey]) -> RowKey {
-    let mut parts: Vec<u8> = Vec::new();
-    for key in evidence {
-        parts.extend_from_slice(&(key.key.len() as u64).to_be_bytes());
-        parts.extend_from_slice(&key.key);
-    }
+/// The key of THE question about one version for one executor at one type of work (old `skill_reliability/floor.rs`:
+/// "Returns the EXISTING proposal while one is open: a second crossing is the same unanswered question").
+fn retire_key(args: &RetireArgs) -> RowKey {
     let work = args.work_type.map(|work| work.to_stored().to_vec()).unwrap_or_default();
-    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work, &parts]);
+    let id = Id::of(Purpose::new("attribution.retire.id"), &[&args.skill.to_stored(), &args.executor.to_stored(), &work]);
     RowKey::by_id(kinds::RETIRE, id)
 }
 
@@ -83,9 +79,10 @@ impl AttributionBody {
         let runs = u32::try_from(evidence.len()).unwrap_or(u32::MAX);
         let under = setting_int(cx, &keys::RETIRE_UNDER, RETIRE_UNDER);
         let after = setting_int(cx, &keys::RETIRE_AFTER, RETIRE_AFTER);
-        // One question on one body of evidence (old `floor.rs`: "none if one is open"): a row keyed by the version,
-        // the executor, the type and the judgments it rests on, written from those judgments.
-        let standing = retire_key(&args, &evidence);
+        // One question while one stands (old `floor.rs`): a row keyed by the version, the executor and the type,
+        // written from the judgments it rests on. A new question after the stored ask is settled needs the ask's
+        // state read (NOTES.md: not built); the row goes when its evidence is erased.
+        let standing = retire_key(&args);
         if floor_decision(&estimate, f64::from(runs), under, after) == FloorDecision::Clear || view.get(&standing).is_some() {
             return done(&RetireAsked { asked: false }, Batch::new());
         }
