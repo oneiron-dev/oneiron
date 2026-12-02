@@ -1,9 +1,9 @@
-# pack-build-cache: notes (third run: the mends of the second reading)
+# pack-build-cache: notes (fourth run: the mends of the third reading)
 
-**The three numbers** (on the builders' machine, shared with other builders; `tools/crate_seconds.sh pack-build-cache`
-three times, `JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.23 to 0.63 s (budget 10 s);
-`cargo test -p pack-build-cache` 1.9 to 3.4 s with the build of the test binary (the 28 tests themselves run in 1 to
-3.5 s); lines of Rust 1,620, of which 907 code (`src/` without `src/tests.rs`, about a third doc comments) and 713 tests.
+**The three numbers** (on the builders' machine, shared with other builders; `tools/crate_seconds.sh pack-build-cache`,
+`JOBS=4`): `cargo check -p pack-build-cache` after a one-line edit 0.20 s (budget 10 s); `cargo test -p
+pack-build-cache` 1.35 s with the build of the test binary (`test_change.py`: 29 tests run in 2.0 s); lines of Rust
+1,675, of which 917 code (`src/` without `src/tests.rs`, about a third doc comments) and 758 tests.
 The outside crate `sha2 = "=0.10.9"` (the old cache's) was already in the workspace's lock: no first build to measure.
 
 ## The shape (changed in this run)
@@ -11,44 +11,53 @@ A result is a **record of Memory's** (`buildcache.result`, `Shape::Record`, as t
 with Memory's move from the commits that name its inputs. Its text is its output paths; its fields are the step's key
 as text and the result in the stored form by name; its large bytes (the outputs, the log) are bound to the record. The
 view narrows it as every record (place, level, the readers of its sources). An erase of one of its commits or of the
-record itself takes it with its lineage and its large bytes, with no body of this pack present. The pack keeps no
-table of its own.
+record itself takes it with its lineage, its large bytes and its row of ids, with no body of this pack present.
 - **A result with no commit input names no source.** No row of the vault holds its inputs: they are bytes named by a
   digest. It is ground truth handed in by the storer, a record like any other. WHAT ERASES IT: the erase of its own
   record, by its id, with the core's `memory.erase` (the Owner's; the id is what a store and a lookup answer). That
   erase takes the record, its output bytes and its log with no body of this pack present: proved by
   `an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`. No erase of an input reaches such a result,
   because no row is its input; `buildcache.remove` deletes it. Under the default it is served only to the one whose
-  act stored it.
-- **`buildcache.remove` is a delete of the core's, and is declared as one** (changed in this run): class
-  `checkin.class.delete_items`, `Undo::OneWay`. It declares no loss: a result is derived, and running the step again
-  makes the same one (sentence 8). It takes the caller's own result (the record's stamp) by `memory.delete_own`, an
-  act inside the caller's, and another's result by `memory.delete`. The pack asks for itself `memory.delete_own`
-  alone (the brief said "none"; one line for the lead): a caller removes another's result only where the Owner gave
-  `memory.delete` to the caller and to the pack, and the Owner can always delete or erase the record by its id with
-  the core's own verb. `buildcache.store` stays reversible work undone by `buildcache.remove`, as the core's put of a
-  record is undone by `memory.delete_own`. Not proved through the door: the remove of another caller's result (no
-  second person can store without a Grant given by hand).
+  act stored it. OPEN until the pack `code-history` lands: such a result is erased by its own record's erase alone.
+- **`buildcache.remove` is ONE act that takes the caller's OWN result** (changed in the fourth run). It is one inner
+  `memory.delete_own`, judged for the caller, and an empty batch of its own: the core's delete takes the record, its
+  lineage, its large bytes and its row of ids (the record's kind names `buildcache.result_ids` in `erased_with`, and
+  the row is written from the record) in that delete's ONE commit. Class `checkin.class.delete_items`,
+  `Undo::OneWay`, as the delete is. Another storer's result is refused by that delete, `gate.not_own_row`: the verb
+  removes one's own alone (the declaration, PACK.md and the form say so), and the Owner deletes another's record by
+  its id with the core's `memory.delete`, which takes its row of ids too. The pack asks for itself
+  `memory.delete_own` alone (the brief said "none"; one line for the lead). A record shown at the place and not
+  listed under the key asked is answered `buildcache.no_such_result`; a record that is not shown is asked of the
+  delete all the same, so the act run again after its delete was applied is handed that delete's answer and answers
+  `removed` as it did, and any other is refused there as no row (`buildcache.no_such_result`). A remove asked again
+  finds nothing. A member's remove is held for the Owner's confirm (the class), then runs once. Proved with a second
+  storer (given store and remove by the Owner with the core's `grant.give`):
+  `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`.
+  The delete it rides on declares `Loss::DataWithNoCopy`; the pack's verb declares none, and sentence 8 is proved by
+  what the pack does (the step made again gives the same paths, hashes and bytes), not by that empty list.
+  `buildcache.store` stays reversible work undone by `buildcache.remove`.
 - **A result is found by its key** (changed in this run): beside each record the pack keeps ONE small row of ids
   (kind `buildcache.result_ids`, a plain table). The row's key is a stored id made from the place and the step's key,
   then `/` and the record's id; its body is empty: no path, no hash of an output, no byte. A lookup is ONE read (the
   rows whose key begins with the place and the key: a miss ends there) and then one read of each record listed; a
   store reads the same, to find the caller's own repeat. No other result of the place is read. A lookup therefore
   finds what was stored AT its own place, not in a place inside it: every verb is called at the repository's
-  project. Need BCACHE-N6 (a read of a kind's records by a field's value) ends the rows.
+  project. The row is put with `put_table_row_in_batch`, written from its record in the record's own batch: its
+  readers are the record's (and those of the commits the record is written from), with no reader rule of its own.
 - **Why one row for a result and not one row of ids for a key** (one line for the lead). One row for a key was built
   first and measured: after the Owner's erase of that row every later store of the key at the place was refused for
   good (`memory.not_shown`: Memory keeps an erased key out), and two machines storing one key apart would each
   rewrite the row and one id would be lost. A row whose key is its own record's has neither fault: a store adds its
   row and rewrites none.
-- **The limit of the rows of ids, said plainly.** A row of ids is NOT erased with its record: a pack's row can name a
-  record as its source only when the act's view already shows the record, and the row is written in the act that
-  makes the record; and a row that hangs on a record by its key cannot be found by the step's key. `buildcache.remove`
-  deletes the row with its record. After the core's own erase or delete of a record, its row of ids stays (an id, no
-  content) and reads as no result: proved in the erase test (a miss, and a store lands). After an erase of a row of
-  ids alone its record is no longer found (a miss: the step runs again; the record stays until it is erased by its
-  id). On a vault with two machines a row of ids that a remove deleted comes back from the other machine at the next
-  exchange (the rules page's limit of a plain delete) and reads as no result.
+- **The rows of ids and an erase** (changed in the fourth run). Row: `buildcache.result_ids` at
+  `<stored id of the place and the step's key>/<hex of the record's id>`; source: the record put by the same batch;
+  looked up by the prefix (the place and the key). The core's delete and erase of the record take the row in the same
+  commit (the erase test asserts that no row of the pack stays). Each key is one record's alone and is never written
+  again: a store after an erase makes a NEW record (its origin holds the storing act) listed at a NEW key, outside the
+  keys the erase shut for good (the core's page 18); no row of the pack sits at a fixed key that must take a new
+  value. After an erase of a row of ids alone its record is no longer found (a miss: the step runs again). On a vault
+  with two machines a remove is a plain delete, which does not travel yet (the rules page's limit): the record and
+  its row of ids come back together from the other machine.
 - **Only the record under the key asked is admitted and checked** (the old `build_cache.rs` lines 335 to 337 and 407
   to 412, carried exactly in this run). A record listed under the key that does not read, names no key or another
   key, or holds outputs out of order is answered `buildcache.result_corrupt` and cleared by `buildcache.remove`. A
@@ -79,15 +88,16 @@ differ". A record's writer is the act's proved writer with its true class where 
 | 4 | a reader who may not see one input gets no hit | NOT PASSED: waits for the pack code-history (a `code.commit` row to name, and its read verb). Built: the record is written from its commits, so the view withholds it | none |
 | 5 | erase one input: every result built from it is gone, with its bytes | NOT PASSED: waits for the pack code-history. Built: Memory's lineage from the commit; the erase of a record itself is proved | `an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row` |
 | 6 | share at `vault`: no read from another vault; marked bytes served to no one | first half NOT PASSED: waits for the pack vault-federation (nothing shares wider than one vault, and no key promises it); second half NOT PASSED: BCACHE-N2 | none (`the_declaration_is_stable_and_declares_no_key_that_no_code_reads` holds the key out) |
-| 7 | unequal outputs under one key: both kept, `differs`, neither reused; a result with no named commit used only by its run tree | first half PASSED (another person is answered `differs` under the default and with `buildcache.reuse` at `any`, and is served again once one of the two is removed); second half NOT PASSED: BCACHE-N4. Proved today: it is used only by the one whose act stored it, and a run tree named by another caller opens nothing | `two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller`, `a_result_is_served_to_the_one_whose_act_stored_it_and_a_run_tree_named_by_another_caller_opens_nothing` |
-| 8 | no loss reached; after remove the step again makes the same result | PASSED (stored again by the SAME run and by a NEW run: the same paths and hashes, a hit each time) | `every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result` |
+| 7 | unequal outputs under one key: both kept, `differs`, neither reused; a result with no named commit used only by its run tree | first half PASSED (another person is answered `differs` under the default and with `buildcache.reuse` at `any`, and is served again once its storer removed one of the two; a second storer removes its own and is refused the other's: `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`); second half NOT PASSED: BCACHE-N4. Proved today: it is used only by the one whose act stored it, and a run tree named by another caller opens nothing | `two_results_under_one_key_whose_outputs_differ_are_both_kept_the_key_differs_and_neither_is_used_by_another_caller`, `a_result_is_served_to_the_one_whose_act_stored_it_and_a_run_tree_named_by_another_caller_opens_nothing` |
+| 8 | no loss reached; after remove the step again makes the same result | PASSED on what the pack does: stored again by the SAME run and by a NEW run, the same paths, hashes and bytes, a hit each time; the remove's road (`memory.delete_own`) declares `Loss::DataWithNoCopy`, and what it takes here is made again by the step | `every_row_is_derived_and_after_remove_running_the_step_again_makes_the_same_result` |
 
 The four every pack owes: installed and used with no step by hand (sentence 1's test), close/reopen/tick (sentence 3's),
 a second reader (`a_second_reader_who_must_not_see_does_not_see`: with `buildcache.reuse` at `any` a member at the
 project is served, a member of another place misses there and is refused at the project), an erase with the body switched off
-(`an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`).
+(`an_erase_of_a_result_reaches_its_output_bytes_its_log_and_every_row`: no row of the pack stays, and a store after it lands).
 
-Further door tests: `a_result_is_found_through_the_rows_of_ids_under_its_key_which_hold_no_content`;
+Further door tests: `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`;
+`a_result_is_found_through_the_rows_of_ids_under_its_key_which_hold_no_content`;
 `a_record_of_the_kind_that_stands_under_no_key_asked_fails_no_lookup_and_no_store`;
 `with_reuse_at_any_another_caller_gets_a_hit_and_under_the_default_a_miss` (the one Setting the
 body reads, by a second person); `a_lookup_gives_no_bytes_it_was_not_asked_for_and_a_stretch_of_the_log_when_asked`
@@ -102,7 +112,8 @@ under a key through the door. The declaration of `buildcache.remove` and the one
 
 No ceiling was added on the input: every loop of the body is linear or n log n in the items of the input itself, nothing
 recurses, and postcard's lengths are bounded by the frame's bytes. A lookup and a store read the records under their
-own key only (the rows of ids; BCACHE-N6 ends them).
+own key only (the rows of ids). A caller that stores after each run without a lookup first adds a record a run
+under one key, and every lookup and store of that key reads them all (PACK.md says: look up before a store).
 
 ## The old lines (OLD at fc850abbb26)
 | Piece | Old file (lines) | New |
@@ -135,8 +146,8 @@ Hex is the base's (`core_pack_api::base::hex`).
 ## What stays after an erase, and why
 No content. The erase of a result's record takes the record, its lineage, its output bytes and its log: proved by
 `blobs_in_use`, the files of large bytes and a scan of every stored row for the output's bytes, the log and the
-path. What stays is the erased record's row of ids: its id and nothing else (the limit above; the test asserts
-exactly that row, with an empty body). A result written from a commit is also taken by that commit's erase (proof waits for code-history). A
+path. No row of the pack stays: the record's row of ids goes with it (the test asserts no row of `buildcache.*`). A
+result written from a commit is also taken by that commit's erase (proof waits for code-history). A
 write's answer holds ids and counts only; a refusal names a record's id, never a path.
 
 ## What is NOT done, each with its reason
@@ -151,9 +162,13 @@ write's answer holds ids and counts only; a refusal names a record's id, never a
 - A test of a second machine that holds the record and not yet its bytes (G108).
 - The lineage row beside a removed result: follows from the shape (the core's delete takes it); no test removes a
   result written from a commit until code-history is there.
-- A row of ids erased with its record: the limit above (BCACHE-N6).
-- The remove of another caller's result through the door, and the storer's own hit on a second machine under the
-  default: not proved (no second storer and no second machine's person without a Grant given by hand).
+- A result with no commit input is erased by its own record's erase alone until the pack `code-history` lands
+  (written from no source: no row of the vault is its input).
+- The storer's own hit on a second machine under the default: not proved. The Gate's `gate.no_such_large_bytes` is
+  still a literal reached by no test (G108).
+- A remove whose inner delete alone is held (the outer act not held) is not proved through the door: a member's
+  remove is held as a whole for the same class, and the Owner's is not held; the body answers that case by asking the
+  same delete again (read in the core, page 13 line 7).
 
 ## The names others lean on
 `NAMES.md` in the job folder, and `src/forms.rs`: `buildcache.key`, `buildcache.lookup`, `buildcache.store`,
@@ -166,3 +181,6 @@ write's answer holds ids and counts only; a refusal names a record's id, never a
 Changed in the third run, no form: `buildcache.remove` is of the class `checkin.class.delete_items` and one-way (it
 was declared reversible work); a remove of one's own result needs `memory.delete_own`, of another's `memory.delete`;
 a result that was removed is stored again under a NEW id; a lookup finds what was stored at its own place.
+Changed in the fourth run, no form: `buildcache.remove` removes the caller's own result alone (another's is refused
+`gate.not_own_row`); the kind `buildcache.result_ids` has no reader rule of its own (its rows are written from their
+record and read by the record's readers) and goes with the record's delete and erase.

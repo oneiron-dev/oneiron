@@ -30,8 +30,9 @@ pub mod kinds {
     /// What one run of one step made: a record of Memory's, written from the commit that names its inputs.
     pub const RESULT: Name = Name::new("buildcache.result");
     /// The ids of the results under one key at one place: one small row for a result, its key the place and the
-    /// step's key and then the result's id; no content. A lookup reads the rows under its key in one read and then
-    /// the records they list, never the other results of the place (until need BCACHE-N6 is built).
+    /// step's key and then the result's id; no content. Written from its record in the record's batch, it is read by
+    /// the record's readers and goes with the record's delete and erase. A lookup reads the rows under its key in one
+    /// read and then the records they list, never the other results of the place.
     pub const RESULT_IDS: Name = Name::new("buildcache.result_ids");
 }
 

@@ -47,6 +47,11 @@ fn remove_is_declared_as_the_cores_delete_makes_it_and_the_pack_asks_only_the_de
     assert_eq!(access(verbs::REMOVE), Access::Write { class: DELETE_ITEMS, undo: Undo::OneWay });
     assert_eq!(access(verbs::STORE), Access::Write { class: REVERSIBLE_WORK, undo: Undo::ByVerb { verb: verbs::REMOVE } });
     assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), vec![&DELETE_OWN]);
+    // The remove declares no loss of its own; the road it rides on, the core's `memory.delete_own`, declares
+    // `Loss::DataWithNoCopy`. What that delete takes here is made again by the step: sentence 8's door test proves it.
+    assert!(d.verbs.iter().find(|v| v.name == verbs::REMOVE).expect("declared").losses.is_empty());
+    // A record's row of ids goes with the record's delete and erase.
+    assert!(d.kinds.iter().find(|k| k.name == kinds::RESULT).expect("declared").erased_with.contains(&kinds::RESULT_IDS));
 }
 
 /// The REAPI Command of one plain step, spelt byte by byte: argv (field 1), env pairs (field 2), the platform
