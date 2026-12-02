@@ -351,12 +351,13 @@ impl NarrowedView {
         let t = &key.table;
         if CONTENT.contains(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
-            return core_memory::read_row(&self.base, &scope, key).is_some();
+            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
+            return core_memory::read_row_by_one_reader(&self.base, &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
             let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
             let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document(&self.base, &scope, entity).is_some();
+            return core_memory::read_document_by_one_reader(&self.base, &scope, entity).is_some();
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };

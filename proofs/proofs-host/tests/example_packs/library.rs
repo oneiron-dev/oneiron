@@ -69,6 +69,11 @@ pub mod verbs {
     pub const FACTS_ABOUT: Name = Name::new("library.fact.about");
     /// The read of how a card's sources stand to the caller: shown, withheld, gone.
     pub const CARD_SOURCES: Name = Name::new("library.card.sources");
+    /// The read of the rows a card names as its sources: the key of each one the caller's act is given, and how
+    /// many it is not given (`MemoryCalls::sources_of`).
+    pub const CARD_SOURCES_OF: Name = Name::new("library.card.sources_of");
+    /// The read of the pack's own rows that were written from one page (`MemoryCalls::rows_written_from`).
+    pub const CARDS_FROM: Name = Name::new("library.card.from");
     /// Who writes in this act, as the Gate proved it: the answer of `MemoryCalls::writer`.
     pub const WHO_WRITES: Name = Name::new("library.who_writes");
     /// For the doors only: a draft of a card the body made by hand, with no move of Memory's.
@@ -174,7 +179,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]);
     let writes = [verbs::ADD_PAGE, verbs::MAKE_CARD, verbs::PUT_SHELF, verbs::PUT_TOPIC, verbs::STATE_FACT, verbs::BARE_CARD, verbs::DROP_SHELF, verbs::CRATE_OVER_SHELF, verbs::CARD_OF_TOPIC, verbs::PUT_TOPIC_FROM_NOTHING, verbs::DRAFT_FACT, verbs::STATE_FACT_CHANGED, verbs::STATE_FACT_ALONE, verbs::STATE_FACT_TOUCHED, verbs::PUT_SHELF_SAYING, verbs::IMPORT_FACT, verbs::ACCEPT_FACT, verbs::WITHDRAW_FACT, verbs::SETTLE_FACT_WITH_LINEAGE];
-    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES];
+    let reads = [verbs::READ_CARD, verbs::LOAN_DAYS, verbs::LOAN_DAYS_OF_PERSON, verbs::READ_TOPIC, verbs::READ_FACT, verbs::CARD_SOURCES, verbs::FACTS_ABOUT, verbs::WHO_WRITES, verbs::CARD_SOURCES_OF, verbs::CARDS_FROM];
     d.verbs = writes.iter().cloned().map(write).chain(reads.iter().cloned().map(|name| VerbDecl::read(name, FORM, FORM))).collect();
     // A Setting at a row: the key names the kind of its rows, a kind of this pack, and says `sync: install`: a
     // value at a pack's row is kept on the machine it was set on (so is this key's value at the vault).
@@ -382,6 +387,14 @@ impl CompiledBody for LibraryBody {
             // How the sources of my own row stand to this caller: three counts, so "out of reach" is not "no more".
             let of: Id = args(input)?;
             done(&memory.sources_seen(view, &card_key(of)).map(|seen| (seen.shown, seen.withheld, seen.gone)), Batch::new())
+        } else if name == &verbs::CARD_SOURCES_OF {
+            // Which rows my card was written from, as far as this act is given them: keys, and a count of the rest.
+            let of: Id = args(input)?;
+            done(&memory.sources_of(view, &card_key(of)).map(|sources| (sources.shown, sources.not_shown as u64)), Batch::new())
+        } else if name == &verbs::CARDS_FROM {
+            // The other way round: the rows of this pack's own kinds that were written from one page.
+            let page: Id = args(input)?;
+            done(&memory.rows_written_from(view, &record_key(RecordId(page))), Batch::new())
         } else if name == &verbs::CARD_OF_TOPIC {
             // A plain row whose source is an Entity: written again whenever the topic was put again.
             let (topic, note): (Id, String) = args(input)?;

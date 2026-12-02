@@ -17,7 +17,7 @@ use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it.
@@ -140,6 +140,16 @@ impl MemoryCalls for ActMemory<'_> {
     fn sources_seen(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesSeen> {
         let stands = self.0.whole().get(row).filter(|stands| self.own_kind_named(&stands.kind))?;
         core_memory::sources_seen(SideRows(self.0.whole()), &|key| self.shown(key), &self.0.values_for_row(row, &stands), row)
+    }
+    /// The sources of a row the act's own view gives, read through the act's whole shown view: each by its key
+    /// where the act's view gives it, counted where not.
+    fn sources_of(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesOf> {
+        core_memory::sources_of(SideRows(self.0.whole()), &|key| self.shown(key), row)
+    }
+    /// The rows of a kind the calling pack declared that the act's own view gives and that were written from a
+    /// source it gives.
+    fn rows_written_from(&self, _handed: &dyn View, source: &RowKey) -> Vec<RowKey> {
+        core_memory::rows_written_from(SideRows(self.0.whole()), &|key| self.shown(key), &|kind| self.own_kind_named(kind), source)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)

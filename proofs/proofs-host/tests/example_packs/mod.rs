@@ -10,6 +10,9 @@
 //!   held entry and its ask go when the verb ends, refused or done (`held_inner_act_ends_with_its_outer_act`);
 //! - A PACK'S ROWS GO BY ITS OWN VERBS: the core's delete, delete of one's own and archive leave a row of the
 //!   [`library`]'s kinds alone (`packs_row_and_the_cores_delete`);
+//! - THE SOURCES OF A ROW AND THE ROWS WRITTEN FROM ONE, and A PERSON OPENS THEIR OWN SEALED ROW: [`library`] reads
+//!   both ways through the door to Memory, and the writer of a sealed topic still reads it
+//!   (`sources_door_and_own_sealed_row`);
 //! - a HEARD CHANGE (need G2): [`labels`] hears the notes pack's kind (`heard_change`);
 //! - both together: the entry that hears asks a filler, [`label_maker`] (`both_together`);
 //! - a HEARD ROW OF ANOTHER PACK'S PLAIN TABLE (the packs' need C-2): [`shelf_watch`] hears the library's shelves,
@@ -57,6 +60,7 @@ mod held_fill_of_an_erased_row;
 mod held_act_that_read_an_erased_row;
 mod held_inner_act_ends_with_its_outer_act;
 mod packs_row_and_the_cores_delete;
+mod sources_door_and_own_sealed_row;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
