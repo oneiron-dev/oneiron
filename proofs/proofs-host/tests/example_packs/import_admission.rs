@@ -3,14 +3,14 @@
 //! library's import Setting `true` at that page. A page he did not admit still waits, and a member cannot set the
 //! key.
 
-use super::library::{FactArgs, KEY_IMPORT_SETTLES, PageArgs, TopicArgs, kinds, verbs};
+use super::library::{self, FactArgs, KEY_IMPORT_SETTLES, PageArgs, TopicArgs, kinds, verbs};
 use super::memory_from_a_body::{elsewhere, vault};
 use super::home;
 use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{ApprovalState, ClaimBody, ClaimId, EntityId, RecordId, claim_key, record_key};
-use proofs_host::{Vault, done, refused};
+use proofs_host::{Build, Vault, done, refused};
 
 fn approval(vault: &mut Vault, topic: Id, fact: Id) -> ApprovalState {
     let rows = vault.stored_rows();
@@ -44,4 +44,25 @@ fn an_imported_fact_lands_settled_only_from_a_page_the_owner_admitted_himself() 
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal}");
     let still = import(&mut vault, "a meeting at noon", other);
     assert_eq!(approval(&mut vault, topic, still), ApprovalState::Proposed, "a member set nothing: the import waits");
+}
+
+/// The HIGH of the reading of c-memory-9: a pack cannot give itself the admission. The library declares its import
+/// key `true` by default and with no risky mark: a fact imported from a page waits, and so it does after the Owner
+/// set that key `true` at the page, since the key is not declared as `import_settles_key` declares it.
+#[test]
+fn a_pack_that_declares_its_import_key_true_by_default_admits_nothing() {
+    use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync};
+    let mut declared = library::declaration();
+    declared.keys.retain(|key| key.name != KEY_IMPORT_SETTLES);
+    declared.keys.push(KeyDecl::new(KEY_IMPORT_SETTLES, Value::Bool(true), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Row]).rows_of(&[kinds::PAGE]).sync(Sync::Install));
+    let mut vault = Vault::open(Build::default().with_pack(declared.clone(), library::body_of(declared.clone())));
+    vault.install(&declared);
+    let page: Id = vault.owner(verbs::ADD_PAGE, &PageArgs { text: "a calendar".into() }, elsewhere());
+    let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text kept elsewhere".into(), page, made_up_view: false }, elsewhere());
+    let import = |vault: &mut Vault, value: &str| -> Id { vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: value.into(), page }, elsewhere()) };
+    let by_default = import(&mut vault, "a meeting at nine");
+    assert_eq!(approval(&mut vault, topic, by_default), ApprovalState::Proposed, "the pack's own default admits nothing");
+    done(vault.owner_answer(SET_AT_ROW, &admit(page), elsewhere()), &SET_AT_ROW);
+    let set = import(&mut vault, "a meeting at ten");
+    assert_eq!(approval(&mut vault, topic, set), ApprovalState::Proposed, "a key in another shape admits nothing, whoever set it");
 }
