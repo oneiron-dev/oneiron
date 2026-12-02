@@ -2,8 +2,8 @@
 
 Three numbers, on the builders' machine: 633 lines of Rust, tests apart (1,055 before this run; about 40 copy other
 packs' published forms field by field; 363 lines of tests, 677 before), against 2,258 old lines of the row; `cargo
-check -p pack-trusted-contact` after a one-line edit 0.16 s, 0.16 s; its tests 1.1 s by `test_change.py` (17 tests:
-4 unit, 13 through the base host, one binary).
+check -p pack-trusted-contact` after a one-line edit 0.16 s, 0.16 s; its tests: build 0.2 s, run 0.4 s by `test_change.py`
+(18 tests: 5 unit, 13 through the base host, one binary).
 
 THE PACK IS CLOSED WHERE A CHECK CANNOT BE MADE, AND THE CLOSED PART IS NOT IN THE TREE. Nothing about a person
 leaves, and no code that would send stands in the crate: the entry that hears a route to help stages nothing and
@@ -31,7 +31,8 @@ PASSED is written only for a test through the base host and the real Gate that a
 Also proved: `the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte` (against the REAL
 `egress-policy`: the kind `trust` hears is one it declares; `HelpRow` of either tier reads as this pack's copy and
 writes back to the same bytes). Unit only (`src/tests.rs`): the pin against a fixture of its bytes, the fixed words
-against literal bytes (FIX 4435), the delivery rule and the retry edge (FIX 11660) as values.
+against literal bytes (FIX 4435), the delivery rule and the retry edge (FIX 11660) as values, no verb declared undone
+by another.
 
 The four every pack owes: installed and used with no step by hand (the first test above); close, reopen and tick with
 the same result once (sentence 4's test); a second reader who must not see is listed none (sentence 6's test; the
