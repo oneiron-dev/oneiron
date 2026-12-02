@@ -177,10 +177,13 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     // A span that has its epoch is never written again (old `compaction/tables.rs`: no second epoch for a span);
     // what is left of the work is the board's fold, piece by piece. A try after a held board fold is handed no
     // `left` and starts again at the first piece: the board passes over a frame it folded already.
-    let landed = run_rows(call, order.run).stubs.iter().any(|(_, row)| row.epoch.as_ref().is_some_and(|epoch| (epoch.from, epoch.through) == (order.from, order.through)));
+    // The epoch may end before the order's `through` (the cut, below): one that starts at the order's `from` is this
+    // fold's, and its span is what the board folds.
+    let landed = run_rows(call, order.run).stubs.iter().find_map(|(_, row)| row.epoch.as_ref().filter(|epoch| epoch.from == order.from && epoch.through <= order.through).map(|epoch| epoch.through));
     let board_from = tried.left.as_deref().and_then(|left| left.strip_prefix(BOARD_STEP)).map(|rest| <[u8; 8]>::try_from(rest).map_or(0, u64::from_be_bytes));
-    if landed || board_from.is_some() {
-        return board_fold(call, &order, span, board_from.unwrap_or(0));
+    if landed.is_some() || board_from.is_some() {
+        let folded = usize::try_from(landed.unwrap_or(order.through) - order.from).map_or(span.len(), |last| last.saturating_add(1)).min(span.len());
+        return board_fold(call, &order, &span[..folded], board_from.unwrap_or(0));
     }
     let mut texts = Vec::with_capacity(span.len());
     for (turn, version) in span.iter().zip(&order.versions) {
@@ -201,9 +204,17 @@ pub(crate) fn write(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     if order.asks.iter().any(|ask| call.view.get(ask).is_none()) {
         return give_up(words::SOURCE_GONE);
     }
+    let share = match call.cx.settings.get(&keys::SUMMARY_SHARE) { Some(Value::Int(percent)) => *percent, _ => crate::declaration::SUMMARY_SHARE_PERCENT };
+    // The cut: the span ends before the step whose pin does not fit the summary's budget (old
+    // `compaction_host/pending.rs`); the order that lands is the cut one.
+    let kept = summary_checks::steps_that_pin(order.from, &texts.iter().map(String::as_str).collect::<Vec<_>>(), |window| super::window::percent_of(window, share), tokens);
+    if kept == 0 {
+        return give_up(words::KEPT_RAW);
+    }
+    let (span, texts) = (&span[..kept], &texts[..kept]);
+    let order = WriteOrder { through: order.from + kept as u64 - 1, versions: order.versions[..kept].to_vec(), ..order.clone() };
     let steps: Vec<(u64, &str)> = (order.from..).zip(texts.iter().map(String::as_str)).collect();
     let span_tokens: u64 = steps.iter().map(|(step, text)| summary_checks::step_input_tokens(*step, text, tokens)).sum();
-    let share = match call.cx.settings.get(&keys::SUMMARY_SHARE) { Some(Value::Int(percent)) => *percent, _ => crate::declaration::SUMMARY_SHARE_PERCENT };
     let budget = super::window::percent_of(span_tokens, share);
     let tries = match call.cx.settings.get(&keys::TRIES) { Some(Value::Int(tries)) => u32::try_from(*tries).unwrap_or(0), _ => crate::declaration::TRIES as u32 };
     // A retry names the check the try before failed (old `engine_executor/compaction_host.rs`) and its own number: a

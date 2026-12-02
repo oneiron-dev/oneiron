@@ -259,6 +259,31 @@ pub fn window_pins<'a>(steps: impl IntoIterator<Item = &'a str>) -> Vec<String> 
     pins
 }
 
+/// How many steps of a window, from its first, the summary can pin (old `compaction_host/pending.rs` with
+/// `step_pins`, and old `failure_pin`: "a pin is never shortened; a window whose pins do not fit the summary is cut
+/// instead"). The steps are taken in order; each brings its failure line once (a line several steps fail with is
+/// one pin), counted as a line of the summary; when the pins' lines pass the summary's budget, a share of the
+/// window so far (`budget_of`), they are counted whole once more, and if they still pass it the window ends before
+/// that step. `0` when the first step's pin alone does not fit (old: "the next step's pinned lines do not fit a
+/// summary").
+pub fn steps_that_pin(first: u64, steps: &[&str], budget_of: impl Fn(u64) -> u64, count_tokens: impl Fn(&str) -> u64) -> usize {
+    let (mut pins, mut window_tokens, mut pin_lines) = (Vec::<String>::new(), 0_u64, 0_u64);
+    for (at, text) in (first..).zip(steps) {
+        window_tokens = window_tokens.saturating_add(step_input_tokens(at, text, &count_tokens));
+        let Some(pin) = failure_pin(text).filter(|pin| !pins.contains(pin)) else { continue };
+        pin_lines = pin_lines.saturating_add(count_tokens(&pin) + 1);
+        pins.push(pin);
+        let budget = budget_of(window_tokens);
+        if pin_lines > budget {
+            pin_lines = count_tokens(&pins.join("\n"));
+        }
+        if pin_lines > budget {
+            return usize::try_from(at - first).unwrap_or(usize::MAX);
+        }
+    }
+    steps.len()
+}
+
 /// What a writer reads, as one JSON document: the span to cover (`from`, `through`), the summary's token ceiling,
 /// the lines it must keep word for word, what the agent asked it to keep (`note`, or null), the check the last try
 /// failed, and the window's steps (`(step, text)`). The writer's instructions explain these keys; no prose lives here.

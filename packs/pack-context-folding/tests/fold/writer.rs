@@ -498,6 +498,20 @@ fn a_failed_turns_line_is_a_pin_the_writer_is_asked_to_keep_and_a_summary_that_d
     }
 }
 
+/// The cut (old `engine_executor/compaction.rs` `step_pins`, `window_pins`, and `compaction_host/pending.rs`): a
+/// pin is never shortened, so a window whose pins do not fit the summary's budget ends before the step whose pin
+/// overflows it. A span with one long failure line no longer fails every try: the steps before it land.
+#[test]
+fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_it_and_the_steps_before_land() {
+    let mut vault = vault_with_a_writer(Replies::Summary);
+    let failed = format!("{}\nHost bridge call failed: {}", TEXTS[2], "the soil sensor of bed two answered nothing; ".repeat(14));
+    let texts: Vec<&str> = [TEXTS[0], TEXTS[1], TEXTS[2], MORE[0], MORE[1], failed.as_str(), MORE[2], MORE[3], MORE[4], TEXTS[4]].into_iter().collect();
+    let turns = log(&mut vault, &texts, home());
+    let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns, note: Some(NOTE.into()) }, home());
+    vault.ticks(10);
+    assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 4)], "the span ended before the step whose pin overflows the budget");
+}
+
 #[test]
 fn the_hub_forms_this_pack_spells_again_read_the_bytes_of_the_hubs_own_crate() {
     use pack_context_folding::model_forms as ours;
