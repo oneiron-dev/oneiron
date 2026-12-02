@@ -3,7 +3,7 @@
 //! answers at once.
 
 use crate::declaration::{PER_CALLER, PER_VERB, SWEEP_PAGE, declaration};
-use crate::forms::tasks::{AskArgs, Settled, SettlementRow, TaskRef};
+use crate::forms::tasks::{self as task, AskArgs, Settled, SettlementRow, TaskRef, TaskSeenHead};
 use crate::forms::{
     AnsweredBy, Label, LabelArgs, Moved, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen, ReportArgs,
     Reported, Scrubbed, Subject, SweepPlace, Swept, Verdict,
@@ -178,15 +178,32 @@ impl VolumeBody {
         core.owners().unwrap_or_default()
     }
 
-    /// The withdrawal of an ask a question owes one, at the question's place. `Ok(true)`: withdrawn (done, or done
-    /// and not at hand), or refused because the ask ended before (its settlement stands). `Ok(false)`: refused and
-    /// still standing; the owed mark stays for the next sweep. A held withdrawal is waited on.
-    fn withdraw(&self, core: &dyn CoreCalls, view: &dyn View, place: Place, ask: &Id) -> Result<bool, HeldAct> {
+    /// The withdrawal of an ask a question owes one, at the question's place. `Ok(Some(ended))`: the ask no longer
+    /// stands: withdrawn (done, or done and not at hand: `Open`), or refused by `tasks` because it ended before
+    /// (settled, cancelled by the Owner, gone: `outside::TASKS_ASK_ENDED`), and then what its settlement holds, so
+    /// that an answer given before is kept. `Ok(None)`: refused by the Gate; the owed mark stays for the next sweep.
+    /// A held withdrawal is waited on.
+    fn withdraw(&self, core: &dyn CoreCalls, view: &dyn View, place: Place, ask: &Id) -> Result<Option<QuestionState>, HeldAct> {
         let input = ActInput { place: Some(place), args: encode(&TaskRef { task: *ask }), ..ActInput::default() }.encode();
         match core.call_verb(&outside::TASKS_ASK_WITHDRAW, &input) {
             InnerCall::Held(held) => Err(held),
-            InnerCall::Refused(_) => Ok(self.settled(view, ask).is_some()),
-            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(true),
+            InnerCall::Refused(r) if outside::TASKS_ASK_ENDED.contains(&r.word) => {
+                Ok(Some(self.settled(view, ask).map_or(QuestionState::Open, |(how, at)| ladder::after_settlement(&how, at))))
+            }
+            InnerCall::Refused(_) => Ok(None),
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(Some(QuestionState::Open)),
+        }
+    }
+
+    /// Whether the ask a question waits on reads withdrawn in `tasks` (the Owner cancelled it: no settlement will
+    /// come), read with `tasks.get` at the question's place. NAMES[tasks]: `TaskSeen`, its head. A held read is
+    /// waited on; a refused or unreadable one reads as standing.
+    fn ask_withdrawn(&self, core: &dyn CoreCalls, place: Place, ask: &Id) -> Result<bool, HeldAct> {
+        let input = ActInput { place: Some(place), args: encode(&TaskRef { task: *ask }), ..ActInput::default() }.encode();
+        match core.call_verb(&outside::TASKS_GET, &input) {
+            InnerCall::Held(held) => Err(held),
+            InnerCall::Done(bytes) => Ok(postcard::from_bytes::<TaskSeenHead>(&bytes).is_ok_and(|seen| seen.state == task::WITHDRAWN)),
+            InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => Ok(false),
         }
     }
 
@@ -227,8 +244,8 @@ impl VolumeBody {
             // while it has asks left (`ASKS_AT_MOST` counts the withdrawn one).
             if let QuestionState::Withdrawing { ask } = row.state {
                 match self.withdraw(core, view, read.place, &ask) {
-                    Ok(true) => row.state = QuestionState::Open,
-                    Ok(false) => {}
+                    Ok(Some(ended)) => row = ladder::reopened(row, ended),
+                    Ok(None) => {}
                     Err(held) => return Ok(Answer::waiting_on(held)),
                 }
             }
@@ -240,7 +257,16 @@ impl VolumeBody {
                         Err(held) => return Ok(Answer::waiting_on(held)),
                     },
                 },
-                QuestionState::Asked { ask: Some(ask) } => self.settled(view, ask).map(|(how, at)| ladder::after_settlement(&how, at)),
+                // No settlement past `covers_seconds`: an ask the Owner cancelled gets none; the question opens as
+                // after a settlement with no answer.
+                QuestionState::Asked { ask: Some(ask) } => match self.settled(view, ask) {
+                    Some((how, at)) => Some(ladder::after_settlement(&how, at)),
+                    None if ladder::overdue(&row, cx.at, covers_seconds) => match self.ask_withdrawn(core, read.place, ask) {
+                        Ok(withdrawn) => withdrawn.then_some(QuestionState::Open),
+                        Err(held) => return Ok(Answer::waiting_on(held)),
+                    },
+                    None => None,
+                },
                 // Withdrawn with no ask left, still owed, or not due (`ladder::due`).
                 QuestionState::Open | QuestionState::Withdrawing { .. } | QuestionState::Asked { ask: None } | QuestionState::Answered { .. } => None,
             };

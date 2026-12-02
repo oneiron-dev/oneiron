@@ -86,6 +86,11 @@ pub mod outside {
     pub const TASKS_ASK_WITHDRAW: Name = Name::new("tasks.ask.withdraw");
     /// The table of `tasks` the sweep reads an ask's settlement from (key `<ask>/settlement`). NAMES[tasks], section 4.
     pub const TASKS_SETTLEMENT: Name = Name::new("tasks.settlement");
+    /// The read of an ask's state, when the sweep waited past `volume.answer.covers_seconds` on its settlement.
+    pub const TASKS_GET: Name = Name::new("tasks.get");
+    /// The words of `tasks` that refuse a withdrawal because the ask no longer stands: settled, withdrawn by
+    /// another (the Owner's cancel), or gone. Any other refusal (the Gate's) keeps the withdrawal owed.
+    pub const TASKS_ASK_ENDED: [Name; 2] = [Name::new("tasks.not_in_that_state"), Name::new("tasks.no_such_task")];
 }
 
 /// Refusal words. The pack declares no receipt word: no act of its ends in one.

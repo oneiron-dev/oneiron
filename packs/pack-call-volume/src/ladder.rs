@@ -102,9 +102,28 @@ pub fn covers(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
 pub fn due(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
     match (&row.state, row.last_asked) {
         (QuestionState::Open, _) if row.asks == 0 => true,
-        (QuestionState::Open, Some(asked)) => row.asks < ASKS_AT_MOST && at.0 > asked.0.saturating_add(ms(covers_seconds)),
+        (QuestionState::Open, Some(_)) => row.asks < ASKS_AT_MOST && overdue(row, at, covers_seconds),
         (QuestionState::Asked { ask: Some(_) } | QuestionState::Withdrawing { .. }, _) => true,
         _ => false,
+    }
+}
+
+/// Whether more than `covers_seconds` passed since the question's last ask: an open one may be asked again; an
+/// asked one with no settlement has its ask read, to learn whether it still stands (the Owner may have cancelled it).
+pub fn overdue(row: &QuestionRow, at: Moment, covers_seconds: u64) -> bool {
+    row.last_asked.is_some_and(|asked| at.0 > asked.0.saturating_add(ms(covers_seconds)))
+}
+
+/// The question after the ask it was owed a withdrawal of no longer stands (`ended`: what the ask's end made of it,
+/// `after_settlement`, or `Open` when it ended with no answer), or after a caller not named before reopened it.
+/// An answer is kept as the earlier one with its label, and a new round of asks begins: `asks` 0, never asked (old
+/// `evidence.rs` `superseded`, FIX 10868: the new caller's check is asked). Otherwise open, the count kept.
+pub fn reopened(row: QuestionRow, ended: QuestionState) -> QuestionRow {
+    match ended {
+        QuestionState::Answered { verdict, by, at } => {
+            QuestionRow { earlier: Some(Earlier { verdict, by, at, label: row.label.clone() }), label: None, asks: 0, last_asked: None, state: QuestionState::Open, ..row }
+        }
+        _ => QuestionRow { state: QuestionState::Open, ..row },
     }
 }
 

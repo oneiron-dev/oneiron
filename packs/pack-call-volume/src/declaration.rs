@@ -58,7 +58,7 @@ pub fn declaration() -> Declaration {
     // withdrawal of an ask. NAMES[tasks]: `tasks.ask`, `tasks.ask.withdraw`.
     // CHOICE[vol-2]: the count is the core's (two tallies, need G189) and is never kept by this pack; until G189 a
     // host reports, so the pack asks no power to report for itself.
-    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, outside::TASKS_ASK_WITHDRAW, powers::READ, powers::WORK].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SWEEP, outside::TASKS_ASK, outside::TASKS_ASK_WITHDRAW, outside::TASKS_GET, powers::READ, powers::WORK].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

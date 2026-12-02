@@ -50,9 +50,10 @@ fn the_declaration_is_stable_every_key_is_normal_and_it_asks_only_what_its_code_
     assert_eq!(int(&keys::ANSWER_COVERS_SECONDS), Some(3_600));
     assert_eq!(int(&keys::OUTCOME_HORIZON_SECONDS), Some(2_592_000));
     assert_eq!(int(&keys::SWEEP_PAGE), Some(256));
-    // The Grant it asks for itself: its job's act, that act's one nested call, the read of the settlement.
+    // The Grant it asks for itself: its job's act, that act's nested calls (the ask, its withdrawal, the read of an
+    // ask's state), the read of the settlement.
     let asked: Vec<Name> = d.grant_asked.powers.iter().cloned().collect();
-    let mut owed = vec![verbs::SWEEP, outside::TASKS_ASK, outside::TASKS_ASK_WITHDRAW, core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::WORK];
+    let mut owed = vec![verbs::SWEEP, outside::TASKS_ASK, outside::TASKS_ASK_WITHDRAW, outside::TASKS_GET, core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::WORK];
     owed.sort();
     assert_eq!(asked, owed, "no power that no code of the pack uses");
     assert!(d.words.receipt_words.is_empty(), "no receipt word is declared: no act ends in one");
@@ -416,4 +417,13 @@ proptest! {
         }
         prop_assert_eq!(taken.len(), n);
     }
+}
+
+/// The words `tasks` refuses a withdrawal with when the ask no longer stands, and the number of its state
+/// Withdrawn, are the real pack's (the fourth reading's MED 1 (a) and (c)).
+#[test]
+fn the_words_of_an_ask_that_ended_and_the_number_of_withdrawn_are_those_of_the_real_tasks() {
+    assert_eq!(crate::outside::TASKS_ASK_ENDED, [pack_tasks::words::NOT_IN_THAT_STATE, pack_tasks::words::NO_SUCH_TASK]);
+    assert_eq!(crate::forms::tasks::WITHDRAWN, pack_tasks::state::TaskState::Withdrawn as u32);
+    assert_eq!(crate::outside::TASKS_GET, pack_tasks::verbs::GET);
 }

@@ -317,6 +317,18 @@ pub mod tasks {
         /// `TaskState`, by its number; this pack does not read it.
         pub state: u32,
     }
+    /// `tasks.form.task_seen`, its head: the fields before the state (an encoding read from its start).
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TaskSeenHead {
+        pub task: Id,
+        pub line: String,
+        /// `Role`, by its number.
+        pub role: u32,
+        /// `TaskState`, by its number.
+        pub state: u32,
+    }
+    /// The number of `TaskState::Withdrawn`: an ask its asker withdrew, or the Owner cancelled, before it settled.
+    pub const WITHDRAWN: u32 = 11;
     /// How an ask settled (the row `tasks.settlement`, stored by name).
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Settled {

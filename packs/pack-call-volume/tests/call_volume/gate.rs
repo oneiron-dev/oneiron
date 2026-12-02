@@ -12,7 +12,7 @@ use pack_call_volume::forms::{
     LabelArgs, Moved, Named, QuestionRef, QuestionRow, QuestionSeen, QuestionState, QuestionsArgs, QuestionsSeen, ReportArgs,
     Reported, Subject, SweepArgs, SweepPlace, Swept, Verdict,
 };
-use pack_call_volume::{body, crossing, declaration, keys, kinds, ladder, question_key, verbs, words};
+use pack_call_volume::{body, crossing, declaration, keys, kinds, ladder, outside, question_key, verbs, words};
 use proofs_host::{Build, LetIn, Vault, decode, refused};
 
 const TEST: Purpose = Purpose::new("volume.vault_test");
@@ -651,4 +651,89 @@ fn a_report_naming_a_tasks_id_opens_no_question() {
     let task = asks_open_with(&mut vault, owner)[0];
     let about_a_task: Reported = vault.owner(verbs::REPORT, &crossing(task, 9_000_000), place());
     assert_eq!(about_a_task, Reported { question: None, opened: false, crossings: 0 }, "a task's id is no caller");
+}
+
+/// A verb's question asked of the Owner on behalf of `first`, in a vault under the Owner's row: answers the vault,
+/// the Owner, the question and the ask that stands.
+fn a_verbs_question_asked(callers: &[&str]) -> (Vault, Id, Vec<Id>, QuestionRef, Id) {
+    let mut vault = with_tasks(true);
+    let owner: Id = vault.owner_person().into();
+    let ids: Vec<Id> = callers.iter().map(|label| a_caller(&mut vault, label)).collect();
+    let of = QuestionRef { subject: Subject::Verb(Name::new("notes.note.put")).id(), kind: crossing::CALLS };
+    let _: Reported = vault.owner(verbs::REPORT, &a_verbs_report(ids[0]), place());
+    sweep_and_confirm(&mut vault);
+    let QuestionState::Asked { ask: Some(ask) } = the_question(&mut vault, &of).state else { panic!("asked") };
+    (vault, owner, ids, of, ask)
+}
+
+fn a_verbs_report(who: Id) -> ReportArgs {
+    let names = vec![Named { name: Subject::Caller(who), count: 9 }];
+    ReportArgs { subject: Subject::Verb(Name::new("notes.note.put")), kind: crossing::CALLS, tally: 50_000_000, machine: None, names }
+}
+
+/// The Owner cancels an ask of the pack's in `tasks` (`tasks.cancel.force`): it reads withdrawn, with no settlement.
+fn the_owner_cancels(vault: &mut Vault, ask: Id) {
+    let _: pack_tasks::forms::Moved = vault.owner(pack_tasks::verbs::CANCEL_FORCE, &pack_tasks::forms::NoteArgs { task: ask, text: String::new() }, place());
+}
+
+/// The fourth reading's MED 1 (a): the Owner cancels the ask in the real `tasks`; a caller not named before then
+/// marks it owed a withdrawal. The next sweep's withdrawal is refused with the real `tasks`' word for an ask that no
+/// longer stands: the question is freed and asked anew in that sweep, and over three sweeps the pack's receipts show
+/// ONE withdrawal (refused with that word) and ONE new ask: no refused withdrawal again.
+#[test]
+fn an_ask_the_owner_cancelled_frees_its_owed_question_at_the_next_sweep_and_no_withdrawal_is_tried_again() {
+    let (mut vault, owner, ids, of, first) = a_verbs_question_asked(&["first", "second"]);
+    the_owner_cancels(&mut vault, first);
+    let _: Reported = vault.owner(verbs::REPORT, &a_verbs_report(ids[1]), place());
+    assert_eq!(the_question(&mut vault, &of).state, QuestionState::Withdrawing { ask: first });
+    let _ = vault.tick_after(15_000);
+    let QuestionState::Asked { ask: Some(_) } = the_question(&mut vault, &of).state else { panic!("freed at the next sweep") };
+    for _ in 0..2 {
+        let _ = vault.tick_after(15_000);
+    }
+    let freed = the_question(&mut vault, &of);
+    let QuestionState::Asked { ask: Some(second) } = freed.state else { panic!("freed and asked anew: {:?}", freed.state) };
+    assert_eq!((freed.asks, asks_open_with(&mut vault, owner)), (2, vec![second]), "one ask stands");
+    let receipts: Vec<core_gate::types::Receipt> =
+        vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_gate::kinds::TABLE_RECEIPT).filter_map(|(_, row)| row.read_in_form().ok()).collect();
+    let words = |verb: &Name| receipts.iter().filter(|r| &r.verb == verb).map(|r| r.word.clone()).collect::<Vec<_>>();
+    assert_eq!(words(&outside::TASKS_ASK_WITHDRAW), vec![Some(pack_tasks::words::NOT_IN_THAT_STATE)], "ONE withdrawal, refused: the ask no longer stands");
+    assert_eq!(words(&outside::TASKS_ASK).len(), 2, "the first ask, and ONE new ask in three sweeps");
+}
+
+/// The fourth reading's MED 1 (c): an asked question whose ask the Owner cancelled gets no settlement. Within
+/// `volume.answer.covers_seconds` of the ask the sweep waits; past it, the sweep reads the ask with `tasks.get`, finds
+/// it withdrawn and opens the question as after a settlement with no answer; it is asked once more, then left.
+#[test]
+fn an_asked_question_whose_ask_the_owner_cancelled_opens_past_the_covers_seconds_and_is_asked_once_more() {
+    let (mut vault, owner, _, of, first) = a_verbs_question_asked(&["first"]);
+    assert!(is_done(&vault.set(None, keys::ANSWER_COVERS_SECONDS, Value::Int(40))));
+    the_owner_cancels(&mut vault, first);
+    sweep_and_confirm(&mut vault);
+    assert_eq!(the_question(&mut vault, &of).state, QuestionState::Asked { ask: Some(first) }, "within the covers seconds it waits");
+    for _ in 0..4 {
+        sweep_and_confirm(&mut vault);
+    }
+    let again = the_question(&mut vault, &of);
+    let QuestionState::Asked { ask: Some(second) } = again.state else { panic!("opened and asked once more: {:?}", again.state) };
+    assert_ne!(second, first);
+    assert_eq!((again.asks, asks_open_with(&mut vault, owner)), (2, vec![second]), "one ask stands");
+}
+
+/// SETTLED-BEFORE-WITHDRAWN: the Owner answers the ask; before a sweep reads the settlement, a caller not named
+/// before marks the ask owed a withdrawal. The withdrawal is refused (the ask settled): the Owner's answer is kept as
+/// the earlier one, with the Owner as its source, and the new caller's check is asked as a new round (`asks` 1).
+#[test]
+fn an_answer_given_before_the_ask_is_withdrawn_is_kept_as_the_earlier_answer_and_the_new_check_is_asked() {
+    let (mut vault, owner, ids, of, first) = a_verbs_question_asked(&["first", "second"]);
+    let answer = pack_tasks::forms::AnswerArgs { ask: first, option: Verdict::ABot.option().to_string(), evidence: Vec::new() };
+    let _: pack_tasks::forms::Answered = vault.owner(pack_tasks::verbs::ANSWER, &answer, place());
+    let _: Reported = vault.owner(verbs::REPORT, &a_verbs_report(ids[1]), place());
+    assert_eq!(the_question(&mut vault, &of).state, QuestionState::Withdrawing { ask: first });
+    sweep_and_confirm(&mut vault);
+    let after = the_question(&mut vault, &of);
+    let earlier = after.earlier.clone().expect("the Owner's answer is kept");
+    assert_eq!((earlier.verdict, earlier.by), (Verdict::ABot, pack_call_volume::forms::AnsweredBy::Person(owner)));
+    let QuestionState::Asked { ask: Some(second) } = after.state else { panic!("the new check is asked: {:?}", after.state) };
+    assert_eq!((after.asks, asks_open_with(&mut vault, owner)), (1, vec![second]));
 }
