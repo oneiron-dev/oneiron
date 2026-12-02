@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn an_offer_and_a_season_are_checked() {
-        let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
+        let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
         assert_eq!(check_offer(&offer), Ok(()));
         assert!(check_offer(&Offer { kinds: Vec::new(), ..offer.clone() }).is_err());
         assert!(check_offer(&Offer { wire_model: String::new(), ..offer }).is_err());

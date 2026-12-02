@@ -45,8 +45,11 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let catalogue = act.catalogue();
     // It binds again itself: the caller's word that an offer is bound to the role is not taken.
     let binding = act.binding(&catalogue, &asked.call.bind, asked.kind).ok_or_else(|| no_role(&asked.call.bind))?;
-    if !binding.able.contains(&asked.offer) {
-        return Err(match binding.unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why) {
+    // An offer marked as an outside agent is among those passed over for every walk, and for that reason alone: this
+    // attempt names it, so it is served.
+    let passed = binding.unable.iter().find(|passed| passed.offer == asked.offer).map(|passed| &passed.why);
+    if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
+        return Err(match passed {
             Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
             Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
             _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),

@@ -207,7 +207,8 @@ impl Catalogue {
         Some(if provider.host.is_none() { Locality::OnDevice } else { Locality::ThirdParty })
     }
 
-    /// Why a bound offer cannot be tried now, by this machine's rows; `None` when it can.
+    /// Why a bound offer cannot be tried now, by this machine's rows; `None` when it can. `OutsideAgent` is said
+    /// last: of an offer that nothing else stops.
     fn unable(&self, offer: &str, kind: CallKind, now: Moment, health: &HealthBounds) -> Option<Unable> {
         let Some(row) = self.offers.get(offer) else { return Some(Unable::NotInCatalogue) };
         let Some(provider) = self.providers.get(&row.provider) else { return Some(Unable::NotInCatalogue) };
@@ -232,7 +233,9 @@ impl Catalogue {
         }
         match cooldown::may_try(self.cooldowns.get(offer), now, health) {
             Try::Resting { until, why } => Some(Unable::Cooling { until, why }),
-            Try::Free | Try::Probe => None,
+            // It could serve, and its row is marked as an outside agent: no walk hands a call to it. An attempt that
+            // names it reads this very reason as its leave to go on.
+            Try::Free | Try::Probe => row.outside_agent.then_some(Unable::OutsideAgent),
         }
     }
 }
@@ -272,9 +275,16 @@ fn fault(fault: FactFault) -> Refusal {
     }
 }
 
+/// The offer a caller puts. [`Offer::outside_agent`] is left out of the bytes when it is not set, and a caller's
+/// copy of the form from before the field has none: bytes that end before it read as an offer that is not marked.
+fn read_offer(bytes: &[u8]) -> Result<Offer, Refusal> {
+    let with_no_mark = || postcard::from_bytes(&[bytes, &[0]].concat());
+    postcard::from_bytes(bytes).or_else(|_| with_no_mark()).map_err(|_| unreadable("the row"))
+}
+
 /// Puts one catalogue row at the act's place: the row of this name that this place wrote, and no other place's.
-fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, name_of: impl Fn(&T) -> &str, check: impl Fn(&T) -> Result<(), FactFault>) -> Result<Answer, Refusal> {
-    let row: T = read(&act.input.args, "the row")?;
+fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, read_row: impl Fn(&[u8]) -> Result<T, Refusal>, name_of: impl Fn(&T) -> &str, check: impl Fn(&T) -> Result<(), FactFault>) -> Result<Answer, Refusal> {
+    let row: T = read_row(&act.input.args)?;
     bounded_name(name_of(&row), "the row's name")?;
     check(&row).map_err(fault)?;
     let draft = Draft::in_form(key_at(&kind, name_of(&row), &act.cx.place), kind, act.cx.place, &row).map_err(|_| unreadable("the row"))?;
@@ -293,11 +303,14 @@ fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
 }
 
 pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
+    fn as_it_is<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+        read(bytes, "the row")
+    }
     match act.name {
-        n if n == &verbs::PROVIDER_PUT => put::<Provider>(act, kinds::PROVIDER, |row| &row.name, model_facts::check_provider),
-        n if n == &verbs::MODEL_PUT => put::<Model>(act, kinds::MODEL, |row| &row.id, model_facts::check_model),
-        n if n == &verbs::OFFER_PUT => put::<Offer>(act, kinds::OFFER, |row| &row.name, model_facts::check_offer),
-        n if n == &verbs::SEASON_PUT => put::<Season>(act, kinds::SEASON, |row| &row.name, model_facts::check_season),
+        n if n == &verbs::PROVIDER_PUT => put::<Provider>(act, kinds::PROVIDER, as_it_is, |row| &row.name, model_facts::check_provider),
+        n if n == &verbs::MODEL_PUT => put::<Model>(act, kinds::MODEL, as_it_is, |row| &row.id, model_facts::check_model),
+        n if n == &verbs::OFFER_PUT => put::<Offer>(act, kinds::OFFER, read_offer, |row| &row.name, model_facts::check_offer),
+        n if n == &verbs::SEASON_PUT => put::<Season>(act, kinds::SEASON, as_it_is, |row| &row.name, model_facts::check_season),
         n if n == &verbs::PROVIDER_REMOVE => remove(act, kinds::PROVIDER),
         n if n == &verbs::MODEL_REMOVE => remove(act, kinds::MODEL),
         n if n == &verbs::OFFER_REMOVE => remove(act, kinds::OFFER),

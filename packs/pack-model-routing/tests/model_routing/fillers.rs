@@ -224,7 +224,7 @@ pub fn catalogue_at(vault: &mut Vault, offers: &[Offered], place: Place) {
             retires_at: None,
             abilities: Vec::new(),
         };
-        let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid };
+        let row = Offer { name: offer_of(pack), model: model.id.clone(), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: offer.paid, outside_agent: false };
         put(vault, verbs::PROVIDER_PUT, &provider, place);
         put(vault, verbs::MODEL_PUT, &model, place);
         put(vault, verbs::OFFER_PUT, &row, place);

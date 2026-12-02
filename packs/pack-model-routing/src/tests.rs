@@ -300,3 +300,20 @@ fn a_raw_spelling_of_a_typed_control_needs_the_ability_the_typed_field_needs_and
     assert_eq!(raw_controls_admitted(&limits(true, false)).len(), RAW_TOOL_CONTROLS.len());
     assert_eq!(raw_controls_admitted(&limits(true, true)).len(), RAW_TOOL_CONTROLS.len() + RAW_JSON_CONTROLS.len());
 }
+
+// The copies other packs hold of `Unable` read this pack's answers by position: eleven variants, in this order, and
+// a new one only at the end. An offer's mark is left out of its bytes when it is not set.
+#[test]
+fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_marked_as_an_outside_agent_has_the_bytes_it_had_before_the_field() {
+    use crate::forms::{CallKind, CooldownWhy, FailureClass, Offer, PaidBy, Unable};
+    use core_pack_api::rows::scope::Moment;
+    let all = [Unable::NotInCatalogue, Unable::KindNotServed, Unable::Cooling { until: Moment(0), why: CooldownWhy::RateWindow }, Unable::NotReadyHere, Unable::OutsideCallersModels, Unable::Retired, Unable::Unpaid, Unable::Failed(FailureClass::RateLimited), Unable::PaidNotCarried, Unable::AnswerKept, Unable::OutsideAgent];
+    let positions: Vec<u8> = all.iter().map(|why| postcard::to_allocvec(why).expect("plain data")[0]).collect();
+    assert_eq!(positions, (0..11).collect::<Vec<u8>>());
+    let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let before = postcard::to_allocvec(&("o", "fam/m", "p", "m", vec![CallKind::Generate], PaidBy::Free)).expect("plain data");
+    assert_eq!(postcard::to_allocvec(&offer).expect("plain data"), before);
+    let marked = postcard::to_allocvec(&Offer { outside_agent: true, ..offer.clone() }).expect("plain data");
+    assert_eq!(marked, [before.as_slice(), &[1]].concat());
+    assert_eq!(postcard::from_bytes::<Offer>(&marked).expect("the marked form reads").outside_agent, true);
+}

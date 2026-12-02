@@ -166,7 +166,7 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
         Unable::Failed(_) => met.rests.get(&passed.offer).copied(),
         _ => None,
     };
-    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired | Unable::PaidNotCarried | Unable::AnswerKept);
+    let neither = |why: &Unable| route_refused(why) || matches!(why, Unable::NotInCatalogue | Unable::KindNotServed | Unable::NotReadyHere | Unable::OutsideCallersModels | Unable::Retired | Unable::PaidNotCarried | Unable::AnswerKept | Unable::OutsideAgent);
     let rests: Vec<(Moment, CooldownWhy)> = passed.iter().filter_map(rest_of).collect();
     if !rests.is_empty() && passed.iter().all(|passed| rest_of(passed).is_some() || neither(&passed.why)) {
         if rests.iter().all(|(_, why)| *why == CooldownWhy::Unhealthy) {
