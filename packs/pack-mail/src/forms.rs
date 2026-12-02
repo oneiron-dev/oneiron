@@ -379,6 +379,12 @@ impl PartsRow {
         self.calendar.is_none() && self.attachments.is_empty()
     }
 
+    /// Every row the parts were written from, once each, in key order.
+    pub fn sources(&self) -> Vec<RowKey> {
+        let all = self.calendar.iter().flat_map(|c| &c.written_from).chain(self.attachments.iter().flat_map(|f| &f.written_from));
+        all.cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+
     /// The hash a revision names its parts by: of every byte, name, type, method and source of them.
     pub fn hash(&self) -> Id {
         Id::of(crate::purposes::DRAFT, &[b"parts", &postcard::to_allocvec(self).unwrap_or_default()])

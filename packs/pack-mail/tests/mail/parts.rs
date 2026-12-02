@@ -156,7 +156,8 @@ fn a_put_of_parts_takes_a_drafted_and_a_failed_draft_and_refuses_a_discarded_one
 }
 
 /// A file written from a row of the vault goes with that row: the erase of the message it was made from takes the
-/// draft's parts, and the draft's send is refused; it never leaves WITH the file.
+/// draft's parts and the revision that carries them (as the old send path ended a draft whose source was erased),
+/// and the draft's send is refused; it never leaves WITH the file.
 #[test]
 fn the_erase_of_the_row_a_file_was_written_from_stops_the_send() {
     let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", "From: ann@example.org\r\nTo: me@example.org\r\nSubject: The keel plan\r\nMessage-ID: <k1@example.org>\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\n\r\nKeel plan inside.\r\n")]));
@@ -175,9 +176,29 @@ fn the_erase_of_the_row_a_file_was_written_from_stops_the_send() {
     assert!(vault.tables_holding(file).is_empty(), "the copy went with its source");
     vault.reopen();
     let refusal = refused(vault.send(None, &current));
-    assert_eq!(refusal.word, words::DRAFT_CHANGED, "{}", refusal.why);
+    assert_eq!(refusal.word, words::NO_SUCH_OUTGOING, "the revision went with the source: {}", refusal.why);
     vault.ticks(4);
     assert_eq!(vault.sends_seen(), 0, "the draft never leaves with a file whose source was erased");
+}
+
+/// The same after the send is journalled and before it leaves: the erase of the file's source between the
+/// journal and the tick stops the send; it never leaves WITH the file.
+#[test]
+fn the_erase_of_a_files_source_after_the_journal_stops_the_send() {
+    let mut vault = Vault::open(Mailbox::with(&[("m1", "INBOX", "From: ann@example.org\r\nTo: me@example.org\r\nSubject: The keel plan\r\nMessage-ID: <k1@example.org>\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\n\r\nKeel plan inside.\r\n")]));
+    vault.install();
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let source = vault.find("keel").remove(0).message.message;
+    let draft = vault.draft(None, None, "bob@example.org", "Sunday", "The plan is attached.");
+    let mut handed = DraftParts { calendar: None, ..parts(&draft, &[("plan.txt", "text/plain", b"the keel plan, copied from the message")]) };
+    handed.attachments[0].written_from = vec![record_key(RecordId(source))];
+    let _: DraftOutput = vault.owner(verbs::DRAFT_PUT_PARTS, &handed, home());
+    let current = vault.read_draft(draft.outgoing);
+    assert!(matches!(vault.send(None, &current), CallAnswer::Done { .. }), "the Owner's own send is journalled");
+    vault.erase_confirmed(&record_key(RecordId(source)));
+    vault.ticks_and_refusals(8);
+    assert_eq!((vault.sends_seen(), vault.far.lock().expect("the mailbox").sent.len()), (0, 0), "nothing reaches the service");
 }
 
 /// `mail.draft.put` reads the bytes it read before a draft could carry parts: its form did not change. The bytes

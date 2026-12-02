@@ -448,8 +448,13 @@ bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking`
 - **The sources of a part.** `CalendarPart` and `AttachedFile` carry `written_from: Vec<RowKey>`: the rows the
   caller made the bytes from (an empty list for bytes from nowhere in the vault; at most 64 rows for all parts,
   `mail.parts_too_large`). The parts' row is written from them (`put_table_row`), so the erase of a source takes the
-  row, and a send of a revision that names it is refused `mail.draft_changed`: it never leaves WITH the file
-  (`parts::the_erase_of_the_row_a_file_was_written_from_stops_the_send`). THE FORM IS NOT LANDED: it may change.
+  row. Each revision that names the parts is written from the same rows (by `put_parts`, and by a put that carries
+  them forward), so the erase of a source also takes that revision, the row the send's envelope is bound to, as the
+  old send path ended a draft whose source was erased: the send is refused at the call
+  (`parts::the_erase_of_the_row_a_file_was_written_from_stops_the_send`) and a send already journalled does not
+  leave (`parts::the_erase_of_a_files_source_after_the_journal_stops_the_send`, which failed, 1 request with the
+  file, while only the parts' row was written from them). It never leaves WITH the file. THE FORM IS NOT LANDED: it
+  may change.
 - **What an approval covers, and what it shows.** The send reads the parts' row and refuses `mail.draft_changed`
   when it is gone or hashes otherwise than the revision names; a put of parts after an approval is a new revision,
   and the approved send does not leave (`parts::a_part_changed_after_the_approval_stops_the_send`). The bound
