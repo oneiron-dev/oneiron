@@ -176,6 +176,12 @@ pub struct IssueLinkRow {
     pub task: Option<Id>,
 }
 
+/// `linear.pushed`: the task a push act settles (keyed by the act).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushedRow {
+    pub task: Id,
+}
+
 /// `linear.account`: the handle of the kept login (an id), never its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountRow {

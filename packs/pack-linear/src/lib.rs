@@ -47,6 +47,9 @@ pub mod kinds {
     /// One row per Linear issue id: the task that links it (old `task_verb/linear_store.rs`, the issue-keyed reverse
     /// entry). The one-issue rule is kept by this key, never by a scan. Travels; goes with the task.
     pub const ISSUE: Name = Name::new("linear.issue");
+    /// One row per push act: the task whose link its outcome settles, so the outcome reads the link by key, never by
+    /// a scan. Only a create leaves, at most one per link generation. Travels; goes with the task.
+    pub const PUSHED: Name = Name::new("linear.pushed");
     /// The kind of a task's entity (NAMES[tasks], section 4).
     pub const TASK: Name = Name::new("tasks.task");
 }

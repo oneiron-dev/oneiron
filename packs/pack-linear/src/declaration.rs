@@ -70,6 +70,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::LINK, kinds::LINK, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::EVENT, kinds::EVENT, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::ISSUE, kinds::ISSUE, Shape::Table).read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::PUSHED, kinds::PUSHED, Shape::Table).read_by(ReaderRule::ReadersOfSources),
         KindDecl::new(kinds::CURSOR, kinds::CURSOR, Shape::Table).stays_on_one_machine("the pull runs on the home machine; its cursor is where that machine's pull stands"),
         KindDecl::new(kinds::ACCOUNT, kinds::ACCOUNT, Shape::Table),
     ]

@@ -50,6 +50,11 @@ pub fn event_key(task: &Id, digest: &Id) -> RowKey {
     RowKey::new(kinds::EVENT, [&task.to_stored()[..], b"/", &digest.to_stored()[..]].concat())
 }
 
+/// The key of a push act's row: the act's id.
+pub fn pushed_key(act: &Id) -> RowKey {
+    RowKey::by_id(kinds::PUSHED, *act)
+}
+
 /// The key of an issue's row: the issue id's bytes, at most [`ISSUE_ID_MOST`] of them.
 pub fn issue_key(issue_id: &str) -> RowKey {
     RowKey::new(kinds::ISSUE, issue_id.as_bytes())
@@ -585,17 +590,20 @@ impl LinearBody {
         // The link records the operation now and is settled by the outcome on Linear's answer only.
         let pushed_under = Some(PushedUnder { team: mapping.team.clone(), mapping: args.mapping });
         let pending = LinkRow { last_operation: Some(operation), last_direction: Some(Direction::TaskToIssue), task_revision: revision, owed: false, pushed_in: Some(cx.act), pushed_under, ..link };
-        let batch = self.put_link(cx, view, core, &args.task, row.place, &pending)?;
+        let pushed = Draft::in_form(pushed_key(&cx.act), kinds::PUSHED, row.place, &PushedRow { task: args.task }).map_err(|_| unreadable_row(&pushed_key(&cx.act)))?;
+        let pushed = core.memory().put_table_row(view, self.kind(&kinds::PUSHED), &Self::writer(cx), pushed, &[task_key(&args.task)])?;
+        let batch = self.put_link(cx, view, core, &args.task, row.place, &pending)?.and(pushed);
         done(&Pushed { task: args.task, how: PushHow::Journalled }, batch)
     }
 
     /// The outcome of a push: "sent" only on the issue Linear's answer names; a failure leaves the push owed; an
     /// unknown outcome changes nothing here (the Gate looks it up; it never sends again blindly).
     fn push_outcome(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, told: OutcomeTold) -> Result<Answer, Refusal> {
-        // The link the push recorded its act on.
-        let found = view.scan(&kinds::LINK, &[]).into_iter().find_map(|(_, row)| {
+        // The link the push recorded its act on, by the act's key (no scan of every link).
+        let found = view.get(&pushed_key(&told.act)).and_then(|row| row.read_in_form::<PushedRow>().ok()).and_then(|pushed| {
+            let row = view.get(&link_key(&pushed.task))?;
             let link: LinkRow = row.read_in_form().ok()?;
-            (link.pushed_in == Some(told.act)).then_some((link.task?, row, link))
+            (link.pushed_in == Some(told.act)).then_some((pushed.task, row, link))
         });
         let Some((task, row, link)) = found else { return done(&(), Batch::new()) };
         let answer = match told.outcome {
