@@ -2900,6 +2900,7 @@ version = "0.0.1"
 dependencies = [
  "cms",
  "const-oid 0.9.6",
+ "core-grant",
  "core-pack",
  "core-pack-api",
  "der 0.7.10",

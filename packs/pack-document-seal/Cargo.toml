@@ -31,3 +31,4 @@ x509-cert = { version = "=0.2.5", default-features = false, features = ["std"] }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 core-pack = { workspace = true }
+core-grant = { workspace = true }

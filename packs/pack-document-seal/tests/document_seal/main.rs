@@ -4,6 +4,7 @@
 
 mod esign_stand_in;
 
+use core_grant::words::MISSING_POWER;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -113,14 +114,14 @@ fn an_identity_set_under_a_name_that_stands_is_refused_and_replaces_nothing_a_ne
 fn s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify() {
     let mut vault = vault();
     set_identity(&mut vault);
-    // No Grant at all: each read is refused by the Gate, before the body (not the body's organ_not_here).
+    // No Grant at all: each read is refused by the Gate's own word for a missing power, before the body.
     let stranger = vault.let_in("stranger", None);
     for (verb, refusal) in [
         (verbs::IDENTITY_READ, refused(vault.call_as(&stranger.key, verbs::IDENTITY_READ, &IdentityReadArgs {}, home()))),
         (verbs::INSPECT, refused(vault.call_as(&stranger.key, verbs::INSPECT, &PdfArgs { pdf: PDF.to_vec() }, home()))),
         (verbs::VERIFY, refused(vault.call_as(&stranger.key, verbs::VERIFY, &PdfArgs { pdf: PDF.to_vec() }, home()))),
     ] {
-        assert!(!words::ALL.contains(&refusal.word), "{verb} is refused by the Gate, not by the body: {refusal:?}");
+        assert_eq!(refusal.word, MISSING_POWER, "{verb} is refused by the Gate, not by the body: {refusal:?}");
     }
     // A member, by the pack's preset, at another place: the identity of home is not there for him.
     let member = vault.let_in("member", Some(elsewhere()));
@@ -128,10 +129,10 @@ fn s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify(
     let shown: Identities = postcard::from_bytes(&output).expect("the form");
     assert!(shown.identities.is_empty());
     // At home, where he is no member: refused.
-    assert!(!words::ALL.contains(&refused(vault.call_as(&member.key, verbs::IDENTITY_READ, &IdentityReadArgs {}, home())).word));
+    assert_eq!(refused(vault.call_as(&member.key, verbs::IDENTITY_READ, &IdentityReadArgs {}, home())).word, MISSING_POWER);
     // A member may not set the identity: it is an Owner's.
     let at_home = vault.let_in("member at home", Some(home()));
-    assert!(!words::ALL.contains(&refused(vault.call_as(&at_home.key, verbs::IDENTITY_SET, &identity(), home())).word));
+    assert_eq!(refused(vault.call_as(&at_home.key, verbs::IDENTITY_SET, &identity(), home())).word, MISSING_POWER);
 }
 
 #[test]
