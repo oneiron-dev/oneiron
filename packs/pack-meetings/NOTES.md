@@ -1,35 +1,70 @@
-# pack-meetings: notes of the build (the eighth run, a follow-up of the landed pack)
+# pack-meetings: notes of the build (the ninth run, a follow-up of the landed pack: the real pack `calendar`)
 
-- Lines of Rust: 1,976 of code (tests apart), 1,672 of tests (pure, and through the base host with a test pack
-  in the place of `calendar`). The eighth run added 6 lines of code and took out 4 (net 2), and 757 of tests less 692
-  (net 65: the split of `tests/meetings/main.rs` into six modules, a test of the watch's place, the lineage and the
-  every-table scan). The built pieces stand for 3,406 old lines (table below); the follow-up's 1,113 are not built.
-- Seconds on the builders' machine (`tools/crate_seconds.sh pack-meetings`, the machine shared): `cargo check -p
-  pack-meetings` after a one-line edit 0.55 s (0.88 s for the workspace's check); its tests with their build 6.81 s;
-  the 48 tests (17 pure, 31 through the base host, one binary) run in about 2.3 s.
+- Lines of Rust: 1,977 of code (tests apart), 1,890 of tests (pure, and through the base host with the REAL pack
+  `calendar` installed beside this one). The ninth run added 3 lines of code and took out 2 (comments), and 290 of
+  tests less 72 (`tests/meetings/real_calendar.rs`, 231; the copy-against-copy form test taken out). The built pieces
+  stand for 3,406 old lines (table below); the follow-up's 1,113 are not built.
+- Seconds on the builders' machine (`tools/crate_seconds.sh pack-meetings`, the machine shared, the ninth run):
+  `cargo check -p pack-meetings` after a one-line edit 0.36 s (0.47 s for the workspace's check); its tests with their
+  build 2.83 s; the 50 tests (17 pure, 33 through the base host, one binary) run in about 0.9 s.
 - Files opened outside the crate: counted in the builder's hand-in.
 
-`calendar` has not landed. EVERY test through the base host runs against `tests/meetings/calendar_stand_in.rs`, a test
-pack that writes and answers the PUBLISHED forms of `calendar` (the entity `calendar.event` with its fields, the claims
-`calendar.time_kind`, `calendar.attendee`, `calendar.status` with their value forms, `calendar.read` -> `EventSeen` field
-for field, `calendar.occurrences` in the zone `UTC`, `calendar.event.put` and `calendar.event.cancel` in their own
-forms, absolute time alone). The test pack answers from ITS OWN copies of calendar's `EventSeen` and `AttendeeSaid`
-(three fields an attendee, as calendar's branch writes them), so the pack's copy in `src/calendar_forms.rs` is read
-against them: `calendars_published_answer_with_attendees_reads_field_for_field_in_the_packs_form` (red while the pack's
-copy had a fourth field). The test with `calendar` as a dev-dependency is owed after its landing.
+`calendar` HAS LANDED (landing 64). It is a dev-dependency of the tests alone (`pack-calendar`), and:
+- THE FORMS: `calendars_own_forms_encode_byte_for_byte_as_the_packs_copies` builds calendar's own `EventSeen` (to its
+  end, `attendee_outside` and `status_said_at`), `AttendeeSaid`, `EventRef` (asked by `calendar.read`),
+  `OccurrencesQuery` (asked by `calendar.occurrences`) and every enum they hold, destructured whole on both sides (a
+  field added or taken out on either side does not compile), and compares their postcard bytes with the pack's copies
+  in `src/calendar_forms.rs` (a change of type, order or variant fails). Calendar's `Occurrences` ends with `civil`,
+  added at its end: the copy reads its prefix (the bytes begin with the copy's) and takes an item's offset alone. Run
+  red: the copy's `StatusSaid` with its two variants swapped.
+- THE COUNTED VALUE: `the_counted_attendee_value_is_read_from_a_claim_the_real_calendar_wrote`: the `calendar.attendee`
+  claims the real pack wrote at `calendar.event.put` hold `<n>:<role><m>:<partstat><address as said>`, each equal to
+  the copy's `AttendeeSaid::claim_value` of what `calendar.read` answers. Run red: `claim_value` in the old `;` form.
+- THE DOORS: every door through the base host runs with the real pack installed beside this one (`vault`), events
+  written with calendar's own `EventPut` through `calendar.event.put`, cancels through `calendar.event.cancel`, the
+  erase through the core's erase of calendar's event row. The pack's own Grant names `calendar.read` and
+  `calendar.occurrences`; without them 30 of the 33 doors were red (run on the builders' machine).
+- THE STAND-IN STAYS for four doors only (`stand_in_vault`, `tests/meetings/calendar_stand_in.rs`), each saying why:
+  `a_claim_a_member_states_through_memorys_generic_door_changes_no_head_arm_or_ask` (no verb of the real pack states a
+  confirmed status by hand), `a_machines_outcome_is_earned_only_by_a_row_that_is_evidence_of_it_about_this_event` (an
+  imported absence), `a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head` and
+  `a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked` (an imported cancel from
+  an account). An import from an account needs a pull through `calendar.wire`; calendar's tests hold a filler of it
+  (`tests/calendar/wire_filler.rs` in calendar's crate) that is no item of the crate, so it is not shared: those four
+  wait for a shared filler (a line for the lead, CAL-WIRE-FILLER). Where the stand-in is NOT the real pack: it
+  answers `calendar.read` at any place (the real pack answers only where the event is shown), and an import from an
+  account the Owner admitted lands settled at birth (the real pack lands it waiting and settles it one tick later).
+- WHAT THE REAL PACK CHANGED IN A DOOR: the Owner's calls at a started project inside the event's place (the record,
+  the watch, the opt-in, the answer). The real `calendar.read` shows no event at that project
+  (`calendar.no_such_event`), so the body refuses `meetings.no_such_event` before it writes; the Gate's
+  `gate.outside_the_place` stands behind it and was reached only because the stand-in answered across places. The
+  promise (nothing written where he called; the row at the event's place) is unchanged.
+- CALENDAR'S CHANGED7 (an admitted account's pulled revision is settled ONE TICK LATER; for that tick its new claims are
+  believed in Memory BESIDE the old ones, and `calendar.read` answers `proposed: true`): where the body reads the
+  attendee claims from Memory (the brief, `body/reads.rs` `rendered` and `attendee_claims`), it reads them ONLY after
+  `calendar.read` answered the event NOT proposed (`rendered` returns nothing for a proposed event), and cites only the
+  attendees that read names, each matched to one believed claim by its counted value: it reads the head calendar's
+  own read shows, never ticks round it. Proved for a proposed event on the pure test
+  (`a_proposed_event_is_no_meeting_and_gets_no_brief_until_it_is_approved`); against the real pull it waits for the
+  shared wire filler. ITS TWIN, NOT MENDED: the hearing reads a heard `calendar.status` claim straight from Memory
+  (`body/writes.rs` `cancel_earned`, called from `body/jobs.rs` `reconciled`) and does not look at
+  `EventSeen::proposed`; in that one tick a pulled cancel of an admitted account is believed and would earn
+  `cancelled_pre_start` one tick before calendar settles it. Not mended in this run: the mend (state nothing while
+  proposed) loses the cancel unless the settle's tick tells the hearing again, which only a real pull can show (the
+  wire filler). A line for the lead.
 
 ## What the pack reads of other packs
-- Calendar's forms as published at calendar's tip e8630d1e (`shared/names/calendar.md`): an attendee's claim value is
+- Calendar's forms as the REAL pack writes them (landed, landing 64; compared byte for byte above): an attendee's claim value is
   the COUNTED form `<n>:<role><m>:<partstat><address as said>` (`AttendeeSaid::claim_value`; the brief cites each line
   against it: `the_brief_cites_each_attendees_claim_in_calendars_counted_form`, blank before the mend); `EventSeen` ends
   with `attendee_outside: Vec<bool>` and `status_said_at: Option<u64>`, nothing added inside `AttendeeSaid`; "external
-  only" and the attendee reason read `attendee_outside`. The stand-in of calendar answers in exactly these forms and
-  marks an attendee outside by calendar's rule as far as it knows it (an Owner's hex id is the vault's own; it holds no
-  attached account's own address, so every other attendee is outside). Every sentence is proved against that
-  stand-in; the door against the real pack calendar is owed to the run after calendar lands.
-- An import from a calendar account (CAL-N1 with MEET-N1, landing 58): the stand-in of calendar states an imported
+  only" and the attendee reason read `attendee_outside`. Every door runs against the real pack but the four the stand-in
+  keeps (above).
+- An import from a calendar account (CAL-N1 with MEET-N1, landing 58), STILL ON THE STAND-IN (no shared filler of
+  `calendar.wire`): the stand-in of calendar states an imported
   cancel `Source::Imported` with the account as its only source, as calendar's sync does. When the Owner HIMSELF has
-  admitted the account (`setting.set_at_row`, `calendar.import.settles`, the account's row) it lands settled and the
+  admitted the account (`setting.set_at_row`, `calendar.import.settles`, the account's row) it lands settled (the real
+  pack: waiting, settled one tick later, its CHANGED7) and the
   hearing keeps the machine's cancel (`a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head`).
   From an account NOBODY admitted the cancel lands proposed: the meeting's fact stays proposed, the pack states no
   outcome from it and the Owner is asked (`a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked`).
@@ -39,7 +74,7 @@ copy had a fourth field). The test with `calendar` as a dev-dependency is owed a
   entry that hears and at the watch row's place in a job (page 15, C-9 landed). The body reads no claim of another pack
   for them; of Memory's claims it reads its own kinds (`meetings.outcome`, `meetings.opt_in`) and, for the KEYS a brief
   cites, the believed `calendar.attendee` claims under the event's own key prefix that the act's view shows, matched to
-  each attendee `calendar.read` names by the published value `<role>;<partstat>;<address as said>` (calendar's names:
+  each attendee `calendar.read` names by the published COUNTED value `<n>:<role><m>:<partstat><address as said>` (calendar's names:
   one claim for each attendee). A claim the reader is not shown gives no line.
 - The one row of another pack it reads by key is the evidence a caller cites: a `calendar.status` claim (calendar's
   names publish its claims as rows to read), checked to be about the event, believed, `cancelled` on an explicit
@@ -49,20 +84,20 @@ copy had a fourth field). The test with `calendar` as a dev-dependency is owed a
 
 ## The gate (the brief, section 6)
 
-Every PASSED or "in part" is "against a test pack in the place of calendar". Each line says exactly as far as its test
-proves, and no further.
+Each line says what is proved against the REAL pack `calendar` now, where the stand-in still stands, and exactly
+what still waits, with its id. Each line says as far as its test proves, and no further.
 
-| # | sentence | result | test (and what it proves) |
+| # | sentence | result | proved against the real pack now; what still waits |
 |---|---|---|---|
-| 1 | an event with an attendee is a meeting and says why; one with only the owner is none, nothing armed or written | NOT PASSED: MEET-N2 (MEET-N4 is answered by calendar's `attendee_outside`, proved against the stand-in of calendar only) | `an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_the_owner_alone_is_none_until_he_opts_it_in`: against the stand-in answering `attendee_outside` by calendar's published rule, the Owner alone is no meeting with nothing armed or written about it until he opts it in; an attendee outside the vault makes a meeting with reason `attendee`, watched with its brief armed. The real pack calendar: owed to the run after it lands |
-| 2 | the brief is delivered once at the start less the lead, promises first, at most the words, no row before; blank with nothing to say | NOT PASSED: G84 (no notice reaches a person) | `at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing_to_say`: the due moment, one record once (none a second before), no row for a blank brief; its text is not decoded. `the_brief_holds_at_most_the_ceiling_promises_first` is on made-up items: no promise is read (no name ties one to an event). In part only |
-| 3 | move the event: the old time delivers nothing, the new time once | NOT PASSED: waits for the pack calendar (a test pack stands in its place) and G84 (no notice reaches the Owner) | `move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_and_the_new_time_delivers_once` proves the timer: no record and no receipt at the old moment, the watch armed again at the new start less the lead, one record there |
-| 4 | a landed session writes `held` with the session as its source, once; no question | NOT PASSED: NAMES[source-import], MEET-N1 | nothing of a session is built; `meetings.outcome.record` refuses held and no show (`meetings.evidence_not_landed`). Of the hearing: `a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked` (one stored cancel, its lineage read: the status claim is its one written-from row; no ask, no watch); `a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head` |
-| 5 | asked after the grace, once more the next morning, then `unknown` with no ask open; exactly twice across a close, a reopen and a tick | NOT PASSED: G9 (no typed question reaches the Owner) | `with_no_evidence_the_question_is_asked_after_the_grace_once_more_the_next_morning_and_then_rests`: the job's receipts (after the grace, not before the morning's hour, once at it, then settled, twice across a reopen); no question to a person exists |
-| 6 | the owner answers `no_show` a day later over a machine's `held`: the owner's is the head, the machine's still read | NOT PASSED: NAMES[source-import], MEET-N1 | `the_owners_newest_answer_is_his_answer_and_his_unknown_after_his_no_show_clears_it` (his newest answer is the head; the withdrawn one is kept as a row); `an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_written_once` (a heard cancel goes over his OLDER unknown, lands proposed, the head stays his); `a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head` (a cancel heard after the Owner's `held` is kept beside it and lands proposed; the Owner's answer stays the head). No believed machine `held` exists |
-| 7 | a reader who may not see a note gets a brief without it; a member with no power reads no outcome, brief or draft | NOT PASSED: NAMES[recall-ranking] | `a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft`: three verbs refused `grant.missing_power` for a member with no power (no draft exists). `the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_the_event_reads_neither`: a reader whose Grant reaches a project inside the event's place, not shown the event, reads neither claim by `memory.read_by_kind` or `memory.read_row`; the Owner acting at that project writes neither (`gate.outside_the_place`). In part only |
-| 8 | erase the event: outcome and opt-in go; erase a turn a draft rests on: the draft and a brief citing it go | NOT PASSED: NAMES[source-import] (no draft, no turn) | `erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ticks` (renamed: it looks after eight ticks, not in the erase's commit): the outcome, the opt-in and the watch are gone and no row of the pack names the event; a scan of EVERY table finds the attendee's address before the erase and in no table after it (the erase's statement and commit are not inspected). `the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words`: the erase of the attendee's claim takes the brief (calendar's three-field answer; the key read through Memory). In part only |
-| 9 | the losses: the draft held on `model-routing`'s line; the approve held as an outbound send, exactly one message | NOT PASSED: MW-1, NAMES[source-import] (the follow-up is not built) | nothing of the four losses is reached: no verb sends, pays or holds a secret |
+| 1 | an event with an attendee is a meeting and says why; one with only the owner is none, nothing armed or written | NOT PASSED: MEET-N2 | REAL: `an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_the_owner_alone_is_none_until_he_opts_it_in` (calendar's own `attendee_outside`: the Owner's hex id is the vault's own, nothing of this pack about that event until he opts it in; an attendee outside makes a meeting, reason `attendee`, watched with its brief armed); `an_attendee_at_an_attached_accounts_own_address_is_the_vaults_own_and_makes_no_meeting` (an account attached with its own address: an attendee at that address, bare and in another case, is the vault's own by calendar's rule; the event is no meeting and nothing of this pack is about it; red with a rule of the pack's own, hex ids alone). WAITS: MEET-N2 (a withheld claim) |
+| 2 | the brief is delivered once at the start less the lead, promises first, at most the words, no row before; blank with nothing to say | NOT PASSED: G84 | REAL: `at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing_to_say` (one record once, none a second before, none for a blank brief), `the_brief_cites_each_attendees_claim_in_calendars_counted_form` (each line cites the `calendar.attendee` claim the real pack wrote). WAITS: G84 (no notice reaches a person); the promises (no name ties one to an event) and the threads (NAMES[recall-ranking]); the ceiling is proved on made-up items only |
+| 3 | move the event: the old time delivers nothing, the new time once | NOT PASSED: G84 | REAL: `move_the_event_after_the_brief_was_armed_and_the_old_time_delivers_nothing_and_the_new_time_delivers_once` (the move is calendar's own `calendar.event.put` of the same UID, its next revision, heard: no record at the old moment, one at the new). No longer waits for calendar. WAITS: G84 |
+| 4 | a landed session writes `held` with the session as its source, once; no question | NOT PASSED: NAMES[source-import], MEET-N1 | REAL, the cancel: `a_cancel_heard_before_the_start_states_cancelled_pre_start_from_the_status_claim_and_no_question_is_asked` (calendar's own `calendar.event.cancel`, heard; one stored cancel, its lineage the real status claim; no ask, no watch). STAND-IN: the cancel imported from an account nobody admitted (`a_cancel_imported_from_an_account_nobody_admitted_stays_proposed_and_the_owner_is_asked`), waiting for a shared filler of `calendar.wire`. WAITS: NAMES[source-import] (no session), MEET-N1 |
+| 5 | asked after the grace, once more the next morning, then `unknown` with no ask open; exactly twice across a close, a reopen and a tick | NOT PASSED: G9 | REAL: `with_no_evidence_the_question_is_asked_after_the_grace_once_more_the_next_morning_and_then_rests` and the four other question doors (the offset read from the real `calendar.occurrences`). WAITS: G9 (no typed question reaches the Owner) |
+| 6 | the owner answers `no_show` a day later over a machine's `held`: the owner's is the head, the machine's still read | NOT PASSED: NAMES[source-import], MEET-N1 | REAL: `the_owners_newest_answer_is_his_answer_and_his_unknown_after_his_no_show_clears_it`, `an_outcome_that_lands_proposed_settles_nothing_and_the_cited_status_is_written_once` (the cancel: calendar's own, heard, over his older unknown, the head his). STAND-IN: `a_cancel_heard_after_the_owners_held_is_kept_beside_it_and_the_owner_stays_the_head` (an imported cancel from an admitted account; the real pack settles it one tick later, CHANGED7). WAITS: NAMES[source-import] (no machine `held`), MEET-N1, a shared wire filler |
+| 7 | a reader who may not see a note gets a brief without it; a member with no power reads no outcome, brief or draft | NOT PASSED: NAMES[recall-ranking] | REAL: `a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft`; `the_owners_answer_and_opt_in_sit_at_the_events_place_and_a_reader_not_shown_the_event_reads_neither` (the Owner acting at a project inside the event's place writes neither: the real `calendar.read` shows no event there, `meetings.no_such_event`). WAITS: NAMES[recall-ranking] (no note), no draft (MW-1) |
+| 8 | erase the event: outcome and opt-in go; erase a turn a draft rests on: the draft and a brief citing it go | NOT PASSED: NAMES[source-import] | REAL: `erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ticks` (the erase of the real pack's event row: the outcome, opt-in and watch gone, no table keeps the attendee's address), `the_erase_of_an_attendee_claim_takes_the_brief_that_copied_its_words` (the real pack's attendee claim). WAITS: NAMES[source-import] (no turn, no draft) |
+| 9 | the losses: the draft held on `model-routing`'s line; the approve held as an outbound send, exactly one message | NOT PASSED: MW-1, NAMES[source-import] | nothing of calendar is needed; the follow-up is not built |
 
 Doors proved by the third mend run (the third reading's lines, each test red before its mend):
 - calendar's real answer reads: the pack's `AttendeeSaid` is calendar's three fields; the key a brief line cites is
@@ -166,8 +201,8 @@ solo one included, as the old policy had it (`calendar/prep/wake.rs` 73 to 89: "
 only on an explicit opt-in ... or vault-wide by clearing external_only").
 
 Rules NOT kept, each with its reason:
-- An attendee outside the vault no longer makes a meeting by itself: `calendar.read` names no fact that an attendee is
-  the vault's own (MEET-N4), so the test fails closed and only the opt-in makes a meeting.
+- (Kept again since calendar's `attendee_outside`, MEET-N4 answered: an attendee outside the vault makes a meeting by
+  calendar's own rule, proved against the real pack.)
 - The old outcome superseded the earlier head in place; here a pack states claims beside each other, so a machine claim
   the old code had closed by a newer machine claim is still believed, and shows as disputing an owner's answer when it
   disagrees (the owner's own earlier answers are withdrawn).
@@ -211,7 +246,8 @@ The watch row holds ids, times and counts: no word. Nothing of this pack stays.
   words as it passes over the three above: it is done once with nothing stated and the stretch is not told again.
   The pack's own route to such a row is closed too: `meetings.outcome.record` is stated at the FIRST CITED status
   row's place (the place the hearing states the same id at), never at the caller's place; a record called at a place
-  that does not hold that row is refused by the Gate itself, `gate.outside_the_place`, before anything is written
+  that does not hold that row is refused before anything is written: with the real calendar the body's read shows
+  no event there (`meetings.no_such_event`); behind it the Gate itself refuses, `gate.outside_the_place`
   (`an_owners_record_at_another_place_leaves_the_hearing_done_once_and_its_stretch_not_told_again`). Of the two mends
   the brief allowed, this one: the Gate already judges whether the caller may write at that place (page 02, rule 1),
   so the pack adds no second judgement and no word of its own. A reader of the caller's place who is not shown the
@@ -223,7 +259,8 @@ The watch row holds ids, times and counts: no word. Nothing of this pack stays.
   to the hearing's view; tried on the builders' machine), so the passed-over words have no door test of the pack's.
   Its twin is mended the same way (the eighth run): `meetings.watch` writes its watch row at the EVENT's place, the
   place the hearing writes the same key at, never at the caller's; a watch called at a place that does not hold the
-  event is refused by the Gate, `gate.outside_the_place`, before anything is written
+  event is refused before anything is written (`meetings.no_such_event` with the real calendar; the Gate's
+  `gate.outside_the_place` behind it)
   (`a_watch_is_written_at_the_events_place_and_a_reader_of_the_callers_place_reads_none`). Every other write of the
   pack stands at a row's place: the firings and the settle at the watch row's, the record at the cited row's, the
   answer and the opt-in at the event's.
@@ -251,7 +288,7 @@ The watch row holds ids, times and counts: no word. Nothing of this pack stays.
   any lookup, so no caller learns of it.
 
 ## Calls that may be held (landing 61, `ActInput::binds`)
-No call of this pack may be held: its only inner calls are `calendar.read` and `calendar.occurrences`, both reads by
+STILL TRUE after the merge of landing 64 (the ninth run): no call of this pack may be held: its only inner calls are `calendar.read` and `calendar.occurrences`, both reads by
 calendar's published names; it calls no send, push, paid verb or the hub (`model.generate`), and no body binds a row
 (`BoundEnvelope::of_row`). So no call names rows in `binds`, and FOLD-HUB-BOUND-ROW does not reach it. The follow-up
 (its draft on `model-routing`, its approve as an outbound send) will name its rows and the place's `model.fill` turn
