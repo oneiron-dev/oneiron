@@ -593,5 +593,9 @@ pub mod driver {
         pub text: String,
         #[serde(default)]
         pub links: Vec<String>,
+        /// The address the page names as its own (its canonical address), where the driver read one. `url` is
+        /// where the render landed, which the driver witnessed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub canonical: Option<String>,
     }
 }

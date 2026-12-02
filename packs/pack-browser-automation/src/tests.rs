@@ -92,3 +92,18 @@ fn every_word_the_body_refuses_with_and_every_key_it_reads_is_declared() {
     assert_eq!(risky, [keys::SIGNED_IN_UNLISTED_EFFECT, keys::MASK_SECRET_FIELDS, keys::PERSON_HOLDS_KEEPS_SCREEN]);
     assert!(decl.words.role_presets.iter().all(|preset| !preset.powers.contains(&verbs::PRESS_PAY)));
 }
+
+/// What the declaration says of an undo is true: a send and a publication at a site are one-way, like the delete
+/// and the payment; listing a site action states no undo (it cannot bring back "not listed").
+#[test]
+fn a_press_that_sends_or_publishes_is_declared_one_way_and_a_site_action_states_no_undo() {
+    let decl = declaration();
+    let undo = |verb: &core_pack_api::base::register::Name| match &decl.verbs.iter().find(|declared| &declared.name == verb).expect("declared").access {
+        core_pack_api::Access::Write { undo, .. } => undo.clone(),
+        core_pack_api::Access::Read => panic!("{verb} is a write"),
+    };
+    for verb in [verbs::PRESS_SEND, verbs::PRESS_PUBLISH, verbs::PRESS_DESTRUCTIVE, verbs::PRESS_PAY] {
+        assert_eq!(undo(&verb), core_pack_api::Undo::OneWay, "{verb}");
+    }
+    assert_eq!(undo(&verbs::SITE_ACTION_PUT), core_pack_api::Undo::Unstated);
+}

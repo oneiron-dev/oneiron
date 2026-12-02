@@ -614,8 +614,12 @@ fn on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_o
     let set = vault.set(None, keys::SIGNED_IN_UNLISTED_EFFECT, act);
     vault.done_or_confirmed(set, &Name::new("setting.set"));
     assert_eq!(changes(&mut vault), before + 1, "the Owner's change is a row in the list of changes");
-    // With the Owner's value `act` the click goes as an act of no class.
+    // With the Owner's value `act` the click goes as an act of no class. Its step still names what the control
+    // was: the class of a click's receipt is kept apart from the choice to ask (`browser.unknown` for a blank name).
     done(vault.act(Some(mia), seat, Act::Click { target: "e7".into() }), &verbs::ACT);
+    vault.ticks(4);
+    let step = vault.steps(Some(mia), seat).pop().expect("the click's step");
+    assert_eq!((step.verb, step.class.as_ref().map(|class| class.as_str()), step.state), (verbs::ACT, Some("browser.unknown"), words::ACTED));
 }
 
 #[test]

@@ -228,6 +228,8 @@ struct StepStart {
     input: serde_json::Value,
     origin: Option<String>,
     control: Option<String>,
+    /// The class the step's record names (the receipt's class): none, or `browser.unknown` for a blank control.
+    class: Option<&'static str>,
 }
 
 /// The next place in the seat's one sequence, from 1.
@@ -268,6 +270,7 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
     let mut fields = BTreeMap::from([("verb".to_string(), step.verb.as_str().to_string())]);
     fields.extend(step.origin.map(|origin| ("origin".to_string(), origin)));
     fields.extend(step.control.map(|control| ("control".to_string(), control)));
+    fields.extend(step.class.map(|class| ("class".to_string(), class.to_string())));
     let state = |step| StepStateRow { step, press: false, state: words::UNKNOWN, sent_under: Some((journalled.act, journalled.number)), picture: None, picture_not_kept: None, at: cx.at, settled_at: None };
     let (id, sequence, batch) = step_rows(body, cx, view, core, seat, stored.place, step.driver_verb, fields, state)?;
     done(&StepStarted { step: id, seat, sequence, state: words::UNKNOWN }, batch)
@@ -278,12 +281,12 @@ fn start_step(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn C
 pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ActArgs) -> Result<Answer, Refusal> {
     let (_, seat) = seat_row(cx, view, core, args.seat)?;
     agent_has(cx, &seat)?;
-    let (driver_verb, input, origin, control) = match args.act {
+    let (driver_verb, input, origin, control, class) = match args.act {
         Act::Open { address } => {
             // Only http and https pages open (the old `BrowserError::Url`).
             let url = parse_address(&address).map_err(|_| too_large("the address"))?.filter(|url| ["http", "https"].contains(&url.scheme()));
             let url = url.ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "only http and https pages open"))?;
-            ("open", json!({ "url": url.as_str() }), origin_of(&address).ok().flatten(), None)
+("open", json!({ "url": url.as_str() }), origin_of(&address).ok().flatten(), None, None)
         }
         Act::Click { target } => {
             let now = look(core, args.seat)?;
@@ -292,7 +295,9 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
             if let Some(class) = page.class_of(row)? {
                 return Err(use_press_verb(class));
             }
-            ("click", json!({ "ref": target }), page.origin.clone(), Some(row.name.clone()))
+            // The click goes as an act; what its receipt names is another question (the old `receipt_class`): a
+            // control with a blank name is recorded as `browser.unknown` although its click was let through.
+            ("click", json!({ "ref": target }), page.origin.clone(), Some(row.name.clone()), crate::effect_class::receipt_class(None, Some(&row.name)))
         }
         Act::Type { target, text, clear } => {
             let now = look(core, args.seat)?;
@@ -300,9 +305,9 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
             if typed_secret_kind(row, &text).map_err(|_| too_large("the typed text"))?.is_some() {
                 return Err(Refusal::new(words::USE_FILL_SECRET, format!("the text typed into this field reads as a secret: name it by its handle with {}", verbs::FILL_SECRET)));
             }
-            ("type", json!({ "ref": target, "text": text, "clear": clear }), origin_of(&now.url).ok().flatten(), Some(row.name.clone()))
+            ("type", json!({ "ref": target, "text": text, "clear": clear }), origin_of(&now.url).ok().flatten(), Some(row.name.clone()), None)
         }
-        Act::Select { target, option } => ("select", json!({ "ref": target, "option": option }), None, None),
+        Act::Select { target, option } => ("select", json!({ "ref": target, "option": option }), None, None, None),
         Act::Scroll { direction, amount, target } => {
             let direction = match direction {
                 ScrollDirection::Up => "up",
@@ -310,10 +315,10 @@ pub(super) fn act(body: &BrowserBody, cx: &ActContext, view: &dyn View, core: &d
                 ScrollDirection::Left => "left",
                 ScrollDirection::Right => "right",
             };
-            ("scroll", json!({ "direction": direction, "amount": amount, "ref": target }), None, None)
+            ("scroll", json!({ "direction": direction, "amount": amount, "ref": target }), None, None, None)
         }
     };
-    start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, driver_verb, input, origin, control })
+    start_step(body, cx, view, core, args.seat, StepStart { verb: verbs::ACT, driver_verb, input, origin, control, class })
 }
 
 fn counterparty_unknown() -> Refusal {
@@ -535,8 +540,16 @@ pub(super) fn render(core: &dyn CoreCalls, request: RenderRequest) -> Result<Ans
     if request.pinned_origin.as_deref().is_some_and(|pinned| origin_of(&page.url).ok().flatten().as_deref() != Some(pinned)) {
         return failed(RenderFailure::OtherSite);
     }
-    let final_address = (page.url != request.address).then(|| page.url.clone());
-    done(&RenderAnswer::Rendered(Rendered { text: page.text, title: page.title, address: request.address, final_address, links: page.links }), Batch::new())
+    done(&RenderAnswer::Rendered(rendered_of(page)), Batch::new())
+}
+
+/// A rendered page as the port's caller reads it. The driver witnessed where the render landed (`url`): that is
+/// always the landing, redirect or none (a walk of the pack `web` takes no page whose landing is not witnessed).
+/// The page's own address is the one it names for itself, where the driver read one, else that landing; never
+/// the address that was asked for.
+fn rendered_of(page: RenderedPage) -> Rendered {
+    let address = page.canonical.unwrap_or_else(|| page.url.clone());
+    Rendered { text: page.text, title: page.title, address, final_address: Some(page.url), links: page.links }
 }
 
 /// `browser.recorded.read`: the recorder's trail, read as the contract's form and written again (nothing the
@@ -551,6 +564,16 @@ pub(super) fn recorded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The web filler's answer: the landing is always witnessed, and the page's own address is the driver's.
+    #[test]
+    fn a_rendered_page_always_names_its_witnessed_landing_and_its_own_address_is_the_drivers() {
+        let page = |canonical: Option<&str>| RenderedPage { url: "https://pages.example.com/landed".into(), title: "A page".into(), text: "words".into(), links: Vec::new(), canonical: canonical.map(str::to_string) };
+        let plain = rendered_of(page(None));
+        assert_eq!((plain.address.as_str(), plain.final_address.as_deref()), ("https://pages.example.com/landed", Some("https://pages.example.com/landed")), "with no redirect the landing is still witnessed");
+        let named = rendered_of(page(Some("https://pages.example.com/canonical")));
+        assert_eq!((named.address.as_str(), named.final_address.as_deref()), ("https://pages.example.com/canonical", Some("https://pages.example.com/landed")));
+    }
 
     /// The pay press's check of the quote: no quote, no press; a quote above what the Gate holds, no press; else
     /// the driver is handed the held amount in the quote's currency.

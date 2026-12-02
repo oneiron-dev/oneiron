@@ -150,8 +150,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // What a press will be about is frozen in a step before anybody is asked: a read of the page and rows of the
         // pack's own. A prepared step that is never pressed stays as it is, as evidence of what was seen.
         work(verbs::PRESS_PREPARE, form::PRESS_ARGS, form::STEP_STARTED, Undo::Unstated, &[effects::STEP_ROWS]).calling(ports::DRIVER, ports::DRIVER_OBSERVE),
-        press(verbs::PRESS_SEND, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
-        press(verbs::PRESS_PUBLISH, OUTBOUND_SEND, Undo::Unstated, &[Loss::SecretLeaving]),
+        // A send and a publication at a site are one-way: what left is not taken back by any verb of this pack.
+        press(verbs::PRESS_SEND, OUTBOUND_SEND, Undo::OneWay, &[Loss::SecretLeaving]),
+        press(verbs::PRESS_PUBLISH, OUTBOUND_SEND, Undo::OneWay, &[Loss::SecretLeaving]),
         // CHOICE[account-class]: a pack cannot declare a check-in class of its own, so a change of an account at a
         // site is judged as a send. The loss named is the nearest of the four: the person locked out of the account.
         press(verbs::PRESS_ACCOUNT, OUTBOUND_SEND, Undo::Unstated, &[Loss::OwnerLockedOut]),
@@ -165,8 +166,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::TAKEOVER_OFFER, form::OFFER_ARGS, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS, effects::STEP_ROWS]),
         work(verbs::TAKEOVER_TAKE, form::SEAT_REF, form::SEAT_SEEN, by(verbs::TAKEOVER_RELEASE), &[effects::SEAT_ROWS]),
         work(verbs::TAKEOVER_RELEASE, form::RELEASE_ARGS, form::SEAT_SEEN, Undo::Unstated, &[effects::SEAT_ROWS]),
-        // A control is listed again with its earlier class: the newest row for an origin and a control counts.
-        work(verbs::SITE_ACTION_PUT, form::SITE_ACTION, form::SITE_ACTION_PUT, by(verbs::SITE_ACTION_PUT), &[effects::SITE_ACTION_ROWS]),
+        // The newest row for an origin and a control counts. No undo is stated: listing a control again adds a row,
+        // and nothing brings back "not listed" or says what the class was before.
+        work(verbs::SITE_ACTION_PUT, form::SITE_ACTION, form::SITE_ACTION_PUT, Undo::Unstated, &[effects::SITE_ACTION_ROWS]),
         VerbDecl::read(verbs::STEP_LIST, form::SEAT_REF, form::STEPS),
         VerbDecl::read(verbs::RECORDED_READ, form::SEAT_REF, form::RECORDED).calling(ports::DRIVER, ports::DRIVER_RECORDED),
         settle,
