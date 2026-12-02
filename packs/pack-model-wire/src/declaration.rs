@@ -4,11 +4,11 @@ use crate::forms::names as form;
 use crate::requests::{has_class, requests};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::secret::RequestClass;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -58,6 +58,11 @@ pub fn declaration(wire: Wire) -> Declaration {
     if wire.fills_cloner() {
         d.verbs.extend(cloner_entries(wire));
         d.ports_filled.push(ports::CLONER);
+        // CHOICE[WIRE-I2]: the offerer's act id waits in a plain row of this wire until the core tells the end of
+        // the request it was sent with; it stays on the machine whose Gate journalled that request.
+        let reason = "the end of a request is told on the machine that journalled it".to_string();
+        d.kinds.push(KindDecl { travel: Travel::StaysOnOneMachine { reason }, ..KindDecl::new(kinds::CLONE_SENT, kinds::CLONE_SENT, Shape::Table) });
+        effects.push(kinds::CLONE_SENT_ROWS);
     }
     if wire == Wire::Responses {
         // CHOICE[WIRE-I1]: the chain is one plain row keyed by run and provider; it holds no content and stays on
@@ -103,22 +108,32 @@ fn provider_port(wire: Wire) -> PortDecl {
     port
 }
 
-/// The three entries of `agentvoice.cloner` (NAMES[agent-voices]): make and delete are sends, look is a read.
+/// The three entries of `agentvoice.cloner` (NAMES[agent-voices], as published since its change MW-17): the make
+/// is an outbound send that spends (undo one-way), the look a read that changes nothing at the provider, the delete
+/// a delete of items (undo one-way: the provider's copy is gone), the class of `agentvoice.target.drop`.
 fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
-    let effect = [wire.request_effect()];
+    let effect = [wire.request_effect(), kinds::CLONE_SENT_ROWS];
     let make = VerbDecl::write(wire.name("clone_make"), form::CLONE_MAKE, form::CLONE_MADE, OUTBOUND_SEND, Undo::OneWay, &effect)
         .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
         .filling(ports::CLONER, ports::CLONE_MAKE);
     let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN).calling(wire.provider_port(), operation(wire, ports::OP_READ)).filling(ports::CLONER, ports::CLONE_LOOK);
     // A DELETE of a voice at the provider is data with no copy: its own entry, the only one that reaches the delete
     // operation and the table's destructive rows.
-    // NAMES[agent-voices]: the offering pack's names file states this entry's class as an outbound send; the
-    // brief's sentence 8 says "of class destructive" (the core has `checkin.class.delete_items`). The class is the
-    // offerer's to state: a line for the lead.
-    let delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, OUTBOUND_SEND, Undo::OneWay, &effect)
+    let mut delete = VerbDecl::write(wire.name("clone_delete"), form::CLONE_DELETE, form::CLONE_DELETED, DELETE_ITEMS, Undo::OneWay, &effect)
         .calling(wire.provider_port(), operation(wire, ports::OP_DELETE))
         .filling(ports::CLONER, ports::CLONE_DELETE);
-    vec![make, look, delete]
+    delete.losses = vec![Loss::DataWithNoCopy];
+    // The make's and the delete's request leaves after the commit: the core tells its end at an entry only it calls
+    // (no guarded effect, never held), which tells the offerer by `agentvoice.cloner.told` (NAMES[agent-voices]).
+    let mut make = make;
+    let ends = ["clone_make", "clone_delete"].map(|last| {
+        let end = VerbDecl::write(wire.clone_end_entry(last), wire.name("form.outcome_told"), form::NOTHING, STANDING_GRANT_WORK, Undo::OneWay, &[kinds::CLONE_SENT_ROWS]);
+        VerbDecl { callers: Callers::CoreOnly, ..end }.calling(ports::CLONER, ports::CLONE_TOLD)
+    });
+    make.on_outcome = Some(wire.clone_end_entry("clone_make"));
+    delete.on_outcome = Some(wire.clone_end_entry("clone_delete"));
+    let [make_end, delete_end] = ends;
+    vec![make, look, delete, make_end, delete_end]
 }
 
 /// Today's values of the numbers the old code held as constants; the file each comes from is in `NOTES.md`.
@@ -128,6 +143,8 @@ pub mod defaults {
     pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: i64 = 65_536;
     pub const SYSTEM_ONE_IMAGE_EDGE_MAX: i64 = 1568;
     pub const RERANK_BATCH_DOCUMENTS: i64 = 50;
+    /// A look reads at most this many pages of 100 own voices (Cartesia's largest page): a number of this run's.
+    pub const CLONE_LOOK_PAGES_MAX: i64 = 10;
     pub const COMFYUI_POLLS_MAX: i64 = 60;
     pub const COMFYUI_POLL_EVERY_SECS: i64 = 1;
     pub const COMFYUI_IMAGE_MAX_BYTES: i64 = 33_554_432;
@@ -165,6 +182,7 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
         ],
         Wire::SpeechVoxcpm2 => vec![int(keys::VOXCPM2_FRAME_MAX_BYTES, VOXCPM2_FRAME_MAX_BYTES)],
         Wire::SpeechSoniox => vec![int(keys::SONIOX_KEEP_ALIVE_SECS, SONIOX_KEEP_ALIVE_SECS), int(keys::SONIOX_CONNECT_WAIT_MAX_SECS, SONIOX_CONNECT_WAIT_MAX_SECS)],
-        Wire::Gemini | Wire::Embed | Wire::SpeechHosted | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
+        Wire::SpeechHosted => vec![int(keys::CLONE_LOOK_PAGES_MAX, CLONE_LOOK_PAGES_MAX)],
+        Wire::Gemini | Wire::Embed | Wire::ImageOpenai | Wire::ImageGemini | Wire::ImageOpenrouter => Vec::new(),
     }
 }
