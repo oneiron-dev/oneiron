@@ -356,6 +356,19 @@ impl ConversationShape {
         })
     }
 
+    /// Whether a record written under `parent` reads from `turn` (a quote's turn): a room-level turn, neither a
+    /// thread reply nor a sub-session's, reads from every branch; any other only from a branch that runs through it.
+    pub fn branch_reads(&self, parent: Option<Id>, turn: Id) -> Result<bool, ShapeRefused> {
+        let quoted = self.record(turn)?;
+        if !quoted.thread && !quoted.sub_session() {
+            return Ok(true);
+        }
+        Ok(match parent {
+            Some(parent) => self.chain_to_root(parent)?.contains(&turn),
+            None => false,
+        })
+    }
+
     /// The session a branch anchor belongs to: a sub-session's record is read only inside its own session, named
     /// as `session`; any other anchor answers `None`.
     pub fn branch_anchor_session(&self, anchor: Id, session: Option<Id>) -> Result<Option<Id>, ShapeRefused> {
@@ -566,6 +579,22 @@ mod tests {
         assert_eq!(shape.branch_anchor_session(id(4), Some(id(30))), Ok(Some(id(30))));
         assert_eq!(shape.branch_anchor_session(id(4), None), Err(ShapeRefused::BranchOtherSession));
         assert_eq!(shape.branch_anchor_session(id(2), None), Ok(None));
+    }
+
+    #[test]
+    fn a_quote_reads_a_room_level_turn_from_any_branch_and_a_thread_turn_only_on_its_own() {
+        let shape = ConversationShape::new([
+            rec(1, None, false),
+            rec(2, Some(1), true),
+            rec(3, Some(2), true),
+            rec(4, Some(1), true),
+        ])
+        .unwrap();
+        assert_eq!(shape.branch_reads(None, id(1)), Ok(true));
+        assert_eq!(shape.branch_reads(Some(id(4)), id(1)), Ok(true));
+        assert_eq!(shape.branch_reads(Some(id(3)), id(2)), Ok(true));
+        assert_eq!(shape.branch_reads(Some(id(4)), id(2)), Ok(false));
+        assert_eq!(shape.branch_reads(None, id(2)), Ok(false));
     }
 
     #[test]
