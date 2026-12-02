@@ -262,3 +262,33 @@ fn who_speaks_in_a_thread_is_the_answer_of_identity_select_and_where_none_fits_n
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].identity), (1, identity()), "the delivery names the identity the selector answered");
 }
+
+/// HIGH 8 and 9 of the second reading. A target is the delivery that CREATED the message its turn became: after a
+/// reaction on the same turn was delivered (the service gave an id for it too), a later edit still names the
+/// MESSAGE, never the reaction's id. The payload and the target are settled per word before anything is sent: a
+/// reaction is handed no text and its mark; an edit that names no turn, a plain send that names one, a reaction
+/// with no mark and a mark on a word that carries none are refused with `channels.no_target` and nothing leaves.
+#[test]
+fn a_word_about_a_message_names_the_delivery_that_created_it_and_a_bare_or_misfit_word_is_refused_before_it_leaves() {
+    let mut vault = vault_with(&[("test-platform", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let message = send_under(&mut vault, "the message", &send_args("send", &thread, &turn));
+    let reaction = send_under(&mut vault, "a reaction", &SendArgs { mark: Some("+1".to_string()), ..send_args("react", &thread, &turn) });
+    assert_eq!(reaction.state, DeliveryState::Delivered);
+    assert_ne!(reaction.service_id, message.service_id, "the service gave the reaction an id of its own");
+    send_under(&mut vault, "its edit", &SendArgs { about: Some(turn.clone()), ..send_args("edit", &thread, &turn) });
+    let bare_edit = send_args("edit", &thread, &turn);
+    let send_about = SendArgs { about: Some(turn.clone()), ..send_args("send", &thread, &turn) };
+    let react_bare = send_args("react", &thread, &turn);
+    let react_control = SendArgs { mark: Some("\u{7}".to_string()), ..send_args("react", &thread, &turn) };
+    let send_marked = SendArgs { mark: Some("+1".to_string()), ..send_args("send", &thread, &turn) };
+    for (what, misfit) in [("an edit of nothing", &bare_edit), ("a send about a turn", &send_about), ("a reaction with no mark", &react_bare), ("a mark that is a control character", &react_control), ("a mark on a send", &send_marked)] {
+        let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(misfit, home()), home()));
+        assert_eq!(refusal.word, words::NO_TARGET, "{what}: {refusal}");
+    }
+    let at_the_service = taken(&mut vault, "test-platform");
+    assert_eq!(at_the_service.len(), 3, "the message, the reaction and the edit left; no misfit word did: {at_the_service:?}");
+    let by_word = |word: &str| at_the_service.iter().find(|taken| taken.word == word).expect("it left");
+    assert_eq!((by_word("react").text_bytes, by_word("react").mark.as_deref(), &by_word("react").about), (0, Some("+1"), &message.service_id), "a reaction is handed no text, its mark and the message");
+    assert_eq!(&by_word("edit").about, &message.service_id, "the edit names the message, not the reaction that was delivered after it");
+}

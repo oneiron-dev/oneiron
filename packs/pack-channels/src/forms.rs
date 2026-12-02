@@ -76,6 +76,16 @@ pub struct WordCarried {
     pub interrupts: bool,
     pub after: AfterSend,
     pub repeat: Repeat,
+    /// The word goes out with the words of its turn. False: it is handed no text (a reaction, a retraction, a
+    /// delete): `EncodeRequest::text` is empty for it.
+    pub carries_text: bool,
+    /// The word is about an earlier message of the same thread (a reply, a reaction, an edit, a retraction): a
+    /// send of it names that message, and is refused when it names none. False: it names none.
+    pub about_a_message: bool,
+    /// What the word sends becomes a message of its own that a later word can be about (a send, a reply). False
+    /// for a word that changes or marks a message (an edit, a reaction, a retraction): the id the service gives
+    /// for it is never taken as a message's.
+    pub creates_a_message: bool,
     /// The platform's own terms for this word, in one plain line, when it has any. A default with its reason:
     /// this pack refuses nothing by it.
     pub terms: Option<String>,
@@ -292,7 +302,9 @@ pub struct Sent {
     pub service_id: Option<String>,
 }
 
-/// The body of a `channels.delivery` row. Its key is the id of the act of its send.
+/// The body of a `channels.delivery` row. Its key is three stored ids in a row: the fingerprint of its
+/// turn's key, the fingerprint of its thread's key, and the id of the act of its send (the send's key). So the
+/// deliveries of one turn, and of one turn into one thread, are read by a prefix, never by a scan of the table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     pub turn: RowKey,
@@ -314,6 +326,9 @@ pub struct Delivery {
     pub changed_at: Moment,
     /// The turn a reply, an edit or a retraction is about.
     pub about: Option<RowKey>,
+    /// True when this send created a message of its own at the platform (its word's `creates_a_message`): only
+    /// such a delivery is what a later word about its turn names.
+    pub created_a_message: bool,
 }
 
 /// Who put a mark: a person of the vault, or somebody at a platform by their address there.

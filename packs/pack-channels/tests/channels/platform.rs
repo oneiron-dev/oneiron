@@ -41,6 +41,7 @@ pub struct Taken {
     pub from: String,
     pub text_bytes: u64,
     pub about: Option<String>,
+    pub mark: Option<String>,
     pub service_id: String,
 }
 
@@ -58,8 +59,10 @@ pub fn table_taken(pack: &str) -> Name {
     name_under(pack, "taken")
 }
 
-fn word(word: &str, platform_call: &str, interrupts: bool, after: AfterSend, repeat: Repeat) -> WordCarried {
-    WordCarried { word: word.to_string(), platform_call: platform_call.to_string(), interrupts, after, repeat, terms: None }
+/// One word with its payload: `message` is a word that carries the turn's text and creates a message of its own;
+/// `about` is a word about an earlier message.
+fn word(word: &str, platform_call: &str, interrupts: bool, after: AfterSend, repeat: Repeat, (text, about, creates): (bool, bool, bool)) -> WordCarried {
+    WordCarried { word: word.to_string(), platform_call: platform_call.to_string(), interrupts, after, repeat, carries_text: text, about_a_message: about, creates_a_message: creates, terms: None }
 }
 
 /// What every test platform carries: the four words of the old Telegram manifest.
@@ -68,10 +71,10 @@ pub fn carried(pack: &str) -> Described {
         platform: Name::parse(pack).expect("a pack's name"),
         pushes: false,
         words: vec![
-            word("send", "sendMessage", true, AfterSend::FireAndForget, Repeat::IdempotentEmulated),
-            word("send_media", "sendPhoto", true, AfterSend::FireAndForget, Repeat::IdempotentEmulated),
-            word("react", "setMessageReaction", false, AfterSend::ReactionTarget, Repeat::IdempotentNative),
-            word("edit", "editMessageText", false, AfterSend::Editable, Repeat::ReplaceIdempotent),
+            word("send", "sendMessage", true, AfterSend::FireAndForget, Repeat::IdempotentEmulated, (true, false, true)),
+            word("send_media", "sendPhoto", true, AfterSend::FireAndForget, Repeat::IdempotentEmulated, (true, false, true)),
+            word("react", "setMessageReaction", false, AfterSend::ReactionTarget, Repeat::IdempotentNative, (false, true, false)),
+            word("edit", "editMessageText", false, AfterSend::Editable, Repeat::ReplaceIdempotent, (true, true, false)),
         ],
     }
 }
@@ -125,7 +128,7 @@ impl CompiledBody for Platform {
         }
         // The service's id of the message: a number, made from the send's key so that the same rows give the same id.
         let service_id = u32::from_be_bytes(send.key.as_bytes()[..4].try_into().expect("four bytes")).to_string();
-        let taken = Taken { key: send.key, word: send.word, conversation: send.thread, from: send.from, text_bytes: send.text.len() as u64, about: send.about, service_id: service_id.clone() };
+        let taken = Taken { key: send.key, word: send.word, conversation: send.thread, from: send.from, text_bytes: send.text.len() as u64, about: send.about, mark: send.mark, service_id: service_id.clone() };
         let batch = Batch::new().put(Draft::of(RowKey::by_id(table_taken(&pack), cx.act), table_taken(&pack), cx.place, &taken));
         let encoded = if self.service == Service::Answers { Encoded::Delivered { service_id } } else { Encoded::Unknown };
         answer(postcard::to_allocvec(&encoded).expect("plain data"), batch)

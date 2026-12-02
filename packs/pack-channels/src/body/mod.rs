@@ -10,7 +10,7 @@ mod send;
 
 use crate::declaration::declaration;
 use crate::forms::{Delivery, Described, SelectArgs, Selected, Thread};
-use crate::{PACK, identity, kinds, port, verbs, words};
+use crate::{PACK, identity, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -128,9 +128,29 @@ fn delivery_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Delive
     Ok((row.read_in_form::<Delivery>().map_err(|_| unreadable("the delivery row"))?, row.version(), row.place))
 }
 
-/// The send's key of a delivery: the id its row is keyed by.
+/// The bytes of one stored id (`Id::to_stored`).
+const STORED_ID_BYTES: usize = 33;
+
+/// The fingerprint a delivery's key holds of the key of its turn or of its thread.
+fn under(row: &RowKey) -> Vec<u8> {
+    Id::of(purposes::DELIVERY_KEY, &[row.table.as_str().as_bytes(), &row.key]).to_stored().to_vec()
+}
+
+/// The prefix of the keys of every delivery of `turn`, or of `turn` into `thread`.
+pub(crate) fn deliveries_under(turn: &RowKey, thread: Option<&RowKey>) -> Vec<u8> {
+    [under(turn), thread.map(under).unwrap_or_default()].concat()
+}
+
+/// The key of the delivery of the send `act` of `turn` into `thread`.
+fn delivery_key(turn: &RowKey, thread: &RowKey, act: Id) -> RowKey {
+    RowKey::new(kinds::TABLE_DELIVERY, [deliveries_under(turn, Some(thread)).as_slice(), &act.to_stored()].concat())
+}
+
+/// The send's key of a delivery: the id of the act of its send, the last of the three ids of its row's key.
 fn send_key(delivery: &RowKey) -> Result<Id, Refusal> {
-    Id::from_stored(&delivery.key).ok_or_else(|| unreadable("the delivery's key"))
+    // A key of this table is exactly three stored ids; the act's is the last.
+    let (ids, last) = (delivery.key.chunks_exact(STORED_ID_BYTES), delivery.key.rchunks_exact(STORED_ID_BYTES).next());
+    last.filter(|_| ids.len() == 3 && ids.remainder().is_empty()).and_then(Id::from_stored).ok_or_else(|| unreadable("the delivery's key"))
 }
 
 /// One operation of the port, filled by `platform`.

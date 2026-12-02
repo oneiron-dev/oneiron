@@ -56,8 +56,9 @@ pub(super) fn bind(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
 
 /// The deliveries this act's view gives (the table's reader rule: the readers of each one's turn), cut to the
 /// call's place.
-fn deliveries<'a>(cx: &'a ActContext, view: &'a dyn View) -> impl Iterator<Item = (RowKey, Delivery)> + 'a {
-    let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
+/// `prefix`: of one turn's deliveries ([`super::deliveries_under`]), or empty for every delivery.
+fn deliveries<'a>(cx: &'a ActContext, view: &'a dyn View, prefix: &[u8]) -> impl Iterator<Item = (RowKey, Delivery)> + 'a {
+    let rows = view.scan(&kinds::TABLE_DELIVERY, prefix).into_iter().filter(|(_, row)| row.place.is_inside(&cx.place));
     rows.filter_map(|(key, row)| Some((RowKey::new(kinds::TABLE_DELIVERY, key), row.read_in_form::<Delivery>().ok()?)))
 }
 
@@ -70,8 +71,8 @@ pub(super) fn read(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args:
             let seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
             ReadAnswer::Threads(seen.into_iter().filter_map(|seen| Some((seen.key, thread_of(&seen.row.read::<RecordBody>()?.fields)?))).collect())
         }
-        ReadArgs::Deliveries { turn } => ReadAnswer::Deliveries(deliveries(cx, view).filter(|(_, delivery)| delivery.turn == turn).collect()),
-        ReadArgs::DeliveriesIn { state } => ReadAnswer::Deliveries(deliveries(cx, view).filter(|(_, delivery)| delivery.state == state).collect()),
+        ReadArgs::Deliveries { turn } => ReadAnswer::Deliveries(deliveries(cx, view, &super::deliveries_under(&turn, None)).filter(|(_, delivery)| delivery.turn == turn).collect()),
+        ReadArgs::DeliveriesIn { state } => ReadAnswer::Deliveries(deliveries(cx, view, &[]).filter(|(_, delivery)| delivery.state == state).collect()),
         ReadArgs::Carried { platform } => ReadAnswer::Carried(describe(core, &platform)?),
     };
     Ok(done(&answer, Batch::new()))

@@ -68,7 +68,7 @@ mod properties {
     use proptest::prelude::*;
 
     fn described(words: &[String]) -> Described {
-        let carried = |word: &String| WordCarried { word: word.clone(), platform_call: String::new(), interrupts: true, after: AfterSend::FireAndForget, repeat: Repeat::IdempotentEmulated, terms: None };
+        let carried = |word: &String| WordCarried { word: word.clone(), platform_call: String::new(), interrupts: true, after: AfterSend::FireAndForget, repeat: Repeat::IdempotentEmulated, carries_text: true, about_a_message: false, creates_a_message: true, terms: None };
         Described { platform: Name::new("platform-a"), pushes: false, words: words.iter().map(carried).collect() }
     }
 

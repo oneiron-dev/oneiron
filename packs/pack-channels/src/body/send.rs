@@ -7,9 +7,9 @@
 //! commit of this act. The platform pack's entry is the send at the platform: the Gate runs it once for this
 //! act, however often this body runs.
 
-use super::{ChannelsBody, decode, delivery_at, describe, done, encode, no_platform, platform_call, send_key, speaker, thread_at, unreadable, writer};
+use super::{ChannelsBody, decode, deliveries_under, delivery_at, delivery_key, describe, done, encode, no_platform, platform_call, send_key, speaker, thread_at, unreadable, writer};
 use crate::event_check::MAX_OUTSIDE_ID_BYTES;
-use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Selected, SendArgs, Sent, Thread};
+use crate::forms::{Delivery, DeliveryState, EncodeRequest, Encoded, LookedUp, LookupRequest, Selected, SendArgs, Sent, Thread, WordCarried};
 use crate::{keys, kinds, port, verbs, vocabulary, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, TABLE_RECORD};
@@ -77,12 +77,36 @@ fn audience_is_the_threads(thread: &Thread, recipients: &[Recipient]) -> Result<
     Err(Refusal::new(words::RECIPIENTS_DIFFER, format!("the frame's recipients are not the thread's contacts: {added} named that the thread does not hold (or twice, or under another role than To), {left_out} of the thread's left out; name exactly the thread's contacts, as channels.read gives them")))
 }
 
-/// The service's id of the message the turn at `about` became in this thread: the id of the newest delivery of
-/// that turn into the same thread that was delivered. A message of another thread is another service's.
+/// The service's id of the message the turn at `about` became in this thread: the id of the delivery of that turn
+/// into the same thread that CREATED a message and was delivered (the latest made, should the turn have been sent
+/// twice). The id a service gave for a reaction, an edit or a retraction is never a message's; a message of
+/// another thread is another service's. Read by the key's prefix: only the deliveries of this turn into this
+/// thread are visited.
 fn service_id_of(place: &Place, view: &dyn View, thread: &RowKey, about: &RowKey) -> Option<String> {
-    let rows = view.scan(&kinds::TABLE_DELIVERY, &[]).into_iter().filter(|(_, row)| row.place.is_inside(place));
-    let delivered = rows.filter_map(|(_, row)| row.read_in_form::<Delivery>().ok()).filter(|delivery| &delivery.turn == about && &delivery.thread == thread && delivery.state == DeliveryState::Delivered);
-    delivered.max_by_key(|delivery| delivery.changed_at).and_then(|delivery| delivery.service_id)
+    let rows = view.scan(&kinds::TABLE_DELIVERY, &deliveries_under(about, Some(thread))).into_iter().filter(|(_, row)| row.place.is_inside(place));
+    let created = rows.filter_map(|(key, row)| Some((key, row.read_in_form::<Delivery>().ok()?))).filter(|(_, delivery)| &delivery.turn == about && &delivery.thread == thread && delivery.created_a_message && delivery.state == DeliveryState::Delivered);
+    created.max_by_key(|(key, delivery)| (delivery.made_at, key.clone())).and_then(|(_, delivery)| delivery.service_id)
+}
+
+/// What one word asks of a send, checked before anything is written or sent: a word about a message names the
+/// turn it is about, and a word about none names none (no bare edit, reply or retraction; no target on a plain
+/// send); a mark comes with `react` alone, and reads as a mark (the ported rule of the old
+/// `claim/reaction_record.rs`, `validate_glyph`).
+fn fits_the_word(carried: &WordCarried, args: &SendArgs) -> Result<(), Refusal> {
+    let refuse = |why: String| Err(Refusal::new(words::NO_TARGET, why));
+    let is_react = args.word == vocabulary::REACT;
+    match (carried.about_a_message, is_react, &args.about) {
+        (true, false, None) => return refuse(format!("the word {:?} is about an earlier message: name the turn it is about", args.word)),
+        (false, _, Some(_)) | (_, true, Some(_)) => return refuse(format!("the word {:?} names no other turn than its own", args.word)),
+        _ => {}
+    }
+    match (is_react, &args.mark) {
+        (true, Some(mark)) if crate::reaction_chain::check_mark(mark).is_ok() => Ok(()),
+        (true, _) => refuse("a reaction carries a mark of 1 to 64 printable characters".to_string()),
+        (false, Some(_)) => refuse(format!("the word {:?} carries no mark", args.word)),
+        (false, None) if args.take_back => refuse(format!("only a reaction is taken back with the word it was put with; {:?} is not", args.word)),
+        (false, None) => Ok(()),
+    }
 }
 
 /// The delivery row, written again whole: the row and its lineage to its turn in one batch, so the turn's
@@ -143,9 +167,10 @@ fn carried(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: &dyn Cor
 
 /// The request of the word for the platform, from the delivery and what this act's view gives inside `place`,
 /// the thread's own. It names the turn's row and the version read here: what the word was made from.
-fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, speaks: Selected, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
+fn request_of(place: &Place, view: &dyn View, key: &RowKey, thread: &Thread, speaks: Selected, carries_text: bool, delivery: &Delivery, mark: Option<String>, take_back: bool) -> Result<EncodeRequest, Refusal> {
     let (words, source_revision) = turn_at(place, view, &delivery.turn)?;
-    let text = if vocabulary::carries_text(&delivery.word) { words } else { String::new() };
+    // A word that carries no text is handed none: the platform's own entry for the word says which.
+    let text = if carries_text { words } else { String::new() };
     // A word about a message names the service's id of that message in this thread. A message the platform was
     // never given cannot be answered, marked, edited or taken back there: the word is refused, not sent bare.
     let about = match &delivery.about {
@@ -179,17 +204,22 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
     turn_at(&place, view, &args.turn)?;
     // A word the platform does not carry is refused with the words it offers, before anything is written.
     let described = describe(core, &thread.platform)?;
-    if let Err(offered) = vocabulary::carried(&described, &args.word) {
-        return Err(Refusal::new(words::WORD_NOT_CARRIED, format!("the platform {} does not carry the word {:?}; it carries: {}", thread.platform, args.word, offered.join(", "))));
-    }
+    let entry = match vocabulary::carried(&described, &args.word) {
+        Ok(entry) => entry,
+        Err(offered) => return Err(Refusal::new(words::WORD_NOT_CARRIED, format!("the platform {} does not carry the word {:?}; it carries: {}", thread.platform, args.word, offered.join(", ")))),
+    };
+    // The payload and the target of the word are settled here, before anything is written or sent.
+    fits_the_word(entry, &args)?;
+    let (carries_text, created_a_message) = (entry.carries_text, entry.creates_a_message);
     // Who speaks: asked of `identity.select` at the thread's own place, at every send.
     let speaks = speaker(core, place, &args.thread, &thread)?;
-    // One delivery for each send: its key is the act's id, which is also the key the platform sends under.
-    let key = RowKey::by_id(kinds::TABLE_DELIVERY, cx.act);
+    // One delivery for each send, keyed under its turn and its thread; the last id of its key is the act's id,
+    // which is also the key the platform sends under.
+    let key = delivery_key(&args.turn, &args.thread, cx.act);
     // A reply, an edit and a retraction name the turn they are about; a reaction is about its own turn.
     let about = if args.word == vocabulary::REACT { Some(args.turn.clone()) } else { args.about };
-    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: speaks.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about };
-    let request = request_of(&place, view, &key, &thread, speaks, &delivery, args.mark, args.take_back)?;
+    let delivery = Delivery { turn: args.turn, thread: args.thread, identity: speaks.identity, platform: thread.platform.clone(), word: args.word, state: DeliveryState::Sending, service_id: None, reason: None, sender: cx.actor.id, made_at: cx.at, changed_at: cx.at, about, created_a_message };
+    let request = request_of(&place, view, &key, &thread, speaks, carries_text, &delivery, args.mark, args.take_back)?;
     let outcome = carry(cx, core, &thread, &request)?;
     carried(body, cx, view, core, place, key, delivery, Expected::Absent, outcome)
 }

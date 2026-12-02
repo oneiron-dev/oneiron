@@ -164,6 +164,8 @@ pub mod words {
     pub const NO_SUCH_DELIVERY: Name = Name::new("channels.no_such_delivery");
     /// A reaction dated outside `channels.reaction.clock_skew` of the act's moment. Declared with the reaction.
     pub const REACTION_OUT_OF_SKEW: Name = Name::new("channels.reaction_out_of_skew");
+    /// The word is about an earlier message and names none; or it names one, or a mark, and carries none.
+    pub const NO_TARGET: Name = Name::new("channels.no_target");
     /// The recipients the send's frame names are not exactly the thread's contacts.
     pub const RECIPIENTS_DIFFER: Name = Name::new("channels.recipients_differ");
     /// An input, a row or a filler's answer does not read as its form.
@@ -171,7 +173,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 
@@ -183,6 +185,8 @@ pub mod purposes {
     pub const EVENT_KEY: Purpose = Purpose::new("channels.event_key");
     /// The key of a thread: the platform and the platform's own id of the conversation.
     pub const THREAD_KEY: Purpose = Purpose::new("channels.thread_key");
+    /// The two fingerprints a delivery's key starts with: of its turn's key and of its thread's key.
+    pub const DELIVERY_KEY: Purpose = Purpose::new("channels.delivery_key");
     /// The purposes the declaration names today: the event's key comes with the landing of events.
-    pub const ALL: &[Purpose] = &[THREAD_KEY];
+    pub const ALL: &[Purpose] = &[THREAD_KEY, DELIVERY_KEY];
 }
