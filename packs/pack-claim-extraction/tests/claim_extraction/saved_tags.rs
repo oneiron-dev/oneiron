@@ -204,6 +204,52 @@ fn held_tags_and_stale_tags_give_no_candidate_from_their_offsets() {
     assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![UnreadWhy::RouteNotProved], "{found:?}");
 }
 
+fn owed(vault: &mut Vault) -> pack_claim_extraction::forms::OwedPage {
+    vault.owner(verbs::OWED_PAGE, &pack_claim_extraction::forms::OwedPageAsked { state: None, after: None, limit: 0 }, home())
+}
+
+/// The key of a turn's one message, from the stored turn.
+fn message_of(vault: &mut Vault, turn: &RowKey) -> RowKey {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let body: core_pack_api::rows::memory::EntityBody = rows.iter().find(|(k, _)| k == turn).and_then(|(_, row)| row.read()).expect("the turn");
+    RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, core_pack_api::base::hex::decode_vec_any_case(&body.fields["messages"]).expect("its message"))
+}
+
+/// Group B of the second mend: an owed row is made from the turn's messages, so each is a source of it. An erase of
+/// the one message, the pack switched off, takes the owed row (and the features inferred from the message) with it.
+#[test]
+fn an_erase_of_a_message_takes_the_owed_row_scored_from_it_with_the_pack_switched_off() {
+    let mut vault = vault();
+    let turn = tagged_turn(&mut vault, "m1", "A", WORDS);
+    assert_eq!(owed(&mut vault).spans.len(), 1);
+    let message = message_of(&mut vault, &turn.key);
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_claim_extraction::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&message, home());
+    let owed_rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_claim_extraction::kinds::OWED).count();
+    vault.reopen();
+    assert_eq!(owed_rows, 0, "the owed row went with the message it was scored from");
+}
+
+/// Group B of the second mend: `extract.owed.done` marks a reading only against the LIVE revisions of what was read.
+/// The message is edited between the read and the mark (no turn's version need change): the mark is refused, the
+/// sweep hears the message and lists the span owed again, and a mark at the new state stands.
+#[test]
+fn an_edit_of_a_message_between_the_read_and_the_mark_leaves_the_span_owed() {
+    use pack_claim_extraction::forms::{OwedState, SpansChanged, SpansNamed};
+    let mut vault = vault();
+    let turn = tagged_turn(&mut vault, "d1", "A", WORDS);
+    let read = owed(&mut vault).spans[0].source.clone();
+    let _: RowKey = vault.owner(talk::POST, &talk::Post { origin: "d1".into(), side: "A".into(), text: "Jonas met Marguerite in Porto".into(), also: Vec::new() }, home());
+    let refusal = refused(vault.owner_answer(verbs::OWED_DONE, &SpansNamed { spans: vec![read] }, home()));
+    assert_eq!(refusal.word, words::SOURCE_MOVED, "{refusal:?}");
+    vault.ticks(2);
+    let again = owed(&mut vault).spans.into_iter().find(|s| s.source.key == turn.key).expect("listed");
+    assert_eq!(again.state, OwedState::Owed, "owed again after the edit");
+    let marked: SpansChanged = vault.owner(verbs::OWED_DONE, &SpansNamed { spans: vec![again.source] }, home());
+    assert_eq!(marked.changed, 1);
+}
+
 /// Group A of the second mend (a turn's list is its writer's): a turn at home whose list names a message of a turn
 /// in a room gives nothing, and says so, before any text or tag is read; the sweep lists no span of it.
 #[test]

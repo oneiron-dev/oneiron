@@ -319,4 +319,8 @@ pub struct OwedRow {
     pub scored_at: Moment,
     /// The version it was marked read at by `extract.owed.done`; `None`: not read.
     pub read: Option<Id>,
+    /// Every text row that was scored (a turn's messages; a note is its own source), at the version scored: each is
+    /// a source of this row, and a read mark stands only while each is live at that version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scored_from: Vec<SourceAt>,
 }

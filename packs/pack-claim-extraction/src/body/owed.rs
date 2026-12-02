@@ -5,9 +5,10 @@
 
 use super::{ExtractBody, done, encode, owed_kind, write_context};
 use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept};
-use crate::talk::texts_of;
+use crate::talk::{key_of_hex, texts_of};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
-use crate::{keys, kinds, words};
+use crate::{keys, kinds, theirs, words};
+use core_pack_api::rows::memory::EntityBody;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, HeardChanges, HeardHow};
@@ -89,22 +90,35 @@ impl ExtractBody {
         let known = BTreeSet::new();
         let (mut scored, mut unchanged) = (0u32, 0u32);
         let mut batch = core_pack_api::rows::store::Batch::new();
+        let mut scored_now = BTreeSet::new();
         for change in heard.changes {
-            let key = owed_key(&change.key);
-            let standing = view.get(&key);
-            match change.how {
-                HeardHow::Archived | HeardHow::Erased => {
-                    if standing.is_some() {
-                        batch = batch.delete(key);
-                    }
-                    continue;
+            // A message heard: the turn it names is scored again (texts_of checks the turn names it back). Its erase
+            // took the turn's owed row with it (the message is one of its sources).
+            let source = if change.kind == theirs::TALK_MESSAGE {
+                let named = view.get(&change.key).and_then(|m| m.read::<EntityBody>()).and_then(|b| b.fields.get("turn").and_then(|t| key_of_hex(t)));
+                match (change.how, named) {
+                    (HeardHow::Written | HeardHow::Changed, Some(turn)) => turn,
+                    _ => continue,
                 }
-                HeardHow::Written | HeardHow::Changed => {}
+            } else {
+                change.key.clone()
+            };
+            if !scored_now.insert(source.clone()) {
+                continue;
             }
-            let Some(row) = view.get(&change.key) else { continue };
-            let Ok(texts) = texts_of(view, memory, &change.key, &row, memory.writer()) else { continue };
+            let key = owed_key(&source);
+            let standing = view.get(&key);
+            if change.kind != theirs::TALK_MESSAGE && matches!(change.how, HeardHow::Archived | HeardHow::Erased) {
+                if standing.is_some() {
+                    batch = batch.delete(key);
+                }
+                continue;
+            }
+            let Some(row) = view.get(&source) else { continue };
+            let Ok(texts) = texts_of(view, memory, &source, &row, memory.writer()) else { continue };
             let version = row.version();
-            if standing.as_ref().and_then(owed_row).is_some_and(|o| o.source.version == version) {
+            let scored_from: Vec<SourceAt> = texts.iter().map(|t| SourceAt { key: t.text_row.clone(), version: t.version }).collect();
+            if standing.as_ref().and_then(owed_row).is_some_and(|o| o.source.version == version && o.scored_from == scored_from) {
                 unchanged += 1;
                 continue;
             }
@@ -113,9 +127,12 @@ impl ExtractBody {
             let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &known).1).max_by_key(|s| s.score);
             let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
             features.extend(self.sieve_flags(cx, &texts));
-            let new = OwedRow { source: SourceAt { key: change.key.clone(), version }, score, features, scored_at: cx.at, read: None };
+            // EVERY row scored is a source of the owed row: a reader not shown one of them is shown no feature
+            // inferred from it, and an erase of one takes the row with it.
+            let sources: Vec<RowKey> = std::iter::once(source.clone()).chain(scored_from.iter().map(|s| s.key.clone()).filter(|k| k != &source)).collect();
+            let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from };
             let draft = Draft::in_form(key, kinds::OWED, row.place, &new).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
-            match memory.put_table_row(view, owed_kind(self), &wcx, draft, &[change.key.clone()]) {
+            match memory.put_table_row(view, owed_kind(self), &wcx, draft, &sources) {
                 Ok(put) => {
                     batch = batch.and(put);
                     scored += 1;
@@ -180,7 +197,11 @@ impl ExtractBody {
                 unchanged += 1;
                 continue;
             };
-            if owed.source.version != span.version {
+            // A read mark is set only against the LIVE revisions of what was read: the source at the version named,
+            // and every text row scored still at the version scored. A change since makes the span owed again at the
+            // sweep's next stretch (it hears messages too).
+            let live = |at: &SourceAt| view.get(&at.key).is_some_and(|r| r.version() == at.version);
+            if owed.source.version != span.version || (read && !(live(&owed.source) && owed.scored_from.iter().all(live))) {
                 moved += 1;
                 unchanged += 1;
                 continue;
@@ -192,7 +213,8 @@ impl ExtractBody {
             }
             owed.read = mark;
             let draft = Draft::in_form(key, kinds::OWED, row.place, &owed).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
-            batch = batch.and(memory.put_table_row(view, owed_kind(self), &wcx, draft, &[span.key.clone()])?);
+            let sources: Vec<RowKey> = std::iter::once(span.key.clone()).chain(owed.scored_from.iter().map(|s| s.key.clone()).filter(|k| k != &span.key)).collect();
+            batch = batch.and(memory.put_table_row(view, owed_kind(self), &wcx, draft, &sources)?);
             changed += 1;
         }
         if changed == 0 && moved > 0 && moved as usize == asked.spans.len() {
