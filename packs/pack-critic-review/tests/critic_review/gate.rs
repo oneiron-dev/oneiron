@@ -133,7 +133,7 @@ fn outcome_record_with_no_anchor_is_refused_with_critic_no_anchor_and_with_an_ow
 }
 
 #[test]
-fn a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_once() {
+fn a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_once_and_the_erase_of_the_result_takes_it() {
     use pack_tasks::forms::{FinishArgs, Moved, TaskRef};
     let mut vault = open();
     let task = create_task(&mut vault, "write the summary");
@@ -161,6 +161,11 @@ fn a_reviewed_task_that_reads_as_done_gives_one_outcome_row_through_the_feed_onc
     vault.reopen();
     vault.ticks(3);
     assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 1, "heard again, it is the row that stands");
+    // The erase of the result alone is told, and the outcome it anchored goes with it.
+    let result = vault.stored_rows().into_iter().map(|(key, _)| key).find(|key| key.table == pack_tasks::kinds::RESULT).expect("the result is stored");
+    vault.reopen();
+    vault.erase(&result, home());
+    assert_eq!(rows_in(&mut vault, &kinds::OUTCOME), 0, "the outcome of an erased result is gone");
 }
 
 /// The form this pack reads a row of `tasks.result` in is the real pack's stored form, byte for byte.

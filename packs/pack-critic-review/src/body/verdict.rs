@@ -188,6 +188,25 @@ impl CriticBody {
                 }
             }
         }
+        // An erase of a result is always told (VOL-HEARD-ERASE): the outcomes it anchored go with it, so nothing the
+        // result said (its state, its writer, its judgement) stays in a row of this pack.
+        for change in heard.changes.iter().filter(|change| change.kind == others::TASKS_RESULT && matches!(change.how, HeardHow::Erased)) {
+            let (Some(task), Some(result_id)) = (change.key.key.get(..33).and_then(Id::from_stored), own_id(&change.key.key)) else {
+                skipped += 1;
+                continue;
+            };
+            for review in &reviews_of(view, &RowKey::by_id(TABLE_ENTITY, task)) {
+                let Ok(outcomes) = parts_of::<OutcomeBody>(view, &kinds::OUTCOME, review) else {
+                    skipped += 1;
+                    continue;
+                };
+                for (outcome, body) in outcomes {
+                    if matches!(body.anchor, Some(Anchor::TaskResult { result, .. }) if result == result_id) {
+                        batch = batch.delete(part_key(kinds::OUTCOME, review, &outcome));
+                    }
+                }
+            }
+        }
         let answer = Answer { output: output(&Heard { outcomes: count, skipped }), batch, ..Answer::default() };
         Ok(if count > 0 { answer.ending_in(receipts::ANCHORED) } else { answer })
     }
