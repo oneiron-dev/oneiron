@@ -198,7 +198,6 @@ pub(crate) fn words() -> Vec<Name> {
 
 /// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
 /// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
-#[cfg_attr(not(test), allow(dead_code, reason = "joined by `tables.rs`, whose owner adds the line NOTES-J1.md names"))]
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     vec![PURPOSE_ACT_RANDOM]
 }

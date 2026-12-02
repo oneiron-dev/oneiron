@@ -506,10 +506,9 @@ fn effect_words() -> Vec<Name> {
 fn receive_words() -> Vec<Name> {
     crate::receive::words()
 }
-/// `call.rs` has no `purposes()` in this copy and makes no id under a purpose of its own (its ids
-/// are the lead's `CallId`, `HeldId`, `ReceiptId`): switch to `crate::call::purposes()` at the merge.
+/// The purposes `call.rs` makes ids under of its own (an act's random bytes).
 fn call_purposes() -> Vec<Purpose> {
-    Vec::new()
+    crate::call::purposes()
 }
 /// `tick.rs` has no `purposes()` in this copy: its one constant, switched to
 /// `crate::tick::purposes()` at the merge.
