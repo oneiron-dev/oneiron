@@ -79,7 +79,7 @@ pub struct OutsideRequest {
     pub bound: Option<core_pack_api::BoundEnvelope>,
     /// The operation declares a look-up (`PortOperation::look_up`); `None`: a request a step of the Gate's own made.
     pub look_up: Option<bool>,
-    /// The operation is declared never sent a second time (`PortOperation::never_sent_again`, need BROWSER-N6).
+    /// The operation is declared never sent a second time (`Declaration::never_sent_again`, need BROWSER-N6).
     pub never_sent_again: bool,
 }
 

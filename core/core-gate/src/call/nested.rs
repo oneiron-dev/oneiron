@@ -78,6 +78,14 @@ pub(crate) struct PortFacts<'g> {
 }
 
 /// The Gate's `CoreCalls` for one run of one pack's body.
+/// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
+/// (need BROWSER-N6), read from the build's declarations: the intent freezes it at the bind.
+pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> bool {
+    let offerer = gate.tables.ports.owner_of(&call.port);
+    let marked = (call.port.clone(), call.operation.clone());
+    gate.compiled.iter().filter(|d| d.name == *sender || Some(&d.name) == offerer).any(|d| d.never_sent_again.contains(&marked))
+}
+
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
@@ -772,7 +780,7 @@ impl GateCalls<'_> {
                 crate::effect::RequestFrame::read(request).map_or(Ok(()), |frame| crate::effect::declared(&gate.tables, &self.header.act.verb, &frame))?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
-                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: operation.is_some_and(|o| o.never_sent_again) });
+                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: never_sent_again(&gate, &self.pack, call) });
                 return Ok(PortAnswer::Journalled(RequestKey { act: self.outer.0, number }));
             }
             reach

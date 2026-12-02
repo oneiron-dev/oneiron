@@ -570,25 +570,13 @@ pub struct PortOperation {
     /// Sent again under the same key, it does no more (GA-5).
     #[serde(default, skip_serializing_if = "is_false")]
     pub safe_to_repeat: bool,
-    /// A request of this operation is never sent a second time (need BROWSER-N6: a press, a payment). When nobody
-    /// can tell what became of a send (no look-up, or one that cannot tell), the core asks nobody "send again": the
-    /// act ends not confirmed and nothing leaves again. It wins over `safe_to_repeat`. A declaration that sets none
-    /// keeps the bytes and the pin it had before this item existed.
-    /// It can NOT: stop a look-up, take back a request that left, or give back a hold (not confirmed is never zero).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub never_sent_again: bool,
 }
 
 impl PortOperation {
     /// An operation of this reach with these forms: the far side cannot be asked what became of it, and it is not
     /// declared safe to send again.
     pub fn new(name: Name, reach: Reach, request: Name, answer: Name) -> PortOperation {
-        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false, never_sent_again: false }
-    }
-    /// The same operation, declared never sent a second time (see the field `never_sent_again`).
-    pub fn never_sent_again(mut self) -> PortOperation {
-        self.never_sent_again = true;
-        self
+        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false }
     }
     /// A read outside or inside is safe to repeat by what it is; an effect outside only when it says so.
     pub fn repeats_safely(&self) -> bool {
@@ -799,6 +787,14 @@ pub struct Declaration {
     /// another pack (a name that is not one of this declaration's kinds marks nothing); or widen what any body reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_by_callers: Vec<Name>,
+    /// Operations of ports, each as (port, operation), whose request is never sent a second time (need BROWSER-N6:
+    /// a press, a payment): a request of one that this pack's verb sends, or that goes through a port this pack
+    /// offers. When nobody can tell what became of such a send (no look-up, or one that cannot tell), the core asks
+    /// nobody "send again": the act ends not confirmed and nothing leaves again. It wins over `safe_to_repeat`. A
+    /// declaration that names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: stop a look-up, take back a request that left, or give back a hold (not confirmed is never zero).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_sent_again: Vec<(Name, Name)>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -864,6 +860,7 @@ impl Declaration {
             sealed_formats: Vec::new(),
             agents: Vec::new(),
             named_by_callers: Vec::new(),
+            never_sent_again: Vec::new(),
         }
     }
 
@@ -924,6 +921,7 @@ impl Declaration {
         d.sealed_formats.sort_by(|a, b| a.purpose.cmp(&b.purpose));
         d.agents.sort_by(|a, b| a.name.cmp(&b.name));
         d.named_by_callers.sort();
+        d.never_sent_again.sort();
         d
     }
 

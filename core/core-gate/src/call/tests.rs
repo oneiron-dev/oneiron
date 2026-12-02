@@ -572,6 +572,20 @@ fn a_row_of_the_called_packs_kind_is_refused_unless_marked_and_given_and_one_abs
     assert!(!put_since.named_rows_stand(&GivesNone, &GivesNone, &vault), "a row now held by the vault ends the act, though the view does not give it");
 }
 
+/// Need BROWSER-N6, read from the declarations: an operation the SENDING pack lists in `Declaration::never_sent_again`
+/// is frozen as never sent again on its intent; another operation, or the same one sent by another pack, is not.
+#[test]
+fn an_operation_the_sending_pack_lists_never_sent_again_is_frozen_so_and_no_other() {
+    let mut gate = pack_gate();
+    let (port, press) = (Name::new("notes.driver"), Name::new("notes.driver.press"));
+    let marked = gate.compiled.iter_mut().find(|d| d.name == NOTES).expect("the notes pack is compiled");
+    marked.never_sent_again = vec![(port.clone(), press.clone())];
+    let call = |operation: &Name| core_pack_api::PortCall::new(port.clone(), operation.clone());
+    assert!(nested::never_sent_again(&gate, &NOTES, &call(&press)), "the press the sending pack lists");
+    assert!(!nested::never_sent_again(&gate, &NOTES, &call(&Name::new("notes.driver.look"))), "another operation of the port");
+    assert!(!nested::never_sent_again(&gate, &Name::new("other"), &call(&press)), "the same operation sent by a pack that lists nothing");
+}
+
 /// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
 /// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
 /// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to
