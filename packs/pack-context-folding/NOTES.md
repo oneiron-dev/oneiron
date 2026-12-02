@@ -172,7 +172,10 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
   profile's literal pins: no source in this pack.
 - (mend 3) NOT DONE: the ask-again path through a try the Gate or the Store refused (third reading, the HALF line of
   owed_fold.rs 112, and the LOW of owed_fold.rs 116: a compact's caller who cannot see a turn of the in-flight ask's
-  list owes nothing again, silently). No test reaches it: the run ran out of time before a refused try was built.
+  list owes nothing again, silently). Measured, not committed (a red test): a held writer's call ended
+  `gate.envelope_changed` (a first walk at the place put the fill turn it named) leaves its work's try ended
+  `gate.work_entry_guarded`; a later `fold.compact` makes no new try, no epoch lands and the ask stays in flight.
+  The in-flight mark outlives its work on this path; not mended.
 - (mend 2) Work the core CANCELS (a Grant taken back ends a running fold): the core asks no cancelled work again, so
   the ask stays in flight and the run does not fold again (measured: Grant taken back, given again, a compact, an
   hour: one epoch, two asks wait). FOLD-WORK-CANCELLED, filed. Meanwhile a person sees `fold.compact` answer with no
