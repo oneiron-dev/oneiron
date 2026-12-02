@@ -244,7 +244,7 @@ pub struct CommentAsked {
     pub text: String,
 }
 
-/// What `artifacts.comment` answers, and the input and answer of `artifacts.comment.remove`.
+/// What `artifacts.comment` answers, and the input and answer of `artifacts.comment.remove` and of its restore.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commented {
     pub artifact: RowKey,

@@ -91,13 +91,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::UNITS, form::VERSION_ASKED, form::UNITS).calling(port::KIND, port::UNITS),
         VerbDecl::read(verbs::THREADS, form::ARTIFACT_ASKED, form::THREADS),
         VerbDecl::read(verbs::THREAD_BRIEF, form::THREAD_NAMED, form::BRIEFING),
-        work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)),
+        // An upload that says what it was made from asks the kind's filler whether that version stands.
+        work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::VERSIONS),
         work(verbs::EXPORT, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::FILE),
         work(verbs::VERSION_ARCHIVE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_RESTORE)),
         work(verbs::VERSION_RESTORE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_ARCHIVE)),
         work(verbs::COMMENT, form::COMMENT_ASKED, form::COMMENTED, by(verbs::COMMENT_REMOVE)).calling(port::KIND, port::VERSIONS),
-        // A removed comment's row is gone; a new comment is a new row under a new id, so no verb undoes a remove.
-        work(verbs::COMMENT_REMOVE, form::COMMENTED, form::COMMENTED, Undo::Unstated),
+        // A removed comment keeps its row under a removed mark: the restore is its undo, and no words are lost.
+        work(verbs::COMMENT_REMOVE, form::COMMENTED, form::COMMENTED, by(verbs::COMMENT_RESTORE)),
+        work(verbs::COMMENT_RESTORE, form::COMMENTED, form::COMMENTED, by(verbs::COMMENT_REMOVE)),
         work(verbs::THREAD_RESOLVE, form::THREAD_NAMED, form::THREAD_STATE, by(verbs::THREAD_REOPEN)),
         work(verbs::THREAD_REOPEN, form::THREAD_NAMED, form::THREAD_STATE, by(verbs::THREAD_RESOLVE)),
         // CHOICE[ART-4]: a thread records a task the caller made; this pack calls no pack of tasks.
@@ -135,6 +137,6 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::THREAD_BRIEF, verbs::SERVE];
-    let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
+    let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::COMMENT_RESTORE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
     vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
 }

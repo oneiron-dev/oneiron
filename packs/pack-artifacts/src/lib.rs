@@ -75,6 +75,7 @@ pub mod verbs {
     pub const VERSION_RESTORE: Name = Name::new("artifacts.version.restore");
     pub const COMMENT: Name = Name::new("artifacts.comment");
     pub const COMMENT_REMOVE: Name = Name::new("artifacts.comment.remove");
+    pub const COMMENT_RESTORE: Name = Name::new("artifacts.comment.restore");
     pub const THREAD_RESOLVE: Name = Name::new("artifacts.thread.resolve");
     pub const THREAD_REOPEN: Name = Name::new("artifacts.thread.reopen");
     pub const THREAD_ASSIGN: Name = Name::new("artifacts.thread.assign");

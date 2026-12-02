@@ -60,6 +60,9 @@ impl ThreadRow {
 pub struct CommentRow {
     pub comment: Id,
     pub text: String,
+    /// Set by `artifacts.comment.remove`: the words stay in the row, are shown to no read, and go at an erase.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 fn thread_key(artifact: &RowKey, thread: Id) -> RowKey {
@@ -96,7 +99,7 @@ impl Act<'_> {
     }
 
     /// The artifact's versions as the kind's filler answers them, once `version` is one of them that stands.
-    fn version_stands(&self, artifact: &RowKey, row: &Row, version: u64) -> Result<Vec<VersionSeen>, Refusal> {
+    pub(super) fn version_stands(&self, artifact: &RowKey, row: &Row, version: u64) -> Result<Vec<VersionSeen>, Refusal> {
         let versions: Vec<VersionSeen> = self.ask(row, port::VERSIONS, &ArtifactAsked { artifact: artifact.clone() })?;
         let recorded = versions.iter().any(|seen| seen.number == version && !seen.archived);
         check_named_version(version, recorded).map_err(|why| refuse(words::NO_SUCH_VERSION, format!("no such version of the artifact stands ({why:?})")))?;
@@ -125,7 +128,7 @@ impl Act<'_> {
         self.artifact(&named.artifact)?;
         let (body, _) = self.thread(&named.artifact, named.thread)?;
         let task = body.task.ok_or_else(|| refuse(words::FORM_REFUSED, "the thread is assigned to no task: a briefing is a task's"))?;
-        let comments: Vec<String> = self.view.scan(&tables::COMMENT, &comments_prefix(&named.artifact, named.thread)).into_iter().filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok()).map(|comment| comment.text).collect();
+        let comments: Vec<String> = self.view.scan(&tables::COMMENT, &comments_prefix(&named.artifact, named.thread)).into_iter().filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok()).filter(|comment| !comment.removed).map(|comment| comment.text).collect();
         let texts: Vec<&str> = comments.iter().map(String::as_str).collect();
         let transcript = thread_transcript(&texts).map_err(|TranscriptRefused::BytesCeilingPassed { ceiling }| refuse(words::OVER_CEILING, format!("the thread's comments hold more than {ceiling} bytes (the ceiling TRANSCRIPT_BYTES_CEILING)")))?;
         let (thread, artifact, task) = (named.thread.to_hex(), core_pack_api::base::hex::encode(&named.artifact.key), task.to_hex());
@@ -143,7 +146,7 @@ impl Act<'_> {
                 let thread = Id::from_stored(key.get(prefix.len()..)?)?;
                 let body: ThreadRow = row.read_in_form().ok()?;
                 let comments = self.view.scan(&tables::COMMENT, &comments_prefix(&asked.artifact, thread)).into_iter();
-                let comments = comments.filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok().map(|comment| CommentSeen { comment: comment.comment, text: comment.text, writer: row.stamp.who, written: row.stamp.when }));
+                let comments = comments.filter_map(|(_, row)| row.read_in_form::<CommentRow>().ok().filter(|comment| !comment.removed).map(|comment| CommentSeen { comment: comment.comment, text: comment.text, writer: row.stamp.who, written: row.stamp.when }));
                 Some(ThreadSeen { thread, version: body.version, anchor: body.anchor, locator: body.locator, status: body.status, task: body.task, detached_text: body.detached_text, offers: body.offers, comments: comments.collect() })
             })
             .collect();
@@ -168,20 +171,29 @@ impl Act<'_> {
         };
         let comment = Id::of(purposes::COMMENT, &[&self.cx.act.to_stored()]);
         let key = RowKey::new(tables::COMMENT, [comments_prefix(&asked.artifact, thread).as_slice(), &self.cx.at.0.to_be_bytes(), &comment.to_stored()].concat());
-        let draft = Draft::in_form(key, kinds::COMMENT, artifact.place, &CommentRow { comment, text: asked.text }).map_err(unreadable)?;
+        let draft = Draft::in_form(key, kinds::COMMENT, artifact.place, &CommentRow { comment, text: asked.text, removed: false }).map_err(unreadable)?;
         // A comment is written from its thread (put by this batch, or standing): it is read by the thread's readers
         // and goes with the thread, which goes with its artifact.
         let written = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::COMMENT), &self.writer().0, draft, &[thread_key(&asked.artifact, thread)], &batch)?;
         Ok(done(&Commented { artifact: asked.artifact, thread, comment }, batch.and(written)).ending_in(receipts::COMMENTED))
     }
 
-    /// `artifacts.comment.remove`: the comment's row goes.
-    pub(super) fn remove_comment(&self, named: Commented) -> Result<Answer, Refusal> {
-        self.artifact(&named.artifact)?;
-        let prefix = comments_prefix(&named.artifact, named.thread);
-        let mut rows = self.view.scan(&tables::COMMENT, &prefix).into_iter();
-        let (key, _) = rows.find(|(_, row)| row.read_in_form::<CommentRow>().is_ok_and(|comment| comment.comment == named.comment)).ok_or_else(no_thread)?;
-        Ok(done(&named, Batch::new().delete(RowKey::new(tables::COMMENT, key))))
+    /// `artifacts.comment.remove` and `artifacts.comment.restore`: the comment's row stays, with its words, under a
+    /// removed mark (the old comments were append-only: no act but an erase destroyed a person's words). A removed
+    /// comment is shown to no read and is in no briefing; an erase takes it with its thread.
+    pub(super) fn set_removed(&self, named: Commented, removed: bool) -> Result<Answer, Refusal> {
+        let artifact = self.artifact(&named.artifact)?;
+        let rows = self.view.scan(&tables::COMMENT, &comments_prefix(&named.artifact, named.thread)).into_iter();
+        let mut comments = rows.filter_map(|(key, row)| row.read_in_form::<CommentRow>().ok().map(|comment| (key, row, comment)));
+        let (key, row, mut comment) = comments.find(|(_, _, comment)| comment.comment == named.comment).ok_or_else(no_thread)?;
+        if comment.removed == removed {
+            return Ok(done(&named, Batch::new()));
+        }
+        comment.removed = removed;
+        let key = RowKey::new(tables::COMMENT, key);
+        let draft = Draft::in_form(key.clone(), kinds::COMMENT, artifact.place, &comment).map_err(unreadable)?;
+        let batch = self.core.memory().put_table_row_in_batch(self.view, self.kind(&kinds::COMMENT), &self.writer().0, draft, &[thread_key(&named.artifact, named.thread)], &Batch::new())?;
+        Ok(done(&named, batch.expect(key, Expected::Version(row.version()))))
     }
 
     /// `artifacts.thread.resolve` and `artifacts.thread.reopen`.

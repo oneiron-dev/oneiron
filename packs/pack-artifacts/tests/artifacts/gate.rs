@@ -281,6 +281,51 @@ fn a_member_who_names_the_publisher_as_the_one_the_act_is_for_is_not_served_the_
     assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve_of(&file), home()).bytes, b"for the publisher alone", "the proved owner is served");
 }
 
+/// The old comments were append-only: no act but an erase destroyed a person's words. A removed comment keeps its
+/// row under a removed mark: no read and no briefing shows its words, and the restore, its declared undo, brings
+/// them back.
+#[test]
+fn a_removed_comment_is_shown_to_no_read_keeps_its_row_and_is_brought_back_by_its_declared_undo() {
+    const WORDS: &str = "the words a person wrote";
+    let mut vault = vault();
+    let (file, _) = uploaded(&mut vault, None, &format!("{HERON}\n"));
+    let at = locator_of(&mut vault, &file, 1, HERON);
+    let first: Commented = vault.owner(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::NewThread { version: 1, locator: at }, text: WORDS.into() }, home());
+    let _: Commented = vault.owner(verbs::COMMENT_REMOVE, &first, home());
+    assert!(threads(&mut vault, &file)[0].comments.is_empty(), "a removed comment is shown to no read");
+    let kept = vault.tables_holding(WORDS.as_bytes());
+    assert!(kept.iter().any(|table| table.starts_with("artifacts.comment")), "the words stay in the comment's row: {kept:?}");
+    vault.reopen();
+    let _: Commented = vault.owner(verbs::COMMENT_RESTORE, &first, home());
+    assert_eq!(threads(&mut vault, &file)[0].comments.iter().map(|comment| (comment.comment, comment.text.as_str())).collect::<Vec<_>>(), [(first.comment, WORDS)], "the restore brings the same comment back");
+    let declared = declaration();
+    let undo_of = |verb: &Name| declared.verbs.iter().find(|decl| &decl.name == verb).and_then(|decl| match &decl.access {
+        core_pack_api::Access::Write { undo, .. } => Some(undo.clone()),
+        _ => None,
+    });
+    assert_eq!(undo_of(&verbs::COMMENT_REMOVE), Some(core_pack_api::Undo::ByVerb { verb: verbs::COMMENT_RESTORE }));
+    assert_eq!(undo_of(&verbs::COMMENT_RESTORE), Some(core_pack_api::Undo::ByVerb { verb: verbs::COMMENT_REMOVE }));
+}
+
+/// What an upload says it was made from is checked: the artifact is shown to the act at its place and the version
+/// stands, or the upload is refused and nothing is written. A version's lineage names no row its writer cannot read.
+#[test]
+fn an_upload_made_from_an_artifact_its_writer_may_not_read_or_from_a_version_that_does_not_stand_is_refused_and_writes_nothing() {
+    let mut vault = vault();
+    let other: Uploaded = vault.owner(verbs::UPLOAD, &text_file(None, "kept at another place"), elsewhere());
+    let (file, _) = uploaded(&mut vault, None, "the original");
+    let ned = vault.let_in("Ned", Some(home()));
+    let copy_of = |artifact: RowKey, version| Upload { made_from: Some(VersionAsked { artifact, version }), ..text_file(None, "a copy that names its origin") };
+    assert_eq!(word(vault.call_as(&ned.key, verbs::UPLOAD, &copy_of(file_key(other.file), 1), home())), words::NO_SUCH_ARTIFACT, "an artifact at a place the writer may not read");
+    assert_eq!(word(vault.call_as(&ned.key, verbs::UPLOAD, &copy_of(file.clone(), 7), home())), words::NO_SUCH_VERSION, "a version that does not stand");
+    let rows = vault.stored_rows();
+    assert_eq!((rows.iter().filter(|(_, row)| row.kind == kinds::FILE).count(), rows.iter().filter(|(_, row)| row.kind == kinds::VERSION).count()), (2, 2), "nothing is written by a refused upload");
+    vault.reopen();
+    let copied: Uploaded = vault.done_by(Some(ned.key), verbs::UPLOAD, &copy_of(file.clone(), 1), home());
+    let versions: Vec<VersionSeen> = vault.owner(verbs::VERSIONS, &ArtifactAsked { artifact: file_key(copied.file) }, home());
+    assert_eq!(versions[0].made_from, Some(VersionAsked { artifact: file, version: 1 }), "a copy of a version its writer reads says so");
+}
+
 /// A restore carries a thread back by its exact stored address, never by a diff: the span shrank at version 2, and
 /// at version 3, which holds version 1's bytes again, the thread stands on the whole line as it did at version 1.
 #[test]

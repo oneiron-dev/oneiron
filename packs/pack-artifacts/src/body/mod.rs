@@ -169,8 +169,8 @@ impl CompiledBody for ArtifactsBody {
             act.brief(decode(args, "the thread named")?)
         } else if name == &verbs::COMMENT {
             act.comment(decode(args, "the comment")?)
-        } else if name == &verbs::COMMENT_REMOVE {
-            act.remove_comment(decode(args, "the comment named")?)
+        } else if name == &verbs::COMMENT_REMOVE || name == &verbs::COMMENT_RESTORE {
+            act.set_removed(decode(args, "the comment named")?, name == &verbs::COMMENT_REMOVE)
         } else if name == &verbs::THREAD_RESOLVE || name == &verbs::THREAD_REOPEN {
             act.set_status(decode(args, "the thread named")?, name == &verbs::THREAD_RESOLVE)
         } else if name == &verbs::THREAD_ASSIGN {

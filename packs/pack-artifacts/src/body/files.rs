@@ -128,6 +128,12 @@ impl Act<'_> {
             None => Target::New { origin: self.cx.act.to_stored().to_vec(), place: self.cx.place },
             Some(file) => Target::Standing(file),
         };
+        // What the upload says it was made from is the caller's word: the artifact is shown to this act at its place
+        // and the version stands, or nothing is written.
+        if let Some(from) = &upload.made_from {
+            let origin = self.artifact(&from.artifact)?;
+            self.version_stands(&from.artifact, &origin, from.version)?;
+        }
         let (uploaded, batch) = self.add_version(target, &upload.name, &upload.media_type, &upload.bytes, upload.fork_from, upload.made_from)?;
         Ok(if uploaded.new_version { done(&uploaded, batch).ending_in(receipts::UPLOADED) } else { done(&uploaded, batch) })
     }
