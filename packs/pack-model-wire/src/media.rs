@@ -82,7 +82,7 @@ pub fn gemini_image_answer(body: &Value) -> WireResult<Served> {
     });
     let model_answered = body.get("modelVersion").and_then(Value::as_str).map(str::to_owned);
     images.extend(texts);
-    Ok((images, Terminal { finish: Finish::Stop, usage, model_answered }))
+    Ok((images, Terminal { finish: Finish::Stop, usage, model_answered, partial: None }))
 }
 
 /// The path of an OpenAI image generation, after the route's base path.
@@ -188,7 +188,7 @@ pub fn transcription_answer(body: &Value) -> WireResult<Served> {
         let (input, output) = (count("input_tokens").unwrap_or(0), count("output_tokens").unwrap_or(0));
         Usage { input: InputUsage { total: input, ..Default::default() }, output: OutputUsage { total: output, text: output, reasoning: 0 } }
     });
-    Ok((vec![Part::Text { text: text.to_owned(), signature: None }], Terminal { finish: Finish::Stop, usage, model_answered: None }))
+    Ok((vec![Part::Text { text: text.to_owned(), signature: None }], Terminal { finish: Finish::Stop, usage, model_answered: None, partial: None }))
 }
 
 /// An OpenAI image answer of a status of success (old `decode_response`): exactly one item with its `b64_json`,
@@ -217,7 +217,7 @@ pub fn openai_image_answer(body: Value, fields: &std::collections::BTreeMap<Stri
         _ => return Err(ends(FailureClass::InvalidRequest, "output_format")),
     };
     let parts = vec![Part::Image { media_type: media_type.into(), image: ImageContent::Base64 { data: encoded } }];
-    Ok((parts, Terminal { finish: Finish::Stop, usage: None, model_answered: None }))
+    Ok((parts, Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None }))
 }
 
 /// The width every vector of one embedding call has (old `embed_released`): the `dimensions` the call asked for,

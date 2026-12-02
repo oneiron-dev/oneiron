@@ -143,10 +143,10 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
         head.insert(key.clone(), json_text(value)?);
     }
     // The chat names of the output cap are one Responses field.
-    crate::wire_common::apply_output_cap(&mut head, "max_output_tokens", limits, None);
     for (key, value) in options.to_wire_fields() {
         head.insert(key, value);
     }
+    crate::wire_common::apply_output_cap(&mut head, "max_output_tokens", limits, None);
     let mut reasoning = match head.remove("reasoning") {
         Some(Value::Object(options)) => options,
         Some(_) => return Err(failure(FailureClass::InvalidRequest)),
@@ -413,7 +413,7 @@ pub fn parse_output(response: &Value) -> WireResult<Served> {
     }
     let usage = response.get("usage").map(parse_usage);
     let model_answered = (!model.is_empty()).then(|| model.to_owned());
-    Ok((parts, Terminal { finish, usage, model_answered }))
+    Ok((parts, Terminal { finish, usage, model_answered, partial: None }))
 }
 
 /// Old `ToolHeader`: a function call's id and name, and whether its arguments came as deltas.
@@ -466,10 +466,15 @@ impl ResponsesStream {
                 let item = event.get("item").ok_or(failure(FailureClass::InvalidRequest))?;
                 match item.get("type").and_then(Value::as_str) {
                     Some("function_call") => {
+                        let named = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
                         let header = self.tools.entry(index).or_default();
                         if header.call_id.is_empty() {
-                            header.call_id = item.get("call_id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                            header.name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                            header.call_id = named("call_id").to_owned();
+                            header.name = named("name").to_owned();
+                        } else if [(named("call_id"), &header.call_id), (named("name"), &header.name)].iter().any(|(said, opened)| !said.is_empty() && said != opened) {
+                            // A later item that names another call or tool is not the call that opened: it is
+                            // refused, never read under the opened header.
+                            return Err(failure(FailureClass::InvalidRequest));
                         }
                         let header = header.clone();
                         self.tool_called = true;
@@ -658,5 +663,22 @@ mod tests {
         assert!(event_is_terminal(&event));
         assert!(!event_is_terminal(&json!({ "type": "response.output_text.delta" })));
         assert_eq!(error_code(&json!({ "type": "response.failed", "error": { "code": "x" } })), None);
+    }
+
+    /// Old Responses stream: the identity of a function call is the one its item opened with. A done item that
+    /// names another call id or another tool is refused; it is never read under the header that opened. A done
+    /// item that names neither is the open call's.
+    #[test]
+    fn a_done_item_that_names_another_call_or_tool_than_the_one_that_opened_is_refused() {
+        let added = json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "function_call", "call_id": "call-1", "name": "look" } });
+        let done = |item: Value| json!({ "type": "response.output_item.done", "output_index": 0, "item": item });
+        for item in [json!({ "type": "function_call", "call_id": "call-2", "name": "look", "arguments": "{}" }), json!({ "type": "function_call", "call_id": "call-1", "name": "erase", "arguments": "{}" })] {
+            let mut stream = ResponsesStream::new();
+            stream.push_event(&added).expect("the item opens");
+            assert_eq!(stream.push_event(&done(item.clone())).expect_err("another identity").class, FailureClass::InvalidRequest, "{item}");
+        }
+        let mut stream = ResponsesStream::new();
+        stream.push_event(&added).expect("the item opens");
+        assert!(stream.push_event(&done(json!({ "type": "function_call", "arguments": "{}" }))).is_ok(), "no identity named: the open call's");
     }
 }

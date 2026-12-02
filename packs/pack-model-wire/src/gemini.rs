@@ -329,7 +329,7 @@ mod tests {
             params: BTreeMap::from([("max_output_tokens".to_owned(), "64".to_owned())]),
             provider_options: BTreeMap::new(),
             schema: None,
-            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None,
+            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new(),
         };
         let built = build_request(&request, &ModelLimits::not_stated(), false).expect("builds");
         assert_eq!(built.path, "/models/gemini-stand-in:generateContent");

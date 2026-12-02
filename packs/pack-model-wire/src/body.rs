@@ -203,7 +203,7 @@ impl WireBody {
             Wire::SpeechHosted => media::transcription_answer(&json),
             Wire::ImageOpenai => image_request::openai_prepare_image(request, &request.model).and_then(|prepared| media::openai_image_answer(json, &prepared.fields)),
             Wire::ImageOpenrouter => {
-                image_request::openrouter_parse_image_response(&json, &request.model).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: None, model_answered: None }))
+                image_request::openrouter_parse_image_response(&json, &request.model).map(|parts| (parts, Terminal { finish: crate::forms::Finish::Stop, usage: None, model_answered: None, partial: None }))
             }
             _ => Err(Failure::of(FailureClass::Unsupported)),
         };
@@ -349,7 +349,7 @@ fn hosted(codec: &str) -> HostedWire {
 /// The terminal of a call of several requests: the input tokens its answers counted, none when none counted any.
 fn counted(tokens: Option<u64>) -> Terminal {
     let usage = tokens.map(|total| crate::forms::Usage { input: crate::forms::InputUsage { total, ..Default::default() }, ..Default::default() });
-    Terminal { finish: crate::forms::Finish::Stop, usage, model_answered: None }
+    Terminal { finish: crate::forms::Finish::Stop, usage, model_answered: None, partial: None }
 }
 
 /// An entry's answer: the form's bytes.
@@ -367,7 +367,10 @@ impl CompiledBody for WireBody {
         if name == &wire.describe() {
             // A remote wire names no model of its own: the catalogue's offers name the provider's models, and the
             // provider says at a call whether one is there.
-            return Ok(answered(&SlotDescribed::default()));
+            // The Gate keeps no answer of the serve entry exactly when its declaration says so: the word a call off
+            // the record is handed on is read from the declaration, never written beside it.
+            let serve_keeps_no_answer = self.declaration.verbs.iter().any(|verb| verb.name == wire.serve() && verb.answer_not_kept);
+            return Ok(answered(&SlotDescribed { models: Vec::new(), serve_keeps_no_answer }));
         }
         if name == &wire.serve() {
             let request: SlotRequest = self.decode(name, input)?;

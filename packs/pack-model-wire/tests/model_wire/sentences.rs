@@ -26,7 +26,7 @@ fn chat_request(host: Option<&str>, kind: CallKind) -> SlotRequest {
         params: BTreeMap::new(),
         provider_options: BTreeMap::new(),
         schema: None,
-        deadline: None, limits: pack_model_wire::forms::ModelLimits::not_stated(), voice: None,
+        deadline: None, limits: pack_model_wire::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new(),
     }
 }
 
@@ -40,7 +40,7 @@ fn every_wire_installs_beside_the_offering_pack_and_is_reached_as_the_filler_the
     let mut vault = vault_reaching(&service, &[OPENAI]);
     for wire in Wire::ALL {
         let described: SlotDescribed = vault.owner(DESCRIBED, &wire.pack(), home());
-        assert_eq!(described, SlotDescribed::default(), "{wire:?} names no model of its own");
+        assert_eq!(described, SlotDescribed { models: Vec::new(), serve_keeps_no_answer: true }, "{wire:?} names no model of its own, and the Gate keeps no answer of its serve entry");
     }
     assert!(service.seen().is_empty(), "a describe sends nothing");
 }
@@ -183,7 +183,7 @@ fn a_request_its_model_cannot_take_a_mask_for_a_wire_that_carries_none_and_a_spe
     // The model of the offer takes no tool: all false and 0, as the walk hands the limits of a model it has no row of.
     let mut tooled = chat_request(Some(OPENAI), CallKind::Generate);
     tooled.tools = vec![ToolSpec { name: "look".to_string(), description: String::new(), input_schema: "{}".to_string() }];
-    tooled.limits = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0 };
+    tooled.limits = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0, prefill: false, reasoning_history: false, provider_max_output_tokens: 0 };
     let SlotAnswer::Failed(failure) = answer(Wire::Chat, &tooled) else { panic!("a tool for a model that takes none") };
     assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "tool_calling"));
     let image = |data: &str| ImageContent::Base64 { data: data.to_string() };

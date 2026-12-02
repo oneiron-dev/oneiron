@@ -53,19 +53,25 @@ const OUTPUT_CAP_KEYS: [&str; 3] = ["max_tokens", "max_completion_tokens", "max_
 /// Old `OutputCap::apply` (`crates/oneiron-server/src/models/output_cap.rs`), for every codec: every spelling of
 /// the output cap leaves the body, read or not (an endpoint that reads a spelling left behind would generate past
 /// the ceiling); the tightest one asked, else `fallback`, is held to the ceiling of the offer's model and written
-/// once as `field`, the name the endpoint reads. The old ceiling was the provider's configured one and was sent
-/// also when nothing was asked; the port's request carries the model's own maximum, which its provider holds by
-/// itself, so with nothing asked and no fallback no cap is written.
+/// once as `field`, the name the endpoint reads. The old ceiling was the provider row's configured one
+/// (`provider_max_output_tokens`), sent also when nothing was asked; the model's own maximum holds beside it, and
+/// the lower of the two is the ceiling. A codec calls this AFTER the caller's raw provider options are laid over
+/// the body, as the old backends did: an option cannot lift the cap or leave a second spelling behind.
 pub fn apply_output_cap(body: &mut serde_json::Map<String, Value>, field: &str, limits: &ModelLimits, fallback: Option<u64>) {
-    // No ceiling is stated by 0 (the walk has no row of the model) and by the largest number (no bound drawn).
-    let ceiling = Some(limits.max_output_tokens).filter(|ceiling| (1..u64::MAX).contains(ceiling));
+    // No ceiling is stated by 0 (no row, or the row names none) and by the largest number (no bound drawn).
+    let stated = |ceiling: u64| Some(ceiling).filter(|ceiling| (1..u64::MAX).contains(ceiling));
+    let of_provider = stated(limits.provider_max_output_tokens);
+    let ceiling = match (stated(limits.max_output_tokens), of_provider) {
+        (Some(model), Some(provider)) => Some(model.min(provider)),
+        (model, provider) => model.or(provider),
+    };
     let mut asked: Option<u64> = None;
     for key in OUTPUT_CAP_KEYS.into_iter().chain([field]) {
         if let Some(limit) = body.remove(key).as_ref().and_then(token_count) {
             asked = Some(asked.map_or(limit, |seen| seen.min(limit)));
         }
     }
-    if let Some(limit) = asked.or(fallback) {
+    if let Some(limit) = asked.or(fallback).or(of_provider) {
         body.insert(field.to_owned(), ceiling.map_or(limit, |ceiling| limit.min(ceiling)).into());
     }
 }
@@ -114,9 +120,14 @@ pub fn is_limit_status(status: u16, body: &Value) -> bool {
 pub fn limit_failure(status: u16, headers: &[(String, String)], body: &Value) -> Failure {
     let (header_wait, header_moments) = header_resets(headers);
     let retry_after_secs = retry_after_seconds(headers, body).or(header_wait);
-    let mut resets_at = reset_times(body);
-    resets_at.extend(header_moments);
-    resets_at.truncate(MAX_RESET_TIMES);
+    // The headers' moments are the provider's own word and stand first; the dates of the body's prose follow (its
+    // scan stops at four); a moment both name stands once; the list keeps the port's bound.
+    let mut resets_at: Vec<u64> = Vec::new();
+    for moment in header_moments.into_iter().chain(reset_times(body)) {
+        if !resets_at.contains(&moment) && resets_at.len() < crate::forms::RESETS_MAX {
+            resets_at.push(moment);
+        }
+    }
     let spent = if status == 402 || reads_as(body, &CREDIT_WORDS) {
         Some(SpentKind::Credit)
     } else if reads_as(body, &WINDOW_WORDS) || retry_after_secs.is_some_and(|seconds| seconds >= WINDOW_WAIT_SECS) {
@@ -430,7 +441,7 @@ impl Assembly {
             return Err(Failure::of(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
         }
         self.done = true;
-        events.push(StreamEvent::Done { message: Message { role: Role::Assistant, parts }, terminal: Terminal { finish, usage, model_answered: None } });
+        events.push(StreamEvent::Done { message: Message { role: Role::Assistant, parts }, terminal: Terminal { finish, usage, model_answered: None, partial: None } });
         Ok(events)
     }
 
@@ -449,7 +460,7 @@ impl Assembly {
         }
         self.pending.clear();
         self.done = true;
-        events.push(StreamEvent::Done { message: Message { role: Role::Assistant, parts: self.content() }, terminal: Terminal { finish: Finish::Cancelled, usage: Some(usage), model_answered: None } });
+        events.push(StreamEvent::Done { message: Message { role: Role::Assistant, parts: self.content() }, terminal: Terminal { finish: Finish::Cancelled, usage: Some(usage), model_answered: None, partial: None } });
         events
     }
 }

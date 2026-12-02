@@ -142,6 +142,9 @@ pub struct SlotRequest {
     pub limits: ModelLimits,
     /// A Speak call's voice, by the provider's own name; none: the provider's default.
     pub voice: Option<String>,
+    /// The raw spellings of a typed control (a tool, a JSON reply) that this model's abilities admit (old
+    /// `admit_raw_controls` of `oneiron-model/src/llm/catalog.rs`): no other raw spelling of one is forwarded.
+    pub raw_controls: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,7 +194,12 @@ pub struct Usage {
 pub struct Terminal {
     pub finish: Finish,
     pub usage: Option<Usage>,
+    /// The name the provider echoed. The usage is accounted to the model ADMITTED (the request's `model`), never to
+    /// this echo (old FIX 8314): the offering pack binds it, and the caller sees both names.
     pub model_answered: Option<String>,
+    /// Some: a part of the request failed with this failure and the rest answered (a rerank's batch); none: the
+    /// answer is whole.
+    pub partial: Option<Failure>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +279,9 @@ pub struct ModelHere {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotDescribed {
     pub models: Vec<ModelHere>,
+    /// True: the Gate keeps no answer of this filler's `serve` entry (a read, or a write declared
+    /// `answer_not_kept`). Only then does the offering pack hand it a call off the record.
+    pub serve_keeps_no_answer: bool,
 }
 
 /// The form of an answer in parts, for when the core carries one (need G42). A wire answers the whole
@@ -418,12 +429,19 @@ pub struct ModelLimits {
     pub reasoning: bool,
     pub context_tokens: u64,
     pub max_output_tokens: u64,
+    /// A last assistant message starts the model's reply.
+    pub prefill: bool,
+    /// Earlier reasoning parts may be sent back to the model.
+    pub reasoning_history: bool,
+    /// The provider row's own ceiling of output tokens, 0 = none stated: the lower of it and the caller's figure
+    /// is sent, and it is sent also when the caller asked none (old `models/output_cap.rs`).
+    pub provider_max_output_tokens: u64,
 }
 
 impl ModelLimits {
     /// Every capability admitted and no bound drawn: for a codec's own tests.
     pub fn not_stated() -> ModelLimits {
-        ModelLimits { streaming: true, tool_calling: true, tool_results: true, image_input: true, audio_input: true, json_response: true, reasoning: true, context_tokens: u64::MAX, max_output_tokens: u64::MAX }
+        ModelLimits { streaming: true, tool_calling: true, tool_results: true, image_input: true, audio_input: true, json_response: true, reasoning: true, context_tokens: u64::MAX, max_output_tokens: u64::MAX, prefill: true, reasoning_history: true, provider_max_output_tokens: 0 }
     }
 }
 

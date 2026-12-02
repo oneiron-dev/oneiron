@@ -67,21 +67,24 @@ impl ChatOptions {
 }
 
 /// Old `build_openai_chat_request`. Not carried (the port's request holds no catalogue row, MW-3): the solo flag,
-/// the prefill `prefix` mark, the reasoning history of an assistant message and the unversioned path; a local
-/// model's `chat_template_kwargs` for the effort (the port's request names no locality).
-// NAMES[model-routing]: the port's request carries the model's limits and no other field of its row, so these old
-// rules have no input yet:
-// the solo flag, the prefill mark, the reasoning history of an assistant message, the unversioned chat path, a local
-// model's `chat_template_kwargs` for the effort, and the binding of the usage to the model asked (old FIX 8314).
+/// the prefill `prefix` mark and the unversioned path; a local model's `chat_template_kwargs` for the effort (the
+/// port's request names no locality). The usage is bound to the model asked by the offering pack (old FIX 8314):
+/// this codec reports the provider's echo apart, as `model_answered`, and binds nothing to it.
+// NAMES[model-routing]: the port's limits say `prefill` (the model continues a last assistant message), but the old
+// flag `"prefix": true` was written only for a row whose metadata said `prefill_wire = prefix` (FIX 3187), and the
+// port carries no such choice: a last assistant message is sent as it is and the flag is written for no provider.
+// Without an input still: the solo flag, the unversioned chat path, a local model's `chat_template_kwargs`.
 pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) -> WireResult<WireRequest> {
     let options = ChatOptions::from_request(request)?;
     let format = response_format(request)?;
     admit(request, limits, &format, options.requires_reasoning(), stream, audio_format)?;
     let mut body = wire_params(request, &["reasoning_effort"])?;
-    apply_output_cap(&mut body, "max_tokens", limits, None);
     for (key, value) in options.to_wire_fields() {
         body.insert(key, value);
     }
+    // NAMES[model-routing]: the old provider row named the spelling its endpoint reads (`output_limit_field`:
+    // `max_tokens` or `max_completion_tokens`); the port's request carries no such choice, so `max_tokens` is written.
+    apply_output_cap(&mut body, "max_tokens", limits, None);
     if let Some(text) = request.params.get("reasoning_effort") {
         let effort = serde_json::from_str::<Value>(text).ok().and_then(|value| value.as_str().map(str::to_owned)).ok_or_else(|| fail(FailureClass::InvalidRequest, "reasoning_effort"))?;
         let reasoning = match body.remove("reasoning") {
@@ -105,7 +108,7 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) 
     body.insert("model".into(), json!(request.model));
     let mut messages = Vec::with_capacity(request.messages.len());
     for message in &request.messages {
-        messages.push(wire_message(message)?);
+        messages.push(wire_message(message, limits.reasoning_history)?);
     }
     body.insert("messages".into(), Value::Array(messages));
     body.insert("stream".into(), json!(stream));
@@ -134,8 +137,10 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) 
 }
 
 /// Old `openai_message`: a tool message is its first result; reasoning that is not full is not sent; one text part
-/// is a plain string.
-fn wire_message(message: &Message) -> WireResult<Value> {
+/// is a plain string. With `reasoning_history` (the offer's model takes its reasoning back), an assistant
+/// message's full reasoning goes, in order and joined as it is, into `reasoning_content` and not into its content;
+/// its signatures are not sent. Otherwise reasoning is text content, as every other message's is.
+fn wire_message(message: &Message, reasoning_history: bool) -> WireResult<Value> {
     if message.role == Role::Tool
         && let Some(Part::ToolResult { call_id, output, .. }) = message.parts.first()
     {
@@ -148,8 +153,11 @@ fn wire_message(message: &Message) -> WireResult<Value> {
         Role::Tool => "tool",
     };
     let (mut content, mut tool_calls) = (Vec::new(), Vec::new());
+    let apart = reasoning_history && message.role == Role::Assistant;
+    let mut reasoning: Option<String> = None;
     for part in &message.parts {
         match part {
+            Part::Reasoning { text, kind: ReasoningKind::Full, .. } if apart => reasoning.get_or_insert_with(String::new).push_str(text),
             Part::Reasoning { kind: ReasoningKind::Summary | ReasoningKind::Encrypted | ReasoningKind::Count, .. } => {}
             Part::Text { text, .. } | Part::Reasoning { text, .. } => content.push(json!({ "type": "text", "text": text })),
             Part::Image { media_type, image } => {
@@ -169,6 +177,9 @@ fn wire_message(message: &Message) -> WireResult<Value> {
     object.insert("role".into(), json!(role));
     let single = (content.len() == 1).then(|| content[0].get("text").and_then(Value::as_str).map(str::to_owned)).flatten();
     object.insert("content".into(), single.map_or(Value::Array(content), Value::String));
+    if let Some(reasoning) = reasoning {
+        object.insert("reasoning_content".into(), Value::String(reasoning));
+    }
     if !tool_calls.is_empty() {
         object.insert("tool_calls".into(), Value::Array(tool_calls));
     }
@@ -223,7 +234,7 @@ pub fn parse_response(body: &Value, refusal_message_max_bytes: usize) -> WireRes
     }
     let usage = body.get("usage").map(parse_usage);
     let model_answered = body.get("model").and_then(Value::as_str).map(str::to_owned);
-    Ok((parts, Terminal { finish, usage, model_answered }))
+    Ok((parts, Terminal { finish, usage, model_answered, partial: None }))
 }
 
 /// Old `parse_openai_tool_call`: arguments that are not JSON are kept as one JSON string.
@@ -391,7 +402,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn request(messages: Vec<Message>) -> SlotRequest {
-        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
+        SlotRequest { kind: CallKind::Generate, model: "chat-stand-in".into(), route: Route { provider: "openai".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None }, messages, tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     /// Old stream: the text, reasoning and tool fragments gather by index; a finish with usage ends the answer; a
@@ -453,5 +464,29 @@ mod tests {
         assert_eq!(class(429, "{}").class, FailureClass::RateLimited);
         assert_eq!(class(409, "{}").class, FailureClass::InvalidRequest);
         assert_eq!(class(502, "{}").class, FailureClass::ServerError);
+    }
+
+    /// Old `openai_message` (`crates/oneiron-llm/src/openai_compat/wire.rs`): only an offer whose model takes its
+    /// reasoning history gets an assistant message's full reasoning apart, joined, as `reasoning_content`;
+    /// otherwise it is text content, as in every other message.
+    #[test]
+    fn an_assistants_full_reasoning_goes_apart_as_reasoning_content_only_when_the_model_takes_its_history() {
+        let turn = Message { role: Role::Assistant, parts: vec![
+            Part::Reasoning { text: "think ".into(), signature: Some("s".into()), kind: ReasoningKind::Full, data: None },
+            Part::Reasoning { text: "twice".into(), signature: None, kind: ReasoningKind::Full, data: None },
+            Part::Text { text: "answer".into(), signature: None },
+        ] };
+        let user = Message { role: Role::User, parts: vec![Part::Reasoning { text: "aside".into(), signature: None, kind: ReasoningKind::Full, data: None }] };
+        let built = |history: bool| {
+            let limits = ModelLimits { reasoning_history: history, ..ModelLimits::not_stated() };
+            let body: Value = serde_json::from_slice(&build_request(&request(vec![user.clone(), turn.clone()]), &limits, false).unwrap().body).unwrap();
+            body["messages"].clone()
+        };
+        let apart = built(true);
+        assert_eq!((apart[1]["reasoning_content"].clone(), apart[1]["content"].clone()), (json!("think twice"), json!("answer")));
+        assert_eq!((apart[0].get("reasoning_content"), apart[0]["content"].clone()), (None, json!("aside")), "a user's message keeps it as content");
+        let inline = built(false);
+        assert_eq!(inline[1].get("reasoning_content"), None);
+        assert_eq!(inline[1]["content"], json!([{ "type": "text", "text": "think " }, { "type": "text", "text": "twice" }, { "type": "text", "text": "answer" }]));
     }
 }

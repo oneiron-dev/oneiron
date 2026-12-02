@@ -169,10 +169,10 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, default_max_ou
 
     // The protocol must name a cap: the Setting `wire_messages.max_output_tokens` stands only when none is asked.
     let mut body = wire_params(request, &["reasoning_effort"])?;
-    apply_output_cap(&mut body, "max_tokens", limits, Some(default_max_output_tokens));
     for (key, value) in options.to_wire_fields() {
         body.insert(key, value);
     }
+    apply_output_cap(&mut body, "max_tokens", limits, Some(default_max_output_tokens));
     if let Some(effort) = effort {
         let mut output_config = match body.remove("output_config") {
             Some(Value::Object(config)) => config,
@@ -463,7 +463,7 @@ pub fn parse_response(body: &Value) -> WireResult<Served> {
     }
     let usage = body.get("usage").map(parse_usage);
     let model_answered = body.get("model").and_then(Value::as_str).map(str::to_owned);
-    Ok((parts, Terminal { finish, usage, model_answered }))
+    Ok((parts, Terminal { finish, usage, model_answered, partial: None }))
 }
 
 /// Old `parse_anthropic_usage`: the input total counts the cache reads and writes in (FIX 15702 reads a relayed
@@ -650,7 +650,7 @@ mod tests {
             params: BTreeMap::new(),
             provider_options: BTreeMap::new(),
             schema: None,
-            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None,
+            deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new(),
         }
     }
 

@@ -259,11 +259,95 @@ mod capabilities {
 
     fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None };
-        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
+        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     fn wav(media_type: &str) -> Option<&'static str> {
         (media_type == "audio/wav").then_some("wav")
+    }
+
+    /// Old `OutputCap::apply` took the body AFTER the caller's raw provider options were laid over it: an option
+    /// cannot lift the cap or leave a second spelling of it behind. And the old ceiling was the provider row's own
+    /// (`ProviderConfig::max_output_tokens`), sent also when the caller asked none (old `output_cap.rs`, lines 37
+    /// to 43): the port carries it as `provider_max_output_tokens`, beside the model's own maximum.
+    #[test]
+    fn a_raw_option_cannot_lift_the_output_cap_and_the_provider_rows_ceiling_is_sent_when_none_is_asked() {
+        use serde_json::{Value, json};
+        let body = |built: crate::forms::WireRequest| serde_json::from_slice::<Value>(&built.body).expect("JSON");
+        let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
+        asked.params.insert("max_output_tokens".into(), "100".into());
+        asked.provider_options.insert("openai".into(), r#"{"max_tokens":99999,"max_completion_tokens":50000}"#.into());
+        asked.provider_options.insert("anthropic".into(), r#"{"max_tokens":99999}"#.into());
+        let limits = ModelLimits::not_stated();
+        let chat = body(crate::chat::build_request(&asked, &limits, false).expect("chat"));
+        assert_eq!((chat["max_tokens"].clone(), chat.get("max_completion_tokens")), (json!(100), None), "{chat}");
+        let messages = body(crate::messages::build_request(&asked, &limits, 4096, false).expect("messages"));
+        assert_eq!(messages["max_tokens"], json!(100), "{messages}");
+        let responses = body(crate::responses::build_turn(&asked, &limits, &crate::responses::ResponsesChain::default(), false, false).expect("responses").request);
+        assert_eq!((responses["max_output_tokens"].clone(), responses.get("max_tokens"), responses.get("max_completion_tokens")), (json!(100), None, None), "{responses}");
+
+        // The provider row's ceiling: sent when none is asked, the lower of it and what is asked, under the model's own.
+        let row = |provider: u64, model: u64| ModelLimits { provider_max_output_tokens: provider, max_output_tokens: model, ..ModelLimits::not_stated() };
+        let caps = |params: &[(&str, &str)], limits: &ModelLimits| -> [Value; 4] {
+            let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
+            asked.params = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+            let chat = body(crate::chat::build_request(&asked, limits, false).expect("chat"));
+            let messages = body(crate::messages::build_request(&asked, limits, 9000, false).expect("messages"));
+            let gemini = body(crate::gemini::build_request(&asked, limits, false).expect("gemini"));
+            let responses = body(crate::responses::build_turn(&asked, limits, &crate::responses::ResponsesChain::default(), false, false).expect("responses").request);
+            [chat["max_tokens"].clone(), messages["max_tokens"].clone(), gemini["generationConfig"]["maxOutputTokens"].clone(), responses["max_output_tokens"].clone()]
+        };
+        assert_eq!(caps(&[], &row(4096, u64::MAX)), [json!(4096), json!(4096), json!(4096), json!(4096)], "none asked: the provider row's ceiling");
+        assert_eq!(caps(&[("max_output_tokens", "9000")], &row(4096, u64::MAX)), [json!(4096), json!(4096), json!(4096), json!(4096)]);
+        assert_eq!(caps(&[("max_output_tokens", "100")], &row(4096, u64::MAX)), [json!(100), json!(100), json!(100), json!(100)]);
+        assert_eq!(caps(&[], &row(4096, 2000)), [json!(2000), json!(2000), json!(2000), json!(2000)], "the lower of the two ceilings");
+        assert_eq!(caps(&[], &row(0, 2000))[0], Value::Null, "no provider ceiling and none asked: the chat protocol names none");
+    }
+
+    /// Old `admit_raw_controls` and `raw_control_capability` (`crates/oneiron-model/src/llm/catalog.rs`): a raw
+    /// spelling of a tool or of a JSON reply, in a parameter or in a provider's options, is forwarded only when the
+    /// request admits it (the port's `raw_controls`, written from the model's abilities); any other field passes.
+    #[test]
+    fn a_raw_spelling_of_a_tool_or_of_a_json_reply_is_refused_unless_the_request_admits_it() {
+        let text = || vec![Part::Text { text: "hi".into(), signature: None }];
+        let check = |asked: &SlotRequest| admit(asked, &ModelLimits::not_stated(), &ResponseFormat::Text, false, false, wav);
+        let mut option = request(text(), Vec::new());
+        option.provider_options.insert("openai".into(), r#"{"tool_choice":"auto","seed":7}"#.into());
+        let refused = check(&option).unwrap_err();
+        assert_eq!((refused.class, refused.detail.as_str()), (FailureClass::Unsupported, "tool_choice"));
+        option.raw_controls = vec!["tool_choice".into()];
+        assert!(check(&option).is_ok(), "admitted by the request");
+        let mut param = request(text(), Vec::new());
+        param.params.insert("guided_json".into(), "{}".into());
+        assert_eq!(check(&param).unwrap_err().detail, "guided_json");
+        param.params = [("response_format".to_string(), r#"{"type":"json_object"}"#.to_string())].into();
+        let no_json = ModelLimits { json_response: false, ..ModelLimits::not_stated() };
+        assert_eq!(admit(&param, &no_json, &ResponseFormat::Text, false, false, wav).unwrap_err().detail, "response_format", "a format that is not text needs the JSON reply ability");
+        assert!(check(&param).is_ok(), "and passes at a model that has it");
+        param.params = [("response_format".to_string(), r#"{"type":"text"}"#.to_string()), ("seed".to_string(), "7".to_string())].into();
+        assert!(check(&param).is_ok(), "a text format and a field that is no typed control pass");
+        // Through a codec: the request is refused before a body is built.
+        assert_eq!(crate::chat::build_request(&option_without(&option), &ModelLimits::not_stated(), false).unwrap_err().detail, "tool_choice");
+    }
+
+    fn option_without(asked: &SlotRequest) -> SlotRequest {
+        SlotRequest { raw_controls: Vec::new(), ..asked.clone() }
+    }
+
+    /// The limit headers name the provider's own reset: it is never cut away by dates the body's prose holds (the
+    /// body's scan stops at four), a moment both name stands once, and the list keeps the port's bound.
+    #[test]
+    fn a_reset_the_headers_name_is_kept_beside_four_dates_of_the_body_and_stands_once() {
+        use serde_json::json;
+        let headers = vec![("anthropic-ratelimit-requests-reset".to_string(), "2026-12-03T00:00:00Z".to_string())];
+        let of_header = crate::wire_common::limit_failure(429, &headers, &json!({})).resets_at;
+        assert_eq!(of_header.len(), 1);
+        let prose = json!({ "error": { "message": "resets 2026-12-02T00:00:00Z 2026-12-02T01:00:00Z 2026-12-02T02:00:00Z 2026-12-02T03:00:00Z" } });
+        let both = crate::wire_common::limit_failure(429, &headers, &prose).resets_at;
+        assert!(both.contains(&of_header[0]), "the header's reset is kept: {both:?}");
+        assert!(both.len() <= crate::forms::RESETS_MAX, "{both:?}");
+        let same = json!({ "error": { "message": "resets 2026-12-03T00:00:00Z" } });
+        assert_eq!(crate::wire_common::limit_failure(429, &headers, &same).resets_at, of_header, "one moment, named twice, stands once");
     }
 
     /// Old `OutputCap::apply` (`crates/oneiron-server/src/models/output_cap.rs`), in every codec: every spelling of
@@ -308,7 +392,7 @@ mod capabilities {
         let tool = ToolSpec { name: "t".into(), description: String::new(), input_schema: "{}".into() };
         let asked = request(vec![image, Part::Audio { media_type: "audio/wav".into(), data: String::new() }], vec![tool]);
         assert_eq!(admit(&asked, &ModelLimits::not_stated(), &ResponseFormat::JsonObject, true, true, wav), Ok(()));
-        let none = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0 };
+        let none = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0, prefill: false, reasoning_history: false, provider_max_output_tokens: 0 };
         let failure = admit(&asked, &ModelLimits { tool_calling: true, ..none.clone() }, &ResponseFormat::Text, false, false, wav).unwrap_err();
         assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "image_input"));
         assert_eq!(admit(&request(Vec::new(), Vec::new()), &none, &ResponseFormat::Text, false, false, wav), Ok(()));
@@ -346,7 +430,7 @@ mod forms_sent {
     fn request(kind: CallKind, parts: Vec<Part>, params: &[(&str, &str)]) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "c".into(), host: None, base_path: "/v1".into(), login: None };
         let params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None }
+        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
     }
 
     fn text(words: &str) -> Part {
