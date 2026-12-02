@@ -66,6 +66,13 @@ fn tagged_turn_at(vault: &mut Vault, origin: &str, side: &str, text: &str, place
     SourceAt { key: turn, version }
 }
 
+/// The entries of the vault's list of changes (Setting's table `setting.change`) for `extract.speakers`.
+fn changes_of_speakers(vault: &mut Vault) -> usize {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE).filter_map(|(_, row)| row.read_in_form::<core_setting::ChangeRow>().ok()).filter(|change| change.key == keys::SPEAKERS).count()
+}
+
 fn candidates(vault: &mut Vault, sources: Vec<SourceAt>) -> CandidatesFound {
     vault.owner(verbs::CANDIDATES, &CandidatesAsked { sources }, home())
 }
@@ -126,8 +133,10 @@ fn words_of_the_system_a_tool_or_injected_text_give_no_candidate_a_counterpartys
     let refusal = refused(answer);
     assert!(refusal.word.as_str().starts_with("setting.") || refusal.word.as_str().starts_with("grant."), "{refusal:?}");
     assert_eq!(candidates(&mut vault, vec![theirs.clone()]).candidates.len(), 1, "unchanged by her");
+    assert_eq!(changes_of_speakers(&mut vault), 0, "her refused change is not in the list of changes");
     let answer = vault.set_signed(None, keys::SPEAKERS, only_people);
     vault.done_or_confirmed(answer, &Name::new("setting.set"));
+    assert_eq!(changes_of_speakers(&mut vault), 1, "the Owner's change stands in the list of changes");
     assert_eq!(candidates(&mut vault, vec![theirs]).unread[0].why, UnreadWhy::SpeakerNotAdmitted, "the Owner's change is in force");
 }
 
