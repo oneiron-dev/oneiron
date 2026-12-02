@@ -111,35 +111,8 @@ pub struct FirstGrants {
     pub build_table: [u8; 32],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Give {
-    pub holder: Holder,
-    pub role: Option<Name>,
-    pub powers: BTreeSet<Name>,
-    pub reach: Reach,
-    pub kind: GrantKind,
-    pub line_maxima: BTreeMap<Id, u64>,
-    /// Set when this give widens a standing Grant: the wider Grant replaces the earlier row and
-    /// keeps its id.
-    pub widens: Option<GrantId>,
-}
-
-impl Give {
-    /// A give of a role or powers to a holder at a reach: no maximum on a line, widening nothing.
-    /// Every caller outside this crate makes a give here, so a field added later (a Grant's band)
-    /// is one line.
-    pub fn new(holder: Holder, role: Option<Name>, powers: BTreeSet<Name>, reach: Reach, kind: GrantKind) -> Give {
-        Give { holder, role, powers, reach, kind, line_maxima: BTreeMap::new(), widens: None }
-    }
-    /// The same give with these maxima on lines.
-    pub fn with_line_maxima(self, line_maxima: BTreeMap<Id, u64>) -> Give {
-        Give { line_maxima, ..self }
-    }
-    /// The same give as the widening of a standing Grant of the same holder.
-    pub fn widening(self, grant: GrantId) -> Give {
-        Give { widens: Some(grant), ..self }
-    }
-}
+/// The input form of `grant.give` is the seam's (a pack's body builds it for a nested call): defined once there.
+pub use core_decls::grant::Give;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Narrow {

@@ -141,10 +141,12 @@ pub struct SpeakerLink {
 
 impl Mood {
     /// The turn's one reading and whether it is stale: the whole turn's (stale when carried from the earlier
-    /// observation), else the mean of its windows; `None` when the tagger read no mood.
+    /// observation), else the mean of its windows; `None` when the tagger read no mood, and when a window's mood is
+    /// off the page's scale (the mean clamps: an infinite part would read as a reading in range).
     pub fn reading(&self) -> Option<(Vad, bool)> {
         match self.whole {
             Some(vad) => Some((vad, self.carried)),
+            None if self.parts.iter().any(|p| crate::sums::out_of_range(&p.vad).is_some()) => None,
             None => crate::sums::mean(&self.parts.iter().map(|p| p.vad).collect::<Vec<_>>()).map(|vad| (vad, false)),
         }
     }
