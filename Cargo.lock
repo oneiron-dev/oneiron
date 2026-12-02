@@ -2818,6 +2818,7 @@ dependencies = [
 name = "pack-document-seal"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
  "postcard",
  "proofs-host",

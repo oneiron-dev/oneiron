@@ -8,6 +8,9 @@ pub mod declaration;
 pub mod forms;
 pub mod seal_port;
 
+#[cfg(test)]
+mod tests;
+
 use core_pack_api::base::register::Name;
 
 pub use body::{SealBody, body};
