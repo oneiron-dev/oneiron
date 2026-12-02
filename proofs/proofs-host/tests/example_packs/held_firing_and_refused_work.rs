@@ -193,6 +193,24 @@ fn a_job_armed_again_for_a_row_whose_firing_waits_for_a_person_goes_on_at_the_ye
     assert_eq!((vault.open_asks().len(), sent(&mut vault)), (0, 2), "one firing for each due time, and no more");
 }
 
+/// The door of need CHID-N3's dedupe, by install, call and tick alone: the note is kept again for the SAME due time
+/// while its firing waits for the Owner. That arming is the occurrence in flight: the held firing lands once at the
+/// yes, and nothing fires for that due time again. Before the mend the job fired a second time at the next tick.
+#[test]
+fn a_row_armed_again_by_another_act_for_the_moment_whose_firing_waits_is_that_firing_and_fires_no_second_time() {
+    let mut vault = installed();
+    let first = vault.now() + 500;
+    keep(&mut vault, "tea", first);
+    vault.tick_after(1_000);
+    assert_eq!((vault.open_asks().len(), sent(&mut vault)), (1, 0), "the firing waits for the Owner");
+    keep(&mut vault, "tea", first);
+    vault.confirm_the_one_open_ask();
+    vault.ticks(4);
+    vault.tick_after(3_600_000);
+    vault.ticks(4);
+    assert_eq!((vault.open_asks().len(), sent(&mut vault)), (0, 1), "one firing for the one due time");
+}
+
 /// The door of audit M33, by install, call and tick alone: work of a kind that is not taken again is refused once
 /// with a word of its pack. The core makes no next try, and nothing of the work stays in the index of queued work
 /// (its key and bytes are not kept for ever). The same kind and key posted again is the ask again: try 2 runs,
