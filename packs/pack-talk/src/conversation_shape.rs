@@ -69,6 +69,14 @@ pub enum ShapeRefused {
     SubSessionRootOffAnchor,
     ParentRequired,
     TooManyRecords,
+    BranchOtherSession,
+    SpanHasForks,
+    SpanAnchorNotAncestor,
+    SpanNeedsReply,
+    SpanNotReplyChain,
+    SpanOtherSession,
+    SpanCrossesWithoutSpawn,
+    SpanExitsWorker,
 }
 
 impl ShapeRefused {
@@ -86,6 +94,14 @@ impl ShapeRefused {
             Self::SubSessionRootOffAnchor => "sub-session root must continue its spawning turn",
             Self::ParentRequired => "nonempty conversation requires a Parent",
             Self::TooManyRecords => "the conversation holds more records than one shape is built from",
+            Self::BranchOtherSession => "branch anchor belongs to another session",
+            Self::SpanHasForks => "branch span requires no forks",
+            Self::SpanAnchorNotAncestor => "branch span anchor is not an ancestor",
+            Self::SpanNeedsReply => "branch span needs a reply",
+            Self::SpanNotReplyChain => "branch span is not a reply chain",
+            Self::SpanOtherSession => "branch span contains another session",
+            Self::SpanCrossesWithoutSpawn => "branch span crosses a session without a spawn",
+            Self::SpanExitsWorker => "branch span exits a worker session",
         }
     }
 }
@@ -339,6 +355,64 @@ impl ConversationShape {
             spawning_turn,
         })
     }
+
+    /// The session a branch anchor belongs to: a sub-session's record is read only inside its own session, named
+    /// as `session`; any other anchor answers `None`.
+    pub fn branch_anchor_session(&self, anchor: Id, session: Option<Id>) -> Result<Option<Id>, ShapeRefused> {
+        let record = self.record(anchor)?;
+        if !record.sub_session() {
+            return Ok(None);
+        }
+        let membership = record.placement.map(SessionPlacement::session);
+        if session.is_none() || session != membership {
+            return Err(ShapeRefused::BranchOtherSession);
+        }
+        Ok(membership)
+    }
+
+    /// The exact reply chain after `after` through `through` (for `talk.read.span`): neither the head nor a newer
+    /// sibling enters it, and `after` itself is not covered. Each step is a thread reply of the step before; in
+    /// `session` when one is named; a session changes only into a sub-session at its spawning turn, and never
+    /// from a sub-session back to a plain one.
+    pub fn branch_span(
+        &self,
+        after: Id,
+        through: Id,
+        session: Option<Id>,
+        include_forks: bool,
+    ) -> Result<Vec<Id>, ShapeRefused> {
+        if include_forks {
+            return Err(ShapeRefused::SpanHasForks);
+        }
+        let mut parent = *self.record(after)?;
+        let path = self.chain_to_root(through)?;
+        let boundary = path.iter().position(|id| *id == after).ok_or(ShapeRefused::SpanAnchorNotAncestor)?;
+        let replies = &path[boundary + 1..];
+        if replies.is_empty() {
+            return Err(ShapeRefused::SpanNeedsReply);
+        }
+        for reply in replies {
+            let reply = *self.record(*reply)?;
+            if !reply.thread || reply.parent != Some(parent.id) {
+                return Err(ShapeRefused::SpanNotReplyChain);
+            }
+            let reply_session = reply.placement.map(SessionPlacement::session);
+            if session.is_some_and(|selected| reply_session != Some(selected)) {
+                return Err(ShapeRefused::SpanOtherSession);
+            }
+            if reply_session != parent.placement.map(SessionPlacement::session) {
+                if reply.sub_session() {
+                    if reply.placement.and_then(SessionPlacement::anchor) != Some(parent.id) {
+                        return Err(ShapeRefused::SpanCrossesWithoutSpawn);
+                    }
+                } else if parent.sub_session() {
+                    return Err(ShapeRefused::SpanExitsWorker);
+                }
+            }
+            parent = reply;
+        }
+        Ok(replies.to_vec())
+    }
 }
 
 #[cfg(test)]
@@ -459,6 +533,39 @@ mod tests {
         assert_eq!((line.path, line.marks), (vec![id(1), id(2)], vec![(id(1), id(2))]));
         assert_eq!(shape.main_line_to(id(3)), Err(ShapeRefused::HeadEntersThread));
         assert_eq!(shape.main_line_to(id(4)), Err(ShapeRefused::SubSessionOnTrunk));
+    }
+
+    #[test]
+    fn a_branch_span_is_an_exact_reply_chain_that_enters_a_sub_session_only_at_its_spawn() {
+        let spawned = |anchor| Some(SessionPlacement::Spawned { session: id(30), anchor: id(anchor) });
+        let mut worker = rec(4, Some(3), true);
+        worker.placement = spawned(3);
+        let mut stray = rec(6, Some(5), true);
+        stray.placement = spawned(1);
+        let mut back = rec(7, Some(4), true);
+        back.placement = None;
+        let shape = ConversationShape::new([
+            rec(1, None, false),
+            rec(2, Some(1), true),
+            rec(3, Some(2), true),
+            worker,
+            rec(5, Some(1), true),
+            stray,
+            back,
+        ])
+        .unwrap();
+        assert_eq!(shape.branch_span(id(1), id(4), None, false).unwrap(), vec![id(2), id(3), id(4)]);
+        assert_eq!(shape.branch_span(id(1), id(4), None, true), Err(ShapeRefused::SpanHasForks));
+        assert_eq!(shape.branch_span(id(4), id(4), None, false), Err(ShapeRefused::SpanNeedsReply));
+        assert_eq!(shape.branch_span(id(5), id(4), None, false), Err(ShapeRefused::SpanAnchorNotAncestor));
+        assert_eq!(shape.branch_span(id(1), id(6), None, false), Err(ShapeRefused::SpanCrossesWithoutSpawn));
+        assert_eq!(shape.branch_span(id(1), id(7), None, false), Err(ShapeRefused::SpanExitsWorker));
+        assert_eq!(shape.branch_span(id(3), id(4), Some(id(31)), false), Err(ShapeRefused::SpanOtherSession));
+        assert_eq!(shape.branch_span(id(3), id(4), Some(id(30)), false).unwrap(), vec![id(4)]);
+        assert_eq!(shape.branch_span(id(2), id(2), None, false), Err(ShapeRefused::SpanNeedsReply));
+        assert_eq!(shape.branch_anchor_session(id(4), Some(id(30))), Ok(Some(id(30))));
+        assert_eq!(shape.branch_anchor_session(id(4), None), Err(ShapeRefused::BranchOtherSession));
+        assert_eq!(shape.branch_anchor_session(id(2), None), Ok(None));
     }
 
     #[test]
