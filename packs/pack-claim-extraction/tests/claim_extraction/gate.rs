@@ -86,7 +86,8 @@ fn after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score() {
     let [span] = listed.spans.as_slice() else { panic!("one span: {listed:?}") };
     assert_eq!((&span.source.key, span.state), (&key, OwedState::Owed));
     assert!(span.score > 0, "the span carries the screen's score: {span:?}");
-    let screened: Screened = vault.owner(verbs::SCREEN, &ScreenAsked { text: WORDS.into(), speaker: Speaker::Person, known: Vec::new() }, home());
+    // The notes pack writes every note as an agent's (its TRIAL[notes-13]): the speaker is the stored writer's class.
+    let screened: Screened = vault.owner(verbs::SCREEN, &ScreenAsked { text: WORDS.into(), speaker: Speaker::Agent, known: Vec::new() }, home());
     assert_eq!(screened.score, span.score, "the score is the screen's for the same words");
     // Its features: the screen's five axes, then the sieve's flags, as the ported rules read the same words.
     let segment = pack_claim_extraction::sieve_rules::Rules::default().segment(WORDS, 0, Default::default()).expect("one segment");

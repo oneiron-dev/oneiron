@@ -88,8 +88,6 @@ pub mod keys {
     pub const SCREEN_WEIGHTS: Name = Name::new("extract.screen.w");
     /// Whose words may warrant a candidate (RISKY).
     pub const SPEAKERS: Name = Name::new("extract.speakers");
-    /// How many hints a reading asks for; every hint returned is kept.
-    pub const HINTS_ASK: Name = Name::new("extract.hints.ask");
     // CHOICE[R1-KEYS]: the sieve's byte bounds (old `dreamer_wake/sieve/rules.rs`), NORMAL keys with today's values;
     // the window (4608) is their sum, not a key of its own.
     /// Where a segment of a longer text may end at the latest (4096).

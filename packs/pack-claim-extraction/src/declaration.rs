@@ -30,9 +30,6 @@ pub const SCREEN_WEIGHTS_DEFAULT: [(&str, i64); 5] = [("len", 200), ("ttr", 150)
 /// system's, a tool's, injected and unknown text are out (brief, section 2).
 pub const SPEAKERS_DEFAULT: [&str; 3] = ["person", "agent", "counterparty"];
 
-/// Hints a reading asks for (old `batch/lexical_query_hints.rs`: eight).
-pub const HINTS_ASK_DEFAULT: i64 = 8;
-
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -49,7 +46,8 @@ pub fn declaration() -> Declaration {
     d.hooks = declared_hooks();
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d.grant_asked = GrantAsked {
-        powers: [verbs::SWEEP, verbs::OWED_DONE, verbs::HINT_PUT, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ].into_iter().collect(),
+        // The entry that hears; the verbs its body calls nested (every holder on the way of a nested call holds them).
+        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -96,7 +94,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::SCREEN_WEIGHTS, weights.clone(), weights, CompareRule::NotComparable),
         // Ruling (a): outside text steering an agent; changed by the Owner or a Grant that names it.
         KeyDecl::new(keys::SPEAKERS, speakers, Value::List(Vec::new()), CompareRule::SubsetIsStricter).risky(),
-        KeyDecl::new(keys::HINTS_ASK, Value::Int(HINTS_ASK_DEFAULT), Value::Int(HINTS_ASK_DEFAULT), CompareRule::NotComparable),
     ]
     .into_iter()
     .chain(sieve_keys())

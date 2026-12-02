@@ -8,7 +8,7 @@
 use crate::forms::Speaker;
 use crate::theirs;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, RecordBody, TABLE_ENTITY};
+use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, RecordBody, TABLE_ENTITY, WriterClass};
 use core_pack_api::rows::store::{Row, RowKey, View};
 
 /// One piece of text of a row of source content: the row whose text it is, who said it, and the words.
@@ -46,8 +46,15 @@ fn side(side: Option<&String>) -> Speaker {
 /// A message the act is not shown, and one with no text, is left out.
 pub fn texts_of(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, row: &Row) -> Option<Vec<TextSeen>> {
     if row.kind == theirs::NOTES_NOTE {
+        // A note's words are its proved writer's: a human's are a person's own, an agent's an agent's, any other
+        // writer's (a connector, an import, a tool) are unknown.
         let body = row.read::<RecordBody>()?;
-        return Some(vec![TextSeen { text_row: key.clone(), speaker: Speaker::Person, text: body.text }]);
+        let speaker = match body.writer.class {
+            WriterClass::Human => Speaker::Person,
+            WriterClass::Agent => Speaker::Agent,
+            _ => Speaker::Unknown,
+        };
+        return Some(vec![TextSeen { text_row: key.clone(), speaker, text: body.text }]);
     }
     if row.kind != theirs::TALK_TURN {
         return None;
