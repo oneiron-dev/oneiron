@@ -445,9 +445,11 @@ pub const IMPORT_SETTLES: &str = "import.settles";
 /// its sources, and on which nothing critical hangs, is approved at birth (`core_memory::approval_at_birth_admitted`).
 /// Default `false`, proposed as the design has it; risky: set only by the Owner or under a Grant of his that names it.
 /// It can NOT settle a critical claim, a claim of another label, a claim that disagrees with a person's word, nor a
-/// claim of an account whose row no longer stands.
+/// claim of an account whose row no longer stands. A value at a row stays on the machine it was set on
+/// (`Sync::Install`, as the install check asks of every key at a row). The key has no order: the value set at the
+/// account's row decides there (with an order the default `false` would be met at every row and nothing could admit).
 pub fn import_settles_key(name: Name, account_kinds: &[Name]) -> KeyDecl {
-    KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Row]).rows_of(account_kinds).risky()
+    KeyDecl::new(name, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Row]).rows_of(account_kinds).sync(Sync::Install).risky()
 }
 
 /// What a rule across keys asks of their values in force (card T30). Each key is set, read and folded alone, so two
