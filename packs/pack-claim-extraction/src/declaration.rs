@@ -1,6 +1,7 @@
 //! The declaration of the extract pack: data only; the core installs, pins and judges by it.
 
 use crate::forms::names as form;
+use crate::sieve_rules::SieveBounds;
 use crate::{PACK, effects, hooks, keys, kinds, theirs, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
@@ -97,6 +98,19 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::SPEAKERS, speakers, Value::List(Vec::new()), CompareRule::SubsetIsStricter).risky(),
         KeyDecl::new(keys::HINTS_ASK, Value::Int(HINTS_ASK_DEFAULT), Value::Int(HINTS_ASK_DEFAULT), CompareRule::NotComparable),
     ]
+    .into_iter()
+    .chain(sieve_keys())
+    .collect()
+}
+
+/// CHOICE[R1-KEYS]: the sieve's five byte bounds, today's values (`SieveBounds::TODAY`). A set that fails the rules'
+/// own check is read as today's.
+fn sieve_keys() -> Vec<KeyDecl> {
+    let t = SieveBounds::TODAY;
+    [(keys::SIEVE_SEGMENT_BYTES, t.segment_bytes), (keys::SIEVE_SEGMENT_REACH, t.segment_reach), (keys::SIEVE_INLINE_CODE_BYTES, t.inline_code_bytes), (keys::SIEVE_PHRASE_BYTES, t.phrase_bytes), (keys::SIEVE_NAME_BYTES, t.name_bytes)]
+        .into_iter()
+        .map(|(key, today)| KeyDecl::new(key, Value::Int(today as i64), Value::Int(today as i64), CompareRule::NotComparable))
+        .collect()
 }
 
 /// CHOICE[EXTR-6]: hints and the read mark are written by hooks after `consolidate.settle`.

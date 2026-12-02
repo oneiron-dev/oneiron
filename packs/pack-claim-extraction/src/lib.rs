@@ -90,6 +90,18 @@ pub mod keys {
     pub const SPEAKERS: Name = Name::new("extract.speakers");
     /// How many hints a reading asks for; every hint returned is kept.
     pub const HINTS_ASK: Name = Name::new("extract.hints.ask");
+    // CHOICE[R1-KEYS]: the sieve's byte bounds (old `dreamer_wake/sieve/rules.rs`), NORMAL keys with today's values;
+    // the window (4608) is their sum, not a key of its own.
+    /// Where a segment of a longer text may end at the latest (4096).
+    pub const SIEVE_SEGMENT_BYTES: Name = Name::new("extract.screen.segment_bytes");
+    /// How far past it a segment's rules read (512).
+    pub const SIEVE_SEGMENT_REACH: Name = Name::new("extract.screen.segment_reach");
+    /// The longest inline code span (256).
+    pub const SIEVE_INLINE_CODE_BYTES: Name = Name::new("extract.screen.inline_code_bytes");
+    /// The longest temporal phrase (256).
+    pub const SIEVE_PHRASE_BYTES: Name = Name::new("extract.screen.phrase_bytes");
+    /// The longest name (256).
+    pub const SIEVE_NAME_BYTES: Name = Name::new("extract.screen.name_bytes");
 }
 
 /// The effects its writes reach. Unguarded.

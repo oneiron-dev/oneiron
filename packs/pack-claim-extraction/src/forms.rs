@@ -221,6 +221,8 @@ pub struct OwedSeen {
     pub source: SourceAt,
     pub state: OwedState,
     pub score: u16,
+    /// The screen's five axes per mille, then the sieve's flags as counts (`rule.dates`, `rule.names`).
+    pub features: Vec<(String, u16)>,
     /// The floor in force at this read.
     pub floor: u16,
     pub scored_at: Moment,
@@ -272,6 +274,10 @@ pub struct Swept {
 pub struct OwedRow {
     pub source: SourceAt,
     pub score: u16,
+    /// The screen's five axes per mille, then the sieve's flags as counts (`rule.dates`, `rule.names`): rules flag
+    /// and do not judge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<(String, u16)>,
     pub scored_at: Moment,
     /// The version it was marked read at by `extract.owed.done`; `None`: not read.
     pub read: Option<Id>,

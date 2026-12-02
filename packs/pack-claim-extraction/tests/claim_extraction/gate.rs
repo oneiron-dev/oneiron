@@ -88,6 +88,14 @@ fn after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score() {
     assert!(span.score > 0, "the span carries the screen's score: {span:?}");
     let screened: Screened = vault.owner(verbs::SCREEN, &ScreenAsked { text: WORDS.into(), speaker: Speaker::Person, known: Vec::new() }, home());
     assert_eq!(screened.score, span.score, "the score is the screen's for the same words");
+    // Its features: the screen's five axes, then the sieve's flags, as the ported rules read the same words.
+    let segment = pack_claim_extraction::sieve_rules::Rules::default().segment(WORDS, 0, Default::default()).expect("one segment");
+    let dates = segment.spans.iter().filter(|s| s.class.is_date()).count() as u16;
+    let names = segment.spans.len() as u16 - dates;
+    assert!(dates >= 1 && names >= 1, "the words hold a date and a name: {segment:?}");
+    let mut want = screened.features.clone();
+    want.extend([("rule.dates".to_string(), dates), ("rule.names".to_string(), names)]);
+    assert_eq!(span.features, want);
     assert!(!vault.tables_holding(b"heron survey").iter().any(|t| t.starts_with("extract.")), "no row of the pack's holds the words");
 }
 

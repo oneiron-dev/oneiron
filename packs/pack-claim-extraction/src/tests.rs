@@ -53,7 +53,7 @@ proptest! {
     fn a_spans_state_is_read_at_its_version_else_owed_at_or_above_the_floor(score in 0u16..=1000, floor in 0u16..=1000, read in 0u8..3) {
         let version = id(1);
         let mark = match read { 0 => None, 1 => Some(version.clone()), _ => Some(id(2)) };
-        let row = OwedRow { source: SourceAt { key: RowKey::new(kinds::OWED, vec![1]), version }, score, scored_at: Moment(0), read: mark };
+        let row = OwedRow { source: SourceAt { key: RowKey::new(kinds::OWED, vec![1]), version }, score, features: Vec::new(), scored_at: Moment(0), read: mark };
         let want = if read == 1 { OwedState::Read } else if score >= floor { OwedState::Owed } else { OwedState::Skipped };
         prop_assert_eq!(state_of(&row, floor), want);
     }

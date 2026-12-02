@@ -6,7 +6,8 @@
 use super::{ExtractBody, done, encode, owed_kind, write_context};
 use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, SourceAt, SpansChanged, SpansNamed, Swept};
 use crate::talk::texts_of;
-use crate::{kinds, words};
+use crate::sieve_rules::{Carry, Rules, SieveBounds};
+use crate::{keys, kinds, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, HeardChanges, HeardHow};
@@ -41,6 +42,43 @@ pub(crate) fn state_of(row: &OwedRow, floor: u16) -> OwedState {
 }
 
 impl ExtractBody {
+    /// The sieve's bounds from the R1 keys; a set the rules' own check refuses is read as today's.
+    fn sieve(&self, cx: &ActContext) -> Rules {
+        let n = |key| usize::try_from(self.setting_int(cx, key)).unwrap_or(0);
+        let bounds = SieveBounds {
+            segment_bytes: n(&keys::SIEVE_SEGMENT_BYTES),
+            segment_reach: n(&keys::SIEVE_SEGMENT_REACH),
+            inline_code_bytes: n(&keys::SIEVE_INLINE_CODE_BYTES),
+            phrase_bytes: n(&keys::SIEVE_PHRASE_BYTES),
+            name_bytes: n(&keys::SIEVE_NAME_BYTES),
+        };
+        Rules::new(bounds).unwrap_or_default()
+    }
+
+    /// The sieve's flags over the pieces of one row (PORT of the old `dreamer_wake/sieve/rules.rs` use): how many
+    /// dates and how many names its rules see, segment by segment with the carry between them. Rules flag and do
+    /// not judge: the counts are features, the score is the screen's.
+    fn sieve_flags(&self, cx: &ActContext, texts: &[crate::talk::TextSeen]) -> [(String, u16); 2] {
+        let rules = self.sieve(cx);
+        let (mut dates, mut names) = (0usize, 0usize);
+        for text in texts {
+            let (mut at, mut carry) = (0, Carry::default());
+            while at < text.text.len() {
+                let Ok(segment) = rules.segment(&text.text, at, carry) else { break };
+                for span in &segment.spans {
+                    if span.class.is_date() { dates += 1 } else { names += 1 }
+                }
+                // Each segment ends past its start (the rules' own rule); a segment that would not move ends the read.
+                if segment.end <= at {
+                    break;
+                }
+                (at, carry) = (segment.end, segment.carry);
+            }
+        }
+        let count = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+        [("rule.dates".to_string(), count(dates)), ("rule.names".to_string(), count(names))]
+    }
+
     /// The entry that hears source content: each written or changed row is scored and its owed row written (one
     /// row per source; a version read before is owed again). An archived source's row is deleted; an erased
     /// source's row went with the erase (it names the source). No model, no text kept.
@@ -70,9 +108,12 @@ impl ExtractBody {
                 unchanged += 1;
                 continue;
             }
-            // A turn's score is its best piece's: one message worth reading makes the turn worth reading.
-            let score = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &known).0).max().unwrap_or(0);
-            let new = OwedRow { source: SourceAt { key: change.key.clone(), version }, score, scored_at: cx.at, read: None };
+            // A turn's score is its best piece's: one message worth reading makes the turn worth reading. Its
+            // features are that piece's axes, then the sieve's flags over every piece.
+            let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &known).1).max_by_key(|s| s.score);
+            let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
+            features.extend(self.sieve_flags(cx, &texts));
+            let new = OwedRow { source: SourceAt { key: change.key.clone(), version }, score, features, scored_at: cx.at, read: None };
             let draft = Draft::in_form(key, kinds::OWED, row.place, &new).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
             match memory.put_table_row(view, owed_kind(self), &wcx, draft, &[change.key.clone()]) {
                 Ok(put) => {
@@ -99,7 +140,7 @@ impl ExtractBody {
             .filter_map(|(key, row)| {
                 let owed = owed_row(&row)?;
                 let state = state_of(&owed, floor);
-                Some(OwedSeen { row: RowKey::new(kinds::OWED, key), source: owed.source, state, score: owed.score, floor, scored_at: owed.scored_at })
+                Some(OwedSeen { row: RowKey::new(kinds::OWED, key), source: owed.source, state, score: owed.score, features: owed.features, floor, scored_at: owed.scored_at })
             })
             .filter(|seen| asked.state.is_none_or(|s| s == seen.state))
             .collect();
