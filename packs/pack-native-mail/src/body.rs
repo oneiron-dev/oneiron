@@ -226,12 +226,19 @@ fn prove(declared: &Declaration, cx: &ActContext, core: &dyn CoreCalls, input: &
 /// the core tells of, the offerer is told (`identity.provider.make_told`, its item 6) and the row is deleted in the
 /// same commit, the read kept as the entry's answer: made, on the server's `created`; NOT made, only on its
 /// `notCreated` (the server's proof that nothing was made).
-/// A doubt (no answer, an answer that names no creation of this wire) tells nothing: `make_told` has no form for a
+/// A method error for the call other than `serverPartialFail` is the server's proof that nothing was made: told NOT
+/// made for the make whose row keeps this act and number. A doubt (no answer, a partial failure, an answer that names
+/// no creation of this wire) tells nothing: `make_told` has no form for a
 /// doubt (NAMES-GAP[channel-identity] in the notes) and the offerer asks `prove` again by its own job.
 fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let told: OutcomeTold = request_of(declared, &entries::MAKE_OUTCOME, cx, input)?;
     let (key, read) = match &told.outcome {
-        OutsideOutcome::Sent { answer: far } => FarAnswer::read(far).map_or((None, MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }), |far| wire::make_read(&far)),
+        OutsideOutcome::Sent { answer: far } => match FarAnswer::read(far) {
+            // The server refused the whole call (RFC 8620 3.6.2: nothing changed): the answer names no creation, so
+            // the make is the one whose row keeps this act and number.
+            Some(far) => wire::call_refused(&far).map_or_else(|| wire::make_read(&far), |word| (make_of(view, &told), MakeRead::NotCreated { reason: word })),
+            None => (None, MakeRead::NotCreated { reason: Fault::Unreadable.word().into() }),
+        },
         OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => (None, MakeRead::NoAnswer),
     };
     let found = key.and_then(|key| view.get(&make_row_key(key)).and_then(|was| was.read::<MakeRow>().map(|kept| (key, was, kept))));
@@ -254,6 +261,15 @@ fn make_outcome(declared: &Declaration, cx: &ActContext, view: &dyn View, core: 
     let row_key = make_row_key(key);
     let batch = Batch::new().expect(row_key.clone(), Expected::Version(was.version())).delete(row_key);
     Ok(Answer { batch, ..answer(&read) })
+}
+
+/// The make key of the row that stands for this request of the core's (its act and number): one row per make not
+/// told, so a few.
+fn make_of(view: &dyn View, told: &OutcomeTold) -> Option<core_pack_api::base::fingerprint::Id> {
+    view.scan(&kinds::MAKE, &[]).into_iter().find_map(|(key, row)| {
+        let kept: MakeRow = row.read()?;
+        (kept.act == told.act && kept.number == told.request).then(|| core_pack_api::base::fingerprint::Id::from_stored(&key))?
+    })
 }
 
 /// No close that keeps the mailbox is known: the old driver sent none, and no property of the server's account is

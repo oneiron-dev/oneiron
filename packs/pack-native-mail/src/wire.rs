@@ -242,6 +242,17 @@ pub fn make_read(answer: &FarAnswer) -> (Option<Id>, crate::forms::MakeRead) {
     }
 }
 
+/// The server's word when it refused this wire's one call as a whole: a method-level `error` for the call's tag of
+/// any type but `serverPartialFail` (RFC 8620 3.6.2: with that one exception, a method that answers an error changed
+/// nothing). None for anything else (a result, a partial failure, a status that is no success, bytes that do not
+/// read): no proof either way.
+pub fn call_refused(answer: &FarAnswer) -> Option<String> {
+    let reply = read_json(answer).ok()?;
+    let response = reply.get("methodResponses")?.as_array()?.iter().find(|r| r.get(2).and_then(Value::as_str) == Some(CALL_TAG))?;
+    let word = response.get(1)?.get("type")?.as_str()?;
+    (response.get(0)?.as_str()? == "error" && word != "serverPartialFail").then(|| word.to_string())
+}
+
 /// The result of the one method call of an answer (old `method_result`, `read_response`, `refused`).
 pub fn method_result(answer: &FarAnswer, method: &str) -> Result<Value, Fault> {
     let reply = read_json(answer)?;

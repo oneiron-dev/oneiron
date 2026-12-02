@@ -341,7 +341,8 @@ fn the_makes_answer_is_read_and_a_200_with_not_created_made_nothing() {
         (set(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "primaryKeyViolation" } } })), MakeRead::NotCreated { reason: "primaryKeyViolation".into() }),
         (set(json!({ "accountId": MANAGER, "created": { "mailbox": { "id": "a1" } } })), MakeRead::NotCreated { reason: "unreadable".into() }),
         (set(json!({ "accountId": MANAGER, "created": { &creation: {} } })), MakeRead::NotCreated { reason: "unreadable".into() }),
-        (reply("error", json!({ "type": "forbidden" })), MakeRead::NotCreated { reason: "not_manager".into() }),
+        (reply("error", json!({ "type": "forbidden" })), MakeRead::NotCreated { reason: "forbidden".into() }),
+        (reply("error", json!({ "type": "serverPartialFail" })), MakeRead::NotCreated { reason: "refused".into() }),
         (FarAnswer { status: 503, ..FarAnswer::default() }, MakeRead::NotCreated { reason: "unavailable".into() }),
     ];
     let core = scripted(None);
@@ -475,6 +476,32 @@ fn a_refused_make_is_told_not_made_and_a_doubt_or_a_strange_answer_tells_nothing
     assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() }]);
     assert!(row().is_none(), "the row is deleted in the commit that tells");
     assert_eq!(methods(&core).iter().filter(|(op, _)| op == &server_port::MAKE).count(), 1);
+}
+
+/// Line 2 of mend run 8: the server refused the WHOLE make with a method-level error for this wire's call (RFC 8620
+/// 3.6.2: with the one exception of `serverPartialFail`, a method that answers an error changed nothing). The answer
+/// names no creation; the make this call carried is found by the act and number its row keeps and told NOT made with
+/// the server's word, and the row goes. A partial failure, an error for another request, or a status that is no
+/// success stays a doubt: nothing told, the row kept.
+#[test]
+fn a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_nothing() {
+    let (core, view) = (scripted(None), Kept::default());
+    call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
+    let row_key = crate::make_row_key(id("request-1"));
+    let error = |kind: &str| core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Sent { answer: reply("error", json!({ "type": kind })).encode() }, ..outcome(json!({})) };
+    let doubts = [
+        error("serverPartialFail"),
+        core_pack_api::OutcomeTold { request: 1, ..error("forbidden") },
+        core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Sent { answer: FarAnswer { status: 503, ..FarAnswer::default() }.encode() }, ..outcome(json!({})) },
+    ];
+    for doubt in doubts {
+        call_kept(&core, &view, entries::MAKE_OUTCOME, &doubt);
+    }
+    assert!(core.told.borrow().is_empty() && view.get(&row_key).is_some(), "a doubt tells nothing and keeps the row");
+    let read: MakeRead = postcard::from_bytes(&call_kept(&core, &view, entries::MAKE_OUTCOME, &error("forbidden")).output).unwrap();
+    assert_eq!(read, MakeRead::NotCreated { reason: "forbidden".into() });
+    assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "forbidden".into() }]);
+    assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
 }
 
 /// The names and the form of `make_told` are the REAL offerer's, byte for byte.
