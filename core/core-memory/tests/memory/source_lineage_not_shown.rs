@@ -44,3 +44,38 @@ fn a_row_from_a_plain_source_whose_own_sources_the_reader_is_not_shown_is_refuse
     let lineage = lineage_of(&v.view(), &triage).expect("the triage row's lineage");
     assert!(lineage.sources.contains_key(&seen) && lineage.sources.contains_key(&unseen), "the lineage keeps the finding's sources, so an erase of either reaches the triage row");
 }
+
+/// The door (the first reading's HALF and the outside reader's line on this move): the check was of keys, and let
+/// through a key the HANDED batch puts. A body that handed a draft at the evidence it is not shown was answered the
+/// finding's lineage with the STORED reading of that evidence (its place, moment and band). And a reader shown a
+/// piece of evidence as it stands now was handed the reading of an older version of it. What is handed out is
+/// judged: each stored reading only where the act's view shows that very row as the reading says.
+#[test]
+fn a_plain_source_hands_no_stored_reading_the_act_does_not_show_whatever_the_batch_puts() {
+    let mut v = Vault::new();
+    let (seen, unseen) = (record(&mut v, 10, "the evidence shown", "act-1/1"), record(&mut v, 11, "the evidence withheld", "act-1/2"));
+    let finding = RowKey::new(card_kind().table, b"finding".to_vec());
+    let view = v.view();
+    let stands = |key: &RowKey| view.get(key).is_some();
+    let found = put_table_row(&view, SideRows(&view), &stands, &card_kind(), &human(20), Draft::of(finding.clone(), card_kind().name, whole(), &"a finding".to_string()), &[seen.clone(), unseen.clone()]).expect("the finding");
+    v.apply(&human(20), found);
+
+    let triage = RowKey::new(triage_kind().table, b"triage".to_vec());
+    let draft = || Draft::of(triage.clone(), triage_kind().name, whole(), &"a triage".to_string());
+    let put = |v: &Vault, shown: &dyn Fn(&RowKey) -> bool, batch: &Batch| {
+        let view = v.view();
+        put_table_row_in_batch(&view, SideRows(&view), shown, &|_| true, &own, &triage_kind(), &human(30), draft(), std::slice::from_ref(&finding), batch)
+    };
+    // The body hands a batch with a draft at the evidence it is not shown.
+    let view = v.view();
+    let over_the_unseen = Batch::new().put(Draft::of(unseen.clone(), super::body_moves::record_kind().name, whole(), &"a draft of the body's".to_string()));
+    let refused = put(&v, &|key| view.get(key).is_some() && *key != unseen, &over_the_unseen).expect_err("no reading of the evidence withheld");
+    assert_eq!((refused.word, refused.why.as_str()), (w::SOURCE_NOT_SHOWN, "a source in a plain table was written from 1 row(s) this reader is not shown"));
+
+    // The evidence shown is written again (its row, at a later moment): the finding's lineage holds the reading of
+    // the version before.
+    let before = v.view().get(&seen).expect("the evidence");
+    v.apply(&human(40), Batch::new().put(Draft::new(seen.clone(), before.kind, before.place, before.body)));
+    let view = v.view();
+    assert_eq!(word(put(&v, &|key| view.get(key).is_some(), &Batch::new())), w::SOURCE_NOT_SHOWN, "no reading of a version the view does not give");
+}
