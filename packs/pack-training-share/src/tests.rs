@@ -212,7 +212,7 @@ proptest! {
 }
 
 fn receipt(state: ReceiptState, revision: u64, at: u64) -> ReceiptRow {
-    ReceiptRow { batch: id(9), code: "c".into(), state, signed_by: "k".into(), at, revision, reason: None }
+    ReceiptRow { batch: id(9), code: "c".into(), state, signed_by: "k".into(), at, revision, reason: None, fenced: false }
 }
 
 /// Only a strictly newer revision moves a piece; an exact repeat is idempotent; another receipt at an applied
@@ -234,6 +234,22 @@ fn a_signed_receipt_moves_a_piece_only_by_the_old_rules() {
     assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 9, 12), true), Applied::Applied);
     assert!(withdrawal_done(held.as_ref().map(|h| h.state)));
     assert!(ReceiptState::Rejected.is_final() && ReceiptState::Conflict.is_final() && ReceiptState::InvalidSubmission.is_final() && !ReceiptState::Accepted.is_final());
+}
+
+/// A code the intake signed final is never uploaded again (old `shipper.rs`, FIX 7414), even when a later lower
+/// `Unknown` (FIX 7469) moves its state back; a signed removal after it is still taken.
+#[test]
+fn a_code_signed_final_is_never_uploaded_again() {
+    use crate::receipts::may_upload;
+    let mut held = None;
+    assert!(may_upload(held.as_ref()));
+    apply(&mut held, &receipt(ReceiptState::Rejected, 3, 10), true);
+    assert!(!may_upload(held.as_ref()));
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Unknown, 1, 11), true), Applied::Applied);
+    assert_eq!(held.as_ref().map(|r| r.state), Some(ReceiptState::Unknown));
+    assert!(!may_upload(held.as_ref()), "the fence stands apart from the receipts' order");
+    assert_eq!(apply(&mut held, &receipt(ReceiptState::Removed, 4, 12), true), Applied::Applied, "a signed removal is taken");
+    assert!(!may_upload(held.as_ref()));
 }
 
 /// The job's cadence misses no UTC month: from the last day of January, its looks reach February (a fixed
@@ -313,10 +329,10 @@ fn a_batch_changes_only_in_preview_and_is_settled_sent_only_on_proof() {
     assert_eq!(batch::take_out(&mut skipped, b"s1", None), Err(words::WRONG_STATE));
     assert_eq!(batch::may_go(&skipped), Err(words::WRONG_STATE));
     let mut going = BatchRow { state: BatchState::Going, ..a_batch() };
-    batch::settle(&mut going, None, false).unwrap();
+    batch::settle(&mut going, false).unwrap();
     assert_eq!(going.state, BatchState::Uncertain, "not confirmed is not sent");
-    batch::settle(&mut going, Some("intake-batch-0001".into()), false).unwrap();
-    assert_eq!(going.state, BatchState::Sent);
+    batch::settle(&mut going, false).unwrap();
+    assert_eq!(going.state, BatchState::Uncertain, "no outcome told settles it sent: that needs verified receipts");
     assert_eq!(batch::may_go(&going), Err(words::WRONG_STATE), "a replay makes no second send");
 }
 

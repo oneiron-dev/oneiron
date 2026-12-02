@@ -159,7 +159,7 @@ impl ShareBody {
         };
         // A success whose receipts nobody checked (SHARE-SEAL) is not "sent": the batch is uncertain, never sent again
         // blindly; a failure that did not happen goes back to preview.
-        batch::settle(&mut row, None, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
+        batch::settle(&mut row, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
         let settled = Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() };
         Ok(if row.state == BatchState::Uncertain { settled.ending_in(words::UNCERTAIN) } else { settled })
     }

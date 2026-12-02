@@ -155,21 +155,14 @@ pub fn may_go(row: &BatchRow) -> Result<(), Name> {
     in_preview(row)
 }
 
-/// How the outcome of the send settles a going batch: "sent" only on an answer that proves it (a success that names
-/// the intake's own id for the batch), never on a caller's word; an outcome nobody confirmed is uncertain and is
-/// looked up, never sent again blindly; a failure that did not happen goes back to preview, where it waits for the
-/// next go or a skip.
-pub fn settle(row: &mut BatchRow, proved_intake_batch: Option<String>, failed: bool) -> Result<(), Name> {
+/// How the outcome of the send settles a going batch: a failure that did not happen goes back to preview, where it
+/// waits for the next go or a skip; any other outcome is uncertain and is looked up, never sent again blindly.
+/// "Sent" is settled only from the intake's verified receipts for every piece of the batch (need SHARE-SEAL): no
+/// caller's id or word stands in for them, so no path here reaches it.
+pub fn settle(row: &mut BatchRow, failed: bool) -> Result<(), Name> {
     if !matches!(row.state, BatchState::Going | BatchState::Uncertain) {
         return Err(words::WRONG_STATE);
     }
-    row.state = match (proved_intake_batch, failed) {
-        (Some(id), _) => {
-            row.intake_batch = Some(id);
-            BatchState::Sent
-        }
-        (None, true) => BatchState::InPreview,
-        (None, false) => BatchState::Uncertain,
-    };
+    row.state = if failed { BatchState::InPreview } else { BatchState::Uncertain };
     Ok(())
 }

@@ -248,7 +248,7 @@ pub fn receipt_state(state: &PieceState) -> Option<(ReceiptState, Option<String>
 /// A signed receipt as a row of `share.receipt`, once the core has checked its signature (SHARE-SEAL).
 pub fn receipt_row(batch: Id, receipt: &SignedReceipt, signed_by: &str) -> Option<ReceiptRow> {
     let (state, reason) = receipt_state(&receipt.body.state)?;
-    Some(ReceiptRow { batch, code: receipt.body.code.clone(), state, signed_by: signed_by.into(), at: receipt.body.at, revision: receipt.body.revision, reason })
+    Some(ReceiptRow { batch, code: receipt.body.code.clone(), state, signed_by: signed_by.into(), at: receipt.body.at, revision: receipt.body.revision, reason, fenced: false })
 }
 
 /// What a refused request taught of the intake's bounds (`split_required`, a 413).

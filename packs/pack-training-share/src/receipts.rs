@@ -30,19 +30,26 @@ pub fn apply(held: &mut Option<ReceiptRow>, incoming: &ReceiptRow, scope_is_ours
         return Applied::ForeignScope;
     }
     let Some(piece) = held else {
-        *held = Some(incoming.clone());
+        *held = Some(ReceiptRow { fenced: incoming.state.is_final(), ..incoming.clone() });
         return Applied::Applied;
     };
+    let fenced = piece.fenced || piece.state.is_final() || incoming.state.is_final();
     if incoming.revision < piece.revision && incoming.state == ReceiptState::Unknown && incoming.at >= piece.at {
-        *piece = incoming.clone();
+        *piece = ReceiptRow { fenced, ..incoming.clone() };
         return Applied::Applied;
     }
     if incoming.revision <= piece.revision {
         let holds = piece.state == incoming.state && piece.reason == incoming.reason && piece.at == incoming.at;
         return if incoming.revision < piece.revision || holds { Applied::Repeated } else { Applied::Contradicted };
     }
-    *piece = incoming.clone();
+    *piece = ReceiptRow { fenced, ..incoming.clone() };
     Applied::Applied
+}
+
+/// Whether the piece's code may be uploaded (again): never once the intake signed it final (old `shipper.rs`, FIX
+/// 7414), even after a later receipt moved its state; a signed removal is still taken by [`apply`].
+pub fn may_upload(held: Option<&ReceiptRow>) -> bool {
+    held.is_none_or(|r| !r.fenced && !r.state.is_final())
 }
 
 /// Whether a piece's state proves it reached the intake: "accepted" is quarantine and not "stored", but either

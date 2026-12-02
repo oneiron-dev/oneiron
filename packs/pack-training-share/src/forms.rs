@@ -209,6 +209,10 @@ pub struct ReceiptRow {
     /// The reason a rejected or refused state carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Once the intake signed the piece final (old FIX 7414), its code is never uploaded again, whatever a later
+    /// receipt moves its state to: a fence apart from the receipts' order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fenced: bool,
 }
 
 /// `share.form.assembled`: what one tick of the job did. Counts and states, never words.
