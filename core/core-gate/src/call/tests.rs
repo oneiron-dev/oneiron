@@ -487,6 +487,44 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
     assert_eq!(again, b"written".to_vec());
 }
 
+/// Need MQ-N9 on every resume path: a row the held call named (`ActInput::binds`), put by another act between the
+/// ask and the yes, ends the act at the resume of the fixed seam too, not only on the tick's path: the word of a
+/// changed envelope, nothing of the act lands, and its held row leaves (it does not wait for a second yes).
+#[test]
+fn a_held_act_whose_named_row_was_put_after_the_ask_ends_at_the_seams_resume() {
+    let mut gate = pack_gate();
+    let named = RowKey::new(NOTE, b"the named note".to_vec());
+    let frame = ActInput { args: encode(&"by the job".to_string()), binds: vec![named.clone()], ..ActInput::default() }.encode();
+    let (held, _) = held_of(run(&mut gate, req("job write naming a note", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(30)));
+    let (other, _) = held_of(run(&mut gate, req("job write of the named note", NOTES_WRITE, text_frame("the named note"), None), job(NOTES_WRITE), at(31)));
+    approve(&mut gate, "approve the other write", &other);
+    done(resume_held(&mut gate, other, at(45)));
+    assert!(gate.store.snapshot().get(&named).is_some(), "another act put the named row after the ask");
+    approve(&mut gate, "approve the naming write", &held);
+    let (refusal, receipt) = refused(resume_held(&mut gate, held, at(50)));
+    assert_eq!(refusal.word, crate::effect::words::ENVELOPE_CHANGED, "{refusal}");
+    assert_eq!(receipt.map(|r| r.end), Some(ReceiptEnd::Dropped));
+    let snap = gate.store.snapshot();
+    assert!(snap.get(&RowKey::new(NOTE, b"by the job".to_vec())).is_none(), "nothing of the act landed");
+    assert!(read_held(&snap, &held).is_none(), "the held act ended with its word");
+}
+
+/// The cover's rows are the caller's: a call that names among the rows its run binds a row the vault holds and the
+/// caller's view does not give (here the Gate's own row of another held act) is refused at the ask with a word of
+/// its own; nothing is held and no ask is opened for it.
+#[test]
+fn a_call_naming_a_row_the_callers_view_does_not_give_is_refused_at_the_ask() {
+    let mut gate = pack_gate();
+    let (first, _) = held_of(run(&mut gate, req("job write first", NOTES_WRITE, text_frame("first"), None), job(NOTES_WRITE), at(30)));
+    let asks = gate.store.snapshot().scan(&core_checkin::TABLE_ASK, &[]).len();
+    let frame = ActInput { args: encode(&"second".to_string()), binds: vec![held_key(&first)], ..ActInput::default() }.encode();
+    let (refusal, _) = refused(run(&mut gate, req("job write naming a hidden row", NOTES_WRITE, frame, None), job(NOTES_WRITE), at(31)));
+    assert_eq!(refusal.word, super::words::NAMED_ROW_NOT_SEEN, "{refusal}");
+    let snap = gate.store.snapshot();
+    assert_eq!(snap.scan(&crate::kinds::TABLE_HELD, &[]).len(), 1, "only the first act is held");
+    assert_eq!(snap.scan(&core_checkin::TABLE_ASK, &[]).len(), asks, "no ask was opened for the refused call");
+}
+
 /// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
 /// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
 /// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to

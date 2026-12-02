@@ -345,15 +345,21 @@ fn remove(cx: &ActContext, view: &dyn View, args: RemoveArgs, core: &dyn CoreCal
     if core.memory().read_row(view, &at).is_some() && !listed(view, &cx.place, &args.key).contains(&args.result) {
         return Err(no_such());
     }
-    let input = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&at).expect("a row's key encodes"), ..ActInput::default() }.encode();
+    // The rows the delete takes, named for its ask (landing 61): the record and its row of ids. A yes takes them only
+    // as they stood at the ask; one put or deleted in between ends the remove `gate.envelope_changed`. The same rows
+    // are named on every run of this act, so the act run again after the yes finds the same held delete.
+    let binds = vec![at.clone(), ids_row(&cx.place, &args.key, &args.result)];
+    let input = ActInput { place: Some(cx.place), args: postcard::to_allocvec(&at).expect("a row's key encodes"), binds, ..ActInput::default() }.encode();
     match core.call_verb(&DELETE_OWN, &input) {
         InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => answer(&RemoveOutput { removed: 1 }, Batch::new(), words::REMOVED),
         InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-        InnerCall::Refused(refusal) if [NO_SUCH_ROW, NOT_SHOWN].contains(&refusal.word) => Err(no_such()),
+        InnerCall::Refused(refusal) if [NO_SUCH_ROW, NOT_SHOWN, NAMED_ROW_NOT_SEEN].contains(&refusal.word) => Err(no_such()),
         InnerCall::Refused(refusal) => Err(refusal),
     }
 }
 
-/// The words of the core's delete for a row that is not there, or not shown to the act.
+/// The words of the core's delete for a row that is not there, or not shown to the act, and the Gate's for a named
+/// row the act's view does not give: each is answered as a result that is not there, telling nothing of the row.
 const NO_SUCH_ROW: Name = Name::new("memory.no_such_row");
 const NOT_SHOWN: Name = Name::new("memory.not_shown");
+const NAMED_ROW_NOT_SEEN: Name = Name::new("gate.named_row_not_seen");
