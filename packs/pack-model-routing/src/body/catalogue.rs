@@ -253,8 +253,8 @@ pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
 
 /// `model.offers`: the offers that can serve a role here for this caller, and for each that cannot, why. It is made
 /// from this act's own Settings: no other caller's list of models is read. `model.bind` is the same answer with the
-/// moment of the bind (`Bound`), as an act of its own (the first call of a walk and of an attempt), kept by the Gate
-/// with the act that bound: it writes no row.
+/// moment of the bind (`Bound`), as an act of its own (the first call of a walk; an attempt makes no nested call),
+/// kept by the Gate with the act that bound: it writes no row.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
     let catalogue = act.catalogue();

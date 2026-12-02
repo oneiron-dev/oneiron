@@ -731,9 +731,8 @@ pub struct OffersShown {
 }
 
 /// The answer of `model.bind`: what `model.offers` shows, and the moment of the bind. The Gate keeps it with the act
-/// that bound, so a run again of that act is handed the SAME moment: a call's deadline is tested against it, and a
-/// binding from an earlier moment than the run's own says that the act ran before. Names and a moment: no word of
-/// content.
+/// that bound, so a run again of that act is handed the SAME moment: a walk tests its call's deadline against it.
+/// Names and a moment: no word of content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bound {
     /// The moment of the act that bound: the first run's.
