@@ -1,7 +1,7 @@
 //! The rules beside the gate's sentences, each through the base host: what `tag.remark` leaves alone, a firing
 //! whose row is gone, a turn with nothing to read, the old refusals of held tags, the old fix 11314.
 
-use crate::gate::{SPANS, WORDS, armed, home, observations, pay_words, read, set, stored_in, tag_now, turn, turn_and_message, vault, vault_as_installed, write_message};
+use crate::gate::{SPANS, WORDS, armed, both_yeses_today, home, observations, pay_words, read, set, stored_in, tag_now, turn, turn_and_message, vault, vault_as_installed, write_message};
 use crate::standins::{tagger, talk};
 use core_checkin::{ProofKind, Reply};
 use core_gate::ReceiptEnd;
@@ -40,10 +40,12 @@ const PAID_ONCE_AFTER_THE_YES: &str = "TAG-N10: after the Owner's yes model.tag 
 /// The same pin where a verb of this pack ended the reading before the yes.
 const OPEN_PAID_AFTER_FORGET: &str = "open: after tag.forget the held reading is still paid once (no way for a pack to end its own held act)";
 
+/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
+/// Gate lets a callee mark its kind nameable.
 /// Request TAG-N7, as the core stands: a row armed again while its firing waits for a person never fires again.
 /// So `tag.remark` arms only a turn that has no row; a turn that waits is left as it is and counted.
 #[test]
-fn tag_remark_changes_nothing_of_a_turn_whose_firing_waits_for_a_person() {
+fn today_tag_remark_changes_nothing_of_a_turn_whose_firing_waits_for_a_person() {
     let mut vault = vault_as_installed();
     turn(&mut vault, "t1", None, WORDS);
     vault.ticks_and_refusals(4);
@@ -57,8 +59,7 @@ fn tag_remark_changes_nothing_of_a_turn_whose_firing_waits_for_a_person() {
     assert_eq!(vault.open_asks().into_iter().map(|ask| ask.ask).collect::<Vec<_>>(), asks, "the one ask is the same ask");
     assert_eq!(armed(&mut vault).armed, waiting, "the row stands as it was");
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "nothing was read");
-    vault.answer_the_one_open_ask();
-    vault.ticks_and_refusals(8);
+    both_yeses_today(&mut vault);
     assert_eq!((observations(&mut vault).len(), stored_in(&mut vault, &tagger::CALLS)), (1, 1), "{PAID_ONCE_AFTER_THE_YES}");
 }
 
@@ -198,13 +199,15 @@ fn waiting_for_the_owner(vault: &mut Vault) -> RowKey {
     first
 }
 
+/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
+/// Gate lets a callee mark its kind nameable.
 /// Request TAG-N7, first door: while a firing waits for a person, a person's `tag.turn` saves and MARKS the row
 /// the arming is about; an edit then writes the row again as owed and arms no second firing. The call by hand put
-/// the place's fill turn, which the held reading's call names (need BOUND-KEYS): at the yes the held reading runs
-/// nothing and no second ask is left; the observation made by hand stands, stale; and the next run of
-/// `tag.remark` arms the row again as a new act.
+/// the place's fill turn, which the held reading's call names (need BOUND-KEYS). Today the fill is held and asked
+/// at the first yes, after that put: its yes sends the held reading's request (the earlier text) once more and no
+/// ask is left; nothing of its answer is saved, and the observation made by hand stands, stale.
 #[test]
-fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_reading_ends_at_the_yes_with_no_second_ask() {
+fn today_while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held_fill_asked_again_sends_the_earlier_request_at_its_yes() {
     let mut vault = vault_as_installed();
     let first = waiting_for_the_owner(&mut vault);
     let asks: Vec<_> = vault.open_asks().into_iter().map(|ask| ask.ask).collect();
@@ -215,27 +218,27 @@ fn while_a_firing_waits_for_a_person_tag_turn_by_hand_marks_its_row_and_the_held
     assert!(receipts.iter().all(|receipt| receipt.verb != verbs::PAY), "no firing ran: {receipts:?}");
     assert_eq!(vault.open_asks().into_iter().map(|ask| ask.ask).collect::<Vec<_>>(), asks, "the one ask is the same ask");
     assert_eq!((armed(&mut vault).armed.len(), stored_in(&mut vault, &kinds::ARMED)), (1, 1), "the one row is owed again");
-    vault.answer_the_one_open_ask();
-    vault.ticks_and_refusals(8);
+    both_yeses_today(&mut vault);
     assert_eq!(states(&mut vault, &first), vec![Freshness::Stale], "the observation of the earlier text stands in the reads, stale");
-    // Need MQ-N9 (BOUND-KEYS): the held reading's call named the place's fill turn as the row its run binds; the call
-    // by hand put that row between the ask and the yes, so the yes runs nothing and no dead ask is left standing.
-    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (1, 0), "the one call by hand; the held reading ends at the yes and asks nothing more");
+    // Need MQ-N9 (BOUND-KEYS) covers the first ask: the call by hand put the bound fill turn before its yes. MR-11
+    // today: the fill's own ask is made at that yes, after the put, so its yes sends the held request once more.
+    assert_eq!((stored_in(&mut vault, &tagger::CALLS), vault.open_asks().len()), (2, 0), "MR-11 today: the call by hand and the held reading's one request after the second yes; no ask is left");
 }
 
+/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
+/// Gate lets a callee mark its kind nameable.
 /// Request TAG-N7, second door, and the old refusal `WorkerOwned` of `tagging/held.rs` as far as the row tells
 /// it: held tags land on a turn that is owed, mark its row, and land no second time; the firing that waited
 /// ends by the row and leaves them.
 #[test]
-fn while_a_firing_waits_for_a_person_held_tags_land_once_and_mark_its_row_and_the_firing_ends_by_the_row_and_leaves_them() {
+fn today_while_a_firing_waits_for_a_person_held_tags_land_once_and_mark_its_row_and_the_firing_ends_by_the_row_and_leaves_them() {
     let mut vault = vault_as_installed();
     let first = waiting_for_the_owner(&mut vault);
     let landed: TurnOutput = vault.owner(verbs::TURN, &held(&first, "import-tagger-v0"), home());
     assert_eq!(landed.outcome, Outcome::Saved);
     assert_eq!((armed(&mut vault).armed.len(), stored_in(&mut vault, &kinds::ARMED)), (0, 1), "nothing is owed, and the row of the waiting firing stands, marked");
     assert_eq!(refused(vault.owner_answer(verbs::TURN, &held(&first, "import-tagger-v1"), home())).word, words::HELD_NOT_OWED, "the turn is owed nothing now");
-    vault.answer_the_one_open_ask();
-    let (receipts, _) = vault.ticks_and_refusals(8);
+    let (receipts, _) = both_yeses_today(&mut vault);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PAY) && pay_words(&receipts).is_empty(), "the firing ran and ended with no word: {receipts:?}");
     assert_eq!(stored_in(&mut vault, &kinds::ARMED), 0, "the firing took its row");
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{PAID_ONCE_AFTER_THE_YES}");
@@ -243,11 +246,13 @@ fn while_a_firing_waits_for_a_person_held_tags_land_once_and_mark_its_row_and_th
     assert_eq!((envelope.made_by, envelope.model.as_str()), (MadeBy::Held, "import-tagger-v0"), "the held tags stand");
 }
 
+/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
+/// Gate lets a callee mark its kind nameable.
 /// Request TAG-N7, third door, and `tag.forget` against the pack's own job: a forgotten turn keeps the marked
 /// row of its waiting firing, is passed over by `tag.remark` day after day, and is owed a reading again only
 /// when it is written again.
 #[test]
-fn tag_forget_while_a_firing_waits_marks_its_row_and_tag_remark_never_arms_the_forgotten_turn_until_it_is_written_again() {
+fn today_tag_forget_while_a_firing_waits_marks_its_row_and_tag_remark_never_arms_the_forgotten_turn_until_it_is_written_again() {
     let mut vault = vault_as_installed();
     let first = waiting_for_the_owner(&mut vault);
     let forgot: ForgetOutput = vault.owner(verbs::FORGET, &ForgetArgs { turn: first.clone() }, home());
@@ -257,8 +262,7 @@ fn tag_forget_while_a_firing_waits_marks_its_row_and_tag_remark_never_arms_the_f
     let (receipts, _) = vault.ticks_and_refusals(4);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::REMARK && receipt.end == ReceiptEnd::Applied), "tag.remark ran: {receipts:?}");
     assert_eq!((armed(&mut vault).armed.len(), vault.open_asks().len()), (0, 1), "and armed nothing");
-    vault.answer_the_one_open_ask();
-    let (receipts, _) = vault.ticks_and_refusals(8);
+    let (receipts, _) = both_yeses_today(&mut vault);
     assert!(receipts.iter().any(|receipt| receipt.verb == verbs::PAY) && pay_words(&receipts).is_empty(), "the firing ran and ended with no word: {receipts:?}");
     assert_eq!(stored_in(&mut vault, &kinds::ARMED), 0, "the firing took its row");
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{OPEN_PAID_AFTER_FORGET}");
@@ -270,18 +274,19 @@ fn tag_forget_while_a_firing_waits_marks_its_row_and_tag_remark_never_arms_the_f
     assert_eq!((armed(&mut vault).armed.len(), stored_in(&mut vault, &kinds::PASSED_OVER)), (1, 0), "written again, the turn is owed its reading");
 }
 
+/// MR-11, today: the serving pack's fill, held first, is asked a second time; this turns back to one ask when the
+/// Gate lets a callee mark its kind nameable.
 /// Request TAG-N7, fourth door: a turn a person's `tag.turn` finds with no text owes nothing; the row of its
 /// waiting firing stands, marked, and the firing ends by it.
 #[test]
-fn while_a_firing_waits_for_a_person_a_turn_found_with_no_text_keeps_its_row_marked_and_the_firing_ends_by_the_row() {
+fn today_while_a_firing_waits_for_a_person_a_turn_found_with_no_text_keeps_its_row_marked_and_the_firing_ends_by_the_row() {
     let mut vault = vault_as_installed();
     let first = waiting_for_the_owner(&mut vault);
     write_message(&mut vault, "t1", &first, "", home());
     vault.ticks_and_refusals(4);
     assert_eq!(tag_now(&mut vault, &first).outcome, Outcome::OwesNothing, "the turn shows no text now");
     assert_eq!((armed(&mut vault).armed.len(), stored_in(&mut vault, &kinds::ARMED), stored_in(&mut vault, &kinds::PASSED_OVER), vault.open_asks().len()), (0, 1, 1, 1), "the row of the waiting firing stands, marked");
-    vault.answer_the_one_open_ask();
-    vault.ticks_and_refusals(8);
+    both_yeses_today(&mut vault);
     assert_eq!((stored_in(&mut vault, &kinds::ARMED), stored_in(&mut vault, &kinds::PASSED_OVER)), (0, 1), "the firing took its row, and the turn is passed over");
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "{PAID_ONCE_AFTER_THE_YES}");
     assert!(observations(&mut vault).is_empty() && vault.open_asks().is_empty());
