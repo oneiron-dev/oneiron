@@ -352,7 +352,7 @@ fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &R
 /// Need CLAIM-KIND-DOOR of the fan-out: a Claim of a kind a PACK declares is that pack's to state, supersede and
 /// withdraw, by its own acts (`ActContext::is_own_act_of`), by its body through the Memory door, which takes only
 /// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`); archived and deleted the
-/// same way (`memory.archive`, `memory.delete`, `memory.delete_own`). The core's generic claim
+/// same way (`memory.archive`, `memory.restore`, `memory.delete`, `memory.delete_own`). The core's generic claim
 /// verbs leave such a kind alone to every other caller, whoever holds the power to write,
 /// the Owner included: the pack's claim head may decide something (an ask stopped, a piece of evidence), and a claim
 /// stated through the core's verb is no act of that pack's. A claim of the core's own kind passes on to Memory.
@@ -513,9 +513,10 @@ fn archive(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     Ok(answer(&key, batch))
 }
 
-fn restore(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&restore_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    // c-gate-13c's reading, MED 11: a row a pack archived is that pack's to restore, as to archive.
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &RESTORE)?;
     let batch = core_memory::restore(view, &key)?;
     Ok(answer(&key, batch))
 }

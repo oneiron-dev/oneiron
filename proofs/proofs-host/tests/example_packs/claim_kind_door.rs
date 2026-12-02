@@ -6,7 +6,7 @@
 use super::library::{FactArgs, TopicArgs, kinds, verbs};
 use super::memory_from_a_body::{elsewhere, vault};
 use super::sealed_edit_then_erase::frame;
-use core_gate::core_body::part_a::memory::{ARCHIVE, ClaimRef, DELETE, DELETE_OWN, STATE_CLAIM, SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput, WITHDRAW_CLAIM};
+use core_gate::core_body::part_a::memory::{ARCHIVE, ClaimRef, DELETE, DELETE_OWN, RESTORE, STATE_CLAIM, SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput, WITHDRAW_CLAIM};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityId, Source, Stake, claim_key};
@@ -24,7 +24,8 @@ fn at<T: serde::Serialize>(args: &T) -> core_pack_api::ActInput {
 
 /// The same door for the core's verbs that take a row out: `memory.archive`, `memory.delete` and `memory.delete_own`
 /// of a claim of the pack's kind are refused to the Owner, who wrote the claim himself through the pack's verb; the
-/// claim is still stored.
+/// claim is still stored. `memory.restore` asks the same door (c-gate-13c's reading, MED 11): a claim the pack
+/// archived is not turned back by the core's verb.
 #[test]
 fn the_cores_archive_and_deletes_refuse_a_claim_kind_a_pack_declares() {
     let mut vault = vault();
@@ -32,7 +33,7 @@ fn the_cores_archive_and_deletes_refuse_a_claim_kind_a_pack_declares() {
     let topic: Id = vault.owner(verbs::PUT_TOPIC, &TopicArgs { name: "cellars".into(), text: "a text".into(), page, made_up_view: false }, elsewhere());
     let fact: Id = vault.owner(verbs::IMPORT_FACT, &FactArgs { topic, value: "cellars are cool".into(), page }, elsewhere());
     let key = claim_key(EntityId(topic), ClaimId(fact));
-    for verb in [ARCHIVE, DELETE, DELETE_OWN] {
+    for verb in [ARCHIVE, RESTORE, DELETE, DELETE_OWN] {
         let taken_out = refused(vault.owner_frame(verb.clone(), at(&key), elsewhere()));
         assert_eq!(taken_out.word.as_str(), "gate.row_of_a_packs_kind", "the pack's claim taken out by {verb}: {taken_out}");
     }
