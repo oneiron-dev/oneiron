@@ -2297,6 +2297,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-compliance"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-mail",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-correction-record"
 version = "0.0.1"
 dependencies = [
@@ -2434,6 +2452,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-tasks"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-typed-judgments"
 version = "0.0.1"
 dependencies = [
@@ -2444,6 +2478,22 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-vault-views"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
