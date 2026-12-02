@@ -61,7 +61,6 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
 }
 
 mod properties {
-    use crate::body::read::{contacts_of, fields_of};
     use crate::forms::{AfterSend, Described, Repeat, WordCarried};
     use crate::vocabulary;
     use core_pack_api::base::register::Name;
@@ -84,15 +83,6 @@ mod properties {
                     prop_assert_eq!(offered, words.iter().map(String::as_str).collect::<Vec<_>>());
                 }
             }
-        }
-
-        /// A thread's contacts read back from its record's field as they were bound, whatever an address holds;
-        /// a record without the field is no thread.
-        #[test]
-        fn a_threads_contacts_read_back_from_its_records_field(contacts in proptest::collection::vec("[a-z0-9@.]{1,20}", 0..4)) {
-            let fields = fields_of(&contacts);
-            prop_assert_eq!(contacts_of(&fields), Some(contacts));
-            prop_assert_eq!(contacts_of(&Default::default()), None);
         }
     }
 }

@@ -14,7 +14,7 @@ use crate::{identity, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{RecordBody, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, Recipient, read_input};
@@ -122,9 +122,8 @@ fn speaker(core: &dyn CoreCalls, place: Place, key: &RowKey, thread: &Thread) ->
 fn thread_at(cx: &ActContext, view: &dyn View, key: &RowKey) -> Result<(Thread, Place, Id), Refusal> {
     let not_bound = || Refusal::new(words::NOT_BOUND, format!("no outside conversation is bound here under that key: call {} first", verbs::THREAD_BIND));
     let row = view.get(key).filter(|row| row.kind == kinds::THREAD && row.place.is_inside(&cx.place)).ok_or_else(not_bound)?;
-    let contacts = read::contacts_of(&row.read::<RecordBody>().ok_or_else(not_bound)?.fields).ok_or_else(not_bound)?;
-    let (to, binding) = read::binding_at(view, key, &row.place).ok_or_else(not_bound)?;
-    Ok((Thread { platform: to.platform, outside: to.outside, contacts }, row.place, binding))
+    let (bound, binding) = read::binding_at(view, key, &row.place).ok_or_else(not_bound)?;
+    Ok((Thread { platform: bound.to.platform, outside: bound.to.outside, contacts: bound.contacts }, row.place, binding))
 }
 
 /// The delivery at `key` with the version it was read at and the place its row sits at, cut to the call's place:

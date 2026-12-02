@@ -49,10 +49,11 @@ pub fn declaration() -> Declaration {
 /// The kinds, each with what it is erased with.
 fn declared_kinds() -> Vec<KindDecl> {
     vec![
-        // A thread is a record of Memory's: its contacts' addresses go with its erase, and so does its binding row
-        // (the conversation's id), which sits under the thread's stored id.
+        // A thread is a record of Memory's. Its binding row (the conversation's id and the addresses of that
+        // destination's contacts), which sits under the thread's stored id, goes with its erase.
         KindDecl { erased_with: vec![kinds::BINDING, KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::THREAD, TABLE_RECORD, Shape::Record) },
-        // A binding is ids and nothing else; the body gives it only beside its thread's record, which Memory narrows.
+        // A binding is a destination and its contacts' addresses; the body gives it only beside its thread's record,
+        // which Memory narrows.
         KindDecl::new(kinds::BINDING, kinds::TABLE_BINDING, Shape::Table),
         // A delivery names its turn as a source: the turn's readers read it, and the turn's erase takes it.
         KindDecl::new(kinds::DELIVERY, kinds::TABLE_DELIVERY, Shape::Table).read_by(ReaderRule::ReadersOfSources),

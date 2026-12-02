@@ -304,7 +304,7 @@ fn a_word_about_a_message_names_the_delivery_that_created_it_and_a_bare_or_misfi
 /// A thread's binding is a row under the thread's stored id that changes in place (the lead's ruling on the second
 /// reading's line on `channels.thread.bind`). A thread bound to one platform is BOUND AGAIN to another: the same
 /// thread, the next send goes to the other platform, and the first conversation's id stands in no row. UNBOUND,
-/// the thread stays with its contacts, is listed by no read and takes no send. Bound once more it sends again. An
+/// the thread stays, without contacts (they are the binding's), is listed by no read and takes no send. Bound once more it sends again. An
 /// erase of the thread, with the body switched off, takes the binding: no stored row of the vault holds any of the
 /// conversations' ids or the contact's address. (The far side keeps its own rows: the test platforms' tables.)
 #[test]
@@ -315,7 +315,8 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
     let send = |vault: &mut Vault, call: &str| send_under(vault, call, &send_args("send", &thread, &turn)).state;
     let bind = |vault: &mut Vault, to: Option<(&str, &str)>| -> Bound {
         let to = to.map(|(pack, outside)| Binding { platform: name(pack), outside: outside.to_string() });
-        vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts: Vec::new() }, home())
+        let contacts = to.iter().map(|_| CONTACT.to_string()).collect();
+        vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts }, home())
     };
     let ours = |tables: Vec<String>| tables.into_iter().filter(|table| !table.starts_with("platform-a.") && !table.starts_with("platform-b.")).collect::<Vec<_>>();
     // A delivery keeps its route. No kept answer holds a conversation's id.
@@ -335,14 +336,15 @@ fn a_thread_is_bound_again_to_another_platform_and_unbound_in_place_and_its_eras
     assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), [binding_row.clone(), delivery_row.clone()].concat());
     vault.reopen();
 
-    // Unbound: the thread stays with its contacts, is listed by no read and takes no send.
+    // Unbound: the thread stays, without contacts (they are the binding's), is listed by no read and takes no send.
     assert_eq!(bind(&mut vault, None).thread, thread);
     let unbound = vault.host().call_with_this_machines_key(CallId::of(&[b"a send into the unbound thread"]), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()).encode(), home()).expect("this machine keeps the Owner's key");
     assert_eq!(refused(unbound).word, words::NOT_BOUND);
     let listed: ReadAnswer = vault.done_by(None, verbs::READ, &ReadArgs::Threads, home());
     assert_eq!(listed, ReadAnswer::Threads(Vec::new()));
     assert_eq!(ours(vault.tables_holding(b"room-7-of-the-crane")), delivery_row, "the binding row is deleted; the delivery made under it keeps its route");
-    assert!(ours(vault.tables_holding(CONTACT.as_bytes())).iter().any(|table| table.starts_with("memory.record")), "the thread's record stays");
+    assert_eq!(ours(vault.tables_holding(CONTACT.as_bytes())), Vec::<String>::new(), "the unbind took the contacts with the binding");
+    assert!(vault.stored_rows().iter().any(|(key, _)| key == &thread), "the thread's record stays");
     assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (1, 1), "nothing left while it was unbound");
     vault.reopen();
 
@@ -371,7 +373,7 @@ fn a_word_about_a_message_delivered_before_the_thread_was_bound_again_is_refused
     let edit = SendArgs { about: Some(turn.clone()), ..send_args("edit", &thread, &turn) };
     let react = SendArgs { mark: Some("+1".to_string()), ..send_args("react", &thread, &turn) };
     for (pack, outside) in [("platform-b", "room-7"), ("platform-a", "chat-43")] {
-        let _: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to: Some(Binding { platform: name(pack), outside: outside.to_string() }), contacts: Vec::new() }, home());
+        let _: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to: Some(Binding { platform: name(pack), outside: outside.to_string() }), contacts: vec![CONTACT.to_string()] }, home());
         for word in [&edit, &react] {
             let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(word, home()), home()));
             assert_eq!(refusal.word, words::TARGET_ELSEWHERE, "{} after a bind to {pack} {outside}: {refusal}", word.word);
@@ -407,4 +409,38 @@ fn a_filler_that_took_the_send_and_answers_what_does_not_read_leaves_one_unknown
     vault.reopen();
     vault.ticks(3);
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "nothing was sent twice");
+}
+
+/// THE CONTACTS BELONG TO THE BINDING (the second reading's line on a bind to another conversation): a bind to
+/// another destination that names no contact of it is refused with `channels.no_contacts` and changes nothing; with
+/// the contacts of that destination it replaces the old ones in the same act. A send is then checked against the
+/// audience of the binding its request goes to: the frame that names the old contact is refused before the platform
+/// is called, the frame that names the new one leaves to the new conversation, and the old contact's address stands
+/// in no row. A bind to the destination in force with no contact named keeps the ones that stand.
+#[test]
+fn a_bind_to_another_destination_names_that_destinations_contacts_and_a_send_is_checked_against_them() {
+    use pack_channels::forms::{ReadAnswer, ReadArgs, Thread};
+    const OTHER: &str = "someone-else@platform-b.example";
+    let mut vault = vault_with(&[("platform-a", Service::Answers), ("platform-b", Service::Answers)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "platform-a", "chat-42", home()));
+    let bind = |to: (&str, &str), contacts: &[&str]| BindArgs { thread: Some(thread.clone()), to: Some(Binding { platform: name(to.0), outside: to.1.to_string() }), contacts: contacts.iter().map(|contact| contact.to_string()).collect() };
+    let args = send_args("send", &thread, &turn);
+    let refusal = refused(vault.owner_answer(verbs::THREAD_BIND, &bind(("platform-b", "room-7"), &[]), home()));
+    assert_eq!(refusal.word, words::NO_CONTACTS, "{refusal}");
+    let _: Bound = vault.owner(verbs::THREAD_BIND, &bind(("platform-a", "chat-42"), &[]), home());
+    let listed: ReadAnswer = vault.done_by(None, verbs::READ, &ReadArgs::Threads, home());
+    assert_eq!(listed, ReadAnswer::Threads(vec![(thread.clone(), Thread { platform: name("platform-a"), outside: "chat-42".to_string(), contacts: vec![CONTACT.to_string()] })]), "the refused bind changed nothing, and a bind to the destination in force keeps its contacts");
+    let _: Bound = vault.owner(verbs::THREAD_BIND, &bind(("platform-b", "room-7"), &[OTHER]), home());
+    let listed: ReadAnswer = vault.done_by(None, verbs::READ, &ReadArgs::Threads, home());
+    assert_eq!(listed, ReadAnswer::Threads(vec![(thread.clone(), Thread { platform: name("platform-b"), outside: "room-7".to_string(), contacts: vec![OTHER.to_string()] })]));
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&args, home()), home()));
+    assert_eq!(refusal.word, words::RECIPIENTS_DIFFER, "the old destination's contact is not the audience of the new one: {refusal}");
+    assert_eq!((taken(&mut vault, "platform-a").len(), taken(&mut vault, "platform-b").len()), (0, 0), "nothing was sent");
+    vault.reopen();
+    let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"to the new audience"]), verbs::SEND, frame_naming(&args, home(), &[OTHER]).encode(), home()).expect("this machine keeps the Owner's key");
+    done(answer, &verbs::SEND);
+    let at_b = taken(&mut vault, "platform-b");
+    assert_eq!((at_b.len(), at_b[0].conversation.as_str()), (1, "room-7"), "the send went to the new conversation, for its own contacts");
+    let holding: Vec<String> = vault.tables_holding(CONTACT.as_bytes()).into_iter().filter(|table| !table.starts_with("platform-")).collect();
+    assert_eq!(holding, Vec::<String>::new(), "the old destination's contact stands in no row");
 }

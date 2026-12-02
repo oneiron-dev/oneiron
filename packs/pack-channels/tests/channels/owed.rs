@@ -82,7 +82,7 @@ fn an_erase_of_a_thread_leaves_its_conversations_id_and_its_address_in_no_row_of
     // declares its answer as not kept (the port's rule for a platform pack: its answer holds its id of the message).
     assert_eq!(before, ["channels.binding (channels.binding)", "channels.delivery (channels.delivery)"].map(str::to_string).to_vec(), "the conversation's id sits in the thread's binding row and in the delivery made into it, and in no kept answer");
     let contact_before = far_side(vault.tables_holding(CONTACT.as_bytes()));
-    assert!(contact_before.iter().any(|table| table.starts_with("memory.record")), "the contact's address sits in the thread's record: {contact_before:?}");
+    assert_eq!(contact_before, vec!["channels.binding (channels.binding)".to_string()], "the contact's address sits in the thread's binding row");
     vault.reopen();
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_channels::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase_confirmed(&thread, home());
@@ -130,7 +130,8 @@ fn a_members_send_that_waits_for_the_owner() -> (Vault, RowKey, RowKey) {
 /// The Owner binds `thread` again to `to`, or to nothing.
 fn bind_again(vault: &mut Vault, thread: &RowKey, to: Option<(&str, &str)>) {
     let to = to.map(|(pack, outside)| Binding { platform: name(pack), outside: outside.to_string() });
-    let _: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts: Vec::new() }, home());
+    let contacts = to.iter().map(|_| CONTACT.to_string()).collect();
+    let _: Bound = vault.owner(verbs::THREAD_BIND, &BindArgs { thread: Some(thread.clone()), to, contacts }, home());
 }
 
 /// The requests that reached the two platforms.

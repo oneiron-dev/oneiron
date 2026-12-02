@@ -52,8 +52,8 @@ pub mod kinds {
     /// One event that came in: the platform, the platform's own id of it, the identity that received it, its sort
     /// and the turn it became. A record of Memory's.
     pub const EVENT: Name = Name::new("channels.event");
-    /// One thread of an exchange with contacts outside, at a place: a record of Memory's that holds its contacts'
-    /// addresses. What it is bound to is its [`BINDING`] row.
+    /// One thread of an exchange with contacts outside, at a place: a record of Memory's with no words and no
+    /// field. What it is bound to, and the contacts of that destination, is its [`BINDING`] row.
     pub const THREAD: Name = Name::new("channels.thread");
     /// What a thread is bound to: the platform and the platform's own id of the conversation. A row of the pack's
     /// own table under the thread's stored id (`<id>/binding`): it changes in place and goes with the thread's erase.
@@ -184,6 +184,8 @@ pub mod words {
     /// The message a word is about was delivered under another route than the thread's binding as it reads now
     /// (the thread was bound again, or another account speaks in it): nothing is sent.
     pub const TARGET_ELSEWHERE: Name = Name::new("channels.target_elsewhere");
+    /// A bind to a destination the thread is not bound to now names no contact of that destination.
+    pub const NO_CONTACTS: Name = Name::new("channels.no_contacts");
     /// The recipients the send's frame names are not exactly the thread's contacts.
     pub const RECIPIENTS_DIFFER: Name = Name::new("channels.recipients_differ");
     /// An input, a row or a filler's answer does not read as its form.
@@ -191,7 +193,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, NO_CONTACTS, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

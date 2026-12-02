@@ -420,15 +420,26 @@ pub struct Event {
     pub at: Moment,
 }
 
-/// What a thread is bound to, and the body of its `channels.binding` row: ids and nothing else. The row sits in the
-/// pack's own table under the thread's stored id (`<id>/binding`): a bind writes it, a bind again writes it again
-/// in place, an unbind deletes it, and the thread's erase takes it.
+/// What a thread is bound to: the destination, ids and nothing else. With the destination's contacts it is the body
+/// of the thread's `channels.binding` row ([`BindingRow`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
     /// The platform pack's name.
     pub platform: Name,
     /// The platform's own id of the conversation: the one far-side id the row holds.
     pub outside: String,
+}
+
+/// The body of a thread's `channels.binding` row: the destination and THE CONTACTS OF THAT DESTINATION. The
+/// contacts belong to the binding, not to the thread: a bind to another destination names that destination's
+/// contacts in the same act and they replace the old ones; an unbind takes them with the row. The row sits in the
+/// pack's own table under the thread's stored id (`<id>/binding`): a bind writes it, a bind again writes it again
+/// in place, an unbind deletes it, and the thread's erase takes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingRow {
+    pub to: Binding,
+    /// The addresses at the platform of the people in the conversation, sorted, each once.
+    pub contacts: Vec<String>,
 }
 
 /// The input of `channels.thread.bind`. With no `thread`: a new thread is made at the place of the call and bound
@@ -440,8 +451,11 @@ pub struct BindArgs {
     pub thread: Option<RowKey>,
     /// What the thread is bound to; `None` unbinds it.
     pub to: Option<Binding>,
-    /// For a NEW thread: the addresses at the platform of the people in the conversation, who a send into the
-    /// thread reaches. They are the thread's record's own and do not change with its binding: empty with a `thread`.
+    /// The addresses at the platform of the people in the conversation `to` names, who a send into the thread
+    /// reaches. They are the binding's: a bind to a destination the thread is not bound to now (a new thread, another
+    /// platform, another conversation, a thread bound to nothing) names at least one, else it is refused with
+    /// `channels.no_contacts`; a bind to the destination in force with none named keeps the ones that stand, and
+    /// with some named replaces them. Empty with no `to`: an unbind takes the contacts with the binding.
     pub contacts: Vec<String>,
 }
 
@@ -462,7 +476,7 @@ pub struct Selected {
     pub address: String,
 }
 
-/// A bound thread as `channels.read` answers it: its binding (the row `<id>/binding`) and its record's contacts.
+/// A bound thread as `channels.read` answers it: its binding (the row `<id>/binding`) with that binding's contacts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     pub platform: Name,
