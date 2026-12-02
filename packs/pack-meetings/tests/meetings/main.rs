@@ -168,6 +168,10 @@ fn at_the_start_less_the_lead_the_brief_is_delivered_once_and_blank_with_nothing
     assert_eq!(fired(&receipts, &jobs::BRIEF_DELIVER, &receipts::BRIEFED), 1, "delivered once");
     let briefs = rows_of_kind(&mut vault, &kinds::BRIEF);
     assert_eq!(briefs.len(), 1);
+    let text = briefs[0].1.read::<core_pack_api::rows::memory::RecordBody>().map(|r| r.text).expect("the brief reads as a record");
+    let rendered: BriefSeen = vault.owner(verbs::BRIEF_RENDER, &EventRef { event }, home());
+    assert_eq!(text, rendered.text, "the delivered brief is the rendered one");
+    assert!(text.contains("ada@example.com") && text.contains("grace@example.com"), "it names each attendee as said: {text:?}");
     // With nothing to say (an opted-in event with no attendee and no promise): blank, no row.
     let quiet = meeting(&mut vault, "uid-quiet", 2 * HOUR, &[]);
     let blank: BriefSeen = vault.owner(verbs::BRIEF_RENDER, &EventRef { event: quiet }, home());
