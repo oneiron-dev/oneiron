@@ -56,8 +56,17 @@ codec modules of two other builders were three branches; this run merged them an
     a list as proof that a voice is not there, so this entry never answers `NotThere`.
   - `clone_delete` (write, `checkin.class.delete_items`, undo one-way, declares `Loss::DataWithNoCopy`): ONE
     `DELETE` of the voice. `deleted` is true only when the provider answered success inside the act. `deleted: false`
-    means NOT KNOWN YET, never "the provider did not delete": a delete journalled to leave at the commit (MW-1), or a
-    404. The landed offerer records it as `deleted: None`; the delete's outcome entry then tells the end.
+    means NOT KNOWN YET, never "the provider did not delete": a delete journalled to leave at the commit (MW-1), or an
+    answer that proves neither end (`delete_end`: a 404, a 410, a 5xx). A refusal of the request (any other 4xx) is
+    refused, `<pack>.provider_refused`: not deleted. The landed offerer records `false` as `deleted: None`; the
+    delete's outcome entry then tells the end.
+  - A 404 at a delete (the lead's ruling of the eighth run): told as deleted only on the provider's own proof that it
+    holds no such voice. The wire has NEITHER proof: no not-found form of either vendor is checked against its
+    documentation here (no web; the stand-in answers ElevenLabs' error shape `{"detail":{"status","message"}}` with
+    `voice_not_found`, read from the error shape only), and the look proves no absence (`CannotTell` above). So a 404
+    is NOT CONFIRMED on both paths: inline `deleted: false`, told as nothing (`deleted: None` at the offerer), never
+    "not deleted" and never "deleted". The core tells a far side's 4xx after the commit as `Failed` with its word and
+    no status, so every failed delete is told as nothing until MW-24 (the far side's answer on a failed send).
   - The told end (`clone_make_end`, `clone_delete_end`; only the core calls them, class `standing_grant_work`, never
     held, no guarded effect, each named in its sending entry's `on_outcome`). The core tells an end under the
     request's key (`OutcomeTold.act`, the outer call's id, and `.request`), NOT under the offerer's act id, so the
@@ -66,7 +75,8 @@ codec modules of two other builders were three branches; this run merged them an
     out of its place is no row), calls `agentvoice.cloner.told` filled by `agentvoice` at its `cx.place` (the place
     the sending entry was handed), and deletes the row in its own batch. Sent with a success: a make done with the
     voice id read from the answer (ElevenLabs `voice_id`, Cartesia `id`), a delete done; sent with no success: not
-    done, `<pack>.provider_refused`; failed: not done, the core's word. NOT CONFIRMED is told as nothing
+    done, `<pack>.provider_refused` (a delete: as `delete_end` reads it); failed: a make not done, the core's word; a
+    delete told as nothing (MW-24). NOT CONFIRMED is told as nothing
     (`NAMES-GAP[agent-voices]`: `CloneTold` has no field for a doubt): the pointer stays for a look, the row goes.
   - What the Gate asks of `clone_delete` under the shipped defaults: its judgement of a call reads the declared
     losses only for a secret leaving (`core-gate-read/src/judge.rs` line 128) and money leaving

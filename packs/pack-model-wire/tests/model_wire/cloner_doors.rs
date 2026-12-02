@@ -46,6 +46,11 @@ fn field(body: &[u8], name: &str) -> Option<String> {
 /// ElevenLabs on loopback: `POST /v1/voices/add` makes the voice (its description kept), `GET /v1/voices` lists it
 /// once made, `DELETE /v1/voices/<id>` deletes it.
 fn elevenlabs() -> Service {
+    elevenlabs_answering_the_delete(200, r#"{"status":"ok"}"#)
+}
+
+/// ElevenLabs on loopback as `elevenlabs`, its DELETE answered `status` with `body` (the voice it lists goes all the same).
+fn elevenlabs_answering_the_delete(status: u16, body: &'static str) -> Service {
     let made: Arc<Mutex<Option<String>>> = Arc::default();
     let (on_add, on_list, on_delete) = (made.clone(), made.clone(), made);
     Service::start(vec![
@@ -64,7 +69,7 @@ fn elevenlabs() -> Service {
         }),
         ServiceRoute::new("DELETE", &format!("/v1/voices/{VOICE_ID}"), move |_: &Seen| {
             *on_delete.lock().unwrap() = None;
-            Answer::new(200, r#"{"status":"ok"}"#)
+            Answer::new(status, body)
         }),
     ])
 }
@@ -293,6 +298,26 @@ fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_
     vault.reopen();
     let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
     assert_eq!(looked, TargetLooked::Dropped { dropped: TargetDropped { asked_provider: true, deleted: Some(true), word: String::new() } });
+    assert!(sent_rows(&mut vault).is_empty(), "the row that kept the drop's act id went with the told end");
+}
+
+/// The lead's ruling on a delete's answer, told after the commit: a 404 (ElevenLabs' error shape, `detail.status`)
+/// proves no absence, so the drop's end is told as nothing: the drop reads NOT CONFIRMED (`deleted: None`), never
+/// "not deleted" and never "deleted"; the row that kept the drop's act id goes with the told end.
+#[test]
+fn a_delete_the_provider_answers_404_after_the_commit_is_told_neither_deleted_nor_not_deleted() {
+    let service = elevenlabs_answering_the_delete(404, r#"{"detail":{"status":"voice_not_found","message":"stand-in: no voice at this id"}}"#);
+    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
+    let _ = done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE);
+    vault.ticks(4);
+    vault.reopen();
+    let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &TargetDrop { voice: "narrator".into(), provider: Name::new("elevenlabs") }, home());
+    assert!(dropped.asked_provider, "{dropped:?}");
+    vault.ticks(4);
+    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
+    vault.reopen();
+    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
+    assert_eq!(looked, TargetLooked::Dropped { dropped: TargetDropped { asked_provider: true, deleted: None, word: String::new() } }, "not confirmed: {:?}", service.seen());
     assert!(sent_rows(&mut vault).is_empty(), "the row that kept the drop's act id went with the told end");
 }
 

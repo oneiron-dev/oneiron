@@ -440,7 +440,8 @@ impl WireBody {
 
     /// `agentvoice.cloner.delete`: ONE delete of the voice at the provider. `deleted` is true only when the provider
     /// answered the delete with success inside the act. `deleted: false` means NOT KNOWN YET: a delete journalled
-    /// to leave at the commit (need MW-1), or a provider that answers it holds no such voice (404).
+    /// to leave at the commit (need MW-1), or an answer that proves neither end (`delete_end`). A refusal is "not
+    /// deleted": the provider refused the request, so the voice stands as it stood.
     // The offerer reads `false` as "not known yet" (`deleted: None`), never "not deleted"; the outcome entry tells
     // the end of a journalled delete under the drop's act id, kept in a `clone_sent` row as the make's is.
     fn clone_delete(&self, cx: &ActContext, delete: CloneDelete, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -454,11 +455,24 @@ impl WireBody {
                 Err(answer) => return answer,
             },
         };
-        match far.status {
-            200..=299 => Ok(answered(&CloneDeleted { deleted: true })),
-            404 => Ok(answered(&CloneDeleted { deleted: false })),
-            status => Err(self.refusal(words::PROVIDER_REFUSED, format!("the delete answered status {status}"))),
+        match delete_end(far.status) {
+            Some(deleted) if deleted => Ok(answered(&CloneDeleted { deleted })),
+            None => Ok(answered(&CloneDeleted { deleted: false })),
+            Some(_) => Err(self.refusal(words::PROVIDER_REFUSED, format!("the delete answered status {}", far.status))),
         }
+    }
+}
+
+/// What a provider's answer of status `status` to a voice's DELETE proves, read one way inline and when told:
+/// `Some(true)` deleted (2xx); `Some(false)` NOT deleted, the provider refused the request (a 4xx but 404 and 410);
+/// `None` NOT CONFIRMED. A 404 or 410 says only that the provider did not find the voice at that path: neither vendor's
+/// wire here has a not-found form checked against its documentation, and its look proves no absence
+/// (`clone_look`), so it is no proof that the voice is gone. A 5xx is no proof either way: the delete may have run.
+fn delete_end(status: u16) -> Option<bool> {
+    match status {
+        200..=299 => Some(true),
+        404 | 410 | 500.. => None,
+        _ => Some(false),
     }
 }
 
@@ -481,7 +495,8 @@ impl WireBody {
     /// at the place the entry that sent was handed, under the request's key; the offerer's act id is the sent row's.
     /// A make the provider took names its voice id: done; any other end the core proves: not done, with its word.
     // NAMES-GAP[agent-voices]: CloneTold has no field for a doubt, so what the core tells as NOT CONFIRMED is told
-    // as nothing: never as not done (the request may have left); the pointer stays for a look.
+    // as nothing: never as not done (the request may have left); the pointer stays for a look. So is a delete's
+    // answer that proves neither end (`delete_end`): never "deleted", never "not deleted".
     fn clone_end(&self, cx: &ActContext, view: &dyn View, what: ToldOf, told: OutcomeTold, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         // The offerer's act id, kept by the entry that sent at its place; the end is told once, so the row goes.
         let key = sent_key(told.act, told.request);
@@ -491,13 +506,22 @@ impl WireBody {
         let refused = || (false, None, self.wire.name(words::PROVIDER_REFUSED).to_string());
         let (done, provider_voice_id, word) = match told.outcome {
             OutsideOutcome::NotConfirmed => return Ok(gone),
+            // The core tells a far side's 4xx as failed, with its word and no status (core `tick/markers.rs`): a delete
+            // answered 404 is among them, no proof either way (`delete_end`), so a delete's failure is told as nothing
+            // (need MW-24: the far side's answer on a failed send). A make's failure: not made.
+            OutsideOutcome::Failed { .. } if what == ToldOf::Deleted => return Ok(gone),
             OutsideOutcome::Failed { word } => (false, None, word.to_string()),
             OutsideOutcome::Sent { answer } => {
                 let far = FarAnswer::read(&answer).ok_or_else(|| self.refusal(words::UNREADABLE, "the told answer does not read as one"))?;
                 let json = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
                 match (what, (200..300).contains(&far.status)) {
-                    (_, false) => refused(),
-                    (ToldOf::Deleted, true) => (true, None, String::new()),
+                    // A delete's answer reads as inline: only a refusal of the request is told as not deleted.
+                    (ToldOf::Deleted, _) => match delete_end(far.status) {
+                        Some(true) => (true, None, String::new()),
+                        Some(false) => refused(),
+                        None => return Ok(gone),
+                    },
+                    (ToldOf::Made, false) => refused(),
                     // The shapes of the two vendors' answers do not overlap (`voice_id`, `id`): the one that reads.
                     (ToldOf::Made, true) => match [HostedWire::ElevenLabs, HostedWire::Cartesia].into_iter().find_map(|vendor| speech_hosted::cloned_voice(vendor, &json).ok()) {
                         Some(voice) => (true, Some(voice.provider_voice_id), String::new()),

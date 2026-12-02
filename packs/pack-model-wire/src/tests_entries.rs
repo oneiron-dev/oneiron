@@ -73,12 +73,16 @@ impl View for NoRows {
 }
 
 fn call<T: serde::Serialize, A: serde::de::DeserializeOwned>(wire: Wire, entry: Name, request: &T, settings: &[(Name, i64)], core: &Scripted) -> A {
+    let answer = try_call(wire, entry, request, settings, core).expect("the entry answers");
+    postcard::from_bytes(&answer.output).expect("the port's form")
+}
+
+fn try_call<T: serde::Serialize>(wire: Wire, entry: Name, request: &T, settings: &[(Name, i64)], core: &Scripted) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
     let settings: SettingsInForce = settings.iter().map(|(key, value)| (key.clone(), Value::Int(*value))).collect();
     let cx = ActContext { actor: owner, for_whom: owner, place: Place::whole_world(id("home")), settings, at: Moment(1), act: id("act"), scope: ScopeValue::nothing(owner.id, Moment(1)) };
     let input = ActInput { args: postcard::to_allocvec(request).unwrap(), ..ActInput::default() };
-    let answer = body(wire).call(&entry, &cx, &NoRows, &postcard::to_allocvec(&input).unwrap(), core).expect("the entry answers");
-    postcard::from_bytes(&answer.output).expect("the port's form")
+    body(wire).call(&entry, &cx, &NoRows, &postcard::to_allocvec(&input).unwrap(), core)
 }
 
 fn cartesia_route() -> Route {
@@ -113,6 +117,22 @@ fn cartesias_look_and_delete_name_its_version_and_the_look_follows_the_own_voice
     assert_eq!((query(&sent[0], "is_owner").as_deref(), query(&sent[0], "limit").as_deref(), query(&sent[0], "starting_after")), (Some("true"), Some("100"), None));
     assert_eq!(query(&sent[1], "starting_after").as_deref(), Some("voice-a"));
     assert_eq!((sent[2].method.as_str(), sent[2].path.as_str()), ("DELETE", "/voices/voice-b"));
+}
+
+/// The lead's ruling on a delete's answer, inline: a 404 or 410 (no proof the voice is gone) and a 5xx (the delete may
+/// have run) are NOT CONFIRMED, `deleted: false` ("not known yet"); only a refusal of the request is "not deleted".
+#[test]
+fn an_inline_delete_answered_without_proof_either_way_is_not_known_yet_and_only_a_refusal_is_not_deleted() {
+    let wire = Wire::SpeechHosted;
+    let delete = CloneDelete { provider: Name::new("cartesia"), route: cartesia_route(), provider_voice_id: "voice-b".into(), act: id("the drop") };
+    for status in [404, 410, 503] {
+        let core = Scripted::answering(vec![far(status, json!({ "detail": { "status": "voice_not_found", "message": "stand-in" } }))]);
+        let deleted: CloneDeleted = call(wire, wire.name("clone_delete"), &delete, &[], &core);
+        assert!(!deleted.deleted, "status {status}: not known yet");
+    }
+    let core = Scripted::answering(vec![far(403, json!({ "detail": { "status": "forbidden", "message": "stand-in" } }))]);
+    let refused = try_call(wire, wire.name("clone_delete"), &delete, &[], &core).expect_err("a refused delete is not deleted");
+    assert_eq!(refused.word, wire.name(crate::words::PROVIDER_REFUSED));
 }
 
 /// Past the Setting's bound of pages the look answers that it cannot tell, never that the voice is not there.
