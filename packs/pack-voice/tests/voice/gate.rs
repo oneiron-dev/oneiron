@@ -260,3 +260,21 @@ fn a_state_handed_in_a_second_time_or_at_another_place_is_refused_and_the_calls_
     let late = SessionPart { state: Some(next.state), at_ms: 800, part: PartIn::Roster };
     assert_eq!(refused(vault.owner_answer(verbs::SESSION, &late, home())).word, words::CALL_ENDED);
 }
+
+// Reading line 10, against the STAND-IN for the pack `talk` (`NAMES-GAP[talk]`: it has published no form for a
+// posted turn, so sentence 2's "two turns in the call's thread" is NOT PASSED and waits for talk's names): an
+// exchange whose reply the player confirmed is two turns, each posted under a once-key of its own.
+#[test]
+fn an_exchange_the_player_confirmed_is_two_turns_each_posted_once_under_its_own_once_key_through_the_stand_in_for_talk() {
+    let mut vault = vault();
+    let (started, _) = part(&mut vault, None, 0, PartIn::Start(start()), &[]);
+    let (answered, _) = part(&mut vault, Some(started.state), 1_000, utterance(), &[]);
+    let (played, _) = part(&mut vault, Some(answered.state), 2_000, PartIn::Played { epoch: 1, samples: u64::MAX }, &[]);
+    let (drained, _) = part(&mut vault, Some(played.state), 2_100, PartIn::Drained { epoch: 1 }, &[]);
+    let (again, _) = part(&mut vault, Some(drained.state), 2_200, PartIn::Drained { epoch: 1 }, &[]);
+    assert!(drained.parts.is_empty() && again.parts.is_empty());
+    let mut kept = turns(&mut vault);
+    kept.sort_by_key(|turn| turn.text != HEARD_WORDS);
+    assert_eq!(kept.iter().map(|turn| (turn.text.as_str(), turn.complete)).collect::<Vec<_>>(), [(HEARD_WORDS, true), (REPLY_WORDS, true)], "the person's turn and the agent's, once each");
+    assert!(kept[0].once_for.is_some() && kept[1].once_for.is_some() && kept[0].once_for != kept[1].once_for, "{kept:?}");
+}

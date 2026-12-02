@@ -73,7 +73,9 @@ pub mod purposes {
     pub const CALL: Purpose = Purpose::new("voice.call.id");
     /// The digest of a call's state as it was last handed out.
     pub const CALL_STATE: Purpose = Purpose::new("voice.call.state");
-    pub const ALL: &[Purpose] = &[CALL, CALL_STATE];
+    /// The once-key of one turn of a call: made from the call, the exchange and the turn's place in it.
+    pub const TURN: Purpose = Purpose::new("voice.call.turn");
+    pub const ALL: &[Purpose] = &[CALL, CALL_STATE, TURN];
 }
 
 /// Its Setting keys (all NORMAL). A key is declared when code of this pack reads it: `NOTES.md` lists the keys of

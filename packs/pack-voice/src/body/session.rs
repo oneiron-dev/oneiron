@@ -83,7 +83,7 @@ struct CallState {
     heard_note: Option<String>,
     /// Turns not written yet. Both turns of an exchange are written when its reply is over: at its drain, at its
     /// cut, or with the next part that settles.
-    owed: Vec<OwedTurn>,
+    owed: VecDeque<OwedTurn>,
 }
 
 /// The reply that plays: what was handed to speech, clause by clause, what was written, and what was played.
@@ -107,6 +107,23 @@ struct ReplyOut {
 struct OwedTurn {
     text: String,
     complete: bool,
+    /// The key the turn is posted once under ([`once_key`]).
+    once: Id,
+}
+
+/// Whose turn of an exchange: the person's words, then the agent's reply to them.
+#[derive(Clone, Copy)]
+enum TurnOf {
+    Person = 0,
+    Agent = 1,
+}
+
+/// The key a turn is posted ONCE under: made from the call, the exchange (the number of its reply) and the turn's
+/// place in it. The two turns of an exchange are posted by two nested acts that commit apart, and a part that is
+/// refused after one of them is handed in again under a fresh act: the same turn then carries the same key, so
+/// the pack `talk` writes it once, and an exchange that was half posted is finished, never doubled.
+fn once_key(session: Id, exchange: u64, turn: TurnOf) -> Id {
+    Id::of(purposes::TURN, &[session.to_stored().as_slice(), &exchange.to_be_bytes(), &[turn as u8]])
 }
 
 /// Whether a part exists to settle the turns owed, or only tries them on its way.
@@ -202,7 +219,7 @@ impl At<'_> {
                 let mut floor = Floor::default();
                 floor.roster_refreshed(AudienceRead::First).map_err(floor_refused)?;
                 let session = Id::of(purposes::CALL, &[self.cx.act.to_stored().as_slice()]);
-                let state = CallState { session, actor: self.cx.actor.id, place: self.cx.place, sequence: 0, start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), final_told: false, roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, stopped: None, heard_note: None, owed: Vec::new() };
+                let state = CallState { session, actor: self.cx.actor.id, place: self.cx.place, sequence: 0, start: start.clone(), started: self.cx.at, floor, utterance: UtteranceBuffer::new(format), heard: Vec::new(), final_told: false, roster: roster.clone(), last_at_ms: asked.at_ms, reply: None, stopped: None, heard_note: None, owed: VecDeque::new() };
                 (state, Expected::Absent)
             }
             (None, _) => return Err(Refusal::new(words::NOT_STARTED, "the first part of a call is its start: it carries no state")),
@@ -386,7 +403,7 @@ impl At<'_> {
         // only when turns were kept at the moment of the stop and still are.
         let said = confirmed(&playback);
         if !said.is_empty() && reply.turn_kept && self.keeps_turns() {
-            state.owed.push(OwedTurn { text: said, complete: false });
+            state.owed.push_back(OwedTurn { text: said, complete: false, once: once_key(state.session, playback.epoch, TurnOf::Agent) });
         }
     }
 
@@ -497,7 +514,7 @@ impl At<'_> {
         // The person's turn is owed once the reply is made, and written with the agent's turn when the reply is
         // over (the old record wrote both rows once the answer had stopped): a reply whose model call fails
         // leaves no turn behind, so the same part handed in again writes none twice.
-        let persons_turn = self.keeps_turns().then(|| OwedTurn { text: heard.to_string(), complete: true });
+        let persons_turn = self.keeps_turns().then(|| OwedTurn { text: heard.to_string(), complete: true, once: once_key(state.session, epoch, TurnOf::Person) });
         // The voice is bound before the reply's model is asked: a voice that cannot be bound stops the reply
         // before any word of it is made.
         self.voice_of(state.start.voice.as_ref())?;
@@ -588,7 +605,8 @@ impl At<'_> {
             let whole = playback.utterances.iter().all(|clause| clause.coverage == HeardCoverage::Full);
             let said = confirmed(&playback);
             if !said.is_empty() {
-                state.owed.push(if whole { OwedTurn { text: reply.written, complete: reply.stopped_itself } } else { OwedTurn { text: said, complete: false } });
+                let once = once_key(state.session, epoch, TurnOf::Agent);
+                state.owed.push_back(if whole { OwedTurn { text: reply.written, complete: reply.stopped_itself, once } } else { OwedTurn { text: said, complete: false, once } });
             }
         }
         state.heard_note = None;
@@ -660,22 +678,24 @@ impl At<'_> {
     /// part, so switching it off during a call stops the keeping from the next turn: off, no turn is written and
     /// what was owed is dropped. (Old `voice_host/record.rs`, `keeps_turns`.)
     ///
-    /// Each turn is written once: a turn whose write is done, or held for an ask (a held write stays with this
-    /// act when it ends done, and lands at the yes), leaves the list. A write that is refused keeps its turn
-    /// owed. It refuses the part only where the part settles ([`Settling::Settles`]) and no turn was written by
-    /// this act yet: then nothing was applied, and the same part handed in again writes nothing twice.
+    /// Each turn is written once: it is posted under its own once-key ([`once_key`]), so a part that is refused
+    /// after a turn of it was posted, and handed in again, posts the same key and nothing twice. A turn whose
+    /// write is done, or held for an ask (a held write stays with this act when it ends done, and lands at the
+    /// yes), leaves the list. A write that is refused keeps its turn owed. It refuses the part only where the
+    /// part settles ([`Settling::Settles`]) and no turn was written by this act yet.
     fn post_owed(&self, state: &mut CallState, settling: Settling) -> Result<(), Refusal> {
         if !self.keeps_turns() {
             state.owed.clear();
             return Ok(());
         }
         let mut written = false;
-        while let Some(turn) = state.owed.first() {
-            // NAMES[talk]: `talk.turn.post`, built against section 2 of its brief; the pack is not built.
-            let post = TurnPost { thread: state.start.thread, head_read: None, answers: None, parts: vec![turn.text.clone()], once_for: None, continues: None, regenerates: None, end: if turn.complete { TurnEnd::Complete } else { TurnEnd::Incomplete } };
+        while let Some(turn) = state.owed.front() {
+            // NAMES-GAP[talk]: `talk.turn.post`, built against section 2 of its brief (`once_for`: the turn); the
+            // pack has published no names.
+            let post = TurnPost { thread: state.start.thread, head_read: None, answers: None, parts: vec![turn.text.clone()], once_for: Some(turn.once), continues: None, regenerates: None, end: if turn.complete { TurnEnd::Complete } else { TurnEnd::Incomplete } };
             match self.call::<_, TurnPosted>(&names::TALK_TURN_POST, &post)? {
                 Inner::Done(_) | Inner::Held(_) => {
-                    state.owed.remove(0);
+                    state.owed.pop_front();
                     written = true;
                 }
                 Inner::Refused(refusal) if settling == Settling::Settles && !written => return Err(refused(&names::TALK_TURN_POST, &refusal)),

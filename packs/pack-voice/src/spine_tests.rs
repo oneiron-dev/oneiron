@@ -60,11 +60,13 @@ struct Script {
     /// How many hearing calls were answered.
     hears: std::cell::Cell<usize>,
     made: RefCell<Vec<Made>>,
+    /// The once-key of each turn posted, in the order of the posts.
+    once: RefCell<Vec<Option<Id>>>,
 }
 
 impl Default for Script {
     fn default() -> Script {
-        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()) }
+        Script { heard: vec!["what is the plan"], reply: "The first sentence is here. The second one follows it.", finish: Finish::Stop, talk: true, stops: None, voice: None, recall: None, speech_held: false, refuses: None, hears: std::cell::Cell::new(0), made: RefCell::new(Vec::new()), once: RefCell::new(Vec::new()) }
     }
 }
 
@@ -123,6 +125,7 @@ impl CoreCalls for Script {
                 return absent(verb);
             }
             let post: TurnPost = postcard::from_bytes(&args).unwrap();
+            self.once.borrow_mut().push(post.once_for);
             made.push(Made::Turn { text: post.parts.concat(), thread: post.thread, end: post.end });
             done(&TurnPosted { turn: id("turn") })
         } else if verb == &names::RECALL_ASK {
@@ -950,4 +953,42 @@ fn where_voice_transcripts_keep_cannot_be_read_the_settings_own_fold_hands_the_b
     let mut call = Call::new(Script::default());
     call.settings.insert(keys::TRANSCRIPTS_KEEP, in_force.value);
     assert_eq!(call.part_heard_by(0, start(), &[]).unwrap_err().word, words::KEEPING_OFF_NOT_SERVED);
+}
+
+// Reading line 10: the two turns of an exchange are posted by two nested acts that commit apart, and a part that
+// is refused after them is handed in again under a fresh act. Each turn carries a once-key made from the call, the
+// exchange and the turn's place in it: the same turn carries the same key again, and no two turns share one.
+#[test]
+fn a_part_refused_after_it_posted_turns_and_sent_again_posts_them_under_the_same_once_keys_and_every_turn_of_a_call_has_its_own() {
+    let mut call = Call::answering(Script::default());
+    // The reply is cut while the pack `talk` refuses: both turns of the exchange stay owed.
+    call.script.talk = false;
+    call.part(1_500, PartIn::Played { epoch: 1, samples: samples_of(FIRST) });
+    call.part(2_000, speaking(""));
+    call.part(2_130, speaking("wait stop"));
+    call.part(2_200, PartIn::Played { epoch: 1, samples: samples_of(FIRST) });
+    assert_eq!(call.script.once.borrow().len(), 0, "nothing was posted");
+    // The next utterance settles the turns owed first, and then its reply's model call is refused: the whole
+    // part is refused AFTER two turns were posted, and the caller hands the same part in again.
+    call.script.talk = true;
+    call.script.refuses = Some(names::MODEL_GENERATE_UNKEPT);
+    assert_eq!(call.part_heard_by(3_000, utterance(500), &[]).unwrap_err().word, words::CALL_REFUSED);
+    let first: Vec<Option<Id>> = call.script.once.borrow().clone();
+    assert!(first.len() == 2 && first[0].is_some() && first[1].is_some() && first[0] != first[1], "{first:?}");
+    call.script.refuses = None;
+    call.part(3_000, utterance(500));
+    assert_eq!(call.script.once.borrow()[2..], first[..], "the same two turns, posted again under the same keys: written once");
+    // The turns of the next exchange have keys of their own.
+    call.part(5_000, PartIn::Played { epoch: 3, samples: u64::MAX });
+    call.part(5_100, PartIn::Drained { epoch: 3 });
+    let all: Vec<Option<Id>> = call.script.once.borrow().clone();
+    assert_eq!(all.len(), 6, "{:?}", call.made());
+    assert!(all[4].is_some() && all[5].is_some() && all[4] != all[5] && !first.contains(&all[4]) && !first.contains(&all[5]), "{all:?}");
+    // Another call's first exchange shares no key with this one's.
+    let mut other = Call::new(Script::default());
+    other.acts.set(1_000);
+    other.part(0, start());
+    other.part(1_000, utterance(500));
+    other.part(2_000, PartIn::Drained { epoch: 1 });
+    assert!(!all.contains(&other.script.once.borrow()[0]));
 }
