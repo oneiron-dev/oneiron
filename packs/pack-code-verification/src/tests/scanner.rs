@@ -285,3 +285,53 @@ fn kanis_verdict_line_with_a_parenthesis_is_read_by_its_start() {
     let verdicts: Vec<Verdict> = adapters::kani::read(run).into_iter().map(|r| r.verdict).collect();
     assert_eq!(verdicts, [Verdict::Violated, Verdict::Holds, Verdict::NoVerdict]);
 }
+
+/// A lock file or a toolchain file is a build input as a `Cargo.toml` is (the fourth reading's MED line on
+/// `adapters/mod.rs`): a `Cargo.lock` that moves a library's version under an unchanged manifest, or a
+/// `rust-toolchain.toml` that moves the compiler, is held with `cargo_file_changed` while the lists are equal.
+#[test]
+fn a_lock_file_or_a_toolchain_file_that_differs_from_greens_is_held() {
+    let tree = |extra: (&str, &str)| list_of(&[("Cargo.toml", "[package]\nname = \"wire\"\n"), ("tests/t.rs", "#[test]\nfn decodes() {}\n"), extra]);
+    for (file, before, after) in [("Cargo.lock", "[[package]]\nname = \"proptest\"\nversion = \"1.4.0\"\n", "[[package]]\nname = \"proptest\"\nversion = \"1.5.0\"\n"), ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.80\"\n", "[toolchain]\nchannel = \"1.81\"\n")] {
+        let (green, candidate) = (tree((file, before)), tree((file, after)));
+        assert_eq!(candidate.entries, green.entries);
+        assert_eq!(judged(&green, &candidate), vec![tokens::CARGO_FILE_CHANGED.to_owned()], "{file}");
+    }
+}
+
+/// A file an adapter would read that is over the size ceiling, or past the count ceiling, is NOT READ and named in
+/// the list (the fourth reading's MED line on `adapters/mod.rs`, line 79): an extra test file past the ceiling on
+/// both sides no longer drops out of both lists unseen; the judge holds it as a file it could not read.
+#[test]
+fn a_file_over_a_ceiling_is_not_read_and_named_never_dropped() {
+    let files = |names: &[(&str, &str)]| names.iter().map(|(p, t)| ((*p).to_owned(), (*t).to_owned())).collect::<Vec<_>>();
+    let tree = files(&[("tests/a.rs", "#[test]\nfn one() {}\n"), ("tests/b.rs", "#[test]\nfn two() {}\n"), ("README.md", "no statement")]);
+    let counted = adapters::list_within(&tree, &pins(), 1, 1 << 20);
+    assert_eq!((counted.entries.len(), counted.unread_files.clone()), (1, vec!["tests/b.rs".to_owned()]), "past the count: named");
+    let sized = adapters::list_within(&tree, &pins(), 8, 16);
+    assert_eq!(sized.unread_files, ["tests/a.rs", "tests/b.rs"], "over the size: named; a file no adapter reads is not");
+    assert_eq!(judged(&sized, &sized), vec![tokens::FILE_NOT_READ.to_owned()], "never equal over a file nobody read");
+}
+
+/// What a file is handed by the lines that name it is one digest, not the texts of every ancestor (the fourth
+/// reading's MED line on `adapters/mod.rs`, line 105): a file named twice by `#[path]` at each of 24 levels is
+/// handed 64 hex digits, where the texts doubled at each level before; a header changed at the top still changes
+/// the digest of the statement at the bottom.
+#[test]
+fn a_file_named_twice_at_every_level_is_handed_one_digest_and_a_header_above_still_counts() {
+    const LEVELS: usize = 24;
+    let level = |i: usize, cfg: &str| {
+        let text = if i == LEVELS { "#[test]\nfn deepest() {}\n".to_owned() } else { format!("{cfg}#[path = \"f{n}.rs\"]\nmod a;\n#[path = \"f{n}.rs\"]\nmod b;\n", n = i + 1) };
+        (format!("src/f{i}.rs"), text)
+    };
+    let tree = |cfg: &str| (0..=LEVELS).map(|i| level(i, if i == 0 { cfg } else { "" })).collect::<Vec<_>>();
+    let mut handed = std::collections::BTreeMap::new();
+    for _ in 0..=LEVELS {
+        let reads: Vec<_> = tree("").iter().map(|(p, t)| adapters::rust_items::list(p, t, handed.get(p).map_or("", |s: &String| s.as_str()))).collect();
+        handed = adapters::hand_down(reads.iter());
+    }
+    assert!(handed.values().all(|text| text.len() <= 80), "one digest each: {:?}", handed.values().map(String::len).max());
+    let (plain, under_cfg) = (list_of(&tree("").iter().map(|(p, t)| (p.as_str(), t.as_str())).collect::<Vec<_>>()), list_of(&tree("#[cfg(feature = \"slow\")]\n").iter().map(|(p, t)| (p.as_str(), t.as_str())).collect::<Vec<_>>()));
+    assert_eq!(plain.entries.len(), 1, "{:?}", plain.unread_files);
+    assert_ne!(plain.entries[0].statement.text_digest, under_cfg.entries[0].statement.text_digest, "a header 24 levels up still counts");
+}
