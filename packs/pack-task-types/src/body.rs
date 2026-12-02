@@ -80,7 +80,7 @@ impl TaskTypesBody {
         let row = PlacementRow { placed: args.placed.clone(), type_ref: Some(stamp.clone()), forked, by };
         // The rule made this placement: it is no person's statement, whoever called.
         let batch = self.put_placement(view, memory, &writer(memory, cx, true), at, judged_key(&args.placed, &stamp, forked, cx.act), &row)?;
-        done(&placed_of(stamp, forked, by), batch).map(|answer| answer.ending_in(words::PLACED))
+        done(&placed_of(at.world, stamp, forked, by), batch).map(|answer| answer.ending_in(words::PLACED))
     }
 
     fn pin_type(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PinArgs) -> Result<Answer, Refusal> {
@@ -91,19 +91,22 @@ impl TaskTypesBody {
         let forked = fork.is_some();
         let row = PlacementRow { placed: args.placed.clone(), type_ref: Some(stamp.clone()), forked, by: PlacedBy::Pin };
         let batch = self.put_placement(view, memory, &writer(memory, cx, false), at, pin_key(&args.placed, b"/pin/", &cx.act.to_stored()), &row)?;
-        done(&placed_of(stamp, forked, PlacedBy::Pin), batch).map(|answer| answer.ending_in(words::PINNED))
+        done(&placed_of(at.world, stamp, forked, PlacedBy::Pin), batch).map(|answer| answer.ending_in(words::PINNED))
     }
 
     /// An unpin lifts the newest pin that stands, by a row of its own: what stood before that pin (an earlier pin,
     /// else the judgment) is read again. With no pin standing it writes nothing.
     fn unpin(&self, cx: &ActContext, view: &dyn View, memory: &dyn MemoryCalls, args: PlacedRef) -> Result<Answer, Refusal> {
         let at = shown_inside(memory, view, cx, &args.placed)?.place;
-        let Some((pin, _)) = pin_in_force(view, cx, &args.placed, None) else {
-            return done(&TypeOf { placed: newest_judgment(view, cx, &args.placed) }, Batch::new());
+        let Some((pin, _)) = pin_in_force(view, &cx.place, &args.placed, None) else {
+            return done(&TypeOf { placed: type_of(view, &cx.place, &args.placed)? }, Batch::new());
         };
         let row = PlacementRow { placed: args.placed.clone(), type_ref: None, forked: false, by: PlacedBy::Pin };
         let batch = self.put_placement(view, memory, &writer(memory, cx, false), at, pin_key(&args.placed, b"/unpin/", &pin), &row)?;
-        let placed = pin_in_force(view, cx, &args.placed, Some(&pin)).map(|(_, placed)| placed).or_else(|| newest_judgment(view, cx, &args.placed));
+        let placed = match pin_in_force(view, &cx.place, &args.placed, Some(&pin)) {
+            Some((_, placed)) => Some(placed),
+            None => newest_judgment(view, &cx.place, &args.placed)?,
+        };
         done(&TypeOf { placed }, batch)
     }
 
@@ -116,10 +119,7 @@ impl TaskTypesBody {
     }
 
     fn of(&self, cx: &ActContext, view: &dyn View, args: PlacedRef) -> Result<Answer, Refusal> {
-        // TYPE-I1: the newest pin that stands, else the judgment in force. A placement the caller is not shown reads
-        // as none.
-        let placed = pin_in_force(view, cx, &args.placed, None).map(|(_, placed)| placed).or_else(|| newest_judgment(view, cx, &args.placed));
-        done(&TypeOf { placed }, Batch::new())
+        done(&TypeOf { placed: type_of(view, &cx.place, &args.placed)? }, Batch::new())
     }
 
     fn tree_read(&self, cx: &ActContext, view: &dyn View, args: TreeArgs) -> Result<Answer, Refusal> {
@@ -132,7 +132,7 @@ impl TaskTypesBody {
         if tree.node(&args.node).is_none() {
             return Err(Refusal::new(words::UNKNOWN_TYPE, format!("the type is not in version {} of the tree: {}", tree.version.number, cut(&args.node, 80))));
         }
-        let path = tree.path(&args.node).into_iter().map(|n| (tree::type_id(&n.node), tree.type_ref(&n.node))).collect();
+        let path = tree.path(&args.node).into_iter().map(|n| (tree::type_id(cx.place.world, &n.node), tree.type_ref(&n.node))).collect();
         let thin = int_key(cx, &keys::THIN_LEAF_MIN_RECEIPTS, THIN_LEAF_MIN_RECEIPTS).max(0) as u64;
         done(&PathSeen { path, thin_leaf_min_receipts: thin }, Batch::new())
     }
@@ -431,11 +431,11 @@ pub(crate) fn asked_tree(view: &dyn View, place: &Place, version: Option<Version
 
 /// The placement rows of one placed row under one part of its key that the caller is shown at the call's place,
 /// each with the end of its key.
-fn placement_rows(view: &dyn View, cx: &ActContext, placed: &RowKey, part: &[u8]) -> Vec<(Vec<u8>, Row, PlacementRow)> {
+fn placement_rows(view: &dyn View, at: &Place, placed: &RowKey, part: &[u8]) -> Vec<(Vec<u8>, Row, PlacementRow)> {
     let prefix = placed_prefix(placed, part);
     view.scan(&kinds::PLACEMENT, &prefix)
         .into_iter()
-        .filter(|(_, row)| row.kind == kinds::PLACEMENT && row.place.is_inside(&cx.place))
+        .filter(|(_, row)| row.kind == kinds::PLACEMENT && row.place.is_inside(at))
         .filter_map(|(key, row)| {
             let p: PlacementRow = row.read_in_form().ok()?;
             (&p.placed == placed).then(|| (key[prefix.len()..].to_vec(), row, p))
@@ -444,11 +444,11 @@ fn placement_rows(view: &dyn View, cx: &ActContext, placed: &RowKey, part: &[u8]
 }
 
 /// The newest pin of a placed row that no unpin lifted (nor the one being lifted now), with the act that pinned.
-fn pin_in_force(view: &dyn View, cx: &ActContext, placed: &RowKey, lifted_now: Option<&[u8]>) -> Option<(Vec<u8>, Placed)> {
-    placement_rows(view, cx, placed, b"/pin/")
+fn pin_in_force(view: &dyn View, at: &Place, placed: &RowKey, lifted_now: Option<&[u8]>) -> Option<(Vec<u8>, Placed)> {
+    placement_rows(view, at, placed, b"/pin/")
         .into_iter()
         .filter(|(pinned_by, _, _)| lifted_now != Some(pinned_by.as_slice()) && view.get(&pin_key(placed, b"/unpin/", pinned_by)).is_none())
-        .filter_map(|(pinned_by, row, p)| Some(((row.stamp.when, pinned_by.clone()), (pinned_by, placed_of(p.type_ref?, p.forked, PlacedBy::Pin)))))
+        .filter_map(|(pinned_by, row, p)| Some(((row.stamp.when, pinned_by.clone()), (pinned_by, placed_of(row.place.world, p.type_ref?, p.forked, PlacedBy::Pin)))))
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, pin)| pin)
 }
@@ -456,18 +456,29 @@ fn pin_in_force(view: &dyn View, cx: &ActContext, placed: &RowKey, lifted_now: O
 /// The judgment in force for a placed row: one made in the tree its place belongs to now (the fork's while a fork
 /// holds the place, else the vault's) stands before one made in the other tree, whatever their numbers: a fork's
 /// versions and the vault's are two countings. Then the highest number, the later stamp, the key.
-fn newest_judgment(view: &dyn View, cx: &ActContext, placed: &RowKey) -> Option<Placed> {
-    // Whether a fork holds a place now, read once for each place the judgments sit at (the placed row's).
+fn newest_judgment(view: &dyn View, at: &Place, placed: &RowKey) -> Result<Option<Placed>, Refusal> {
+    // Whether a fork holds a place now, read once for each place the judgments sit at (the placed row's). A fork
+    // that does not read answers its own refusal: it is not read as "no fork".
     let mut forked_now = BTreeMap::new();
-    placement_rows(view, cx, placed, b"/judged/")
-        .into_iter()
-        .filter_map(|(end, row, p)| {
-            let stamp = p.type_ref.filter(|_| p.by != PlacedBy::Pin)?;
-            let fork_holds = *forked_now.entry(row.place).or_insert_with(|| matches!(fork_in_force(view, &row.place), Ok(Some(_))));
-            Some(((p.forked == fork_holds, stamp.version.number, row.stamp.when, end), placed_of(stamp, p.forked, p.by)))
-        })
-        .max_by(|a, b| a.0.cmp(&b.0))
-        .map(|(_, placed)| placed)
+    let mut judged = Vec::new();
+    for (end, row, p) in placement_rows(view, at, placed, b"/judged/") {
+        let Some(stamp) = p.type_ref.filter(|_| p.by != PlacedBy::Pin) else { continue };
+        let fork_holds = match forked_now.get(&row.place) {
+            Some(holds) => *holds,
+            None => *forked_now.entry(row.place).or_insert(fork_in_force(view, &row.place)?.is_some()),
+        };
+        judged.push(((p.forked == fork_holds, stamp.version.number, row.stamp.when, end), placed_of(row.place.world, stamp, p.forked, p.by)));
+    }
+    Ok(judged.into_iter().max_by(|a, b| a.0.cmp(&b.0)).map(|(_, placed)| placed))
+}
+
+/// TYPE-I1: the placement in force for a placed row, as `tasktype.of` answers it: the newest pin that stands, else
+/// the judgment in force. A placement the caller is not shown at the call's place (`at`) reads as none.
+pub(crate) fn type_of(view: &dyn View, at: &Place, placed: &RowKey) -> Result<Option<Placed>, Refusal> {
+    match pin_in_force(view, at, placed, None) {
+        Some((_, placed)) => Ok(Some(placed)),
+        None => newest_judgment(view, at, placed),
+    }
 }
 
 /// The placed row must be shown to the caller and sit inside the call's place; else it reads as not there.
@@ -494,8 +505,10 @@ fn is_fork(tree: &Tree) -> bool {
     matches!(tree.scope, Scope::Project { .. })
 }
 
-fn placed_of(type_ref: TypeRef, forked: bool, by: PlacedBy) -> Placed {
-    Placed { type_id: tree::type_id(&type_ref.node), type_ref, forked, by }
+/// A placement as the verbs answer it. `world` is the world of the placement's row: the tree it was made in is that
+/// world's (or a fork of it).
+fn placed_of(world: Id, type_ref: TypeRef, forked: bool, by: PlacedBy) -> Placed {
+    Placed { type_id: tree::type_id(world, &type_ref.node), type_ref, forked, by }
 }
 
 fn int_key(cx: &ActContext, key: &Name, default: i64) -> i64 {
