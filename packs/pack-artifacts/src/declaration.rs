@@ -1,0 +1,135 @@
+//! The declaration of the artifacts pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::{EFFECT_PUBLISHED, EFFECT_ROWS, PACK, fills, keys, kinds, port, receipts, tables, verbs, words};
+use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use std::collections::BTreeMap;
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The tier a new pointer starts at, as the Setting `artifacts.publish.tier` spells the tiers.
+pub const TIER_PRIVATE: &str = "private";
+pub const TIER_NAMED: &str = "named";
+pub const TIER_PLACE_MEMBERS: &str = "place_members";
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }, EffectDecl { name: EFFECT_PUBLISHED, guarded: false }];
+    d.ports_offered = vec![declared_port()];
+    d.ports_filled = vec![port::KIND];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    d.words = Words {
+        purposes: [crate::purposes::THREAD, crate::purposes::COMMENT, crate::purposes::EXPORT].iter().map(|purpose| core_pack_api::base::register::Name::parse(purpose.as_str()).expect("a purpose under the pack's name")).collect(),
+        receipt_words: receipts::ALL.to_vec(),
+        error_words: words::ALL.to_vec(),
+        role_presets: role_presets(),
+    };
+    // The entries that fill the port for plain files are reached through the port alone: their powers are asked for
+    // the pack itself and given to no role.
+    d.grant_asked.powers = fill_entries().into_iter().map(|(entry, ..)| entry).collect();
+    d
+}
+
+/// The kinds. A file is an Entity of Memory's; every other row is keyed under the row it hangs on, names that row
+/// as its source (so it is read by the readers of that row and erased with it), and is declared to go with a file.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut file = KindDecl::new(kinds::FILE, TABLE_ENTITY, Shape::Entity { document: None });
+    file.indexed.words = true;
+    file.erased_with = vec![kinds::VERSION, kinds::NUMBERING, kinds::THREAD, kinds::COMMENT, kinds::POINTER, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let derived = |kind, table| KindDecl::new(kind, table, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    vec![
+        file,
+        derived(kinds::VERSION, tables::VERSION),
+        derived(kinds::NUMBERING, tables::VERSION),
+        derived(kinds::THREAD, tables::THREAD),
+        derived(kinds::COMMENT, tables::COMMENT),
+        // A pointer is read by this pack's body alone, which judges the tier at every serve: a reader the publish
+        // named need not be a reader of the artifact's place.
+        KindDecl::new(kinds::POINTER, tables::POINTER, Shape::Table),
+    ]
+}
+
+/// The port and its five operations, with this pack's own entry for each (for plain files).
+fn fill_entries() -> Vec<(core_pack_api::base::register::Name, core_pack_api::base::register::Name, core_pack_api::base::register::Name, core_pack_api::base::register::Name)> {
+    vec![
+        (fills::VERSIONS, port::VERSIONS, form::ARTIFACT_ASKED, form::VERSIONS),
+        (fills::UNITS, port::UNITS, form::VERSION_ASKED, form::UNITS),
+        (fills::CARRY, port::CARRY, form::CARRY_ASKED, form::CARRIED),
+        (fills::FILE, port::FILE, form::VERSION_ASKED, form::FILE_MADE),
+        (fills::PIN, port::PIN, form::VERSION_ASKED, form::PINNED),
+    ]
+}
+
+fn declared_port() -> PortDecl {
+    fill_entries().into_iter().fold(PortDecl::new(port::KIND, form::VERSION_ASKED, form::FILE_MADE), |port, (_, operation, request, answer)| port.with(PortOperation::new(operation, Reach::Inside, request, answer)))
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let work = |name, input, output, undo| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[EFFECT_ROWS]);
+    let by = |verb| Undo::ByVerb { verb };
+    // A pointer the audience can read: a send, asked every time unless a row of the Owner's says otherwise.
+    // CHOICE[ART-7]: every publish is judged by the Gate, on the Owner's own machine too.
+    let send = |name, input, undo| VerbDecl {
+        losses: vec![Loss::SecretLeaving],
+        shows_to: ShownTo::Input { people: true, contacts: false },
+        ..VerbDecl::write(name, input, form::POINTED, OUTBOUND_SEND, undo, &[EFFECT_PUBLISHED])
+    };
+    let mut verbs = vec![
+        VerbDecl::read(verbs::LIST, form::LIST_ASKED, form::FILES),
+        VerbDecl::read(verbs::VERSIONS, form::ARTIFACT_ASKED, form::VERSIONS).calling(port::KIND, port::VERSIONS),
+        VerbDecl::read(verbs::READ, form::READ_ASKED, form::BYTES_READ).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::FILE),
+        VerbDecl::read(verbs::THREADS, form::ARTIFACT_ASKED, form::THREADS),
+        work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)),
+        work(verbs::EXPORT, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::FILE),
+        work(verbs::VERSION_ARCHIVE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_RESTORE)),
+        work(verbs::VERSION_RESTORE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_ARCHIVE)),
+        work(verbs::COMMENT, form::COMMENT_ASKED, form::COMMENTED, by(verbs::COMMENT_REMOVE)).calling(port::KIND, port::VERSIONS),
+        // A removed comment's row is gone; a new comment is a new row under a new id, so no verb undoes a remove.
+        work(verbs::COMMENT_REMOVE, form::COMMENTED, form::COMMENTED, Undo::Unstated),
+        work(verbs::THREAD_RESOLVE, form::THREAD_NAMED, form::THREAD_STATE, by(verbs::THREAD_REOPEN)),
+        work(verbs::THREAD_REOPEN, form::THREAD_NAMED, form::THREAD_STATE, by(verbs::THREAD_RESOLVE)),
+        // CHOICE[ART-4]: a thread records a task the caller made; this pack calls no pack of tasks.
+        work(verbs::THREAD_ASSIGN, form::ASSIGN, form::ASSIGNED, by(verbs::THREAD_ASSIGN)),
+        // CHOICE[ART-6]: a thread is carried by this verb when a reader asks, by no job.
+        work(verbs::THREAD_CARRY, form::CARRY_THREAD, form::THREAD_CARRIED, by(verbs::THREAD_CARRY)).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::CARRY),
+        send(verbs::PUBLISH, form::PUBLISH, by(verbs::UNPUBLISH)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE),
+        send(verbs::REPOINT, form::REPOINT, by(verbs::REPOINT)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE),
+        VerbDecl::write(verbs::UNPUBLISH, form::POINTER_NAMED, form::POINTED, REVERSIBLE_WORK, by(verbs::PUBLISH), &[EFFECT_ROWS]),
+        VerbDecl::read(verbs::SERVE, form::SERVE, form::BYTES_READ),
+    ];
+    // This pack's own entries for the port: reads, each filling one operation for a plain file.
+    verbs.extend(fill_entries().into_iter().map(|(entry, operation, request, answer)| VerbDecl::read(entry, request, answer).filling(port::KIND, operation)));
+    verbs
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    let int = |name, value: usize| KeyDecl::new(name, Value::Int(value as i64), Value::Int(value as i64), CompareRule::NotComparable);
+    // Which pack fills the port for a kind of row. A plain file is this pack's own.
+    let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK))]));
+    vec![
+        KeyDecl::new(keys::KIND_FILLERS, fillers.clone(), fillers, CompareRule::NotComparable),
+        // Where a new pointer starts; a wider start still meets the send's ask.
+        KeyDecl::new(keys::PUBLISH_TIER, Value::Text(TIER_PRIVATE.into()), Value::Text(TIER_PRIVATE.into()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        // A person's own: how many places a detached comment is offered.
+        int(keys::CARRY_OFFERS, crate::reattach_rules::DEFAULT_MAX_OFFERS as usize).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // The old bounds of an export's presentation, at today's numbers.
+        int(keys::EXPORT_NAME_MAX_BYTES, crate::serve_check::EXPORT_NAME_MAX_BYTES),
+        int(keys::EXPORT_MEDIA_TYPE_MAX_BYTES, crate::serve_check::EXPORT_MEDIA_TYPE_MAX_BYTES),
+    ]
+}
+
+/// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
+fn role_presets() -> Vec<RolePreset> {
+    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::THREADS, verbs::SERVE];
+    let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
+    vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
+}
