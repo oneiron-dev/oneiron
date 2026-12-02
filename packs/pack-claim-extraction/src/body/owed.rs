@@ -59,8 +59,7 @@ impl ExtractBody {
     /// The sieve's flags over the pieces of one row (PORT of the old `dreamer_wake/sieve/rules.rs` use): how many
     /// dates and how many names its rules see, segment by segment with the carry between them. Rules flag and do
     /// not judge: the counts are features, the score is the screen's.
-    fn sieve_flags(&self, cx: &ActContext, texts: &[crate::talk::TextSeen]) -> [(String, u16); 2] {
-        let rules = self.sieve(cx);
+    fn sieve_flags(rules: &Rules, texts: &[crate::talk::TextSeen]) -> [(String, u16); 2] {
         let (mut dates, mut names) = (0usize, 0usize);
         for text in texts {
             let (mut at, mut carry) = (0, Carry::default());
@@ -88,6 +87,8 @@ impl ExtractBody {
         let memory = core.memory();
         let wcx = write_context(cx, core);
         let known = BTreeSet::new();
+        // The sieve's rules are built once for the stretch, not once a row.
+        let rules = self.sieve(cx);
         let (mut scored, mut unchanged) = (0u32, 0u32);
         let mut batch = core_pack_api::rows::store::Batch::new();
         let mut scored_now = BTreeSet::new();
@@ -126,7 +127,7 @@ impl ExtractBody {
             // features are that piece's axes, then the sieve's flags over every piece.
             let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &known).1).max_by_key(|s| s.score);
             let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
-            features.extend(self.sieve_flags(cx, &texts));
+            features.extend(Self::sieve_flags(&rules, &texts));
             // EVERY row scored is a source of the owed row: a reader not shown one of them is shown no feature
             // inferred from it, and an erase of one takes the row with it.
             let sources: Vec<RowKey> = std::iter::once(source.clone()).chain(scored_from.iter().map(|s| s.key.clone()).filter(|k| k != &source)).collect();

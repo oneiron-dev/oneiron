@@ -7,7 +7,7 @@ use crate::forms::{HintNamed, HintsAsked, HintsChanged};
 use crate::hint_text::{HintRefusal, normalize_hints};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, record_key};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
@@ -24,7 +24,13 @@ impl ExtractBody {
             return Err(not_eligible("a hint names a claim of Memory's"));
         }
         let row = core.memory().read_row(view, claim).filter(|row| row.place.is_inside(&cx.place));
-        row.and_then(|row| Some((row.read::<ClaimBody>()?, row.place))).ok_or_else(|| not_eligible("no claim at that key is shown to the caller here"))
+        let (body, place) = row.and_then(|row| Some((row.read::<ClaimBody>()?, row.place))).ok_or_else(|| not_eligible("no claim at that key is shown to the caller here"))?;
+        // Old `batch/lexical_query_hints.rs` indexed a claim's hints only once it was active: an approved belief
+        // that stands (not proposed, rejected, replaced or withdrawn).
+        if body.approval != ApprovalState::Approved || body.belief != BeliefState::Believed {
+            return Err(not_eligible("hints hang on an approved claim that is still believed"));
+        }
+        Ok((body, place))
     }
 
     /// The hint records written from the claim, with their texts, as the view gives them.

@@ -79,7 +79,8 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
         InnerCall::Held(_) => return Reading::Held,
         _ => None,
     };
-    let Some(answered) = answered else { return Reading::NotRead };
+    // An answer that carries a failure (`partial`) is not conclusive, whatever its finish says: not read.
+    let Some(answered) = answered.filter(|a| a.partial.is_none()) else { return Reading::NotRead };
     let text: String = answered.parts.iter().filter_map(|p| if let Part::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
     let Ok(reply) = check_extraction_reply(&text, finish(&answered.finish)) else { return Reading::NotRead };
     let people = bind_people(&reply.persons, &labels, &shown);

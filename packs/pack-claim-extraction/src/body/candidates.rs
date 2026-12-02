@@ -148,10 +148,13 @@ fn map_tags(source: &SourceAt, texts: &[TextSeen], tags: &ReadOutput, links: &[L
             // head's words of the kind the label map gives; a label the map does not hold names nothing.
             let known = links.iter().find(|l| (l.mention.message, l.mention.start, l.mention.end) == (head.message, head.start, head.end) && l.state != LinkState::Unsure);
             let known = known.and_then(|l| if let Binding::Known(EntityId(e)) = l.binding { Some(RowKey::by_id(TABLE_ENTITY, e)) } else { None });
-            let Some(kind) = tags.labels.get(&head.label) else {
+            // A mapped kind is needed only to NAME a subject by its words (old `relation_extraction.rs` 424 to 433
+            // took a listed linked entity first).
+            let kind = tags.labels.get(&head.label);
+            if known.is_none() && kind.is_none() {
                 found.left_out.push(left(LeftOutWhy::NoSubject));
                 continue;
-            };
+            }
             let message = |m: &Mention| observation.messages.get(m.message as usize);
             let shown = message(head).filter(|key| Some(*key) == message(tail)).and_then(|key| texts.iter().find(|t| &t.text_row == key));
             let Some(text) = shown else {
@@ -182,7 +185,11 @@ fn map_tags(source: &SourceAt, texts: &[TextSeen], tags: &ReadOutput, links: &[L
                 passage: ByteSpan { start: 0, end: text.text.len() as u32 },
                 quote: span,
                 whitespace_folded: folded,
-                subject: known.map_or_else(|| Subject::Named { kind: kind.clone(), name: name.to_string() }, |entity| Subject::Entity { entity }),
+                subject: match (known, kind) {
+                    (Some(entity), _) => Subject::Entity { entity },
+                    (None, Some(kind)) => Subject::Named { kind: kind.clone(), name: name.to_string() },
+                    (None, None) => continue,
+                },
                 predicate: predicate.clone(),
                 value: value.to_string(),
                 confidence: per_mille(relation.confidence),

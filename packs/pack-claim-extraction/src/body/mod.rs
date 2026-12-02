@@ -109,6 +109,27 @@ impl CompiledBody for ExtractBody {
         }
     }
 
+    /// The Gate asks before it holds an act: a frame whose `args` do not read EXACTLY as the verb's input form is
+    /// refused, never frozen in an ask (the same reading as `args_of`, bytes past the form refused).
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        fn exact<T: DeserializeOwned>(args: &[u8]) -> bool {
+            matches!(postcard::take_from_bytes::<T>(args), Ok((_, [])))
+        }
+        let Ok(frame) = postcard::from_bytes::<core_pack_api::ActInput>(input) else { return false };
+        let args = frame.args.as_slice();
+        if verb == &verbs::CANDIDATES {
+            exact::<crate::forms::CandidatesAsked>(args)
+        } else if verb == &verbs::OWED_DONE || verb == &verbs::OWED_REOPEN {
+            exact::<crate::forms::SpansNamed>(args)
+        } else if verb == &verbs::HINT_PUT {
+            exact::<crate::forms::HintsAsked>(args)
+        } else if verb == &verbs::HINT_DROP {
+            exact::<crate::forms::HintNamed>(args)
+        } else {
+            true
+        }
+    }
+
     /// The two hooks after `consolidate.settle` enqueue nothing yet: that pack has published no answer form to read
     /// the landed claims and held candidates from (NAMES[memory-consolidation]); see NOTES.md, sentence 5.
     fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

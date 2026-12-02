@@ -94,3 +94,19 @@ proptest! {
         if a <= b { prop_assert!(per_mille(a) <= per_mille(b)); }
     }
 }
+
+/// The Gate asks before it holds an act: a frame of a holdable verb whose arguments do not read EXACTLY as its form
+/// (here a hint drop with trailing words of the caller's) is refused before it is frozen in an ask.
+#[test]
+fn a_frame_whose_arguments_do_not_read_exactly_as_the_verbs_form_is_not_read_before_a_hold() {
+    use crate::forms::HintNamed;
+    use core_pack_api::rows::store::RowKey;
+    use core_pack_api::{ActInput, CompiledBody};
+    let named = HintNamed { claim: RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, vec![1]), hint: RowKey::new(core_pack_api::rows::memory::TABLE_RECORD, vec![2]) };
+    let frame = |args: Vec<u8>| ActInput { args, ..ActInput::default() }.encode();
+    let body = crate::body();
+    assert!(body.reads_input(&verbs::HINT_DROP, &frame(postcard::to_allocvec(&named).unwrap())));
+    let trailing = postcard::to_allocvec(&(named, "and the caller's own words")).unwrap();
+    assert!(!body.reads_input(&verbs::HINT_DROP, &frame(trailing)));
+    assert!(!body.reads_input(&verbs::OWED_DONE, &frame(vec![0xff, 0xff])));
+}
