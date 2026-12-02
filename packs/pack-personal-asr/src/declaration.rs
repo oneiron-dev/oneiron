@@ -138,7 +138,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         absent_bool(keys::RETAIN_AUDIO).at(&person),
         free(keys::BASE, Value::Text(String::new())).at(&person),
         free(keys::TUNE_MIN_MINUTES, Value::Int(TUNE_MIN_MINUTES_DEFAULT)).at(&person),
-        absent_int(keys::TUNE_AFTER_CORRECTIONS).at(&person),
         absent_int(keys::TUNE_RANK).at(&person),
         free(keys::TUNE_WORKLOAD, Value::Text(String::new())),
         free(keys::HOTWORDS_SCORE, Value::Map(BTreeMap::new())).at(&person),

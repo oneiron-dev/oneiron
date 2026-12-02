@@ -120,8 +120,6 @@ pub mod keys {
     pub const BASE: Name = Name::new("asr.base");
     /// Labelled minutes a person's training split must hold before a run is due (30).
     pub const TUNE_MIN_MINUTES: Name = Name::new("asr.tune.min_minutes");
-    /// Corrections since the last run that make a run due; absent: corrections alone make none due.
-    pub const TUNE_AFTER_CORRECTIONS: Name = Name::new("asr.tune.after_corrections");
     /// The adapter's rank handed to the trainer; absent: the trainer's own default.
     pub const TUNE_RANK: Name = Name::new("asr.tune.rank");
     /// The pinned trainer workload at `gpu-jobs` (its id in hex); empty: no run can be placed.

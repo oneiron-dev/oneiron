@@ -38,6 +38,8 @@ fn the_declaration_validates_and_says_what_is_true() {
     // The base is named by no code: the key's default is empty.
     let base = d.keys.iter().find(|k| k.name == keys::BASE).expect("declared");
     assert_eq!(base.default.as_text(), Some(""));
+    // Each key is read by code, or not declared: no code reads a count of corrections, so none is declared.
+    assert!(!d.keys.iter().any(|k| k.name.as_str() == "asr.tune.after_corrections"), "a key no code reads");
     let retain = d.keys.iter().find(|k| k.name == keys::RETAIN_AUDIO).expect("declared");
     assert_eq!(retain.default.as_bool().unwrap_or(false), false, "nothing is kept until the person turns it on (absent reads off)");
     assert!(d.kinds.iter().any(|k| k.name == kinds::CLIP));
