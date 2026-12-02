@@ -3044,6 +3044,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-claim-extraction"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "icu_casemap",
+ "icu_normalizer",
+ "pack-entity-resolution",
+ "pack-model-routing",
+ "pack-notes",
+ "pack-tagging",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-clipboard"
 version = "0.0.1"
 dependencies = [
