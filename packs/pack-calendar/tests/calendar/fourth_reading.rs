@@ -302,3 +302,34 @@ fn a_fetched_resource_that_holds_more_than_its_one_uid_does_not_move_the_account
     pull(&mut vault, account);
     assert!(account_row(&mut vault).cursor.is_some(), "one resource, one UID: the cursor moves");
 }
+
+/// The rule of another source stands beside the written-to calendar's tombstone: an event that ANOTHER source
+/// still carries (here a file whose revision the Owner admitted) is not ended when the host deletes the copy the
+/// vault pushed to their calendar.
+#[test]
+fn the_tombstone_of_a_calendar_the_vault_wrote_to_does_not_end_an_event_another_source_still_carries() {
+    use pack_calendar::forms::{AccountArgs, AccountSeen, PushArgs};
+    use pack_calendar::{body, declaration, verbs};
+    let (filler_declaration, filler) = crate::wire_filler::filler();
+    let mut vault = Vault::open(proofs_host::Build::default().with_pack(declaration(), body()).with_pack(filler_declaration.clone(), filler));
+    vault.install(&declaration());
+    vault.install(&filler_declaration);
+    let attached: AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &AccountArgs { read_only: false, ..synced_account() });
+    admit(&mut vault, attached.account);
+    import(&mut vault, team_file(0, "quarterly review"), false);
+    settle(&mut vault, true);
+    let event = event_of(REVIEW_UID);
+    let version = read(&mut vault, event).version;
+    let pushed = vault.owner_answer(verbs::PUSH, &PushArgs { event, account: attached.account, version, destination_revision: None }, home());
+    vault.done_or_confirmed(pushed, &verbs::PUSH);
+    vault.ticks(8);
+    vault.tick_after(901_000);
+    let seen = read(&mut vault, event);
+    assert!(seen.passports.iter().any(|passport| passport.outbound && passport.admitted) && seen.passports.iter().any(|passport| !passport.outbound && passport.admitted && passport.present), "the file carries the event and the push is settled: {seen:?}");
+    pull(&mut vault, attached.account);
+    synced_holds_as(&mut vault, &[]);
+    let gone = pull(&mut vault, attached.account);
+    assert_eq!((gone.import.cancelled, gone.import.proposed), (0, 0), "another source still carries the event: {gone:?}");
+    let seen = read(&mut vault, event);
+    assert!(seen.status == StatusSaid::Confirmed && !seen.proposed, "{seen:?}");
+}

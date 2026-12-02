@@ -4,9 +4,9 @@
 
 Numbers on the builders' machine at the last commit of code of this run (shared, load 27 to 38): `cargo check -p
 pack-calendar` after a warm one-line edit 0.73, 1.68 and 0.89 s; `cargo test -p pack-calendar` by the wall clock 8.6
-and 4.5 s for 125 tests: 42 in the crate, 83 through the base host (`tools/test_change.py`: 125 passed in 4.1 s). The
+and 4.5 s for 126 tests: 42 in the crate, 84 through the base host (`tools/test_change.py` counts them at the tip). The
 crate holds 9,528 lines of Rust under `src/` apart from its two test files (this run: 521 added, 118 taken away)
-and 3,593 lines of tests (705 added, 51 taken away).
+and 3,625 lines of tests (737 added, 51 taken away).
 
 What it mended, each with a door that was run red before its mend unless said otherwise:
 - THE PUSH'S INTENT STANDS BEFORE THE WRITE (sentence 5; `body/push.rs`; old `connectors/outbound.rs`, the outbox
@@ -57,7 +57,7 @@ What it mended, each with a door that was run red before its mend unless said ot
   cancel): the master's occurrence is visible and busy again; one the source still carries as cancelled stays
   cancelled. The PROVED tombstone of a calendar the vault wrote to ends the event (the host's own delete), the
   tombstone of the pack's own CANCELLED write does not, an omission proves nothing, another source that carries the
-  event keeps it (that last rule is kept in the code and has no door of its own). A feed's location with NO scheme
+  event keeps it (four doors: the host's delete, the pack's own cancelled write, another source that still carries). A feed's location with NO scheme
   (a host, then a path) is refused as an account's id, and no stored row, kept input or receipt holds it. Doors in
   `tests/calendar/fourth_reading.rs` and one in `body/import.rs`.
 - THE UNDOS, SAID TRULY: `calendar.event.put` and `calendar.account.detach` state no undo; `calendar.push` is one-way.
