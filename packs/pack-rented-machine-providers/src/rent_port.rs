@@ -36,6 +36,8 @@ pub struct UpTold {
 
 /// The word a provider answers with when it cannot end a box by itself at `ends_at`: gpu-jobs' word.
 pub const BOX_HAS_NO_END: Name = Name::new("gpu.box_has_no_end");
+/// The port's word (gpu-jobs' tenth issue): the filler's price list no longer gives the handed terms; no box is made.
+pub const TERMS_CHANGED: Name = Name::new("gpu.rent_terms_changed");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sharing {

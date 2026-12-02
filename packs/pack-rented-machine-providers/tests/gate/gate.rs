@@ -56,8 +56,7 @@ fn with_the_classes_empty_no_request_leaves_for_the_provider() {
     let quote = refused(vault.owner_answer(CALL_QUOTE, &ask, home()));
     assert_eq!(quote.word, words::NO_SUCH_CLASS, "no rented offer with the classes empty: {}", quote.why);
     let ask = up_ask(&vault, "attempt 1");
-    let start = refused(vault.owner_answer(CALL_UP, &ask, home()));
-    assert_eq!(start.word, words::NO_SUCH_CLASS, "{}", start.why);
+    assert_eq!(vault.owner::<_, RentState>(CALL_UP, &ask, home()), RentState::Refused { word: TERMS_CHANGED }, "no row gives the handed terms");
     vault.ticks(3);
     assert_eq!(vault.compute_requests(), Vec::<String>::new(), "no request left for the provider");
 }
@@ -217,7 +216,10 @@ fn a_start_without_its_quoted_terms_asks_for_no_box() {
     assert_eq!(refused(vault.owner_answer(CALL_UP, &ask, home())).word, words::TERMS_NOT_HANDED);
     let mut ask = up_ask(&vault, "attempt 1");
     ask.terms.as_mut().expect("terms").rate = 2;
-    assert_eq!(refused(vault.owner_answer(CALL_UP, &ask, home())).word, words::NO_SUCH_CLASS, "the row no longer offers the quoted rate");
+    assert_eq!(vault.owner::<_, RentState>(CALL_UP, &ask, home()), RentState::Refused { word: TERMS_CHANGED }, "the row no longer offers the quoted rate: the port's word");
+    let mut ask = up_ask(&vault, "attempt 1");
+    ask.terms.as_mut().expect("terms").kept_disk_rate = Some(9);
+    assert_eq!(vault.owner::<_, RentState>(CALL_UP, &ask, home()), RentState::Refused { word: TERMS_CHANGED }, "nor the quoted disk rate");
     vault.ticks(3);
     assert!(vault.compute_requests().is_empty(), "no request left for the provider");
 }

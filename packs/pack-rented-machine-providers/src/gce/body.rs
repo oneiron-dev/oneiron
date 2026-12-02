@@ -11,7 +11,7 @@ use super::declaration::declaration;
 use super::forms::{AccountRow, AccountSeen, BoxesSeen, ConnectArgs, CreateRow};
 use super::wire::{self, Labels, Operation, Seen, Status};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
-use crate::rent_port::{self as rent, BOX_HAS_NO_END, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
+use crate::rent_port::{self as rent, BOX_HAS_NO_END, TERMS_CHANGED, RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
@@ -188,10 +188,11 @@ fn up(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: RentUp) -> Re
     let terms = ask.terms.as_ref().filter(|terms| terms.class == ask.class && terms.region == ask.region);
     let terms = terms.ok_or_else(|| Refusal::new(words::TERMS_NOT_HANDED, "the start carries no terms of a quote for its class and zone"))?;
     // The provisioning model is the Owner's row of exactly that class and zone, and only while it still offers the
-    // quoted rate: a row changed since the quote rents nothing.
+    // quoted terms: a row changed since the quote rents nothing, and the port's word says so (a state, not an error
+    // of the entry: gpu-jobs refuses the rent with it and gives the hold back).
     let rows = class_rows(cx);
-    let class = rows.iter().find(|row| row.class == terms.class && row.zone == terms.region && row.rate == terms.rate);
-    let class = class.ok_or_else(|| Refusal::new(words::NO_SUCH_CLASS, format!("no row of {} offers {} at the zone {} at the quoted rate", keys::CLASSES, terms.class, terms.region)))?;
+    let class = rows.iter().find(|row| row.class == terms.class && row.zone == terms.region && row.rate == terms.rate && terms.kept_disk_rate.is_none_or(|rate| rate == row.disk_rate));
+    let Some(class) = class else { return answer(&RentState::Refused { word: TERMS_CHANGED }, Batch::new()) };
     // CHOICE[GQ-4]: every create names an end GCE enforces; terms that cannot end a box create nothing.
     let ends_at = wire::termination_time(ask.ends_at).filter(|_| terms.provider_ends_box && wire::end_is_enforceable(cx.at, ask.ends_at));
     let Some(ends_at) = ends_at else { return answer(&RentState::Refused { word: BOX_HAS_NO_END }, Batch::new()) };
