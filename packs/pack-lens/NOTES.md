@@ -110,15 +110,14 @@ cases) are 3,969 lines here.
   built. Its prose link parser is not among this pack's old files and a page of a turn's messages is the
   conversation's. The brief's two keys for it (`lens.ref.links_page_max`, `lens.ref.link_text_max`) are NOT
   declared: no code would read them.
-- `lens.card.respond` checks the card (whole, open, the tree its clicker saw); the receipt it names is kept as
-  data: a body cannot ask whether an act was applied (LENS-N7).
+- `lens.card.respond` checks the card (whole, not archived, the tree its clicker saw); the receipt it names is
+  kept as what its caller said: a body cannot ask whether an act was applied (LENS-N7). Until then a response
+  closes nothing, and `PACK.md` says what a host may trust.
 - A reference to a span has no cursor: an edit AFTER the span, or outside its bytes at the same offsets, keeps it
   valid; an insert BEFORE it makes it stale. The old quote stayed valid across every edit outside it, by pinned
   cursors of the document; a pack cannot read such a position (LENS-N8).
-- The words of receipts (`proposed`, `withdrawn`, `lowered`): not declared; a body cannot give a done act's
-  receipt a word until the core's line lands.
-- Who wrote a row: a person's row is written as an agent's (the lower trust), since the context does not tell a
-  human from an agent (LENS-N6).
+- Who wrote a row: the act's proved writer, as the core gives it (this answers LENS-N6). Where the core gives
+  none, a person's row is written as an agent's, the lower trust.
 - An erased person's name on a version (the old actor-erase): a version's stamp names who proposed it; the core's
   erase of a person is the core's.
 - "Is the slot's pack installed" at `lens.propose` (the old proposal's check): the catalogue is not readable from
@@ -134,17 +133,28 @@ cases) are 3,969 lines here.
 - `lens.card.archive` declares its undo `Unstated`: no verb opens an archived card again. `lens.card.patch` and
   `lens.card.respond` name `lens.card.archive` as their undo, as the brief has it: it takes the card back, not the
   one patch.
-- The fingerprint `lens.check` and `lens.propose` answer is over the READS alone (sentence 3); the fingerprint of
-  the structure (the old behavior fingerprint: atom tree, bound handles, inventory) is `Checked.structure`.
+- The fingerprint `lens.check` and `lens.propose` answer is over what a version DOES: its reads, the handles its
+  atoms point at and its actions (command, verb, input), each sorted; no layout and no words (sentence 3). The
+  fingerprint of the structure (the old behavior fingerprint: atom tree, bound handles, inventory) is
+  `Checked.structure`. Which element triggers which command is the tree's: two versions that declare the same
+  actions and move a command from one button to another have one fingerprint.
 - The bounds: a decode holds a ceiling in code; the Settings' values are held by ONE walk over the decoded value
   (`wire/bounds.rs`), called at every door. A text block's long literal is framed at the Setting's value before
   the decode (the old fix 11257).
-- The guard before an address reads every string of a tree for a short list of marks (`src/file.rs`): a scheme
-  with an authority anywhere, a bare scheme or a host at the start of a word. It stands at `lens.propose`,
-  `lens.check`, `lens.card.emit` and `lens.card.patch`, not at a drawing: the default view draws the vault's own
-  words.
-- The key `lens.live.filler` is not in the brief and is NORMAL: it names the pack that fills `lens.live`. A named
-  version is drawn only if the viewer is shown it and it was made for the slot.
+- The guard before an address reads every string of a tree (`src/file.rs`): a scheme with an authority, markup
+  that loads or runs and a call that fetches, anywhere; at the start of a word any scheme with what it names
+  behind it, two slashes, `www.` and a host with a path. A backslash is read as a slash. It is strict on purpose:
+  `key:value` in a leaf's text is refused while the key is on. It stands at `lens.propose`, `lens.check`,
+  `lens.card.emit` and `lens.card.patch`, and at every drawing of a STORED version; the default view and a shipped
+  file draw the vault's and the pack's own words and are not read by it.
+- The key `lens.live.filler` is not in the brief and is RISKY: it names the pack that decides which version
+  every viewer's slot draws. A named version is drawn only if the viewer is shown it and it was made for the slot.
+- The role presets: Admin holds every verb; Member and Delegate hold all but `lens.withdraw`, which has no way
+  back by a verb of this pack.
+- A card's part is stored only when the card's stream takes it after the stored parts; a stored part the stream
+  refuses (two machines' rows met) is left out when the card is drawn. A card is whole when its stream says so.
+- The shipped view is a file of the pack (`views/about.lens.json`), listed in the declaration and read as it
+  stands.
 - Two lowerings: a lens is lowered from its tree by the wire's own `render_for_surface`; a card put together from
   its parts has no tree, so `body/render.rs` lowers its flat render by the same rules (the old fix 9892 among
   them).
@@ -161,3 +171,52 @@ cases) are 3,969 lines here.
   answer `LiveAnswer { version: Option<Id> }`. Its filler is named in the Setting `lens.live.filler`.
 - Kinds: `lens.lens` (an entity of Memory's; its document is the JSON of a `LensFile`), `lens.card`.
 - The atoms: `pack_lens::wire`.
+
+## The mend run after the second reading
+
+A second reader read the whole pack; this run mended its lines on the core as merged. On the builders' machine
+with four jobs: 149 tests pass (127 in the crate, 22 through the base host); the crate is 14,504 lines of Rust,
+4,202 of them tests (as `tools/check_budget.py` counts them): 173 lines of code and 233 of tests more than the
+first build.
+
+Mended, each with its test:
+- one more row can no longer make a card unreadable
+  (`cards::a_second_start_by_another_holder_of_the_verb_is_refused_and_writes_no_row_and_the_card_still_draws`,
+  `body::cards::tests::a_stored_part_the_stream_refuses_is_left_out_and_the_card_still_draws`);
+- a response on a receipt nothing checks closes nothing
+  (`cards::a_response_on_a_made_up_receipt_does_not_shut_out_a_later_response`);
+- a card's ceilings (`body::cards::tests::a_card_at_its_ceiling_of_rows_or_bytes_takes_no_row_more_and_the_refusal_names_the_ceiling`);
+- the fingerprint holds the actions
+  (`tests::file::two_files_that_bind_a_command_to_another_verb_or_input_never_have_one_fingerprint`);
+- a click on a drawing the lens no longer gives is refused
+  (`render::a_click_on_a_drawing_that_is_no_longer_the_live_one_is_refused_and_never_resolves_to_the_new_versions_verb`);
+- the wider address guard (`tests::file::the_guard_refuses_a_scheme_with_no_authority_a_backslash_as_a_slash_a_bare_host_and_path_and_a_scheme_behind_a_closing_mark`,
+  and as a property `tests::file::a_word_shaped_as_a_scheme_and_what_it_names_is_refused_in_every_form`);
+- the risky filler key, the presets and the receipt words
+  (`tests::the_key_that_names_the_filler_of_lens_live_is_risky_and_a_member_and_a_delegate_hold_no_withdrawal`);
+- the shipped file read as it stands (`render::a_slot_with_no_filler_of_lens_live_draws_the_file_its_pack_shipped`);
+- the file's own tokens at the Setting
+  (`tests::file::todays_bound_refuses_a_view_a_read_handle_and_an_action_command_of_129_bytes`);
+- the free text of a stream at its ceiling
+  (`wire::generated_ui::genui_stream::tests::the_free_text_of_a_stream_is_held_to_its_ceiling_in_code`);
+- a stored version held to the guard at each drawing (the last lines of
+  `versions::a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_member_cannot_switch_the_key`);
+- `carry_state` in one pass over the keys (the five tests of `genui_render::tests::carry_state`).
+
+Lines of the second reading that are NOT mended, for a next run, in order:
+- `lens.list` reads every version at the place for each page; "indexed by slot" is not declared
+  (`src/body/versions.rs`, `list`).
+- A HELD inner read and `DoneNotAtHand` are both answered as no rows and counted in `withheld`
+  (`src/body/render.rs`, the reads of `render`): a held read should make the drawing wait.
+- Any verb a proposed file names is called at each drawing; that it is a read is checked nowhere in the pack
+  (LENS-N1).
+- "No row id comes from the tree" is asserted on the JSON text; a FILE may carry a row's id in an action's input
+  (G69). It holds for trees.
+- `hex` and its parser in `src/body/versions.rs` stand beside the core's `Id::to_hex`; a third copy in the tests.
+- `supports_component` scans the surface's components for each atom, and `lens.render` walks the tree a second
+  time to count what was lowered.
+- An entity's document is read three times for one drawing of the default view.
+- Four files of the wire are over 800 lines by their test modules.
+- The live guard of `lens.withdraw` now reads the slot from the row's own fields; the case it closes (a caller
+  shown the row and not its document) has no test of its own.
+
