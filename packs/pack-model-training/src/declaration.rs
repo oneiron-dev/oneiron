@@ -50,7 +50,7 @@ pub fn declaration() -> Declaration {
     // pack is on the way of that nested act). The set of `model.roles` and `judge.head` is NOT here: a bind's
     // nested set runs under the caller's own power (an Owner's, or a Grant of his that names it).
     d.grant_asked = GrantAsked {
-        powers: [verbs::TAKE, verbs::TEST, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
+        powers: [verbs::TAKE, verbs::TEST, verbs::PIN_DISPATCH, gpu::ORDER_PLACE, gpu::ORDER_CANCEL, gpu::ORDER_READ, gpu::OUTPUT_READ, gpu::WORKLOAD_PIN, READ, DELETE].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -91,7 +91,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // goes on (and is billed) until the service ends it. The money is the nested paying verb's (the connector's),
     // which holds on the payer's line: this verb declares no loss of its own.
     let outside = VerbDecl::write(verbs::START_OUTSIDE, form::START_OUTSIDE_ARGS, form::RUN_OUTCOME, OUTBOUND_SEND, Undo::OneWay, &[effects::SET_SENT, effects::RUN_ROWS])
-        .calling(ports::COMPUTE, ports::COMPUTE_TRAIN);
+        .calling(ports::COMPUTE, ports::COMPUTE_TRAIN)
+        .calling(ports::COMPUTE, ports::COMPUTE_POLL);
     vec![
         VerbDecl::read(verbs::READ, form::RUN_REF, form::RUN_SEEN),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::RUNS),
@@ -104,6 +105,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::UNBIND, form::RUN_REF, by(verbs::BIND)),
         // A cancel ends an order that cannot be placed again under the same act: it is one-way.
         work(verbs::CANCEL, form::RUN_REF, Undo::OneWay),
+        // A start's binding (filler or order, spec, key), committed before the dispatch: never chosen again.
+        work(verbs::PIN_DISPATCH, form::PIN_DISPATCH_ARGS, Undo::OneWay),
         // A discard removes the set's records: what was cut is cut again by a new prepare, not restored.
         work(verbs::DISCARD, form::RUN_REF, Undo::OneWay),
     ]

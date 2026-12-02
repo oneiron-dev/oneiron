@@ -57,6 +57,8 @@ pub mod verbs {
     pub const UNBIND: Name = Name::new("train.unbind");
     pub const CANCEL: Name = Name::new("train.cancel");
     pub const DISCARD: Name = Name::new("train.discard");
+    /// Reached from `train.start` and `train.start.outside` alone: commits a start's binding before its dispatch.
+    pub const PIN_DISPATCH: Name = Name::new("train.pin_dispatch");
 }
 
 /// Its Setting keys.

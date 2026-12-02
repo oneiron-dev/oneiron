@@ -55,7 +55,7 @@ impl TrainBody {
     /// The take of one run: its batch and the state it ends in. A run still running answers its state unchanged.
     fn take_run(&self, core: &dyn CoreCalls, run: Id, row: &Row, mut body: RunRow) -> Result<(Batch, RunState), Refusal> {
         let polled = match (&body.state, &body.runs_on) {
-            (RunState::SentOut { key } | RunState::SentUnconfirmed { key }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler)?,
+            (RunState::SentOut { key } | RunState::SentUnconfirmed { key } | RunState::Dispatching { key, .. }, RunsOn::Outside { filler }) => self.poll_outside(core, *key, body.spec.unwrap_or(*key), filler)?,
             (RunState::Ordered { order }, RunsOn::Here) => self.outputs_here(core, *order)?,
             (RunState::Returned | RunState::Taken | RunState::CustodyFailed { .. } | RunState::GivenUp { .. } | RunState::Cancelled, _) => return Ok((Batch::new(), body.state)),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),
@@ -64,7 +64,7 @@ impl TrainBody {
             Polled::Ended(returned) => returned,
             // A run sent unconfirmed that the service now says it holds is sent out: written from that answer.
             Polled::Running => {
-                if let RunState::SentUnconfirmed { key } = body.state {
+                if let RunState::SentUnconfirmed { key } | RunState::Dispatching { key, .. } = body.state {
                     body.state = RunState::SentOut { key };
                     return Ok((self.put_run(row, run, &body), body.state));
                 }

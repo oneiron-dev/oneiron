@@ -14,7 +14,7 @@ fn open_with(one_wrong_hash: bool) -> Vault {
 }
 
 /// A vault with the stand-in service and the count of train calls that reached it.
-fn open_with_service(faults: Faults) -> (Vault, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+pub(crate) fn open_with_service(faults: Faults) -> (Vault, std::sync::Arc<std::sync::atomic::AtomicU32>) {
     let (d, body) = connector(faults);
     let trains = body.trains.clone();
     let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_model_training::declaration(), pack_model_training::body()).with_pack(d.clone(), body);
@@ -25,7 +25,7 @@ fn open_with_service(faults: Faults) -> (Vault, std::sync::Arc<std::sync::atomic
     (vault, trains)
 }
 
-fn base() -> CheckpointPin {
+pub(crate) fn base() -> CheckpointPin {
     let bytes = b"a base model";
     CheckpointPin { model: "base/small@1".into(), files: vec![FilePin { name: "model.safetensors".into(), bytes: bytes.len() as u64, hash: BlobHash::of(bytes) }] }
 }

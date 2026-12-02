@@ -21,6 +21,7 @@ pub mod names {
     pub const START_ARGS: Name = Name::new("train.form.start_args");
     pub const START_OUTSIDE_ARGS: Name = Name::new("train.form.start_outside_args");
     pub const BIND_ARGS: Name = Name::new("train.form.bind_args");
+    pub const PIN_DISPATCH_ARGS: Name = Name::new("train.form.pin_dispatch_args");
     pub const COMPUTE_ASK: Name = Name::new("train.form.compute_ask");
     pub const COMPUTE_KEY: Name = Name::new("train.form.compute_key");
     pub const COMPUTE_STATE: Name = Name::new("train.form.compute_state");
@@ -97,6 +98,12 @@ pub enum RunState {
     /// The compute ended the run without a result (the service's word, or the order given up): written from that
     /// answer, never taken again.
     GivenUp { why: Name },
+    /// The binding (the filler or the order's place, the spec and the run's key) is committed and the dispatch may
+    /// have happened: every later act settles THIS binding (asks the same filler about the same key, or places with
+    /// the same caller's key) before anything new may be chosen.
+    /// `workload`: a run here, the workload of `gpu-jobs` it was pinned to; a retry and a cancel place with it under
+    /// the run's own key, and so find the run's one order.
+    Dispatching { key: Id, workload: Option<Id> },
 }
 
 /// `train.read`, `train.take`, `train.test`, `train.unbind`, `train.cancel`, `train.discard`: one run by its id.
@@ -149,6 +156,19 @@ pub struct StartOutsideArgs {
     pub base: CheckpointPin,
     pub recipe: String,
     pub filler: Name,
+}
+
+/// `train.pin_dispatch` (reached from the pack's own starts): the binding a start commits, in an act of its own,
+/// before it asks a filler or places an order: where the run runs, the base and the recipe (the spec is made from
+/// them and the training part), under the run's id as its key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinDispatchArgs {
+    pub run: Id,
+    pub runs_on: RunsOn,
+    pub base: CheckpointPin,
+    pub recipe: String,
+    /// A run here: the workload pinned at `gpu-jobs` for it.
+    pub workload: Option<Id>,
 }
 
 /// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the Owner's

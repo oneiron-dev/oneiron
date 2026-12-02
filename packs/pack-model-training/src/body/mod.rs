@@ -4,9 +4,9 @@
 mod take;
 
 use crate::declaration::declaration;
-use crate::forms::{gpu, ComputeAsk, ComputeState, PartPin, Prepared, PrepareArgs, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, Score, StartArgs, StartOutsideArgs};
+use crate::forms::{gpu, ComputeAsk, ComputeKey, ComputeState, PartPin, PinDispatchArgs, Prepared, PrepareArgs, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, Score, StartArgs, StartOutsideArgs};
 use crate::pure::{self, CutRow};
-use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words, PACK};
+use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key};
@@ -273,34 +273,70 @@ impl TrainBody {
         Id::of(pure::PURPOSE_SPEC, &[&body.training.hash.0, &pure::checkpoint_digest(base).to_stored(), recipe.as_bytes()])
     }
 
-    /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The workload is pinned with the training
-    /// part's hash alone; the order's id comes back from `gpu.order.place` and is the only proof of "ordered".
-    fn start(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartArgs) -> Result<Answer, Refusal> {
+    /// `train.pin_dispatch`: commits a start's binding (where the run runs, the base, the recipe, the spec, the key)
+    /// as `Dispatching`, in an act of its own, before the start asks a filler or `gpu-jobs` (the filler's act and an
+    /// order commit before the start's own batch: a stop between them must find the binding). Reached from a body.
+    fn pin_dispatch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: PinDispatchArgs) -> Result<Answer, Refusal> {
+        if !core.called_by_a_body() {
+            return refuse(words::NO_SUCH_ENTRY, "train.pin_dispatch is reached from train.start and train.start.outside alone");
+        }
         let (row, mut body) = self.run_row(cx, view, core, args.run)?;
         if body.state != RunState::Prepared {
-            return refuse(words::WRONG_STATE, "only a prepared run starts");
+            return refuse(words::WRONG_STATE, "only a prepared run is pinned for a dispatch");
         }
-        self.parts_stand(view, core, &body)?;
-        pure::checkpoint_well_formed(&args.base).and_then(|()| pure::source_immutable(&args.base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
-        let spec = Self::spec_of(&body, &args.base, &args.recipe);
-        let pin = gpu::WorkloadPin {
+        body.spec = Some(Self::spec_of(&body, &args.base, &args.recipe));
+        body.runs_on = args.runs_on;
+        body.base = Some(args.base);
+        body.recipe = args.recipe;
+        body.state = RunState::Dispatching { key: args.run, workload: args.workload };
+        self.outcome(args.run, &row, body)
+    }
+
+    /// What a first start checks: both parts stand now, and the base is a pinned, immutable checkpoint.
+    fn startable(&self, view: &dyn View, core: &dyn CoreCalls, body: &RunRow, base: &crate::forms::CheckpointPin) -> Result<(), Refusal> {
+        self.parts_stand(view, core, body)?;
+        pure::checkpoint_well_formed(base).and_then(|()| pure::source_immutable(&base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))
+    }
+
+    /// The first start of a prepared run: its parts stand, its base is pinned, and its binding is committed by the
+    /// pack's own nested act before anything is dispatched. `Ok(Err(answer))`: the pin waits on a held act.
+    fn pin_first(core: &dyn CoreCalls, body: &mut RunRow, args: PinDispatchArgs) -> Result<Result<(), Answer>, Refusal> {
+        let run = args.run;
+        match nested(core, &verbs::PIN_DISPATCH, &args) {
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+            InnerCall::Held(held) => return Ok(Err(Answer::waiting_on(held))),
+            InnerCall::Refused(refusal) => return Err(refusal),
+        }
+        body.spec = Some(Self::spec_of(body, &args.base, &args.recipe));
+        body.runs_on = args.runs_on;
+        body.base = Some(args.base);
+        body.recipe = args.recipe;
+        body.state = RunState::Dispatching { key: run, workload: args.workload };
+        Ok(Ok(()))
+    }
+
+    /// The trainer's workload for a run with this spec and recipe: the training part's hash alone.
+    fn workload_of(body: &RunRow, spec: Id, recipe: &str, request: gpu::Request) -> gpu::WorkloadPin {
+        gpu::WorkloadPin {
             spec: spec.to_stored().to_vec(),
             scope_form: Name::new("train.scope.trainer"),
-            args: vec![body.training.hash.to_hex(), args.recipe.clone()],
-            request: args.request,
+            args: vec![body.training.hash.to_hex(), recipe.to_string()],
+            request,
             network: Name::new("none"),
             require: Vec::new(),
             outputs: Vec::new(),
             retry_safe: true,
             resumable: false,
-        };
-        let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &pin) {
-            InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
-            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-            other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),
-        };
+        }
+    }
+
+    /// Places (or finds) THE order of this run: `gpu.order.place` with the run's id as the caller's key, so a place
+    /// whose order already stands answers that order as it is and places nothing (gpu-jobs' names page, "A caller's
+    /// key"). A retry after a stop and a cancel of a run still dispatching both go through here.
+    fn order_of_run(core: &dyn CoreCalls, run: Id, body: &RunRow) -> Result<Result<gpu::OrderOutcome, Answer>, Refusal> {
+        let RunState::Dispatching { workload: Some(workload), .. } = body.state else { return refuse(words::WRONG_STATE, "the run's workload is not pinned") };
         let place = gpu::PlaceArgs {
-            workload: workload.workload,
+            workload,
             request: None,
             cutoff_ms: None,
             limits: gpu::Limits::default(),
@@ -310,53 +346,98 @@ impl TrainBody {
             retry_on: Vec::new(),
             rent_from: None,
             after: None,
-            output_to: Some(args.run),
+            output_to: Some(run),
         };
-        let order: gpu::OrderOutcome = match nested(core, &gpu_names::ORDER_PLACE, &place) {
-            InnerCall::Done(bytes) => decode(&bytes, "gpu.order.place's answer")?,
-            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-            other => return refuse(words::ORDER_REFUSED, format!("gpu.order.place: {other:?}")),
+        let key = run.to_stored().to_vec();
+        match nested(core, &gpu_names::ORDER_PLACE, &(place, key)) {
+            InnerCall::Done(bytes) => Ok(Ok(decode(&bytes, "gpu.order.place's answer")?)),
+            InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
+            other => refuse(words::ORDER_REFUSED, format!("gpu.order.place: {other:?}")),
+        }
+    }
+
+    /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The binding is committed first; the order
+    /// is placed under the run's own key, and its id comes back from `gpu.order.place` as the only proof of
+    /// "ordered". A run left dispatching by a stop is placed again under the same key: the standing order answers.
+    fn start(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartArgs) -> Result<Answer, Refusal> {
+        let (row, mut body) = self.run_row(cx, view, core, args.run)?;
+        match body.state {
+            RunState::Prepared => {
+                self.startable(view, core, &body, &args.base)?;
+                let spec = Self::spec_of(&body, &args.base, &args.recipe);
+                let workload: gpu::WorkloadRef = match nested(core, &gpu_names::WORKLOAD_PIN, &Self::workload_of(&body, spec, &args.recipe, args.request)) {
+                    InnerCall::Done(bytes) => decode(&bytes, "gpu.workload.pin's answer")?,
+                    InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                    other => return refuse(words::ORDER_REFUSED, format!("gpu.workload.pin: {other:?}")),
+                };
+                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Here, base: args.base, recipe: args.recipe, workload: Some(workload.workload) };
+                if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
+                    return Ok(wait);
+                }
+            }
+            RunState::Dispatching { .. } if body.runs_on == RunsOn::Here => {}
+            _ => return refuse(words::WRONG_STATE, "only a prepared run starts, and a run dispatching here is settled"),
+        }
+        let order = match Self::order_of_run(core, args.run, &body)? {
+            Ok(order) => order,
+            Err(wait) => return Ok(wait),
         };
-        body.runs_on = RunsOn::Here;
-        body.base = Some(args.base);
-        body.recipe = args.recipe;
-        body.spec = Some(spec);
         body.state = RunState::Ordered { order: order.order };
         self.outcome(args.run, &row, body)
     }
 
     /// `train.start.outside`: the training part, the base pin and the recipe go to a service on the owner's key,
-    /// through the filler of `train.compute` the caller names. The run's id is the key: a repeat starts no second
-    /// run at the service.
+    /// through the filler of `train.compute` the caller names. The binding (filler, spec, key) is committed before
+    /// the filler is asked (old `connector.rs` lines 231 to 269); a run left dispatching is settled with THAT
+    /// filler about THAT key first (old line 303), and sent again under the same key only when the service does not
+    /// know it.
     fn start_outside(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StartOutsideArgs) -> Result<Answer, Refusal> {
         let (row, mut body) = self.run_row(cx, view, core, args.run)?;
-        if body.state != RunState::Prepared {
-            return refuse(words::WRONG_STATE, "only a prepared run starts");
+        match (&body.state, &body.runs_on) {
+            (RunState::Prepared, _) => {
+                self.startable(view, core, &body, &args.base)?;
+                let pin = PinDispatchArgs { run: args.run, runs_on: RunsOn::Outside { filler: args.filler }, base: args.base, recipe: args.recipe, workload: None };
+                if let Err(wait) = Self::pin_first(core, &mut body, pin)? {
+                    return Ok(wait);
+                }
+            }
+            (RunState::Dispatching { key, .. }, RunsOn::Outside { filler }) => {
+                let spec = body.spec.unwrap_or(*key);
+                let call = PortCall::new(ports::COMPUTE, ports::COMPUTE_POLL).filled_by(filler.clone());
+                let state = match core.call_port(&call, &postcard::to_allocvec(&ComputeKey { key: *key, spec }).expect("encodes"), None) {
+                    core_pack_api::PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).ok(),
+                    _ => None,
+                };
+                match state {
+                    Some(ComputeState::NotKnown) => self.parts_stand(view, core, &body)?,
+                    Some(ComputeState::Running | ComputeState::Ended { .. }) => body.state = RunState::SentOut { key: *key },
+                    Some(ComputeState::Failed { word }) => body.state = RunState::GivenUp { why: word },
+                    Some(ComputeState::CannotTell) | None => return done(&RunOutcome { run: args.run, state: body.state }, Batch::new()),
+                }
+                if !matches!(body.state, RunState::Dispatching { .. }) {
+                    return self.outcome(args.run, &row, body);
+                }
+            }
+            _ => return refuse(words::WRONG_STATE, "only a prepared run starts, and a run dispatching outside is settled"),
         }
-        self.parts_stand(view, core, &body)?;
-        pure::checkpoint_well_formed(&args.base).and_then(|()| pure::source_immutable(&args.base.model)).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
-        let spec = Self::spec_of(&body, &args.base, &args.recipe);
-        let ask = ComputeAsk { key: args.run, spec, training: body.training.clone(), base: args.base.clone(), recipe: args.recipe.clone() };
-        let call = PortCall::new(ports::COMPUTE, ports::COMPUTE_TRAIN).filled_by(args.filler.clone());
-        // The filler's act commits with this act's batch, and what it sends leaves after that commit: the binding
-        // (filler, spec, key) is pinned in the same commit as the dispatch (old `connector.rs` lines 231 to 269).
+        let RunsOn::Outside { filler } = body.runs_on.clone() else { return refuse(words::WRONG_STATE, "the run is pinned to run here") };
+        let (Some(spec), Some(base)) = (body.spec, body.base.clone()) else { return refuse(words::WRONG_STATE, "the run's binding is not pinned") };
+        let ask = ComputeAsk { key: args.run, spec, training: body.training.clone(), base, recipe: body.recipe.clone() };
+        let call = PortCall::new(ports::COMPUTE, ports::COMPUTE_TRAIN).filled_by(filler);
         let state: Option<ComputeState> = match core.call_port(&call, &postcard::to_allocvec(&ask).expect("encodes"), None) {
             core_pack_api::PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).ok(),
+            // The binding stays committed as `Dispatching`: a later start or take settles it.
             core_pack_api::PortAnswer::Refused(refusal) => return Err(refusal),
             core_pack_api::PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
             core_pack_api::PortAnswer::Journalled(_) | core_pack_api::PortAnswer::DoneNotAtHand(_) => None,
         };
-        // "Sent out" is written only from an answer that proves the service holds the run. An outcome it cannot
-        // tell is pinned as sent and looked up by `train.take` (old `connector.rs` line 303): never ordered again.
+        // "Sent out" is written only from an answer that proves the service holds the run. The service's `Failed`
+        // is its outcome, no proof that nothing was dispatched: the run keeps its pin and ends given up.
         body.state = match state {
             Some(ComputeState::Running | ComputeState::Ended { .. }) => RunState::SentOut { key: args.run },
-            Some(ComputeState::Failed { word }) => return refuse(words::ORDER_REFUSED, format!("the service refused: {word}")),
+            Some(ComputeState::Failed { word }) => RunState::GivenUp { why: word },
             Some(ComputeState::NotKnown | ComputeState::CannotTell) | None => RunState::SentUnconfirmed { key: args.run },
         };
-        body.runs_on = RunsOn::Outside { filler: args.filler };
-        body.base = Some(args.base);
-        body.recipe = args.recipe;
-        body.spec = Some(spec);
         self.outcome(args.run, &row, body)
     }
 
@@ -369,7 +450,18 @@ impl TrainBody {
             RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } => {
                 return refuse(words::OUTSIDE_NOT_STOPPABLE, "the port train.compute has no stop: the run is stopped at the service");
             }
-            RunState::Ordered { order } => {
+            RunState::Dispatching { .. } if body.runs_on != RunsOn::Here => {
+                return refuse(words::OUTSIDE_NOT_STOPPABLE, "the run may have reached the service, and the port train.compute has no stop");
+            }
+            RunState::Ordered { .. } | RunState::Dispatching { .. } => {
+                // A run still dispatching here first finds THE order of this run (its caller's key), then cancels it.
+                let order = match body.state {
+                    RunState::Ordered { order } => order,
+                    _ => match Self::order_of_run(core, run, &body)? {
+                        Ok(outcome) => outcome.order,
+                        Err(wait) => return Ok(wait),
+                    },
+                };
                 let args = gpu::CancelArgs { order, why: Name::new("train.cancelled") };
                 // `gpu-jobs` may only record a stop and answer the order still open: the run stays ordered until
                 // its answer (or a later take's read of the order) says it is cancelled.
@@ -393,7 +485,7 @@ impl TrainBody {
     /// both parts of its set go too. A bound run is unbound first.
     fn discard(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<Answer, Refusal> {
         let (_, body) = self.run_row(cx, view, core, run)?;
-        if matches!(body.state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } | RunState::Testing { .. }) {
+        if matches!(body.state, RunState::Binding | RunState::Bound | RunState::Ordered { .. } | RunState::Dispatching { .. } | RunState::SentOut { .. } | RunState::SentUnconfirmed { .. } | RunState::Testing { .. }) {
             return refuse(words::WRONG_STATE, "a bound or running run is unbound or cancelled first");
         }
         // A record of Memory's goes only by Memory's own verb, as an act of its own; a held delete holds the discard.
@@ -454,6 +546,8 @@ impl CompiledBody for TrainBody {
             self.start(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::START_OUTSIDE {
             self.start_outside(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::PIN_DISPATCH {
+            self.pin_dispatch(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::TAKE {
             self.take(cx, view, core, run_ref(self)?)
         } else if name == &verbs::CANCEL {
@@ -469,7 +563,6 @@ impl CompiledBody for TrainBody {
             // `gpu-jobs`), and a bind's nested set needs the core's setting forms in the contract (TRAIN-N1).
             refuse(words::NO_SUCH_ENTRY, format!("{name} is not built yet"))
         } else {
-            let _ = PACK;
             refuse(words::NO_SUCH_ENTRY, format!("no entry {name}"))
         }
     }

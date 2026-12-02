@@ -39,6 +39,11 @@ pub struct Faults {
     pub length_past_ceiling: bool,
     /// A poll answers that the service ended the run without a result.
     pub failed_on_poll: bool,
+    /// The train call answers that the service failed the run (it may have taken it, and billed it, first).
+    pub failed_on_train: bool,
+    /// The train call reaches the service, which takes the run, and then its act is refused: as a stop between the
+    /// service taking the run and the caller's commit.
+    pub refused_after_train: bool,
 }
 
 pub struct Connector {
@@ -99,8 +104,13 @@ impl CompiledBody for Connector {
             });
             if name == &TRAIN {
                 self.trains.fetch_add(1, Ordering::SeqCst);
+                if self.faults.refused_after_train {
+                    return Err(Refusal::new(Name::new("trainshop.unreadable"), "the line dropped after the service took the run"));
+                }
             }
             let state = if name == &POLL && self.faults.failed_on_poll {
+                ComputeState::Failed { word: Name::new("trainshop.out_of_memory") }
+            } else if name == &TRAIN && self.faults.failed_on_train {
                 ComputeState::Failed { word: Name::new("trainshop.out_of_memory") }
             } else if name == &TRAIN && self.faults.cannot_tell_on_train {
                 ComputeState::CannotTell
