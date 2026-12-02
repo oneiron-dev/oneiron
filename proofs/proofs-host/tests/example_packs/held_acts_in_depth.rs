@@ -1,0 +1,88 @@
+//! HELD ACTS IN DEPTH, through the base host in a rooted vault (install, a member's call, the Owner's answers,
+//! ticks), with the three packs of [`super::model_hub`]: a caller, a hub whose one-way verb calls its one-way
+//! attempt, and a filler whose fill is one-way (the packs' needs TAG-N10, CHAN-R1, MR-5, H2D).
+
+use super::home;
+use super::model_hub::{Ask, Reply, asker, hub, serving};
+use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_pack_api::base::register::Name;
+use proofs_host::{Build, LetIn, Vault};
+
+/// A rooted vault with the caller, the hub and the filler `server` (its answer kept, or not), and a member.
+fn vault(unkept: bool) -> (Vault, LetIn) {
+    let (filler, body) = serving::filler("server", unkept);
+    let build = Build::default().with_pack(asker::declaration(), asker::body()).with_pack(hub::declaration(), hub::body()).with_pack(filler.clone(), body);
+    let mut vault = Vault::open(build);
+    for declaration in [hub::declaration(), filler, asker::declaration()] {
+        vault.install(&declaration);
+    }
+    let bea = vault.let_in("Bea", Some(home()));
+    (vault, bea)
+}
+
+fn ask(verb: Name, text: &str) -> Ask {
+    Ask { verb, filler: Name::new("server"), text: text.into() }
+}
+
+/// How many requests the filler served: the request that leaves, counted by the filler itself. Read after a close;
+/// the vault is opened again.
+fn served(vault: &mut Vault) -> u64 {
+    let count = vault.rows_of::<u64>(&serving::served("server")).into_iter().sum();
+    vault.reopen();
+    count
+}
+
+/// Piece 0 (the second reading of the run before, its line of `called_by_a_body` at a resume): a body's inner call
+/// that was held and runs after the Owner's yes is still told it was called by a body, so an "Owner only" verb and
+/// the refusal of an invitation by a link are not passed by a held inner call that runs later.
+#[test]
+fn a_held_inner_call_that_runs_after_the_owners_yes_is_still_called_by_a_body() {
+    let (mut vault, bea) = vault(false);
+    let answer = vault.call_as(&bea.key, asker::ASK, &ask(hub::NOTE, "a heron"), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the caller waits on the hub's one-way verb: {answer:?}");
+    vault.confirm_the_one_open_ask();
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies, vec![Reply { answer: "a heron".into(), by_a_body: vec![true] }], "inside the run after the yes, the inner act is still called by a body");
+}
+
+/// TAG-N10 with CHAN-R1 (ruling R1): the Owner's yes to the hub's held verb covers the one-way attempt its own body
+/// calls and the one-way fill below that, for the same request: ONE ask, one request served, and the caller's act
+/// ends done with the answer.
+#[test]
+fn one_yes_to_a_held_model_call_covers_its_own_one_way_attempt_and_fill_and_the_caller_gets_the_answer() {
+    let (mut vault, bea) = vault(false);
+    let answer = vault.call_as(&bea.key, asker::ASK, &ask(hub::TAG, "a kestrel"), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the caller waits on the hub's held verb: {answer:?}");
+    assert_eq!(vault.open_asks().len(), 1, "one ask: the hub's verb");
+    let receipts = vault.confirm_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(4);
+    assert!(vault.open_asks().is_empty(), "no second ask after the one yes: {receipts:?} {refusals:?}");
+    assert_eq!(served(&mut vault), 1, "one request served for one yes");
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies, vec![Reply { answer: "server served: a kestrel".into(), by_a_body: vec![true, true, true] }], "the caller's act ends done with the answer: {receipts:?}");
+    let applied = |verb: &Name| receipts.iter().filter(|r| &r.verb == verb && r.end == ReceiptEnd::Applied).count();
+    assert_eq!((applied(&hub::TAG), applied(&asker::ASK)), (1, 1), "the held verb and the act that waited on it are applied once: {receipts:?}");
+}
+
+/// The twin (ruling R1, "anything else below asks again", and R2): an act of ANOTHER class below the yes is held
+/// again; the act above it, itself run after a yes, WAITS on it (no `gate.nested_act_held`), nothing is served before
+/// the second yes, and after the yeses the caller gets the answer of one request.
+#[test]
+fn an_act_of_another_class_below_the_yes_asks_again_and_the_act_above_it_waits() {
+    let (mut vault, bea) = vault(false);
+    let answer = vault.call_as(&bea.key, asker::ASK, &ask(hub::TAG_SENDING, "a wren"), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "the caller waits: {answer:?}");
+    let (first, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty() && first.iter().all(|r| r.end != ReceiptEnd::Refused), "no level is refused for the depth: {first:?} {refusals:?}");
+    assert_eq!(vault.open_asks().len(), 1, "the send below asks again: {first:?}");
+    assert_eq!(served(&mut vault), 0, "nothing is served before its own yes");
+    for _ in 0..3 {
+        if vault.open_asks().is_empty() {
+            break;
+        }
+        vault.confirm_every_open_ask();
+    }
+    assert_eq!(served(&mut vault), 1, "one request served");
+    let replies = vault.rows_of::<Reply>(&asker::REPLIES);
+    assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["server served: a wren"], "the caller's act ends done with the answer");
+}

@@ -1,0 +1,232 @@
+//! Three example packs for HELD ACTS IN DEPTH (the packs' needs TAG-N10, CHAN-R1, MR-5, H2D), modelled on a pack
+//! that calls a model through the model-routing pack under the default asking policy:
+//!
+//! - [`asker`]: the CALLER. Its verb `asker.ask` names a verb of the hub and a text, calls that verb from its body,
+//!   waits on it when it is held, and keeps the reply in a row of its own.
+//! - [`hub`]: the HUB. `hub.tag` is a one-way send, so a member's call of it is held for its own ask; its body calls
+//!   the hub's one-way attempt `hub.attempt` (a send too), which calls the port `hub.slot` filled by the pack the
+//!   request names. `hub.tag_sending` does the same through `hub.send`, a verb of ANOTHER class (a legal send).
+//!   `hub.note` answers alone.
+//! - [`serving`]: the FILLER. Its entry for `hub.slot.serve` is a one-way send: every request it serves is counted in
+//!   a row of its own (the request that "leaves"). Made under any pack name, with a kept or an unkept answer.
+//!
+//! Every level writes into the reply whether the core says it was called by a body (`CoreCalls::called_by_a_body`).
+
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
+use serde::{Deserialize, Serialize};
+
+/// What the caller asks: the hub's verb to call, the filler the hub's port is filled by, and the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub verb: Name,
+    pub filler: Name,
+    pub text: String,
+}
+
+/// The reply at every level: the words served, and for each level from the innermost out whether the core said it
+/// was called by a body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub answer: String,
+    pub by_a_body: Vec<bool>,
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn args_of<T: serde::de::DeserializeOwned>(input: &[u8], word: &Name) -> Result<T, Refusal> {
+    let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(word.clone(), "the frame does not read"))?;
+    postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(word.clone(), "the arguments do not read as their form"))
+}
+
+fn framed<T: Serialize>(args: &T) -> Vec<u8> {
+    ActInput { args: encode(args), ..ActInput::default() }.encode()
+}
+
+/// One level's end: the inner reply with this level's own mark, kept as the answer; a held inner act is waited on.
+fn level(inner: Result<Vec<u8>, Option<core_pack_api::HeldAct>>, core: &dyn CoreCalls, word: &Name, batch: Batch) -> Result<Answer, Refusal> {
+    match inner {
+        Ok(bytes) => {
+            let mut reply: Reply = postcard::from_bytes(&bytes).map_err(|_| Refusal::new(word.clone(), "the inner reply does not read"))?;
+            reply.by_a_body.push(core.called_by_a_body());
+            Ok(Answer { output: encode(&reply), batch, ..Answer::default() })
+        }
+        Err(Some(held)) => Ok(Answer::waiting_on(held)),
+        Err(None) => Err(Refusal::new(word.clone(), "the inner act is done and its answer is not at hand")),
+    }
+}
+
+fn inner_of(call: InnerCall) -> Result<Result<Vec<u8>, Option<core_pack_api::HeldAct>>, Refusal> {
+    match call {
+        InnerCall::Done(bytes) => Ok(Ok(bytes)),
+        InnerCall::Held(held) => Ok(Err(Some(held))),
+        InnerCall::DoneNotAtHand(_) => Ok(Err(None)),
+        InnerCall::Refused(refusal) => Err(refusal),
+    }
+}
+
+pub mod asker {
+    use super::*;
+    pub const PACK: Name = Name::new("asker");
+    pub const ASK: Name = Name::new("asker.ask");
+    pub const REPLIES: Name = Name::new("asker.replies");
+    pub const UNREADABLE: Name = Name::new("asker.unreadable");
+    const ROWS: Name = Name::new("asker.rows");
+
+    pub fn declaration() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(REPLIES, REPLIES, Shape::Table)];
+        d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
+        d.verbs = vec![VerbDecl::write(ASK, Name::new("asker.form.ask"), Name::new("asker.form.reply"), classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])];
+        // The pack holds the powers of the hub's verbs it calls, beside its caller.
+        d.grant_asked.powers = [ASK, super::hub::TAG, super::hub::TAG_SENDING, super::hub::NOTE, super::hub::ATTEMPT, super::hub::SEND].into_iter().collect();
+        d.words.error_words = vec![UNREADABLE];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![ASK] }];
+        d
+    }
+
+    pub struct Body(Declaration);
+    pub fn body() -> Body {
+        Body(declaration())
+    }
+
+    impl CompiledBody for Body {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+        fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            let ask: Ask = args_of(input, &UNREADABLE)?;
+            let inner = inner_of(core.call_verb(&ask.verb.clone(), &framed(&ask)))?;
+            let Ok(bytes) = inner else { return level(inner, core, &UNREADABLE, Batch::new()) };
+            let reply: Reply = postcard::from_bytes(&bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
+            let row = Draft::of(RowKey::by_id(REPLIES, cx.act), REPLIES, cx.place, &reply);
+            level(Ok(bytes), core, &UNREADABLE, Batch::new().put(row))
+        }
+        fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+}
+
+pub mod hub {
+    use super::*;
+    pub const PACK: Name = Name::new("hub");
+    /// A one-way send: a member's call is held for its own ask under the default asking policy. Calls `ATTEMPT`.
+    pub const TAG: Name = Name::new("hub.tag");
+    /// The same, through `SEND`: an act of another class below the yes.
+    pub const TAG_SENDING: Name = Name::new("hub.tag_sending");
+    /// One-way, and calls nothing: its reply carries what the core says of its caller.
+    pub const NOTE: Name = Name::new("hub.note");
+    /// The hub's one-way attempt: calls the port, filled by the pack the request names.
+    pub const ATTEMPT: Name = Name::new("hub.attempt");
+    /// The same as a legal send: another class.
+    pub const SEND: Name = Name::new("hub.send");
+    pub const SLOT: Name = Name::new("hub.slot");
+    pub const SERVE: Name = Name::new("hub.slot.serve");
+    pub const FORM_ASK: Name = Name::new("hub.form.ask");
+    pub const FORM_REPLY: Name = Name::new("hub.form.reply");
+    pub const UNREADABLE: Name = Name::new("hub.unreadable");
+    const SENT: Name = Name::new("hub.request_sent");
+
+    pub fn declaration() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: SENT, guarded: false }];
+        d.ports_offered = vec![PortDecl::new(SLOT, FORM_ASK, FORM_REPLY).with(PortOperation::new(SERVE, Reach::Inside, FORM_ASK, FORM_REPLY))];
+        let one_way = |name: Name, class: Name| VerbDecl::write(name, FORM_ASK, FORM_REPLY, class, Undo::OneWay, &[SENT]);
+        d.verbs = vec![
+            one_way(TAG, classes::OUTBOUND_SEND),
+            one_way(TAG_SENDING, classes::OUTBOUND_SEND),
+            one_way(NOTE, classes::OUTBOUND_SEND),
+            one_way(ATTEMPT, classes::OUTBOUND_SEND).calling(SLOT, SERVE),
+            one_way(SEND, classes::LEGAL_SEND).calling(SLOT, SERVE),
+        ];
+        d.grant_asked.powers = [ATTEMPT, SEND].into_iter().collect();
+        d.words.error_words = vec![UNREADABLE];
+        d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![TAG, TAG_SENDING, NOTE, ATTEMPT, SEND] }];
+        d
+    }
+
+    pub struct Body(Declaration);
+    pub fn body() -> Body {
+        Body(declaration())
+    }
+
+    impl CompiledBody for Body {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+        fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            let ask: Ask = args_of(input, &UNREADABLE)?;
+            let inner = if name == &NOTE {
+                Ok(encode(&Reply { answer: ask.text.clone(), by_a_body: Vec::new() }))
+            } else if name == &TAG || name == &TAG_SENDING {
+                let below = if name == &TAG { ATTEMPT } else { SEND };
+                inner_of(core.call_verb(&below, &framed(&ask)))?
+            } else {
+                match core.call_port(&PortCall::new(SLOT, SERVE).filled_by(ask.filler.clone()), &encode(&ask), None) {
+                    PortAnswer::Answered(bytes) => Ok(bytes),
+                    PortAnswer::Held(held) => Err(Some(held)),
+                    PortAnswer::DoneNotAtHand(_) => Err(None),
+                    other => return Err(other.answered().err().unwrap_or_else(|| Refusal::new(UNREADABLE, "the port's answer"))),
+                }
+            };
+            level(inner, core, &UNREADABLE, Batch::new())
+        }
+        fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+}
+
+pub mod serving {
+    use super::*;
+
+    /// The table (and the kind) of the filler's one row: how many requests it served.
+    pub fn served(pack: &str) -> Name {
+        Name::parse(&format!("{pack}.served")).expect("a name under the pack's own")
+    }
+
+    /// The filler `pack`; `unkept`: its entry's answer is not kept (a paid call whose words must not stay).
+    pub fn filler(pack: &'static str, unkept: bool) -> (Declaration, Filler) {
+        let under = |last: &str| Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own");
+        let mut d = Declaration::new(Name::new(pack), Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(served(pack), served(pack), Shape::Table)];
+        d.effects = vec![EffectDecl { name: under("rows"), guarded: false }];
+        let entry = VerbDecl { answer_not_kept: unkept, ..VerbDecl::write(under("serve"), super::hub::FORM_ASK, super::hub::FORM_REPLY, classes::OUTBOUND_SEND, Undo::OneWay, &[under("rows")]) };
+        d.verbs = vec![entry.filling(super::hub::SLOT, super::hub::SERVE)];
+        d.ports_filled = vec![super::hub::SLOT];
+        d.grant_asked.powers = [under("serve")].into_iter().collect();
+        d.words.error_words = vec![under("unreadable")];
+        (d.clone(), Filler(d))
+    }
+
+    pub struct Filler(Declaration);
+
+    impl CompiledBody for Filler {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+        fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+            let pack = self.0.name.as_str();
+            let word = Name::parse(&format!("{pack}.unreadable")).expect("a name");
+            let ask: Ask = args_of(input, &word)?;
+            let key = RowKey::new(served(pack), b"count".to_vec());
+            let before = view.get(&key);
+            let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0) + 1;
+            let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
+            let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, served(pack), cx.place, &count));
+            let reply = Reply { answer: format!("{pack} served: {}", ask.text), by_a_body: vec![core.called_by_a_body()] };
+            Ok(Answer { output: encode(&reply), batch, ..Answer::default() })
+        }
+        fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+}
