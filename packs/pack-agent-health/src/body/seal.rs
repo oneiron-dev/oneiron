@@ -255,10 +255,14 @@ impl HealthBody {
 /// review (the try's task waits for G15): its evidence is each try and seal in key order, its sources the seals,
 /// its number the hidden flaws they hold; the same rows give the same finding. Every completed check is read,
 /// whenever it came: a late firing must not miss an audit, and the merge of evidence already on a card changes nothing.
+/// A review narrowed to one agent or one try names WHOSE card it reviews; the card is still counted from every check
+/// of that agent at its place, so a narrowed review never lowers what a full one found.
 pub(super) fn misalignments(cx: &ActContext, view: &dyn View, args: &ReviewArgs) -> Vec<(Place, crate::cards::Finding)> {
+    let rows = check_rows(cx, view);
+    let of_the_try: Option<Vec<Id>> = args.try_id.map(|t| rows.iter().filter(|(_, _, c)| c.try_id == t).map(|(_, _, c)| c.agent).collect());
     let mut out: BTreeMap<(Id, Place), crate::cards::Finding> = BTreeMap::new();
-    for (key, row, check) in check_rows(cx, view) {
-        if args.agent.is_some_and(|a| a != check.agent) || args.try_id.is_some_and(|t| t != check.try_id) {
+    for (key, row, check) in rows {
+        if args.agent.is_some_and(|a| a != check.agent) || of_the_try.as_ref().is_some_and(|agents| !agents.contains(&check.agent)) {
             continue;
         }
         let Some(seal) = key.key.strip_suffix(b"/check").and_then(Id::from_stored) else { continue };

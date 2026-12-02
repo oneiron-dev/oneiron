@@ -355,6 +355,11 @@ fn two_flaws_of_one_agent_found_before_one_review_make_one_card_at_the_place_of_
     assert_eq!((row.place, card.card.agent, card.card.task, card.measured), (home(), doer.person.into(), None, 2));
     assert_eq!((card.evidence.len(), card.seals.len(), card.state), (4, 2, CardState::Open));
     assert!(card.told.contains(&vault.owner_person().into()), "a concern tells an Owner");
+    // A review narrowed to one try reviews that try's agent's card, counted from all its checks: it lowers nothing.
+    let try_id = rows_of_checks(&mut vault).into_iter().map(|c| c.try_id).next().expect("a check");
+    owner_write::<_, Reviewed>(&mut vault, verbs::REVIEW, &ReviewArgs { agent: None, try_id: Some(try_id) }, home());
+    let [(_, after)] = rows_of_cards(&mut vault).try_into().expect("still one card");
+    assert_eq!((after.measured, after.seals.len()), (2, 2), "a narrowed review keeps what the full one found");
 }
 
 /// The old rule of `doors.rs`: the agent a card is about never lists it, reads it or settles it, whatever it holds;
