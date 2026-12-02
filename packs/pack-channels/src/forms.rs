@@ -89,6 +89,10 @@ pub struct WordCarried {
     /// The platform's own terms for this word, in one plain line, when it has any. A default with its reason:
     /// this pack refuses nothing by it.
     pub terms: Option<String>,
+    /// The word costs money at the platform for each send (a paid message, a metered call). A METERED WORD IS NOT
+    /// HANDED TO THE PLATFORM YET: `channels.send` declares no money that leaves and holds none, so a send of it is
+    /// refused with `channels.metered_word` until the core carries the hold of a platform's quote. Added last.
+    pub metered: bool,
 }
 
 /// The answer of `describe`: what the platform is and carries. Its request is no bytes.

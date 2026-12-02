@@ -186,6 +186,8 @@ pub mod words {
     /// The message a word is about was delivered under another route than the thread's binding as it reads now
     /// (the thread was bound again, or another account speaks in it): nothing is sent.
     pub const TARGET_ELSEWHERE: Name = Name::new("channels.target_elsewhere");
+    /// The platform says the word costs money for each send; a send of it waits for the core's hold of a quote.
+    pub const METERED_WORD: Name = Name::new("channels.metered_word");
     /// A bind to a destination the thread is not bound to now names no contact of that destination.
     pub const NO_CONTACTS: Name = Name::new("channels.no_contacts");
     /// The recipients the send's frame names are not exactly the thread's contacts.
@@ -195,7 +197,7 @@ pub mod words {
     /// The pack has no verb of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("channels.no_such_entry");
     /// The words the declaration names: every one is a word some code of the body ends in.
-    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, NO_CONTACTS, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERROR_WORDS: &[Name] = &[NO_PLATFORM, NO_IDENTITY, WORD_NOT_CARRIED, NOT_BOUND, NO_SUCH_TURN, NO_SUCH_DELIVERY, NO_TARGET, TARGET_ELSEWHERE, METERED_WORD, NO_CONTACTS, RECIPIENTS_DIFFER, UNREADABLE, NO_SUCH_ENTRY];
 
 }
 

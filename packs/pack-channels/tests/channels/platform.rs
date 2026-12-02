@@ -34,6 +34,8 @@ pub enum Service {
     /// It takes the message, its answer is lost, and the platform pack's own act waits for a person's answer: its
     /// look-up says so.
     TakesAndWaitsForAPerson,
+    /// Its platform pack describes the word `send` as one that costs money for each send.
+    MetersItsSend,
     /// It takes the message, and the platform pack's entry, done, answers bytes that are not the port's form.
     TakesAndAnswersWhatDoesNotRead,
 }
@@ -81,7 +83,7 @@ pub fn table_taken(pack: &str) -> Name {
 /// One word with its payload: `message` is a word that carries the turn's text and creates a message of its own;
 /// `about` is a word about an earlier message.
 fn word(word: &str, platform_call: &str, interrupts: bool, after: AfterSend, repeat: Repeat, (text, about, creates): (bool, bool, bool)) -> WordCarried {
-    WordCarried { word: word.to_string(), platform_call: platform_call.to_string(), interrupts, after, repeat, carries_text: text, about_a_message: about, creates_a_message: creates, terms: None }
+    WordCarried { word: word.to_string(), platform_call: platform_call.to_string(), interrupts, after, repeat, carries_text: text, about_a_message: about, creates_a_message: creates, terms: None, metered: false }
 }
 
 /// What every test platform carries: the four words of the old Telegram manifest.
@@ -133,7 +135,9 @@ impl CompiledBody for Platform {
         let entry = ["describe", "lookup", "encode"].into_iter().find(|entry| name == &name_under(&pack, entry)).unwrap_or("encode");
         CALLS.with(|calls| calls.borrow_mut().push((pack.clone(), entry)));
         if name == &name_under(&pack, "describe") {
-            return answer(postcard::to_allocvec(&carried(&pack)).expect("plain data"), Batch::new());
+            let mut described = carried(&pack);
+            described.words.iter_mut().for_each(|word| word.metered = self.service == Service::MetersItsSend && word.word == "send");
+            return answer(postcard::to_allocvec(&described).expect("plain data"), Batch::new());
         }
         if name == &name_under(&pack, "lookup") {
             let LookupRequest { key, .. } = postcard::from_bytes(&request).map_err(|_| unreadable())?;
@@ -159,7 +163,7 @@ impl CompiledBody for Platform {
         if self.service == Service::TakesAndAnswersWhatDoesNotRead {
             return answer(vec![0xff; 12], batch);
         }
-        let encoded = if self.service == Service::Answers { Encoded::Delivered { service_id } } else { Encoded::Unknown };
+        let encoded = if matches!(self.service, Service::Answers | Service::MetersItsSend) { Encoded::Delivered { service_id } } else { Encoded::Unknown };
         answer(postcard::to_allocvec(&encoded).expect("plain data"), batch)
     }
 

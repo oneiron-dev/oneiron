@@ -229,6 +229,11 @@ pub(super) fn send(body: &ChannelsBody, cx: &ActContext, view: &dyn View, core: 
         Ok(entry) => entry,
         Err(offered) => return Err(Refusal::new(words::WORD_NOT_CARRIED, format!("the platform {} does not carry the word {:?}; it carries: {}", thread.platform, args.word, offered.join(", ")))),
     };
+    // A word the platform says costs money is not handed to it: this verb declares no money that leaves and
+    // holds none, and the platform's entry is not called until the core carries the hold of its quote.
+    if entry.metered {
+        return Err(Refusal::new(words::METERED_WORD, format!("the platform {} says the word {:?} costs money for each send; a send that makes money leave waits for the core's hold of a platform's quote, and nothing was sent", thread.platform, args.word)));
+    }
     // The payload and the target of the word are settled here, before anything is written or sent.
     fits_the_word(entry, &args)?;
     let (carries_text, created_a_message) = (entry.carries_text, entry.creates_a_message);

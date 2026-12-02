@@ -464,3 +464,20 @@ fn a_delivery_that_waits_for_a_persons_answer_is_held_and_is_looked_up_at_the_sl
     assert_eq!((deliveries(&mut vault)[0].state, lookups()), (DeliveryState::Held, 2), "it is looked up again 300 seconds after the first look-up");
     assert_eq!(taken(&mut vault, "test-platform").len(), 1, "nothing was sent again");
 }
+
+/// A word the platform describes as one that costs money for each send is not handed to the platform (the second
+/// reading's line on a metered filler): `channels.send` declares no money that leaves and holds none, so the send
+/// is refused with `channels.metered_word` before the platform's send entry is called, and nothing is written. A
+/// word of the same platform that costs nothing leaves.
+#[test]
+fn a_word_the_platform_says_costs_money_is_refused_before_the_platforms_send_entry_is_called() {
+    let mut vault = vault_with(&[("test-platform", Service::MetersItsSend)]);
+    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, "test-platform", "chat-42", home()));
+    let refusal = refused(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()));
+    assert_eq!(refusal.word, words::METERED_WORD, "{refusal}");
+    assert_eq!(super::platform::calls("test-platform", "encode"), 0, "the platform's send entry was not called");
+    assert_eq!(send_under(&mut vault, "a word that costs nothing", &send_args("send_media", &thread, &turn)).state, DeliveryState::Delivered);
+    let at_the_service = taken(&mut vault, "test-platform");
+    assert_eq!((at_the_service.len(), at_the_service[0].word.as_str()), (1, "send_media"), "only the word that costs nothing left");
+    assert_eq!(deliveries(&mut vault).len(), 1, "the refused send wrote no delivery");
+}

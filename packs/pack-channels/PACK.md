@@ -33,5 +33,7 @@ Each platform is a pack of its own that fills this pack's port; this pack holds 
   when a turn was edited after they were asked.
 - OPEN: on a vault with two machines an unbound thread can read as bound again after the machines exchange, and a
   send into it can leave. Check `channels.read` before a send into a thread that was unbound.
+- A word a platform says costs money for each send is refused for now (`channels.metered_word`): nothing here
+  holds money for a send yet.
 - A send that left cannot be taken back here: there is no cancel and no undo window in this pack.
 - Nothing comes in through this pack yet: it sends, and it does not receive.

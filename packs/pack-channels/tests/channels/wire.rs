@@ -120,7 +120,7 @@ fn kept_of(status: u16, body: &[u8]) -> Kept {
 
 /// The one word this platform carries: the one route it has.
 fn carried() -> Described {
-    let send = WordCarried { word: "send".to_string(), platform_call: "chat.postMessage".to_string(), interrupts: true, after: AfterSend::FireAndForget, repeat: Repeat::IdempotentEmulated, carries_text: true, about_a_message: false, creates_a_message: true, terms: None };
+    let send = WordCarried { word: "send".to_string(), platform_call: "chat.postMessage".to_string(), interrupts: true, after: AfterSend::FireAndForget, repeat: Repeat::IdempotentEmulated, carries_text: true, about_a_message: false, creates_a_message: true, terms: None, metered: false };
     Described { platform: PACK, pushes: true, words: vec![send] }
 }
 
