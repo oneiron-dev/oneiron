@@ -1,10 +1,11 @@
 # pack-linkedin: notes of the first build and the first mend run
 
 ## The three numbers
-- Lines of Rust: 1,818 of code (`src/`, tests apart; the first build had 1,291: the mend run added 527), 1,390 of
-  tests (892 before); the old rows it stands for: 4,344 lines (the table below), of which 855 more are dropped.
-- Seconds, on the builders' machine shared with other builders: see `HAND-IN.md` of the run for the check after a
-  one-line edit and the tests (`tools/test_change.py`: the tests this change reaches ran in 0.8 s, built in 0.2 s).
+- Lines of Rust: 1,846 of code (`src/`, tests apart; the first build had 1,291: the mend run added 555), 1,469 of
+  tests (892 before: 577 added); the old rows it stands for: 4,344 lines (the table below), of which 855 more are
+  dropped.
+- Seconds, on the builders' machine shared with other builders (the first mend run, three runs each): the check after
+  a one-line edit of `src/lib.rs` 0.32, 0.32, 0.32 s; the tests, warm, 1.74, 1.84, 1.70 s.
 - Tests: 38 (31 in `src/`, 7 doors in `tests/linkedin/`), all passing; 0 ignored.
 
 ## What the pack is, as built
