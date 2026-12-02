@@ -59,7 +59,7 @@ pub fn enter(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     };
     let expected = act.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
     let batch = act.put_proposal(&row)?.expect(key, expected);
-    Ok(step::owing_a_step(act, a.repository, done(&Moved { proposal, state: row.state }, batch)))
+    Ok(step::owing_a_step(act, a.repository, done(&Moved { proposal, state: row.state }, batch)).ending_in(words::ENTERED))
 }
 
 /// `queue.withdraw`: by its writer, before it is staged or landed.
@@ -81,7 +81,7 @@ pub fn withdraw(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     }
     let row = ProposalRow { state: ProposalState::Withdrawn, held_for: Vec::new(), ..row };
     let expected = act.view.get(&key).map_or(Expected::Absent, |stored| Expected::Version(stored.version()));
-    Ok(done(&Moved { proposal: row.proposal, state: row.state }, act.put_proposal(&row)?.expect(key, expected)))
+    Ok(done(&Moved { proposal: row.proposal, state: row.state }, act.put_proposal(&row)?.expect(key, expected)).ending_in(words::WITHDRAWN))
 }
 
 /// A hold is bound to the one who declared it: only that caller replaces or releases it (the old lease's rule; the

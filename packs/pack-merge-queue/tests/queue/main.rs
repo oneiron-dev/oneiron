@@ -78,6 +78,11 @@ pub fn run(vault: &mut Vault, ticks: usize) {
     }
 }
 
+/// The same ticks as [`run`], and the words the receipts of their acts ended in, in order.
+pub fn run_and_words(vault: &mut Vault, ticks: usize) -> Vec<String> {
+    (0..ticks).flat_map(|_| vault.tick_after(1_500).receipts).filter_map(|receipt| receipt.word.map(|word| word.to_string())).collect()
+}
+
 /// The frame of a call of a verb that reads its place from the input: the place is named in it.
 pub fn frame<T: Serialize>(args: &T, place: Place) -> ActInput {
     ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }

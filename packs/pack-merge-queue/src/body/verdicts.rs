@@ -163,7 +163,7 @@ pub fn reuse(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let Some(source) = peers.into_iter().next() else { return Ok(done(&none, Batch::new())) };
     let verdict = verdict_id(a.repository, a.tree, &a.item, a.phase, source.inputs, Some((a.asked_by_try, act.cx.actor.id)));
     let row = VerdictRow { verdict, ran_by_try: Some(a.asked_by_try), reused_from: Some(source.verdict), reused_from_try: source.ran_by_try, log_bytes: 0, at: act.cx.at, ..source.clone() };
-    Ok(done(&Reused { verdict: Some(verdict), source: Some(source.verdict), source_try: source.ran_by_try }, act.put_verdict(&row)?))
+    Ok(done(&Reused { verdict: Some(verdict), source: Some(source.verdict), source_try: source.ran_by_try }, act.put_verdict(&row)?).ending_in(words::REUSED))
 }
 
 /// `queue.recheck`: the verdict stays readable and stands for nothing; the check is owed again.

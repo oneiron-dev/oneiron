@@ -4,7 +4,7 @@
 //! filler the repository's Setting names.
 
 use super::leaned::{self, Called, CommitRecordArgs, CommitRecorded, POINTER_GREEN, POINTER_HEAD, PointerAdvanceArgs, PointerAdvanced};
-use super::rows::{batch_key, proposal_key};
+use super::rows::{batch_key, proposal_key, verdict_key};
 use super::verdicts::{ITEM_BYTES_CEILING, LOG_BYTES_CEILING, OUTPUTS_CEILING, inputs_of, put_outputs, put_with_log, verdict_id};
 use super::{Act, done, encode, order, read};
 use crate::batch_split::{self, FollowedBase, FollowedBatch};
@@ -45,14 +45,37 @@ struct StepWork {
 
 /// How one step ended.
 enum StepEnd {
-    /// What it did, the rows it changes, and whether another step is owed without anybody's act.
-    Did(Driven, Batch, bool),
+    /// What it did, the rows it changes, whether another step is owed without anybody's act, and the word the
+    /// done act's receipt ends in.
+    Did(Driven, Batch, bool, Option<Name>),
     /// A nested act waits for a person; the rows say what was done before it.
     WaitsOn(HeldAct, Batch),
 }
 
 fn did(step: Step, batch: Option<Id>, rows: Batch, more: bool) -> Result<StepEnd, Refusal> {
-    Ok(StepEnd::Did(Driven { step, batch }, rows, more))
+    let word = match step {
+        Step::Staged => Some(words::STAGED),
+        Step::Landed => Some(words::LANDED),
+        Step::Green => Some(words::GREEN),
+        Step::RolledBack => Some(words::ROLLED_BACK),
+        // The bad change was found and went back to its writer.
+        Step::Diagnosed => Some(words::RETURNED),
+        _ => None,
+    };
+    Ok(StepEnd::Did(Driven { step, batch }, rows, more, word))
+}
+
+/// A step that waits and whose receipt says why: a change is held for a person, or no check is named.
+fn did_waiting(batch: Option<Id>, rows: Batch, word: Name) -> Result<StepEnd, Refusal> {
+    Ok(StepEnd::Did(Driven { step: Step::Waiting, batch }, rows, false, Some(word)))
+}
+
+/// The same answer, whose receipt ends in the step's word.
+fn ending(answer: Answer, word: Option<Name>) -> Answer {
+    match word {
+        Some(word) => answer.ending_in(word),
+        None => answer,
+    }
 }
 
 /// The answer of a write after which a step of the repository is owed: one piece of work for each such act.
@@ -65,8 +88,8 @@ pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     let handed = WorkTry::read(input)?;
     let work: StepWork = read(&handed.bytes, "the bytes of the queue's work")?;
     match one_step(act, work.repository, false)? {
-        StepEnd::Did(driven, rows, more) => {
-            let answer = done(&driven, rows);
+        StepEnd::Did(driven, rows, more, word) => {
+            let answer = ending(done(&driven, rows), word);
             let after_ms = act.int(&keys::DRIVE_EVERY, DRIVE_EVERY_MS).max(1) as u64;
             Ok(if more { answer.then(NextMove::TryAgainAfter { after_ms, left: Vec::new() }) } else { answer })
         }
@@ -80,7 +103,7 @@ pub fn work_try(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
 pub fn drive(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     let a: DriveArgs = read(args, "the repository to drive")?;
     match one_step(act, a.repository, a.roll_back_to_green)? {
-        StepEnd::Did(driven, rows, more) => Ok(if more { owing_a_step(act, a.repository, done(&driven, rows)) } else { done(&driven, rows) }),
+        StepEnd::Did(driven, rows, more, word) => Ok(ending(if more { owing_a_step(act, a.repository, done(&driven, rows)) } else { done(&driven, rows) }, word)),
         // The same act runs again when the person answered: its nested acts that were applied are not applied twice.
         StepEnd::WaitsOn(held, _) => Ok(Answer::waiting_on(held)),
     }
@@ -180,7 +203,7 @@ fn one_step(act: &Act, repository: Id, roll_back: bool) -> Result<StepEnd, Refus
     for attempt in attempts {
         match attempt(act, repository, &batches)? {
             // A part that waits and changes no row lets the next part of the step run.
-            Some(StepEnd::Did(driven, rows, _)) if driven.step == Step::Waiting && rows == Batch::new() => waits = true,
+            Some(StepEnd::Did(driven, rows, _, _)) if driven.step == Step::Waiting && rows == Batch::new() => waits = true,
             Some(end) => return Ok(end),
             None => {}
         }
@@ -216,7 +239,7 @@ fn form(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Option<StepEn
     let ids: Vec<Id> = queued.iter().map(|proposal| proposal.proposal).collect();
     if act.texts(&keys::CHECKS_FAST).is_empty() {
         // CHOICE[MQ-5]: with no check named a change waits and a holder of `code.head.advance` may land it.
-        return did(Step::Waiting, None, move_proposals(act, repository, &ids, held_for(HELD_NO_CHECK))?, false).map(Some);
+        return did_waiting(None, move_proposals(act, repository, &ids, held_for(HELD_NO_CHECK))?, words::NO_CHECK).map(Some);
     }
     // Nothing is formed beside a batch that waits: a new batch takes its base from the head the line reached, and
     // a batch formed while an older one is still to land would sit on that older batch's base and could never land.
@@ -308,6 +331,12 @@ fn owed_checks(act: &Act, batch: &BatchRow, paths: &[StagedPath], phase: CheckPh
 // another run and not for a landing: only the queue's own run counts.
 fn own_verdicts(act: &Act, repository: Id) -> Vec<VerdictRow> {
     act.verdicts(repository).into_iter().filter(|row| row.ran_by_try.is_none()).collect()
+}
+
+/// The queue's own verdicts of the checks `owed`, each read by its key: a verdict's id is made from what it
+/// judged, so a step reads the verdicts it asks about and not every verdict the repository ever had.
+fn verdicts_of(act: &Act, repository: Id, owed: &[OwedCheck]) -> Vec<VerdictRow> {
+    owed.iter().filter_map(|check| act.row::<VerdictRow>(&verdict_key(repository, verdict_id(repository, check.tree, &check.item, check.phase, check.inputs, None)))).collect()
 }
 
 fn bound(rows: &[VerdictRow]) -> Vec<BoundVerdict> {
@@ -417,7 +446,7 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
     let green = newest_landed(batches, &[BatchState::Green]);
     let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
     let owed = owed_checks(act, batch, &batch.paths, CheckPhase::Fast, green);
-    let verdicts = own_verdicts(act, repository);
+    let verdicts = verdicts_of(act, repository, &owed);
     let end = match checks::all_paths_pass(batch.proposals.len(), width(act)?, &staged, &owed, &bound(&verdicts)) {
         PathsAgree::Waiting { missing } if missing.is_empty() => did(Step::Waiting, Some(batch.batch), Batch::new(), false)?,
         PathsAgree::Waiting { missing } => ask(act, batch, &missing, green)?,
@@ -454,7 +483,7 @@ fn check_or_land(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
                 did(Step::Waiting, Some(batch.batch), Batch::new(), false)?
             } else {
                 let rows = put_batch_as_read(act, &BatchRow { state: BatchState::Ready, ..batch.clone() })?.and(move_proposals(act, repository, &batch.proposals, |row| ProposalRow { state: ProposalState::HeldForPerson, held_for: reasons.clone(), ..row })?);
-                did(Step::Waiting, Some(batch.batch), rows, false)?
+                did_waiting(Some(batch.batch), rows, words::HELD)?
             }
         }
         PathsAgree::Red { .. } => find_the_bad_change(act, batch, &owed, &verdicts, green)?,
@@ -612,19 +641,19 @@ fn green_follows(act: &Act, repository: Id, batches: &[BatchRow]) -> Result<Opti
     let pending = in_commit_order(batches, &[BatchState::Landed]);
     let Some(batch) = pending.first().copied() else { return Ok(None) };
     let green = newest_landed(batches, &[BatchState::Green]);
-    let verdicts = own_verdicts(act, repository);
-    let bound = bound(&verdicts);
     let mut slow = Vec::new();
     for landed_batch in &pending {
         let landed = landed_batch.landed.ok_or_else(|| Refusal::new(words::NOT_READY, "a landed batch names no head"))?;
         let owed = owed_checks(act, landed_batch, &[StagedPath { mask: u64::MAX, tree: landed }], CheckPhase::Slow, green);
+        let verdicts = verdicts_of(act, repository, &owed);
+        let bound = bound(&verdicts);
         let judged: Vec<Option<BoundVerdict>> = owed.iter().map(|check| checks::verdict_for(check, &bound).cloned()).collect();
         if let Some(failed) = judged.iter().flatten().find(|verdict| verdict.outcome == CheckOutcome::Fail) {
             return roll_back_the_suffix(act, batches, Some((landed_batch.batch, failed.verdict))).map(Some);
         }
-        slow.push((landed, owed, judged));
+        slow.push((landed, owed, judged, verdicts));
     }
-    let (landed, owed, judged) = slow.swap_remove(0);
+    let (landed, owed, judged, verdicts) = slow.swap_remove(0);
     let missing: Vec<OwedCheck> = owed.iter().zip(&judged).filter(|(_, verdict)| verdict.is_none()).map(|(check, _)| check.clone()).collect();
     if !missing.is_empty() {
         return ask(act, batch, &missing, green).map(Some);
@@ -705,7 +734,7 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
         Some(batch) => {
             let owed = owed_checks(act, &batch, &batch.paths, CheckPhase::Fast, newest_landed(&batches, &[BatchState::Green]));
             let staged: Vec<u64> = batch.paths.iter().map(|path| path.mask).collect();
-            match checks::all_paths_pass(batch.proposals.len(), width(act)?, &staged, &owed, &bound(&own_verdicts(act, a.repository))) {
+            match checks::all_paths_pass(batch.proposals.len(), width(act)?, &staged, &owed, &bound(&verdicts_of(act, a.repository, &owed))) {
                 PathsAgree::AllPass => batch,
                 PathsAgree::Red { .. } => return Err(Refusal::new(words::RED, "a check of this change's batch failed: nobody's yes lands it")),
                 _ => return Err(Refusal::new(words::NOT_READY, "a check of this change's batch has no standing pass")),
@@ -741,9 +770,9 @@ pub fn land_reviewed(act: &Act, args: &[u8]) -> Result<Answer, Refusal> {
     }
     match land(act, &batch)? {
         StepEnd::WaitsOn(held, _) => Ok(Answer::waiting_on(held)),
-        StepEnd::Did(driven, rows, _) => {
+        StepEnd::Did(driven, rows, _, word) => {
             let state = if driven.step == Step::Landed { ProposalState::Landed } else { ProposalState::HeldForPerson };
-            Ok(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows)))
+            Ok(ending(owing_a_step(act, a.repository, done(&Moved { proposal: row.proposal, state }, rows)), word))
         }
     }
 }

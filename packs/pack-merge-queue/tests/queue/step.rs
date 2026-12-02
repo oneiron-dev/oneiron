@@ -5,7 +5,7 @@
 
 use crate::check_filler::{self, Checker, MARK_FOR_A_PERSON, MARK_RED, MARK_SLOW_RED, REMOVED_NAME, RUNS, SET_ACCEPTS, SET_UNDECIDED};
 use crate::code_stand_in::{self, CodeStandIn, POINTER_ADVANCE, PointerAdvanceArgs, PointerAdvanced, commit_id};
-use crate::{base, call_as, change, done_as, elsewhere, home, id, owner, owner_answer, pointer, repository, run, status};
+use crate::{base, call_as, change, done_as, elsewhere, home, id, owner, owner_answer, pointer, repository, run, run_and_words, status};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use pack_merge_queue::forms::{BatchState, CheckOutcome, CheckPhase, Moved, ProposalRef, ProposalState, RecheckArgs, Rechecked, Status};
@@ -45,7 +45,10 @@ fn two_changes_that_touch_different_files_enter_one_batch_the_head_advances_twic
     for name in ["change one", "change two"] {
         let _: Moved = owner(&mut vault, verbs::ENTER, &change(repository, name, &[], None));
     }
-    run(&mut vault, 14);
+    let words = run_and_words(&mut vault, 14);
+    // The receipts say `staged` (the batch was formed, then its paths were staged), `landed` once and `green` once.
+    let said: Vec<&str> = words.iter().map(String::as_str).filter(|word| word.starts_with("queue.")).collect();
+    assert_eq!(said, vec!["queue.staged", "queue.staged", "queue.landed", "queue.green"], "the words of the queue's own receipts, in order");
     let seen = status(&mut vault, repository);
     assert_eq!(seen.batches.iter().map(|batch| (batch.state, batch.proposals.len(), batch.paths.len())).collect::<Vec<_>>(), vec![(BatchState::Green, 2, 3)], "one batch of two, three staged paths");
     assert!(seen.proposals.iter().all(|proposal| proposal.state == ProposalState::Green));
@@ -343,7 +346,8 @@ fn a_failed_slow_check_never_moves_green_rolls_the_landed_head_back_and_returns_
     let tree = commit_id(repository, base(), &[id("change one")]);
     let _: () = owner(&mut vault, MARK_SLOW_RED, &tree);
     let entered: Moved = owner(&mut vault, verbs::ENTER, &change(repository, "change one", &[], None));
-    run(&mut vault, 12);
+    let words = run_and_words(&mut vault, 12);
+    assert_eq!(words.iter().filter(|word| word.as_str() == "queue.landed" || word.as_str() == "queue.rolled_back").collect::<Vec<_>>(), vec!["queue.landed", "queue.rolled_back"], "the receipts say that it landed and was rolled back");
     let seen = status(&mut vault, repository);
     assert_eq!((seen.batches[0].state, seen.batches[0].landed, seen.head, seen.green), (BatchState::RolledBack, Some(tree), None, None), "the batch landed and was rolled back; green names no tree of the queue's");
     let slow = seen.verdicts.iter().find(|row| row.phase == CheckPhase::Slow).expect("the slow verdict");
