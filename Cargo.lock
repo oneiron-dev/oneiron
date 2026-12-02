@@ -2705,6 +2705,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-merge-queue",
  "pack-tasks",
  "postcard",
  "proofs-host",
@@ -2919,6 +2920,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-linear"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-mail"
 version = "0.0.1"
 dependencies = [
@@ -2976,6 +2996,25 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-model-training"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack-api",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "pack-gpu-jobs",
+ "pack-notes",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]

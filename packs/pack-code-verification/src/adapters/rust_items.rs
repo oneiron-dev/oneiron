@@ -311,11 +311,11 @@ fn push_line(text: &mut String, raw: &str) {
 }
 
 /// What one file lists, and what its `mod name;` lines hand to the files they name.
-pub(super) struct FileListing {
+pub(crate) struct FileListing {
     pub(super) entries: Vec<ListedEntry>,
     /// For each `mod name;` line: the files it may name, and the text that then stands above every statement of
     /// them (what the naming file was handed, the `cfg` of the modules around the line, the header, the line itself).
-    pub(super) named: Vec<(Vec<String>, String)>,
+    pub(crate) named: Vec<(Vec<String>, String)>,
 }
 
 /// The end of the attribute the code starts with (after its closing bracket), or `None` when it goes on.
@@ -338,7 +338,7 @@ fn attribute_end(code: &str) -> Option<usize> {
 /// `None`: the file does not read: it ends inside a statement, a string, a comment or an attribute, a brace closes
 /// what never opened, or a `#[path]` or an `include!` names a file this reader does not resolve. It then lists
 /// nothing, and the list says the file was not read: never "equal".
-pub(super) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListing> {
+pub(crate) fn list(path: &str, text: &str, inherited: &str) -> Option<FileListing> {
     let mut found = Vec::new();
     let mut named = Vec::new();
     let mut depth: i64 = 0;

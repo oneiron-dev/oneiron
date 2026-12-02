@@ -9,8 +9,11 @@ This pack decides which machine runs a work order, and when.
   which asks first.
 - Read why an order waits (`gpu.order.read`): its state lists every reason, each a word of this pack, with the
   machine it is about and the earliest moment it could clear.
-- Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped.
-- Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash.
+- Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped. By the key the
+  order was placed under, in the place of its id: when no order stands under the key, nothing is placed.
+- Learn whether an order stands under a key of your own (`gpu.order.by_key`): the order, or nothing. It places none.
+- Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash; with a
+  name, a stretch of that one output's bytes.
 
 A launch is not an act of its own yet: the act the Gate judges is the serving loop's, and the entry of the pack
 that fills `gpu.scope` is judged as an inner act with its own class. The same holds for a stop and for the

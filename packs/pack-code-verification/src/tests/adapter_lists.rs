@@ -139,7 +139,8 @@ fn a_runs_readings_and_the_list_make_the_rows_of_the_verdict_file() {
             ("decode", Verdict::Holds, Strength::Sample { inputs: 1000, seed: 27 }),
             ("proofs::tombstone_outlives_its_row", Verdict::Holds, Strength::UpToBound { bound: 9 }),
             ("tests::decodes_one_frame", Verdict::Holds, Strength::OneInput),
-            ("parse_never_panics", Verdict::Violated, Strength::Sample { inputs: 1000, seed: 7 }),
+            // The run printed 41 successes before the failure: 42 inputs observed, not the 1,000 configured.
+            ("parse_never_panics", Verdict::Violated, Strength::Sample { inputs: 42, seed: 7 }),
         ],
         "the property that failed is violated, with no plain test yet"
     );

@@ -462,7 +462,7 @@ pub struct TaskCreated {
     pub already_stood: bool,
 }
 
-/// `merge-queue`'s `EnterArgs` (section 2).
+/// `merge-queue`'s `EnterArgs` (section 2; `made_by_task` at its end since its section 0, point 2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEnterArgs {
     pub repository: Id,
@@ -471,6 +471,8 @@ pub struct QueueEnterArgs {
     pub files: Vec<Id>,
     pub symbols: Vec<Id>,
     pub made_by_try: Option<Id>,
+    /// The task whose open try made the change; `None`: the proposal names no try.
+    pub made_by_task: Option<Id>,
 }
 
 /// `merge-queue`'s `ProposalState` and `Moved`.

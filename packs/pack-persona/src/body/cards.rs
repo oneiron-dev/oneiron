@@ -38,6 +38,7 @@ fn key_of(text: &str) -> Option<RowKey> {
 /// only (`card::kept`); a struck identity line is kept as `card::STRUCK_IDENTITY`.
 fn stored(args: &CardArgs, compiled: &Compiled) -> BTreeMap<String, String> {
     let mut fields: BTreeMap<String, String> = [("subject".to_string(), subject_field(&args.subject)), ("stamp".to_string(), subject_field(&compiled.stamp)), ("identity".to_string(), compiled.identity.clone())].into();
+    // Not written today (a contact's card is refused); kept so the record's shape stays frozen for CONTACT-SCOPE.
     if let Some(contact) = &args.for_contact {
         fields.insert("for_contact".into(), subject_field(contact));
     }

@@ -197,6 +197,7 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::ORDER_CANCEL => orders::cancel(&call),
             n if n == &verbs::ORDER_READ => orders::order_read(&call),
             n if n == &verbs::ORDER_LIST => orders::order_list(&call),
+            n if n == &verbs::ORDER_BY_KEY => orders::order_by_key(&call),
             n if n == &verbs::MACHINE_LIST => orders::machine_list(&call),
             n if n == &verbs::OUTPUT_READ => orders::output_read(&call),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
@@ -205,6 +206,11 @@ impl CompiledBody for GpuBody {
             n if n == &verbs::ATTEMPT_WRITE_OFF => serving::write_off(&call),
             n if n == &verbs::BOX_QUOTE => renting::quote_read(&call),
             n if n == &verbs::BOX_RENT => renting::rent(&call),
+            n if n == &verbs::BOX_UP_TOLD => renting::up_told(&call),
+            n if n == &verbs::BOX_WRITE_OFF => renting::write_off(&call),
+            n if n == &verbs::BOX_REPORT => renting::report(&call),
+            n if n == &verbs::UNKNOWN_BOX_LIST => renting::unknown_list(&call),
+            n if n == &verbs::UNKNOWN_BOX_LET_GO => renting::let_go_unknown(&call),
             _ => renting::let_go(&call),
         }
     }
