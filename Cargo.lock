@@ -2815,6 +2815,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-native-mail"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack-api",
+ "core-setting",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "pack-notes"
 version = "0.0.1"
 dependencies = [
@@ -3001,6 +3018,22 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-training-share"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "core-gate",
+ "core-grant",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
