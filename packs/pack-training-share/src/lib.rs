@@ -11,7 +11,7 @@
 //! verbs.
 
 mod batch;
-mod body;
+pub(crate) mod body;
 pub mod declaration;
 pub mod forms;
 pub mod cut;

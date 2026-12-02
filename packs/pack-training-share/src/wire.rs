@@ -177,8 +177,7 @@ pub fn receipts_request(codes: &[(String, u64)]) -> RequestFrame {
 
 /// The multipart boundary of a batch: drawn from the act, so a repeat of the act sends the same bytes.
 pub fn boundary(act: &Id) -> String {
-    let stored = act.to_stored();
-    stored.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    act.to_hex()
 }
 
 /// `POST /feedback/training/v1/batches` naming codes for removal: one multipart part, `batch`, holding the JSON. The

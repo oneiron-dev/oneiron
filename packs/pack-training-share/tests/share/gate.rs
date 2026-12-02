@@ -7,20 +7,28 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::grant::roles::ADMIN;
 use pack_training_share::declaration::defaults::EVERY_MS;
 use pack_training_share::forms::{Assembled, BatchRef, Status};
-use pack_training_share::{verbs, words};
+use core_gate::core_body::part_a::setting as setting_verbs;
+use core_pack_api::decls::setting::Value;
+use pack_training_share::{keys, verbs, words};
 
-/// Sentence 9, the loss "a secret leaving", its first and last parts: with `share.on` off the job runs and nothing
-/// is assembled, and the Owner turns it on. The Admin's part (without the Grant that names the key he cannot) is NOT
-/// PASSED: a person's own `setting.set` on a device answers `gate.sign_this_first`, and the set-up signs no such act
-/// (PROOFS-SIGNED-SET); an Admin who lacks `setting.set` altogether would be refused for the wrong reason.
+/// Sentence 9, the loss "a secret leaving": with `share.on` off the job runs and nothing is assembled; an Admin who
+/// holds the core's `setting.set` (given by the Owner's own act) and no Grant of his that names `share.on` is refused
+/// by the risky mark; the Owner turns it on. (A batch in preview retired AT the switch, not at the next tick, is NOT
+/// DONE: see NOTES.md.)
 #[test]
-fn with_share_on_off_nothing_is_assembled_and_the_owner_turns_it_on() {
+fn with_share_on_off_nothing_is_assembled_an_admin_cannot_turn_it_on_and_the_owner_can() {
     let mut vault = vault();
     let report = vault.tick_after(EVERY_MS);
-    assert!(report.receipts.iter().any(|r| r.verb == verbs::ASSEMBLE) && report.refused.is_empty(), "the job ran");
+    assert_eq!(job_words(&report), vec![None], "the job ran and said no receipt word of a share: {report:?}");
     let off: Assembled = vault.owner(verbs::ASSEMBLE, &(), home());
     assert_eq!((off.batch, off.word), (None, words::OFF), "off: nothing is assembled");
     assert_eq!(pack_rows(&mut vault), 0);
+    let admin = vault.let_in("admin-2", Some(home()));
+    vault.give(Holder::person(admin.person), Some(ADMIN), &[setting_verbs::SET], Reach::Vault);
+    let refusal = refused(vault.set_signed(Some(admin.key), keys::ON, Value::Bool(true)));
+    assert_eq!(refusal.word, core_pack_api::base::register::Name::new("setting.risky_needs_owner"), "{refusal:?}");
+    let status: Status = vault.owner(verbs::STATUS, &(), home());
+    assert!(!status.on, "the Admin's change did not land");
     owner_turns_it_on(&mut vault);
     let status: Status = vault.owner(verbs::STATUS, &(), home());
     assert!(status.on && status.line.is_some(), "the Owner can");
@@ -29,14 +37,14 @@ fn with_share_on_off_nothing_is_assembled_and_the_owner_turns_it_on() {
 }
 
 /// Sentence 8, its first half: with `share.on` on and no filter there (the pack `model` is not installed), the job
-/// runs and assembles nothing, and its answer says why. The receipt word `share.withheld_no_filter` is NOT PASSED:
-/// no body can name the word of its act's receipt (SHARE-RECEIPT-WORD).
+/// runs, assembles nothing, and its receipt ends in `share.withheld_no_filter` (`Answer::ending_in`).
 #[test]
 fn with_no_filter_there_nothing_is_assembled() {
     let mut vault = vault();
     owner_turns_it_on(&mut vault);
     let report = vault.tick_after(EVERY_MS);
-    assert!(report.receipts.iter().any(|r| r.verb == verbs::ASSEMBLE) && report.refused.is_empty(), "the job ran and was not refused");
+    assert_eq!(job_words(&report), vec![Some(words::WITHHELD_NO_FILTER)], "{report:?}");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
     let withheld: Assembled = vault.owner(verbs::ASSEMBLE, &(), home());
     assert_eq!((withheld.batch, withheld.word), (None, words::WITHHELD_NO_FILTER));
     assert_eq!(pack_rows(&mut vault), 0);

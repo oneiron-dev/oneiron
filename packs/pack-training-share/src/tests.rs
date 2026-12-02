@@ -358,3 +358,85 @@ mod wire_shapes {
         }
     }
 }
+
+/// The filter is there only for an offer of the tag slot that runs on the owner's own machines and is not paid per
+/// use, asked under the purpose `tag` (the published tag slot); an answer that does not read as far as its list of
+/// able offers is no filter.
+mod the_filter {
+    use crate::body::filter_is_there;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+    use serde::Serialize;
+    use std::cell::RefCell;
+
+    const NOT_HERE: Name = Name::new("share.unit_test_not_here");
+
+    #[derive(Serialize)]
+    enum Locality {
+        OnDevice,
+        #[allow(dead_code)]
+        OwnServer,
+        ThirdParty,
+    }
+    #[derive(Serialize)]
+    enum PaidBy {
+        Use,
+        #[allow(dead_code)]
+        Plan,
+        Free,
+    }
+    #[derive(Serialize)]
+    struct OfferAble {
+        offer: String,
+        model: String,
+        provider: String,
+        locality: Locality,
+        paid: PaidBy,
+    }
+    #[derive(Serialize)]
+    struct OffersShown {
+        role: String,
+        able: Vec<OfferAble>,
+        unable: Vec<()>,
+    }
+
+    struct Offers(Vec<u8>, RefCell<Vec<u8>>);
+
+    impl CoreCalls for Offers {
+        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+            assert_eq!(verb, &crate::model::OFFERS);
+            *self.1.borrow_mut() = input.to_vec();
+            InnerCall::Done(self.0.clone())
+        }
+        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            PortAnswer::Refused(Refusal::new(NOT_HERE, "no port in this test"))
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
+        }
+        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
+            unimplemented!("the filter reads no row")
+        }
+    }
+
+    fn shown(able: Vec<(Locality, PaidBy)>) -> Offers {
+        let able = able.into_iter().map(|(locality, paid)| OfferAble { offer: "offer-1".into(), model: "model-1".into(), provider: "provider-1".into(), locality, paid }).collect();
+        Offers(postcard::to_allocvec(&OffersShown { role: "extraction_encoder".into(), able, unable: vec![] }).unwrap(), RefCell::default())
+    }
+
+    #[test]
+    fn the_filter_is_an_offer_on_the_owners_machines_not_paid_per_use_under_the_purpose_tag() {
+        let local = shown(vec![(Locality::OnDevice, PaidBy::Free)]);
+        assert_eq!(filter_is_there(&local).ok(), Some(true));
+        assert!(local.1.borrow().windows(3).any(|w| w == b"tag") && !local.1.borrow().windows(10).any(|w| w == b"extraction"), "asked under the purpose tag");
+        assert_eq!(filter_is_there(&shown(vec![(Locality::ThirdParty, PaidBy::Free)])).ok(), Some(false), "an offer of a third party is no filter");
+        assert_eq!(filter_is_there(&shown(vec![(Locality::OnDevice, PaidBy::Use)])).ok(), Some(false), "an offer paid per use is no filter");
+        assert_eq!(filter_is_there(&shown(vec![])).ok(), Some(false));
+        let truncated = Offers(postcard::to_allocvec(&"extraction_encoder".to_string()).unwrap(), RefCell::default());
+        assert_eq!(filter_is_there(&truncated).ok(), Some(false), "an answer cut before its offers is no filter");
+    }
+}

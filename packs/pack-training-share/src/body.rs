@@ -65,7 +65,8 @@ impl ShareBody {
 
     /// The moment the window of a batch ends and it sends itself.
     fn sends_at(&self, cx: &ActContext, row: &BatchRow) -> Moment {
-        let days = self.setting(cx, &keys::PREVIEW_DAYS).as_int().and_then(|d| u64::try_from(d).ok()).unwrap_or(0);
+        // A day count below zero is no window: it reads as the key's default, never as no window at all.
+        let days = self.setting(cx, &keys::PREVIEW_DAYS).as_int().and_then(|d| u64::try_from(d).ok()).unwrap_or(defaults::PREVIEW_DAYS.unsigned_abs());
         Moment(row.assembled_at.0.saturating_add(days.saturating_mul(defaults::DAY_MS)))
     }
 
@@ -149,10 +150,8 @@ impl ShareBody {
         let Some((key, mut row)) = all.into_iter().find(|(_, r)| r.held_send == Some(told.act)) else {
             return Err(Refusal::new(words::NO_SUCH_BATCH, "no batch was sent under that act"));
         };
-        // The entry's output form is nothing: a success settles nothing until the signed receipts are checked.
-        if matches!(told.outcome, OutsideOutcome::Sent { .. }) {
-            return Ok(Answer::default());
-        }
+        // A success whose receipts nobody checked (SHARE-SEAL) is not "sent": the batch is uncertain, never sent again
+        // blindly; a failure that did not happen goes back to preview.
         batch::settle(&mut row, None, failed).map_err(|w| Refusal::new(w, "only a going batch is settled"))?;
         Ok(Answer { batch: Batch::new().put(put_batch(key, &row)?), ..Answer::default() })
     }
@@ -297,11 +296,14 @@ fn read_batch(view: &dyn View, cx: &ActContext, id: &Id) -> Result<(Placed, Batc
     Ok(((key, row.place), batch))
 }
 
-/// Whether a model that can serve the tag slot is there: `model.offers` for the kind `Tag`. The pack `model` not
-/// installed, a refusal, or no offer able to serve: no filter. A held call makes the act wait on it.
+/// Whether a model that can serve the tag slot is there: `model.offers` for the purpose `tag` and the kind `Tag`,
+/// with at least one offer able to serve that runs on the owner's own machines (`OnDevice` or `OwnServer`) and is
+/// not paid per use. The pack `model` not installed, a refusal, an answer that does not read as far as the list of
+/// able offers, or no such offer: no filter. A held call makes the act wait on it.
 // NAMES[model-routing]: `OffersAsked { bind: Bind, kind: CallKind }`, `Bind::Purpose` = 1, `CallKind::Tag` = 3; the answer
-// `OffersShown { role: String, able: Vec<OfferAble>, .. }` is read up to the count of `able`.
-fn filter_is_there(core: &dyn CoreCalls) -> Result<bool, Answer> {
+// `OffersShown { role: String, able: Vec<OfferAble>, unable: Vec<PassedOver> }` is read up to its list `able` (the
+// list `unable` is not decoded, so an offer this build cannot read hides no other).
+pub(crate) fn filter_is_there(core: &dyn CoreCalls) -> Result<bool, Answer> {
     #[derive(Serialize)]
     enum Bind {
         #[allow(dead_code)]
@@ -313,13 +315,34 @@ fn filter_is_there(core: &dyn CoreCalls) -> Result<bool, Answer> {
         bind: Bind,
         kind: u8,
     }
+    #[derive(serde::Deserialize, PartialEq)]
+    enum Locality {
+        OnDevice,
+        OwnServer,
+        ThirdParty,
+    }
+    #[derive(serde::Deserialize, PartialEq)]
+    enum PaidBy {
+        Use,
+        Plan,
+        Free,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OfferAble {
+        offer: String,
+        model: String,
+        provider: String,
+        locality: Locality,
+        paid: PaidBy,
+    }
     const TAG: u8 = 3;
     let asked = OffersAsked { bind: Bind::Purpose(defaults::FILTER_PURPOSE.into()), kind: TAG };
     let args = postcard::to_allocvec(&asked).expect("plain data");
     match core.call_verb(&model::OFFERS, &ActInput { args, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => {
-            let able = postcard::take_from_bytes::<String>(&bytes).and_then(|(_, rest)| postcard::take_from_bytes::<u32>(rest)).map(|(n, _)| n);
-            Ok(able.is_ok_and(|n| n > 0))
+            let able = postcard::take_from_bytes::<String>(&bytes).and_then(|(_, rest)| postcard::take_from_bytes::<Vec<OfferAble>>(rest)).map(|(able, _)| able);
+            Ok(able.is_ok_and(|able| able.iter().any(|o| o.locality != Locality::ThirdParty && o.paid != PaidBy::Use)))
         }
         InnerCall::Held(held) => Err(Answer::waiting_on(held)),
         InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => Ok(false),

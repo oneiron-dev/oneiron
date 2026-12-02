@@ -3,7 +3,6 @@
 
 #![allow(dead_code)]
 
-use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
@@ -30,11 +29,8 @@ pub fn vault() -> Vault {
 
 /// The Owner turns `share.on` on with the core's verb (his own confirm when it is held).
 pub fn owner_turns_it_on(vault: &mut Vault) {
-    match vault.set(None, keys::ON, Value::Bool(true)) {
-        CallAnswer::Done { .. } => {}
-        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
-        other => panic!("the Owner changes the risky Setting share.on: {other:?}"),
-    }
+    let answer = vault.set(None, keys::ON, Value::Bool(true));
+    vault.done_or_confirmed(answer, &core_gate::core_body::part_a::setting::SET);
 }
 
 /// The receipt words of the job's own acts in one tick's report (the acts the pack made, not the run's bookkeeping
