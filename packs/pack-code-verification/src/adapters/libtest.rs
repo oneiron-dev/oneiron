@@ -1,8 +1,8 @@
 //! The test runner's own output (`cargo test`, libtest's plain format), for plain tests (rung 1, a runner) and
 //! proptest's properties (rung 2, a sampler), read from the lines the runner prints:
 //! `test <path>::<name> ... ok | FAILED | ignored` (`<path> - should panic` for a test that must panic), and for a
-//! property that failed, proptest's panic text `Test failed: <why>; minimal failing input: <input>` in the test's
-//! captured output.
+//! property that failed, proptest's panic text `Test failed: <why>; minimal failing input: <input>` and its count
+//! `successes: <n>` in the test's captured output.
 
 use crate::forms::Verdict;
 
@@ -15,6 +15,9 @@ pub struct TestRun {
     pub verdict: Verdict,
     /// proptest's minimal failing input, when the property failed and printed one.
     pub failing_input: Option<String>,
+    /// The cases that passed before the failure, as proptest printed them (`successes: <n>`): what the run
+    /// observed, not the count the source configures.
+    pub successes: Option<u64>,
 }
 
 /// Every test line of a run, in the order printed. An ignored test ran no check: it is no verdict.
@@ -33,11 +36,13 @@ pub fn read(output: &str) -> Vec<TestRun> {
             };
             let path = path.trim().trim_end_matches(" - should panic").to_owned();
             by_path.insert(path.clone(), runs.len());
-            runs.push(TestRun { path, verdict, failing_input: None });
+            runs.push(TestRun { path, verdict, failing_input: None, successes: None });
         } else if let Some(path) = line.strip_prefix("---- ").and_then(|l| l.strip_suffix(" stdout ----")) {
             section = by_path.get(path).copied();
         } else if let (Some(at), Some((_, input))) = (section, line.split_once("minimal failing input: ")) {
             runs[at].failing_input = Some(input.trim().to_owned());
+        } else if let (Some(at), Some(count)) = (section, line.trim().strip_prefix("successes: ")) {
+            runs[at].successes = count.trim().parse().ok();
         }
     }
     runs
