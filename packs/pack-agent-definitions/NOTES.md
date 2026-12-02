@@ -1,10 +1,12 @@
-# pack-agent-definitions: notes (third run: the mend of the second reading)
+# pack-agent-definitions: notes (fourth run: the second and last mend run)
 
-- Lines of Rust: 1,232 of code (`src/` without `src/tests.rs`), 537 of tests. The pieces marked DONE below stand for
-  2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old lines for the whole brief.
-- `cargo check -p pack-agent-definitions` after a one-line edit: 0.30, 0.28, 0.25 s; `cargo test -p
-  pack-agent-definitions` after a one-line edit (build and run): 2.1, 2.0 s. On the builders' machine, shared with other
-  builders (load about 14 to 17).
+- Lines of Rust: 1,782 of code (`src/` without `src/tests.rs`), 1,166 of tests, after `cargo fmt` (the lead's order;
+  the formatter's default width splits long lines). Before the formatter, after this run's mends: 1,239 of code, 562
+  of tests. The pieces marked DONE below stand for 2,939 old lines, the pieces marked PART for 3,202 more; 11,821 old
+  lines for the whole brief.
+- `cargo check -p pack-agent-definitions` after a one-line edit: 0.36, 0.31 s; `cargo test -p
+  pack-agent-definitions` after a one-line edit (build and run): 2.5, 2.3 s. On the builders' machine, shared with other
+  builders (load about 15 to 24).
 - Tests: 19 (5 of the pure rules, 3 of them properties; 14 through the base host in a rooted vault).
 
 ## What the pack is
