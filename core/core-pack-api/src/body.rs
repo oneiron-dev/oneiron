@@ -317,7 +317,9 @@ pub enum HeardHow {
     Changed,
     /// The row stands and is archived (Memory's archive of a row of a kind the pack hears).
     Archived,
-    /// No row stands at the key any more: it was erased or deleted. Told only of a row the pack was told of before.
+    /// No row stands at the key any more: it was erased or deleted. An ERASE is told whether or not the pack was
+    /// told of the row before (a row from before its install too; the packs' need VOL-HEARD-ERASE), where the
+    /// pack's own act could read the row; a plain delete only of a row the pack was told of before.
     Erased,
 }
 
@@ -339,7 +341,7 @@ pub struct HeardChange {
 /// again after its job's back-off. The entry is declared as the job [`core_decls::schedule::JobDecl::hearing`]
 /// and as the verb of the same name with [`crate::Callers::CoreOnly`]; it is never held and must reach no
 /// guarded effect. It can NOT reach: a row its own acts could not read, the bytes of any row through this value,
-/// a change of a row it was never told of that has gone, or any input a caller chose (only the core makes this).
+/// a plain delete of a row it was never told of, or any input a caller chose (only the core makes this).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeardChanges {
     pub changes: Vec<HeardChange>,

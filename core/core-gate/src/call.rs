@@ -1480,7 +1480,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     // Need G2: what the entry that hears writes itself to the kinds its pack hears, marked below once the commit's basis is known.
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
-    let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch) } else { Batch::new() };
+    let erased = if judged.verb.name == crate::core_body::part_a::memory::ERASE { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch).and(crate::tick::hear::untold_marks_of_an_erase(gate, &out.batch, times)) } else { Batch::new() };
     // A body's plain delete does NOT travel yet. Replica's delete mark keeps its key out for good, whatever the stamp
     // of a later row: joined here, a row that a body deleted and wrote again in a LATER act was taken away on every
     // machine at the next exchange (seen in the walk on two machines). Until a mark and a later row are ordered by
