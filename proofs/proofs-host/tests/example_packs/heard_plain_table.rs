@@ -105,3 +105,27 @@ fn a_pack_that_hears_a_kind_of_a_pack_that_is_not_in_the_build_installs_and_stay
     assert!(refused.is_empty(), "nothing is refused for the absent neighbour: {refused:?}");
     assert!(own_acts(&idle).is_empty() && seen(&mut vault).is_empty(), "and nothing is told");
 }
+
+/// The install TELLS what waits (the fan-out's ruling on the names that wait): the Owner installs the hearing pack
+/// in a vault whose build does not hold the library, and the answer of `pack.install` itself names the heard kind
+/// that waits for its pack, and who uses it. With the library installed first, the same install names nothing.
+#[test]
+fn the_answer_of_an_install_names_the_heard_kind_that_waits_for_a_pack_that_is_not_installed() {
+    use core_gate::core_body::part_a::pack::{CatalogueAnswer, NameThatWaits};
+    use core_pack_api::{ActInput, NameTable};
+    let install = |vault: &mut Vault| -> CatalogueAnswer {
+        let frame = ActInput { args: shelf_watch::declaration().encode(), ..ActInput::default() };
+        let installed = vault.owner_frame(core_pack::verbs::INSTALL, frame, vault_place());
+        proofs_host::decode(&proofs_host::done(installed, &core_pack::verbs::INSTALL).0)
+    };
+    let mut alone = Vault::open(Build::default().with_pack(shelf_watch::declaration(), shelf_watch::body()));
+    let waits = install(&mut alone).waits;
+    let declared = shelf_watch::declaration();
+    let mut heard: Vec<NameThatWaits> = declared.hears.iter().map(|kind| NameThatWaits { table: NameTable::Kind, name: kind.clone(), by: declared.name.clone() }).collect();
+    heard.sort_by(|a, b| a.name.cmp(&b.name));
+    assert!(!heard.is_empty() && waits == heard, "every kind the pack hears waits for the library, each named with the pack that uses it: {waits:?}");
+
+    let mut both = Vault::open(Build::default().with_pack(library::declaration(), library::body()).with_pack(shelf_watch::declaration(), shelf_watch::body()));
+    both.install(&library::declaration());
+    assert!(install(&mut both).waits.is_empty(), "with the neighbour installed nothing waits");
+}
