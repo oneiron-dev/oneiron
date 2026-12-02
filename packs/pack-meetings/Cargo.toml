@@ -20,4 +20,7 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+# The real pack `calendar` (landed), for the tests alone: its forms are compared byte for byte with this crate's copies
+# of them, and the gate's doors run with it installed beside this pack.
+pack-calendar = { path = "../pack-calendar" }
 proptest = { workspace = true }
