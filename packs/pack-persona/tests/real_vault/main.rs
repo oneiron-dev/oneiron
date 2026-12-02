@@ -260,13 +260,14 @@ fn a_reserve_larger_than_a_session_is_cut_and_refuses_no_turn() {
         let set = vault.set(None, key.clone(), value);
         vault.done_or_confirmed(set, &Name::new("setting.set"));
     }
-    for text in ["港の記録を毎朝つける", "果樹園の代わりに話す", "潮の時刻を覚えている"] {
+    for (text, world) in [("港の記録を毎朝つける", home()), ("果樹園の代わりに話す", home()), ("潮の時刻を覚えている", home()), ("別の世界だけの話をする", elsewhere())] {
         let args = StandingClaimArgs { agent: me, text: text.into(), sources: Vec::new() };
-        done(vault.call(None, verbs::STANDING_SET, framed(&args, home()), home()), &verbs::STANDING_SET);
+        done(vault.call(None, verbs::STANDING_SET, framed(&args, world), world), &verbs::STANDING_SET);
     }
     let mut compile = |room: Option<u32>| -> StandingBlock { decode(&done(vault.call(None, verbs::STANDING_COMPILE, framed(&StandingCompileArgs { agent: me, room_tokens: room }, home()), home()), &verbs::STANDING_COMPILE).0) };
     let whole = compile(None);
-    assert_eq!((whole.name.as_str(), whole.claims.len(), whole.cut, whole.tokens), ("the harbour keeper", 3, 0, 4_000), "the reserve holds every claim: {whole:?}");
+    assert_eq!((whole.name.as_str(), whole.claims.len(), whole.cut, whole.tokens), ("the harbour keeper", 3, 0, 4_000), "the reserve holds every claim of this world: {whole:?}");
+    assert!(!whole.text.contains("別の世界"), "a block is of one agent in ONE world: the claim of another world is not in it");
     // A session with less room than the reserve: the block is cut to it, and the read is still done. One line is 16
     // tokens (24 bytes of ASCII, ten characters outside it), two with their break are 33: over a room of 30. (At four
     // bytes a token the two lines counted 28 and stayed, three tokens past the room.)
@@ -389,4 +390,50 @@ fn a_proposed_style_leaves_the_acting_value_unchanged_until_the_person_accepts_i
 
     let _: ExpressionWritten = did(&mut vault, Some(ada), verbs::EXPRESSION_ACCEPT, &ExpressionRef { claim: terse });
     assert_eq!(values(&mut vault, Some(ada), her), [(ExpressionValue::Style("terse".into()), SaidBy::Inferred)], "from her accept on the proposed style acts");
+}
+
+/// Sentence 4, against the REAL board. The section for a room with a guest: the board builds a frame for the guest and
+/// calls this pack's entry through the port `board.section`; a claim from a world the guest may not see is in
+/// neither the words nor the list of sources of the frame the guest is handed, and the claim of the room is in both.
+#[test]
+fn the_section_for_a_room_with_a_guest_holds_no_claim_of_a_world_the_guest_may_not_see() {
+    use pack_context_board::forms::{BuildArgs, Frame, Part};
+    let mut vault = Vault::open(Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(declaration(), body()));
+    vault.install(&pack_context_board::declaration());
+    vault.install(&declaration());
+    let me: Id = vault.owner_person().into();
+    let guest = vault.let_in("guest", Some(home()));
+    let in_the_room: ExpressionWritten = did(&mut vault, None, verbs::EXPRESSION_SET, &language_of(me, "ja"));
+    let hidden: ExpressionWritten = decode(&done(vault.call(None, verbs::EXPRESSION_SET, framed(&style_of(me, STYLE), elsewhere()), elsewhere()), &verbs::EXPRESSION_SET).0);
+    let build = |step: &[u8]| BuildArgs { run: Id::of(TEST, &[b"run"]), step: Id::of(TEST, &[step]), turn: None, part: Part::State, message: None, budget_tokens: None, base: None, filler: Some(PACK) };
+
+    let frame: Frame = vault.done_by(Some(guest.key), pack_context_board::verbs::FRAME_BUILD, &build(b"the guest's step"), home());
+    let section = frame.sections.iter().find(|section| section.key == PACK.as_str()).unwrap_or_else(|| panic!("the frame has this pack's section: {frame:?}"));
+    let sources: Vec<&RowKey> = section.lines.iter().filter_map(|line| line.row.as_ref()).collect();
+    assert_eq!(sources, [&in_the_room.claim], "the section's sources are the room's claim and no other");
+    assert!(section.lines.iter().any(|line| line.text.contains("ja")), "the room's value is in the words: {section:?}");
+    assert!(!format!("{frame:?}").contains(STYLE), "no word of the other world's claim is in the frame");
+    assert!(frame.sections.iter().flat_map(|section| &section.lines).all(|line| line.row.as_ref() != Some(&hidden.claim)), "nor is it a source");
+
+    // The same entry, for a reader of the other world, at that world: the claim is there to be shown.
+    let owners: Frame = vault.owner(pack_context_board::verbs::FRAME_BUILD, &build(b"the owner's step"), elsewhere());
+    assert!(format!("{owners:?}").contains(STYLE), "the Owner, at that world, is shown it: {owners:?}");
+}
+
+/// The port's forms are spelt again in this crate (a pack names no other pack): one request and one answer encode
+/// byte for byte as the offering pack's own forms do.
+#[test]
+fn a_section_request_and_a_section_answer_are_byte_for_byte_the_boards_forms() {
+    use pack_context_board::forms as theirs;
+    use pack_persona::forms::board as ours;
+    let key = RowKey::new(Name::new("memory.claim"), vec![7; 66]);
+    let person = Id::of(TEST, &[b"a person"]);
+    let our_request = ours::SectionRequest { part: ours::Part::State, message: Some("hello".into()), budget_tokens: 900, rows_max: 12, after: Some(key.clone()), layout: ours::SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(ours::WhoFilter::Class(ours::ActorClass::Agent)), status: vec!["open".into()] } };
+    let their_request = theirs::SectionRequest { part: theirs::Part::State, message: Some("hello".into()), budget_tokens: 900, rows_max: 12, after: Some(key.clone()), layout: theirs::SectionLayoutState { folded: true, keep: vec![key.clone()], who: Some(theirs::WhoFilter::Class(theirs::ActorClass::Agent)), status: vec!["open".into()] } };
+    assert_eq!(postcard::to_allocvec(&our_request).unwrap(), postcard::to_allocvec(&their_request).unwrap());
+    let our_cells = vec![ours::Cell { label: "person".into(), value: ours::CellValue::Person(person) }, ours::Cell { label: "language".into(), value: ours::CellValue::Text("ja".into()) }];
+    let their_cells = vec![theirs::Cell { label: "person".into(), value: theirs::CellValue::Person(person) }, theirs::Cell { label: "language".into(), value: theirs::CellValue::Text("ja".into()) }];
+    let our_answer = ours::SectionAnswer { rows: vec![ours::TypedRow { key: key.clone(), cells: our_cells, verbs: vec![verbs::EXPRESSION_GET], pinned: true }], total: 3, counts: vec![ours::Count { label: "open".into(), count: 2, rows: vec![key.clone()] }] };
+    let their_answer = theirs::SectionAnswer { rows: vec![theirs::TypedRow { key: key.clone(), cells: their_cells, verbs: vec![verbs::EXPRESSION_GET], pinned: true }], total: 3, counts: vec![theirs::Count { label: "open".into(), count: 2, rows: vec![key] }] };
+    assert_eq!(postcard::to_allocvec(&our_answer).unwrap(), postcard::to_allocvec(&their_answer).unwrap());
 }

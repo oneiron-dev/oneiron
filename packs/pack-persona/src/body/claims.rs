@@ -45,10 +45,11 @@ impl Claims<'_> {
         Some(Read { key: key.clone(), subject: self.subject_of(&claim.subject)?, claim })
     }
 
-    /// Every claim of `kind` the view gives that stands now: approved, believed and holding at the act's moment
-    /// (old `standing.rs` lines 370 to 383: approved, active). A claim that waits for a person's accept is not one.
+    /// Every claim of `kind` the view gives AT THE PLACE OF THE ACT that stands now: approved, believed and holding at
+    /// the act's moment (old `standing.rs` lines 370 to 383: of that world, approved, active). A claim that waits for
+    /// a person's accept is not one; a claim of another world is not one, whoever reads.
     pub fn live(&self, kind: &Name) -> Vec<Read> {
-        let of_kind = Filter { kinds: vec![kind.clone()], ..Filter::default() };
+        let of_kind = Filter { kinds: vec![kind.clone()], inside: Some(self.cx.place), ..Filter::default() };
         let rows = self.memory.read_rows(self.view, &TABLE_CLAIM, &of_kind, 0).into_iter();
         let claims = rows.filter_map(|seen| Some((seen.key, seen.row.read::<ClaimBody>()?)));
         let now = self.cx.at;
