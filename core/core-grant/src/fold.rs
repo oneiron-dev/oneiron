@@ -765,7 +765,7 @@ pub(crate) fn apply(
     } else if *kind == k::LAPSE {
         lapse(part, decode(bytes)?, d)
     } else if *kind == k::OWN_DATA_GIVE {
-        own_data_give(part, decode(bytes)?, d)
+        own_data_give(part, decode(bytes)?, d, people)
     } else if *kind == k::PASS_MAKE {
         let p: PassMake = decode(bytes)?;
         let id = PassId::of(&[&d.seed.to_stored()]);
@@ -1092,6 +1092,12 @@ pub fn holder_went_out(part: &mut GrantPart, person: PersonId, by: Option<ActId>
         // Every id of the holder's list is in the part, and a Standing or Ended Grant takes an end.
         let _ = end_grant(part, id, by, EndCause::HolderWentOut);
     }
+    // A yes over someone's own data that the person held ends the same way.
+    for (grant, state) in part.own_data.values_mut() {
+        if grant.holder == Holder::person(person) {
+            *state = GrantState::Ended;
+        }
+    }
 }
 
 /// Taking away is free for the one who gave or holds; anyone else needs the power over that Grant;
@@ -1364,7 +1370,7 @@ pub fn lapse_due(part: &GrantPart, grant: &GrantId, now: Moment) -> bool {
         .is_some_and(|(g, s)| s == GrantState::Standing && g.kind.ends().is_some_and(|ends| now >= ends))
 }
 
-fn own_data_give(part: &mut GrantPart, p: OwnDataGive, d: &Decided) -> Result<(), Refusal> {
+fn own_data_give(part: &mut GrantPart, p: OwnDataGive, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let about = signer(d)?;
     if p.holder == Holder::person(about) {
         return Err(refuse(words::EMPTY_GIVE, "a person needs no Grant over their own data"));
@@ -1372,7 +1378,10 @@ fn own_data_give(part: &mut GrantPart, p: OwnDataGive, d: &Decided) -> Result<()
     if p.powers.is_empty() {
         return Err(refuse(words::EMPTY_GIVE, "a Grant names at least one power"));
     }
-    let state = GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
+    let mut state = GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
+    if !put_outs_unseen(&p.holder, people, d).is_empty() {
+        state = GRANT_LIFE.go(state, GrantMove::TakeBack, GrantState::Ended)?;
+    }
     let id = GrantId::of(&[&d.seed.to_stored()]);
     part.own_data.insert(id, (OwnDataGrant { id, about, holder: p.holder, powers: p.powers, reach: p.reach }, state));
     Ok(())

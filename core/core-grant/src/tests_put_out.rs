@@ -37,6 +37,10 @@ fn a_put_out_ends_the_holders_grants_and_a_let_back_in_brings_none_back() {
     v.people.admit(dana, PersonKind::Human);
     let before = v.give_act(&host, Holder::person(dana), &[powers::READ]);
     v.fold_handed(&before).expect("the give folds");
+    let own_data = OwnDataGive { holder: Holder::person(dana), powers: set(&[powers::READ]), reach: Reach::Vault };
+    let yes = v.sign_draft(&host, ActDraft::of(act_kinds::OWN_DATA_GIVE, &own_data));
+    v.fold_handed(&yes).expect("the yes over the first person's own data folds");
+    let yes = GrantId::of(&[&yes.id().0.to_stored()]);
     // A give on a branch that has not seen the put-out below.
     let branch = v.tip.clone();
     v.put_out(dana);
@@ -52,6 +56,7 @@ fn a_put_out_ends_the_holders_grants_and_a_let_back_in_brings_none_back() {
     assert!(v.people.is_in(&dana), "she is let back in");
     assert_eq!(v.state_of(&before), GrantState::Ended, "the let-back-in brings no Grant back");
     assert_eq!(v.state_of(&unseen), GrantState::Ended);
+    assert_eq!(v.part.own_data_grant(&yes).map(|(_, s)| s), Some(GrantState::Ended), "and her yes over another's data");
     let judged = |v: &HostedVault, power: &Name| judge(&Holder::person(dana), power, &Reach::Vault, &v.part, &v.table, &v.people, &no_chain(), Moment(50));
     assert!(!judged(&v, &powers::READ).is_yes(), "she holds nothing she held before");
     let given_after = v.give_act(&host, Holder::person(dana), &[powers::READ]);
