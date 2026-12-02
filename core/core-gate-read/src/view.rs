@@ -157,9 +157,20 @@ impl MadeByMemory {
             Want::Delete(key) => Some(key.clone()),
             Want::Owe { .. } => None,
         };
-        let taken = self.moves.iter().filter(|made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)));
-        let made: Vec<(RowKey, &Want)> = taken.flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
+        let made: Vec<(RowKey, &Want)> = self.taken(batch).flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
         batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+    }
+
+    /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
+    fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)))
+    }
+
+    /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
+    /// lineage row, an index entry that names it) enters only so: a move that reads such a row and writes none
+    /// there (`accept_claim`, `withdraw_claim`) leaves no key for [`Self::touched_beside`] to guard.
+    pub fn made_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.taken(batch).any(|made| made.wants.contains(step))
     }
 
     /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
@@ -340,12 +351,13 @@ impl NarrowedView {
         let t = &key.table;
         if CONTENT.contains(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
-            return core_memory::read_row(&self.base, &scope, key).is_some();
+            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
+            return core_memory::read_row_by_one_reader(&self.base, &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
             let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
             let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document(&self.base, &scope, entity).is_some();
+            return core_memory::read_document_by_one_reader(&self.base, &scope, entity).is_some();
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
