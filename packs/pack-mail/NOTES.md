@@ -427,3 +427,42 @@ mb-15 | SILENT | light | SETTLED in the second run: the tests through the Gate a
 - A ceiling above `ParseBounds`: the depth, part and field bounds are the values handed in; nothing in the parser caps a Setting that raises them.
 - The case of a local part: `addr_spec` writes both sides of an address in ASCII lower case, as the old validator did (old `channel_identity_provider/shared_validate.rs`, `split_email_address`). Two mailboxes that differ only in the case of the local part are one address to the pack. The change, if it is wanted, is one expression in `addr_spec`.
 - The purposes `mail.message_id` and `mail.body_boundary` (`parse::MESSAGE_ID`, `parse::BODY_BOUNDARY`) are in the pack's list of purposes (`purposes::ALL` in `src/lib.rs`).
+
+## The parts of a draft (CAL-MAIL-PART)
+
+A draft can carry parts beside its text: ONE calendar part (method REQUEST, CANCEL or REPLY, and the calendar text's
+bytes) and attachments (a file name, a media type, bytes). `calendar`, `booking` and `e-sign` build on it.
+
+- **Where they stand: a verb of their own.** `mail.draft.put_parts` (form `mail.form.draft_parts`, answer
+  `mail.form.draft_output`) names a draft by its `outgoing` id and the revision the caller read, and makes the NEXT
+  revision with the same words and exactly the parts handed in. `mail.draft.read_parts` answers the parts of the current
+  revision. `DraftArgs` did NOT take a field at its end: six tests of the pack build it with a full struct literal, and
+  the arguments are positional (postcard), so today's bytes end before a new last field. `mail.draft.put` is unchanged,
+  byte for byte; a revision it makes carries no part (its form names none), so the parts are put again after it.
+- **What an approval covers.** The parts are fields of the draft revision's record (`calendar_method`,
+  `calendar_text`, `attachments`, `attachment_<n>_name`, `_type`, `_bytes`; bytes in base64). The send names the
+  version of that record and of the outgoing row, as before: a part changed after the approval is a new revision and
+  the send is refused `mail.draft_changed` (`parts::a_part_changed_after_the_approval_stops_the_send`). An erase of
+  the record takes the parts (`parts::an_erase_of_the_drafts_record_takes_its_parts`); as with the words, each
+  revision is a record of its own, and an earlier revision that held parts is erased by its own record.
+- **On the wire.** The calendar part is the last alternative of `multipart/alternative` (text, HTML where one is
+  sent, then `text/calendar; method=...; charset=UTF-8`), its bytes as handed in: base64 carries them unchanged and
+  gives the wire its line ends. Files follow the body under `multipart/mixed`, each with `Content-Type: <type>;
+  name="..."` and `Content-Disposition: attachment; filename="..."`. A name that is not plain ASCII, holds a quote or
+  reads as an encoded word is written as RFC 2047 `B` words, as a subject is. A draft with no part renders to the
+  bytes of before (`parse::send::tests::a_calendar_part_is_an_alternative_with_its_method_and_its_exact_bytes`).
+- **The ceilings: constants in code** (`parse::PartBounds::DEFAULT`), each refusing with its own word before a row
+  is written: 8 attachments (`mail.too_many_attachments`), 1,048,576 bytes a part (`mail.part_too_large`), 2,097,152
+  bytes all parts (`mail.parts_too_large`), 255 bytes a file name (`mail.bad_file_name`: also empty, a control
+  character, `/` or `\`), 255 bytes a media type (`mail.bad_media_type`: also anything but two RFC 6838 names around
+  one `/`, or `multipart`), and `mail.bad_calendar_text` (empty, or not UTF-8). NONE is the old engine's number and
+  none is a key: the old send path (`crates/oneiron/src/mail_pack/reply_attachments.rs`) held files in a custody of
+  large bytes and bounded the whole message by its rail (35 MiB for Gmail's raw message, 4,000,000 bytes for Graph),
+  constants there too, never a policy. Here the bytes travel INLINE, in the record and in the one send request, so
+  the ceilings are small on purpose; they rise when the send goes through the core's large-bytes row.
+- **A read of a received message** answers what it answered: a `text/calendar` part with no file name is neither
+  its text nor an attachment. The reader gained `MimeMessage::calendar` (the method and the bytes of the first
+  calendar part), which the tests of the far side use and a calendar pack can use on an invitation that arrives.
+- **NOT done.** The bound envelope's `attachments` (the evidence of large bytes) stays empty: no large-bytes row is
+  used. No key for a ceiling. No HTML alternative on the send path (as before: the renderer takes one, the send
+  verb does not hand one in). `mail.draft.put` does not carry parts forward. IMAP and SMTP stay not carried.
