@@ -126,6 +126,31 @@ pub fn read_rows(view: &dyn View, table: &Name, filter: &Filter, limit: usize) -
     if limit == 0 { seen.collect() } else { seen.take(limit).collect() }
 }
 
+/// One page of [`read_rows`]: the rows whose key starts with `prefix` and sorts after `after` (`None`: from the
+/// first), at most `limit` (0: no cut). Read by the view's range read from the first key of the page, `limit` rows
+/// at a time, so that over a view with a real range read no row past the page is read; a row the filter drops, or
+/// that is not shown here, is made up for by one more read from the key after the last one read.
+pub fn read_rows_after(view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+    let cut = if limit == 0 { usize::MAX } else { limit };
+    let next_key = |key: &[u8]| [key, &[0]].concat();
+    // The first key of the page: the prefix itself, or the first key past `after` where that sorts later.
+    let mut from = after.map(next_key).filter(|past| past.as_slice() > prefix).unwrap_or_else(|| prefix.to_vec());
+    let mut page: Vec<Seen> = Vec::new();
+    loop {
+        let asked = cut - page.len();
+        let read = view.scan_range(table, &from, None, asked);
+        let Some(last) = read.last().map(|(key, _)| key.clone()) else { break };
+        let ended = read.len() < asked || !last.starts_with(prefix);
+        let under = read.into_iter().take_while(|(key, _)| key.starts_with(prefix)).map(|(key, row)| (RowKey::new(table.clone(), key), row));
+        page.extend(under.filter(|(key, row)| filter.selects(row) && shown(view, key, row)).map(|(key, row)| Seen { key, row }));
+        if ended || page.len() >= cut {
+            break;
+        }
+        from = next_key(&last);
+    }
+    page
+}
+
 /// How many rows of a table the filter selects, as the view gives them.
 pub fn count_rows(view: &dyn View, table: &Name, filter: &Filter) -> usize {
     read_rows(view, table, filter, 0).len()
@@ -398,6 +423,9 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         read_rows(view, table, filter, limit)
+    }
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         plain_search(view, query)

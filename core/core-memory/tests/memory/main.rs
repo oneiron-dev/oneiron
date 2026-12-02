@@ -17,6 +17,7 @@ mod goes_with;
 mod lowered_band;
 mod old_fix_properties;
 mod own_sealed_row;
+mod pages_after_a_key;
 mod paging;
 mod restore_sealed;
 mod rows;

@@ -540,8 +540,10 @@ pub trait MemoryCalls {
     /// (0: no cut). A list goes on by handing the key of the last row it was given as `after`; one kind's rows are
     /// asked with `Filter::kinds`. The narrowing comes before the cut: a page is short only where the rows end. It
     /// can NOT reach a row `read_rows` does not give, and it tells nothing of a row before `after` or outside
-    /// `prefix`. A key that is a hash (a record's, an entity's) has no prefix worth asking: a pack that looks rows
-    /// up by a prefix of their origin keeps a row of its own plain table under that origin.
+    /// `prefix`. For Memory's own tables, as `read_rows` is: a claim's, an edge's and an edit's key starts with its
+    /// entity's id, so that id is the prefix worth asking; a record's and an entity's key is a hash of its origin
+    /// and has none. A pack's plain table is read through the view (`View::scan_range`, `View::scan`): a pack that
+    /// looks rows up by a prefix of their origin keeps a row of its own plain table under that origin.
     /// The body given here reads the table whole through `read_rows` and cuts, so every Memory answers it; a Memory
     /// over a range read replaces it and reads no row past the page.
     fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
