@@ -209,7 +209,12 @@ impl ResolveBody {
         };
         let mut batch = self.put_link(cx, view, core, &restored, row.place)?;
         if let (Binding::Known(entity), LinkState::Settled) = (&link.binding, link.state) {
-            let named_on_its_row = self.provisional_of(cx, view, core, &restored.binding, &link, row.place)?.filter(|(_, provisional)| provisional.someone == Some(*entity));
+            // Only a settle that BROUGHT the entity (the link before it did not name it: "someone new", or a confirm)
+            // named it on the row; a choice among the link's own candidates leaves the row as it is.
+            let named_on_its_row = match rungs::entities(&restored.binding).contains(entity) {
+                true => None,
+                false => self.provisional_of(cx, view, core, &restored.binding, &link, row.place)?.filter(|(_, provisional)| provisional.someone == Some(*entity)),
+            };
             if let Some((place, provisional)) = named_on_its_row {
                 batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional.clone() })?);
                 // The key finds an entity by itself when its kind and its own label are the row's: a link to it is
