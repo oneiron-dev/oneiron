@@ -163,9 +163,9 @@ proptest! {
 #[test]
 fn a_row_that_only_partly_fits_is_cut_to_the_words_that_remain() {
     let item = |section, at, n, text: &str| Item { section, observed_at: at, id: id(n), text: text.into() };
-    let items = vec![item(Section::AttendeeThread, 9, 1, "ada at the orchard"), item(Section::PriorCommitment, 1, 2, "send the lease back")];
+    let items = vec![item(Section::AttendeeThread, 9, 1, "attendee-a at the orchard"), item(Section::PriorCommitment, 1, 2, "send the lease back")];
     let brief = assemble(items.clone(), 9).unwrap();
-    assert_eq!(brief.text, "Promises:\n- send the lease back\n\nWith:\n- ada\n", "headings and markers count");
+    assert_eq!(brief.text, "Promises:\n- send the lease back\n\nWith:\n- attendee-a\n", "headings and markers count");
     assert_eq!((brief.words, word_count(&brief.text)), (9, 9), "the cap counts the whole delivered text");
     assert_eq!(assemble(items.clone(), 2), None, "a heading and a marker leave no word of a row");
     assert_eq!(assemble(items, 1), None);

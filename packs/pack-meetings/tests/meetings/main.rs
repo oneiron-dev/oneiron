@@ -305,7 +305,7 @@ fn a_member_with_no_power_at_the_events_place_reads_no_outcome_brief_or_draft() 
 }
 
 #[test]
-fn erase_the_event_and_its_outcome_and_opt_in_go_in_the_erases_commit() {
+fn erase_the_event_and_its_outcome_opt_in_and_watch_are_gone_after_the_erases_ticks() {
     let mut vault = vault();
     let event = put_event(&mut vault, "uid-erase", MINUTE, &["ada@example.com"]);
     vault.ticks(2);
