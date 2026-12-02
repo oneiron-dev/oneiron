@@ -30,7 +30,7 @@ pub struct ComfyWorkflow {
     pub height: InputField,
     /// The named params the workflow takes, each with its field: a param it does not name is refused.
     pub params: BTreeMap<String, InputField>,
-    /// The reference slots, in order: a render brings one reference for each, or none.
+    /// The reference slots, in order: a render brings one reference for each. A generate workflow has none.
     pub references: Vec<InputField>,
     pub output_node: String,
 }
@@ -118,19 +118,28 @@ pub fn uploaded_name(body: &Value) -> WireResult<String> {
     Ok(name.to_owned())
 }
 
-/// Old `render`'s checks, made WHOLE before the first upload or submit: a prompt of words, a width and a height,
-/// no param the workflow does not name, and one reference for each slot of the workflow (or none at all), each an
-/// image ComfyUI takes, with bytes, of at most `image_max_bytes`. `references` holds each one's type and bytes.
-pub fn check_render(workflow: &ComfyWorkflow, render: &ComfyRender, references: &[(&str, &[u8])], image_max_bytes: usize) -> WireResult<()> {
+/// Old `render`'s checks of the render's own fields: a prompt of words, a width and a height, no param the
+/// workflow does not name.
+fn check_fields(workflow: &ComfyWorkflow, render: &ComfyRender) -> WireResult<()> {
     validate_workflow(workflow)?;
-    let invalid = |detail: &str| Err(fail(FailureClass::InvalidRequest, detail));
     if render.prompt.trim().is_empty() || render.width == 0 || render.height == 0 {
-        return invalid("prompt");
+        return Err(fail(FailureClass::InvalidRequest, "prompt"));
     }
-    if let Some(unknown) = render.params.keys().find(|name| !workflow.params.contains_key(*name)) {
-        return invalid(unknown);
+    match render.params.keys().find(|name| !workflow.params.contains_key(*name)) {
+        Some(unknown) => Err(fail(FailureClass::InvalidRequest, unknown)),
+        None => Ok(()),
     }
-    if !references.is_empty() && references.len() != workflow.references.len() {
+}
+
+/// Old `render`'s checks, made WHOLE before the first upload or submit: the render's fields, and one reference
+/// for EACH slot of the workflow, each an image ComfyUI takes, with bytes, of at most `image_max_bytes`. The old
+/// wire chose a generate workflow (no reference) or an edit workflow and refused an edit with no reference: the
+/// kind of render is the workflow's (a generate workflow has no slot), so a count other than its slots is
+/// refused, none included. `references` holds each one's type and bytes.
+pub fn check_render(workflow: &ComfyWorkflow, render: &ComfyRender, references: &[(&str, &[u8])], image_max_bytes: usize) -> WireResult<()> {
+    check_fields(workflow, render)?;
+    let invalid = |detail: &str| Err(fail(FailureClass::InvalidRequest, detail));
+    if references.len() != workflow.references.len() {
         return invalid("reference count");
     }
     if references.iter().any(|(media_type, bytes)| image_extension(media_type).is_none() || bytes.is_empty()) {
@@ -144,10 +153,10 @@ pub fn check_render(workflow: &ComfyWorkflow, render: &ComfyRender, references: 
 
 /// The submit of a prompt (`/prompt`), with the client id made from the act (old `render` and `submit`): the
 /// prompt, the width, the height and each named param set in its field; the uploaded name of each reference in
-/// its slot, in order (`uploaded`: none, or one for each slot).
+/// its slot, in order (`uploaded`: one for each slot; a graph is never submitted with a slot left as it stood).
 pub fn submit_request(workflow: &ComfyWorkflow, render: &ComfyRender, uploaded: &[&str], client_id: &str) -> WireResult<WireRequest> {
-    check_render(workflow, render, &[], usize::MAX)?;
-    if !uploaded.is_empty() && uploaded.len() != workflow.references.len() {
+    check_fields(workflow, render)?;
+    if uploaded.len() != workflow.references.len() {
         return Err(fail(FailureClass::InvalidRequest, "reference count"));
     }
     let mut graph = workflow.graph.clone();
@@ -262,14 +271,13 @@ mod tests {
 
     /// Old `render` (`crates/oneiron-gen/src/comfyui.rs`): the width, the height and each named param go to their
     /// fields and every reference to its slot, in order; a param the workflow does not name, a width of 0, and
-    /// a count of references other than the workflow's slots (or none) are refused BEFORE anything is uploaded,
+    /// a count of references other than the workflow's slots are refused BEFORE anything is uploaded,
     /// as a reference of a wrong type, with no bytes or past the bound is.
     #[test]
     fn a_render_is_checked_whole_before_the_first_upload_and_fills_every_field_and_slot() {
         let png: &[u8] = &[0x89, b'P', b'N', b'G'];
         let two = [("image/png", png), ("image/jpeg", png)];
         assert!(check_render(&workflow(), &render("a cat", &[("steps", json!(8))]), &two, 16).is_ok());
-        assert!(check_render(&workflow(), &render("a cat", &[]), &[], 16).is_ok(), "no reference at all");
         let refused = |render: &ComfyRender, references: &[(&str, &[u8])], bound: usize| check_render(&workflow(), render, references, bound).unwrap_err().detail;
         assert_eq!(refused(&render("a cat", &[("sampler", json!("x"))]), &two, 16), "sampler");
         assert_eq!(refused(&ComfyRender { width: 0, ..render("a cat", &[]) }, &two, 16), "prompt");
@@ -331,5 +339,19 @@ mod tests {
         // The upload keeps the old bound on a reference (`max_image_bytes`): the Setting's bytes, named in the refusal.
         assert!(upload_request("r.png", "image/png", &[1; 8], 8).is_ok());
         assert_eq!(upload_request("r.png", "image/png", &[1; 9], 8).unwrap_err().detail, "wire_image_comfyui.image_max_bytes");
+    }
+
+    /// Old `render` (`crates/oneiron-gen/src/comfyui.rs`, lines 277 to 299): the generate workflow takes no
+    /// reference and the edit workflow one for each of its slots. An edit with no reference at all is refused, as
+    /// a reference handed to a workflow with no slot is: the kind of render is the workflow's, never the count's.
+    #[test]
+    fn an_edit_workflow_rendered_with_no_reference_and_a_generate_workflow_handed_one_are_refused() {
+        let png: &[u8] = &[0x89, b'P', b'N', b'G'];
+        let generate = ComfyWorkflow { references: Vec::new(), ..workflow() };
+        assert_eq!(check_render(&workflow(), &render("a cat", &[]), &[], 16).unwrap_err().detail, "reference count", "an edit with none");
+        assert_eq!(submit_request(&workflow(), &render("a cat", &[]), &[], "client-0001").unwrap_err().detail, "reference count", "no submit with empty slots");
+        assert!(check_render(&generate, &render("a cat", &[]), &[], 16).is_ok());
+        assert!(submit_request(&generate, &render("a cat", &[]), &[], "client-0001").is_ok());
+        assert_eq!(check_render(&generate, &render("a cat", &[]), &[("image/png", png)], 16).unwrap_err().detail, "reference count");
     }
 }
