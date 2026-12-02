@@ -4,11 +4,11 @@ Built on Opus by the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a
 no money guard of its own and offers no port that other packs fill.
 
 ## The three numbers (on the builders' machine, three runs of `tools/crate_seconds.sh`, the median given)
-- Lines of Rust: 6,019 in the crate. This build added 1,706 of code (the declaration, the forms, the body, the copy of
-  the hub's call forms) and 744 of tests; the pre-port before it holds 2,584 of code and 992 of tests (`PORTED.md`).
-- `cargo check -p pack-context-folding` after a one-line edit: 0.61 s (runs 0.76, 0.61, 0.60 on a loaded machine).
-- `cargo test -p pack-context-folding` after a one-line edit: 3.53 s (runs 5.08, 3.46, 3.53; 75 unit tests and 23
-  through the base host, which run in about 2.6 s).
+- Lines of Rust: 6,047 in the crate. This build added 1,721 of code (the declaration, the forms, the body, the copy of
+  the hub's call forms) and 757 of tests; the pre-port before it holds 2,584 of code and 992 of tests (`PORTED.md`).
+- `cargo check -p pack-context-folding` after a one-line edit: 0.52 s (runs 0.49, 0.52, 0.88 on a loaded machine).
+- `cargo test -p pack-context-folding` after a one-line edit: 5.94 s (runs 3.46, 7.98, 5.94; 75 unit tests and 23
+  through the base host, which run in about 1.2 to 2.6 s; the rest is the build and the load).
 
 ## The gate, sentence by sentence (the brief's section 6)
 The log's turns are notes of the notes pack, rows of the test set-up's kind: `talk` has published no names (every
@@ -79,7 +79,7 @@ Beside the gate:
 | its own due rows (DROP): `idle_fold/tables.rs` (39); the wait rows and the weekly pass's writes: `idle_fold/mod.rs` lines 136 to 224 | 128 | `body/idle.rs` |
 | its own receipts and index (DROP): `compaction/tables.rs` (45) | 45 | none: receipts are the Gate's |
 | the declaration (REWRITE, no old file) | 0 | `declaration.rs`, `lib.rs`, `forms.rs` |
-The spine is 1,706 lines (of them 100 are the board's forms and 100 the hub's call forms spelt again) for about
+The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's call forms spelt again) for about
 1,915 old lines of storage, answers, driver and landing, plus a declaration the old code did not have.
 
 ## What stays after an erase, and why
